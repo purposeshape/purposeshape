@@ -462,4 +462,4 @@ pub(crate) fn sight(answer: Answer<Erased>) -> Sight {
     }
 }
 
-pub(super) mod tests;
+mod tests;

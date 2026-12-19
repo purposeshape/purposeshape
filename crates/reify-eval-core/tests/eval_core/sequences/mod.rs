@@ -15,6 +15,7 @@ pub(crate) mod edited_snapshot;
 pub(crate) mod edited_trials;
 pub(crate) mod expected;
 mod faulty;
+mod faulty_logs;
 mod faulty_probe;
 mod filed_nowhere;
 mod flag_shapes;

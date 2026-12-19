@@ -4,9 +4,9 @@
 //! probe.
 
 use super::design::{
-    Bind, Decl, Inputs, Key, ModelPath, Part, Start, Val, cell, collection, constant, declaration,
-    declarer, index, input, inputs, int, members, named, passed, path, problem, root, scope, solve,
-    solved_int, started_solve, step,
+    Bind, Decl, Inputs, Key, ModelPath, Part, Start, ToyKind, Val, cell, collection, constant,
+    decl, declaration, declarer, index, input, inputs, int, members, named, passed, path, probe,
+    problem, root, scope, solve, solved_int, started_solve, step,
 };
 use super::reference::Reference;
 
@@ -81,4 +81,55 @@ pub fn len_k(start: Start) -> Inputs {
             (named("k.problem"), counts(&[0, 1, 2, 3])),
         ],
     )
+}
+
+/// One candidate of the probe r/p: n, f and g/x.
+pub fn candidate(n: Part, f: bool, x: i64) -> Vec<Part> {
+    vec![n, Part::Flag(f), Part::Int(x)]
+}
+
+/// Root scope r: the unknowns n and f, cells over the probe p, which read
+/// their opener; over_input, a cell over "i0" = 7; over_n, a cell over n
+/// and the constant 10; list, a collection of n cells over the constant
+/// 1; the guard g on f over "g.m", passing p as "opener", holding m, a cell
+/// over the constant 3, the unknown x, a cell over the opener, and y, a
+/// cell over x; w, a cell over f; and the probe p over n, f and g/x,
+/// trying `candidates`, reading `constraints`.
+pub fn on_trial(candidates: &[Vec<Part>], constraints: &[Bind]) -> Inputs {
+    let g = decl(
+        ToyKind::Guard,
+        [
+            ("condition", read(&["f"])),
+            ("members", input("g.m")),
+            ("opener", read(&["p"])),
+        ],
+    );
+    let g_members = members([
+        (step("m"), cell([constant(int(3))])),
+        (step("x"), cell([passed("opener", [])])),
+        (step("y"), cell([read(&["x"])])),
+    ]);
+    let unknowns = [read(&["n"]), read(&["f"]), read(&["g", "x"])];
+    let held = members([
+        (step("n"), cell([read(&["p"])])),
+        (step("f"), cell([read(&["p"])])),
+        (step("over_input"), cell([input("i0")])),
+        (step("over_n"), cell([read(&["n"]), constant(int(10))])),
+        (step("list"), collection(read(&["n"]), input("elem"))),
+        (step("g"), g),
+        (step("w"), cell([read(&["f"])])),
+        (
+            step("p"),
+            probe(input("problem"), unknowns, constraints.iter().cloned()),
+        ),
+    ]);
+    let count = u64::try_from(constraints.len()).expect("a few constraints");
+    inputs([
+        (root("r"), declaration(scope("r.m"))),
+        (named("r.m"), held),
+        (named("i0"), int(7)),
+        (named("elem"), declaration(cell([constant(int(1))]))),
+        (named("g.m"), g_members),
+        (named("problem"), problem(candidates.to_vec(), count)),
+    ])
 }

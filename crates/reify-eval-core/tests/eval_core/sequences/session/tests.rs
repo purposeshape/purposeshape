@@ -4,8 +4,8 @@ use reify_eval_core::{
 
 use super::super::case::{Case, HostEvent, Then};
 use super::super::design::*;
-use super::super::edited_trials::tests::{FaultyProbe, TrialsReversed, faulty_design};
 use super::super::expected::Invalid;
+use super::super::faulty_logs::{FaultyProbe, TrialsReversed, faulty_design};
 use super::super::mismatch::{Mismatch, MismatchKind};
 use super::super::reach::{Reach, Shape};
 use super::super::seen::Seen;
