@@ -37,7 +37,7 @@ fn make_offset_rect_profile(kernel: &mut OcctKernelHandle) -> reify_ir::Geometry
 }
 
 /// Synthesis-helper face-normal-match tolerance. Mirrors `DIR_TOL` in
-/// `crates/reify-kernel-occt/cpp/occt_wrapper.cpp:568`. The strengthened
+/// `crates/reify-kernel-occt/cpp/sweep_ops.cpp`. The strengthened
 /// assertions in the full-revolve regression tests pin `|n·axis|` against
 /// this same bound so the test fails if the synthesiser ever loosens its
 /// face-normal filter.
@@ -312,7 +312,8 @@ fn full_revolve_with_history_reports_no_caps() {
     //  - Profile edges 0 and 2 (bottom and top of the rect, Δz=0) are radial
     //    and reach face_generated via the synthesis post-pass; their result
     //    faces are flat annular disks with |n·axis| >= 1 - DIR_TOL. This pins
-    //    the synthesis matcher's face-normal filter (occt_wrapper.cpp:737-740).
+    //    the synthesis matcher's face-normal filter
+    //    (`synthesize_full_revolution_radial_face_records`, sweep_ops.cpp).
     //  - Profile edges 1 and 3 (right and left, parallel to Z) are axial and
     //    reach face_generated via OCCT's Generated() as cylindrical sweeps.
     //    Cylindrical face normals are exactly perpendicular to the revolution
@@ -499,7 +500,8 @@ fn full_revolve_triangle_profile_synthesis_regression() {
     //  - The radial edge (parent_subshape_index == 0) sweeps to a flat
     //    annular-disk face whose normal is (anti-)parallel to the rotation
     //    axis: |n·axis| >= 1.0 - DIR_TOL. This is exactly the condition the
-    //    synthesis matcher in occt_wrapper.cpp:737-740 enforces; the
+    //    synthesis matcher (`synthesize_full_revolution_radial_face_records`
+    //    in sweep_ops.cpp) enforces; the
     //    assertion fails if a future regression makes the matcher accept a
     //    non-disk face.
     //  - The two slanted edges (parent_subshape_index in {1, 2}) sweep to

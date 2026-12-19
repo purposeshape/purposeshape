@@ -2,13 +2,14 @@
 //!
 //! Each guarded quantity has a Rust-layer floor (`RUST_*`), checked first by
 //! the kernel's validators, and a C++ defense-in-depth floor (`CPP_*`),
-//! checked in `cpp/occt_wrapper.cpp` for any path that reaches the FFI
+//! checked in `cpp/shape_construction.cpp` and `cpp/sweep_ops.cpp` for any
+//! path that reaches the FFI
 //! directly. The order assert beside each pair states how the two layers
 //! relate, and so which layer's message a user sees.
 //!
 //! `build.rs` compiles this file through `#[path]` (evaluating the asserts a
 //! second time) and writes every `CPP_*` value, under its Rust name, into
-//! `$OUT_DIR/floor_constants.h`, which `occt_wrapper.cpp` includes;
+//! `$OUT_DIR/floor_constants.h`, which `cpp/occt_wrapper_internal.h` includes;
 //! `cargo:rerun-if-changed=src/floor_constants.rs` regenerates it whenever this
 //! file changes.
 
