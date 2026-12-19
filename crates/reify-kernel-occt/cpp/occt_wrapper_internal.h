@@ -48,10 +48,10 @@ const TopoDS_Shape& live_topology(const OcctShape& shape);
 /// Defined in occt_wrapper.cpp.
 gp_Vec face_outward_unit_normal(const TopoDS_Face& face, const char* who);
 
-/// Defined in occt_wrapper.cpp.
+/// Defined in boolean_ops.cpp.
 TopoDS_Shape unwrap_boolean_compound(const TopoDS_Shape& raw);
 
-/// Defined in occt_wrapper.cpp.
+/// Defined in boolean_ops.cpp.
 TopoDS_Shape fuse_shape_list(const TopTools_ListOfShape& shapes, BooleanBuildProgress& progress);
 
 /// Defined in offset_ops.cpp.
