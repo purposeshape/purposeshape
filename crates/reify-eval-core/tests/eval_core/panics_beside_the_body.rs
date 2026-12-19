@@ -12,7 +12,7 @@ use std::thread::LocalKey;
 
 use reify_eval_core::{
     Answer, BesideBody, Builder, ClaimFailure, Cx, Declaration, Event, Hash128, Input, InputKey,
-    Kind, KindId, Outcome, OutsideFailure, Path, Produced, Ref, Step, Turn,
+    Kind, KindId, Limit, Outcome, OutsideFailure, Path, Produced, Ref, Step, Turn,
 };
 
 use crate::toy::{self, Contented, Members};
@@ -37,6 +37,15 @@ thread_local! {
     static LATE_CALLS: Counted<u64> = const { Counted::new(0) };
     /// How many times `LateDeclares::declares` panicked on this thread.
     static LATE_PANICS: Counted<u64> = const { Counted::new(0) };
+    /// How many times `StepsPanicsAtOnce::steps` panicked on this thread.
+    static STEPS_AT_ONCE_PANICS: Counted<u64> = const { Counted::new(0) };
+    /// How many times the steps of a `StepsPanicsMidway` value panicked on
+    /// this thread.
+    static STEPS_MIDWAY_PANICS: Counted<u64> = const { Counted::new(0) };
+    /// How many times `LateSteps::steps` was called on this thread.
+    static LATE_STEPS_CALLS: Counted<u64> = const { Counted::new(0) };
+    /// How many times `LateSteps::steps` panicked on this thread.
+    static LATE_STEPS_PANICS: Counted<u64> = const { Counted::new(0) };
 }
 
 /// Counts a panic in `panics`, then raises it with `message`.
@@ -537,5 +546,260 @@ fn the_debug_mode_leaves_unchecked_an_answer_whose_declarer_s_declares_panics_wh
         panicked(&LATE_PANICS),
         1,
         "the re-derivation's call of declares panicked"
+    );
+}
+
+/// The children setting the tests of `steps` set: more than the two
+/// members their nodes declare, so that a count that does not panic finds
+/// the node within it.
+const CHILDREN: u64 = 5;
+
+/// Root "node", of kind `kind`, over the members a and b, cells over
+/// constants, which it reads at binding "members"; with the children
+/// setting `CHILDREN` where `limited`.
+fn node_over_members(kind: KindId, limited: bool) -> Vec<(InputKey, Input)> {
+    let members = toy::members([
+        ("a", toy::cell_over([toy::constant(1)])),
+        ("b", toy::cell_over([toy::constant(2)])),
+    ]);
+    let mut inputs = vec![
+        toy::named("node.members", members),
+        toy::root(
+            "node",
+            Declaration::new(kind).bind("members", toy::input("node.members")),
+        ),
+    ];
+    if limited {
+        inputs.push(toy::limit(Limit::ChildrenPerNode, CHILDREN));
+    }
+    inputs
+}
+
+/// Answers the members it reads and declares them by its value, as a
+/// scope does; its `steps` panics before it gives an iterator, on every
+/// value with members, breaking O17 on purpose.
+struct StepsPanicsAtOnce;
+
+impl Kind for StepsPanicsAtOnce {
+    type Out = Members;
+    const ID: KindId = KindId("test.steps_panics_at_once");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Members> {
+        members_read(cx).await
+    }
+
+    fn content(out: &Members) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn declares(out: &Members, step: &Step) -> Option<Declaration> {
+        out.0.get(step).cloned()
+    }
+
+    fn steps(out: &Members) -> impl Iterator<Item = Step> {
+        if !out.0.is_empty() {
+            counted_panic(&STEPS_AT_ONCE_PANICS, "toy steps broke");
+        }
+        out.0.keys().cloned()
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// `StepsPanicsAtOnce`, but its `steps` gives an iterator that yields the
+/// first step and panics when asked for the second, breaking O17 on
+/// purpose.
+struct StepsPanicsMidway;
+
+impl Kind for StepsPanicsMidway {
+    type Out = Members;
+    const ID: KindId = KindId("test.steps_panics_midway");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Members> {
+        members_read(cx).await
+    }
+
+    fn content(out: &Members) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn declares(out: &Members, step: &Step) -> Option<Declaration> {
+        out.0.get(step).cloned()
+    }
+
+    fn steps(out: &Members) -> impl Iterator<Item = Step> {
+        out.0.keys().cloned().enumerate().map(|(at, step)| {
+            if at == 1 {
+                counted_panic(&STEPS_MIDWAY_PANICS, "toy steps broke midway");
+            }
+            step
+        })
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// A panic in `K`'s `steps`, with `message`, counted in `panics`, while
+/// the node's children are counted against the children setting: the node
+/// is pending in that snapshot and the next turn returns; a snapshot of
+/// the same inputs without the setting answers the stored value, which no
+/// run made again; and the node, worked out again where the setting is,
+/// meets the panic again (PROPOSED reading, #12076).
+fn a_count_of_children_meets_a_panic_in_steps_of<K: Kind>(
+    message: &str,
+    panics: &'static LocalKey<Counted<u64>>,
+) {
+    let mut core = toy::with_cell()
+        .kind::<K>()
+        .expect("distinct kinds")
+        .build();
+    let limited = core.snapshot(node_over_members(K::ID, true));
+    let node = toy::at("node");
+
+    let answer = toy::answer_alone(&mut core, &limited, &node);
+    assert_function_panicked(toy::pending(answer), BesideBody::Steps, message);
+    assert_eq!(core.turn(), Turn::Idle, "the next turn returns");
+    let first = panicked(panics);
+    assert!(first >= 1, "the count met the panic");
+
+    let unlimited = core.snapshot(node_over_members(K::ID, false));
+    let answer = toy::answer_alone(&mut core, &unlimited, &node);
+    assert_eq!(
+        toy::value_of::<Members>(answer).0.len(),
+        2,
+        "without the setting, the node answers its members"
+    );
+    assert_eq!(
+        core.counters().body_runs(K::ID),
+        1,
+        "the value the run produced stayed stored"
+    );
+
+    let answer = toy::answer_alone(&mut core, &limited, &node);
+    assert_function_panicked(toy::pending(answer), BesideBody::Steps, message);
+    assert!(
+        panicked(panics) > first,
+        "steps is called again when the node is worked out again"
+    );
+    assert_eq!(core.counters().body_runs(K::ID), 1);
+}
+
+#[test]
+fn a_steps_that_panics_under_a_children_setting_leaves_the_node_pending_and_its_stored_value_stays()
+{
+    STEPS_AT_ONCE_PANICS.with(|panics| panics.set(0));
+    STEPS_MIDWAY_PANICS.with(|panics| panics.set(0));
+    a_count_of_children_meets_a_panic_in_steps_of::<StepsPanicsAtOnce>(
+        "toy steps broke",
+        &STEPS_AT_ONCE_PANICS,
+    );
+    a_count_of_children_meets_a_panic_in_steps_of::<StepsPanicsMidway>(
+        "toy steps broke midway",
+        &STEPS_MIDWAY_PANICS,
+    );
+}
+
+/// A children setting set on an edit, with the node answered in the
+/// snapshot edited and its request left live: the node, inherited, may
+/// come out otherwise under the new setting, and its count meets the panic
+/// in `steps`. It is pending, and the next turn returns (PROPOSED reading,
+/// #12076).
+#[test]
+fn a_children_setting_set_on_an_edit_leaves_a_node_whose_steps_panics_pending() {
+    STEPS_AT_ONCE_PANICS.with(|panics| panics.set(0));
+    let mut core = toy::with_cell()
+        .kind::<StepsPanicsAtOnce>()
+        .expect("distinct kinds")
+        .build();
+    let before = core.snapshot(node_over_members(StepsPanicsAtOnce::ID, false));
+    let node = toy::at("node");
+    let (live, events) = toy::evaluate_to_idle(&mut core, &before, &[&node]);
+    assert_eq!(
+        toy::the_value::<Members>(&events, &live, &node).0.len(),
+        2,
+        "without the setting, the node answers its members"
+    );
+    assert_eq!(panicked(&STEPS_AT_ONCE_PANICS), 0, "nothing counted them");
+
+    let after = toy::edited(&before, [toy::limit(Limit::ChildrenPerNode, CHILDREN)]);
+    let answer = toy::answer_alone(&mut core, &after, &node);
+    assert_function_panicked(toy::pending(answer), BesideBody::Steps, "toy steps broke");
+    assert_eq!(core.turn(), Turn::Idle, "the next turn returns");
+    assert!(panicked(&STEPS_AT_ONCE_PANICS) >= 1);
+}
+
+/// Answers the members it reads and declares them by its value, as a
+/// scope does; its `steps` panics from its second call on this thread on,
+/// breaking O15 and O17 on purpose.
+struct LateSteps;
+
+impl Kind for LateSteps {
+    type Out = Members;
+    const ID: KindId = KindId("test.late_steps");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Members> {
+        members_read(cx).await
+    }
+
+    fn content(out: &Members) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn declares(out: &Members, step: &Step) -> Option<Declaration> {
+        out.0.get(step).cloned()
+    }
+
+    fn steps(out: &Members) -> impl Iterator<Item = Step> {
+        let calls = LATE_STEPS_CALLS.with(|calls| {
+            calls.set(calls.get() + 1);
+            calls.get()
+        });
+        if calls >= 2 {
+            counted_panic(&LATE_STEPS_PANICS, "toy steps broke on its second call");
+        }
+        out.0.keys().cloned()
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// The debug mode's re-derivation of a told answer counts its children
+/// against the setting again, and meets a panic in `steps`: it gives no
+/// verdict on that answer, and the answer told stands (PROPOSED reading,
+/// #12076).
+#[test]
+fn the_debug_mode_leaves_unchecked_a_count_of_children_whose_steps_panics_when_re_derived() {
+    LATE_STEPS_CALLS.with(|calls| calls.set(0));
+    LATE_STEPS_PANICS.with(|panics| panics.set(0));
+    let mut core = toy::with_cell()
+        .kind::<LateSteps>()
+        .expect("distinct kinds")
+        .debug_mode()
+        .build();
+    let snapshot = core.snapshot(node_over_members(LateSteps::ID, true));
+    let node = toy::at("node");
+
+    let (request, events) = toy::evaluate_to_idle(&mut core, &snapshot, &[&node]);
+    assert_eq!(
+        toy::the_value::<Members>(&events, &request, &node).0.len(),
+        2,
+        "the node is told final with its members"
+    );
+    let disagreed = toy::disagreements(&events);
+    assert!(disagreed.is_empty(), "{disagreed:?}");
+    assert_eq!(core.turn(), Turn::Idle, "the next turn returns");
+    assert_eq!(
+        panicked(&LATE_STEPS_PANICS),
+        1,
+        "the re-derivation's call of steps panicked"
     );
 }
