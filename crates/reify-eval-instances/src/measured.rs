@@ -3,19 +3,21 @@
 //! combination of numeric comparisons, or each comparison with both of its
 //! sides, under the connectives exactly as written, with no fold.
 //!
-//! A comparison's difference and whether it holds follow from its sides:
-//! whether it holds by the language's own comparison table
-//! ([`reify_expr::eval_comparison`]), so an `==` holds within its tolerance
-//! exactly as the verdict's does; and the state the whole measure implies
+//! A comparison's difference and whether it holds follow from its sides,
+//! each by the language's own rule: its difference by the language's
+//! subtraction, evaluated by [`reify_expr::eval_expr`]; whether it holds by
+//! its comparison table ([`reify_expr::eval_comparison`]), so an `==` holds
+//! within its tolerance exactly as the verdict's does; and the state the
+//! whole measure implies
 //! by the Kleene connectives ([`reify_expr::kleene`]), which is the
 //! verdict's state on the same sides. How `or` or an implication folds
 //! into a cost is each consumer's choice, so the tree keeps them.
 
-use reify_core::DimensionVector;
 use reify_eval_core::Hash128;
 use reify_eval_source::{Comparing, MeasureShape};
+use reify_expr::EvalContext;
 use reify_expr::kleene::{KBool, kleene_and, kleene_implies, kleene_not, kleene_or};
-use reify_ir::Value;
+use reify_ir::{BinOp, CompiledExpr, Value, ValueMap};
 
 use crate::content::content_of;
 
@@ -47,46 +49,20 @@ pub struct Comparison {
 }
 
 impl Comparison {
-    /// Its left side less its right: an `Int` of two `Int`s, a scalar of
-    /// the sides' dimension, a `Real` of two `Real`s; undefined where a
-    /// side is, or the sides are of different dimensions.
+    /// Its left side less its right, by the language's own subtraction
+    /// (`reify_expr`'s evaluation of `left - right`): an `Int` of two
+    /// `Int`s, undefined where that overflows; a `Real` of an `Int` and a
+    /// `Real`, or of two dimensionless sides; a scalar of the sides'
+    /// dimension; undefined where a side is, or the sides are of different
+    /// dimensions.
     pub fn difference(&self) -> Value {
-        match (&self.left, &self.right) {
-            (Value::Int(left), Value::Int(right)) => {
-                left.checked_sub(*right).map_or(Value::Undef, Value::Int)
-            }
-            (
-                Value::Scalar {
-                    si_value: left,
-                    dimension: of_left,
-                },
-                Value::Scalar {
-                    si_value: right,
-                    dimension: of_right,
-                },
-            ) if of_left == of_right => Value::Scalar {
-                si_value: left - right,
-                dimension: *of_left,
-            },
-            (Value::Scalar { dimension, .. }, other) | (other, Value::Scalar { dimension, .. })
-                if dimension.is_dimensionless() && !matches!(other, Value::Scalar { .. }) =>
-            {
-                match (self.left.as_f64(), self.right.as_f64()) {
-                    (Some(left), Some(right)) => Value::Scalar {
-                        si_value: left - right,
-                        dimension: DimensionVector::DIMENSIONLESS,
-                    },
-                    _ => Value::Undef,
-                }
-            }
-            (Value::Int(_) | Value::Real(_), Value::Int(_) | Value::Real(_)) => {
-                match (self.left.as_f64(), self.right.as_f64()) {
-                    (Some(left), Some(right)) => Value::Real(left - right),
-                    _ => Value::Undef,
-                }
-            }
-            _ => Value::Undef,
-        }
+        let subtraction = CompiledExpr::binop(
+            BinOp::Sub,
+            literal(&self.left),
+            literal(&self.right),
+            self.left.infer_type(),
+        );
+        reify_expr::eval_expr(&subtraction, &EvalContext::new(&ValueMap::new(), &[]))
     }
 
     /// Whether it holds, by the language's comparison table.
@@ -97,6 +73,12 @@ impl Comparison {
             _ => KBool::Undef,
         }
     }
+}
+
+/// `value` as an expression of the type it infers, which subtraction
+/// never reads: a side of a numeric comparison is a number or undefined.
+fn literal(value: &Value) -> CompiledExpr {
+    CompiledExpr::literal(value.clone(), value.infer_type())
 }
 
 /// One part of a measure tree as its content hashes it: a tag, and for a
@@ -137,7 +119,11 @@ impl MeasureTree {
     /// The tree of `shape`, each comparison given the next two of `sides`,
     /// its left then its right.
     fn of(shape: &MeasureShape, sides: &mut impl Iterator<Item = Value>) -> Self {
-        let mut side = || sides.next().unwrap_or(Value::Undef);
+        let mut side = || {
+            sides
+                .next()
+                .expect("`Measured::of` checked two sides per comparison of the shape")
+        };
         match shape {
             MeasureShape::Comparison { op, .. } => {
                 let left = side();
@@ -225,5 +211,190 @@ impl Measured {
             tree.hashed(&mut parts);
         }
         content_of(&parts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use reify_core::DimensionVector;
+    use reify_eval_source::Comparing;
+    use reify_expr::kleene::KBool;
+    use reify_ir::Value;
+
+    use super::{Comparison, MeasureTree};
+
+    fn comparison(op: Comparing, left: Value, right: Value) -> Comparison {
+        Comparison { op, left, right }
+    }
+
+    fn leaf(op: Comparing, left: Value, right: Value) -> MeasureTree {
+        MeasureTree::Comparison(Box::new(comparison(op, left, right)))
+    }
+
+    /// A comparison that holds, one that does not, and one with an
+    /// undefined side.
+    fn holding() -> MeasureTree {
+        leaf(Comparing::Ge, Value::length(0.005), Value::length(0.003))
+    }
+
+    fn failing() -> MeasureTree {
+        leaf(Comparing::Le, Value::length(0.005), Value::length(0.003))
+    }
+
+    fn undefined() -> MeasureTree {
+        leaf(Comparing::Lt, Value::Undef, Value::length(0.003))
+    }
+
+    fn not(operand: MeasureTree) -> MeasureTree {
+        MeasureTree::Not(Box::new(operand))
+    }
+
+    fn and(left: MeasureTree, right: MeasureTree) -> MeasureTree {
+        MeasureTree::And(Box::new(left), Box::new(right))
+    }
+
+    fn or(left: MeasureTree, right: MeasureTree) -> MeasureTree {
+        MeasureTree::Or(Box::new(left), Box::new(right))
+    }
+
+    fn implies(left: MeasureTree, right: MeasureTree) -> MeasureTree {
+        MeasureTree::Implies(Box::new(left), Box::new(right))
+    }
+
+    #[test]
+    fn each_leaf_holds_by_the_comparison_table() {
+        assert_eq!(holding().state(), KBool::True);
+        assert_eq!(failing().state(), KBool::False);
+        assert_eq!(undefined().state(), KBool::Undef);
+        let mismatched = leaf(Comparing::Lt, Value::length(0.001), Value::Real(2.0));
+        assert_eq!(
+            mismatched.state(),
+            KBool::Undef,
+            "a length against a number"
+        );
+        let within = leaf(
+            Comparing::Eq,
+            Value::length(0.001),
+            Value::length(0.001 + 1e-15),
+        );
+        assert_eq!(
+            within.state(),
+            KBool::True,
+            "an `==` holds within its tolerance"
+        );
+    }
+
+    #[test]
+    fn the_connectives_fold_by_kleene_with_an_undefined_side() {
+        for (tree, expected, what) in [
+            (not(holding()), KBool::False, "not true"),
+            (not(undefined()), KBool::Undef, "not undef"),
+            (and(failing(), undefined()), KBool::False, "false and undef"),
+            (and(holding(), undefined()), KBool::Undef, "true and undef"),
+            (or(failing(), undefined()), KBool::Undef, "false or undef"),
+            (or(undefined(), holding()), KBool::True, "undef or true"),
+            (or(failing(), failing()), KBool::False, "false or false"),
+            (
+                implies(failing(), undefined()),
+                KBool::True,
+                "false implies undef",
+            ),
+            (
+                implies(holding(), undefined()),
+                KBool::Undef,
+                "true implies undef",
+            ),
+            (
+                implies(undefined(), holding()),
+                KBool::True,
+                "undef implies true",
+            ),
+            (
+                implies(holding(), failing()),
+                KBool::False,
+                "true implies false",
+            ),
+        ] {
+            assert_eq!(tree.state(), expected, "{what}");
+        }
+    }
+
+    #[test]
+    fn the_comparisons_are_listed_in_written_order() {
+        let tree = implies(not(failing()), or(holding(), undefined()));
+        let lefts: Vec<&Value> = tree
+            .comparisons()
+            .iter()
+            .map(|comparison| &comparison.left)
+            .collect();
+        assert_eq!(
+            lefts,
+            [&Value::length(0.005), &Value::length(0.005), &Value::Undef]
+        );
+        let ops: Vec<Comparing> = tree.comparisons().iter().map(|c| c.op).collect();
+        assert_eq!(ops, [Comparing::Le, Comparing::Ge, Comparing::Lt]);
+    }
+
+    #[test]
+    fn a_difference_is_the_languages_subtraction_on_each_kind_of_side() {
+        let difference =
+            |left: Value, right: Value| comparison(Comparing::Ge, left, right).difference();
+        assert_eq!(difference(Value::Int(7), Value::Int(3)), Value::Int(4));
+        assert_eq!(
+            difference(Value::Int(i64::MIN), Value::Int(1)),
+            Value::Undef,
+            "an Int difference that overflows"
+        );
+        assert_eq!(
+            difference(Value::Int(3), Value::Real(0.5)),
+            Value::Real(2.5)
+        );
+        assert_eq!(
+            difference(Value::Real(0.5), Value::Int(3)),
+            Value::Real(-2.5)
+        );
+        assert_eq!(
+            difference(Value::Real(2.0), Value::Real(0.5)),
+            Value::Real(1.5)
+        );
+        match difference(Value::length(0.005), Value::length(0.003)) {
+            Value::Scalar {
+                si_value,
+                dimension,
+            } => {
+                assert_eq!(dimension, DimensionVector::LENGTH);
+                assert!((si_value - 0.002).abs() < 1e-15, "{si_value}");
+            }
+            other => panic!("a length, not {other:?}"),
+        }
+        assert_eq!(
+            difference(Value::length(0.005), Value::Real(1.0)),
+            Value::Undef,
+            "a length less a number"
+        );
+        let mass = Value::Scalar {
+            si_value: 1.0,
+            dimension: DimensionVector::MASS,
+        };
+        assert_eq!(
+            difference(Value::length(0.005), mass),
+            Value::Undef,
+            "sides of different dimensions"
+        );
+        let dimensionless = |si_value| Value::Scalar {
+            si_value,
+            dimension: DimensionVector::DIMENSIONLESS,
+        };
+        assert_eq!(
+            difference(dimensionless(3.0), dimensionless(1.0)),
+            Value::Real(2.0),
+            "a dimensionless difference is a Real (Invariant V)"
+        );
+        assert_eq!(
+            difference(dimensionless(3.0), Value::Int(1)),
+            Value::Real(2.0)
+        );
+        assert_eq!(difference(Value::Undef, Value::Int(1)), Value::Undef);
+        assert_eq!(difference(Value::Int(1), Value::Undef), Value::Undef);
     }
 }
