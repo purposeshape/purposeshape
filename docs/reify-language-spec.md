@@ -91,9 +91,11 @@ No implicit coercion from `Real` to `Int`. `Int` promotes to `Real` implicitly (
 "{{braces}}"            // Literal-brace escapes: {{ → {, }} → }
 ```
 
+**Backslash escapes:** the escapes are exactly `\n` (newline), `\t` (tab), `\\` (backslash), `\"` (double quote) and `\uXXXX`. `\uXXXX` takes exactly four hex digits, either case, naming a Unicode scalar value; a surrogate (`\uD800`–`\uDFFF`) is not one. Any other backslash sequence, `\{` and `\}` included, is a parse error located at the escape. Escapes decode identically whether or not the string has interpolation holes.
+
 **String interpolation:** a `{ expr }` hole evaluates the embedded Reify expression and splices its rendered text into the surrounding string. Holes may contain any Reify expression (`{2 * t}`, `{cos(theta)}`, `{a.b}`), not just simple identifiers.
 
-**Brace escapes:** `{{` and `}}` produce the literal characters `{` and `}` without opening an interpolation hole. These are distinct from the backslash escapes listed above; `\{` is **not** a valid escape.
+**Brace escapes:** `{{` and `}}` produce the literal characters `{` and `}` without opening an interpolation hole. These are distinct from the backslash escapes listed above; `\{` and `\}` are **not** valid escapes, so a literal brace is always written doubled.
 
 **Render rules (value → text):** hole contents are rendered via the `__interp_render` builtin (`interp_render` in `crates/reify-expr/src/lib.rs`), not raw `format_display` (which discards units and renders `Undef` as `"undefined"`):
 - Plain strings render bare with no surrounding quotes: `"hi"` → `hi`

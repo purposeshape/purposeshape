@@ -8,6 +8,7 @@ use reify_core::{ContentHash, ModulePath, PortDirection, SourceSpan, SpannedIden
 mod detached_unit;
 mod diag;
 mod fault_diagnosis;
+mod literals;
 mod member_list;
 mod scope;
 mod unit_exponent;
@@ -2102,16 +2103,7 @@ impl<'a> Lowering<'a> {
                 let unit = self.node_text(unit_node).to_string();
                 Some(PragmaValue::Quantity { value, unit })
             }
-            "string_literal" => {
-                let raw = self.node_text(node);
-                // Strip the surrounding quotes.
-                let s = raw
-                    .strip_prefix('"')
-                    .and_then(|s| s.strip_suffix('"'))
-                    .unwrap_or(raw)
-                    .to_string();
-                Some(PragmaValue::String(s))
-            }
+            "string_literal" => Some(PragmaValue::String(self.string_literal_value(node))),
             "bool_literal" => match self.node_text(node) {
                 "true" => Some(PragmaValue::Bool(true)),
                 "false" => Some(PragmaValue::Bool(false)),
@@ -2995,23 +2987,9 @@ impl<'a> Lowering<'a> {
                         Some(n) => n,
                         None => continue, // same rationale as the `key` arm above
                     };
-                    // Unquote the key string_literal.
-                    // Reuses the strip-quotes pattern from lower_pragma_value (~lines 1224-1231).
-                    //
-                    // NOTE: escape sequences (e.g. `"in\"take"`, `"a\nb"`) are NOT
-                    // decoded — the raw text between the outer quotes is stored as-is.
-                    // This is intentional for v1 (keys are expected to be plain
-                    // identifier-like strings with no escapes).  If/when a shared
-                    // string-literal unescape helper is introduced, both this site and
-                    // lower_pragma_value should route through it; the downstream
-                    // E_DUP_MEMBER_KEY / key-comparison work (PRD tasks β/γ) must also
-                    // handle escape-decoded vs raw equality.
-                    let raw_key = self.node_text(key_node);
-                    let key = raw_key
-                        .strip_prefix('"')
-                        .and_then(|s| s.strip_suffix('"'))
-                        .unwrap_or(raw_key)
-                        .to_string();
+                    // The key is a string_literal, decoded at the boundary exactly as a
+                    // `vs["k"]` index expression is through `lower_expr`.
+                    let key = self.string_literal_value(key_node);
                     // The override body is a specialization_body too: its members
                     // become `overrides`, and its `param = value` assignments this
                     // entry's `param_overrides` (task 3931 γ), exactly as on the
@@ -3960,13 +3938,7 @@ impl<'a> Lowering<'a> {
                 let value_node = child.child_by_field_name("value");
                 if let (Some(k), Some(v)) = (key_node, value_node) {
                     let key = self.node_text(k).to_string();
-                    let raw = self.node_text(v);
-                    // Strip outer quotes safely
-                    let value = raw
-                        .strip_prefix('"')
-                        .and_then(|s| s.strip_suffix('"'))
-                        .unwrap_or(raw)
-                        .to_string();
+                    let value = self.string_literal_value(v);
                     entries.push((key, value));
                 }
             }
@@ -4848,16 +4820,43 @@ impl<'a> Lowering<'a> {
         })
     }
 
-    fn lower_string_literal(&self, node: tree_sitter::Node) -> Option<Expr> {
+    /// Decode a string body `raw` (the text between a literal's quotes, or one
+    /// interpolated `string_chunk`) to its value through
+    /// [`literals::decode_string_body`]. `start` is the source byte offset of
+    /// `raw`'s first byte.
+    ///
+    /// Each escape outside spec §2.4 is one ParseError located on its bytes. The
+    /// returned recovery value keeps that escape verbatim, so the enclosing member
+    /// survives (INV-SF-7); every production consumer refuses a module with parse
+    /// errors, so the recovered text never evaluates.
+    fn decode_string_text(&self, raw: &str, start: usize) -> String {
+        let decoded = literals::decode_string_body(raw);
+        for escape in &decoded.invalid {
+            self.errors.push_error(
+                escape.message(),
+                SourceSpan::new(
+                    (start + escape.range.start) as u32,
+                    (start + escape.range.end) as u32,
+                ),
+            );
+        }
+        decoded.text
+    }
+
+    /// The value of a `string_literal` node: the ONE quote-strip, then
+    /// [`Self::decode_string_text`]. Error recovery can produce a node whose
+    /// quotes cannot be stripped; its whole text is then the body.
+    fn string_literal_value(&self, node: tree_sitter::Node) -> String {
         let text = self.node_text(node);
-        // Strip outer quotes safely (error recovery can produce malformed nodes)
-        let s = text
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .unwrap_or(text)
-            .to_string();
+        match text.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            Some(body) => self.decode_string_text(body, node.start_byte() + 1),
+            None => self.decode_string_text(text, node.start_byte()),
+        }
+    }
+
+    fn lower_string_literal(&self, node: tree_sitter::Node) -> Option<Expr> {
         Some(Expr {
-            kind: ExprKind::StringLiteral(s),
+            kind: ExprKind::StringLiteral(self.string_literal_value(node)),
             span: self.span(node),
         })
     }
@@ -4865,7 +4864,7 @@ impl<'a> Lowering<'a> {
     /// Lower an `interpolated_string` CST node to `ExprKind::InterpolatedString`.
     ///
     /// Walks the node's named children in source order:
-    /// - `string_chunk` → `StringPart::Literal(decode_string_escapes(raw))`.
+    /// - `string_chunk` → `StringPart::Literal(self.decode_string_text(raw, ..))`.
     /// - `interpolation` → `StringPart::Hole(lower_expr(expr_child))`.
     ///
     /// The opening and closing `"` delimiters are anonymous nodes and are skipped.
@@ -4876,7 +4875,9 @@ impl<'a> Lowering<'a> {
             match child.kind() {
                 "string_chunk" => {
                     let raw = self.node_text(child);
-                    parts.push(StringPart::Literal(decode_string_escapes(raw)));
+                    parts.push(StringPart::Literal(
+                        self.decode_string_text(raw, child.start_byte()),
+                    ));
                 }
                 "interpolation" => {
                     // The interpolation node wraps `{ expr }`.  The named child is
@@ -5509,55 +5510,6 @@ impl<'a> Lowering<'a> {
             span: self.span(node),
         })
     }
-}
-
-/// Decode escape sequences in a raw `string_chunk` token from an interpolated string.
-///
-/// Translations applied:
-/// - `\n` → newline
-/// - `\t` → tab
-/// - `\\` → backslash
-/// - `\"` → double-quote
-/// - `{{` → `{`  (doubled brace is content, not an interpolation start)
-/// - `}}` → `}`
-/// - `\X` for any other X → `X`  (lenient: drop the backslash, keep the char)
-///
-/// This is the shared unescape helper anticipated by the comment at ts_parser.rs:2174.
-/// Only brace-bearing strings reach this function; plain `string_literal` nodes
-/// are left raw by `lower_string_literal` (fast path, no braces, no decoding).
-fn decode_string_escapes(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('t') => out.push('\t'),
-                Some('\\') => out.push('\\'),
-                Some('"') => out.push('"'),
-                Some(other) => out.push(other),
-                None => {}
-            },
-            '{' => {
-                if chars.peek() == Some(&'{') {
-                    chars.next();
-                    out.push('{');
-                } else {
-                    out.push('{');
-                }
-            }
-            '}' => {
-                if chars.peek() == Some(&'}') {
-                    chars.next();
-                    out.push('}');
-                } else {
-                    out.push('}');
-                }
-            }
-            other => out.push(other),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

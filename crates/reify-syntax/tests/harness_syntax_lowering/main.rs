@@ -19,6 +19,7 @@ mod purpose_application_lowering_tests;
 mod radix_literals_lowering_tests;
 mod relate_at_auto_lowering_tests;
 mod sketch_block_lowering_tests;
+mod string_escape_lowering_tests;
 mod trait_assoc_fn_call_lowering_tests;
 mod trait_assoc_fn_member_lowering_tests;
 mod unexpected_expression_kind_lowering_tests;

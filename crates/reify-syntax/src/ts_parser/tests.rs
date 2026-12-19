@@ -1964,37 +1964,6 @@ fn two_sided_range_exclusive_upper_regression() {
     }
 }
 
-// ── Unit tests for decode_string_escapes (suggestion 2 coverage) ──────────
-
-/// An unrecognized escape sequence (e.g. `\r`, `\0`) drops the backslash
-/// and keeps only the character.  This pins the "lenient" behavior
-/// documented in the `decode_string_escapes` doc-comment.
-///
-/// Concretely: `\X` where X is not `n`, `t`, `\\`, or `"` → emit X,
-/// drop the backslash.  This is data-lossy but intentional for α.
-#[test]
-fn decode_string_escapes_unknown_escape_drops_backslash() {
-    // `\r` → 'r' (backslash dropped, character kept)
-    assert_eq!(decode_string_escapes("x\\ry"), "xry");
-    // `\0` → '0'
-    assert_eq!(decode_string_escapes("\\0z"), "0z");
-    // `\s` → 's'
-    assert_eq!(decode_string_escapes("a\\sb"), "asb");
-}
-
-/// A lone `\` at the very end of a chunk (no following character) is
-/// silently dropped — the `None => {}` branch in `decode_string_escapes`.
-///
-/// This is reachable on highly-malformed input (e.g. the external scanner
-/// consumed a lone `\` at EOF inside a string literal).  Pinning the
-/// behavior here prevents a silent regression if the semantics ever change.
-#[test]
-fn decode_string_escapes_trailing_backslash_is_silently_dropped() {
-    // A chunk ending with a lone backslash: the backslash disappears.
-    assert_eq!(decode_string_escapes("x\\"), "x");
-    assert_eq!(decode_string_escapes("\\"), "");
-}
-
 // ── Unit test for lower_interpolated_string robustness (suggestion 3) ─────
 
 /// Directly exercises `lower_interpolated_string` with a malformed empty
