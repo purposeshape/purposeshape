@@ -24,6 +24,7 @@ use common::mcp_mock::{
 };
 use reify_audit::fused_memory_client::{self, FusedMemoryClient};
 use reify_audit::jcodemunch_client::{self, JcodemunchClient};
+use reify_audit::mcp_session::McpError;
 
 /// `initialize` replies that are not an MCP `InitializeResult`, each with the
 /// label its panic message names.
@@ -251,6 +252,81 @@ fn jcodemunch_client_separates_an_answered_endpoint_from_an_unreachable_one() {
             "refused connection: expected LoadError::Http, got {other:?}"
         )),
         Ok(_) => misses.push("refused connection: ACCEPTED".to_string()),
+    }
+    assert!(misses.is_empty(), "{}", misses.join("\n"));
+}
+
+/// An endpoint that fails an `initialize` at one transport layer, started
+/// fresh for each client that dials it.
+#[derive(Clone, Copy, Debug)]
+enum FailingEndpoint {
+    /// Nothing listens: the connection is refused.
+    Refused,
+    /// Answers with a `404` status line.
+    NotFound,
+    /// Answers `200`, then breaks its body off mid-reply.
+    BrokenBody,
+}
+
+impl FailingEndpoint {
+    /// Start this endpoint, hand its URL to `connect`, then tear it down.
+    fn dial<T>(self, connect: impl FnOnce(String) -> T) -> T {
+        match self {
+            Self::Refused => connect(common::net::unreachable_mcp_url()),
+            Self::NotFound => {
+                let mock = spawn(replying(InitializeReply::Raw {
+                    status: 404,
+                    body: "not found",
+                }));
+                let outcome = connect(mock.url().to_string());
+                mock.stop();
+                outcome
+            }
+            Self::BrokenBody => connect(common::truncated_reply::spawn_truncated_reply()),
+        }
+    }
+}
+
+/// The `McpError` variant `error` is, by name, so two clients' errors can be
+/// compared without their messages.
+fn variant_name(error: &McpError) -> &'static str {
+    match error {
+        McpError::Http(_) => "Http",
+        McpError::Status(_) => "Status",
+        McpError::Body(_) => "Body",
+        McpError::Protocol(_) => "Protocol",
+    }
+}
+
+/// Both clients speak MCP through one session, so one failed handshake must
+/// come out as one `McpError` variant whichever client dialled it. Before the
+/// shared session, `FusedMemoryClient` folded a refused connection, a non-2xx
+/// status and a broken-off body alike into one `Http` variant, while
+/// `JcodemunchClient` told the three apart.
+#[test]
+fn both_clients_classify_a_failed_handshake_the_same_way() {
+    let cases = [
+        (FailingEndpoint::Refused, "Http"),
+        (FailingEndpoint::NotFound, "Status"),
+        (FailingEndpoint::BrokenBody, "Body"),
+    ];
+    let mut misses = Vec::new();
+    for (endpoint, expected) in cases {
+        match endpoint.dial(JcodemunchClient::new) {
+            Err(error) if variant_name(&error) == expected => {}
+            Err(other) => misses.push(format!(
+                "JcodemunchClient, {endpoint:?}: expected McpError::{expected}, got {other:?}"
+            )),
+            Ok(_) => misses.push(format!("JcodemunchClient, {endpoint:?}: ACCEPTED")),
+        }
+        match endpoint.dial(FusedMemoryClient::new) {
+            Err(fused_memory_client::LoadError::Mcp(e)) if variant_name(&e) == expected => {}
+            Err(other) => misses.push(format!(
+                "FusedMemoryClient, {endpoint:?}: expected LoadError::Mcp(McpError::{expected}), \
+                 got {other:?}"
+            )),
+            Ok(_) => misses.push(format!("FusedMemoryClient, {endpoint:?}: ACCEPTED")),
+        }
     }
     assert!(misses.is_empty(), "{}", misses.join("\n"));
 }
