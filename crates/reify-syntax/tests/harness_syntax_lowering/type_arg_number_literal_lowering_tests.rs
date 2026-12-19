@@ -7,10 +7,10 @@
 //! means in an integer slot:
 //!
 //! * `_` separators are value-faithful: `1_000` lowers to `IntegerLiteral(1000)`.
-//! * A fractional or exponent form (`2.5`, `1e2`) and a value above `u32::MAX`
-//!   are refused with a parse error located at the literal, and the refused
-//!   argument is left out of the list. None of them lowers to a placeholder
-//!   `IntegerLiteral(0)`.
+//! * A fractional or exponent form (`2.5`, `2.0`, `1e2`) and a value above
+//!   `u32::MAX` are refused with a parse error located at the literal, and the
+//!   refused argument is left out of the list. None of them lowers to a
+//!   placeholder `IntegerLiteral(0)`.
 //!
 //! The tests drive only the public `reify_syntax::parse` seam.
 
@@ -121,12 +121,31 @@ fn exponent_type_arg_is_refused() {
     assert_no_integer_literal(&args, 100);
 }
 
-/// A value one above `u32::MAX` is refused rather than zeroed.
+/// A fractional form is refused even when its value is integral: `2.0` is
+/// neither zeroed nor converted to 2.
+#[test]
+fn integral_fraction_type_arg_is_refused() {
+    let src = "fn f() -> Matrix<2.0, 3, Real> { 0 }";
+    let (errors, args) = parse_return_type_args(src);
+    assert_one_error_at_literal(src, &errors, "2.0");
+    assert_no_integer_literal(&args, 0);
+    assert_no_integer_literal(&args, 2);
+}
+
+/// A value one above `u32::MAX` is refused rather than zeroed, and the
+/// diagnosis is the out-of-range one: it names the limit `4294967295`, which
+/// the refusal of a non-integer literal does not.
 #[test]
 fn out_of_range_type_arg_is_refused() {
     let src = "fn f() -> Matrix<4294967296, 3, Real> { 0 }";
     let (errors, args) = parse_return_type_args(src);
     assert_one_error_at_literal(src, &errors, "4294967296");
+    assert!(
+        errors[0].message.contains(&u32::MAX.to_string()),
+        "an out-of-range literal's error must name the limit {}, got {:?}",
+        u32::MAX,
+        errors[0].message
+    );
     assert_no_integer_literal(&args, 0);
 }
 

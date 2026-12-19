@@ -1340,9 +1340,10 @@ impl<'a> Lowering<'a> {
     ///   `TypeExprKind::Named` (or a deeper structure) via `lower_type_expr_node`.
     /// - A `number_literal` node, used by parametric `Tensor<r,n,q>` and
     ///   `Matrix<m,n,q>` syntax. Lowered to `TypeExprKind::IntegerLiteral`;
-    ///   `_` digit separators are stripped (`1_000` is 1000). A literal that is
-    ///   not a whole number within `u32` (`2.5`, `1e2`, `4294967296`) is refused
-    ///   with a parse error at the literal and left out of the list. Type
+    ///   `_` digit separators are stripped (`1_000` is 1000). A literal not
+    ///   written in whole decimal digits (`2.5`, `2.0`, `1e2`) or above
+    ///   `u32::MAX` (`4294967296`) is refused with a parse error at the literal
+    ///   and left out of the list. Type
     ///   resolution diagnoses the variant when it appears in a non-Tensor/Matrix
     ///   slot.
     fn lower_type_args_from_node(&self, node: tree_sitter::Node) -> Vec<TypeExpr> {
