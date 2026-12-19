@@ -31,7 +31,7 @@ use reify_ir::Value;
 
 use crate::before_trial::{self, OwnProblem, OwnUnknown, Presence, ReadFailed};
 use crate::cell_result::CellResult;
-use crate::constraint_name::{PlaceName, TermCause, TermName, TermValue, UnknownName};
+use crate::constraint_name::{PlaceName, TermName, TermValue, UnknownName};
 use crate::content::content_of;
 use crate::core_seam::{self, Read};
 use crate::decision::{Decision, Supposed};
@@ -585,26 +585,10 @@ async fn term_probed(cx: &Cx) -> Result<TermProbeAnswer, ReadFailed> {
                     Reading::Structure(_) => None,
                 })
                 .collect(),
-            total: cell_value(total),
+            total: trial_walk::term_value(total),
         });
     }
     Ok(TermProbeAnswer { trials })
-}
-
-/// What a read of a cell gave, as a term's value is shown.
-fn cell_value(read: Read<CellResult>) -> TermValue {
-    match read {
-        Read::Value(cell) => match &cell.undefined {
-            None => TermValue::Value(cell.value.clone()),
-            Some(undefined) => TermValue::Undefined {
-                class: undefined.class(),
-                cause: TermCause(undefined.cause().clone()),
-            },
-        },
-        Read::Absent => TermValue::Absent,
-        Read::PresenceUndetermined(class) => TermValue::PresenceUndetermined(class),
-        Read::Failed => TermValue::Failed,
-    }
 }
 
 #[cfg(test)]
