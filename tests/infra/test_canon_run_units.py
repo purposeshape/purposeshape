@@ -660,7 +660,8 @@ class BoundRoute(CliCase):
         record_out_dir(self.target, "x", os.path.join(self.target, "debug/build/x/out"))
         call = self.one_call(self.bound("cargo", "build"))
         self.assertEqual(call["argv"], [self.fake_cargo, "build"])
-        self.assertEqual(canon_run.parse_active(call["env"]["REIFY_CANON_ACTIVE"]).supervisor.mode, canon_run.Mode.CANON)
+        supervisor = canon_run.parse_active(call["env"]["REIFY_CANON_ACTIVE"]).supervisor
+        self.assertEqual(supervisor.mode, canon_run.Mode.CANON)
         [row] = journal_rows(self.target)
         self.assertEqual(row["mode"], "canon")
 

@@ -48,6 +48,7 @@ EXIT_NOT_FOUND = 127
 EXIT_USAGE = 2
 USAGE = "usage: canon_run.py status | exec -- <command> [args...] | cargo [args...]"
 REBUILD_FIX = "delete the build directory to rebuild it at the real path"
+MIXED_ROOTS_FIX = "delete the build directory: it holds build outputs from more than one root"
 TRAMPOLINE_MARKER = b"reify-canon-trampoline"
 RESTORE_POLL_MS = 5
 STARTUP_IGNORED = (signal.SIGPIPE, signal.SIGXFSZ)  # CPython sets both to SIG_IGN at startup
@@ -472,12 +473,42 @@ def decide_mode(
     return Decision(Mode.CANON, f"fresh on an enabled host; {reach.reason}", reach.route)
 
 
+def recorded_root_conflict(state: BuildDirState, canon: str, tree: Tree) -> str:
+    """Empty when cargo's recorded build-script OUT_DIRs agree with the stamp, else why not.
+
+    Unstamped, a run recorded under CANON and outside the tree contradicts it; stamped
+    for CANON, a run recorded outside CANON does. Any other stamp is C1's own row.
+    """
+    if state.stamp is None:
+        claim, side = "unstamped", f"under CANON {canon}"
+        conflicts = [d for d in state.recorded_out_dirs if is_inside(d, canon) and not tree.contains(d)]
+    elif state.stamp == canon:
+        claim, side = f"stamped for CANON {canon}", "outside it"
+        conflicts = [d for d in state.recorded_out_dirs if not is_inside(d, canon)]
+    else:
+        return ""
+    if not conflicts:
+        return ""
+    return (
+        f"{claim}, but cargo recorded {len(conflicts)} build-script run(s) {side},"
+        f" first {conflicts[0]!r}; {MIXED_ROOTS_FIX}"
+    )
+
+
 def build_dir_decision(
     tree: Tree, build_dir: Path, canon: str, host_enabled: Callable[[], bool], mountinfo: Callable[[], str]
 ) -> Decision:
+    """C1 for the build directory status, exec and cargo all run.
+
+    The stamp is first corroborated by cargo's root-output records, before C1's table is
+    read, so a directory built at two roots is refused with no host read and no probe.
+    """
     if not tree.contains(build_dir):
         return Decision(Mode.REAL_PATH, f"build directory {build_dir} is outside the tree")
     state = read_build_dir_state(build_dir)
+    conflict = recorded_root_conflict(state, canon, tree)
+    if conflict:
+        return Decision(Mode.REFUSED, conflict)
     return decide_mode(state, canon, host_enabled, reachability_of(canon, tree, mountinfo))
 
 
