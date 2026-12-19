@@ -1507,9 +1507,9 @@ fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-/// Mint a datum direction or normal for the constructors that read it from an
-/// operand (`make_plane`, `make_axis`). `None` for a degenerate or non-finite
-/// vector, which each caller maps to the family's `Value::Undef`. The datum
+/// Mint a datum direction or normal for the constructors whose direction is
+/// fixed by the builtin (`make_plane`, `make_axis`). `None` for a degenerate or
+/// non-finite vector, which each caller maps to the family's `Value::Undef`. The datum
 /// constructors that DERIVE a direction from their operands take it from their
 /// classifier instead (see [`derived_direction`]).
 fn direction_value(v: [f64; 3]) -> Option<Value> {
@@ -2252,6 +2252,13 @@ fn classify_affine_map_args(args: &[Value]) -> Result<([[f64; 3]; 3], [f64; 3]),
 /// failure to a dimension problem. Concretely: only emit when the decomposition
 /// SUCCEEDS and the recovered dimension differs from the admitted one.
 ///
+/// One exception: η's datum arms that DERIVE a direction (`midplane`,
+/// `axis_through`, `plane_through`, `frame_at`) also speak when that derived
+/// direction is degenerate (`DatumFault::Degenerate`, coded
+/// `DegenerateDirection`). The degeneracy is judged only after every operand's
+/// dimension, so a dimension fault is still the one blamed when both apply; see
+/// [`datum_fault_diagnostic`] for how it is rendered.
+///
 /// Severity is split by fault class, and the split is deliberate:
 ///
 /// - The `affine_scale` arms are `Warning`, mirroring the existing degenerate-scale
@@ -2282,7 +2289,9 @@ fn classify_affine_map_args(args: &[Value]) -> Result<([[f64; 3]; 3], [f64; 3]),
 /// `Severity::Error` runtime dimension rejection of a positional argument). The
 /// `angular` half reaches it through `orientation::rotation_vector_dimension_error`,
 /// the shared constructor it splits with `orientation::diagnose`'s `orient_exp`
-/// arm, so the code cannot drift between those two either.
+/// arm, so the code cannot drift between those two either. The η degeneracy
+/// exception above is not a dimension fault and carries the pre-existing
+/// `DegenerateDirection` code instead, the one the `dir` builtin uses.
 ///
 /// The convergence an earlier revision of this comment DEFERRED — waiting on a
 /// `DiagnosticCode::ArgDimensionMismatch` that
@@ -2513,8 +2522,8 @@ pub fn diagnose(name: &str, args: &[Value]) -> Option<reify_core::Diagnostic> {
 /// The ONE place η's five arms turn a [`DatumFault`] into a `Diagnostic`, so
 /// severity, code and wording are chosen once rather than five times.
 ///
-/// `NotLength` is the only fault that speaks, and it speaks with the message
-/// MINTED by the shared owner — Contract C1 invariant (i): the wording is
+/// `NotLength` speaks with the message MINTED by the shared owner — Contract
+/// C1 invariant (i): the wording is
 /// produced only by `ArgRejection::message`, so there is no hand-rolled
 /// rejection string here to fork. `Severity::Error` plus the pre-existing
 /// `DimensionedArgRejected` code is ruling A7: one rejection REASON gets one
