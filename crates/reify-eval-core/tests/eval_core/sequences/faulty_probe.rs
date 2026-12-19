@@ -7,25 +7,24 @@
 
 use std::marker::PhantomData;
 
-use reify_eval_core::{Cx, Kind, KindId, Outcome, Produced};
-
 use super::case::{Case, HostEvent, Then};
 use super::design::*;
+use super::faulty_logs::{Fault, FaultyProbe};
 use super::generator::gate_cases;
 use super::mismatch::MismatchKind;
 use super::session::{check, core_with_probe, toy_core};
-use crate::probe::{Log, Probe, Saw, Sight};
+use crate::probe::{Log, Saw, Sight};
 
 /// A wrong rule for a probe's flag: what it reports for a read that gave
 /// `sight` and depended as `depended` says.
-trait Fault: 'static {
+trait FlagRule: 'static {
     fn depended(sight: &Sight, depended: bool) -> bool;
 }
 
 /// Every read is reported independent.
 struct NeverDepended;
 
-impl Fault for NeverDepended {
+impl FlagRule for NeverDepended {
     fn depended(_: &Sight, _: bool) -> bool {
         false
     }
@@ -34,7 +33,7 @@ impl Fault for NeverDepended {
 /// Every read is reported dependent.
 struct AlwaysDepended;
 
-impl Fault for AlwaysDepended {
+impl FlagRule for AlwaysDepended {
     fn depended(_: &Sight, _: bool) -> bool {
         true
     }
@@ -43,7 +42,7 @@ impl Fault for AlwaysDepended {
 /// A read that gave a failure is reported independent.
 struct FailuresNotDepended;
 
-impl Fault for FailuresNotDepended {
+impl FlagRule for FailuresNotDepended {
     fn depended(sight: &Sight, depended: bool) -> bool {
         depended && !matches!(sight, Sight::Failed(_))
     }
@@ -52,44 +51,31 @@ impl Fault for FailuresNotDepended {
 /// A read that gave absent is reported independent.
 struct AbsentNotDepended;
 
-impl Fault for AbsentNotDepended {
+impl FlagRule for AbsentNotDepended {
     fn depended(sight: &Sight, depended: bool) -> bool {
         depended && *sight != Sight::Absent
     }
 }
 
-/// The probe, each flag of its log, an inner probe's included, reported
-/// by the fault `F`.
-struct FaultyProbe<F>(PhantomData<fn() -> F>);
+/// The fault that reports each flag of the probe's log, an inner probe's
+/// included, by the rule `R`.
+struct Flagged<R>(PhantomData<fn() -> R>);
 
-impl<F: Fault> Kind for FaultyProbe<F> {
-    type Out = Log;
-    const ID: KindId = Probe::ID;
-    const VERSION: u32 = Probe::VERSION;
-
-    async fn run(cx: &Cx) -> Produced<Log> {
-        match <Probe as Kind>::run(cx).await {
-            Produced::Deterministic(Outcome::Value(log)) => {
-                Produced::Deterministic(Outcome::of(misreported::<F>(&log)))
-            }
-            honest => honest,
-        }
-    }
-
-    fn size(_out: &Self::Out) -> u64 {
-        1
+impl<R: FlagRule> Fault for Flagged<R> {
+    fn misreport(log: &Log) -> Log {
+        misreported::<R>(log)
     }
 }
 
-/// `log` with each flag reported by `F`.
-fn misreported<F: Fault>(log: &Log) -> Log {
+/// `log` with each flag reported by `R`.
+fn misreported<R: FlagRule>(log: &Log) -> Log {
     let saw = |saw: &Saw| {
         let sight = match &saw.sight {
-            Sight::Log(inner) => Sight::Log(misreported::<F>(inner)),
+            Sight::Log(inner) => Sight::Log(misreported::<R>(inner)),
             other => other.clone(),
         };
         Saw {
-            depended: F::depended(&sight, saw.depended),
+            depended: R::depended(&sight, saw.depended),
             sight,
         }
     };
@@ -150,18 +136,18 @@ fn probe_case() -> Case {
     }
 }
 
-/// Which check reports the probe with the fault `F` on `case`, if any, on
-/// the core under test with that probe in the honest one's place: the only
-/// core that registers it, so no other test sees it, and one that differs
-/// from the honest core in that kind alone.
-fn caught_by<F: Fault>(case: &Case) -> Option<MismatchKind> {
-    let faulty = check(case, &core_with_probe::<FaultyProbe<F>>);
+/// Which check reports the probe with the flag rule `R` on `case`, if any,
+/// on the core under test with that probe in the honest one's place: the
+/// only core that registers it, so no other test sees it, and one that
+/// differs from the honest core in that kind alone.
+fn caught_by<R: FlagRule>(case: &Case) -> Option<MismatchKind> {
+    let faulty = check(case, &core_with_probe::<FaultyProbe<Flagged<R>>>);
     faulty.err().map(|mismatch| mismatch.kind())
 }
 
-/// Whether check 1 reports the probe with the fault `F` on `case`.
-fn caught<F: Fault>(case: &Case) -> bool {
-    caught_by::<F>(case) == Some(MismatchKind::Reference)
+/// Whether check 1 reports the probe with the flag rule `R` on `case`.
+fn caught<R: FlagRule>(case: &Case) -> bool {
+    caught_by::<R>(case) == Some(MismatchKind::Reference)
 }
 
 /// `caught` instantiated at one fault.
