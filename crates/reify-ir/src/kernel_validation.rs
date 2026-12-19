@@ -471,6 +471,7 @@ fn value_variant_name(v: &Value) -> &'static str {
         Value::AffineMap { .. } => "AffineMap",
         Value::Selector { .. } => "Selector",
         Value::Feature { .. } => "Feature",
+        Value::Geometry { .. } => "Geometry",
         Value::Undef => "Undef",
         #[allow(unreachable_patterns)]
         _ => "value",
