@@ -21,6 +21,9 @@
 //!   origin and the entity it pulls compiles after that entity (so treats it as
 //!   declared above), and the entity sees the fn's signature stub, so omitting
 //!   a template-dependent default of that fn draws `FnDefaultNotYetAvailable`.
+//! * **Purpose-nested structures are scheduled like top-level ones**, ranked
+//!   at their position inside the purpose and compiled at their purpose's
+//!   ambient-default scope; a purpose yields no step of its own.
 //! * **`CompiledModule::templates` keeps declaration order**:
 //!   [`PassSchedule::restore_declaration_order`] undoes the compile order.
 
@@ -36,10 +39,11 @@ use crate::types::{EntityKind, TopologyTemplate};
 
 /// One step of the unified pass.
 pub(crate) enum PassStep<'a> {
-    /// A declaration that is not a structure or occurrence, at its source
-    /// position.
+    /// A declaration that is not a structure, occurrence or purpose, at its
+    /// source position.
     Declaration(&'a Declaration),
-    /// A first-defined structure or occurrence, in dependency-aware order.
+    /// A first-defined structure or occurrence, top-level or purpose-nested,
+    /// in dependency-aware order.
     Entity(ScheduledEntity<'a>),
 }
 
@@ -47,6 +51,9 @@ pub(crate) enum PassStep<'a> {
 #[derive(Clone, Copy)]
 pub(crate) struct ScheduledEntity<'a> {
     def: EntityDef<'a>,
+    /// The enclosing purpose, for a purpose-nested structure: the scope its
+    /// ambient defaults resolve at. `None` at file scope.
+    purpose: Option<&'a str>,
 }
 
 #[derive(Clone, Copy)]
@@ -56,13 +63,37 @@ enum EntityDef<'a> {
 }
 
 impl<'a> ScheduledEntity<'a> {
-    fn of(decl: &'a Declaration) -> Option<Self> {
-        let def = match decl {
-            Declaration::Structure(s) => EntityDef::Structure(s),
-            Declaration::Occurrence(o) => EntityDef::Occurrence(o),
-            _ => return None,
-        };
-        Some(ScheduledEntity { def })
+    /// The entities `decl` defines, in source order: itself for a structure or
+    /// occurrence, its nested structures for a purpose.
+    fn defined_by(decl: &'a Declaration) -> Vec<Self> {
+        let top_level = |def| ScheduledEntity { def, purpose: None };
+        match decl {
+            Declaration::Structure(s) => vec![top_level(EntityDef::Structure(s))],
+            Declaration::Occurrence(o) => vec![top_level(EntityDef::Occurrence(o))],
+            // SINGLE-LEVEL ASSUMPTION: the grammar allows `structure_definition`
+            // only one level under `purpose_member` (purpose-within-purpose
+            // nesting is not in the grammar), so `p.name` is the purpose a
+            // nested structure's ambient defaults resolve at (DD6
+            // innermost-wins, task 4639). If deeper nesting were ever added,
+            // `p.name` would only be the immediately-enclosing purpose and a
+            // structure two levels deep would resolve at the wrong scope. This
+            // is the invariant's owner; keep it in sync with grammar.js.
+            Declaration::Purpose(p) => p
+                .structures
+                .iter()
+                .map(|s| ScheduledEntity {
+                    def: EntityDef::Structure(s),
+                    purpose: Some(p.name.as_str()),
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The enclosing purpose of a purpose-nested structure; `None` at file
+    /// scope.
+    pub(crate) fn purpose(&self) -> Option<&'a str> {
+        self.purpose
     }
 
     pub(crate) fn name(&self) -> &'a str {
@@ -115,31 +146,32 @@ impl<'a> PassSchedule<'a> {
         declarations: &'a [Declaration],
         is_first_def: impl Fn(&str, SourceSpan) -> bool,
     ) -> Self {
-        // The first-defined local entities, in source order: index = rank.
+        // The first-defined local entities, top-level and purpose-nested, in
+        // source order: index = rank.
         let mut entities: Vec<ScheduledEntity<'a>> = Vec::new();
-        // Per declaration, the entity it defines, if scheduled.
-        let mut entity_of_decl: Vec<Option<usize>> = Vec::with_capacity(declarations.len());
-        // Every template the pass compiles, by name, in declaration order —
-        // purpose-nested structures included, which the pass still compiles at
-        // their purpose's position.
+        // The source-order slots the walk visits: an entity's index, or a
+        // passthrough declaration.
+        let mut slots: Vec<Slot<'a>> = Vec::with_capacity(declarations.len());
+        // Every template the pass compiles, by name, in declaration order.
         let mut declaration_rank: HashMap<&'a str, usize> = HashMap::new();
         for decl in declarations {
-            let scheduled = ScheduledEntity::of(decl).filter(|e| is_first_def(e.name(), e.span()));
-            entity_of_decl.push(scheduled.map(|e| {
-                let next = declaration_rank.len();
-                declaration_rank.entry(e.name()).or_insert(next);
-                entities.push(e);
-                entities.len() - 1
-            }));
-            if let Declaration::Purpose(p) = decl {
-                for s in p
-                    .structures
-                    .iter()
-                    .filter(|s| is_first_def(&s.name, s.span))
-                {
-                    let next = declaration_rank.len();
-                    declaration_rank.entry(&s.name).or_insert(next);
+            if matches!(
+                decl,
+                Declaration::Structure(_) | Declaration::Occurrence(_) | Declaration::Purpose(_)
+            ) {
+                // A duplicate definition is skipped; a purpose yields no step
+                // (its defaults are collected before the pass, and the purpose
+                // itself is compiled after it, by `phase_purposes`).
+                for e in ScheduledEntity::defined_by(decl) {
+                    if is_first_def(e.name(), e.span()) {
+                        let next = declaration_rank.len();
+                        declaration_rank.entry(e.name()).or_insert(next);
+                        slots.push(Slot::Entity(entities.len()));
+                        entities.push(e);
+                    }
                 }
+            } else {
+                slots.push(Slot::Declaration(decl));
             }
         }
 
@@ -160,12 +192,10 @@ impl<'a> PassSchedule<'a> {
             state: vec![VisitState::Unvisited; entities.len()],
             steps: Vec::with_capacity(declarations.len()),
         };
-        for (decl, entity) in declarations.iter().zip(entity_of_decl) {
-            match (entity, decl) {
-                (Some(e), _) => walk.visit(e),
-                // A duplicate definition: skipped.
-                (None, Declaration::Structure(_) | Declaration::Occurrence(_)) => {}
-                (None, _) => walk.steps.push(PassStep::Declaration(decl)),
+        for slot in slots {
+            match slot {
+                Slot::Entity(e) => walk.visit(e),
+                Slot::Declaration(decl) => walk.steps.push(PassStep::Declaration(decl)),
             }
         }
 
@@ -212,6 +242,12 @@ fn local_sub_targets(members: &[MemberDecl], entity_index: &HashMap<&str, usize>
         }
     });
     targets
+}
+
+/// One source-order position of the walk.
+enum Slot<'a> {
+    Entity(usize),
+    Declaration(&'a Declaration),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

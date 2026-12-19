@@ -259,6 +259,19 @@ purpose Explore() {
     let parsed = parse(source);
     let schedule = PassSchedule::build(&parsed.declarations, |_, _| true);
     assert_eq!(labels(&schedule), ["entity Inner", "entity Fwd"]);
+    let purposes: Vec<(&str, Option<&str>)> = schedule
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            PassStep::Entity(e) => Some((e.name(), e.purpose())),
+            PassStep::Declaration(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        purposes,
+        [("Inner", Some("Explore")), ("Fwd", None)],
+        "a purpose-nested structure carries its purpose; a top-level one none",
+    );
 }
 
 // (12)

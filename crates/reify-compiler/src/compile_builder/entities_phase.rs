@@ -267,7 +267,10 @@ pub(crate) fn phase_entities(
                     &constraint_def_registry,
                     &ctx.unit_registry,
                     &ambient_defaults,
-                    None, // file scope
+                    // task 4639: a purpose-nested structure resolves its
+                    // ambient defaults at its purpose (DD6 innermost-wins);
+                    // `None` is file scope.
+                    entity.purpose(),
                     &mut ctx.pending_bound_checks,
                     &mut ctx.pending_auto_resolutions,
                     &mut ctx.pending_sub_override_autos,
@@ -374,47 +377,9 @@ pub(crate) fn phase_entities(
             reify_ast::Declaration::Field(_) => {
                 // Already compiled by fields_phase::phase_fields.
             }
-            reify_ast::Declaration::Purpose(p) => {
-                // task 4639: compile structure definitions nested inside this
-                // purpose body as first-class entity templates. Pass
-                // `Some(p.name)` so `AmbientDefaults::synthesize_param_defaults`
-                // calls `AmbientDefaults::resolve(type_name, Some(purpose))`
-                // — the DD6 innermost-wins resolver picks the purpose-level
-                // ambient default over any file-level default (step-8).
-                //
-                // SINGLE-LEVEL ASSUMPTION: the grammar currently allows
-                // `structure_definition` only one level under `purpose_member`
-                // (purpose-within-purpose nesting is not in the grammar).  If
-                // deep nesting were ever added, `p.name` would only be the
-                // immediately-enclosing purpose, and a structure two levels
-                // deep would resolve at the wrong scope.  This arm is the
-                // invariant owner; keep it in sync with grammar.js if the
-                // nesting depth ever changes.
-                for s in &p.structures {
-                    if ctx.is_first_entity_def(&s.name, s.span) {
-                        compile_entity_decl(
-                            EntityDefRef::from(s),
-                            EntityKind::Structure,
-                            &ctx.resolution_enums,
-                            CallTable::with_pending(&resolution_functions, &pending),
-                            &trait_registry,
-                            &rctx,
-                            &field_registry,
-                            &constraint_def_registry,
-                            &ctx.unit_registry,
-                            &ambient_defaults,
-                            Some(p.name.as_str()), // innermost-wins: resolve at purpose scope
-                            &mut ctx.pending_bound_checks,
-                            &mut ctx.pending_auto_resolutions,
-                            &mut ctx.pending_sub_override_autos,
-                            &mut ctx.pending_connect_auto_params,
-                            &mut ctx.diagnostics,
-                            &mut ctx.templates,
-                            &mut rejected_param_defaults,
-                            &prelude_registries,
-                        );
-                    }
-                }
+            reify_ast::Declaration::Purpose(_) => {
+                // Its nested structures are `PassStep::Entity` steps, in
+                // `pass_schedule`'s order; the purpose itself yields no step.
             }
             reify_ast::Declaration::Constraint(_) => {
                 // Already compiled by defs_phase::phase_constraint_defs; annotation/pragma validation ran there too.
@@ -853,8 +818,8 @@ fn compile_joint_self_check(
 /// `ctx.trait_defs`, `ctx.fields`, and `ctx.constraint_defs` (via the
 /// phase-local registries) that would conflict with an exclusive borrow of
 /// the whole ctx. The first-def guard (`ctx.is_first_entity_def`) is
-/// evaluated at the call site in `phase_entities` before invoking this
-/// function.
+/// evaluated when `phase_entities` builds its `PassSchedule`, which schedules
+/// first definitions only.
 #[allow(clippy::too_many_arguments)]
 fn compile_entity_decl(
     entity_ref: EntityDefRef<'_>,
