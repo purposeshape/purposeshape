@@ -82,6 +82,54 @@ pub(crate) fn check_trait_arg_conformance(
     walk_param_against_arg(&cell.cell_type, compiled_arg, &mut ctx);
 }
 
+/// Whether `name` is an externally settable member of `template`: a value cell
+/// named `name` whose kind is `Param` or `Auto { .. }` (strict `auto` and
+/// `auto(free)` alike, since the match is on the variant, not on `free`).
+///
+/// This is the WIDE view (a) of the structure-ctor by-name binder in
+/// `expr.rs`, and it is wide on purpose. It is used only to SUPPRESS
+/// [`ctor_unknown_field_error`], so over-inclusion can only keep that
+/// diagnostic silent; it can never make it assert a falsehood. Every ambiguous
+/// `Auto` cell is included, so neither `priv param x : T = auto` nor an auto
+/// let can produce a false "has no parameter with that name" — the one failure
+/// mode an unknown-field diagnostic must never have. This is the same predicate
+/// `connect.rs` and `traits.rs` use.
+///
+/// Callers evaluate it LAZILY, only for a named argument that already failed
+/// to bind, rather than materializing a settable-member `Vec`: a hoisted view
+/// would allocate on every well-formed ctor call to serve a lookup that almost
+/// never happens. The scan is O(cells) against an O(cells) `Vec` build plus an
+/// O(cells) `contains`, so the lazy form is never slower even when it fires.
+pub(crate) fn is_settable_ctor_member(template: &TopologyTemplate, name: &str) -> bool {
+    template.value_cells.iter().any(|vc| {
+        vc.id.member == name && matches!(vc.kind, ValueCellKind::Param | ValueCellKind::Auto { .. })
+    })
+}
+
+/// Build the `E_CTOR_UNKNOWN_FIELD` diagnostic for a named argument `arg_name`
+/// that names no externally settable member (see [`is_settable_ctor_member`])
+/// of the constructed structure `ctor_name`, labelled at the argument's `span`.
+///
+/// Severity is [`CTOR_FIELD_CONFORMANCE_SEVERITY`]. One builder serves every
+/// construction surface, so the message shape spec §4.9 defines for
+/// `CtorUnknownField` lives in one place.
+pub(crate) fn ctor_unknown_field_error(
+    arg_name: &str,
+    ctor_name: &str,
+    span: SourceSpan,
+) -> Diagnostic {
+    diag_at(
+        CTOR_FIELD_CONFORMANCE_SEVERITY,
+        format!(
+            "E_CTOR_UNKNOWN_FIELD: unknown named argument '{}' \
+             in call to '{}'; '{}' has no parameter with that name",
+            arg_name, ctor_name, ctor_name
+        ),
+    )
+    .with_code(DiagnosticCode::CtorUnknownField)
+    .with_label(DiagnosticLabel::new(span, "unknown named argument"))
+}
+
 /// Verify that a compiled function-call argument conforms to a declared function
 /// parameter type when that type is `Type::TraitObject(trait_name)` or a wrapper
 /// thereof (`Type::Option(...)`, `Type::List(...)`, `Type::Set(...)`,

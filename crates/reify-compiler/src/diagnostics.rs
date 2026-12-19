@@ -123,6 +123,28 @@ pub(crate) fn check_duplicate_member_keys(
     diagnostics
 }
 
+/// Whether two diagnostics are equal in every field, and are therefore
+/// indistinguishable to an author and to any downstream consumer.
+///
+/// `Diagnostic` is `#[non_exhaustive]`, so a downstream crate cannot destructure
+/// it exhaustively and the compiler will not flag this function when a field is
+/// added in `reify-core`: a new field must be added to the comparison by hand.
+/// Fields are compared directly rather than through a formatted key —
+/// `Severity`, `DiagnosticCode` and `SourceSpan` already derive `PartialEq`, and
+/// `DiagnosticLabel`, which derives only `Debug, Clone`, is compared pairwise on
+/// its two fields.
+pub(crate) fn same_diagnostic(a: &Diagnostic, b: &Diagnostic) -> bool {
+    a.severity == b.severity
+        && a.message == b.message
+        && a.code == b.code
+        && a.candidates == b.candidates
+        && a.labels.len() == b.labels.len()
+        && a.labels
+            .iter()
+            .zip(b.labels.iter())
+            .all(|(x, y)| x.span == y.span && x.message == y.message)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

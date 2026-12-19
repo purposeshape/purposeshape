@@ -82,6 +82,7 @@ use crate::connect::{
     ConnectAccumulator, ConnectContext, ConnectInput, EndpointCheck, PendingConnectAutoParam,
     chain_hops, check_connect_endpoints, compile_connection,
 };
+use crate::diagnostics::same_diagnostic;
 use crate::entity::expand_constraint_inst;
 use crate::expr::compile_expr;
 use crate::guards::compile_per_decl_constraint_guard;
@@ -358,7 +359,7 @@ fn resolve_count_cell_literal(
 ///
 /// Invariant: **one `forall` declaration reports each distinct diagnostic at
 /// most once**, where two diagnostics are the same when every field compares
-/// equal — see [`fields_equal`]. First occurrence wins, so the retained order is
+/// equal — see [`same_diagnostic`]. First occurrence wins, so the retained order is
 /// emission order minus the repeats.
 ///
 /// Nothing an author or a downstream consumer can distinguish is lost: the
@@ -414,35 +415,13 @@ impl<'a> ForallDiagnosticSink<'a> {
         for diag in self.scratch.drain(..) {
             let already_reported = self.out[self.window_start..]
                 .iter()
-                .any(|kept| fields_equal(kept, &diag));
+                .any(|kept| same_diagnostic(kept, &diag));
             if !already_reported {
                 self.out.push(diag);
             }
         }
         result
     }
-}
-
-/// Whether two diagnostics are equal in every field, and are therefore
-/// indistinguishable to an author and to any downstream consumer.
-///
-/// `Diagnostic` is `#[non_exhaustive]`, so a downstream crate cannot destructure
-/// it exhaustively and the compiler will not flag this function when a field is
-/// added in `reify-core`: a new field must be added to the comparison by hand.
-/// Fields are compared directly rather than through a formatted key —
-/// `Severity`, `DiagnosticCode` and `SourceSpan` already derive `PartialEq`, and
-/// `DiagnosticLabel`, which derives only `Debug, Clone`, is compared pairwise on
-/// its two fields.
-fn fields_equal(a: &Diagnostic, b: &Diagnostic) -> bool {
-    a.severity == b.severity
-        && a.message == b.message
-        && a.code == b.code
-        && a.candidates == b.candidates
-        && a.labels.len() == b.labels.len()
-        && a.labels
-            .iter()
-            .zip(b.labels.iter())
-            .all(|(x, y)| x.span == y.span && x.message == y.message)
 }
 
 /// Drive per-element constraint emission for a `forall ... : constraint ...`
