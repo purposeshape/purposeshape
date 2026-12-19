@@ -785,9 +785,10 @@ impl<'u> CompilationScope<'u> {
     ///
     /// The predicate holds when `sub_name` has a sub record and either
     /// [`SubFacts::has_realization`] holds for `member` or the record
-    /// [`SubFacts::is_forward_declared`] (parent template compiled before
-    /// child template; see the forward-declared optimism rationale in
-    /// `try_resolve_cross_sub_geometry_value_ref` and
+    /// [`SubFacts::is_forward_declared`] (the child was not compiled before
+    /// the parent: only on the back edge of a recursive sub cycle, see
+    /// `compile_builder/pass_schedule.rs`; see the forward-declared optimism
+    /// rationale in `try_resolve_cross_sub_geometry_value_ref` and
     /// `try_resolve_cross_sub_geom_ref`).
     ///
     /// Its one caller is `geometry_operand.rs::try_resolve_cross_sub_geom_ref`,

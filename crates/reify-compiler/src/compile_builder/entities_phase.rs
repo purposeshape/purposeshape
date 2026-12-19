@@ -19,7 +19,9 @@
 //! `ctx.pending_bound_checks` once all entities are compiled and the
 //! template registry is complete, `phase_sub_override_autos` that drains
 //! `ctx.pending_sub_override_autos` for forward-declared-child sub-override
-//! `auto` cells (task 3806, step 10), and `phase_connect_auto_params` that
+//! `auto` cells (task 3806, step 10; since `pass_schedule`, a child is
+//! forward-declared only on a recursive sub cycle's back edge), and
+//! `phase_connect_auto_params` that
 //! drains `ctx.pending_connect_auto_params` for forward-declared connector-type
 //! connect-param `auto` cells (task 4903).
 //!
