@@ -1,5 +1,7 @@
 module datum_anchored_position_zone
 
+import std.tolerancing
+
 // datum_anchored_position_zone.ri — GD&T zones anchored on projected datums
 // (zones ι, docs/prds/v0_6/gdt-geometric-zones-and-containment.md).
 //
@@ -12,8 +14,6 @@ module datum_anchored_position_zone
 //   pilot_in_position = true
 //   datum_a, position_zone, runout_zone, perpendicularity_zone
 // with `pos`'s datum_refs holding datum A's axis.
-
-import std.tolerancing
 
 structure def DatumAnchoredPositionZone {
     let journal = translate(cylinder(10mm, 40mm), 20mm, 10mm, 0mm)
