@@ -13,7 +13,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use reify_ir::{ElementOrderTag, EntityRef, TessellatedBody, VolumeMesh};
 use reify_kernel_gmsh::auto_size::{AutoSizeConfig, auto_mesh_size_from_features};
-use reify_kernel_gmsh::{SizeSpec, run_mesh_topological};
+use reify_kernel_gmsh::{GmshMeshError, SizeSpec, run_mesh_topological};
 use reify_test_support::mesh_fixtures::tessellated_box_body;
 
 /// Serialises this binary's tests against each other.
@@ -212,4 +212,25 @@ fn a_hand_built_box_meshes_with_one_entity_per_boundary_node() {
         ElementOrderTag::P1,
         feature_size,
     );
+}
+
+/// W4's in-process budget half: a request whose estimate exceeds its budget
+/// is refused with the estimate, and the same request under no budget
+/// reports that same estimate, so the refusal is the budget's, decided on
+/// the same number. No accuracy bound on the estimate is asserted.
+#[test]
+fn a_body_over_the_budget_answers_budget_exceeded() {
+    let _order = serialised();
+    let body = tessellated_box_body(1.0, 1.0, 1.0);
+    let size = SizeSpec::Uniform { h: 0.1 };
+    let refused = run_mesh_topological(&body, size, ElementOrderTag::P1, 10);
+    let Err(GmshMeshError::BudgetExceeded { estimated, budget }) = refused else {
+        panic!("a budget of 10 tetrahedra must refuse the unit box at h 0.1; got {refused:?}");
+    };
+    assert_eq!(budget, 10);
+    assert!(estimated > 10, "estimated {estimated}");
+
+    let (_, _, diagnostics) = run_mesh_topological(&body, size, ElementOrderTag::P1, u64::MAX)
+        .expect("the same request under no budget meshes");
+    assert_eq!(diagnostics.estimated_tets, estimated);
 }
