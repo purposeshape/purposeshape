@@ -24,6 +24,7 @@
         "reify-exec-lookup",
         "reify-git-env",
         "reify-ir",
+        "reify-meshing",
         "reify-syntax",
         "reify-version",
         "tree-sitter-reify"
