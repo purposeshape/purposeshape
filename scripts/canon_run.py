@@ -94,6 +94,13 @@ class Route(Enum):
     NONE = "none"
 
 
+class Fix(StrEnum):
+    """What resolves a refused build directory with no human; `status` reports it."""
+
+    NONE = ""
+    DELETE_BUILD_DIR = "delete_build_dir"
+
+
 class Refusal(Exception):
     """A one-line reason this invocation must not run."""
 
@@ -121,12 +128,23 @@ class Reachability:
 
 @dataclass(frozen=True)
 class Decision:
-    """C1's verdict; cache_reason is set on the two real-path rows a build_cache record reports."""
+    """C1's verdict; cache_reason is set on the two real-path rows a build_cache record reports.
+
+    fix is set only on a refusal that deleting the build directory resolves.
+    """
 
     mode: Mode
     reason: str
     route: Route = Route.NONE
     cache_reason: canon_cache.Reason = canon_cache.Reason.NONE
+    fix: Fix = Fix.NONE
+
+    def __post_init__(self) -> None:
+        if self.fix is not Fix.NONE and self.mode is not Mode.REFUSED:
+            raise ValueError(
+                f"Decision: fix {self.fix.value!r} applies only to a refused build directory,"
+                f" not mode {self.mode.value!r}"
+            )
 
 
 @dataclass(frozen=True)
@@ -465,7 +483,9 @@ def decide_mode(
     if state.stamp is not None:
         if state.stamp != canon:
             return Decision(
-                Mode.REFUSED, f"stamped for {state.stamp!r}, not for CANON {canon}; {REBUILD_FIX}"
+                Mode.REFUSED,
+                f"stamped for {state.stamp!r}, not for CANON {canon}; {REBUILD_FIX}",
+                fix=Fix.DELETE_BUILD_DIR,
             )
         reach = reachability()
         if reach.route is Route.NONE:
@@ -473,6 +493,7 @@ def decide_mode(
                 Mode.REFUSED,
                 f"stamped for CANON {canon}, which is unreachable: {reach.reason};"
                 f" run where a mount namespace can be entered, or {REBUILD_FIX}",
+                fix=Fix.DELETE_BUILD_DIR,
             )
         return Decision(Mode.CANON, f"stamped for CANON {canon}; {reach.reason}", reach.route)
     if state.built_in:
@@ -528,7 +549,7 @@ def build_dir_decision(
     state = read_build_dir_state(build_dir)
     conflict = recorded_root_conflict(state, canon, tree)
     if conflict:
-        return Decision(Mode.REFUSED, conflict)
+        return Decision(Mode.REFUSED, conflict, fix=Fix.DELETE_BUILD_DIR)
     return decide_mode(state, canon, host_enabled, reachability_of(canon, tree, mountinfo))
 
 
