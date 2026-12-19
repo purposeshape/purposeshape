@@ -56,6 +56,7 @@ STATUS_KEYS = {
     "build_dir",
     "build_dir_mode",
     "reason",
+    "fix",
     "store_reachable",
 }
 CACHE_KEYS = (
@@ -429,12 +430,14 @@ class Status(unittest.TestCase):
         self.assertEqual(report["build_dir_mode"], "real_path")
         self.assertEqual(report["tree_root"], self.tree)
         self.assertEqual(report["build_dir"], str(self.target))
+        self.assertIsNone(report["fix"])
 
     def test_stamp_with_other_text_is_refused(self):
         stamp(self.target, "/somewhere/else")
         report = self.status()
         self.assertEqual(report["build_dir_mode"], "refused")
         self.assertTrue(report["reason"])
+        self.assertEqual(report["fix"], "delete_build_dir")
 
     def test_fresh_target_on_enabled_host_with_unprovisioned_canon_is_real_path(self):
         fx.write_host_config(self.host, enabled=True, policy="incremental")
@@ -443,10 +446,13 @@ class Status(unittest.TestCase):
         self.assertIs(report["canon_provisioned"], False)
         self.assertIs(report["host_enabled"], True)
         self.assertFalse(Path(self.target, ".reify-build-root").exists())
+        self.assertIsNone(report["fix"])
 
     def test_stamp_equal_to_unprovisioned_canon_is_refused(self):
         stamp(self.target, self.canon)
-        self.assertEqual(self.status()["build_dir_mode"], "refused")
+        report = self.status()
+        self.assertEqual(report["build_dir_mode"], "refused")
+        self.assertEqual(report["fix"], "delete_build_dir")
 
     def test_unstamped_built_target_with_a_run_recorded_under_canon_is_refused(self):
         out_dir = os.path.join(self.canon, "target/debug/build/tauri-x/out")
@@ -454,6 +460,7 @@ class Status(unittest.TestCase):
         report = self.status()
         self.assertEqual(report["build_dir_mode"], "refused")
         self.assertIn(out_dir, report["reason"])
+        self.assertEqual(report["fix"], "delete_build_dir")
 
     def test_policy_echoes_host_config(self):
         fx.write_host_config(self.host, enabled=False, policy="mixed")
@@ -467,6 +474,7 @@ class Status(unittest.TestCase):
         report = self.status(cwd=outside)
         self.assertIsNone(report["tree_root"])
         self.assertEqual(report["build_dir_mode"], "real_path")
+        self.assertIsNone(report["fix"])
 
     def test_store_reachable_is_null_without_store_url(self):
         fx.write_host_config(self.host, enabled=True)
@@ -766,6 +774,19 @@ class BoundRoute(CliCase):
         self.assertEqual(report["build_dir_mode"], "canon")
         self.assertIn("is already this tree", report["reason"])
         self.assertIsNone(report["store_reachable"])
+        self.assertIsNone(report["fix"])
+
+    def test_status_reports_a_cache_policy_refusal_with_no_fix(self):
+        """A fresh build directory meets the same refusal, so deleting this one fixes nothing."""
+        if shutil.which("sccache", path="/usr/bin:/bin"):
+            self.skipTest("a real sccache is installed in /usr/bin or /bin")
+        self.env["PATH"] = f"{self.tree}/scripts/canon-bin:{self.fake}:/usr/bin:/bin"
+        result = self.bound("status")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["build_dir_mode"], "refused")
+        self.assertIn("sccache", report["reason"])
+        self.assertIsNone(report["fix"])
 
     def test_command_status_passes_through(self):
         self.env["FAKE_CARGO_EXIT"] = "5"

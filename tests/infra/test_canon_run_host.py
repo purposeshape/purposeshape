@@ -136,6 +136,23 @@ class RecordedRootConflicts(HostCase):
         )
         self.assertNotIn("MANIFEST_DIR=", result.stdout)
 
+    def test_status_names_the_delete_fix_and_deleting_resolves_it(self):
+        """The contract a consumer acts on: the fix status names really resolves the refusal."""
+        env = fx.cargo_env(self.tmp, self.tree_b, REIFY_CANON_ROOT=self.tree)
+
+        def status():
+            result = fx.run_canon(self.tree_b, self.tree_b, "status", env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        report = status()
+        self.assertEqual(report["build_dir_mode"], "refused", report["reason"])
+        self.assertEqual(report["fix"], "delete_build_dir")
+        shutil.rmtree(self.target_b)
+        result = fx.run([self.trampoline_b, *fx.CARGO_TEST], cwd=self.tree_b, env=env)
+        self.assert_passed_at(result, self.tree_b)
+        self.assertIsNone(status()["fix"])
+
     def test_canon_stamped_target_built_elsewhere_is_refused(self):
         env = fx.cargo_env(self.tmp, self.tree_b)
         Path(self.target_b, STAMP).write_text(env["REIFY_CANON_ROOT"] + "\n")
