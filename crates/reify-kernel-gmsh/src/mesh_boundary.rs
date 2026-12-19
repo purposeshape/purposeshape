@@ -34,7 +34,7 @@ use crate::{
     meshable_region::{
         FEATURE_EDGE_CLASSIFY_ANGLES, TetReadback, build_meshable_region, read_back_tet_mesh,
     },
-    mesh_size_scope::MeshSizeScope,
+    option_scope::OptionScope,
     mesh_volume::{compute_thickness_warnings, resolve_mesh_size},
     options::MeshingOptions,
     repair::{RepairConfig, repair_surface_mesh_with_correspondence},
@@ -600,8 +600,8 @@ fn run_meshing_with_entity_queries(
     // Declared after `_guard` so it drops first (Rust drops locals in reverse
     // declaration order): its restore writes land while GMSH_LOCK is still
     // held. Placed above the first `?` so every early return is covered, not
-    // only the success path. See `mesh_size_scope` for both directions.
-    let _size_scope = MeshSizeScope::entered(_guard.size_scope_witness())?;
+    // only the success path. See `option_scope` for both directions.
+    let _size_scope = OptionScope::entered(_guard.option_scope_witness())?;
     ffi::clear()?;
     ffi::option_set_number("General.Terminal", 0.0)?;
     // gmsh's diagnosis now reaches only the capture; armed and dropped exactly

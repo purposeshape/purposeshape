@@ -463,7 +463,7 @@ fn attributed_producer_output_is_reproducible_across_repeated_calls() {
 /// One of the four per-entry-point outbound guards task #6968 added — all four
 /// now share one read-back loop,
 /// [`clamp_probe::assert_all_size_options_at_gmsh_defaults`], which iterates
-/// the production `mesh_size_scope::GMSH_SIZE_OPTION_DEFAULTS` rather than
+/// the production `option_scope::GMSH_SIZE_OPTION_DEFAULTS` rather than
 /// naming options, so a sixth process-global added to the production list is
 /// asserted against every writer on the day it lands.
 ///
@@ -523,6 +523,6 @@ fn mesh_surface_to_volume_with_attribution_leaves_every_size_option_at_gmsh_defa
 
     clamp_probe::assert_all_size_options_at_gmsh_defaults(
         &format!("mesh_surface_to_volume_with_attribution(mesh_size: Some({REQUESTED}))"),
-        "`MeshSizeScope` in mesh_boundary.rs",
+        "`OptionScope` in mesh_boundary.rs",
     );
 }

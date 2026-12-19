@@ -180,7 +180,7 @@ fn split_by_centroid_x(vm: &reify_ir::VolumeMesh, split_x: f64) -> SplitStats {
 /// of those running earlier in the same process pinned every element of a later
 /// `refine_volume_with_size_field` remesh to *its* size, making the per-vertex
 /// `vertex_sizes` hints completely inert (task #6211). All three now enter and
-/// leave a `mesh_size_scope::MeshSizeScope` (#6968), so the leak is closed at
+/// leave a `option_scope::OptionScope` (#6968), so the leak is closed at
 /// its source; this test keeps reproducing it SYNTHETICALLY, by writing the
 /// hostile table itself, which is what makes it independent of whether any
 /// sibling is still capable of producing one.
@@ -209,7 +209,7 @@ fn split_by_centroid_x(vm: &reify_ir::VolumeMesh, split_x: f64) -> SplitStats {
 /// It was written against task #6211, when the thing standing between the
 /// poison and the mesher was `refine_volume_with_size_field`'s own
 /// `Mesh.MeshSizeMin`/`MeshSizeMax` writes. Since #6968 the poison is erased
-/// before those are reached: `MeshSizeScope::entered` (`refine_volume.rs`,
+/// before those are reached: `OptionScope::entered` (`refine_volume.rs`,
 /// immediately after `init::ensure_initialized()`) restores gmsh's defaults
 /// for all five size options on the way in. So assertion 2 now pins the
 /// SCOPE's inbound establishment, and with the scope armed the two legs are
@@ -522,7 +522,7 @@ fn the_region_outside_a_partial_sizing_mesh_takes_the_nearest_hint_not_the_cap()
 /// refine had never happened.
 ///
 /// The inbound half — the `Mesh.MeshSizeMin`/`MeshSizeMax` writes on entry — is
-/// pinned by the two tests above. The outbound half is `MeshSizeScope`, the
+/// pinned by the two tests above. The outbound half is `OptionScope`, the
 /// RAII scope that restores every size option on every exit path. Without a
 /// test at this end, deleting that type and its `let _size_scope = …` binding
 /// leaves the whole workspace green: the module doc's "leaves nothing"
@@ -559,14 +559,14 @@ fn the_region_outside_a_partial_sizing_mesh_takes_the_nearest_hint_not_the_cap()
 ///    extent, so a leak is loud rather than marginal.
 /// 4. **Re-measure.** Must equal the baseline exactly.
 ///
-/// If `MeshSizeScope` is removed, step 4 runs under `MeshSizeMax =
+/// If `OptionScope` is removed, step 4 runs under `MeshSizeMax =
 /// FINE_HINT` and returns a far denser 2D mesh than step 2, and the equality
 /// Observes the leak's EFFECT rather than the option table, which is the
 /// stronger half of the pair: it fails on a leak by any route, not only via an
 /// option name a test thought to read. The complementary direct table read is
 /// [`refine_volume_leaves_every_size_option_at_gmsh_defaults`].
 ///
-/// # Measured, with `MeshSizeScope::entered` commented out of `refine_volume`
+/// # Measured, with `OptionScope::entered` commented out of `refine_volume`
 ///
 /// baseline = **162** triangles, after `refine_at(FINE_HINT = 0.05)` = **944** —
 /// a 5.8x jump on an assertion that is an exact equality, so the margin is far
@@ -619,7 +619,7 @@ fn refine_leaves_the_default_clamp_behind_for_a_later_defaults_relying_call() {
          before a refine at hint {FINE_HINT} and {after_refine} after it. A larger count \
          means the refine's cap leaked outward and pinned an unrelated downstream mesh to \
          a size nobody requested — the outbound direction of task #6211, guarded by \
-         `MeshSizeScope` in refine_volume.rs",
+         `OptionScope` in refine_volume.rs",
     );
 }
 
@@ -815,7 +815,7 @@ fn refine_hands_gmsh_the_callers_resolved_thread_count() {
 ///
 /// The read-back itself is [`clamp_probe::assert_all_size_options_at_gmsh_defaults`],
 /// shared with the other three per-entry-point guards; it iterates the
-/// production `mesh_size_scope::GMSH_SIZE_OPTION_DEFAULTS` rather than naming
+/// production `option_scope::GMSH_SIZE_OPTION_DEFAULTS` rather than naming
 /// options, which is what makes this a guard for the SEAM rather than for
 /// today's five: a sixth process-global added to the production list is
 /// asserted by all four writers on the day it is added, with no test edit.
@@ -861,6 +861,6 @@ fn refine_volume_leaves_every_size_option_at_gmsh_defaults() {
 
     assert_all_size_options_at_gmsh_defaults(
         "refine_volume_with_size_field",
-        "`MeshSizeScope` in refine_volume.rs",
+        "`OptionScope` in refine_volume.rs",
     );
 }

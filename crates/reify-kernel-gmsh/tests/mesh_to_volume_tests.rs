@@ -699,7 +699,7 @@ fn mesh_to_volume_leaves_the_gmsh_logger_stopped() {
 /// One of the four per-entry-point outbound guards task #6968 added, all four
 /// sharing the read-back loop
 /// [`clamp_probe::assert_all_size_options_at_gmsh_defaults`], which iterates
-/// the production `mesh_size_scope::GMSH_SIZE_OPTION_DEFAULTS` rather than
+/// the production `option_scope::GMSH_SIZE_OPTION_DEFAULTS` rather than
 /// naming options — so a sixth process-global added to the production list is
 /// asserted against every writer on the day it lands.
 ///
@@ -731,7 +731,7 @@ fn mesh_to_volume_leaves_the_gmsh_logger_stopped() {
 ///
 /// # Measured RED
 ///
-/// With `MeshSizeScope::entered` commented out of `kernel_real::mesh_to_volume`
+/// With `OptionScope::entered` commented out of `kernel_real::mesh_to_volume`
 /// — unit cube, `deterministic: true`, P1, exactly the call below:
 ///
 /// ```text
@@ -756,6 +756,6 @@ fn mesh_to_volume_leaves_every_size_option_at_gmsh_defaults() {
 
     clamp_probe::assert_all_size_options_at_gmsh_defaults(
         "mesh_to_volume(mesh_size: None)",
-        "`MeshSizeScope` in kernel_real.rs",
+        "`OptionScope` in kernel_real.rs",
     );
 }

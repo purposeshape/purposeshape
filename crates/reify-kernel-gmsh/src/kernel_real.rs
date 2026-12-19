@@ -95,7 +95,7 @@ impl GmshKernel {
     /// # Global mesh-size options: inherits nothing, leaves nothing
     ///
     /// Gmsh's option table is process-global and `gmshClear()` does not reset
-    /// it. Via [`crate::mesh_size_scope::MeshSizeScope`], this function
+    /// it. Via [`crate::option_scope::OptionScope`], this function
     /// **enters at gmsh's documented defaults for every size option and leaves
     /// them there on every exit path**, early `?`-returns included.
     ///
@@ -118,7 +118,7 @@ impl GmshKernel {
     /// after a call made from a poisoned table (which also requires the tet
     /// count to match an unpoisoned run), by the unpoisoned read alongside
     /// this function's own suite, and by a both-orders pair sweep against the
-    /// other entry points in one process. [`crate::mesh_size_scope`] names
+    /// other entry points in one process. [`crate::option_scope`] names
     /// each of those guards; restating them here would be a second copy of
     /// that map which a test rename could silently falsify.
     ///
@@ -223,7 +223,7 @@ impl GmshKernel {
         // AFTER `_guard`, so it drops FIRST and its FFI writes land while
         // `GMSH_LOCK` is still held. The `PhantomData<&'g MutexGuard>` borrow
         // makes that structural rather than a comment a refactor can violate —
-        // see `mesh_size_scope`'s "Why it borrows the lock guard".
+        // see `option_scope`'s "Why it borrows the lock guard".
         //
         // Defaults are the target in BOTH directions, not the values found on
         // entry — which is what makes the discipline total: entering at
@@ -235,7 +235,7 @@ impl GmshKernel {
         // `MeshSizeExtendFromBoundary` trio this function never writes is no
         // longer carried through from a sibling either (task #6968).
         let _size_scope =
-            crate::mesh_size_scope::MeshSizeScope::entered(_guard.size_scope_witness())?;
+            crate::option_scope::OptionScope::entered(_guard.option_scope_witness())?;
 
         ffi::clear()?;
         // Silence gmsh's stdout chatter — keeps test output readable.

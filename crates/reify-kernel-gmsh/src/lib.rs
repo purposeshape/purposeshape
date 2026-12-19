@@ -53,15 +53,15 @@ pub mod ffi;
 // cannot reach `pub(crate)` symbols.
 pub mod init;
 
-// The shared mesh-size option-table discipline (it writes through
+// The shared gmsh option-table discipline, one scope for every writer (it writes through
 // `crate::ffi`). Deliberately NOT re-exported at the crate root: each constant keeps exactly
 // one public path, so a citation cannot drift between two spellings of the
 // same value.
-pub mod mesh_size_scope;
+pub mod option_scope;
 
 // The shared gmsh message-capture discipline (it drives `crate::ffi`'s logger
 // family).
-// `pub` for the same reason as `init` and `mesh_size_scope`: the `tests/`
+// `pub` for the same reason as `init` and `option_scope`: the `tests/`
 // binaries are separate compilation units and cannot reach `pub(crate)`.
 // Deliberately NOT re-exported at the crate root, so the cap constant keeps
 // exactly one public path and a citation cannot drift between spellings.

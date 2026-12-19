@@ -16,7 +16,7 @@ use clamp_probe::{
     CLAMP_TEST_ORDER, assert_all_size_options_at_gmsh_defaults, poison_all_size_options,
     poison_for, set_all_size_options_to_defaults, write_size_options,
 };
-use reify_kernel_gmsh::mesh_size_scope::GMSH_SIZE_OPTION_DEFAULTS;
+use reify_kernel_gmsh::option_scope::GMSH_SIZE_OPTION_DEFAULTS;
 use reify_kernel_gmsh::{ffi, init};
 use reify_kernel_gmsh::mesh_profile_2d::mesh_plane_2d;
 
@@ -325,7 +325,7 @@ fn assert_capture_left_stopped_and_drained(after: &str) {
 /// the wrong reason:
 ///
 /// * **Outbound** — after a call with `mesh_size: Some(s)`, every entry of the
-///   production `mesh_size_scope::GMSH_SIZE_OPTION_DEFAULTS` must read back as
+///   production `option_scope::GMSH_SIZE_OPTION_DEFAULTS` must read back as
 ///   gmsh's default, via the loop
 ///   [`clamp_probe::assert_all_size_options_at_gmsh_defaults`] shared with the
 ///   other three per-entry-point guards. Before the fix
@@ -400,7 +400,7 @@ fn mesh_plane_2d_leaves_every_size_option_at_gmsh_defaults() {
     triangles(Some(REQUESTED));
     assert_all_size_options_at_gmsh_defaults(
         &format!("mesh_plane_2d(mesh_size: Some({REQUESTED}))"),
-        "`MeshSizeScope` in mesh_profile_2d.rs",
+        "`OptionScope` in mesh_profile_2d.rs",
     );
 
     // --- Inbound: a call that writes no clamp must not inherit one. ---
@@ -427,7 +427,7 @@ fn mesh_plane_2d_leaves_every_size_option_at_gmsh_defaults() {
              whatever a sibling entry point last left in the process-global table: with \
              {poisoned} = {value} the same call gave {from_poisoned} triangles against \
              {from_defaults} from a defaults table. This is the inbound direction of task \
-             #6968, closed by `MeshSizeScope::entered` in mesh_profile_2d.rs — and it is \
+             #6968, closed by `OptionScope::entered` in mesh_profile_2d.rs — and it is \
              production-reachable, since reify_solver_elastic::mesher passes \
              mesh_size: None whenever auto_mesh_size_from_boundary returns 0.0",
         );

@@ -61,13 +61,13 @@ const GMSH_DEAD_MESSAGE: &str = "libgmsh is finalized and could not be \
 /// that: it finalizes libgmsh, which no thread inside the library survives. A
 /// `&MutexGuard<'_, ()>` parameter would have been satisfied by a guard
 /// borrowed from any `Mutex<()>` the caller cared to declare.
-/// [`crate::mesh_size_scope::MeshSizeScope::entered`] is that same idiom
+/// [`crate::option_scope::OptionScope::entered`] is that same idiom
 /// one notch weaker — proportionate there, where a violation writes the size
 /// options at the wrong moment, and not here, where it tears the library down.
 pub struct GmshGuard(MutexGuard<'static, ()>);
 
 impl GmshGuard {
-    /// The weaker witness [`crate::mesh_size_scope::MeshSizeScope::entered`]
+    /// The weaker witness [`crate::option_scope::OptionScope::entered`]
     /// still asks for — as does `refine_volume`'s background-field guard, on
     /// the same reasoning — and the only way to obtain one from a
     /// [`GmshGuard`].
@@ -76,7 +76,7 @@ impl GmshGuard {
     /// `&MutexGuard<'_, ()>` is exactly the witness this type was introduced to
     /// stop handing out, so the one site that still needs it names it, and no
     /// caller outside this crate can reach one at all.
-    pub(crate) fn size_scope_witness(&self) -> &MutexGuard<'static, ()> {
+    pub(crate) fn option_scope_witness(&self) -> &MutexGuard<'static, ()> {
         &self.0
     }
 }
@@ -178,7 +178,7 @@ pub fn initialized_in_this_process() -> bool {
 /// hold the same property the flag already buys, at the cost of killing a
 /// `reify-gui` session — this crate is linked into one — over a library fault
 /// the user could otherwise have saved their model through. The
-/// [`crate::mesh_size_scope::MeshSizeScope`] drop that runs on the way
+/// [`crate::option_scope::OptionScope`] drop that runs on the way
 /// out is harmless either way: measured on libgmsh 4.15.2, an FFI call after
 /// `gmshFinalize` returns `ierr=1` ("Gmsh has not been initialized") and does
 /// nothing.
@@ -250,7 +250,7 @@ pub(crate) fn mesh_generate_with_recovery(
     // this the next caller's leading `ffi::clear()` prints "Info: Clearing
     // all models and views..." to stdout before it re-silences the library.
     // Restoring the silence gmsh had on entry is the same "leave nothing
-    // behind" discipline `mesh_size_scope` applies to the size options.
+    // behind" discipline `option_scope` applies to the size options.
     // Best-effort: a failure here must not mask the real result.
     let _ = ffi::option_set_number("General.Terminal", 0.0);
 
