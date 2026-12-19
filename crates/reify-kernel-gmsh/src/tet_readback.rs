@@ -88,19 +88,76 @@ fn verify_tet_readback(
 }
 
 /// The decisions this module makes with no live gmsh model behind them: both
-/// [`verify_tet_readback`] rejections over both element orders.
+/// [`verify_tet_readback`] verdicts over both element orders, the messages
+/// the old producers still read, and the one element-code table.
 ///
-/// Neither is reachable from a measured production path — the empty-buffer
-/// rejection for the reason [`read_tet_connectivity`] records. So without
-/// these, a guard inverted or deleted outright would ship green.
+/// Neither verdict is reachable from a measured production path — the empty
+/// buffer for the reason [`read_tet_connectivity`] records. So without these,
+/// a guard inverted or deleted outright would ship green.
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn an_empty_tet_buffer_is_rejected_and_names_its_caller() {
-        let err = verify_tet_readback("some_mesher", &[], ElementOrderTag::P1)
-            .expect_err("an empty element buffer is never a real mesh");
+    fn a_buffer_that_is_not_a_whole_number_of_tets_is_a_stride_error() {
+        assert_eq!(
+            verify_tet_readback(&[1, 2, 3], ElementOrderTag::P1),
+            Err(TetReadbackError::Stride {
+                len: 3,
+                nodes_per_tet: 4,
+            })
+        );
+    }
+
+    #[test]
+    fn an_empty_buffer_is_empty_once_its_stride_passes() {
+        for order in [ElementOrderTag::P1, ElementOrderTag::P2] {
+            assert_eq!(
+                verify_tet_readback(&[], order),
+                Err(TetReadbackError::Empty),
+                "{order:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_stride_is_read_from_the_element_order() {
+        assert_eq!(
+            verify_tet_readback(&[1, 2, 3, 4], ElementOrderTag::P1),
+            Ok(())
+        );
+        assert_eq!(
+            verify_tet_readback(&[1, 2, 3, 4], ElementOrderTag::P2),
+            Err(TetReadbackError::Stride {
+                len: 4,
+                nodes_per_tet: 10,
+            })
+        );
+    }
+
+    #[test]
+    fn the_element_code_table_gives_each_orders_tet_and_boundary_triangle() {
+        assert_eq!(
+            gmsh_element_codes(ElementOrderTag::P1),
+            GmshElementCodes {
+                tet: 4,
+                triangle: 2,
+                triangle_nodes: 3,
+            }
+        );
+        assert_eq!(
+            gmsh_element_codes(ElementOrderTag::P2),
+            GmshElementCodes {
+                tet: 11,
+                triangle: 9,
+                triangle_nodes: 6,
+            }
+        );
+    }
+
+    #[test]
+    fn the_old_producers_empty_message_names_the_order_and_the_caller() {
+        let err = TetReadbackError::Empty.into_geometry_error("some_mesher", ElementOrderTag::P1);
         let msg = format!("{err:?}");
         assert!(
             msg.contains("no P1 tetrahedra"),
@@ -113,27 +170,17 @@ mod tests {
     }
 
     #[test]
-    fn a_buffer_that_is_not_a_whole_number_of_tets_is_rejected() {
-        let err = verify_tet_readback("some_mesher", &[1, 2, 3], ElementOrderTag::P1)
-            .expect_err("3 node tags cannot be a whole number of 4-node tets");
-        let msg = format!("{err:?}");
-        assert!(
-            msg.contains("stride mismatch"),
-            "a partial tet must be reported as a stride mismatch, not as an empty \
-             readback; got: {msg}"
-        );
-    }
-
-    #[test]
-    fn the_stride_is_read_from_the_element_order() {
-        verify_tet_readback("some_mesher", &[1, 2, 3, 4], ElementOrderTag::P1)
-            .expect("four node tags are exactly one P1 tet");
-        let err = verify_tet_readback("some_mesher", &[1, 2, 3, 4], ElementOrderTag::P2)
-            .expect_err("a P2 tet is 10 nodes, so the same four tags are a partial one");
+    fn the_old_producers_stride_message_names_the_stride() {
+        let err = TetReadbackError::Stride {
+            len: 4,
+            nodes_per_tet: 10,
+        }
+        .into_geometry_error("some_mesher", ElementOrderTag::P2);
         let msg = format!("{err:?}");
         assert!(
             msg.contains("stride mismatch") && msg.contains("multiple of 10"),
-            "the P2 stride must come from the order, not from a P1 constant; got: {msg}"
+            "a partial tet must be reported as a stride mismatch against the order's \
+             stride; got: {msg}"
         );
     }
 }
