@@ -201,8 +201,9 @@ impl std::fmt::Display for JCodemunchCallFailed {
 
 impl std::error::Error for JCodemunchCallFailed {}
 
-/// Source-introspection operations the P1 detector needs. Production: a
-/// jcodemunch-MCP-backed impl supplied by the T-4 CLI. Tests:
+/// Source-introspection operations the P1 detector needs. Production: the
+/// jcodemunch-MCP-backed impl in [`crate::jcodemunch_client`]
+/// (`RealJCodemunchOps`). Tests:
 /// [`MockJCodemunchOps`] (gated behind `feature = "test-support"`) holds
 /// canned answers keyed on `(since_sha, until_sha)` for changed-symbol
 /// queries and `(file, name)` for reference queries, enabling per-commit and

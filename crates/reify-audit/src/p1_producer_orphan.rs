@@ -72,7 +72,8 @@ const GRACE_WINDOW_SECS: i64 = 14 * 86_400;
 /// cancelled, deferred, blocked}`) keeps semantic intent visible and
 /// fails-safe: a future Taskmaster status won't silently suppress findings.
 /// Status strings follow Taskmaster's canonical form (`in-progress`,
-/// hyphenated); the T-4 CLI normalizes at the boundary. Per
+/// hyphenated); `crate::fused_memory_client` passes them through verbatim and
+/// nothing normalizes them, so a non-canonical spelling matches no arm. Per
 /// `f-infra-design.md` §5 P1.
 fn pending_consumer_prds<'c>(ctx: &'c AuditContext) -> HashSet<&'c str> {
     ctx.task_metadata()
