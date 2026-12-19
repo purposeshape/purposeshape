@@ -126,7 +126,14 @@ class RecordedRootConflicts(HostCase):
     def test_unstamped_target_built_at_canon_is_refused(self):
         env = fx.cargo_env(self.tmp, self.tree_b, REIFY_CANON_ROOT=self.tree)
         result = fx.run([self.trampoline_b, *fx.CARGO_TEST], cwd=self.tree_b, env=env)
-        self.assert_refused(result, str(self.target_b), "unstamped", self.tree, "delete the build directory")
+        self.assert_refused(
+            result,
+            str(self.target_b),
+            "unstamped",
+            f"CANON {self.tree},",
+            f"{self.tree}/target/debug/build/",
+            "delete the build directory",
+        )
         self.assertNotIn("MANIFEST_DIR=", result.stdout)
 
     def test_canon_stamped_target_built_elsewhere_is_refused(self):
