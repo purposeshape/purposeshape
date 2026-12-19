@@ -999,41 +999,67 @@ structure S {
     assert_list_of_struct_ref(x_ty, "Empty", "");
 }
 
-// ─── task-1770 step-3: a forward-referenced collection sub lowers like a backward one ───
+// ─── task-1770 step-3: fallback path — outer None (sub_member_types has no entry) ───
+
+/// The `x` let of template `S` in `compiled`: its referenced cells and type.
+fn s_x_lowering(compiled: &reify_compiler::CompiledModule) -> (Vec<ValueCellId>, reify_core::Type) {
+    let x = compiled
+        .templates
+        .iter()
+        .find(|t| t.name == "S")
+        .expect("S template")
+        .value_cells
+        .iter()
+        .find(|vc| vc.id.member == "x")
+        .expect("x value cell")
+        .default_expr
+        .clone()
+        .expect("x default_expr");
+    (x.collect_value_refs(), x.result_type)
+}
 
 #[test]
 fn collection_sub_fallback_forward_ref_uses_type_name() {
-    // S is declared BEFORE Bolt. This once reached the outer-None branch of the
-    // fallback (Bolt not yet compiled, so no `sub_member_types` entry), which
-    // must name the structure TYPE, not the field. Since task 6960 the unified
-    // pass compiles a structure's local sub targets first, so the forward order
-    // takes the resolved path: `self.bolts` must lower exactly as it does with
-    // Bolt declared first — same referenced cells and type
-    // List(StructureRef("Bolt")), never List(StructureRef("bolts")).
+    // The outer-None branch of the fallback: `sub_member_types` has NO entry
+    // for `bolts` because no Bolt template is available when S compiles
+    // (different from step-1's empty-BTreeMap branch). It must name the
+    // structure TYPE: List(StructureRef(..)), not List(StructureRef("bolts")).
+    //
+    // A Bolt declared after S used to reach this branch. Since task 6960 the
+    // unified pass compiles a structure's local sub targets first, so the
+    // fixture names a structure the module does not define (the unknown-sub
+    // error is expected and not asserted on); a recursive pair's back edge is
+    // the only other shape that still gets here.
+    let source = r#"structure S {
+    sub bolts : List<Blot>
+    let x = self.bolts
+}
+structure Bolt {
+    param diameter : Length = 10mm
+}"#;
+    let (refs, ty) = s_x_lowering(&compile_source(source));
+
+    // (a) cell ID : S.__list_bolts  (coarse fallback — no Blot template)
+    let expected_id = ValueCellId::new("S", "__list_bolts");
+    assert!(
+        refs.contains(&expected_id),
+        "outer-None fallback should reference S.__list_bolts, got: {refs:?}"
+    );
+    // (b) type    : List(StructureRef("Blot"))  — structure TYPE name
+    assert_list_of_struct_ref(&ty, "Blot", "");
+}
+
+#[test]
+fn collection_sub_forward_ref_lowers_like_backward_ref() {
+    // S is declared BEFORE Bolt. Since task 6960 the unified pass compiles
+    // Bolt first, so `self.bolts` must lower exactly as it does with Bolt
+    // declared first: same referenced cells, same type.
     const S: &str = "structure S {\n    sub bolts : List<Bolt>\n    let x = self.bolts\n}\n";
     const BOLT: &str = "structure Bolt {\n    param diameter : Length = 10mm\n}\n";
 
-    let lowered = |source: &str| {
-        let compiled = parse_and_compile(source);
-        let x = compiled
-            .templates
-            .iter()
-            .find(|t| t.name == "S")
-            .expect("S template")
-            .value_cells
-            .iter()
-            .find(|vc| vc.id.member == "x")
-            .expect("x value cell")
-            .default_expr
-            .clone()
-            .expect("x default_expr");
-        (x.collect_value_refs(), x.result_type)
-    };
+    let (forward_refs, forward_ty) = s_x_lowering(&parse_and_compile(&format!("{S}{BOLT}")));
+    let (backward_refs, backward_ty) = s_x_lowering(&parse_and_compile(&format!("{BOLT}{S}")));
 
-    let (forward_refs, forward_ty) = lowered(&format!("{S}{BOLT}"));
-    let (backward_refs, backward_ty) = lowered(&format!("{BOLT}{S}"));
-
-    assert_list_of_struct_ref(&forward_ty, "Bolt", "forward order");
     assert_eq!(
         forward_ty, backward_ty,
         "self.bolts must have the same type in both declaration orders"

@@ -83,9 +83,10 @@ use reify_core::overload::{type_carries_trait_object, type_carries_type_param};
 /// [`PassSchedule`] to its handler: every non-entity declaration in source
 /// order, each structure / occurrence after its local sub targets (see
 /// `pass_schedule`). Entity steps call `compile_entity` and push onto
-/// `ctx.templates`, which is restored to declaration order after the loop. The Function arm is the ONLY site that compiles a free
-/// fn's body (and its pending defaults), against the templates built so far,
-/// then swaps the real fn into the call table for later declarations. Import
+/// `ctx.templates`, which is restored to declaration order after the loop.
+/// The Function arm is the ONLY site that compiles a free fn's body (and its
+/// pending defaults), against the templates built so far, then swaps the real
+/// fn into the call table for later declarations. Import
 /// arm appends to `ctx.imports` unconditionally; a "not resolved" warning is
 /// emitted only when the import path is absent from `prelude` (see import
 /// warning policy in the module-level doc). Joint arm runs the DOF self-check.
