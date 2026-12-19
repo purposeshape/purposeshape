@@ -65,8 +65,8 @@ fn plain_and_interpolated_literals_decode_every_spec_escape_identically() {
         (r"\t", "\t"),
         (r"\\", "\\"),
         (r#"\""#, "\""),
-        (r"é", "\u{e9}"),
-        (r"Ω", "\u{3a9}"),
+        (r"\u00e9", "\u{e9}"),
+        (r"\u03A9", "\u{3a9}"),
     ];
     for (esc, decoded) in table {
         let expected = format!("a{decoded}b");

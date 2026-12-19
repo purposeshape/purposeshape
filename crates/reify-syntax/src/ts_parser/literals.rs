@@ -220,4 +220,14 @@ mod tests {
             InvalidEscapeKind::MalformedUnicode
         ));
     }
+
+    /// A unicode escape consumes exactly four hex digits: the `B` and `C`
+    /// after `0041` are hex digits too, so a decoder that took three or five
+    /// would not yield `ABC`.
+    #[test]
+    fn a_unicode_escape_consumes_exactly_four_hex_digits() {
+        let decoded = decode_string_body(r"\u0041BC");
+        assert_eq!(decoded.text, "ABC");
+        assert!(decoded.invalid.is_empty());
+    }
 }
