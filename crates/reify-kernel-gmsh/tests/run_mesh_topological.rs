@@ -138,7 +138,10 @@ fn assert_box_meshes_with_one_entity_per_boundary_node(
     assert_eq!(identity.face_triangles.len(), 6, "{case}");
     for face in 0..6u32 {
         let triangles = &identity.face_triangles[face as usize];
-        assert!(!triangles.is_empty(), "{case}: face {face} owns no triangle");
+        assert!(
+            !triangles.is_empty(),
+            "{case}: face {face} owns no triangle"
+        );
         let closure: BTreeSet<u32> = identity
             .face_closure_nodes(&BTreeSet::from([face]), &body.topology)
             .into_iter()

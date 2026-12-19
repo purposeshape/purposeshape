@@ -83,7 +83,12 @@ pub(crate) mod discrete_model;
 // Real kernel (FFI-backed).
 pub mod kernel_real;
 
+// The topological meshing sequence (C4) the meshing worker calls: a
+// `TessellatedBody` in, a tet mesh and its ordinal `MeshIdentity` out.
+pub mod run_mesh;
+
 pub use kernel_real::GmshKernel;
+pub use run_mesh::{GmshMeshError, MeshDiagnostics, SizeSpec, run_mesh_topological};
 /// The `classify_surfaces` angles `mesh_to_volume` actually uses. Re-exported
 /// (single definition, in `meshable_region`) so the B-rep census guard in
 /// `tests/classify_feature_angle.rs` pins the production values rather than a
