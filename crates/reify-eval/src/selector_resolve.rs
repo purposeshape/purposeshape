@@ -582,9 +582,6 @@ pub(crate) struct GatedLeaf<'a> {
 /// Every gated leaf of `sv` in left-most order (all `Union`/`Intersect`
 /// children; a `Difference`'s `a` before its `b`), one [`GatedLeaf`] per leaf
 /// whose capability class is `Some`. `Named` leaves are un-gated and omitted.
-///
-/// Replaces the first-leaf classification that let `union(faces_by_normal(b),
-/// mid_surface(b))` pass the Mesh gate (#12409).
 pub(crate) fn region_gated_leaves(sv: &SelectorValue) -> Vec<GatedLeaf<'_>> {
     fn walk<'a>(kind: SelectorKind, node: &'a SelectorNode, out: &mut Vec<GatedLeaf<'a>>) {
         match node {
@@ -617,8 +614,9 @@ pub(crate) fn region_gated_leaves(sv: &SelectorValue) -> Vec<GatedLeaf<'_>> {
 /// A representative `.ri`-style helper name for one leaf, for gate diagnostic
 /// messages (task #4812, P0β).
 ///
-/// The name is human-readable but not prose-tested — the gate tests assert on
-/// `DiagnosticCode::QueryNotSupportedOnRepr`, not the message text.
+/// The name is user-visible diagnostic content: it tells the user which leaf
+/// the repr gate refused, and the selector_resolve and realized_world gate
+/// tests pin it.
 fn leaf_display_name(kind: SelectorKind, query: &LeafQuery) -> String {
     let kind_str = match kind {
         SelectorKind::Face => "faces",
@@ -648,17 +646,14 @@ fn leaf_display_name(kind: SelectorKind, query: &LeafQuery) -> String {
         LeafQuery::ByExtremalCentroid { .. } => format!("{kind_str}_extremal_centroid"),
         LeafQuery::ByRole(role) => format!("{kind_str}_by_role({role:?})"),
         LeafQuery::Named(label) => format!("named({label:?})"),
-        // Task 4831 (P3β): fixed display names (not FeatureId-parametric —
-        // the gate tests assert on DiagnosticCode, not message text, per this
-        // fn's doc-comment above). Deliberate asymmetry (reviewer suggestion,
-        // amendment pass): the resolve-time empty→Undef warning in
+        // Task 4831 (P3β): fixed display names, not FeatureId-parametric.
+        // Deliberate asymmetry: the resolve-time empty→Undef warning in
         // `geometry_ops::resolve_selector_to_list` DOES embed the concrete
         // `FeatureId` in its message, because that warning fires once for a
         // specific query and the id is the whole diagnostic payload; this
         // gate-diagnostic name instead identifies the *query shape* (like
         // every other arm above) for the P0β capability gate, which is
-        // per-repr rather than per-feature. Not worth unifying since neither
-        // caller prose-tests the string.
+        // per-repr rather than per-feature.
         LeafQuery::CreatedByFeature(_) => format!("{kind_str}_created_by_feature"),
         LeafQuery::SplitByFeature(_) => format!("{kind_str}_split_by_feature"),
     }
