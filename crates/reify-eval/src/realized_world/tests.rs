@@ -655,6 +655,39 @@ fn a_mixed_capability_union_is_refused_naming_its_brep_only_leaf() {
     assert!(!message.contains("faces_by_normal"), "{message}");
 }
 
+/// When several leaves are refused, the gate stops at the first (left-most)
+/// one: exactly one repr-gate error is kept, naming that leaf.
+#[test]
+fn a_union_with_two_refused_leaves_keeps_one_reason_naming_the_left_most() {
+    let body = GeometryHandleId(1);
+    let mut fixture = Fixture::revolved_cylinder(body);
+    fixture
+        .reprs
+        .insert(RealizationNodeId::new("Body", 0), ReprKind::Sdf);
+    let walk = RealizedWalk::new();
+    let world = fixture.world(&walk);
+    let union = SelectorValue::union(vec![
+        face_leaf("Body", body, LeafQuery::All),
+        face_leaf(
+            "Body",
+            body,
+            LeafQuery::ByRole(reify_ir::Role::MidSurfaceFace),
+        ),
+    ])
+    .expect("union");
+
+    let answer = resolve_realized(
+        &selector_geometry(SelectorCoercion::List),
+        &[Value::Selector(union)],
+        &world,
+    );
+
+    assert!(is_selector_failure(&answer), "{answer:?}");
+    let message = the_one_repr_gate_reason(&world);
+    assert!(message.contains("'faces'"), "{message}");
+    assert!(!message.contains("faces_by_role"), "{message}");
+}
+
 /// The repr is read per leaf: a BRep-only leaf on a Mesh target is refused
 /// though the first leaf's target is BRep (finding:fk-7d3117ccf8a7).
 #[test]
