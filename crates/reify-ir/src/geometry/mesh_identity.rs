@@ -1,12 +1,455 @@
+//! The ordinal record a mesher returns beside its volume mesh: which B-rep
+//! entity each boundary node lies on, and which boundary triangles each face
+//! owns.
+//!
+//! Every value here is an ordinal of the source [`TessellatedBody`]'s
+//! [`BoundaryTopology`], never a handle and never a mesher's own entity tag;
+//! the engine converts ordinals to handles. Contract:
+//! `docs/prds/v0_6/meshing-service.md` §5 C5 and `docs/prds/fea-on-the-core.md`
+//! §6. [`MeshIdentity::validate`] checks C5's invariants in the shape
+//! [`BoundaryTopology::validate`] checks C1's.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
+
+use super::boundary_topology::{BoundaryTopology, TessellatedBody, TopologyInvariant};
+use super::volume_mesh::VolumeMesh;
+
+/// The lowest-dimension B-rep entity holding a boundary node, by ordinal.
+/// Seam and synthetic-cut nodes are `Face`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EntityRef {
+    Face(u32),
+    Edge(u32),
+    Vertex(u32),
+}
+
+/// Which B-rep entity each boundary node of a volume mesh lies on, and the
+/// volume mesh's boundary triangles per face ordinal.
+///
+/// Adjacency is not repeated here: it is the topology's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeshIdentity {
+    /// One entry per boundary node of the volume mesh, keyed by its node
+    /// index there.
+    pub node_entity: BTreeMap<u32, EntityRef>,
+    /// The volume mesh's boundary triangles (corner nodes) per face ordinal.
+    pub face_triangles: Vec<Vec<[u32; 3]>>,
+}
+
+/// A [`MeshIdentity`] invariant that [`MeshIdentity::validate`] found
+/// violated, naming the offending nodes, ordinals and counts.
+#[derive(Debug, Clone, PartialEq)]
+pub enum IdentityInvariant {
+    FaceCountMismatch {
+        face_triangles: usize,
+        face_count: u32,
+    },
+    EntityOutOfRange {
+        node: u32,
+        entity: EntityRef,
+        count: u32,
+    },
+    NodeOutOfRange {
+        node: u32,
+        node_count: u32,
+    },
+    CornerWithoutEntry {
+        face: u32,
+        triangle: u32,
+        node: u32,
+    },
+    FaceWithoutTriangles {
+        face: u32,
+    },
+    TriangleOnTwoFaces {
+        /// The triangle's corners, ascending.
+        corners: [u32; 3],
+        first: u32,
+        second: u32,
+    },
+    VertexNodeMoved {
+        node: u32,
+        vertex: u32,
+        /// The body mesh node `topology.vertices[vertex]` names.
+        input_node: u32,
+        /// Where the volume mesh puts `node`.
+        at: [f32; 3],
+        /// Where the body mesh puts `input_node`; `None` when it has no such node.
+        expected: Option<[f32; 3]>,
+    },
+}
+
+/// Why a mesher could not build a valid [`MeshIdentity`] for a body, naming
+/// ordinals only, never a mesher's own entity tag. `Input` and the two
+/// `Input*` shapes are the body the mesher was given; `Invalid` is a built
+/// record that failed [`MeshIdentity::validate`]; the rest are what the
+/// mesher's classification did that no ordinal can name.
+#[derive(Debug, Clone, PartialEq)]
+pub enum IdentityBuildError {
+    /// The input body failed [`BoundaryTopology::validate`].
+    Input(TopologyInvariant),
+    /// A body mesh triangle names a node the body mesh does not have.
+    InputIndexOutOfRange {
+        triangle: u32,
+        node: u32,
+        node_count: u32,
+    },
+    /// The body mesh's flat buffers are not whole triples.
+    InputStride {
+        vertices: usize,
+        indices: usize,
+    },
+    /// A region the mesher split out holds triangles of these faces.
+    SurfaceSpansFaces {
+        faces: Vec<u32>,
+    },
+    /// A curve between these faces names no edge, or several the node
+    /// paths do not tell apart.
+    CurveJoinsNoEdge {
+        faces: Vec<u32>,
+    },
+    /// A point holding this body node, whose curves map to no entity.
+    PointUnmapped {
+        node: u32,
+    },
+    Invalid(IdentityInvariant),
+}
+
+impl From<IdentityInvariant> for IdentityBuildError {
+    fn from(invariant: IdentityInvariant) -> Self {
+        Self::Invalid(invariant)
+    }
+}
+
+impl From<TopologyInvariant> for IdentityBuildError {
+    fn from(invariant: TopologyInvariant) -> Self {
+        Self::Input(invariant)
+    }
+}
+
+impl MeshIdentity {
+    /// The nodes of `faces` with their rims and corners: every node whose
+    /// entity is one of the faces, an edge listing one of them, or a vertex
+    /// ending such an edge. Sorted and distinct.
+    pub fn face_closure_nodes(
+        &self,
+        faces: &BTreeSet<u32>,
+        topology: &BoundaryTopology,
+    ) -> Vec<u32> {
+        let edges: BTreeSet<u32> = topology
+            .edges
+            .iter()
+            .enumerate()
+            .filter(|(_, path)| path.faces.iter().any(|face| faces.contains(face)))
+            .map(|(edge, _)| edge as u32)
+            .collect();
+        let end_nodes: BTreeSet<u32> = edges
+            .iter()
+            .flat_map(|&edge| {
+                let nodes = &topology.edges[edge as usize].nodes;
+                nodes.first().into_iter().chain(nodes.last())
+            })
+            .copied()
+            .collect();
+        let vertices: BTreeSet<u32> = topology
+            .vertices
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| end_nodes.contains(node))
+            .map(|(vertex, _)| vertex as u32)
+            .collect();
+        self.node_entity
+            .iter()
+            .filter(|(_, entity)| match entity {
+                EntityRef::Face(face) => faces.contains(face),
+                EntityRef::Edge(edge) => edges.contains(edge),
+                EntityRef::Vertex(vertex) => vertices.contains(vertex),
+            })
+            .map(|(&node, _)| node)
+            .collect()
+    }
+
+    /// Checks every C5 invariant against the body the record names and the
+    /// volume mesh it describes, returning the first violation found (checks
+    /// in a fixed order, nodes and ordinals ascending).
+    pub fn validate(
+        &self,
+        body: &TessellatedBody,
+        volume: &VolumeMesh,
+    ) -> Result<(), IdentityInvariant> {
+        let topology = &body.topology;
+        self.check_face_count(topology.face_count())?;
+        self.check_entity_ranges(topology)?;
+        self.check_node_ranges(volume_node_count(volume))?;
+        self.check_corners_have_entries()?;
+        self.check_faces_own_triangles()?;
+        self.check_triangles_on_one_face()?;
+        self.check_vertex_nodes(body, volume)
+    }
+
+    fn check_face_count(&self, face_count: u32) -> Result<(), IdentityInvariant> {
+        if self.face_triangles.len() == face_count as usize {
+            return Ok(());
+        }
+        Err(IdentityInvariant::FaceCountMismatch {
+            face_triangles: self.face_triangles.len(),
+            face_count,
+        })
+    }
+
+    fn check_entity_ranges(&self, topology: &BoundaryTopology) -> Result<(), IdentityInvariant> {
+        let face_count = topology.face_count();
+        let edge_count = count(topology.edges.len());
+        let vertex_count = count(topology.vertices.len());
+        for (&node, &entity) in &self.node_entity {
+            let (ordinal, count) = match entity {
+                EntityRef::Face(face) => (face, face_count),
+                EntityRef::Edge(edge) => (edge, edge_count),
+                EntityRef::Vertex(vertex) => (vertex, vertex_count),
+            };
+            if ordinal >= count {
+                return Err(IdentityInvariant::EntityOutOfRange {
+                    node,
+                    entity,
+                    count,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn check_node_ranges(&self, node_count: u32) -> Result<(), IdentityInvariant> {
+        let corners = self.face_triangles.iter().flatten().flatten();
+        let stray = self
+            .node_entity
+            .keys()
+            .chain(corners)
+            .find(|&&node| node >= node_count);
+        match stray {
+            None => Ok(()),
+            Some(&node) => Err(IdentityInvariant::NodeOutOfRange { node, node_count }),
+        }
+    }
+
+    fn check_corners_have_entries(&self) -> Result<(), IdentityInvariant> {
+        for (face, triangles) in self.face_triangles.iter().enumerate() {
+            for (triangle, corners) in triangles.iter().enumerate() {
+                if let Some(&node) = corners
+                    .iter()
+                    .find(|node| !self.node_entity.contains_key(node))
+                {
+                    return Err(IdentityInvariant::CornerWithoutEntry {
+                        face: face as u32,
+                        triangle: triangle as u32,
+                        node,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_faces_own_triangles(&self) -> Result<(), IdentityInvariant> {
+        match self.face_triangles.iter().position(Vec::is_empty) {
+            None => Ok(()),
+            Some(face) => Err(IdentityInvariant::FaceWithoutTriangles { face: face as u32 }),
+        }
+    }
+
+    fn check_triangles_on_one_face(&self) -> Result<(), IdentityInvariant> {
+        let mut owner: HashMap<[u32; 3], u32> = HashMap::new();
+        for (face, triangles) in self.face_triangles.iter().enumerate() {
+            let face = face as u32;
+            for corners in triangles {
+                let mut sorted = *corners;
+                sorted.sort_unstable();
+                let first = *owner.entry(sorted).or_insert(face);
+                if first != face {
+                    return Err(IdentityInvariant::TriangleOnTwoFaces {
+                        corners: sorted,
+                        first,
+                        second: face,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Exact coincidence: a mesher places a vertex node at the body's own
+    /// coordinates, so any difference is a misattribution, not rounding.
+    fn check_vertex_nodes(
+        &self,
+        body: &TessellatedBody,
+        volume: &VolumeMesh,
+    ) -> Result<(), IdentityInvariant> {
+        for (&node, &entity) in &self.node_entity {
+            let EntityRef::Vertex(vertex) = entity else {
+                continue;
+            };
+            let input_node = body.topology.vertices[vertex as usize];
+            let expected = mesh_point(&body.mesh.vertices, input_node);
+            let Some(at) = volume.vertex(node) else {
+                continue;
+            };
+            if expected != Some(at) {
+                return Err(IdentityInvariant::VertexNodeMoved {
+                    node,
+                    vertex,
+                    input_node,
+                    at,
+                    expected,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+fn count(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+fn volume_node_count(volume: &VolumeMesh) -> u32 {
+    count(volume.vertices.len() / 3)
+}
+
+fn mesh_point(vertices: &[f32], node: u32) -> Option<[f32; 3]> {
+    let start = (node as usize).checked_mul(3)?;
+    let point = vertices.get(start..start.checked_add(3)?)?;
+    Some([point[0], point[1], point[2]])
+}
+
+impl fmt::Display for EntityRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Face(face) => write!(f, "face {face}"),
+            Self::Edge(edge) => write!(f, "edge {edge}"),
+            Self::Vertex(vertex) => write!(f, "vertex {vertex}"),
+        }
+    }
+}
+
+impl fmt::Display for IdentityInvariant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::FaceCountMismatch {
+                face_triangles,
+                face_count,
+            } => write!(
+                f,
+                "one triangle list per face: the record lists {face_triangles} faces but the \
+                 topology has {face_count}"
+            ),
+            Self::EntityOutOfRange {
+                node,
+                entity,
+                count,
+            } => write!(
+                f,
+                "entity ordinal in range: node {node} lies on {entity} but the topology has \
+                 {count} of that kind"
+            ),
+            Self::NodeOutOfRange { node, node_count } => write!(
+                f,
+                "recorded node in range: node {node} is recorded but the volume mesh has \
+                 {node_count} nodes"
+            ),
+            Self::CornerWithoutEntry {
+                face,
+                triangle,
+                node,
+            } => write!(
+                f,
+                "every boundary node has an entry: corner {node} of face {face}'s triangle \
+                 {triangle} has none"
+            ),
+            Self::FaceWithoutTriangles { face } => {
+                write!(f, "every face owns a triangle: face {face} owns none")
+            }
+            Self::TriangleOnTwoFaces {
+                corners,
+                first,
+                second,
+            } => write!(
+                f,
+                "every boundary triangle belongs to one face: triangle {corners:?} is listed \
+                 under face {first} and face {second}"
+            ),
+            Self::VertexNodeMoved {
+                node,
+                vertex,
+                input_node,
+                at,
+                expected: Some(expected),
+            } => write!(
+                f,
+                "a vertex node coincides with its input node: node {node} at {at:?} lies on \
+                 vertex {vertex}, whose input node {input_node} is at {expected:?}"
+            ),
+            Self::VertexNodeMoved {
+                node,
+                vertex,
+                input_node,
+                at,
+                expected: None,
+            } => write!(
+                f,
+                "a vertex node coincides with its input node: node {node} at {at:?} lies on \
+                 vertex {vertex}, whose input node {input_node} the body mesh lacks"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for IdentityInvariant {}
+
+impl fmt::Display for IdentityBuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Input(invariant) => write!(f, "input body: {invariant}"),
+            Self::InputIndexOutOfRange {
+                triangle,
+                node,
+                node_count,
+            } => write!(
+                f,
+                "input index in range: triangle {triangle} names node {node} but the body \
+                 mesh has {node_count} nodes"
+            ),
+            Self::InputStride { vertices, indices } => write!(
+                f,
+                "input buffers whole triples: the body mesh has {vertices} vertex floats and \
+                 {indices} indices"
+            ),
+            Self::SurfaceSpansFaces { faces } => write!(
+                f,
+                "every split region lies on one face: a region holds triangles of faces \
+                 {faces:?}"
+            ),
+            Self::CurveJoinsNoEdge { faces } => write!(
+                f,
+                "every curve maps to one edge: a curve between faces {faces:?} names no \
+                 single edge"
+            ),
+            Self::PointUnmapped { node } => write!(
+                f,
+                "every point maps to an entity: the point at body node {node} lies on no \
+                 mapped curve"
+            ),
+            Self::Invalid(invariant) => write!(f, "{invariant}"),
+        }
+    }
+}
+
+impl std::error::Error for IdentityBuildError {}
+
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
-
     use super::*;
-    use crate::geometry::boundary_topology::{
-        BoundaryTopology, EdgeKind, EdgePath, TessellatedBody,
-    };
-    use crate::geometry::{ElementOrderTag, Mesh, VolumeConnectivity, VolumeMesh};
+    use crate::geometry::boundary_topology::{EdgeKind, EdgePath};
+    use crate::geometry::{ElementOrderTag, Mesh, VolumeConnectivity};
 
     fn regular(nodes: &[u32], faces: &[u32]) -> EdgePath {
         EdgePath {
@@ -92,8 +535,22 @@ mod tests {
         MeshIdentity {
             node_entity,
             face_triangles: vec![
-                vec![[0, 9, 7], [9, 1, 7], [1, 6, 7], [6, 4, 7], [4, 3, 7], [3, 0, 7]],
-                vec![[1, 10, 8], [10, 2, 8], [2, 5, 8], [5, 4, 8], [4, 6, 8], [6, 1, 8]],
+                vec![
+                    [0, 9, 7],
+                    [9, 1, 7],
+                    [1, 6, 7],
+                    [6, 4, 7],
+                    [4, 3, 7],
+                    [3, 0, 7],
+                ],
+                vec![
+                    [1, 10, 8],
+                    [10, 2, 8],
+                    [2, 5, 8],
+                    [5, 4, 8],
+                    [4, 6, 8],
+                    [6, 1, 8],
+                ],
             ],
         }
     }
@@ -133,7 +590,11 @@ mod tests {
             identity.face_closure_nodes(&faces(&[0, 1]), &body.topology),
             (0..=10).collect::<Vec<u32>>()
         );
-        assert!(identity.face_closure_nodes(&faces(&[]), &body.topology).is_empty());
+        assert!(
+            identity
+                .face_closure_nodes(&faces(&[]), &body.topology)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -318,7 +779,10 @@ mod tests {
             },
             &[&61, &62],
         );
-        assert_names(&IdentityInvariant::FaceWithoutTriangles { face: 71 }, &[&71]);
+        assert_names(
+            &IdentityInvariant::FaceWithoutTriangles { face: 71 },
+            &[&71],
+        );
         assert_names(
             &IdentityInvariant::TriangleOnTwoFaces {
                 corners: [81, 82, 83],
@@ -374,11 +838,15 @@ mod tests {
             &[&14, &15],
         );
         assert_names(
-            &IdentityBuildError::SurfaceSpansFaces { faces: vec![16, 17] },
+            &IdentityBuildError::SurfaceSpansFaces {
+                faces: vec![16, 17],
+            },
             &[&16, &17],
         );
         assert_names(
-            &IdentityBuildError::CurveJoinsNoEdge { faces: vec![18, 19] },
+            &IdentityBuildError::CurveJoinsNoEdge {
+                faces: vec![18, 19],
+            },
             &[&18, &19],
         );
         assert_names(&IdentityBuildError::PointUnmapped { node: 20 }, &[&20]);
