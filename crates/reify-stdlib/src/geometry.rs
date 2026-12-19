@@ -1605,9 +1605,12 @@ enum DatumFault {
         /// Names the operands, in the author's parameter names, whose
         /// arrangement leaves no direction (e.g. "a and b are coincident").
         cause: &'static str,
-        /// Why [`UnitVec3::from_vector`] refused the derived vector. Its
-        /// `Display` supplies the magnitude and floor wording, so no
-        /// degeneracy text is rendered here.
+        /// Why the derived direction was refused: [`UnitVec3::from_vector`]'s
+        /// floor for a single derived vector (`axis_through`'s `b - a`,
+        /// `midplane`'s `na + nb`), or [`UnitVec3::from_cross`]'s parallel
+        /// rule for a cross product (`plane_through`, `frame_at`). Its
+        /// `Display` supplies the wording, so no degeneracy text is rendered
+        /// here.
         fault: DirectionFault,
     },
 }
@@ -1705,10 +1708,23 @@ type FrameAxes = (UnitVec3, UnitVec3);
 /// or the `Degenerate` fault naming `cause` when it has none.
 ///
 /// Every classifier calls it AFTER its per-operand decode, so guard order
-/// blames a dimension before a degeneracy. [`UnitVec3::from_vector`] is the one
-/// degeneracy judgement: the floor every datum direction uses.
+/// blames a dimension before a degeneracy. It judges a SINGLE derived vector
+/// by [`UnitVec3::from_vector`]'s floor; a direction derived from a pair is
+/// [`derived_cross_direction`]'s, under `reify_core::vecmath::unit_cross`.
 fn derived_direction(v: [f64; 3], cause: &'static str) -> Result<UnitVec3, DatumFault> {
     UnitVec3::from_vector(v).map_err(|fault| DatumFault::Degenerate { cause, fault })
+}
+
+/// The unit direction of `a × b`, or the `Degenerate` fault naming `cause`
+/// when `a` and `b` are parallel by the one dimensionless rule
+/// ([`UnitVec3::from_cross`]). Called after every operand decodes, as
+/// [`derived_direction`] is.
+fn derived_cross_direction(
+    a: [f64; 3],
+    b: [f64; 3],
+    cause: &'static str,
+) -> Result<UnitVec3, DatumFault> {
+    UnitVec3::from_cross(a, b).map_err(|fault| DatumFault::Degenerate { cause, fault })
 }
 
 /// Decode `midplane(a, b)`'s two planes, or say why they cannot be decoded.
@@ -1765,7 +1781,7 @@ fn classify_plane_through_args(args: &[Value]) -> Result<UnitVec3, DatumFault> {
     let c = classify_datum_point("c", &args[2])?;
     let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-    derived_direction(cross3(u, v), "a, b and c are collinear")
+    derived_cross_direction(u, v, "a, b and c are collinear")
 }
 
 /// Decode the arity-2 `offset(p, delta)`. See [`classify_midplane_args`] for the
@@ -1804,7 +1820,7 @@ fn classify_frame_at_args(args: &[Value]) -> Result<FrameAxes, DatumFault> {
     classify_datum_point("o", &args[0])?;
     let x = decode_direction(&args[1]).map_err(|_| DatumFault::Shape)?;
     let z = decode_direction(&args[2]).map_err(|_| DatumFault::Shape)?;
-    let y = derived_direction(cross3(z.components(), x.components()), "x is parallel to z")?;
+    let y = derived_cross_direction(z.components(), x.components(), "x is parallel to z")?;
     Ok((y, z))
 }
 

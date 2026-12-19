@@ -136,13 +136,14 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
             let Ok([forward, up]) = classify_direction_args(args, &ORIENT_LOOK_AT_PARAMS) else {
                 return Some(Value::Undef);
             };
-            // Gram-Schmidt: z = forward (already unit), x = normalize(cross(up, z)), y = cross(z, x)
+            // Gram-Schmidt: z = forward (already unit), x = the unit up × z
+            // under the one parallel rule (forward ∥ up is Undef), y = z × x.
             let z = forward;
-            let x = match normalize_vec3_arr(cross3(up, z)) {
-                Some(v) => v,
-                None => return Some(Value::Undef), // forward ∥ up
+            let Ok(x) = UnitVec3::from_cross(up, z) else {
+                return Some(Value::Undef);
             };
-            let y = cross3(z, x);
+            let x = x.components();
+            let y = reify_core::vecmath::cross3(z, x);
             orientation_from_basis(x, y, z).unwrap_or(Value::Undef)
         }
         "orient_log" => {
@@ -737,37 +738,6 @@ pub(crate) fn quat_rotate(q: (f64, f64, f64, f64), vx: f64, vy: f64, vz: f64) ->
 #[inline]
 fn vec3_norm(x: f64, y: f64, z: f64) -> f64 {
     (x * x + y * y + z * z).sqrt()
-}
-
-/// Cross product of two 3D vectors.
-#[inline]
-fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-/// Normalize a 3D vector given as scalars. Returns None if norm is 0 or non-finite.
-#[inline]
-fn normalize_vec3(x: f64, y: f64, z: f64) -> Option<[f64; 3]> {
-    let n = vec3_norm(x, y, z);
-    if n == 0.0 || !n.is_finite() {
-        return None;
-    }
-    let inv = 1.0 / n;
-    let r = [x * inv, y * inv, z * inv];
-    if r.iter().any(|v| !v.is_finite()) {
-        return None;
-    }
-    Some(r)
-}
-
-/// Normalize a 3D vector given as an array. Returns None if norm is 0 or non-finite.
-#[inline]
-fn normalize_vec3_arr(v: [f64; 3]) -> Option<[f64; 3]> {
-    normalize_vec3(v[0], v[1], v[2])
 }
 
 /// Shared constructor for the `E_RotationVectorDimension` diagnostic.
