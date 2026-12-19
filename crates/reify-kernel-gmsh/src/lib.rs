@@ -76,6 +76,10 @@ pub(crate) mod tet_readback;
 // `mesh_boundary`).
 pub(crate) mod meshable_region;
 
+// The topological sequence's discrete model and ordinal map (C4 steps 2 and
+// 4) — sits below `run_mesh` and above `ffi`.
+pub(crate) mod discrete_model;
+
 // Real kernel (FFI-backed).
 pub mod kernel_real;
 
