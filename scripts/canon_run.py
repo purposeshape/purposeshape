@@ -581,6 +581,7 @@ def status_report(environ: Mapping[str, str], cwd: str, mountinfo: Callable[[], 
             decision = Decision(Mode.REFUSED, refusal)
     report["build_dir_mode"] = decision.mode.value
     report["reason"] = decision.reason
+    report["fix"] = decision.fix.value or None
     report["store_reachable"] = canon_cache.store_reachable(host.cache)
     return report
 
