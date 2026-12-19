@@ -29,7 +29,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import Enum, StrEnum
 from pathlib import Path
@@ -331,32 +331,52 @@ def read_stamp(build_dir: str | Path) -> str | None:
     return stamp_text.removesuffix("\n")
 
 
+def child_dirs(directory: Path) -> list[Path]:
+    """directory's subdirectories, symlinked ones included; none when it cannot be listed."""
+    try:
+        with os.scandir(directory) as entries:
+            return [Path(entry.path) for entry in entries if entry.is_dir()]
+    except OSError:
+        return []
+
+
+def profile_dirs(build_dir: Path) -> Iterator[Path]:
+    """Every directory where cargo may lay out a profile: <profile> and <triple>/<profile>.
+
+    Lists only build_dir and its children, never a profile's own deps, .fingerprint or
+    build dir, which hold tens of thousands of entries in a long-lived target.
+    """
+    for top in child_dirs(build_dir):
+        yield top
+        yield from child_dirs(top)
+
+
 def read_recorded_out_dirs(build_dir: str | Path) -> tuple[str, ...]:
     """The OUT_DIR cargo recorded for each build-script run (<profile>/build/<unit>/root-output), sorted.
 
-    A run removed between the glob and the read (a concurrent cargo or GC) is skipped.
+    A run removed between the listing and the read (a concurrent cargo or GC) is skipped,
+    and so is a record that is empty or not absolute: cargo truncates root-output before
+    writing its absolute path, so a concurrent read can see it unwritten.
     """
-    build = Path(build_dir)
     out_dirs = []
-    for pattern in ("*/build/*/root-output", "*/*/build/*/root-output"):
-        for record in build.glob(pattern):
+    for profile in profile_dirs(Path(build_dir)):
+        for unit in child_dirs(profile / "build"):
+            record = unit / "root-output"
             try:
                 text = record.read_text(encoding="utf-8", errors="surrogateescape")
             except (FileNotFoundError, NotADirectoryError):
                 continue
             except OSError as exc:
                 raise Refusal(f"cannot read {record}: {exc}") from exc
-            out_dirs.append(text.removesuffix("\n"))
+            out_dir = text.removesuffix("\n")
+            if os.path.isabs(out_dir):
+                out_dirs.append(out_dir)
     return tuple(sorted(out_dirs))
 
 
 def read_build_dir_state(build_dir: str | Path) -> BuildDirState:
     build = Path(build_dir)
-    built_in = any(
-        fingerprint.is_dir()
-        for pattern in ("*/.fingerprint", "*/*/.fingerprint")
-        for fingerprint in build.glob(pattern)
-    )
+    built_in = any((profile / ".fingerprint").is_dir() for profile in profile_dirs(build))
     return BuildDirState(read_stamp(build), built_in, read_recorded_out_dirs(build))
 
 

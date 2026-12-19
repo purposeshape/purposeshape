@@ -229,6 +229,36 @@ class BuildDirState(unittest.TestCase):
             canon_run.read_build_dir_state(self.build)
         self.assertIn(str(unreadable), str(caught.exception))
 
+    def test_empty_or_relative_record_is_unwritten_and_skipped(self):
+        """cargo truncates root-output before writing it, so a concurrent read can see it empty."""
+        record_out_dir(self.build, "written-1", "/a/target/debug/build/written-1/out")
+        record_out_dir(self.build, "empty-2", "")
+        record_out_dir(self.build, "relative-3", "target/debug/build/relative-3/out")
+        state = canon_run.read_build_dir_state(self.build)
+        self.assertEqual(state.recorded_out_dirs, ("/a/target/debug/build/written-1/out",))
+
+    def test_reading_lists_no_profiles_deps_or_fingerprint_dir(self):
+        """A long-lived target's deps and .fingerprint dirs hold tens of thousands of entries."""
+        crowded = []
+        for triple in (None, "x86_64-unknown-linux-gnu"):
+            record_out_dir(self.build, "x-1", f"/a/{triple}/debug/build/x-1/out", triple=triple)
+            profile = Path(self.build, triple or "", "debug")
+            for name in ("deps", ".fingerprint", "incremental"):
+                (profile / name / "entry").mkdir(parents=True)
+                crowded.append(str(profile / name))
+        listed = []
+        real_scandir = os.scandir
+
+        def spy(path="."):
+            listed.append(os.path.normpath(os.fspath(path)))
+            return real_scandir(path)
+
+        with mock.patch.object(os, "scandir", spy):
+            state = canon_run.read_build_dir_state(self.build)
+        self.assertTrue(state.built_in)
+        self.assertEqual(len(state.recorded_out_dirs), 2)
+        self.assertEqual([path for path in listed if path in crowded], [])
+
 
 class DecideMode(unittest.TestCase):
     CANON = "/opt/reify-canon/ws"
@@ -662,6 +692,16 @@ class BoundRoute(CliCase):
         self.assertEqual(call["argv"], [self.fake_cargo, "build"])
         supervisor = canon_run.parse_active(call["env"]["REIFY_CANON_ACTIVE"]).supervisor
         self.assertEqual(supervisor.mode, canon_run.Mode.CANON)
+        [row] = journal_rows(self.target)
+        self.assertEqual(row["mode"], "canon")
+
+    def test_target_stamped_for_the_tree_with_a_record_cargo_has_not_written_yet_runs(self):
+        """A root-output a concurrent cargo has truncated but not yet written is no conflict."""
+        stamp(self.target, self.tree)
+        record_out_dir(self.target, "x", os.path.join(self.target, "debug/build/x/out"))
+        record_out_dir(self.target, "y", "")
+        call = self.one_call(self.bound("cargo", "build"))
+        self.assertEqual(call["argv"], [self.fake_cargo, "build"])
         [row] = journal_rows(self.target)
         self.assertEqual(row["mode"], "canon")
 
