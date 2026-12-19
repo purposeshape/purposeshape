@@ -7,6 +7,7 @@ mod export;
 mod handle;
 mod kernel;
 mod mesh;
+pub mod mesh_identity;
 mod naming;
 mod op;
 mod parents;
