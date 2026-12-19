@@ -1567,12 +1567,12 @@ pub struct RealizationDecl {
     /// evaluable handle, and is therefore not product geometry at all
     /// (task 5345).
     ///
-    /// Set exclusively for the synthetic `__geoq_<N>` lets that
+    /// Set exclusively for the synthetic `__geoq$<N>` lets that
     /// `desugar_inline_geometry_query_args` (geometry_query_hoist.rs) mints
     /// when hoisting an inline geometry call out of a whole-handle query
     /// argument — e.g.
     /// `let v = volume(torus(20mm, 5mm))` desugars to
-    /// `let __geoq_0 = torus(20mm, 5mm); let v = volume(__geoq_0)`. Every
+    /// `let __geoq$0 = torus(20mm, 5mm); let v = volume(__geoq$0)`. Every
     /// user-authored `let`/`param` constructs with `false`.
     ///
     /// This is deliberately NOT the same axis as [`Self::is_aux`]. `aux` means
@@ -1589,7 +1589,7 @@ pub struct RealizationDecl {
     ///     error, exactly as it did before the hoist);
     ///   * final-realization selection AND the export skip set
     ///     (`non_final_realization_indices`) — otherwise a later-indexed
-    ///     `__geoq_N` would displace the user's real product body from
+    ///     `__geoq$N` would displace the user's real product body from
     ///     STEP/STL/3MF;
     ///   * the tessellation body list (otherwise the viewer shows a phantom
     ///     body the user never declared).
