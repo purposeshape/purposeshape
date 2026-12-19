@@ -56,8 +56,8 @@ The canonical machine-grep-friendly form lives at `docs/gui-event-channels.md` (
 | `serialization-error` | `SerializationError` | `diff.rs::push_serialized_event` | `onSerializationError` | Replaces a payload that failed to serialize |
 | `claude-text-delta` | `{id, content}` | `claude_bridge.rs::spawn_sidecar_impl` | `subscribeToClaudeEvents` | Sidecar message stream |
 | `claude-thinking-delta` | `{id, content}` | same | same | |
-| `claude-tool-call` | `{id, tool_use_id, tool_name, tool_input}` | same | same | |
-| `claude-tool-result` | `{id, tool_name, result}` | same | same | |
+| `claude-tool-call` | `{id, tool_use_id, tool_name, tool_server?, tool_input}` | same | same | |
+| `claude-tool-result` | `{id, tool_name, tool_server?, result}` | same | same | |
 | `claude-done` | `{id}` | same | same | |
 | `claude-error` | `{id, message}` | same | same | |
 | `claude-notice` | `{id, code, message}` | same | same | |

@@ -549,6 +549,7 @@ fn for_each_child(value: &Value, visit: &mut dyn FnMut(&Value)) {
         | Value::AffineMap { .. }
         | Value::Selector(_)
         | Value::Feature(_)
+        | Value::Geometry(_)
         | Value::Undef => {}
     }
 }

@@ -65,6 +65,7 @@ PDOCCOVER_INPUTS = (
     "crates/reify-compiler/src/*.rs",
     "crates/reify-compiler/stdlib/*.ri",
     "crates/reify-stdlib/src/*.rs",
+    "crates/reify-builtins/src/*.rs",
     "crates/reify-audit/pdoccover-baseline.txt",
 )
 TEST_UNIT_GLOB = "crates/*/tests/*.rs"

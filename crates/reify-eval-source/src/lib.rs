@@ -9,6 +9,8 @@
 
 mod affect_closures;
 mod affect_sources;
+#[cfg(test)]
+mod affects_test_support;
 mod applied_constraint;
 mod argument_names;
 mod argument_reads;
@@ -32,6 +34,7 @@ mod expression_children;
 mod forall_range;
 mod free_auto_value;
 mod function_expressions;
+mod gap_places;
 mod group;
 mod guard;
 mod inherited_members;
@@ -106,8 +109,9 @@ pub use reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot
 pub use refusal::SourceRefusal;
 pub use sub_placement::{At, AutoParameter, WrittenAuto};
 pub use table_affects::{
-    ArgumentReads, BelowReach, BelowTies, GuardAffects, InputsReached, ObjectiveAffects, Reach,
-    Reached, Source, SourceAffects, TableAffects, TermAffects, UnknownsRead, WrittenValue,
+    ArgumentReads, BelowReach, BelowTies, GapPlace, GuardAffects, InputsReached, ObjectiveAffects,
+    PlaceAffects, Reach, Reached, Source, SourceAffects, TableAffects, TermAffects, UnknownsRead,
+    WrittenValue,
 };
 pub use table_reads::{ArgumentRead, Readable, TableReads, UnlistedUnknown, WrittenReads};
 pub use type_arguments::{TypeArgumentProblem, UnresolvedTypeArgument};

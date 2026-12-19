@@ -35,6 +35,7 @@ export const APP_BRIDGE_DEFAULTS = {
   recordRecent: () => Promise.resolve([]),
   takeInitialFileLoadFailure: () => Promise.resolve(null),
   openFileEngine: () => Promise.resolve(published(makeGuiState())),
+  closeDocument: () => Promise.resolve(),
   getSourceLocation: () => Promise.resolve({ file_path: '/test.ri', line: 1, column: 1, end_line: 1, end_column: 5 }),
   focusEntity: () => Promise.resolve(),
   onMeshUpdate: unlisten,

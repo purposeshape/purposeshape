@@ -12,12 +12,12 @@ use reify_ir::{
 use crate::boolean_progress::BooleanProgressPort;
 use crate::ffi;
 use crate::ffi_fault::FfiFault;
-use crate::floor_constants::RUST_AXIS_MAG_SQ_MIN;
 use crate::history;
 use crate::op_args::{
-    extract_f64, extract_length_f64, validate_all_positive_finite, validate_extrude_distance,
-    validate_loft_profile_count, validate_pipe_start_tangent, validate_plane_normal,
-    validate_positive_finite, validate_revolve_params,
+    extract_f64, extract_length_f64, validate_all_positive_finite, validate_axis,
+    validate_extrude_distance, validate_finite, validate_loft_profile_count,
+    validate_non_negative_finite, validate_non_zero_finite, validate_pipe_start_tangent,
+    validate_plane_normal, validate_positive_finite, validate_revolve_params,
 };
 use crate::shape_store::{ReprPolicy, ShapeStore, SubShapeKind};
 use crate::sweep_pose::validate_sweep_pose;
@@ -267,16 +267,8 @@ pub(crate) fn execute(
             let bottom_r = extract_length_f64(bottom_radius, op, "bottom_radius")?;
             let top_r = extract_length_f64(top_radius, op, "top_radius")?;
             let h = extract_length_f64(height, op, "height")?;
-            if !(bottom_r.is_finite() && bottom_r >= 0.0) {
-                return Err(GeometryError::OperationFailed(
-                    "cone bottom_radius must be finite and non-negative".into(),
-                ));
-            }
-            if !(top_r.is_finite() && top_r >= 0.0) {
-                return Err(GeometryError::OperationFailed(
-                    "cone top_radius must be finite and non-negative".into(),
-                ));
-            }
+            validate_non_negative_finite(bottom_r, "cone bottom_radius")?;
+            validate_non_negative_finite(top_r, "cone top_radius")?;
             if bottom_r == 0.0 && top_r == 0.0 {
                 return Err(GeometryError::OperationFailed(
                     "cone both radii are zero — degenerate line, at least one radius must be positive".into(),
@@ -300,11 +292,7 @@ pub(crate) fn execute(
             validate_positive_finite(w, "wedge width")?;
             validate_positive_finite(d, "wedge depth")?;
             validate_positive_finite(h, "wedge height")?;
-            if !(ltx.is_finite() && ltx >= 0.0) {
-                return Err(GeometryError::OperationFailed(
-                    "wedge top_width must be finite and non-negative".into(),
-                ));
-            }
+            validate_non_negative_finite(ltx, "wedge top_width")?;
             let built = ffi::ffi::make_wedge(w, d, h, ltx)
                 .map_err(FfiFault::from)?;
             ArmOutcome::New(built, ReprPolicy::Fixed(BRepKind::Solid))
@@ -346,13 +334,8 @@ pub(crate) fn execute(
             let ny = extract_f64(ny)?;
             // not length-semantic: dimensionless unit-normal component, not a length.
             let nz = extract_f64(nz)?;
-            // Validate that the normal is non-zero (gp_Dir requires it).
-            let norm_sq = nx * nx + ny * ny + nz * nz;
-            if !norm_sq.is_finite() || norm_sq == 0.0 {
-                return Err(GeometryError::OperationFailed(
-                    "half_space normal must be a non-zero finite vector".into(),
-                ));
-            }
+            // gp_Dir requires a finite, non-degenerate normal.
+            validate_axis([nx, ny, nz], "half_space normal")?;
             let built = ffi::ffi::make_half_space(px, py, pz, nx, ny, nz)
                 .map_err(FfiFault::from)?;
             ArmOutcome::New(built, ReprPolicy::Fixed(BRepKind::Solid))
@@ -426,11 +409,7 @@ pub(crate) fn execute(
         }
         GeometryOp::Translate { target, dx, dy, dz } => {
             let shape = store.get(*target)?;
-            if !dx.is_finite() || !dy.is_finite() || !dz.is_finite() {
-                return Err(GeometryError::OperationFailed(format!(
-                    "translate components must be finite values: dx={dx}, dy={dy}, dz={dz}"
-                )));
-            }
+            validate_finite(&[*dx, *dy, *dz], "translate offset")?;
             let built = ffi::ffi::translate_shape(shape, *dx, *dy, *dz)
                 .map_err(FfiFault::from)?;
             ArmOutcome::New(built, ReprPolicy::Inherit(*target))
@@ -441,22 +420,8 @@ pub(crate) fn execute(
             angle_rad,
         } => {
             let shape = store.get(*target)?;
-            if !axis[0].is_finite()
-                || !axis[1].is_finite()
-                || !axis[2].is_finite()
-                || !angle_rad.is_finite()
-            {
-                return Err(GeometryError::OperationFailed(format!(
-                    "rotate parameters must be finite values: axis=[{}, {}, {}], angle_rad={}",
-                    axis[0], axis[1], axis[2], angle_rad
-                )));
-            }
-            let mag_sq = axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2];
-            if mag_sq < RUST_AXIS_MAG_SQ_MIN {
-                return Err(GeometryError::OperationFailed(
-                    "rotation axis must not be zero-length".into(),
-                ));
-            }
+            validate_axis(*axis, "rotate axis")?;
+            validate_finite(&[*angle_rad], "rotate angle_rad")?;
             let built = ffi::ffi::rotate_shape(shape, axis[0], axis[1], axis[2], *angle_rad)
                 .map_err(FfiFault::from)?;
             ArmOutcome::New(built, ReprPolicy::Inherit(*target))
@@ -681,11 +646,7 @@ pub(crate) fn execute(
         }
         GeometryOp::Scale { target, factor } => {
             let shape = store.get(*target)?;
-            if !factor.is_finite() || *factor == 0.0 {
-                return Err(GeometryError::OperationFailed(format!(
-                    "scale factor must be finite and non-zero, got {factor}"
-                )));
-            }
+            validate_non_zero_finite(&[*factor], "scale factor")?;
             let built = ffi::ffi::scale_shape(shape, *factor, 0.0, 0.0, 0.0)
                 .map_err(FfiFault::from)?;
             ArmOutcome::New(built, ReprPolicy::Inherit(*target))
@@ -697,25 +658,9 @@ pub(crate) fn execute(
             angle_rad,
         } => {
             let shape = store.get(*target)?;
-            if !point[0].is_finite()
-                || !point[1].is_finite()
-                || !point[2].is_finite()
-                || !axis[0].is_finite()
-                || !axis[1].is_finite()
-                || !axis[2].is_finite()
-                || !angle_rad.is_finite()
-            {
-                return Err(GeometryError::OperationFailed(format!(
-                    "rotate_around parameters must be finite: point={:?}, axis={:?}, angle={}",
-                    point, axis, angle_rad
-                )));
-            }
-            let mag_sq = axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2];
-            if mag_sq < RUST_AXIS_MAG_SQ_MIN {
-                return Err(GeometryError::OperationFailed(
-                    "rotate_around axis must not be zero-length".into(),
-                ));
-            }
+            validate_finite(point, "rotate_around point")?;
+            validate_axis(*axis, "rotate_around axis")?;
+            validate_finite(&[*angle_rad], "rotate_around angle_rad")?;
             let built = ffi::ffi::rotate_around_shape(
                 shape, point[0], point[1], point[2], axis[0], axis[1], axis[2], *angle_rad,
             )
@@ -727,24 +672,10 @@ pub(crate) fn execute(
             rotation,
             translation,
         } => {
-            // Validate the 4 quaternion components and 3 translation
-            // components are finite. Unit-quaternion enforcement lives in
-            // the C++ helper `build_trsf` (called via FFI) — surfacing it
-            // here would just duplicate the check; the kernel error path
-            // already returns a "quaternion"-tagged message for |q|≠1.
-            if !rotation[0].is_finite()
-                || !rotation[1].is_finite()
-                || !rotation[2].is_finite()
-                || !rotation[3].is_finite()
-                || !translation[0].is_finite()
-                || !translation[1].is_finite()
-                || !translation[2].is_finite()
-            {
-                return Err(GeometryError::OperationFailed(format!(
-                    "apply_transform parameters must be finite: rotation={:?}, translation={:?}",
-                    rotation, translation
-                )));
-            }
+            // Unit-quaternion enforcement lives in the C++ helper
+            // `build_trsf`, whose error is already "quaternion"-tagged.
+            validate_finite(rotation, "apply_transform rotation")?;
+            validate_finite(translation, "apply_transform translation")?;
             let t = Transform3 {
                 qw: rotation[0],
                 qx: rotation[1],
@@ -762,14 +693,8 @@ pub(crate) fn execute(
             translation,
         } => {
             let shape = store.get(*target)?;
-            let all_finite = linear.iter().all(|row| row.iter().all(|c| c.is_finite()))
-                && translation.iter().all(|c| c.is_finite());
-            if !all_finite {
-                return Err(GeometryError::OperationFailed(format!(
-                    "affine_apply parameters must be finite: linear={:?}, translation={:?}",
-                    linear, translation
-                )));
-            }
+            validate_finite(linear.as_flattened(), "affine_apply linear")?;
+            validate_finite(translation, "affine_apply translation")?;
             let built = ffi::ffi::gtransform_shape(
                 shape,
                 linear[0][0],
@@ -790,17 +715,7 @@ pub(crate) fn execute(
         }
         GeometryOp::ScaleNonUniform { target, sx, sy, sz } => {
             let shape = store.get(*target)?;
-            if !sx.is_finite()
-                || !sy.is_finite()
-                || !sz.is_finite()
-                || *sx == 0.0
-                || *sy == 0.0
-                || *sz == 0.0
-            {
-                return Err(GeometryError::OperationFailed(format!(
-                    "scale factors must be finite and non-zero, got sx={sx}, sy={sy}, sz={sz}"
-                )));
-            }
+            validate_non_zero_finite(&[*sx, *sy, *sz], "scale_non_uniform factors")?;
             let built = ffi::ffi::gtransform_shape(
                 shape, *sx, 0.0, 0.0, 0.0, *sy, 0.0, 0.0, 0.0, *sz, 0.0, 0.0, 0.0,
             )
@@ -887,18 +802,7 @@ pub(crate) fn execute(
             let [dx, dy, dz] = *axis;
             // DEFENSE-IN-DEPTH: the eval producer already validates these; this
             // catches any direct-FFI or test-bypassed paths.
-            if !(dx.is_finite() && dy.is_finite() && dz.is_finite()) {
-                return Err(GeometryError::OperationFailed(format!(
-                    "extrude_infinite axis components must be finite: [{dx}, {dy}, {dz}]"
-                )));
-            }
-            let mag_sq = dx * dx + dy * dy + dz * dz;
-            if mag_sq < RUST_AXIS_MAG_SQ_MIN {
-                return Err(GeometryError::OperationFailed(format!(
-                    "extrude_infinite axis has zero/degenerate magnitude \
-                     (mag_sq={mag_sq}); axis must be non-zero"
-                )));
-            }
+            validate_axis(*axis, "extrude_infinite axis")?;
             let profile_shape = store.get(*profile)?;
             let built = ffi::ffi::make_prism_infinite(profile_shape, dx, dy, dz, *both)
                 .map_err(FfiFault::from)?;
@@ -968,12 +872,7 @@ pub(crate) fn execute(
             axis,
         } => {
             validate_positive_finite(*radius, "arc radius")?;
-            let mag_sq = axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2];
-            if mag_sq < RUST_AXIS_MAG_SQ_MIN {
-                return Err(GeometryError::OperationFailed(
-                    "arc axis must not be zero-length".into(),
-                ));
-            }
+            validate_axis(*axis, "arc axis")?;
             let shape = ffi::ffi::make_arc_wire(
                 center[0],
                 center[1],
@@ -1085,24 +984,9 @@ pub(crate) fn execute(
             let shape = store.get(*target)?;
             let sp1 = extract_length_f64(spacing1, op, "spacing1")?;
             let sp2 = extract_length_f64(spacing2, op, "spacing2")?;
-            // Validate direction vectors are finite (NaN/Inf would cause
-            // undefined OCCT behavior).  Consistent with Mirror arm.
-            if !direction1[0].is_finite()
-                || !direction1[1].is_finite()
-                || !direction1[2].is_finite()
-            {
-                return Err(GeometryError::OperationFailed(
-                    "linear_pattern_2d direction1 must contain finite values".into(),
-                ));
-            }
-            if !direction2[0].is_finite()
-                || !direction2[1].is_finite()
-                || !direction2[2].is_finite()
-            {
-                return Err(GeometryError::OperationFailed(
-                    "linear_pattern_2d direction2 must contain finite values".into(),
-                ));
-            }
+            // NaN/Inf directions would cause undefined OCCT behaviour.
+            validate_finite(direction1, "linear_pattern_2d direction1")?;
+            validate_finite(direction2, "linear_pattern_2d direction2")?;
             if *count1 == 0 {
                 return Err(GeometryError::OperationFailed(
                     "linear_pattern_2d count1 must be >= 1".into(),

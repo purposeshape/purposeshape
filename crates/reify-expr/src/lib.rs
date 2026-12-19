@@ -18,6 +18,7 @@ mod dual_env;
 mod dual_eval;
 mod dual_seeds;
 mod field_reductions;
+mod geometry_description;
 pub mod interp;
 pub mod kleene;
 mod making;
@@ -476,6 +477,11 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             // Strict Undef propagation: if any arg is Undef, short-circuit
             if evaluated_args.iter().any(|v| v.is_undef()) {
                 return Value::Undef;
+            }
+            if let Some(described) =
+                geometry_description::describe_call(expr, &function.name, &evaluated_args, ctx)
+            {
+                return described;
             }
             if let Some(element) = probe_single_of_selector(&function.name, &evaluated_args, ctx) {
                 return element;
@@ -1297,7 +1303,7 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
 /// (`unwrap_or`, `ok_or`, ...), do run on the stand-in; the evaluation is then
 /// pending, so their value is discarded.
 ///
-/// Two ways the outcome can differ from [`eval_expr`]'s over the same cells:
+/// Three ways the outcome can differ from [`eval_expr`]'s over the same cells:
 /// - An operand evaluated only for the cells it reads (the right operand of a
 ///   logical operator its left decides, a method call's arguments, the
 ///   argument of `map_or` or `map_err` that the subject does not use) pushes
@@ -1306,12 +1312,18 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
 ///   cause the old engine never produces. The instances adapter
 ///   (`reify_eval_instances`' `adapter::rounds`) does not detach them: each
 ///   round gets fresh sinks and only the last round's are kept.
-/// - An attached [`SymbolicSelectorCtorFn`] is handed the local binders in
-///   scope but no store cell: the new engine's store is not a map. A hook
-///   that reads store cells from that map, as reify-eval's does to evaluate
-///   the call's arguments, sees none, so such a selector call can give Undef
-///   here where `eval_expr` builds a selector. The instances adapter attaches
-///   no hook; there a selector answers `no-kind-supplied` (see #10611).
+/// - A geometry builtin's call, or a selector call over a shape description,
+///   answers the geometry description of what it makes (`Value::Geometry`,
+///   chosen by the call's compiled result type; PRD
+///   `docs/prds/geometry-on-the-core.md` 5.4), where `eval_expr` gives the old
+///   engine's answer.
+/// - Any other selector call meets an attached [`SymbolicSelectorCtorFn`],
+///   which is handed the local binders in scope but no store cell: the new
+///   engine's store is not a map. A hook that reads store cells from that
+///   map, as reify-eval's does to evaluate the call's arguments, sees none,
+///   so such a selector call can give Undef here where `eval_expr` builds a
+///   selector. The instances adapter attaches no hook; there such a selector
+///   answers `no-kind-supplied` (see #10611).
 pub fn eval_expr_or_pending(
     expr: &CompiledExpr,
     ctx: &EvalContext,

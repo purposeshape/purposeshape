@@ -101,18 +101,16 @@
 //! own table written with `at` ([`crate::at_cells`]): a cell of the pose,
 //! or, for `at auto`, of its own unknown at `/auto[name/at]`.
 
-use reify_core::{AutoSite, DefinitionName, PathName, PathStep};
+use reify_core::{AutoSite, DefinitionName, PathName};
 use reify_eval_core::{Cx, Declaration, Hash128, InputKey, Kind, KindId, Produced, Ref, Step};
-use reify_eval_source::{
-    CollectionMember, CollectionRoot, InstanceQuery, Member, MemberKind, MemberTable,
-};
+use reify_eval_source::{CollectionMember, InstanceQuery, Member, MemberKind, MemberTable};
 
 use crate::applied_purpose::{self, DeclaredPurpose};
 use crate::argument_unknowns::{self, ArgumentUnknown};
 use crate::at_cells::{self, DeclaredAt};
 use crate::auto_sites::AutosAt;
 use crate::connectors::{self, DeclaredConnector};
-use crate::constraint_form::ConstraintForm;
+use crate::constraint_form::{ConstraintForm, collection_at};
 use crate::content::content_of;
 use crate::core_seam;
 use crate::declaration_choice;
@@ -779,17 +777,6 @@ fn constraint_evaluation(
         }
         _ => ConstraintEvaluation::Failure(no_kind_supplied(member)),
     }
-}
-
-/// Where the collection a forall block reaches by `steps` from `root` is,
-/// below its instance or its writer; none where a step is one no kind
-/// declares.
-fn collection_at(root: CollectionRoot, steps: &[PathStep]) -> Option<CollectionAt> {
-    let steps = step_map::core_steps(steps).ok()?;
-    Some(match root {
-        CollectionRoot::Instance => CollectionAt::Instance(steps),
-        CollectionRoot::Writer => CollectionAt::Writer(steps),
-    })
 }
 
 /// The count cell of each list collection the count constraints of

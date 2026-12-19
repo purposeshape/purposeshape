@@ -11,6 +11,12 @@
 //! Its decision nodes are its own ([`ProbeDecisionKind`]), not the test
 //! solver's, so the seam's tests outlive the test solver, which leaf ε₃
 //! (#11841) deletes.
+//!
+//! The gap probe ([`GapProbeKind`], γ₂ #11837) reads only the same seam. It
+//! opens one trial per own unknown and candidate, its candidates its own
+//! and not the test solver's, and walks the part made of that unknown
+//! ([`trial_walk::walk_part`]) to the end, but for an unknown named
+//! `stopped…`, whose walk it stops at the first verdict read.
 
 use reify_core::PathStep;
 use reify_eval_core::{
@@ -20,14 +26,14 @@ use reify_ir::Value;
 
 use crate::before_trial::{self, OwnProblem, OwnUnknown, Presence, ReadFailed};
 use crate::cell_result::CellResult;
-use crate::constraint_name::UnknownName;
+use crate::constraint_name::{PlaceName, UnknownName};
 use crate::content::content_of;
 use crate::core_seam::{self, Read};
 use crate::decision::{Decision, Supposed};
 use crate::solve_failure::{SolveFailure, UnbuiltSolve};
 use crate::solve_reason::{Reason, StoppedBy};
 use crate::solve_results::Planning;
-use crate::trial_walk::{self, InnerDecision, Reading, Seen, Trial};
+use crate::trial_walk::{self, InnerDecision, Reading, Seen, Trial, VerdictSeen, Walked};
 
 /// A solve that is not built yet: it reads nothing and answers that
 /// failure.
@@ -290,6 +296,175 @@ fn member_name(unknown: &OwnUnknown<'_>) -> String {
     match unknown.name().typed().first() {
         Some(PathStep::Member(name)) => name.as_str().to_owned(),
         _ => String::new(),
+    }
+}
+
+/// What the gap probe answers: each trial it walked, and the decisions it
+/// made by name, which its decision nodes hold.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GapProbeAnswer {
+    pub(crate) trials: Vec<GapTrial>,
+    decisions: ProbeDecisions,
+}
+
+/// One trial of the gap probe: the unknown it supposed, typed below its
+/// instance, and the candidate it supposed it to be decided at.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GapTrial {
+    pub(crate) unknown: Vec<PathStep>,
+    pub(crate) candidate: Value,
+    /// Whether the walk's `stop_at` stopped it.
+    pub(crate) stopped: bool,
+    /// Each verdict the walk of that unknown's part read, in order.
+    pub(crate) verdicts: Vec<GapVerdict>,
+    /// The decisions of the unknowns of the instances it visited.
+    pub(crate) inner: Vec<InnerDecision>,
+    /// The places its gaps reached that the relation does not list.
+    pub(crate) unlisted: Vec<Vec<PathStep>>,
+}
+
+/// A verdict the gap probe's walk read: its constraint, typed below the
+/// probe's instance, what it was, and, where undetermined, its gap's first
+/// hop and starts, each with whether the part can affect it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GapVerdict {
+    pub(crate) constraint: Vec<PathStep>,
+    pub(crate) seen: Seen,
+    pub(crate) first_hop: Vec<(Vec<PathStep>, bool)>,
+    pub(crate) starts: Vec<(Vec<PathStep>, bool)>,
+}
+
+/// A solve that reads what a body reads before its first trial, then, for
+/// each own unknown and each of its candidates ([`candidates`]), walks the
+/// part made of that unknown under a trial supposing it decided there. An
+/// unknown named `decided…` it decides by its name instead, opening no
+/// trial, so a test can have an inner solve that nests none. The walk of
+/// an unknown named `stopped…` stops at its first verdict read, so a test
+/// can have a walk that never enters an instance the part reaches.
+pub(crate) struct GapProbeKind;
+
+impl Kind for GapProbeKind {
+    type Out = GapProbeAnswer;
+    const ID: KindId = KindId("instances.test.gap-probe");
+    const VERSION: u32 = 2;
+
+    async fn run(cx: &Cx) -> Produced<GapProbeAnswer> {
+        match gap_probed(cx).await {
+            Ok(answer) => core_seam::value(answer),
+            Err(failed) => core_seam::blocked_by(failed.at().clone()),
+        }
+    }
+
+    fn content(out: &GapProbeAnswer) -> Option<Hash128> {
+        Some(content_of(&format!("{out:?}")))
+    }
+
+    fn declares(out: &GapProbeAnswer, step: &Step) -> Option<Declaration> {
+        out.decisions.declares(step)
+    }
+
+    fn steps(out: &GapProbeAnswer) -> impl Iterator<Item = Step> {
+        out.decisions.steps().collect::<Vec<_>>().into_iter()
+    }
+
+    fn size(out: &GapProbeAnswer) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.trials.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+}
+
+async fn gap_probed(cx: &Cx) -> Result<GapProbeAnswer, ReadFailed> {
+    let problem = before_trial::problem(cx).await?;
+    before_trial::given(cx, &problem).await?;
+    let mut own = Vec::new();
+    for unknown in problem.unknowns() {
+        if before_trial::presence(cx, unknown).await == Presence::Own {
+            own.push(unknown);
+        }
+    }
+    let (decided, walked): (Vec<OwnUnknown<'_>>, Vec<OwnUnknown<'_>>) = own
+        .into_iter()
+        .partition(|unknown| member_name(unknown).starts_with("decided"));
+    let mut trials = Vec::new();
+    for unknown in walked {
+        for candidate in candidates(&member_name(&unknown)) {
+            trials.push(gap_trial(cx, &problem, unknown, candidate).await);
+        }
+    }
+    Ok(GapProbeAnswer {
+        trials,
+        decisions: ProbeDecisions(
+            decided
+                .iter()
+                .map(|unknown| (unknown.step(), decision_for(&member_name(unknown))))
+                .collect(),
+        ),
+    })
+}
+
+/// The candidates the gap probe tries for an unknown named `name`: those
+/// the corpus entry `gap-cause-followed-through-let` lists for its `n`
+/// (1 to 4) and its `t` (4 mm and 5 mm); 5 mm for any other.
+fn candidates(name: &str) -> Vec<Value> {
+    match name {
+        "n" => (1..=4).map(Value::Int).collect(),
+        "t" => vec![Value::length(0.004), Value::length(0.005)],
+        _ => vec![Value::length(0.005)],
+    }
+}
+
+/// The trial of the gap probe supposing `unknown` decided at `candidate`,
+/// the part made of it walked to the end, or, for an unknown named
+/// `stopped…`, to its first verdict read.
+async fn gap_trial(
+    cx: &Cx,
+    problem: &OwnProblem,
+    unknown: OwnUnknown<'_>,
+    candidate: Value,
+) -> GapTrial {
+    let supposed = Supposed::Decision(Decision::decided(candidate.clone()));
+    let trial = Trial::supposing(cx, [(unknown, supposed)]);
+    let stops = member_name(&unknown).starts_with("stopped");
+    let walked = trial_walk::walk_part(&trial, problem, &[unknown], |reading| {
+        stops && matches!(reading, Reading::Verdict(_))
+    })
+    .await;
+    let inner = trial_walk::inner_decisions(&trial, &walked).await;
+    GapTrial {
+        unknown: unknown.name().typed(),
+        candidate,
+        stopped: walked.stopped(),
+        verdicts: walked
+            .readings()
+            .iter()
+            .filter_map(|reading| match reading {
+                Reading::Verdict(verdict) => Some(gap_verdict(&walked, verdict)),
+                Reading::Structure(_) => None,
+            })
+            .collect(),
+        inner,
+        unlisted: walked.unlisted().iter().map(PlaceName::typed).collect(),
+    }
+}
+
+/// `verdict` as the gap probe answers it, each place of its gap with
+/// whether the part `walked` walked can affect it.
+fn gap_verdict(walked: &Walked, verdict: &VerdictSeen) -> GapVerdict {
+    let asked = |places: &[PlaceName]| {
+        places
+            .iter()
+            .map(|place| (place.typed(), walked.part_can_affect(place)))
+            .collect()
+    };
+    let (first_hop, starts) = match &verdict.gap {
+        Some(gap) => (asked(gap.first_hop()), asked(gap.starts())),
+        None => (Vec::new(), Vec::new()),
+    };
+    GapVerdict {
+        constraint: verdict.constraint.typed(),
+        seen: verdict.seen.clone(),
+        first_hop,
+        starts,
     }
 }
 

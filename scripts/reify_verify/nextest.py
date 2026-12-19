@@ -242,7 +242,7 @@ def emit_pass(spec: PassSpec, runner: TestRunner) -> Step:
     A pass names the runner's config, so a runner holding none is refused. A
     recording runner wraps a pass of a recording kind in the confirm recorder.
     The pass runs without the semaphore slot's descriptor, and a runner that
-    does not fail fast defers its failure, so the passes after it still run.
+    does not fail fast defers its failure, so the steps after it still run.
     Its tests are counted from its JUnit report.
     """
     if runner.config is None:

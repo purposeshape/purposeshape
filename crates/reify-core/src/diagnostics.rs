@@ -2069,6 +2069,10 @@ pub enum DiagnosticCode {
     /// Canonical message form:
     /// `"unresolved function: <name>"`
     ///
+    /// In a constraint's verdict the second output may raise this report to
+    /// an error: `UnitScope::verdict` in `reify-eval-source` (`src/unit.rs`)
+    /// holds the rule.
+    ///
     /// # How this differs from [`DiagnosticCode::UnresolvedName`]
     ///
     /// They are neighbours, not synonyms, and consumers matching on the code
@@ -2119,6 +2123,10 @@ pub enum DiagnosticCode {
     /// `"builtin '<name>' does not recognise this argument shape"`, with the
     /// expected shape carried in the label. The mnemonic is
     /// `W_BUILTIN_ARG_SHAPE`.
+    ///
+    /// In a constraint's verdict the second output may raise this report to
+    /// an error: `UnitScope::verdict` in `reify-eval-source` (`src/unit.rs`)
+    /// holds the rule.
     ///
     /// # Mutually exclusive with `UnresolvedFunction`
     ///
@@ -6200,7 +6208,10 @@ pub enum DiagnosticCode {
     /// (docs/prds/instances-on-the-core.md, section 5.2).
     ///
     /// Emitted when a constraint's expression is typed neither `Bool` nor the
-    /// poison `Error`. The constraint has no unit.
+    /// poison `Error`, unless the expression is itself a call the expression
+    /// compiler typed by guess and reported; `UnitScope::verdict` in
+    /// `reify-eval-source` (`src/unit.rs`) holds the rule. The constraint has
+    /// no unit.
     ///
     /// Canonical message: ``"a constraint must be a `Bool`, but this
     /// expression is a `<type>`"``, labelled at the expression.

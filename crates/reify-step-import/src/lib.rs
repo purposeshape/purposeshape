@@ -5,7 +5,7 @@
 //! links a kernel: hosts (the CLI and the GUI) install this provider.
 //!
 //! `new` and `with_clock` return `ForeignError::Unavailable` when the linked
-//! OCCT's SONAME is unrecorded or is not a reader version.
+//! OCCT's SONAME is not a reader version.
 
 mod clock;
 #[cfg(has_occt)]
@@ -43,10 +43,7 @@ impl StepImportProvider {
 
     // G-allow: consumed by ε #8059 (StepImportProvider::with_clock)
     pub fn with_clock(clock: Clock) -> Result<StepImportProvider, ForeignError> {
-        let occt_soname =
-            reify_kernel_occt::occt_soname().ok_or_else(|| ForeignError::Unavailable {
-                detail: "this build has no OCCT, so it cannot read STEP files".to_string(),
-            })?;
+        let occt_soname = reify_kernel_occt::occt_soname();
         let reader = occt_soname
             .parse()
             .map_err(|error| ForeignError::Unavailable {

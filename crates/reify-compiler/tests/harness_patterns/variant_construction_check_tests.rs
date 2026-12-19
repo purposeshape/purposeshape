@@ -12,11 +12,10 @@
 //! (reify-core/src/diagnostics.rs).
 
 use crate::common::compile_with_stdlib_helper;
-use reify_compiler::CompiledModule;
 use reify_core::ty::Type;
 use reify_core::{DiagnosticCode, Severity};
 use reify_ir::{CompiledExpr, CompiledExprKind, Value, VariantPayload};
-use reify_test_support::error_codes;
+use reify_test_support::{error_codes, get_let_expr_in};
 
 /// The shared `Shape` enum used by the construction-check tests: one
 /// single-field variant (`Circle`), one two-field variant (`Rect`), and one
@@ -182,25 +181,6 @@ fn payload_type_mismatch_emits_variant_payload_type() {
     );
 }
 
-/// Navigate to the compiled `default_expr` of the `outline` param on the
-/// `Widget` structure built by [`shape_param_source`]. Mirrors the
-/// `require_default` pattern in buckling_stdlib_compile.rs.
-fn outline_default(module: &CompiledModule) -> &CompiledExpr {
-    let widget = module
-        .templates
-        .iter()
-        .find(|t| t.name == "Widget")
-        .expect("Widget template should be present in module.templates");
-    let cell = widget
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == "outline")
-        .expect("Widget should declare an 'outline' value cell");
-    cell.default_expr
-        .as_ref()
-        .expect("outline param should carry a compiled default_expr")
-}
-
 /// step-9 (RED) two-field variant: `Rect { width: 20mm, height: 10mm }` is a
 /// valid construction — it must check clean (ZERO Error diagnostics) AND compile
 /// to a `Literal(Value::Enum)` whose payload carries `[width, height]` in
@@ -219,7 +199,7 @@ fn valid_rect_construction_builds_enum_value() {
         error_codes(&module)
     );
 
-    let expr = outline_default(&module);
+    let expr = get_let_expr_in(&module, "Widget", "outline");
     assert_eq!(
         expr.result_type,
         Type::Enum("Shape".to_string()),
@@ -259,7 +239,7 @@ fn valid_circle_construction_builds_enum_value() {
         error_codes(&module)
     );
 
-    let expr = outline_default(&module);
+    let expr = get_let_expr_in(&module, "Widget", "outline");
     assert_eq!(expr.result_type, Type::Enum("Shape".to_string()));
     match &expr.kind {
         CompiledExprKind::Literal(Value::Enum {
@@ -319,7 +299,7 @@ fn clean_variant_ctor_payload(
         "{construction} should produce ZERO Error diagnostics; got {:?}",
         error_codes(&module)
     );
-    let expr = outline_default(&module);
+    let expr = get_let_expr_in(&module, "Widget", "outline");
     assert_eq!(expr.result_type, Type::Enum("Shape".to_string()));
     match &expr.kind {
         CompiledExprKind::VariantCtor {
@@ -390,7 +370,7 @@ fn non_literal_payload_still_type_checked() {
         "an Area at Length field 'radius' -> expected VariantPayloadType; got {:?}",
         error_codes(&module)
     );
-    let expr = outline_default(&module);
+    let expr = get_let_expr_in(&module, "Widget", "outline");
     assert_eq!(expr.result_type, Type::Enum("Shape".to_string()));
     assert!(
         matches!(expr.kind, CompiledExprKind::Literal(Value::Undef)),
@@ -417,7 +397,7 @@ fn bare_unit_variant_builds_empty_payload_enum_value() {
         error_codes(&module)
     );
 
-    let expr = outline_default(&module);
+    let expr = get_let_expr_in(&module, "Widget", "outline");
     assert_eq!(expr.result_type, Type::Enum("Shape".to_string()));
     match &expr.kind {
         CompiledExprKind::Literal(Value::Enum {

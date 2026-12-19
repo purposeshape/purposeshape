@@ -4,7 +4,7 @@
 //!
 //! The paths are the paths the detector reads, so a
 //! [`RepoFixture`](reify_audit::test_support::RepoFixture) tree reproduces
-//! them and nothing depends on the real tree. The census source and the
+//! them and nothing depends on the real tree. The census sources and the
 //! ledger are the detector's own consts, never a copy, so a move of either
 //! moves the fixtures with it.
 //!
@@ -17,6 +17,9 @@ use reify_audit::{EvidenceRef, Finding};
 /// The omission census's registry source.
 #[allow(dead_code)]
 pub const FIX_CENSUS: &str = reify_audit::pdoccover::REGISTRY_CENSUS_PATH;
+/// The omission census's second registry source: the geometry builtins' names.
+#[allow(dead_code)]
+pub const FIX_GEOMETRY_CENSUS: &str = reify_audit::pdoccover::GEOMETRY_NAMES_CENSUS_PATH;
 /// The omission fixtures' chunk.
 #[allow(dead_code)]
 pub const FIX_CHUNK: &str = "crates/reify-mcp/src/tools/chunks/geometry.md";

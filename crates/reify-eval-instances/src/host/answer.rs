@@ -57,6 +57,14 @@ pub enum HostAnswer {
     Internal(&'static str),
 }
 
+/// Where the gap of an undetermined verdict starts, its cause followed
+/// through the final answer (PRD solve-on-the-core 5.3, leaf γ₂ #11837):
+/// each place as typed steps below the root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GapAnswer {
+    pub starts_at: Vec<Vec<PathStep>>,
+}
+
 /// A verdict's state, and when it is undetermined, the class of why. Its
 /// refs are not here: an explanation by path is the session layer's
 /// (#10551).

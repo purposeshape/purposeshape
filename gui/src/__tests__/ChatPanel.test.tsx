@@ -37,8 +37,8 @@ describe('MessageGroup', () => {
   it('renders ToolCallCard for each tool call', () => {
     const msg = makeAssistantMsg({
       toolCalls: [
-        { id: 'tc-1', toolName: 'reify_get_parameters', toolInput: {}, status: 'pending' },
-        { id: 'tc-2', toolName: 'reify_update_source', toolInput: {}, status: 'complete' },
+        { id: 'tc-1', toolName: 'reify_get_parameters', toolServer: 'reify-debug', toolInput: {}, status: 'pending' },
+        { id: 'tc-2', toolName: 'reify_update_source', toolServer: 'reify-debug', toolInput: {}, status: 'complete' },
       ],
     });
     render(() => <MessageGroup message={msg} />);
@@ -59,7 +59,7 @@ describe('MessageGroup', () => {
       thinkingText: 'thinking...',
       thinkingComplete: false,
       toolCalls: [
-        { id: 'tc-1', toolName: 'reify_get_parameters', toolInput: {}, status: 'pending' },
+        { id: 'tc-1', toolName: 'reify_get_parameters', toolServer: 'reify-debug', toolInput: {}, status: 'pending' },
       ],
       responseText: 'response here',
     });

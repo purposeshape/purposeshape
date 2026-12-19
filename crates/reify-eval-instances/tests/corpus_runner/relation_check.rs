@@ -153,13 +153,13 @@ fn owner_of(path: &InstancePath) -> Option<InstancePath> {
         .flatten()
 }
 
-fn problem_of(instance: &InstancePath) -> InstancePath {
+pub fn problem_of(instance: &InstancePath) -> InstancePath {
     instance
         .then(PathStep::Problem)
         .unwrap_or_else(|error| panic!("`{instance}` has a problem: {error}"))
 }
 
-fn joined(instance: &InstancePath, steps: &[PathStep]) -> InstancePath {
+pub fn joined(instance: &InstancePath, steps: &[PathStep]) -> InstancePath {
     InstancePath::from_steps(
         instance.root().clone(),
         instance.steps().iter().chain(steps).cloned().collect(),
@@ -167,7 +167,7 @@ fn joined(instance: &InstancePath, steps: &[PathStep]) -> InstancePath {
     .unwrap_or_else(|error| panic!("a step below `{instance}` is a path: {error}"))
 }
 
-fn listed(paths: &[InstancePath]) -> String {
+pub fn listed(paths: &[InstancePath]) -> String {
     let texts: Vec<String> = paths.iter().map(|path| format!("`{path}`")).collect();
     format!("[{}]", texts.join(", "))
 }
@@ -374,7 +374,7 @@ mod tests {
 
     use super::{counts_mismatch, problem_paths, ties_mismatch};
     use crate::answer_check;
-    use crate::evaluate_step::{Answers, answer_problems, asked_fresh, demanded};
+    use crate::evaluate_step::{Answers, Gaps, answer_problems, asked_fresh, demanded};
     use crate::expectation::Form;
     use crate::relation_forms::{Counts, Ties};
     use crate::scenario_builders::{compiled, in_entry, path};
@@ -426,6 +426,7 @@ mod tests {
             &Settings::default(),
             None,
             paths.iter(),
+            &[],
         )
         .0
     }
@@ -620,7 +621,8 @@ mod tests {
             let rows = [(&row_at, &form)];
             let asked = demanded(&rows);
             let asked: Vec<&InstancePath> = asked.iter().collect();
-            let problems = answer_problems(&asked, &rows, &answered(at, &form, &[root]));
+            let problems =
+                answer_problems(&asked, &rows, &answered(at, &form, &[root]), &Gaps::new());
             match missed {
                 None => assert!(problems.is_empty(), "{form:?}: {problems:#?}"),
                 Some(constraint) => {

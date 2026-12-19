@@ -175,13 +175,13 @@ tasks:
   note: Carries `metadata.old_core_release` for exactly one arm of `crates/reify-eval/src/lib.rs::value_type_kind_matches` (Q16), stamped at decompose; that is task metadata and has no check here.
   capabilities:
   - name: description-module
-    binding: 'built here: the description and selector types in a new file `crates/reify-ir/src/geometry/description.rs` (PRD 5.4, 12.2 β files)'
+    binding: 'built here: the description and selector types in a new file `crates/reify-ir/src/value/geometry_description.rs` (PRD 5.4, 12.2 β files)'
     verdict: PASS
     delivered_check:
       kind: path
       expect: present
       paths:
-      - crates/reify-ir/src/geometry/description.rs
+      - crates/reify-ir/src/value/geometry_description.rs
   - name: value-geometry-variant
     binding: 'built here: `Value::Geometry`, one new variant of `reify_ir::Value` (PRD 5.4, D1)'
     verdict: PASS

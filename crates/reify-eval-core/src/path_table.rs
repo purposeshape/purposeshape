@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::path::{Path, Root};
 use crate::step::Step;
 
@@ -119,5 +120,36 @@ impl PathTable {
         self.places.push(place);
         self.depths.push(depth);
         PathId(self.places.len() - 1)
+    }
+}
+
+impl Fingerprinted for PathId {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        canon.count(self.0);
+        Ok(())
+    }
+}
+
+/// Every path in id order, met or not by what the state holds: interning a
+/// path already met gives its old id, so each one decides where a later
+/// path's id falls. Depths, roots and children follow from the places.
+impl Fingerprinted for PathTable {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let PathTable {
+            places,
+            depths: _,
+            roots: _,
+            children: _,
+        } = self;
+        canon.sequence(places.iter(), |canon, place| {
+            match place {
+                Place::Root(root) => root.encode(canon.tag("root").encoder()),
+                Place::Below { parent, step } => {
+                    canon.tag("below").item(parent)?;
+                    step.encode(canon.encoder());
+                }
+            }
+            Ok(())
+        })
     }
 }

@@ -7,6 +7,7 @@ built = [
     "counts",
     "edits",
     "eval-reads",
+    "gap-origins",
     "generic",
     "grammar-purpose",
     "guard",

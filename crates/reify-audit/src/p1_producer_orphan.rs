@@ -70,7 +70,9 @@ const GRACE_WINDOW_SECS: i64 = 14 * 86_400;
 /// In flight is [`TaskStatus::is_in_flight`](crate::task_status::TaskStatus::is_in_flight):
 /// pending, in-progress or review. A blocked or deferred consumer does not
 /// suppress, and neither does an unrecognised status, which answers `false`
-/// (fail-safe: a status P1 cannot read never silences a finding). Per
+/// (fail-safe: a status P1 cannot read never silences a finding).
+/// `crate::fused_memory_client` passes status strings through verbatim and
+/// nothing normalizes them, so a non-canonical spelling is unrecognised. Per
 /// `f-infra-design.md` §5 P1.
 fn pending_consumer_prds<'c>(ctx: &'c AuditContext) -> HashSet<&'c str> {
     ctx.task_metadata()
