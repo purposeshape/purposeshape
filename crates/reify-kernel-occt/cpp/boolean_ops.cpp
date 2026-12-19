@@ -171,7 +171,7 @@ uint64_t parallel_bop_build_count() {
 // shape the general SetArguments/SetTools BOP path can produce — is still
 // unwrappable. An empty compound trivially satisfies the predicate and then
 // falls out of the `solids.Extent() == 0` arm untouched.
-bool compound_holds_only_solids(const TopoDS_Shape& shape) {
+static bool compound_holds_only_solids(const TopoDS_Shape& shape) {
     for (TopoDS_Iterator it(shape); it.More(); it.Next()) {
         const TopAbs_ShapeEnum child_type = it.Value().ShapeType();
         if (child_type == TopAbs_SOLID || child_type == TopAbs_COMPSOLID) {
@@ -235,7 +235,7 @@ TopoDS_Shape unwrap_boolean_compound(const TopoDS_Shape& raw) {
 // toward "disjoint", which is the one direction this predicate may never err
 // in. Any doubt must resolve to "not disjoint", which merely runs the
 // unification pass.
-bool boolean_operand_solids_are_pairwise_disjoint(const TopTools_ListOfShape& operands) {
+static bool boolean_operand_solids_are_pairwise_disjoint(const TopTools_ListOfShape& operands) {
     std::vector<Bnd_Box> boxes;
     for (TopTools_ListIteratorOfListOfShape it(operands); it.More(); it.Next()) {
         for (TopExp_Explorer ex(it.Value(), TopAbs_SOLID); ex.More(); ex.Next()) {
@@ -267,7 +267,7 @@ bool boolean_operand_solids_are_pairwise_disjoint(const TopTools_ListOfShape& op
 //
 // Vacuously true when `before` carries no solids: there is no volume to compare
 // and the check cannot discriminate.
-bool unify_history_preserves_volume(const TopoDS_Shape& before, const TopoDS_Shape& unified) {
+static bool unify_history_preserves_volume(const TopoDS_Shape& before, const TopoDS_Shape& unified) {
     // Relative, not absolute: the same predicate has to hold for a 1 mm³ detail
     // and a 10⁹ mm³ enclosure. 1e-9 is ~three orders above f64 round-off on the
     // O(faces) Gauss sum and far below any real topological loss (the cheapest
@@ -517,21 +517,21 @@ TopoDS_Shape normalize_boolean_result_optional_history(const TopoDS_Shape& raw,
 } // anonymous namespace
 
 // History-returning overload, for `extract_boolean_history`.
-TopoDS_Shape normalize_boolean_result(const TopoDS_Shape& raw,
-                                      const TopTools_ListOfShape& operands,
-                                      Handle(BRepTools_History)& out_unify_history) {
+static TopoDS_Shape normalize_boolean_result(const TopoDS_Shape& raw,
+                                             const TopTools_ListOfShape& operands,
+                                             Handle(BRepTools_History)& out_unify_history) {
     return normalize_boolean_result_optional_history(raw, operands, &out_unify_history);
 }
 
 // Convenience overload for the caller that does not track provenance
 // (`fuse_shape_list`).
-TopoDS_Shape normalize_boolean_result(const TopoDS_Shape& raw,
-                                      const TopTools_ListOfShape& operands) {
+static TopoDS_Shape normalize_boolean_result(const TopoDS_Shape& raw,
+                                             const TopTools_ListOfShape& operands) {
     return normalize_boolean_result_optional_history(raw, operands, nullptr);
 }
 
 // The operand list for a binary boolean, in the order the op received them.
-TopTools_ListOfShape operand_pair(const TopoDS_Shape& left, const TopoDS_Shape& right) {
+static TopTools_ListOfShape operand_pair(const TopoDS_Shape& left, const TopoDS_Shape& right) {
     TopTools_ListOfShape operands;
     operands.Append(left);
     operands.Append(right);
