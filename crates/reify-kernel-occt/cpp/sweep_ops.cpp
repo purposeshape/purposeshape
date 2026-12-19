@@ -7,58 +7,35 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <sstream>
+#include <cmath>
+#include <stdexcept>
 
-// OCCT fillet / chamfer
+// OCCT
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
-
-// OCCT loft / offset / shell / thicken
 #include <BRepOffsetAPI_ThruSections.hxx>
-
-// OCCT prism (extrude) and revolve
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
-
-// OCCT edge/wire/face/solid/vertex construction
 #include <BRepBuilderAPI_MakeSolid.hxx>
-
-// OCCT pipe (sweep)
 #include <BRepOffsetAPI_MakePipe.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
-
-// OCCT edge/wire/face construction
 #include <Geom_Surface.hxx>
-
-// OCCT shape utilities
 #include <BRepLib.hxx>
-
-// OCCT transforms
 #include <gp_Vec.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
-
-// OCCT properties + surface adaptor
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <ShapeAnalysis_Surface.hxx>
-
-// OCCT messaging (for synthesis-gap diagnostics)
 #include <Message.hxx>
 #include <TCollection_ExtendedString.hxx>
-
-// OCCT BRep serialization
 #include <BRepTools.hxx>
-
-// OCCT mesh
 #include <BRep_Tool.hxx>
-
-#include <sstream>
-#include <cmath>
-#include <stdexcept>
 
 namespace occt {
 

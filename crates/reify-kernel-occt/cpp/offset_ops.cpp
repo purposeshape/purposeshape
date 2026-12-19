@@ -6,49 +6,32 @@
 #include <algorithm>
 #include <optional>
 #include <string>
+#include <cmath>
+#include <stdexcept>
 
-// OCCT fillet / chamfer
+// OCCT
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
-
-// OCCT draft
 #include <BRepOffsetAPI_DraftAngle.hxx>
-
-// OCCT loft / offset / shell / thicken
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
 #include <BRepOffsetAPI_MakeOffset.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <TopTools_ListOfShape.hxx>
-
-// OCCT prism (extrude) and revolve
 #include <BRepPrimAPI_MakePrism.hxx>
-
-// OCCT edge/wire/face construction
 #include <GeomLib_IsPlanarSurface.hxx>
-
-// OCCT transforms
 #include <BRepBuilderAPI_Transform.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pln.hxx>
-
-// OCCT properties + surface adaptor
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
 #include <BRepAdaptor_Surface.hxx>
-
-// OCCT conformance queries
 #include <BRepCheck_Analyzer.hxx>
-
-// OCCT mesh
 #include <BRep_Tool.hxx>
-
-#include <cmath>
-#include <stdexcept>
 
 namespace occt {
 

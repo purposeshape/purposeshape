@@ -3,11 +3,12 @@
 
 // stdlib
 #include <string>
+#include <sstream>
+#include <cmath>
+#include <stdexcept>
 
-// OCCT loft / offset / shell / thicken
+// OCCT
 #include <TopTools_ListOfShape.hxx>
-
-// OCCT transforms
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepBuilderAPI_GTransform.hxx>
 #include <gp_Trsf.hxx>
@@ -18,13 +19,7 @@
 #include <gp_Quaternion.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
-
-// OCCT BRep serialization
 #include <BRepTools.hxx>
-
-#include <sstream>
-#include <cmath>
-#include <stdexcept>
 
 namespace occt {
 

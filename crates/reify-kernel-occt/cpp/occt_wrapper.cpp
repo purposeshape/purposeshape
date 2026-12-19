@@ -5,26 +5,19 @@
 // stdlib
 #include <set>
 #include <string>
+#include <sstream>
+#include <stdexcept>
 
-// OCCT fillet / chamfer
+// OCCT
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_ListIteratorOfListOfShape.hxx>
-
-// OCCT loft / offset / shell / thicken
 #include <TopTools_ListOfShape.hxx>
-
-// OCCT transforms
 #include <BRepBuilderAPI_Copy.hxx>
-
-// OCCT BRep serialization
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
-
-#include <sstream>
-#include <stdexcept>
 
 namespace occt {
 

@@ -5,35 +5,24 @@
 #include <array>
 #include <string>
 #include <vector>
+#include <stdexcept>
 
-// OCCT fillet / chamfer
+// OCCT
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
-
-// OCCT edge/wire/face/solid/vertex construction
 #include <BRepBuilderAPI_MakeVertex.hxx>
-
-// OCCT transforms
 #include <gp_Vec.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
-
-// OCCT distance
 #include <BRepExtrema_DistShapeShape.hxx>
-
-// OCCT BRep serialization
 #include <BRep_Builder.hxx>
-
-// OCCT mesh
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRep_Tool.hxx>
 #include <Poly_Triangulation.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <TopLoc_Location.hxx>
-
-#include <stdexcept>
 
 namespace occt {
 

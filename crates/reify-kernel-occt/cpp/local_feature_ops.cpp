@@ -3,8 +3,10 @@
 
 // stdlib
 #include <string>
+#include <cmath>
+#include <stdexcept>
 
-// OCCT fillet / chamfer
+// OCCT
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <TopExp.hxx>
@@ -13,12 +15,7 @@
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_ListIteratorOfListOfShape.hxx>
 #include <TopoDS.hxx>
-
-// OCCT loft / offset / shell / thicken
 #include <TopTools_ListOfShape.hxx>
-
-#include <cmath>
-#include <stdexcept>
 
 namespace occt {
 

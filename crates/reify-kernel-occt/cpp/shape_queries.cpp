@@ -7,39 +7,30 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <cmath>
+#include <stdexcept>
 
-// OCCT fillet / chamfer
+// OCCT
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Iterator.hxx>
-
-// OCCT loft / offset / shell / thicken
 #include <TopTools_ListOfShape.hxx>
-
-// OCCT edge/wire/face/solid/vertex construction
 #include <BRepBuilderAPI_MakeVertex.hxx>
-
-// OCCT edge/wire/face construction
 #include <Geom_Surface.hxx>
-
-// OCCT transforms
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pln.hxx>
-// Analytic surface/curve geometry accessors (geometric-relations ε)
 #include <gp_Cylinder.hxx>
 #include <gp_Cone.hxx>
 #include <gp_Sphere.hxx>
 #include <gp_Lin.hxx>
 #include <gp_Circ.hxx>
 #include <gp_Elips.hxx>
-
-// OCCT properties + surface adaptor
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -48,30 +39,16 @@
 #include <ShapeAnalysis_Surface.hxx>
 #include <Bnd_Box.hxx>
 #include <BRepBndLib.hxx>
-
-// OCCT distance
 #include <BRepExtrema_DistShapeShape.hxx>
-
-// OCCT solid classifier (contains / BRepClass3d_SolidClassifier)
 #include <BRepClass3d_SolidClassifier.hxx>
-
-// OCCT conformance queries
 #include <BRepCheck_Analyzer.hxx>
 #include <ShapeAnalysis_Shell.hxx>
-
-// OCCT local curve properties (curvature via BRepLProp_CLProps) — KGQ-μ
 #include <BRepLProp_CLProps.hxx>
-// OCCT curve projection (project world point to curve parameter) — KGQ-μ
 #include <GeomAPI_ProjectPointOnCurve.hxx>
-
-// OCCT mesh
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRep_Tool.hxx>
 #include <Poly_Triangulation.hxx>
 #include <TopLoc_Location.hxx>
-
-#include <cmath>
-#include <stdexcept>
 
 namespace occt {
 

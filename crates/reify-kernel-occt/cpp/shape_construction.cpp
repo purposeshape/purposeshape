@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <string>
 #include <vector>
+#include <cmath>
+#include <stdexcept>
 
-// OCCT primitives
+// OCCT
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
@@ -14,18 +16,12 @@
 #include <BRepPrimAPI_MakeWedge.hxx>
 #include <BRepPrimAPI_MakeTorus.hxx>
 #include <BRepPrimAPI_MakeHalfSpace.hxx>
-
-// OCCT edge/wire/face/solid/vertex construction
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
-
-// OCCT edge/wire/face construction
 #include <Geom_Circle.hxx>
 #include <Geom_Ellipse.hxx>
-
-// OCCT curve construction (arc, helix, interp, bezier, nurbs)
 #include <Geom_CylindricalSurface.hxx>
 #include <Geom2d_Line.hxx>
 #include <GeomAPI_PointsToBSpline.hxx>
@@ -34,28 +30,17 @@
 #include <TColgp_Array1OfPnt.hxx>
 #include <TColStd_Array1OfReal.hxx>
 #include <TColStd_Array1OfInteger.hxx>
-// OCCT NURBS surface construction
 #include <Geom_BSplineSurface.hxx>
 #include <TColgp_Array2OfPnt.hxx>
 #include <TColStd_Array2OfReal.hxx>
-
-// OCCT shape utilities
 #include <BRepLib.hxx>
-
-// OCCT transforms
 #include <gp_Ax2.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pln.hxx>
-// Analytic surface/curve geometry accessors (geometric-relations ε)
 #include <gp_Elips.hxx>
-
-// OCCT properties + surface adaptor
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
-
-#include <cmath>
-#include <stdexcept>
 
 namespace occt {
 

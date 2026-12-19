@@ -6,15 +6,16 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <sstream>
+#include <cmath>
+#include <stdexcept>
 
-// OCCT booleans
+// OCCT
 #include <BRepAlgoAPI_BooleanOperation.hxx>
 #include <BRepAlgoAPI_BuilderAlgo.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Common.hxx>
-
-// OCCT fillet / chamfer
 #include <BRepTools_History.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <TopExp_Explorer.hxx>
@@ -22,36 +23,19 @@
 #include <TopTools_ListIteratorOfListOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Iterator.hxx>
-
-// OCCT loft / offset / shell / thicken
 #include <TopTools_ListOfShape.hxx>
-
-// OCCT edge/wire/face/solid/vertex construction
 #include <BRepBuilderAPI_MakeFace.hxx>
-
-// OCCT transforms
 #include <BRepBuilderAPI_Copy.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pln.hxx>
-// Analytic surface/curve geometry accessors (geometric-relations ε)
 #include <BRepAlgoAPI_Splitter.hxx>
-
-// OCCT properties + surface adaptor
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
 #include <Bnd_Box.hxx>
 #include <BRepBndLib.hxx>
-
-// OCCT exceptions
 #include <Standard_Failure.hxx>
-
-// OCCT BRep serialization
 #include <BRep_Builder.hxx>
-
-#include <sstream>
-#include <cmath>
-#include <stdexcept>
 
 namespace occt {
 
