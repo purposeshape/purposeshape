@@ -86,7 +86,7 @@ mod http_loader {
     /// when the server answers `Content-Type: text/event-stream` instead
     /// of `application/json` — i.e. `mcp_wire::decode_body`'s
     /// `contains("text/event-stream")` branch is exercised through
-    /// `FusedMemoryClient::post` end-to-end via the real binary.
+    /// the shared `McpHttpSession::post` end-to-end via the real binary.
     ///
     /// Also locks the session-id-on-every-POST contract on this same run
     /// (folded in here rather than kept as its own test — a second full
@@ -383,7 +383,7 @@ mod http_loader {
     /// SSE-framed counterpart to `pre_done_via_http_loader_missing_task_exits_125`.
     /// Proves the centralised JSON-RPC error-envelope check in `post()`
     /// — HTTP 200 carrying a top-level `{"error":{...}}` surfaces as
-    /// `LoadError::Protocol` — fires identically when the envelope
+    /// `McpError::Protocol` — fires identically when the envelope
     /// arrives inside a `data:` frame rather than as a bare JSON body.
     ///
     /// Asserts BOTH `post()`'s own distinctive `"JSON-RPC error"` text

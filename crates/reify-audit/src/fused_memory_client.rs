@@ -10,11 +10,14 @@
 //!
 //! ## Wire protocol
 //!
-//! MCP streamable-HTTP, protocol version `2024-11-05`. Three POSTs per
-//! session: `initialize`, `notifications/initialized`, then one
-//! `tools/call` per metadata fetch. Mirrors the reference Python client at
-//! `/home/leo/src/dark-factory/scripts/migrate_metadata_modules_to_files.py`
-//! (`FusedMemoryClient`).
+//! MCP streamable-HTTP through [`McpHttpSession`], whose module doc holds the
+//! transport and the session lifecycle: `initialize`,
+//! `notifications/initialized`, then one `tools/call` per metadata fetch.
+//!
+//! The session id is [`SessionId::ClientMinted`]. Dark-factory's fused-memory
+//! serves stateless HTTP and assigns no id in its `initialize` response, so
+//! there is none to adopt; minting one keeps every POST of a session on one
+//! id, as the jcodemunch client's server-assigned id does.
 //!
 //! ## Why sync `ureq` and not `reqwest`+tokio
 //!
@@ -37,19 +40,16 @@
 //! [`get_tasks`]: FusedMemoryClient::get_tasks
 //! [`get_task`]: FusedMemoryClient::get_task
 
-use std::cell::Cell;
-use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::mcp_handshake::check_initialize_response;
+use crate::mcp_session::{McpError, McpHttpSession, SessionId};
 use crate::task_rows::{StatusSource, TaskStatuses};
 use crate::task_status::TaskStatus;
 use crate::{DoneProvenance, TaskMetadata};
 
-const PROTOCOL_VERSION: &str = "2024-11-05";
 const CLIENT_NAME: &str = "reify-audit";
 /// The endpoint used when neither a flag nor `$FUSED_MEMORY_URL` names one.
 /// `/mcp` with no trailing slash: `/mcp/` answers a 307 redirect that drops
@@ -67,22 +67,33 @@ const HTTP_TIMEOUT_SECS: u64 = 30;
 /// failure (per `f-infra-design.md` §10 T-4).
 #[derive(Debug)]
 pub enum LoadError {
-    /// Transport-level failure: connection refused, timeout, non-2xx
-    /// status, body read failure.
-    Http(String),
-    /// Protocol-level failure: malformed JSON-RPC envelope, missing
-    /// expected fields, server-returned `error` payload.
-    Protocol(String),
+    /// The MCP exchange failed, classified as the jcodemunch client
+    /// classifies it. A reply this client could not decode (a tool result
+    /// that is not the expected shape, an incomplete `get_statuses` census)
+    /// is a [`McpError::Protocol`].
+    Mcp(McpError),
     /// `get_task` returned a payload that does not look like a task
     /// (no `id` field). Treated as "task not found" by the CLI.
     NotFound(String),
 }
 
+impl LoadError {
+    /// A reply this client could not decode.
+    fn protocol(message: String) -> Self {
+        LoadError::Mcp(McpError::Protocol(message))
+    }
+}
+
+impl From<McpError> for LoadError {
+    fn from(error: McpError) -> Self {
+        LoadError::Mcp(error)
+    }
+}
+
 impl std::fmt::Display for LoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LoadError::Http(m) => write!(f, "MCP HTTP error: {m}"),
-            LoadError::Protocol(m) => write!(f, "MCP protocol error: {m}"),
+            LoadError::Mcp(e) => e.fmt(f),
             LoadError::NotFound(id) => write!(f, "task not found: {id}"),
         }
     }
@@ -96,16 +107,11 @@ impl std::error::Error for LoadError {}
 /// `metadata.done_at`, otherwise it is approximated from `updatedAt` (last-edit
 /// time). See `docs/architecture-audit/f-infra-design.md` §11.2.
 pub struct FusedMemoryClient {
-    url: String,
-    session_id: String,
-    agent: ureq::Agent,
-    next_id: Cell<u64>,
-    /// When the whole session must be done by; see [`Self::with_budget`].
-    deadline: Option<Instant>,
+    session: McpHttpSession,
 }
 
 impl FusedMemoryClient {
-    /// Connect to `url` (e.g. `http://localhost:8002/mcp/`) and complete
+    /// Connect to `url` (e.g. `http://localhost:8002/mcp`) and complete
     /// the MCP handshake (initialize + notifications/initialized).
     pub fn new(url: impl Into<String>) -> Result<Self, LoadError> {
         Self::connect(url.into(), None)
@@ -113,141 +119,27 @@ impl FusedMemoryClient {
 
     /// As [`Self::new`], but the handshake and every later call share one
     /// `budget`, counted from now. A request still unanswered when it runs
-    /// out fails as [`LoadError::Http`], naming the timeout.
+    /// out fails as [`McpError::Http`], naming the timeout.
     pub fn with_budget(url: impl Into<String>, budget: Duration) -> Result<Self, LoadError> {
         Self::connect(url.into(), Some(Instant::now() + budget))
     }
 
     fn connect(url: String, deadline: Option<Instant>) -> Result<Self, LoadError> {
-        let client = Self {
+        let session = McpHttpSession::connect(
             url,
-            session_id: random_hex_32(),
-            agent: ureq::AgentBuilder::new().build(),
-            next_id: Cell::new(1),
+            CLIENT_NAME,
+            SessionId::ClientMinted,
+            Duration::from_secs(HTTP_TIMEOUT_SECS),
             deadline,
-        };
-        client.initialize()?;
-        Ok(client)
+        )?;
+        Ok(Self { session })
     }
 
-    /// How long the next POST may take: the per-request ceiling, cut to
-    /// whatever is left of the session budget.
-    fn request_timeout(&self) -> Result<Duration, LoadError> {
-        let ceiling = Duration::from_secs(HTTP_TIMEOUT_SECS);
-        let Some(deadline) = self.deadline else {
-            return Ok(ceiling);
-        };
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(LoadError::Http(format!(
-                "POST {}: timed out: the session budget ran out before the request was sent",
-                self.url
-            )));
-        }
-        Ok(remaining.min(ceiling))
-    }
-
-    fn initialize(&self) -> Result<(), LoadError> {
-        // `post()` checks every JSON-RPC response for the `error` field, so
-        // a server that 200-OKs `initialize` with a `{"error":{...}}` body
-        // surfaces here instead of being silently accepted and masked as a
-        // confusing `get_task` failure later. A reply that is not an
-        // `InitializeResult` at all (a 202, an empty body, a bare `{}`) is
-        // refused by `check_initialize_response` for the same reason.
-        let response = self.post(&json!({
-            "jsonrpc": "2.0",
-            "id": self.next_id(),
-            "method": "initialize",
-            "params": {
-                "protocolVersion": PROTOCOL_VERSION,
-                "clientInfo": {
-                    "name": CLIENT_NAME,
-                    "version": env!("CARGO_PKG_VERSION"),
-                },
-                "capabilities": {},
-            },
-        }))?;
-        check_initialize_response(&response)
-            .map_err(|rejection| LoadError::Protocol(rejection.to_string()))?;
-        let _ = self.post(&json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/initialized",
-            "params": {},
-        }))?;
-        Ok(())
-    }
-
-    fn next_id(&self) -> u64 {
-        let id = self.next_id.get();
-        self.next_id.set(id + 1);
-        id
-    }
-
-    fn post(&self, payload: &Value) -> Result<Value, LoadError> {
-        // Maps each `ureq::Error` shape (Status/Transport) to
-        // `LoadError::Http(format!("POST {url}: {e}"))` so the
-        // connection-refused / timeout / non-2xx breadcrumb is preserved
-        // on the binary's stderr before it exits 125.
-        let response = self
-            .agent
-            .post(&self.url)
-            .timeout(self.request_timeout()?)
-            .set("Content-Type", "application/json")
-            .set("Accept", "application/json, text/event-stream")
-            .set("mcp-session-id", &self.session_id)
-            .send_json(payload.clone())
-            .map_err(|e| LoadError::Http(format!("POST {}: {e}", self.url)))?;
-
-        if response.status() == 202 {
-            return Ok(Value::Null);
-        }
-
-        let ctype = response
-            .header("content-type")
-            .unwrap_or("")
-            .to_string();
-        // Use into_reader() instead of into_string() to avoid ureq's
-        // 10 MiB into_string cap — the live task corpus now exceeds
-        // that limit. Reading to a String (not serde_json::from_reader)
-        // is what `mcp_wire::decode_body` takes: its SSE branch must scan
-        // the body text for the `data:` line, which from_reader cannot
-        // do. For a one-shot CLI, buffering the corpus in memory is fine.
-        let mut body = String::new();
-        response
-            .into_reader()
-            .read_to_string(&mut body)
-            .map_err(|e| LoadError::Http(format!("read body: {e}")))?;
-
-        let value = crate::mcp_wire::decode_body(&ctype, &body)
-            .map_err(|e| LoadError::Protocol(e.to_string()))?;
-
-        // Centralised JSON-RPC error-envelope check. Every response that
-        // goes through `post()` (initialize, notifications/initialized,
-        // tools/call) gets the same treatment, so a server that 200-OKs
-        // any of them with `{"error":{...}}` fails loudly here instead of
-        // being silently accepted and masked as a downstream error.
-        if let Some(err) = value.get("error") {
-            return Err(LoadError::Protocol(format!("JSON-RPC error: {err}")));
-        }
-        Ok(value)
-    }
-
+    /// Call the tool `name` and decode its content: `structuredContent`
+    /// when present, else the first text entry read as JSON, else the raw
+    /// `result`.
     fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, LoadError> {
-        let resp = self
-            .post(&json!({
-                "jsonrpc": "2.0",
-                "id": self.next_id(),
-                "method": "tools/call",
-                "params": {"name": name, "arguments": arguments},
-            }))
-            .map_err(|e| match e {
-                // Decorate Protocol errors from `post()` with the tool name so
-                // the breadcrumb says e.g. "get_task: JSON-RPC error: …"
-                // instead of a bare "JSON-RPC error: …".
-                LoadError::Protocol(m) => LoadError::Protocol(format!("{name}: {m}")),
-                other => other,
-            })?;
-        let result = resp.get("result").cloned().unwrap_or(Value::Null);
+        let result = self.session.call_tool(name, arguments)?;
         if let Some(s) = result.get("structuredContent").cloned() {
             return Ok(s);
         }
@@ -257,7 +149,7 @@ impl FusedMemoryClient {
                     && let Some(text) = entry.get("text").and_then(|t| t.as_str())
                 {
                     return serde_json::from_str(text).map_err(|e| {
-                        LoadError::Protocol(format!("content text not JSON: {e}"))
+                        LoadError::protocol(format!("{name}: content text not JSON: {e}"))
                     });
                 }
             }
@@ -285,7 +177,7 @@ impl FusedMemoryClient {
             v.get("task").cloned().unwrap_or(v)
         };
         let (tm, defects) = task_metadata_from_wire(&task).ok_or_else(|| {
-            LoadError::Protocol(format!("malformed task response for {task_id}: {task}"))
+            LoadError::protocol(format!("malformed task response for {task_id}: {task}"))
         })?;
         let mut report = DecodeReport::default();
         report.record(&tm.task_id, defects);
@@ -331,21 +223,21 @@ impl FusedMemoryClient {
             };
             let field = |key: &str| {
                 pagination.get(key).ok_or_else(|| {
-                    LoadError::Protocol(format!(
+                    LoadError::protocol(format!(
                         "get_statuses: pagination without `{key}`: {pagination}"
                     ))
                 })
             };
             let has_more = field("has_more")?.as_bool().ok_or_else(|| {
-                LoadError::Protocol(format!("get_statuses: non-bool `has_more`: {pagination}"))
+                LoadError::protocol(format!("get_statuses: non-bool `has_more`: {pagination}"))
             })?;
             if !has_more {
                 let total = field("total")?.as_u64().ok_or_else(|| {
-                    LoadError::Protocol(format!("get_statuses: non-integer `total`: {pagination}"))
+                    LoadError::protocol(format!("get_statuses: non-integer `total`: {pagination}"))
                 })?;
                 let census: TaskStatuses = by_id.into_iter().collect();
                 if census.len() as u64 != total {
-                    return Err(LoadError::Protocol(format!(
+                    return Err(LoadError::protocol(format!(
                         "get_statuses: incomplete census: the server reports {total} tasks \
                          but its pages held {}",
                         census.len()
@@ -355,7 +247,7 @@ impl FusedMemoryClient {
             }
             let served = field("page_size")?.as_u64().unwrap_or(0);
             if served == 0 || page_len == 0 {
-                return Err(LoadError::Protocol(format!(
+                return Err(LoadError::protocol(format!(
                     "get_statuses: a page at offset {offset} promises more but makes no \
                      forward progress: {pagination}"
                 )));
@@ -409,13 +301,13 @@ pub fn task_statuses_from_reply(v: &Value) -> Result<TaskStatuses, LoadError> {
 fn status_pairs_from_reply(v: &Value) -> Result<Vec<(String, TaskStatus)>, LoadError> {
     if let Some(err) = v.get("error") {
         let message = err.as_str().map_or_else(|| err.to_string(), String::from);
-        return Err(LoadError::Protocol(format!("get_statuses: {message}")));
+        return Err(LoadError::protocol(format!("get_statuses: {message}")));
     }
     let statuses = v
         .get("statuses")
         .and_then(Value::as_object)
         .ok_or_else(|| {
-            LoadError::Protocol(format!(
+            LoadError::protocol(format!(
                 "get_statuses: missing or non-mapping `statuses` field in response: {v}"
             ))
         })?;
@@ -423,7 +315,7 @@ fn status_pairs_from_reply(v: &Value) -> Result<Vec<(String, TaskStatus)>, LoadE
         .iter()
         .map(|(id, status)| match status.as_str() {
             Some(status) => Ok((id.clone(), TaskStatus::from(status))),
-            None => Err(LoadError::Protocol(format!(
+            None => Err(LoadError::protocol(format!(
                 "get_statuses: task {id} has a non-string status: {status}"
             ))),
         })
@@ -440,7 +332,7 @@ fn status_pairs_from_reply(v: &Value) -> Result<Vec<(String, TaskStatus)>, LoadE
 /// it to 125, matching `get_task`'s refuse-on-malformed contract.
 fn tasks_from_get_tasks_reply(v: &Value) -> Result<(Vec<TaskMetadata>, DecodeReport), LoadError> {
     let tasks = v.get("tasks").and_then(|t| t.as_array()).ok_or_else(|| {
-        LoadError::Protocol(format!(
+        LoadError::protocol(format!(
             "get_tasks: missing or non-array `tasks` field in response: {v}"
         ))
     })?;
@@ -811,50 +703,6 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146097 + doe - 719468
-}
-
-// -----------------------------------------------------------------------
-// Session ID
-// -----------------------------------------------------------------------
-
-/// 32-hex-char opaque session id. Reads `/dev/urandom`; falls back to a
-/// time + pid LCG mix if that fails. MCP session ids are opaque tokens —
-/// uniqueness, not cryptographic strength, is the only requirement.
-fn random_hex_32() -> String {
-    let mut buf = [0u8; 16];
-    #[cfg(unix)]
-    {
-        if let Ok(mut f) = std::fs::File::open("/dev/urandom")
-            && f.read_exact(&mut buf).is_ok()
-        {
-            return hex32(&buf);
-        }
-    }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    let pid = std::process::id() as u64;
-    let mut x = now ^ pid.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    for chunk in buf.chunks_mut(8) {
-        x = x
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        let bytes = x.to_le_bytes();
-        for (i, b) in chunk.iter_mut().enumerate() {
-            *b = bytes[i];
-        }
-    }
-    hex32(&buf)
-}
-
-fn hex32(buf: &[u8; 16]) -> String {
-    let mut out = String::with_capacity(32);
-    for b in buf {
-        use std::fmt::Write;
-        let _ = write!(out, "{:02x}", b);
-    }
-    out
 }
 
 // -----------------------------------------------------------------------
@@ -1317,7 +1165,7 @@ mod tests {
             "error_type": "ValidationError",
         });
         match task_statuses_from_reply(&reply) {
-            Err(LoadError::Protocol(m)) => {
+            Err(LoadError::Mcp(McpError::Protocol(m))) => {
                 assert!(m.contains("not inside a git working tree"), "message: {m}")
             }
             other => panic!("expected a Protocol error, got {other:?}"),
@@ -1336,7 +1184,7 @@ mod tests {
             assert!(
                 matches!(
                     task_statuses_from_reply(&reply),
-                    Err(LoadError::Protocol(_))
+                    Err(LoadError::Mcp(McpError::Protocol(_)))
                 ),
                 "reply {reply} must be refused"
             );
@@ -1347,7 +1195,9 @@ mod tests {
     fn statuses_reply_non_string_status_is_a_protocol_error_naming_the_id() {
         let reply = json!({"statuses": {"1": "done", "4444": 7}});
         match task_statuses_from_reply(&reply) {
-            Err(LoadError::Protocol(m)) => assert!(m.contains("4444"), "message: {m}"),
+            Err(LoadError::Mcp(McpError::Protocol(m))) => {
+                assert!(m.contains("4444"), "message: {m}")
+            }
             other => panic!("expected a Protocol error, got {other:?}"),
         }
     }

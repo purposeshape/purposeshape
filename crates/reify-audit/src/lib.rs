@@ -77,6 +77,9 @@ pub mod mcp_wire;
 /// Crate-internal: the one rule for what counts as a completed MCP
 /// `initialize`, shared by both MCP clients.
 pub(crate) mod mcp_handshake;
+/// The MCP streamable-HTTP session both MCP clients wrap. Public only for
+/// [`mcp_session::McpError`], the transport error both clients report.
+pub mod mcp_session;
 pub mod fused_memory_client;
 pub mod jcodemunch_client;
 pub mod jcodemunch_index;

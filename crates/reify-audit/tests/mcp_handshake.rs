@@ -23,7 +23,7 @@ use common::mcp_mock::{
     Framing, InitializeReply, MockConfig, MockServer, spawn_mock_mcp_configured,
 };
 use reify_audit::fused_memory_client::{self, FusedMemoryClient};
-use reify_audit::jcodemunch_client::{self, JcodemunchClient};
+use reify_audit::jcodemunch_client::JcodemunchClient;
 use reify_audit::mcp_session::McpError;
 
 /// `initialize` replies that are not an MCP `InitializeResult`, each with the
@@ -84,8 +84,8 @@ const NON_MCP_REPLIES: &[(&str, InitializeReply)] = &[
 const WELL_FORMED_FRAMINGS: &[(&str, Framing)] = &[("JSON", Framing::Json), ("SSE", Framing::Sse)];
 
 /// What constructing a client against one mock came to, with the two
-/// clients' distinct `LoadError` types folded onto the distinctions these
-/// tests draw.
+/// clients' error types (`McpError`, and fused-memory's `LoadError` around
+/// it) folded onto the distinctions these tests draw.
 enum Outcome {
     Accepted,
     Protocol(String),
@@ -122,7 +122,7 @@ fn connect_jcodemunch(config: MockConfig) -> Outcome {
     mock.stop();
     match result {
         Ok(_) => Outcome::Accepted,
-        Err(jcodemunch_client::LoadError::Protocol(msg)) => Outcome::Protocol(msg),
+        Err(McpError::Protocol(msg)) => Outcome::Protocol(msg),
         Err(other) => Outcome::OtherError(other.to_string()),
     }
 }
@@ -134,7 +134,7 @@ fn connect_fused_memory(config: MockConfig) -> Outcome {
     mock.stop();
     match result {
         Ok(_) => Outcome::Accepted,
-        Err(fused_memory_client::LoadError::Protocol(msg)) => Outcome::Protocol(msg),
+        Err(fused_memory_client::LoadError::Mcp(McpError::Protocol(msg))) => Outcome::Protocol(msg),
         Err(other) => Outcome::OtherError(other.to_string()),
     }
 }
@@ -230,9 +230,9 @@ fn jcodemunch_client_separates_an_answered_endpoint_from_an_unreachable_one() {
         let result = JcodemunchClient::new(mock.url());
         mock.stop();
         match result {
-            Err(jcodemunch_client::LoadError::Status(_)) => {}
+            Err(McpError::Status(_)) => {}
             Err(other) => misses.push(format!(
-                "status {status}: expected LoadError::Status, got {other:?}"
+                "status {status}: expected McpError::Status, got {other:?}"
             )),
             Ok(_) => misses.push(format!(
                 "status {status}: ACCEPTED as a completed MCP handshake"
@@ -240,16 +240,16 @@ fn jcodemunch_client_separates_an_answered_endpoint_from_an_unreachable_one() {
         }
     }
     match JcodemunchClient::new(common::truncated_reply::spawn_truncated_reply()) {
-        Err(jcodemunch_client::LoadError::Body(_)) => {}
+        Err(McpError::Body(_)) => {}
         Err(other) => misses.push(format!(
-            "200 broken off mid-body: expected LoadError::Body, got {other:?}"
+            "200 broken off mid-body: expected McpError::Body, got {other:?}"
         )),
         Ok(_) => misses.push("200 broken off mid-body: ACCEPTED".to_string()),
     }
     match JcodemunchClient::new(common::net::unreachable_mcp_url()) {
-        Err(jcodemunch_client::LoadError::Http(_)) => {}
+        Err(McpError::Http(_)) => {}
         Err(other) => misses.push(format!(
-            "refused connection: expected LoadError::Http, got {other:?}"
+            "refused connection: expected McpError::Http, got {other:?}"
         )),
         Ok(_) => misses.push("refused connection: ACCEPTED".to_string()),
     }

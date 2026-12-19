@@ -871,7 +871,7 @@ mod freshness_gate {
     ///
     /// The responder's `None` is HTTP 200 carrying a top-level JSON-RPC
     /// `error` envelope, which `JcodemunchClient::call_tool` maps to
-    /// `LoadError::Protocol` — landing on precisely the `Err` arm under test.
+    /// `McpError::Protocol` — landing on precisely the `Err` arm under test.
     /// `initialize` and `notifications/initialized` are still answered
     /// normally, so `RealJCodemunchOps::new` SUCCEEDS and the construction
     /// fail-soft stays silent.
