@@ -1204,4 +1204,152 @@ mod tests {
         assert!(!tm.has_deferred_watch);
         assert!(!tm.trigger_met);
     }
+
+    // -------------------------------------------------------------------
+    // The decode report: every field the adapter coerced or dropped
+    // -------------------------------------------------------------------
+
+    /// The defects the report names for task `id`; empty when it names none.
+    fn defects_of<'r>(report: &'r DecodeReport, id: &str) -> &'r [FieldDefect] {
+        report
+            .rows
+            .iter()
+            .find(|row| row.task_id == id)
+            .map_or(&[], |row| row.defects.as_slice())
+    }
+
+    /// `get_tasks`' reply over `rows`, decoded with its report.
+    fn decode(rows: Value) -> (Vec<TaskMetadata>, DecodeReport) {
+        tasks_from_get_tasks_reply(&json!({ "tasks": rows })).expect("a tasks array decodes")
+    }
+
+    /// (a) A malformed `done_provenance` is dropped, and the report names the
+    /// task, the field and serde's message.
+    #[test]
+    fn decode_report_names_a_malformed_done_provenance() {
+        let (tasks, report) = decode(json!([{
+            "id": 41,
+            "status": "pending",
+            "metadata": {"done_provenance": {"commit": 7}}
+        }]));
+        assert_eq!(tasks.len(), 1, "the row is kept");
+        assert_eq!(tasks[0].done_provenance, None);
+        match defects_of(&report, "41") {
+            [FieldDefect::DoneProvenance { error }] => assert!(
+                error.contains("invalid type"),
+                "the report carries serde's message; got {error:?}"
+            ),
+            other => panic!("expected one done_provenance defect for #41; got {other:?}"),
+        }
+    }
+
+    /// (b) Non-string `files` entries are dropped, and the report counts them.
+    #[test]
+    fn decode_report_counts_dropped_files_entries() {
+        let (tasks, report) = decode(json!([{
+            "id": 42,
+            "status": "pending",
+            "metadata": {"files": ["a.rs", 7, null]}
+        }]));
+        assert_eq!(tasks[0].files, vec!["a.rs".to_string()]);
+        assert_eq!(
+            defects_of(&report, "42"),
+            [FieldDefect::FilesDropped { count: 2 }]
+        );
+    }
+
+    /// (c) A done task with neither a usable `metadata.done_at` nor a usable
+    /// `updatedAt` keeps `done_at: None`, and the report names it.
+    #[test]
+    fn decode_report_names_a_done_task_with_no_usable_done_at() {
+        let (tasks, report) = decode(json!([{
+            "id": 43,
+            "status": "done",
+            "updatedAt": "not-a-date",
+            "metadata": {"done_at": "yesterday"}
+        }]));
+        assert_eq!(tasks[0].done_at, None);
+        assert_eq!(defects_of(&report, "43"), [FieldDefect::DoneAtUnusable]);
+    }
+
+    /// A pending task's absent `done_at` is not a defect: only a done task
+    /// needs one.
+    #[test]
+    fn decode_report_ignores_a_pending_tasks_absent_done_at() {
+        let (_, report) = decode(json!([{"id": 44, "status": "pending"}]));
+        assert!(defects_of(&report, "44").is_empty());
+    }
+
+    /// Non-id `dependencies` entries are dropped, and the report counts them.
+    #[test]
+    fn decode_report_counts_dropped_dependency_entries() {
+        let (tasks, report) = decode(json!([{
+            "id": 45,
+            "status": "pending",
+            "dependencies": [7, true, {"id": 8}]
+        }]));
+        assert_eq!(tasks[0].dependencies, vec!["7".to_string()]);
+        assert_eq!(
+            defects_of(&report, "45"),
+            [FieldDefect::DependenciesDropped { count: 2 }]
+        );
+    }
+
+    /// (d) A row with no usable id (absent, or a bool) is dropped while its
+    /// neighbours are kept, and the report counts it; a subtask with no id is
+    /// counted the same way.
+    #[test]
+    fn decode_report_counts_rows_dropped_for_no_usable_id() {
+        let (tasks, report) = decode(json!([
+            {"title": "no id", "status": "pending"},
+            {"id": true, "status": "pending"},
+            {
+                "id": 46,
+                "status": "pending",
+                "subtasks": [{"title": "sub without id", "status": "pending"}]
+            }
+        ]));
+        let ids: Vec<&str> = tasks.iter().map(|t| t.task_id.as_str()).collect();
+        assert_eq!(ids, vec!["46"], "neighbours are kept");
+        assert_eq!(report.dropped_no_id, 3);
+    }
+
+    /// (e) A clean corpus has nothing to report.
+    #[test]
+    fn decode_report_of_a_clean_corpus_has_no_diagnostic() {
+        let (_, report) = decode(json!([
+            {
+                "id": 47,
+                "status": "done",
+                "updatedAt": "2026-05-16T07:39:04Z",
+                "dependencies": [1],
+                "metadata": {
+                    "files": ["a.rs"],
+                    "done_provenance": {"kind": "merged", "commit": "abc", "note": null}
+                }
+            },
+            {"id": 48, "status": "pending"}
+        ]));
+        assert_eq!(report.diagnostic(), None);
+    }
+
+    /// (f) A mixed corpus is reported in ONE line naming each defective row
+    /// and its fields, plus the rows dropped for no id.
+    #[test]
+    fn decode_report_diagnostic_is_one_line_naming_each_defective_row() {
+        let (_, report) = decode(json!([
+            {"id": 51, "status": "pending", "metadata": {"done_provenance": {"commit": 7}}},
+            {"id": 52, "status": "pending", "metadata": {"files": ["a.rs", 7]}},
+            {"id": 53, "status": "done", "updatedAt": "garbage"},
+            {"id": 54, "status": "pending"},
+            {"title": "no id"}
+        ]));
+        let line = report.diagnostic().expect("a defective corpus is reported");
+        assert!(!line.contains('\n'), "one line; got {line:?}");
+        for needle in ["#51", "done_provenance", "#52", "files", "#53", "done_at"] {
+            assert!(line.contains(needle), "names {needle}; got {line:?}");
+        }
+        assert!(!line.contains("#54"), "a clean row is not named; got {line:?}");
+        assert!(line.contains("1 row"), "counts the id-less row; got {line:?}");
+    }
 }

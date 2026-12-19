@@ -957,4 +957,51 @@ mod http_loader {
              got: {stderr}"
         );
     }
+
+    /// A row the adapter could not fully decode is named on stderr: here a
+    /// `done_provenance` whose `commit` is not a string, which the adapter
+    /// drops to `None`. Before the decode report, the sweep read that task as
+    /// "no provenance" without a word.
+    #[test]
+    fn sweep_via_http_loader_names_a_row_it_could_not_fully_decode() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+        let runs_db = write_empty_runs_db(dir);
+
+        let mock = spawn_mock_mcp(live_get_tasks_responder(serde_json::json!([
+            {
+                "id": 6100,
+                "title": "Malformed provenance",
+                "status": "pending",
+                "metadata": {
+                    "files": [],
+                    "done_provenance": {"kind": "merged", "commit": 12345, "note": null}
+                }
+            }
+        ])));
+
+        let bin = test_package::bin_exe("reify-audit");
+        let out = Command::new(&bin)
+            .args([
+                "--pattern", "P5",
+                "--no-jcodemunch",
+                "--fused-memory-url", mock.url(),
+                "--runs-db", runs_db.to_str().unwrap(),
+                "--project-root", dir.to_str().unwrap(),
+            ])
+            .output()
+            .expect("invoke reify-audit (sweep)");
+
+        mock.stop();
+
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let line = stderr
+            .lines()
+            .find(|line| line.contains("#6100"))
+            .unwrap_or_else(|| panic!("stderr must name task #6100; stderr:\n{stderr}"));
+        assert!(
+            line.contains("done_provenance"),
+            "the line must name the done_provenance field; got {line:?}"
+        );
+    }
 }
