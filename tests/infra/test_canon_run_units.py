@@ -85,6 +85,16 @@ def stamp(build_dir, text):
     Path(build_dir, ".reify-build-root").write_text(text + "\n")
 
 
+def record_out_dir(build_dir, unit, out_dir, *, triple=None):
+    """A build-script run's root-output as cargo writes it (no trailing newline), in a built dir."""
+    profile = Path(build_dir, triple, "debug") if triple else Path(build_dir, "debug")
+    run = profile / "build" / unit
+    run.mkdir(parents=True, exist_ok=True)
+    (profile / ".fingerprint").mkdir(exist_ok=True)
+    (run / "root-output").write_text(out_dir)
+    return run / "root-output"
+
+
 def mountinfo_line(mount_point):
     escaped = mount_point.replace("\\", "\\134").replace(" ", "\\040")
     return f"36 35 0:51 / {escaped} rw,relatime shared:1 - ext4 /dev/vda1 rw\n"
@@ -190,6 +200,34 @@ class BuildDirState(unittest.TestCase):
         (self.build / ".tree-sitter-freshness.epoch").write_text("0\n")
         (self.build / ".rustc_info.json").write_text("{}\n")
         self.assertFalse(canon_run.read_build_dir_state(self.build).built_in)
+
+    def test_recorded_out_dirs_are_read_from_both_layouts_sorted(self):
+        record_out_dir(self.build, "zz-1", "/b/target/debug/build/zz-1/out")
+        record_out_dir(self.build, "aa-2", "/a/target/x/debug/build/aa-2/out", triple="x86_64-unknown-linux-gnu")
+        state = canon_run.read_build_dir_state(self.build)
+        self.assertTrue(state.built_in)
+        self.assertEqual(
+            state.recorded_out_dirs,
+            ("/a/target/x/debug/build/aa-2/out", "/b/target/debug/build/zz-1/out"),
+        )
+
+    def test_fresh_or_missing_dir_records_no_out_dirs(self):
+        self.assertEqual(canon_run.read_build_dir_state(self.build).recorded_out_dirs, ())
+        self.build.mkdir()
+        self.assertEqual(canon_run.read_build_dir_state(self.build).recorded_out_dirs, ())
+
+    def test_built_dir_without_build_scripts_records_no_out_dirs(self):
+        (self.build / "debug" / ".fingerprint").mkdir(parents=True)
+        state = canon_run.read_build_dir_state(self.build)
+        self.assertTrue(state.built_in)
+        self.assertEqual(state.recorded_out_dirs, ())
+
+    def test_unreadable_root_output_refuses_naming_it(self):
+        unreadable = self.build / "debug" / "build" / "x-1" / "root-output"
+        unreadable.mkdir(parents=True)
+        with self.assertRaises(canon_run.Refusal) as caught:
+            canon_run.read_build_dir_state(self.build)
+        self.assertIn(str(unreadable), str(caught.exception))
 
 
 class DecideMode(unittest.TestCase):
