@@ -755,49 +755,47 @@ fn refine_returns_a_mesh_when_the_caller_asks_for_many_threads() {
     );
 }
 
-/// `refine_volume_with_size_field` hands gmsh the caller's resolved thread
-/// count, read back from gmsh's option table after the call. The read is valid
-/// because `General.NumThreads` is a non-size process-global no scope restores:
-/// refine writes it and leaves it, exactly like `mesh_to_volume`. If a later
-/// task scopes `General.NumThreads`, this read must move inside that scope.
+/// `refine_volume_with_size_field` writes `General.NumThreads` (the caller's
+/// resolved thread count) and leaves it at its resting value, whatever the
+/// caller asked for: since the option scope covers every option this crate
+/// writes (#7389), a thread count no longer outlives the call that set it.
+///
+/// This test used to read the count back after the call to show what gmsh
+/// was asked for, and its doc said the read must move inside the scope once a
+/// later task scoped `General.NumThreads`. No seam reads inside a producer's
+/// scope from a `tests/` binary, so what stays observable is the restore; the
+/// 3-thread case is the one that bites, since 1 is both the deterministic
+/// count and the resting value.
 ///
 /// 3 threads is below the cube's 14 classified curves, so this test reds by
 /// assertion, never by hang.
 #[test]
-fn refine_hands_gmsh_the_callers_resolved_thread_count() {
+fn refine_leaves_general_num_threads_at_rest_whatever_the_caller_asked_for() {
     let _order = CLAMP_TEST_ORDER.lock().unwrap_or_else(|e| e.into_inner());
     let cube = unit_cube_mesh();
     let sizes = box_size_field(1.0, |_, _, _| 0.5);
-    let cases = [
-        (
-            MeshingOptions {
-                mesh_size: Some(0.5),
-                threads: Some(3),
-                deterministic: false,
-            },
-            3.0,
-        ),
-        (
-            MeshingOptions {
-                mesh_size: Some(0.5),
-                threads: Some(3),
-                deterministic: true,
-            },
-            1.0,
-        ),
-    ];
+    let resting = reify_kernel_gmsh::option_scope::SEQUENCE_OPTION_RESTING_VALUES
+        .into_iter()
+        .find(|&(option, _)| option == "General.NumThreads")
+        .map(|(_, value)| value)
+        .expect("General.NumThreads is a scoped option");
 
-    for (opts, expected_threads) in cases {
+    for deterministic in [false, true] {
+        let opts = MeshingOptions {
+            mesh_size: Some(0.5),
+            threads: Some(3),
+            deterministic,
+        };
         refine_volume_with_size_field(&cube, &sizes, &opts, ElementOrderTag::P1)
             .unwrap_or_else(|e| panic!("refine_volume_with_size_field must succeed: {e:?}"));
-        let handed_to_gmsh = {
+        let left_behind = {
             let _guard = init::GMSH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             ffi::option_get_number("General.NumThreads")
                 .expect("ffi::option_get_number(General.NumThreads) failed")
         };
         assert_eq!(
-            handed_to_gmsh, expected_threads,
-            "for {opts:?} gmsh must be asked for {expected_threads} threads",
+            left_behind, resting,
+            "for {opts:?} refine must leave General.NumThreads at its resting value",
         );
     }
 }
