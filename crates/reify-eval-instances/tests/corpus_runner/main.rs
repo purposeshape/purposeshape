@@ -23,6 +23,7 @@ mod gap_check;
 mod gap_relation;
 mod host_scenarios;
 mod loader_refusal;
+mod measure_scenarios;
 mod member_table_coverage;
 mod needs;
 mod objective_forms;

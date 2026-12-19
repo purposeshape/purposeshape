@@ -65,6 +65,53 @@ pub struct GapAnswer {
     pub starts_at: Vec<Vec<PathStep>>,
 }
 
+/// A constraint's measure, read through the final answer (PRD
+/// solve-on-the-core 5.6, leaf ε₁ #11838). It answers what its constraint
+/// answers where that gives no verdict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MeasureAnswer {
+    /// The node gives no verdict, as a forall block's own path does, or
+    /// its constraint is no combination of numeric comparisons.
+    None,
+    /// Each comparison's difference, its left side less its right, in
+    /// written order, and the state its comparisons imply under the
+    /// connectives as written.
+    Measure {
+        differences: Vec<reify_ir::Value>,
+        implies: ImpliedState,
+    },
+    /// The constraint is not there.
+    Absent,
+    /// Whether the constraint is there is undetermined, of this class.
+    PresenceUndetermined(Class),
+    Failed(AnswerFailure),
+}
+
+/// The state a measure's comparisons imply: the Kleene fold of the
+/// language's comparison table over its connectives as written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImpliedState {
+    Satisfied,
+    Violated,
+    Undetermined,
+}
+
+/// An objective term's cell, read through the final answer (leaf ε₁
+/// #11838).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TermAnswer {
+    /// A defined value.
+    Value(reify_ir::Value),
+    /// Undefined, of this class.
+    Undefined(Class),
+    /// The term is not there: its objective's guard is false, or the
+    /// instance has no such term.
+    Absent,
+    /// Whether the term is there is undetermined, of this class.
+    PresenceUndetermined(Class),
+    Failed(AnswerFailure),
+}
+
 /// A verdict's state, and when it is undetermined, the class of why. Its
 /// refs are not here: an explanation by path is the session layer's
 /// (#10551).

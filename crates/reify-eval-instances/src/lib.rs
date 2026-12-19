@@ -38,6 +38,7 @@ mod instance;
 mod kind_ids;
 mod made_arguments;
 mod made_list;
+mod measure;
 mod member_evaluation;
 mod member_kinds;
 mod member_lists;
@@ -84,10 +85,10 @@ pub use failure::{CountFailure, InstanceFailure, Unbuilt};
 pub use host::{
     AnswerFailure, BodyRuns, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, CoreCounts,
     CoreReport, DecisionAnswer, DemandError, GapAnswer, GroupAnswer, GroupCounts, Host, HostAnswer,
-    InnerReasonAnswer, KeyedChildAnswer, Loaded, LoopReportAnswer, ObjectiveAnswer,
-    OutsideReadsAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, Registration, ReportAnswer,
-    Settings, SnapshotInputs, SolveAnswer, StoredResults, SummaryAnswer, Totals, UnknownAnswer,
-    VerdictAnswer,
+    ImpliedState, InnerReasonAnswer, KeyedChildAnswer, Loaded, LoopReportAnswer, MeasureAnswer,
+    ObjectiveAnswer, OutsideReadsAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, Registration,
+    ReportAnswer, Settings, SnapshotInputs, SolveAnswer, StoredResults, SummaryAnswer, TermAnswer,
+    Totals, UnknownAnswer, VerdictAnswer,
 };
 pub use member_kinds::MemberKinds;
 pub use problem::{PlacementAuto, PlacementParameter};

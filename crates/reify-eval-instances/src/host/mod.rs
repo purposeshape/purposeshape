@@ -23,9 +23,10 @@ use reify_eval_source::DefinitionList;
 
 pub use answer::{
     AnswerFailure, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, DecisionAnswer, GapAnswer,
-    GroupAnswer, GroupCounts, HostAnswer, InnerReasonAnswer, KeyedChildAnswer, LoopReportAnswer,
-    ObjectiveAnswer, OutsideReadsAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, ReportAnswer,
-    SolveAnswer, SummaryAnswer, Totals, UnknownAnswer, VerdictAnswer,
+    GroupAnswer, GroupCounts, HostAnswer, ImpliedState, InnerReasonAnswer, KeyedChildAnswer,
+    LoopReportAnswer, MeasureAnswer, ObjectiveAnswer, OutsideReadsAnswer, PlanningAnswer,
+    ProblemAnswer, ReasonAnswer, ReportAnswer, SolveAnswer, SummaryAnswer, TermAnswer, Totals,
+    UnknownAnswer, VerdictAnswer,
 };
 pub use body_runs::BodyRuns;
 pub use core_calls::Registration;
@@ -332,6 +333,35 @@ impl Host {
                 }
             }
         }
+    }
+
+    /// The measure of the constraint at `path` of the program `loaded`
+    /// (PRD solve-on-the-core 5.6, leaf ε₁ #11838).
+    // G-allow: the corpus runner compares its `measure` rows with it (PRD solve-on-the-core 12.1 rule 9)
+    pub fn measure(
+        &mut self,
+        loaded: &Loaded,
+        path: &InstancePath,
+    ) -> Result<MeasureAnswer, DemandError> {
+        let _at = demand::core_path(path)?;
+        let _ = loaded;
+        Ok(MeasureAnswer::None)
+    }
+
+    /// The cell of the term `term` of the objective `objective` of the
+    /// instance at `instance` of the program `loaded`, each numbered in the
+    /// problem's order (leaf ε₁ #11838).
+    // G-allow: the host's interface; a solve's terms are read through the walk, and the tests read them by path
+    pub fn term(
+        &mut self,
+        loaded: &Loaded,
+        instance: &InstancePath,
+        objective: usize,
+        term: usize,
+    ) -> Result<TermAnswer, DemandError> {
+        let _at = demand::core_path(instance)?;
+        let _ = (loaded, objective, term);
+        Ok(TermAnswer::Absent)
     }
 
     /// What the follower's read `wanted` gives, below the root `root` of
