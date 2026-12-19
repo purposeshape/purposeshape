@@ -811,7 +811,7 @@ pub(crate) fn resolve_selector_value_to_list(
     // handles). `first_leaf_target` above is only the sub-handle parent identity.
     for leaf in crate::selector_resolve::region_gated_leaves(sv) {
         if let Some(&repr) = realized_reprs.get(&leaf.target.realization_ref)
-            && route_capability(leaf.capability, repr, &leaf.display_name, diagnostics)
+            && route_capability(leaf.capability, repr, &leaf.display_name(), diagnostics)
                 == CapabilityRoute::Unsupported
         {
             return Some(reify_ir::Value::Undef);

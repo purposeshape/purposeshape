@@ -573,10 +573,20 @@ fn region_query_capability(query: &LeafQuery) -> Option<reify_ir::QueryCapabilit
 pub(crate) struct GatedLeaf<'a> {
     /// The capability the leaf needs from its target's repr.
     pub(crate) capability: reify_ir::QueryCapability,
-    /// A representative `.ri`-style helper name for the gate diagnostic.
-    pub(crate) display_name: String,
     /// The body the leaf queries; its realized repr is what the gate checks.
     pub(crate) target: &'a GeometryHandleRef,
+    /// The kind of the leaf's own selector node, for [`Self::display_name`].
+    kind: SelectorKind,
+    /// The leaf's query, for [`Self::display_name`].
+    query: &'a LeafQuery,
+}
+
+impl GatedLeaf<'_> {
+    /// A representative `.ri`-style helper name for the gate diagnostic.
+    /// Built on demand, so a leaf the gate never consults allocates nothing.
+    pub(crate) fn display_name(&self) -> String {
+        leaf_display_name(self.kind, self.query)
+    }
 }
 
 /// Every gated leaf of `sv` in left-most order (all `Union`/`Intersect`
@@ -589,8 +599,9 @@ pub(crate) fn region_gated_leaves(sv: &SelectorValue) -> Vec<GatedLeaf<'_>> {
                 if let Some(capability) = region_query_capability(query) {
                     out.push(GatedLeaf {
                         capability,
-                        display_name: leaf_display_name(kind, query),
                         target,
+                        kind,
+                        query,
                     });
                 }
             }

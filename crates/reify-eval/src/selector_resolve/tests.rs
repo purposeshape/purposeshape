@@ -1150,7 +1150,7 @@ fn gated_capabilities(sv: &SelectorValue) -> Vec<reify_ir::QueryCapability> {
 fn gated_names(sv: &SelectorValue) -> Vec<String> {
     super::region_gated_leaves(sv)
         .into_iter()
-        .map(|l| l.display_name)
+        .map(|l| l.display_name())
         .collect()
 }
 
