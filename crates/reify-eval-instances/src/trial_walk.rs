@@ -65,13 +65,16 @@ use crate::before_trial::{self, OwnProblem, OwnUnknown};
 use crate::cause::{Cause, Class};
 use crate::cause_follow::{Following, Got, Next, ReadAs, Wanted};
 use crate::cell_result::CellResult;
-use crate::constraint_name::{ConstraintName, Located, PlaceName, UnknownName};
+use crate::constraint_name::{
+    ConstraintName, Located, PlaceName, TermName, TermValue, UnknownName,
+};
 use crate::core_seam::{self, Read, Supposition};
 use crate::decision::{Decision, Supposed};
 use crate::declarations::MadeList;
 use crate::elements::Elements;
 use crate::forall_block::{BlockElements, ForallBlockKind};
 use crate::forall_values::{BlockValues, ForallValuesKind};
+use crate::measured::MeasureTree;
 use crate::affect::Place as RelationPlace;
 use crate::part_reach::{self, Affects, PartReach};
 use crate::problem::{ChildInstances, ConstraintShape, Problem, UnknownAt};
@@ -152,7 +155,8 @@ pub struct VerdictSeen {
     pub seen: Seen,
     /// Whether the read depended on what the trial supposes.
     pub depended: bool,
-    /// How far it is from holding: none until leaf ε₁ (#11838) builds it.
+    /// Its measure, read right after a verdict that gave a value where a
+    /// walk of a part is asked for measures ([`Asks`]); none otherwise.
     pub measure: Option<Measure>,
     /// Where its gap starts: some for each undetermined verdict a walk of a
     /// part ([`walk_part`]) reads, none otherwise.
@@ -206,9 +210,49 @@ pub enum Seen {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerdictCause(Cause);
 
-/// How far a constraint is from holding: the slot leaf ε₁ (#11838) fills.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Measure {}
+/// A constraint's measure as the walk read it (PRD solve-on-the-core 5.6,
+/// leaf ε₁ #11838).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Measure {
+    /// The constraint is no combination of numeric comparisons.
+    None,
+    /// Its comparisons, with both sides, under the connectives as written.
+    Of(MeasureTree),
+    /// The read of the measure gave no value although the verdict did.
+    Unread,
+}
+
+/// What a walk of a part reads beside its verdicts and structure, each
+/// only when asked, so a walk asked nothing makes exactly the reads it
+/// made before (D9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asks {
+    /// Each verdict's measure, read right after a verdict that gave a
+    /// value.
+    pub measures: bool,
+    /// The cells of the objective terms the part uses, at each instance
+    /// entered, after its constraints.
+    pub terms: bool,
+}
+
+impl Asks {
+    /// Nothing beside the verdicts and structure.
+    // G-allow: a solve's walk that reads no measure and no term asks it (ε₂ #11840)
+    pub const NOTHING: Asks = Asks {
+        measures: false,
+        terms: false,
+    };
+}
+
+/// A term's cell a walk of a part read through its trial: not a reading,
+/// since no stop rule judges a term.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TermSeen {
+    pub term: TermName,
+    pub value: TermValue,
+    /// Whether the read depended on what the trial supposes.
+    pub depended: bool,
+}
 
 /// A read that finds what to read next, and what it gave.
 #[derive(Debug, Clone, PartialEq)]
@@ -260,6 +304,8 @@ pub struct Walked {
     /// Each place a gap reached that an entered instance's relation does
     /// not list, or that could not be placed, each once.
     unlisted: Vec<PlaceName>,
+    /// Each term cell read, where terms were asked, in the order read.
+    terms: Vec<TermSeen>,
 }
 
 /// An instance a walk entered: its steps below the owner (none for the
@@ -300,6 +346,14 @@ impl Walked {
     // G-allow: a solve's body judges a trial by it (reify-eval-solve, #11840)
     pub fn stopped(&self) -> bool {
         self.stopped
+    }
+
+    /// Each term cell a walk of a part asked for terms read, at each
+    /// instance it entered, in the order read: the terms the part uses
+    /// there ([`Asks::terms`]).
+    // G-allow: a solve compares its candidates by them (ε₂ #11840)
+    pub fn terms(&self) -> &[TermSeen] {
+        &self.terms
     }
 
     /// Whether the part a [`walk_part`] walked can affect `place`, a first
@@ -486,6 +540,7 @@ pub async fn walk_part(
     trial: &Trial<'_>,
     owner: &OwnProblem,
     part: &[OwnUnknown<'_>],
+    _asks: Asks,
     stop_at: impl FnMut(&Reading) -> bool,
 ) -> Walked {
     let names: Vec<UnknownName> = part.iter().map(OwnUnknown::name).collect();
@@ -601,6 +656,7 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             stopped,
             entered: self.entered,
             unlisted: Vec::new(),
+            terms: Vec::new(),
         }
     }
 

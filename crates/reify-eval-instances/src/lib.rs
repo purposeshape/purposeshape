@@ -81,7 +81,9 @@ mod written_port;
 
 pub use affect::ProblemRelation;
 pub use cause::Class;
-pub use constraint_name::{ConstraintName, GuardName, PlaceName, UnknownName};
+pub use constraint_name::{
+    ConstraintName, GuardName, PlaceName, TermCause, TermName, TermValue, UnknownName,
+};
 pub use decision::{Decided, Decision, Note, Supposed};
 pub use failure::{CountFailure, InstanceFailure, Unbuilt};
 pub use host::{
