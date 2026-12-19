@@ -167,6 +167,41 @@ fn integration_orient_look_at_up_one_microradian_from_forward_is_an_orientation(
     );
 }
 
+// ── orient_quaternion normalises by the one rule ─────────────────────────────
+
+/// |q|^2 = 1e400 overflows to infinity. Dividing by an infinite norm would
+/// collapse the components to a zero quaternion, which is no orientation.
+#[test]
+fn integration_orient_quaternion_with_an_overflowing_norm_returns_undef() {
+    let result = eval_builtin(
+        "orient_quaternion",
+        &[
+            Value::Real(1e200),
+            Value::Real(0.0),
+            Value::Real(0.0),
+            Value::Real(0.0),
+        ],
+    );
+    assert!(
+        result.is_undef(),
+        "orient_quaternion(1e200, 0, 0, 0) should return Undef, got {result:?}"
+    );
+}
+
+#[test]
+fn integration_orient_quaternion_normalises_a_non_unit_input() {
+    let result = eval_builtin(
+        "orient_quaternion",
+        &[
+            Value::Real(2.0),
+            Value::Real(0.0),
+            Value::Real(0.0),
+            Value::Real(0.0),
+        ],
+    );
+    assert_orientation_approx(&result, 1.0, 0.0, 0.0, 0.0);
+}
+
 // ── orient_basis takes three Direction axes ───────────────────────────────────
 
 #[test]
