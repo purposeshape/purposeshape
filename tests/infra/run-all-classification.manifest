@@ -367,6 +367,7 @@ test_verify_ld_library_path_scope.sh pool
 test_verify_ledger_cli.sh pool
 test_verify_ledger_e2e.sh pool
 test_verify_ledger_lane_seed.sh pool
+test_verify_narrow_merge_gate.sh pool
 test_verify_narrowing_selection.sh pool
 test_verify_offline_debug_profile.sh pool
 test_verify_offline_gui_confirm.sh pool
