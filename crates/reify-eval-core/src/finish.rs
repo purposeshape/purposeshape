@@ -8,6 +8,7 @@ use crate::content::Content;
 use crate::dependence::Dependence;
 use crate::erased_kind::ErasedKind;
 use crate::event::{ClaimFailure, RequestId};
+use crate::failure::Panicked;
 use crate::hash::Hash128;
 use crate::index::{Entry, Indexes, LastResult, NodeKey, Views};
 use crate::kinds::Kinds;
@@ -35,9 +36,36 @@ pub(crate) struct Place<'a> {
     pub alternatives: Option<usize>,
 }
 
+/// What a finished run's outcome is to the store, as its kind's functions
+/// beside its body give it: `leaf`, the content the kind hashes a value by
+/// (`Content::leaf_of`), and `value_bytes`, what the value costs. A failure
+/// or absent has neither.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Measured {
+    pub leaf: Option<Hash128>,
+    pub value_bytes: u64,
+}
+
+/// `outcome`, which a run of `kind` just produced, measured: its kind's
+/// `content`, then its `size`, each called once and neither for a failure
+/// or absent. The panic, where either panicked: the run then ends as a
+/// body that panics does, and nothing is filed for it (contract 9, task
+/// #12076).
+pub(crate) fn measured(
+    outcome: &Outcome<Erased>,
+    kind: &dyn ErasedKind,
+) -> Result<Measured, Panicked> {
+    let leaf = Content::leaf_of(outcome, kind)?;
+    let value_bytes = match outcome {
+        Outcome::Value(value) => kind.size(&**value)?,
+        Outcome::Failure(_) | Outcome::Absent => 0,
+    };
+    Ok(Measured { leaf, value_bytes })
+}
+
 /// Files `outcome`, which the body `finished` left produced at `place`
-/// with `claim`, the claim its run stands by (`stood_by`), in `store` at
-/// the end of the chain its reads took it
+/// and `measured`, with `claim`, the claim its run stands by (`stood_by`),
+/// in `store` at the end of the chain its reads took it
 /// through, and returns
 /// the node's final answer with its content, the children its run
 /// declared with their declarations, the level of the deepest substitution it depended
@@ -71,6 +99,7 @@ pub(crate) struct Place<'a> {
 pub(crate) fn filed(
     finished: Finished,
     outcome: Outcome<Erased>,
+    measured: Measured,
     claim: Claim,
     nonces: &mut Nonces,
     kinds: &Kinds,
@@ -100,20 +129,17 @@ pub(crate) fn filed(
         claim
     };
     let key = chain.key().hash();
+    let Measured { leaf, value_bytes } = measured;
     let (content, kept_state, nonce) = content_and_state(
         &outcome,
         kept_state,
         last.as_ref(),
-        kind,
+        leaf,
         key,
         claim,
         nonces,
     );
-    let value_bytes = match &outcome {
-        Outcome::Value(value) => kind.size(&**value),
-        Outcome::Failure(_) | Outcome::Absent => 0,
-    };
-    let keyed = matches!(&outcome, Outcome::Value(value) if kind.content(&**value).is_none());
+    let keyed = matches!(&outcome, Outcome::Value(_)) && leaf.is_none();
     let filing = Filing {
         outside_views: place.outside_views,
         origin: Origin {
@@ -174,8 +200,9 @@ pub(crate) fn filed(
     }
 }
 
-/// The content of `outcome`, which a run of `kind` produced at the key
-/// hashed as `key` with `claim`, and the state kept beside it, given
+/// The content of `outcome`, which a run produced at the key hashed as
+/// `key` with `claim`, its kind hashing it by `leaf`
+/// (`Content::leaf_of`), and the state kept beside it, given
 /// `kept`, the state the run kept, and `last`, last time's answer at its
 /// path where the run was given it (contract 5.6, 5.7, as ruled,
 /// esc-10572-4). A result that is that answer's value returned again keeps
@@ -188,7 +215,7 @@ fn content_and_state(
     outcome: &Outcome<Erased>,
     kept: Option<KeptState>,
     last: Option<&LastResult>,
-    kind: &dyn ErasedKind,
+    leaf: Option<Hash128>,
     key: Hash128,
     claim: Claim,
     nonces: &mut Nonces,
@@ -203,7 +230,7 @@ fn content_and_state(
             let unique = nonces.unique(claim);
             let minted = matches!(unique, Unique::ToRun(_));
             (
-                Content::of_produced(outcome, kind, key, unique),
+                Content::of_produced(outcome, leaf, key, unique),
                 kept,
                 minted,
             )
@@ -236,8 +263,17 @@ pub(crate) struct Filed {
 /// from the result of content `own` a run of `kind` claimed deterministic
 /// there, by the content each has as a claim of determinism. The run's own
 /// content is that already; a kept result of the same content is the same.
+/// Where the kind's `content` panics on the kept result, they are not
+/// shown to differ: the claim is not shown false on a content the core
+/// could not compute (PROPOSED reading, task #12076).
 fn held_differs(kept: &StoredResult, own: Content, kind: &dyn ErasedKind, key: Hash128) -> bool {
-    kept.content != own && Content::of_deterministic(&kept.outcome, kind, key) != own
+    if kept.content == own {
+        return false;
+    }
+    match Content::leaf_of(&kept.outcome, kind) {
+        Ok(leaf) => Content::of_deterministic(&kept.outcome, leaf, key) != own,
+        Err(_) => false,
+    }
 }
 
 /// Who a final answer concerns: the live requests to tell, the paths that

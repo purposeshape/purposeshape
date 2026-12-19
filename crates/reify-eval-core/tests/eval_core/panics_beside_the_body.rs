@@ -102,10 +102,7 @@ impl Kind for SizePanics {
 fn broken_beside_a_cell<K: Kind>() -> Vec<(InputKey, Input)> {
     vec![
         toy::named("a", 2_i64),
-        toy::root(
-            "broken",
-            Declaration::new(K::ID).bind("x", toy::input("a")),
-        ),
+        toy::root("broken", Declaration::new(K::ID).bind("x", toy::input("a"))),
         toy::root("total", toy::cell(&["a"])),
     ]
 }
@@ -143,7 +140,11 @@ fn a_finished_run_meets_a_panic_in<K: Kind>(
         2,
         "nothing was filed for the first run, so the body runs again"
     );
-    assert_eq!(panicked(panics), 2, "and its value meets the function again");
+    assert_eq!(
+        panicked(panics),
+        2,
+        "and its value meets the function again"
+    );
     assert!(
         core.last_final(&broken).is_none(),
         "no final answer was given at the path"
@@ -243,17 +244,26 @@ fn a_re_run_whose_value_s_content_panics_reports_the_claim_ended_outside() {
         Answer::Final(Outcome::of(1)),
         "the first run's answer is told"
     );
-    assert_eq!(panicked(&RERUN_CONTENT_PANICS), 1, "the re-run's value met content");
+    assert_eq!(
+        panicked(&RERUN_CONTENT_PANICS),
+        1,
+        "the re-run's value met content"
+    );
     let failed = claims_failed(&events);
     match failed.as_slice() {
-        [(
-            path,
-            kind,
-            ClaimFailure::EndedOutside(OutsideFailure::FunctionPanicked { function, message }),
-        )] => {
+        [
+            (
+                path,
+                kind,
+                ClaimFailure::EndedOutside(OutsideFailure::FunctionPanicked { function, message }),
+            ),
+        ] => {
             assert_eq!((path, *kind), (&d, NumberedRerun::ID));
             assert_eq!(*function, BesideBody::Content);
-            assert!(message.contains("toy content broke on the re-run"), "{message}");
+            assert!(
+                message.contains("toy content broke on the re-run"),
+                "{message}"
+            );
         }
         other => panic!("expected the claim ended outside by content, got {other:?}"),
     }

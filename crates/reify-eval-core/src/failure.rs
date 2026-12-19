@@ -132,6 +132,13 @@ pub enum OutsideFailure {
     BodyPanicked {
         message: String,
     },
+    /// The kind's `function`, which it supplies beside its body (contract
+    /// 2.2), panicked with `message`. The run or the path that needed what
+    /// the function gives is pending with it (contract 9).
+    FunctionPanicked {
+        function: BesideBody,
+        message: String,
+    },
     /// A body asked for a section on a resource nobody added.
     NoResource {
         resource: &'static str,
@@ -152,6 +159,31 @@ pub enum OutsideFailure {
     OutOfMemory {
         resource: &'static str,
     },
+}
+
+/// A function a kind supplies beside its body (contract 2.2), as a panic
+/// in it is reported (`OutsideFailure::FunctionPanicked`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BesideBody {
+    Content,
+    Declares,
+    Steps,
+    Size,
+}
+
+/// A panic the core caught in a function a kind supplies beside its body:
+/// which function, and the panic's message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Panicked {
+    pub function: BesideBody,
+    pub message: String,
+}
+
+impl From<Panicked> for OutsideFailure {
+    fn from(panicked: Panicked) -> Self {
+        let Panicked { function, message } = panicked;
+        OutsideFailure::FunctionPanicked { function, message }
+    }
 }
 
 /// What killed a resource: the work on its thread that panicked, with the

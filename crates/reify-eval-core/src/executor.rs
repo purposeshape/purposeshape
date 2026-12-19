@@ -2120,8 +2120,21 @@ impl Executor {
     /// the store with the claim its run stands by (`finish::stood_by`). An
     /// ending the core imposes makes no claim, which is the default. A run
     /// sampled to check its claim of determinism that stands by one is
-    /// re-run first (`Reruns::rerun`).
+    /// re-run first (`Reruns::rerun`). Its kind's `content` and `size` meet
+    /// `outcome` first, once (`finish::measured`); where either panics, the
+    /// run ends as a body that panics does (task #12076).
     fn finish(&mut self, key: NodeKey, outcome: Outcome<Erased>, claim: Claim) {
+        let Some(task) = self.tasks.get(&key) else {
+            return;
+        };
+        let kind = self
+            .kinds
+            .get(task.declaration().kind())
+            .expect("a body runs only for a kind the core was built with");
+        let measured = match finish::measured(&outcome, kind) {
+            Ok(measured) => measured,
+            Err(panicked) => return self.end_outside(key, panicked.into()),
+        };
         let Some(mut task) = self.remove_reader(key) else {
             return;
         };
@@ -2141,6 +2154,7 @@ impl Executor {
             kind,
             key: finished.chain.key().hash(),
             outcome: &outcome,
+            leaf: measured.leaf,
             claim,
         };
         let sections = Sections {
@@ -2157,6 +2171,7 @@ impl Executor {
         let filed = finish::filed(
             finished,
             outcome,
+            measured,
             claim,
             &mut self.nonces,
             &self.kinds,

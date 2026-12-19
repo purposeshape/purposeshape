@@ -127,7 +127,7 @@ impl Intermediates {
 
 /// The content of `value`, shown at a node of `kind`, by its type and the
 /// content the kind hashes it by; undescribable where the kind does not
-/// hash it by value.
+/// hash it by value, and where its `content` panics on it (task #12076).
 pub(crate) fn shown_content(
     kind: &dyn ErasedKind,
     value: &Erased,
@@ -135,6 +135,9 @@ pub(crate) fn shown_content(
     if !kind.is_out(value) {
         return Err(Undescribable);
     }
-    let leaf = kind.content(value).ok_or(Undescribable)?;
+    let leaf = kind
+        .content(value)
+        .map_err(|_| Undescribable)?
+        .ok_or(Undescribable)?;
     Ok(tagged_content(value, leaf))
 }

@@ -1,12 +1,18 @@
-//! A kind as the core holds it: every kind behind one interface.
+//! A kind as the core holds it: every kind behind one interface. `Of<K>`
+//! is the one place the core calls the functions a kind supplies beside
+//! its body, and it contains their panics: each such call returns the
+//! panic, naming the function, in place of what the function gives
+//! (contract 9, task #12076).
 
 use std::any::{Any, type_name};
 use std::future::Future;
 use std::marker::PhantomData;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 
 use crate::cx::Cx;
 use crate::declaration::Declaration;
+use crate::failure::{BesideBody, Panicked, panic_message};
 use crate::hash::Hash128;
 use crate::kind::Kind;
 use crate::outcome::Erased;
@@ -23,8 +29,8 @@ pub(crate) trait ErasedKind: Send + Sync {
     fn recipe(&self) -> Recipe;
 
     /// The content of `out`, a value this kind produced, if it is hashed
-    /// by value.
-    fn content(&self, out: &Erased) -> Option<Hash128>;
+    /// by value; the panic, where the kind's `content` panicked.
+    fn content(&self, out: &Erased) -> Result<Option<Hash128>, Panicked>;
 
     /// What `out`, a value this kind produced, declares at `step`.
     fn declares(&self, out: &Erased, step: &Step) -> Option<Declaration>;
@@ -40,8 +46,9 @@ pub(crate) trait ErasedKind: Send + Sync {
     /// The name of the kind's result type.
     fn out_name(&self) -> &'static str;
 
-    /// What `out`, a value this kind produced, costs the store.
-    fn size(&self, out: &Erased) -> u64;
+    /// What `out`, a value this kind produced, costs the store; the panic,
+    /// where the kind's `size` panicked.
+    fn size(&self, out: &Erased) -> Result<u64, Panicked>;
 }
 
 pub(crate) struct Of<K>(PhantomData<fn() -> K>);
@@ -64,8 +71,9 @@ impl<K: Kind> ErasedKind for Of<K> {
         }
     }
 
-    fn content(&self, out: &Erased) -> Option<Hash128> {
-        K::content(typed::<K>(out))
+    fn content(&self, out: &Erased) -> Result<Option<Hash128>, Panicked> {
+        let out = typed::<K>(out);
+        caught(BesideBody::Content, || K::content(out))
     }
 
     fn declares(&self, out: &Erased, step: &Step) -> Option<Declaration> {
@@ -85,9 +93,21 @@ impl<K: Kind> ErasedKind for Of<K> {
         type_name::<K::Out>()
     }
 
-    fn size(&self, out: &Erased) -> u64 {
-        K::size(typed::<K>(out))
+    fn size(&self, out: &Erased) -> Result<u64, Panicked> {
+        let out = typed::<K>(out);
+        caught(BesideBody::Size, || K::size(out))
     }
+}
+
+/// What `call`, a call of the kind's `function`, gives; the panic, with
+/// its message, where it panicked. The downcast of the value it is called
+/// on is made before, outside the catch, so that a breach of the core's
+/// own invariant is never reported as the kind's panic.
+fn caught<T>(function: BesideBody, call: impl FnOnce() -> T) -> Result<T, Panicked> {
+    catch_unwind(AssertUnwindSafe(call)).map_err(|payload| Panicked {
+        function,
+        message: panic_message(&*payload),
+    })
 }
 
 fn typed<K: Kind>(out: &Erased) -> &K::Out {
