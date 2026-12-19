@@ -169,6 +169,14 @@ impl From<KernelFault> for GeometryError {
     }
 }
 
+/// The one mapping of a refused `ApplyTransform` rotation, so every kernel
+/// reports the same text: the fault's own `Display`.
+impl From<reify_core::vecmath::NonUnitQuaternion> for GeometryError {
+    fn from(fault: reify_core::vecmath::NonUnitQuaternion) -> Self {
+        GeometryError::OperationFailed(fault.to_string())
+    }
+}
+
 /// Splits the kernel-fault class off a `GeometryError`; any other error is
 /// handed back unchanged.
 impl TryFrom<GeometryError> for KernelFault {

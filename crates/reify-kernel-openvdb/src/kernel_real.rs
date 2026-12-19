@@ -581,9 +581,9 @@ impl OpenVdbKernel {
         rotation: [f64; 4],
         translation: [f64; 3],
     ) -> Result<GeometryHandle, GeometryError> {
-        // Mirrors `OcctKernel::execute`'s `ApplyTransform` finiteness
-        // guard (crates/reify-kernel-occt/src/lib.rs:2783-2795) — reject
-        // non-finite components before touching any handle table.
+        // Mirrors the `ApplyTransform` arm of `reify-kernel-occt`'s
+        // `execute.rs`: reject non-finite components, then a non-unit
+        // rotation, before touching any handle table.
         if !rotation[0].is_finite()
             || !rotation[1].is_finite()
             || !rotation[2].is_finite()
@@ -597,6 +597,7 @@ impl OpenVdbKernel {
                 rotation, translation
             )));
         }
+        reify_core::vecmath::check_unit_quaternion(rotation)?;
         // Task 5033 review fix-forward: a placed isosurface handle (mesh
         // OR voxel-grid) previously fell through to `execute()`'s
         // catch-all `Err`, so `walk_placed_realizations`
@@ -1058,6 +1059,7 @@ impl reify_ir::VoxelSurfacing for OpenVdbKernel {
 /// preserves unit length, so no renormalization is needed. Computes in `f64`
 /// for precision and stores back to `f32`, mirroring `Mesh`'s flat `f32`
 /// vertex/normal buffers. Callers validate rotation/translation finiteness
+/// and the rotation's unit length (`reify_core::vecmath::check_unit_quaternion`)
 /// before calling (see the `ApplyTransform` arm in `OpenVdbKernel::execute`).
 fn apply_rigid_transform_to_mesh(mesh: &Mesh, rotation: [f64; 4], translation: [f64; 3]) -> Mesh {
     let [qw, qx, qy, qz] = rotation;
