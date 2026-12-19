@@ -46,6 +46,7 @@ fn main() {
 
     println!("cargo:rerun-if-changed=cpp/occt_wrapper.h");
     println!("cargo:rerun-if-changed=cpp/occt_wrapper.cpp");
+    println!("cargo:rerun-if-changed=cpp/tessellation.cpp");
     println!("cargo:rerun-if-changed=cpp/occt_common.h");
     println!("cargo:rerun-if-changed=cpp/occt_wrapper_internal.h");
     println!("cargo:rerun-if-changed=cpp/step_io.cpp");
@@ -81,6 +82,7 @@ fn main() {
     let mut build = cxx_build::bridges(["src/ffi.rs", "src/occt_messages.rs"]);
     build
         .file("cpp/occt_wrapper.cpp")
+        .file("cpp/tessellation.cpp")
         .file("cpp/step_io.cpp")
         .file("cpp/boolean_safe_frame.cpp")
         .file("cpp/boolean_progress_indicator.cpp")
@@ -91,9 +93,9 @@ fn main() {
         .std("c++17")
         .flag_if_supported("-Wno-unused-parameter")
         .flag_if_supported("-Wno-deprecated-declarations")
-        // Force unfused float/double arithmetic in occt_wrapper.cpp so
+        // Force unfused float/double arithmetic in tessellation.cpp so
         // tessellate_shape's INV-GEO-1 degeneracy-gate cross products
-        // (occt_wrapper.cpp's `twice_area_sq` fallback) bit-match
+        // (tessellation.cpp's `twice_area_sq` fallback) bit-match
         // reify_ir::Mesh::check_contract's unfused Rust regardless of
         // target FMA codegen (e.g. -Ctarget-cpu=native). Unconditional
         // `.flag` (not `.flag_if_supported`) is deliberate: this build is
