@@ -51,6 +51,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/transform_ops.cpp");
     println!("cargo:rerun-if-changed=cpp/offset_ops.cpp");
     println!("cargo:rerun-if-changed=cpp/local_feature_ops.cpp");
+    println!("cargo:rerun-if-changed=cpp/sweep_ops.cpp");
     println!("cargo:rerun-if-changed=cpp/occt_common.h");
     println!("cargo:rerun-if-changed=cpp/occt_wrapper_internal.h");
     println!("cargo:rerun-if-changed=cpp/step_io.cpp");
@@ -91,6 +92,7 @@ fn main() {
         .file("cpp/transform_ops.cpp")
         .file("cpp/offset_ops.cpp")
         .file("cpp/local_feature_ops.cpp")
+        .file("cpp/sweep_ops.cpp")
         .file("cpp/step_io.cpp")
         .file("cpp/boolean_safe_frame.cpp")
         .file("cpp/boolean_progress_indicator.cpp")
