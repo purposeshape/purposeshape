@@ -32,6 +32,11 @@
 //! The reachability gate (`is_ancestor`) is evaluated once per task (not per
 //! path) to bound the extra `git merge-base --is-ancestor` invocation.
 //!
+//! A route's lines that git does not return are not "no added lines": each
+//! (task, path) git left unanswered is named in one Low run-level
+//! [`Kind::Unexamined`] record ([`crate::model::git_unexamined`]), so zero
+//! findings for them are never read as a clean result.
+//!
 //! ## Suppressions
 //!
 //! Beyond test paths and non-code files, P2 never reports the audit crate
@@ -45,8 +50,9 @@
 use crate::cite_grammar::canonical_cite_occurrences;
 use crate::ptodo;
 use crate::source_shape::{CfgGate, TEST_OR_TEST_FEATURE};
-use crate::kind::Kind;
-use crate::{AuditContext, EvidenceRef, Finding, GitOps, Severity, TaskMetadata};
+use crate::kind::{Kind, Pattern};
+use crate::model::{GitUnanswered, git_unexamined};
+use crate::{AuditContext, EvidenceRef, Finding, GitError, GitOps, Severity, TaskMetadata};
 use std::collections::{HashMap, HashSet};
 
 /// Returns `Some(label)` if the line matches any canonical stub-pattern family,
@@ -274,15 +280,14 @@ impl<'a> AddedLineSource<'a> {
         }
     }
 
-    /// Lines git did not return carry no stub: an `Err` is no lines, and
-    /// `RealGitOps` has already breadcrumbed it.
-    fn added_lines(&self, git: &dyn GitOps, path: &str) -> Vec<(usize, String)> {
-        let answer = match self {
+    /// The route's lines for `path`, or the error of a git that did not
+    /// return them: the caller reports that path as unexamined.
+    fn added_lines(&self, git: &dyn GitOps, path: &str) -> Result<Vec<(usize, String)>, GitError> {
+        match self {
             Self::MergeCommit(commit) => git.diff_added_lines_in_commit(commit, path),
             Self::MainlineScan => git.file_lines_on(MAINLINE, path),
             Self::LiveBranch(branch) => git.diff_added_lines(MAINLINE, branch, path),
-        };
-        answer.unwrap_or_default()
+        }
     }
 
     /// `true` only for the merge-commit route: the one that reads a historical
@@ -397,6 +402,7 @@ pub fn check(ctx: &AuditContext) -> Vec<Finding> {
     }
 
     let mut raw: Vec<RawEntry> = Vec::new();
+    let mut unanswered: Vec<GitUnanswered> = Vec::new();
     let mut mainline = MainlineLines::new(ctx.git());
 
     for meta in ctx.task_metadata().values() {
@@ -423,7 +429,17 @@ pub fn check(ctx: &AuditContext) -> Vec<Finding> {
 
             // A stale match is dropped before the Phase-2 dedup, so it can
             // never win introducer attribution over a live re-introduction.
-            let added = source.added_lines(ctx.git(), path);
+            let added = match source.added_lines(ctx.git(), path) {
+                Ok(added) => added,
+                Err(error) => {
+                    unanswered.push(GitUnanswered {
+                        task_id: meta.task_id.clone(),
+                        item: path.clone(),
+                        error,
+                    });
+                    continue;
+                }
+            };
             let current = scan_file_added_lines(&added)
                 .into_iter()
                 .filter(|(_, content, _)| {
@@ -529,5 +545,6 @@ pub fn check(ctx: &AuditContext) -> Vec<Finding> {
         );
     }
 
+    findings.extend(git_unexamined(Pattern::P2ConsumerStub, "P2", &unanswered));
     findings
 }

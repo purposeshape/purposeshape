@@ -6,7 +6,8 @@
 
 mod deprecated_dir;
 
-use crate::kind::{Kind, PtodoKind};
+use crate::kind::{Kind, Pattern, PtodoKind};
+use crate::model::{GitUnanswered, git_unexamined};
 use crate::task_rows::{TaskStatuses, path_present_in_tracked};
 use crate::{EvidenceRef, Finding, Severity, TaskMetadata};
 use deprecated_dir::{DeprecatedDir, deprecated_dir_of};
@@ -35,6 +36,10 @@ use std::collections::{HashMap, HashSet};
 ///   the path, and the last-touching commit.
 /// - `None` → path never existed → presumed to-be-created → pass (no finding).
 ///
+/// A history question git does not answer is none of the three: the lane
+/// names each such (task, path) in one Low run-level [`Kind::Unexamined`]
+/// record ([`crate::model::git_unexamined`]) and judges nothing for it.
+///
 /// Each kind's severity: the `ptodo` module doc's `## Severity`.
 ///
 /// The renamed classification is strictly the narrower one: any rename the git
@@ -60,6 +65,7 @@ pub(crate) fn resolve_inverse(
     tracked: &HashSet<String>,
 ) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::new();
+    let mut unanswered: Vec<GitUnanswered> = Vec::new();
     let mut history = crate::task_rows::PathHistory::default();
 
     for task in corpus
@@ -76,9 +82,19 @@ pub(crate) fn resolve_inverse(
                 continue;
             }
             // Path absent from the tracked set — ask git. `None` → the path
-            // never existed → presumed to-be-created → pass (no finding).
-            let Some((commit, rename_target)) = history.resolve(git, tracked, path) else {
-                continue;
+            // never existed → presumed to-be-created → pass (no finding). No
+            // answer → unexamined, never read as "never existed".
+            let (commit, rename_target) = match history.resolve(git, tracked, path) {
+                Ok(Some(resolved)) => resolved,
+                Ok(None) => continue,
+                Err(error) => {
+                    unanswered.push(GitUnanswered {
+                        task_id: id.to_string(),
+                        item: path.clone(),
+                        error,
+                    });
+                    continue;
+                }
             };
             // Did that same commit RENAME the path rather than delete it?
             // Fail-safe: a merge commit, a genuine delete, a git error, or a
@@ -126,6 +142,7 @@ pub(crate) fn resolve_inverse(
     // Deterministic order: by task, then cited path. Deleted paths are absent
     // from `tracked` so there is no cross-lane sort key collision.
     out.sort_by_cached_key(|f| (f.subject().sort_key(), cited_path(f)));
+    out.extend(git_unexamined(Pattern::PTodo, "PTODO", &unanswered));
 
     out
 }

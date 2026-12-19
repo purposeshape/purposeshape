@@ -1,6 +1,6 @@
 //! The audit data model: what a detector is handed ([`AuditContext`], [`TaskMetadata`]) and what it emits ([`Finding`] with its [`Severity`], [`Pattern`] and [`EvidenceRef`]s).
 
-use crate::git_ops::GitOps;
+use crate::git_ops::{GitError, GitOps};
 use crate::kind::{Kind, Layout, Locus, Pattern};
 use crate::jcodemunch_ops::JCodemunchOps;
 use crate::task_rows::{RunsDb, StatusSource};
@@ -417,6 +417,58 @@ pub(crate) fn corpus_unexamined(
              are not a clean result — re-run once jcodemunch answers"
         ),
     )
+}
+
+/// One item a detector asked git about and got no answer for: the task it
+/// belongs to, what was asked about (a path, a check name), and git's error.
+#[derive(Debug, Clone)]
+pub(crate) struct GitUnanswered {
+    pub(crate) task_id: String,
+    pub(crate) item: String,
+    pub(crate) error: GitError,
+}
+
+/// At most this many items are named in a [`git_unexamined`] detail; the
+/// count it states is always the full one. A sweep can leave many items
+/// unanswered, and `RealGitOps` has already breadcrumbed each failed call.
+const GIT_UNEXAMINED_NAMED: usize = 20;
+
+/// The one record for a detector run in which git left some of its questions
+/// unanswered, so the items in `unanswered` were not examined: `None` when
+/// there are none. `pattern` is the detector's, `token` its `--pattern` flag.
+///
+/// Low (exit-neutral) and about the whole run, as [`corpus_unexamined`] is.
+/// The detail names the items (task and item, sorted), quotes the first
+/// error, and is worded so that zero findings for those items cannot be read
+/// as a clean result.
+pub(crate) fn git_unexamined(
+    pattern: Pattern,
+    token: &str,
+    unanswered: &[GitUnanswered],
+) -> Option<Finding> {
+    let mut sorted: Vec<&GitUnanswered> = unanswered.iter().collect();
+    sorted.sort_by(|a, b| (&a.task_id, &a.item).cmp(&(&b.task_id, &b.item)));
+    let first = sorted.first()?;
+    let mut named: Vec<String> = sorted
+        .iter()
+        .take(GIT_UNEXAMINED_NAMED)
+        .map(|u| format!("#{} {}", u.task_id, u.item))
+        .collect();
+    if sorted.len() > GIT_UNEXAMINED_NAMED {
+        named.push(format!("and {} more", sorted.len() - GIT_UNEXAMINED_NAMED));
+    }
+    Some(Finding::run_level(
+        Kind::Unexamined { pattern },
+        Severity::Low,
+        format!(
+            "{token} left {count} item(s) unexamined because git did not answer \
+             (first: {error}): {items}; zero {token} findings for them are not a \
+             clean result — re-run once git answers",
+            count = sorted.len(),
+            error = first.error,
+            items = named.join(", "),
+        ),
+    ))
 }
 
 /// Subset of Taskmaster's `tasks.json` schema needed by P5.

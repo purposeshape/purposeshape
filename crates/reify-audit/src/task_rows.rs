@@ -30,7 +30,7 @@
 
 use crate::git_ops::covers;
 use crate::task_status::TaskStatus;
-use crate::{GitCommit, GitOps};
+use crate::{GitCommit, GitError, GitOps};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -303,7 +303,9 @@ pub(crate) fn path_present_in_tracked(path: &str, tracked: &HashSet<String>) -> 
 /// 6 tasks), and each miss is a subprocess spawn.
 #[derive(Default)]
 pub(crate) struct PathHistory {
-    last_commit: HashMap<String, Option<GitCommit>>,
+    /// The answer to each path's history question, an unanswered one included,
+    /// so a failing git is asked once per path, as a healthy one is.
+    last_commit: HashMap<String, Result<Option<GitCommit>, GitError>>,
     /// Keyed on (path, sha) rather than the path alone: within a run the sha
     /// IS a pure function of the path (it comes from `last_commit`), but the
     /// tuple key is correct without depending on that invariant, and matches
@@ -316,21 +318,25 @@ impl PathHistory {
     /// and the path it was renamed to — but only when that target is ITSELF
     /// still tracked, so no lane ever advertises a path the reader cannot open.
     ///
-    /// `None` is the load-bearing arm: git has never seen this path, so it is
-    /// presumed to-be-created and is not a finding in either lane. A history
-    /// question git did not answer is cached as that same silence rather than
-    /// a false positive, and an unanswered rename question as no rename.
+    /// `Ok(None)` is the load-bearing arm: git has never seen this path, so it
+    /// is presumed to-be-created and is not a finding in either lane. A history
+    /// question git did not answer is `Err`, never that silence: the lane
+    /// reports the path as unexamined. An unanswered rename question still
+    /// degrades to no rename, since the path is known gone either way.
     pub(crate) fn resolve(
         &mut self,
         git: &dyn GitOps,
         tracked: &HashSet<String>,
         path: &str,
-    ) -> Option<(GitCommit, Option<String>)> {
-        let commit = self
+    ) -> Result<Option<(GitCommit, Option<String>)>, GitError> {
+        let Some(commit) = self
             .last_commit
             .entry(path.to_string())
-            .or_insert_with(|| git.last_commit_for_path(path).unwrap_or(None))
-            .clone()?;
+            .or_insert_with(|| git.last_commit_for_path(path))
+            .clone()?
+        else {
+            return Ok(None);
+        };
         let rename_target = self
             .rename_target
             .entry((path.to_string(), commit.sha.clone()))
@@ -342,7 +348,7 @@ impl PathHistory {
             // `path_present_in_tracked`, not a bare `contains`, so this test
             // cannot drift from the one that found the path absent.
             .filter(|target| path_present_in_tracked(target, tracked));
-        Some((commit, rename_target))
+        Ok(Some((commit, rename_target)))
     }
 }
 

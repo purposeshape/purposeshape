@@ -481,9 +481,12 @@ pub enum Kind {
     PPrdStatus(PprdStatusKind),
     PLineCite(PlineCiteKind),
     POldCoreHold(PoldCoreKind),
-    /// The dispatcher could not run this pattern's detector (e.g. a failed
-    /// tree enumeration); the detail names the cause. Never of a pattern
-    /// whose kinds already [record an unexamined detector](Kind::records_unexamined).
+    /// This pattern's detector left some or all of its input unexamined:
+    /// either the dispatcher could not run it at all (a failed tree
+    /// enumeration, High), or a git question it asked went unanswered, so the
+    /// items it asked about were not judged (Low). The detail names which,
+    /// and the cause. Never of a pattern whose kinds already
+    /// [record an unexamined detector](Kind::records_unexamined).
     Unexamined { pattern: Pattern },
 }
 
