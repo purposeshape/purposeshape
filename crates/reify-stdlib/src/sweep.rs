@@ -509,11 +509,11 @@ fn make_sweep_dim(joint: Value, range: Value, steps: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use crate::eval_builtin;
-    use crate::loop_closure_value::JointKind;
     use crate::test_fixtures::{
         angle_range_0_to_pi, axis_x_unit, axis_y_unit, axis_z_unit, length_range_0_to_1m,
         planar_xy_joint, planar_xy_joint_centred, single_loop_free_row,
     };
+    use reify_ir::JointKind;
     use reify_ir::Value;
 
     // ── dim(joint, range, steps): happy path ─────────────────────────────
