@@ -57,10 +57,10 @@ TopoDS_Shape fuse_shape_list(const TopTools_ListOfShape& shapes, BooleanBuildPro
 /// Defined in occt_wrapper.cpp.
 const char* surface_kind_name(GeomAbs_SurfaceType type);
 
-/// Defined in occt_wrapper.cpp.
+/// Defined in transform_ops.cpp.
 gp_Trsf build_trsf(const Transform3Props& t);
 
-/// Defined in occt_wrapper.cpp.
+/// Defined in transform_ops.cpp.
 TopoDS_Shape apply_location_trsf(const TopoDS_Shape& shape, const gp_Trsf& trsf);
 
 /// Copy a `std::vector<T>` into a fresh `rust::Vec<T>` for the FFI boundary

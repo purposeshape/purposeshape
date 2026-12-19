@@ -423,7 +423,7 @@ std::unique_ptr<OcctShape> make_line_wire(double x1, double y1, double z1,
 // `BRepBuilderAPI_MakeEdge(circle, start_angle, end_angle)` below takes a
 // parameter RANGE, and for a `Geom_Circle` that parameter space is radians by
 // definition (a full circle is 2*M_PI). Nothing converts. See the ANGULAR UNIT
-// CONTRACT on `rotate_shape` in occt_wrapper.cpp (INV-AD-4; #6184), whose scope is the
+// CONTRACT on `rotate_shape` in transform_ops.cpp (INV-AD-4; #6184), whose scope is the
 // rotation/revolution entry points, so this curve constructor cites it.
 std::unique_ptr<OcctShape> make_arc_wire(
     double cx, double cy, double cz,
