@@ -233,10 +233,10 @@ fn assert_rejected_naming_shape_type<T: std::fmt::Debug>(
 
 // --- Extrude: an empty profile cannot be solidified ---
 
-/// The direct `OcctKernel::execute` path, which reaches `make_prism`
-/// (src/lib.rs `GeometryOp::Extrude` -> `ffi::ffi::make_prism`). Today this
-/// validates only the distance scalar and hands the empty shape straight to
-/// `BRepPrimAPI_MakePrism`.
+/// The direct `OcctKernel::execute` path, which reaches
+/// `make_prism_with_history` (src/execute.rs `GeometryOp::Extrude` ->
+/// `history::extrude_with_history`). Rust validates only the distance scalar,
+/// so the empty shape reaches the C++ builder's own profile check.
 #[test]
 fn execute_extrude_of_an_empty_profile_is_rejected() {
     let mut kernel = OcctKernel::new();
@@ -306,7 +306,7 @@ fn revolve_with_history_of_an_empty_profile_is_rejected() {
     assert_empty_input_rejected(result, "profile");
 }
 
-/// NOTE on what this does and does not cover: `make_pipe` downcasts its SPINE
+/// NOTE on what this does and does not cover: `make_pipe_with_history` downcasts its SPINE
 /// with a bare `TopoDS::Wire(spine.shape)`, so an empty SPINE already dies as an
 /// OCCT `Standard_TypeMismatch` with an unhelpful message. It is the empty
 /// PROFILE that is genuinely silent today, and that is what these two pin.

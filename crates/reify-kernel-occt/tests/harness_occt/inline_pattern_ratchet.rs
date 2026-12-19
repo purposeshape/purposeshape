@@ -1459,16 +1459,16 @@ const ROW_VIII: HomedRow = HomedRow {
     form: UseForm::After(&["ffi::"]),
     homes: &[
         ("history.rs", "boolean_fuse_with_history"),
-        ("history.rs", "boolean_cut_with_history"),
+        ("history.rs", "cut_shapes_with_history"),
         ("history.rs", "boolean_common_with_history"),
         ("history.rs", "fillet_with_history"),
         ("history.rs", "fillet_edges_with_history"),
         ("history.rs", "chamfer_with_history"),
         ("history.rs", "chamfer_edges_with_history"),
         ("history.rs", "chamfer_asymmetric_edges_with_history"),
-        ("history.rs", "extrude_with_history"),
+        ("history.rs", "extrude_shape_with_history"),
         ("history.rs", "revolve_with_history"),
-        ("history.rs", "sweep_with_history"),
+        ("history.rs", "sweep_shape_with_history"),
         ("history.rs", "loft_with_history"),
     ],
     baseline: 0,
@@ -2870,8 +2870,8 @@ pub fn boolean_fuse_with_history(&mut self, l: GeometryHandleId, r: GeometryHand
 
     let homed = snippet(
         r#"
-pub(crate) fn extrude_with_history(store: &mut ShapeStore, profile_id: GeometryHandleId) -> R {
-    let history = ffi::ffi::make_prism_with_history(profile_shape, 0.0, 0.0, distance)
+pub(crate) fn extrude_shape_with_history(profile: &ffi::ffi::OcctShape, distance: f64) -> R {
+    let history = ffi::ffi::make_prism_with_history(profile, 0.0, 0.0, distance)
         .map_err(op_failed)?;
 }
 "#,
@@ -2880,7 +2880,7 @@ pub(crate) fn extrude_with_history(store: &mut ShapeStore, profile_id: GeometryH
     assert!(scan.live.is_empty(), "{scan:?}");
     assert!(
         scan.homes_seen
-            .contains(&("history.rs".to_owned(), "extrude_with_history".to_owned())),
+            .contains(&("history.rs".to_owned(), "extrude_shape_with_history".to_owned())),
         "{scan:?}"
     );
 }

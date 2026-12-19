@@ -84,8 +84,8 @@ fn helix_wire_sweeps_to_positive_volume_solid() {
         .expect("Helix spine should build");
 
     // (e) Sweep the posed profile along the helix. THIS is the line that
-    // fails before the fix: the helix wire has no 3D curve, so make_pipe
-    // throws and execute returns Err.
+    // fails before the fix: the helix wire has no 3D curve, so the pipe
+    // builder throws and execute returns Err.
     let swept = kernel
         .execute(&GeometryOp::Sweep {
             profile: posed.id,
