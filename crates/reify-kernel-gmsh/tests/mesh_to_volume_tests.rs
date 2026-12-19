@@ -759,3 +759,34 @@ fn mesh_to_volume_leaves_every_size_option_at_gmsh_defaults() {
         "`OptionScope` in kernel_real.rs",
     );
 }
+
+/// A P2 `mesh_to_volume` leaves every sequence option it writes
+/// (`General.NumThreads`, `Mesh.Algorithm3D`, `Mesh.ElementOrder`,
+/// `General.Terminal`, and `Mesh.RecombinationAlgorithm` though this producer
+/// never writes it) at its resting value. gmsh's option table survives
+/// `gmshClear()`, so a value left behind is inherited by every later caller
+/// that does not write it: `Mesh.ElementOrder` reading 2 here is #7389's leak.
+///
+/// Order-independent, for the reason
+/// [`mesh_to_volume_leaves_every_size_option_at_gmsh_defaults`] gives: once the
+/// scope restores these options, "at the resting value" is what every sibling
+/// in this binary also leaves behind, so the read only re-acquires
+/// `GMSH_LOCK` to avoid racing a mesher mid-flight.
+#[test]
+fn a_p2_mesh_to_volume_leaves_every_sequence_option_at_its_resting_value() {
+    let cube = unit_cube_mesh();
+    GmshKernel::new()
+        .mesh_to_volume(&cube, &MeshingOptions::default(), ElementOrderTag::P2)
+        .expect("P2 mesh_to_volume must succeed for a closed unit-cube surface");
+
+    let _guard = init::GMSH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for (option, resting) in reify_kernel_gmsh::option_scope::SEQUENCE_OPTION_RESTING_VALUES {
+        let observed = ffi::option_get_number(option)
+            .unwrap_or_else(|e| panic!("ffi::option_get_number({option}) failed: {e:?}"));
+        assert_eq!(
+            observed, resting,
+            "a P2 mesh_to_volume must leave {option} at its resting value {resting}; it \
+             reads {observed}"
+        );
+    }
+}
