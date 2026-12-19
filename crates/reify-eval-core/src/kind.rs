@@ -38,6 +38,7 @@ pub trait Kind: 'static {
 
     /// What the child at `step` below a node whose value is `out` is
     /// (contract 7.1). A kind whose values declare no children keeps this.
+    /// A panic in it is contained and reported as one in `content` is.
     fn declares(_out: &Self::Out, _step: &Step) -> Option<Declaration> {
         None
     }

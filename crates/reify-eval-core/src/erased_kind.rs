@@ -32,8 +32,9 @@ pub(crate) trait ErasedKind: Send + Sync {
     /// by value; the panic, where the kind's `content` panicked.
     fn content(&self, out: &Erased) -> Result<Option<Hash128>, Panicked>;
 
-    /// What `out`, a value this kind produced, declares at `step`.
-    fn declares(&self, out: &Erased, step: &Step) -> Option<Declaration>;
+    /// What `out`, a value this kind produced, declares at `step`; the
+    /// panic, where the kind's `declares` panicked.
+    fn declares(&self, out: &Erased, step: &Step) -> Result<Option<Declaration>, Panicked>;
 
     /// The steps at which `out`, a value this kind produced, declares
     /// children.
@@ -76,8 +77,9 @@ impl<K: Kind> ErasedKind for Of<K> {
         caught(BesideBody::Content, || K::content(out))
     }
 
-    fn declares(&self, out: &Erased, step: &Step) -> Option<Declaration> {
-        K::declares(typed::<K>(out), step)
+    fn declares(&self, out: &Erased, step: &Step) -> Result<Option<Declaration>, Panicked> {
+        let out = typed::<K>(out);
+        caught(BesideBody::Declares, || K::declares(out, step))
     }
 
     fn steps<'a>(&self, out: &'a Erased) -> Box<dyn Iterator<Item = Step> + 'a> {

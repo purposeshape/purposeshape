@@ -788,6 +788,12 @@ impl Executor {
                         return self.work_out_declared_by_run(key, declared);
                     }
                     Some(DeclaredBelow::ByParent(declared)) => declared,
+                    // The parent's kind's `declares` panicked here: the
+                    // path ends as a body that panics does (task #12076).
+                    Some(DeclaredBelow::Panicked(panicked)) => {
+                        self.end_outside(key, panicked.into());
+                        return None;
+                    }
                     None => unreachable!(
                         "a path no run declared is worked out once its parent is answered"
                     ),
