@@ -375,6 +375,13 @@ class Status(unittest.TestCase):
         stamp(self.target, self.canon)
         self.assertEqual(self.status()["build_dir_mode"], "refused")
 
+    def test_unstamped_built_target_with_a_run_recorded_under_canon_is_refused(self):
+        out_dir = os.path.join(self.canon, "target/debug/build/tauri-x/out")
+        record_out_dir(self.target, "tauri-x", out_dir)
+        report = self.status()
+        self.assertEqual(report["build_dir_mode"], "refused")
+        self.assertIn(out_dir, report["reason"])
+
     def test_policy_echoes_host_config(self):
         fx.write_host_config(self.host, enabled=False, policy="mixed")
         report = self.status()
@@ -647,6 +654,26 @@ class BoundRoute(CliCase):
         self.assertEqual(Path(self.target, ".reify-build-root").read_text(), self.tree + "\n")
         self.assertEqual(self.leftovers(), [])
 
+    def test_target_stamped_for_the_tree_with_runs_recorded_in_it_runs_on_the_bound_route(self):
+        """CANON is the tree here, so an in-tree record agrees with the stamp."""
+        stamp(self.target, self.tree)
+        record_out_dir(self.target, "x", os.path.join(self.target, "debug/build/x/out"))
+        call = self.one_call(self.bound("cargo", "build"))
+        self.assertEqual(call["argv"], [self.fake_cargo, "build"])
+        self.assertEqual(canon_run.parse_active(call["env"]["REIFY_CANON_ACTIVE"]).supervisor.mode, canon_run.Mode.CANON)
+        [row] = journal_rows(self.target)
+        self.assertEqual(row["mode"], "canon")
+
+    def test_unstamped_target_with_runs_recorded_in_the_tree_is_a_legacy_build_dir(self):
+        """In-tree records never conflict, even where CANON is the tree."""
+        record_out_dir(self.target, "x", os.path.join(self.target, "debug/build/x/out"))
+        call = self.one_call(self.bound("cargo", "build"))
+        self.assertEqual(call["argv"], [self.fake_cargo, "build"])
+        self.assertNotIn("SCCACHE_SERVER_UDS", call["env"])
+        [row] = journal_rows(self.target)
+        self.assertEqual((row["mode"], row["reason"]), ("real_path", "legacy_build_dir"))
+        self.assertFalse(os.path.exists(os.path.join(self.target, ".reify-build-root")))
+
     def test_status_on_the_bound_route_reports_canon(self):
         """status, too, reads mountinfo from the reader main is given."""
         result = self.bound("status")
@@ -880,6 +907,26 @@ class Refusals(CliCase):
     def test_stamp_naming_unprovisioned_canon_names_both_fixes(self):
         stamp(self.target, self.env["REIFY_CANON_ROOT"])
         self.assert_exec_refused("mount namespace", "delete the build directory")
+
+    def test_unstamped_target_with_a_run_recorded_under_canon_is_refused_naming_it(self):
+        canon = self.env["REIFY_CANON_ROOT"]
+        out_dir = os.path.join(canon, "target/debug/build/tauri-x/out")
+        record_out_dir(self.target, "tauri-x", out_dir)
+        self.assert_exec_refused("unstamped", canon, out_dir, "delete the build directory")
+
+    def test_canon_stamped_target_with_a_run_recorded_outside_canon_is_refused_before_reachability(self):
+        stamp(self.target, self.env["REIFY_CANON_ROOT"])
+        out_dir = os.path.join(self.tree, "target/debug/build/x/out")
+        record_out_dir(self.target, "x", out_dir)
+        stderr = self.assert_exec_refused("stamped", out_dir, "delete the build directory")
+        self.assertNotIn("unstamped", stderr)
+        self.assertNotIn("mount namespace", stderr)
+
+    def test_stamp_naming_another_path_keeps_its_reason_whatever_runs_it_records(self):
+        stamp(self.target, "/somewhere/else")
+        record_out_dir(self.target, "x", os.path.join(self.env["REIFY_CANON_ROOT"], "target/debug/build/x/out"))
+        stderr = self.assert_exec_refused("stamped for '/somewhere/else'", "delete the build directory")
+        self.assertNotIn("namespace", stderr)
 
 
 class ResolveCase(CliCase):

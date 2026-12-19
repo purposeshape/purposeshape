@@ -362,6 +362,8 @@ RUST_TREE_FILES = {
         '[package]\nname = "fixture_reader"\nversion = "0.1.0"\nedition = "2021"\n'
     ),
     "fixture_reader/src/lib.rs": "//! Holds the integration test only.\n",
+    # A build-script run, so every build writes a real <profile>/build/<unit>/root-output.
+    "fixture_reader/build.rs": 'fn main() {\n    println!("cargo:rerun-if-changed=build.rs");\n}\n',
     "fixture_reader/fixtures/data.txt": FIXTURE_DATA,
     "fixture_reader/tests/fixture.rs": (
         "#[test]\n"
