@@ -34,6 +34,7 @@ import re
 import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 from reify_verify import (
@@ -380,8 +381,9 @@ def _assemble(
     families, role_policy = decided.families, started.role_policy
     node_lane = NodeLane.compose(families, decided.decision, vitest)
     infra_suite_active = knobs.resolve(knobs.INFRA_SUITE_ACTIVE, planning).value
+    infra_tier = _infra_tier(role_policy, decided.decision)
     runs_selective = _runs_selective_infra(
-        families, role_policy, decided.selection, infra_suite_active
+        families, infra_tier, decided.selection, infra_suite_active
     )
     inputs = PlanInputs(
         families=families,
@@ -407,7 +409,7 @@ def _assemble(
         ),
         header=header,
         selective_infra_note=invocation.include_infra
-        and role_policy.infra_tier is InfraTier.SELECTIVE,
+        and infra_tier is InfraTier.SELECTIVE,
         scope=decided.decision,
         narrowing=decided.narrowing,
         heavy_partition=region.heavy_header if region else None,
@@ -635,12 +637,17 @@ class NodeLane:
         )
 
 
+def _infra_tier(role_policy: RolePolicy, decision: ScopeDecision) -> InfraTier:
+    """The role's infra tier; a narrow merge gate runs the SELECTIVE tier whatever its role's."""
+    return InfraTier.SELECTIVE if decision.narrow_merge_gate else role_policy.infra_tier
+
+
 def _runs_selective_infra(
-    families: Families, role_policy: RolePolicy, selection: Selection, infra_suite_active: bool
+    families: Families, infra_tier: InfraTier, selection: Selection, infra_suite_active: bool
 ) -> bool:
-    """A SELECTIVE role's test side runs its selected leaves, unless the infra suite is running."""
+    """A SELECTIVE run's test side runs its selected leaves, unless the infra suite is running."""
     return (
-        role_policy.infra_tier is InfraTier.SELECTIVE
+        infra_tier is InfraTier.SELECTIVE
         and families.test
         and bool(selection.leaves)
         and not infra_suite_active
@@ -671,7 +678,7 @@ class PlanInputs:
 
     def __post_init__(self):
         runs = _runs_selective_infra(
-            self.families, self.role_policy, self.selection, self.infra_suite_active
+            self.families, self.infra_tier, self.selection, self.infra_suite_active
         )
         if runs != (self.git_env_scrub_prefix is not None):
             raise ValueError(
@@ -690,6 +697,18 @@ class PlanInputs:
     @property
     def selector(self) -> Selector:
         return _selector(self.narrowing)
+
+    @property
+    def infra_tier(self) -> InfraTier:
+        return _infra_tier(self.role_policy, self.decision)
+
+    def static_infra(self, checks: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str], ...]:
+        """The static infra scripts of `checks` the run plans: all of them over the Rust crates; in a
+        narrow merge gate, only the Rust-comment readers its delta selects."""
+        if self.decision.narrow_merge_gate:
+            readers = selection.rust_comment_readers(self.decision)
+            return tuple(check for check in checks if check[0] in readers)
+        return checks if self.decision.run_rust else ()
 
     @property
     def lints_rust(self) -> bool:
@@ -733,6 +752,17 @@ LINT_INFRA_CHECKS = (
     ("scripts/check-nan-safe-ordering.sh", "5m"),
     ("scripts/check-compute-trampoline-registration.sh", "5m"),
 )
+_STATIC_INFRA_PATHS = frozenset(path for path, _ in (*TEST_INFRA_CHECKS, *LINT_INFRA_CHECKS))
+_UNPLANNED_READERS = tuple(
+    reader
+    for reader in selection.RUST_COMMENT_READERS
+    if not fnmatchcase(reader, selection.INFRA_LEAF_PATTERN) and reader not in _STATIC_INFRA_PATHS
+)
+if _UNPLANNED_READERS:
+    raise ValueError(
+        f"selection.RUST_COMMENT_READERS names {_UNPLANNED_READERS}, which is neither a "
+        f"{selection.INFRA_LEAF_PATTERN} leaf nor a TEST_INFRA_CHECKS or LINT_INFRA_CHECKS script"
+    )
 RELEASE_PREBUILDS = ("reify-audit", "reify-cli")
 AUDIT_MANIFEST = "crates/reify-audit/Cargo.toml"
 AUDIT_BINARY_MISSING = ArtifactAssertion(
@@ -852,15 +882,15 @@ def _infra_checks(checks, counted_by: CountedBy | None) -> tuple[Step, ...]:
 
 
 def _test_infra_checks(inputs: PlanInputs) -> tuple[Step, ...]:
-    if not (inputs.include_infra and inputs.decision.run_rust and inputs.families.test):
+    if not (inputs.include_infra and inputs.families.test):
         return ()
-    return _infra_checks(TEST_INFRA_CHECKS, CountedBy.INFRA_SCRIPT)
+    return _infra_checks(inputs.static_infra(TEST_INFRA_CHECKS), CountedBy.INFRA_SCRIPT)
 
 
 def _lint_infra_checks(inputs: PlanInputs) -> tuple[Step, ...]:
-    if not (inputs.include_infra and inputs.lints_rust):
+    if not (inputs.include_infra and inputs.families.lint):
         return ()
-    return _infra_checks(LINT_INFRA_CHECKS, None)
+    return _infra_checks(inputs.static_infra(LINT_INFRA_CHECKS), None)
 
 
 def _release_prebuild(inputs: PlanInputs, package: str) -> Step:
@@ -875,7 +905,7 @@ def _release_prebuild(inputs: PlanInputs, package: str) -> Step:
 def _infra_pool(inputs: PlanInputs) -> tuple[Step, ...]:
     """The wholesale run_all.sh pool, after release pre-builds of the binaries its members drive."""
     if not (
-        inputs.role_policy.infra_tier is InfraTier.WHOLESALE
+        inputs.infra_tier is InfraTier.WHOLESALE
         and inputs.decision.run_rust
         and inputs.families.test
         and not inputs.infra_suite_active

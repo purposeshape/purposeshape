@@ -53,3 +53,7 @@ class Invocation:
     test_threads: int | None
     role: Role
     query: Query | None
+    # --narrow-merge-gate: dark-factory's narrow merge gate, the one sanctioned
+    # exception to contract C2 (docs/prds/verify-scope-contract.md §C2). cli
+    # admits it only with an explicit --scope branch.
+    narrow_merge_gate: bool = False
