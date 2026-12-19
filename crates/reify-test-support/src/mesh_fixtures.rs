@@ -270,6 +270,36 @@ pub fn mesh_aabb(mesh: &reify_ir::Mesh) -> ([f32; 3], [f32; 3]) {
 
 #[cfg(test)]
 mod tests {
+    use reify_ir::EdgeKind;
+
+    /// The tessellated box is `prismatic_box_mesh` with a topology that
+    /// validates against it: 6 faces of 2 consecutive triangles each, 12
+    /// regular 2-node edges on two faces each, 8 vertices (one node per
+    /// corner) and one solid over every face.
+    #[test]
+    fn the_tessellated_box_validates_with_six_faces_twelve_edges_and_eight_vertices() {
+        let body = super::tessellated_box_body(1.0, 2.0, 3.0);
+        let mesh = super::prismatic_box_mesh(1.0, 2.0, 3.0);
+        assert_eq!(body.mesh.vertices, mesh.vertices);
+        assert_eq!(body.mesh.indices, mesh.indices);
+
+        let topology = &body.topology;
+        assert_eq!(topology.validate(&body.mesh), Ok(()));
+        assert_eq!(topology.face_count(), 6);
+        assert_eq!(
+            topology.face_of_triangle,
+            vec![0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5]
+        );
+        assert_eq!(topology.edges.len(), 12);
+        for (edge, path) in topology.edges.iter().enumerate() {
+            assert_eq!(path.kind, EdgeKind::Regular, "edge {edge}");
+            assert_eq!(path.nodes.len(), 2, "edge {edge}");
+            assert_eq!(path.faces.len(), 2, "edge {edge}");
+        }
+        assert_eq!(topology.vertices, (0..8).collect::<Vec<u32>>());
+        assert_eq!(topology.solids, vec![(0..6).collect::<Vec<u32>>()]);
+    }
+
     /// mesh_aabb: computes the correct (min, max) AABB over a known flat
     /// vertex buffer.
     #[test]
