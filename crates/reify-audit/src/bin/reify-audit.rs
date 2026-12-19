@@ -767,6 +767,10 @@ const PRE_DONE_FUSED_MEMORY_BUDGET: std::time::Duration = std::time::Duration::f
 /// that one task is fetched (`get_task`), within
 /// [`PRE_DONE_FUSED_MEMORY_BUDGET`]. On the sweep path it is `None` and the
 /// whole task corpus is pulled (`get_tasks`).
+///
+/// On either path, a row the adapter dropped or could not fully carry is
+/// named in one stderr line (the read's `DecodeReport`), so a detector that
+/// then reads the field as absent does not do so silently.
 fn load_tasks_from_fused_memory(
     url: &str,
     project_root: &str,
@@ -779,22 +783,20 @@ fn load_tasks_from_fused_memory(
     .map_err(|e| format!("error connecting to fused-memory at '{}': {}", url, e))?;
     let project_root_abs = fused_memory_client::project_key(Path::new(project_root));
 
-    if let Some(task_id) = pre_done_task_id {
-        let tm = client
+    let (tasks, report) = if let Some(task_id) = pre_done_task_id {
+        let (tm, report) = client
             .get_task(task_id, &project_root_abs)
             .map_err(|e| format!("error loading task {} from fused-memory: {}", task_id, e))?;
-        let mut m = HashMap::new();
-        m.insert(tm.task_id.clone(), tm);
-        Ok(m)
+        (vec![tm], report)
     } else {
-        let tasks = client
+        client
             .get_tasks(&project_root_abs)
-            .map_err(|e| format!("error loading tasks from fused-memory: {}", e))?;
-        Ok(tasks
-            .into_iter()
-            .map(|t| (t.task_id.clone(), t))
-            .collect())
+            .map_err(|e| format!("error loading tasks from fused-memory: {}", e))?
+    };
+    if let Some(line) = report.diagnostic() {
+        eprintln!("{line}");
     }
+    Ok(tasks.into_iter().map(|t| (t.task_id.clone(), t)).collect())
 }
 
 // -----------------------------------------------------------------------

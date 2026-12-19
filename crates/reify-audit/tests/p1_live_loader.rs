@@ -29,7 +29,7 @@ const ORPHAN_NAME: &str = "new_widget";
 /// `FusedMemoryClient::get_tasks`.
 fn load_live(wire_tasks: Value) -> Vec<TaskMetadata> {
     let mock = spawn_mock_mcp(move |_args| Some(json!({"tasks": wire_tasks})));
-    let tasks = FusedMemoryClient::new(mock.url())
+    let (tasks, _report) = FusedMemoryClient::new(mock.url())
         .expect("connect to the mock fused-memory")
         .get_tasks("/tmp/fake-project")
         .expect("get_tasks over the mock fused-memory");
