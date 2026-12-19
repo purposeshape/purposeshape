@@ -1,5 +1,15 @@
 //! The `*_with_history` primitives, each building one shape plus its
-//! attribute-history records over a [`ShapeStore`].
+//! attribute-history records. They come in two forms:
+//!
+//! - store-level primitives (`boolean_cut_with_history`, `extrude_with_history`,
+//!   `sweep_with_history`, …) read their operands from a [`ShapeStore`] by
+//!   handle and insert the result back into it;
+//! - shape-level primitives (`cut_shapes_with_history`,
+//!   `extrude_shape_with_history`, `sweep_shape_with_history`) take bare
+//!   `&OcctShape`s and return the built shape without touching a store, for
+//!   `execute`'s composites (Tube, ExtrudeSymmetric, Pipe) whose operands are
+//!   not stored. The matching store-level primitive wraps each one, so a store
+//!   op and a composite share one construction.
 //!
 //! Module DAG: `docs/prds/v0_6/occt-crate-internals.md` §3.
 
@@ -302,8 +312,14 @@ pub(crate) fn sweep_with_history(
 }
 
 /// A bare `profile` swept along a bare `path`, for a composite whose profile is
-/// not in the store (`execute`'s Pipe arm): the one pipe construction. The
-/// caller checks the pose.
+/// not in the store (`execute`'s Pipe arm): the one pipe construction.
+///
+/// Precondition: the caller supplies a `profile` already posed on `path`'s
+/// start frame; this function runs no pose check. The store caller,
+/// [`sweep_with_history`], establishes that with `validate_sweep_pose`; the
+/// Pipe arm does so by construction, building its circle at the path's start
+/// point with its normal along `wire_start_tangent`
+/// (`make_oriented_circle_face`). A new caller must do one or the other.
 pub(crate) fn sweep_shape_with_history(
     profile: &ffi::ffi::OcctShape,
     path: &ffi::ffi::OcctShape,
