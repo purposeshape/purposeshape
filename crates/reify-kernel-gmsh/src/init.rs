@@ -7,9 +7,10 @@
 //! would race on this state. [`GMSH_LOCK`] is the single static `Mutex<()>`
 //! behind every gmsh library call; [`lock`] is how this crate acquires it.
 //!
-//! [`ensure_initialized`] OnceLock-guards the `gmshInitialize` call so
+//! [`try_ensure_initialized`] OnceLock-guards the `gmshInitialize` call so
 //! repeated `mesh_to_volume` invocations pay a one-cached-cell branch
-//! instead of the FFI roundtrip on every call. Mirrors
+//! instead of the FFI roundtrip on every call; [`ensure_initialized`] is its
+//! panicking wrapper. Mirrors
 //! `crates/reify-kernel-openvdb/src/init.rs:22-37`.
 //!
 //! Because the library's lifetime is this module's business, so is putting it
@@ -102,19 +103,43 @@ pub fn lock() -> Result<GmshGuard, GeometryError> {
     Ok(guard)
 }
 
-/// `OnceLock`-guarded `gmshInitialize`. Idempotent: the first caller pays
-/// the FFI cost; subsequent callers hit the cached `()` and return
-/// immediately.
+/// The outcome of this process's one `gmshInitialize`, failure included.
 ///
-/// Panics on initialisation failure rather than threading a `Result` up
-/// every call site — `gmshInitialize` is documented to fail only on
-/// resource exhaustion, which is a process-fatal condition the upper-layer
+/// Caching a failure is deliberate: `gmshInitialize` is documented to fail
+/// only on resource exhaustion, and a meshing worker whose gmsh cannot start
+/// answers that it is unavailable and exits, so a fresh process retries,
+/// not this one.
+static INIT: OnceLock<Result<(), GeometryError>> = OnceLock::new();
+
+/// `OnceLock`-guarded `gmshInitialize`, then `General.Terminal = 0`, the
+/// crate's resting value for it (`crate::option_scope`), so that gmsh's
+/// option table right after initialisation is the one every option scope
+/// restores. Idempotent: the first caller pays the FFI cost; every later
+/// caller gets a copy of the cached outcome.
+pub fn try_ensure_initialized() -> Result<(), GeometryError> {
+    INIT.get_or_init(|| {
+        ffi::initialize()?;
+        ffi::option_set_number("General.Terminal", 0.0)
+    })
+    .clone()
+}
+
+/// [`try_ensure_initialized`] for the callers that do not thread its
+/// `Result`.
+///
+/// Panics on initialisation failure: `gmshInitialize` is documented to fail
+/// only on resource exhaustion, a process-fatal condition those callers'
 /// engine cannot meaningfully recover from.
 pub fn ensure_initialized() {
-    static INIT: OnceLock<()> = OnceLock::new();
-    INIT.get_or_init(|| {
-        ffi::initialize().expect("gmshInitialize failed during ensure_initialized");
-    });
+    try_ensure_initialized()
+        .unwrap_or_else(|e| panic!("gmshInitialize failed during ensure_initialized: {e}"));
+}
+
+/// Whether this process has attempted gmsh's initialisation yet. Reading it
+/// has no side effect, so callers outside this crate may ask (a test that a
+/// process never touched gmsh, for instance).
+pub fn initialized_in_this_process() -> bool {
+    INIT.get().is_some()
 }
 
 /// `ffi::mesh_generate(dim)`, plus the cleanup that makes its failure local.
