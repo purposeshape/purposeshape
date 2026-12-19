@@ -36,8 +36,10 @@ pub use demand::DemandError;
 pub use stored_results::StoredResults;
 
 use crate::cause_follow::{Following, Got, Next, ReadAs, Wanted};
+use crate::cell_result::CellResult;
 use crate::constraint_name::PlaceName;
 use crate::core_seam::Read;
+use crate::measured::Measured;
 use crate::member_kinds::MemberKinds;
 use crate::step_map;
 #[cfg(any(test, feature = "test-solver"))]
@@ -343,9 +345,28 @@ impl Host {
         loaded: &Loaded,
         path: &InstancePath,
     ) -> Result<MeasureAnswer, DemandError> {
-        let _at = demand::core_path(path)?;
-        let _ = loaded;
-        Ok(MeasureAnswer::None)
+        let at = demand::core_path(path)?;
+        let snapshot = &loaded.snapshot;
+        match self.on_core.answer(snapshot, at.clone()) {
+            HostAnswer::Verdict(_) => {}
+            HostAnswer::Absent => return Ok(MeasureAnswer::Absent),
+            HostAnswer::Failed(AnswerFailure::PresenceUndetermined(class)) => {
+                return Ok(MeasureAnswer::PresenceUndetermined(class));
+            }
+            HostAnswer::Failed(failure) => return Ok(MeasureAnswer::Failed(failure)),
+            HostAnswer::Pending(failure) => {
+                return Ok(MeasureAnswer::Failed(AnswerFailure::Fault(failure)));
+            }
+            _ => return Ok(MeasureAnswer::None),
+        }
+        let at = at.child(step_map::measure());
+        let read = self.on_core.read_at::<Measured>(snapshot, at.clone());
+        Ok(match read {
+            Read::Value(measured) => answer::measure_answer(&measured),
+            Read::Absent => MeasureAnswer::None,
+            Read::PresenceUndetermined(class) => MeasureAnswer::PresenceUndetermined(class),
+            Read::Failed => MeasureAnswer::Failed(self.failure_at(loaded, at)),
+        })
     }
 
     /// The cell of the term `term` of the objective `objective` of the
@@ -359,9 +380,28 @@ impl Host {
         objective: usize,
         term: usize,
     ) -> Result<TermAnswer, DemandError> {
-        let _at = demand::core_path(instance)?;
-        let _ = (loaded, objective, term);
-        Ok(TermAnswer::Absent)
+        let at = demand::core_path(instance)?.child(step_map::term(objective, term));
+        let read = self
+            .on_core
+            .read_at::<CellResult>(&loaded.snapshot, at.clone());
+        Ok(match read {
+            Read::Value(cell) => match &cell.undefined {
+                None => TermAnswer::Value(cell.value.clone()),
+                Some(undefined) => TermAnswer::Undefined(undefined.class()),
+            },
+            Read::Absent => TermAnswer::Absent,
+            Read::PresenceUndetermined(class) => TermAnswer::PresenceUndetermined(class),
+            Read::Failed => TermAnswer::Failed(self.failure_at(loaded, at)),
+        })
+    }
+
+    /// The failure the final answer at `at` of `loaded` is, read again;
+    /// a pending answer, or a value, as a fault naming it.
+    fn failure_at(&mut self, loaded: &Loaded, at: Path) -> AnswerFailure {
+        match self.on_core.answer(&loaded.snapshot, at) {
+            HostAnswer::Failed(failure) => failure,
+            other => AnswerFailure::Fault(format!("{other:?}")),
+        }
     }
 
     /// What the follower's read `wanted` gives, below the root `root` of

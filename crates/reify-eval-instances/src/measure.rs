@@ -1,6 +1,70 @@
 //! The measure kind (PRD solve-on-the-core 5.6, leaf ε₁ #11838): the
 //! measure of a constraint, a child of its constraint node at the fixed
-//! word `measure`.
+//! word `measure` (`declarations::measure`), bound everything its
+//! constraint reads through, so it reads names where its verdict reads
+//! them.
+//!
+//! Where the second output gave its constraint a measure, it drives the
+//! measure's unit, the list of the comparisons' sides, on the core, as a
+//! constraint drives its own (blocked by the first failed read, this
+//! crate's failure where the unit asks what no kind evaluates yet), and
+//! pairs the sides with the measure's shape ([`Measured::of`]). Where it
+//! gave none, the constraint is no combination of numeric comparisons and
+//! the measure answers so. It is declared only below a constraint that
+//! gave a verdict, so it reads no guard of its own, and nothing that reads
+//! a verdict reads it (D9): it runs only when asked.
+
+use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
+use reify_eval_source::{MeasureShape, Unit};
+
+use crate::adapter::drive::{self, Ended};
+use crate::core_seam;
+use crate::declarations::{MEASURE_SHAPE, MEASURE_UNIT};
+use crate::failure::InstanceFailure;
+use crate::kind_ids;
+use crate::measured::Measured;
+
+pub(crate) struct MeasureKind;
+
+impl Kind for MeasureKind {
+    type Out = Measured;
+    const ID: KindId = kind_ids::MEASURE;
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Measured> {
+        let shape =
+            match core_seam::optional::<MeasureShape, _>(cx, &Ref::binding(MEASURE_SHAPE)).await {
+                Ok(Some(shape)) => shape,
+                Ok(None) => return core_seam::value(Measured::None),
+                Err(answered) => return answered,
+            };
+        let unit = match core_seam::need::<Unit, _>(cx, &Ref::binding(MEASURE_UNIT)).await {
+            Ok(unit) => unit,
+            Err(answered) => return answered,
+        };
+        match drive::run(cx, &unit, None).await {
+            Ended::Finished(end) => core_seam::value(Measured::of(&shape, &end.value)),
+            Ended::Blocked(at) => core_seam::blocked_by(at),
+            Ended::Unsupplied(unbuilt) => {
+                core_seam::failed(kind_ids::MEASURE, &InstanceFailure::NotBuilt(unbuilt))
+            }
+        }
+    }
+
+    fn content(out: &Measured) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(out: &Measured) -> u64 {
+        let comparisons = match out {
+            Measured::None => 0,
+            Measured::Of(tree) => tree.comparisons().len(),
+        };
+        let bytes = std::mem::size_of_val(out)
+            + comparisons * std::mem::size_of::<crate::measured::Comparison>();
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+}
 
 #[cfg(test)]
 mod tests {

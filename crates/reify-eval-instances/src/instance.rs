@@ -100,10 +100,17 @@
 //! An instance declares `/at[name]` for each single sub of its definition's
 //! own table written with `at` ([`crate::at_cells`]): a cell of the pose,
 //! or, for `at auto`, of its own unknown at `/auto[name/at]`.
+//!
+//! An instance declares `/term[o,j]` for each term of each objective its
+//! tables write ([`crate::term_cells`], leaf ε₁ #11838): a cell of the
+//! term's unit, under its objective's guards, which the summary does not
+//! read.
 
 use reify_core::{AutoSite, DefinitionName, PathName};
 use reify_eval_core::{Cx, Declaration, Hash128, InputKey, Kind, KindId, Produced, Ref, Step};
-use reify_eval_source::{CollectionMember, InstanceQuery, Member, MemberKind, MemberTable};
+use reify_eval_source::{
+    CollectionMember, InstanceQuery, Member, MemberKind, MemberTable, SearchReads,
+};
 
 use crate::applied_purpose::{self, DeclaredPurpose};
 use crate::argument_unknowns::{self, ArgumentUnknown};
@@ -133,6 +140,7 @@ use crate::placement::{Placement, each_member};
 use crate::step_map;
 use crate::subject_bindings::{SUBJECT_NAMES, SubjectNames};
 use crate::table_site::TableSite;
+use crate::term_cells::{self, DeclaredTerm};
 use crate::unit_key;
 use crate::written_arguments::WrittenArguments;
 use crate::written_braces::WrittenBraces;
@@ -171,7 +179,8 @@ struct Solve {
 /// position `k`, the count cells of the list collections its count
 /// constraints give the count of, its guard cells, the unknowns it writes
 /// as arguments, the purposes it applies, the `k`th at position `k`, the
-/// connectors of its typed connects, and its subs' placements.
+/// connectors of its typed connects, its subs' placements, and the cells
+/// of its objectives' terms.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 struct Declared {
     members: Vec<DeclaredMember>,
@@ -182,6 +191,7 @@ struct Declared {
     purposes: Vec<DeclaredPurpose>,
     connectors: Vec<DeclaredConnector>,
     ats: Vec<DeclaredAt>,
+    terms: Vec<DeclaredTerm>,
 }
 
 /// A constraint, and the guard cells it is declared under.
@@ -233,7 +243,7 @@ enum ConstraintEvaluation {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 24;
+    const VERSION: u32 = 25;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -292,6 +302,10 @@ impl Kind for InstanceKind {
         if let Some(k) = step_map::constraint_index(step) {
             return out.own.constraint(k, &place);
         }
+        if let Some((objective, term)) = step_map::term_of(step) {
+            return term_cells::declaration(&out.own.terms, objective, term, &place)
+                .or_else(|| term_cells::declaration(&out.braces.terms, objective, term, &place));
+        }
         if let Some(k) = step_map::braces_constraint_index(step) {
             return out.braces.constraint(k, &place);
         }
@@ -349,6 +363,7 @@ impl Kind for InstanceKind {
             .chain(at_cells::steps(&out.own.ats))
             .chain(out.guard_steps())
             .chain(out.auto_steps())
+            .chain(term_cells::steps(&out.own.terms).chain(term_cells::steps(&out.braces.terms)))
             .chain(fixed)
             .chain(step_map::structural_query_steps())
             .chain(constrained)
@@ -548,6 +563,7 @@ impl Written<'_> {
         at_root: bool,
         member_kinds: &MemberKinds,
     ) -> PresentInstance {
+        let mut objectives = 0;
         let own = Declared::of(
             self.table,
             member_kinds,
@@ -555,6 +571,7 @@ impl Written<'_> {
                 site: TableSite::Definition(self.definition),
                 arguments: self.arguments,
             },
+            &mut objectives,
         );
         let mut braces = match self.braces {
             Some(braces) => Declared::of(
@@ -566,6 +583,7 @@ impl Written<'_> {
                     },
                     arguments: None,
                 },
+                &mut objectives,
             ),
             None => Declared::default(),
         };
@@ -604,8 +622,14 @@ impl Written<'_> {
 }
 
 impl Declared {
-    /// What `table`, written where `scope` says, declares.
-    fn of(table: &MemberTable, member_kinds: &MemberKinds, scope: &Scope<'_>) -> Self {
+    /// What `table`, written where `scope` says, declares, its objectives
+    /// numbered from `*objectives` on.
+    fn of(
+        table: &MemberTable,
+        member_kinds: &MemberKinds,
+        scope: &Scope<'_>,
+        objectives: &mut usize,
+    ) -> Self {
         Declared {
             members: declared_members(table, member_kinds, scope),
             constraints: declared_constraints(table, member_kinds, scope.site),
@@ -615,6 +639,7 @@ impl Declared {
             purposes: applied_purpose::declared(table, member_kinds, scope.site),
             connectors: connectors::declared(table, member_kinds, scope.site),
             ats: at_cells::declared(table, scope.site),
+            terms: term_cells::declared(table, scope.site, objectives),
         }
     }
 
@@ -728,7 +753,12 @@ fn declared_constraints(
         &mut |member, placement| {
             if member.kind.gives_verdict() {
                 constraints.push(DeclaredConstraint {
-                    evaluated_by: constraint_evaluation(member, member_kinds, site),
+                    evaluated_by: constraint_evaluation(
+                        member,
+                        member_kinds,
+                        site,
+                        &table.reads().search,
+                    ),
                     guards: placement.under(site, member.guard),
                 });
             }
@@ -747,10 +777,11 @@ fn constraint_evaluation(
     member: &Member,
     member_kinds: &MemberKinds,
     site: TableSite<'_>,
+    search: &SearchReads,
 ) -> ConstraintEvaluation {
     match (member_kinds.recipe(member.kind), member.unit) {
         (Some(kind), Some(unit)) if kind == kind_ids::CONSTRAINT => {
-            ConstraintEvaluation::Constraint(site.constraint(unit))
+            ConstraintEvaluation::Constraint(site.constraint(unit, search))
         }
         (Some(kind), None) if kind == kind_ids::CONSTRAINT && site.in_braces() => {
             ConstraintEvaluation::Failure(written_with_no_unit())
@@ -758,13 +789,13 @@ fn constraint_evaluation(
         (Some(kind), Some(unit)) if kind == kind_ids::FORALL_BLOCK => {
             match ConstraintForm::of(member) {
                 ConstraintForm::OverValues(values) => ConstraintEvaluation::ForallValues {
-                    body: site.constraint(unit),
+                    body: site.constraint(unit, search),
                     values: site.unit(values),
                 },
                 ConstraintForm::OverCollection(Some((root, steps))) => {
                     match collection_at(root, steps) {
                         Some(over) => ConstraintEvaluation::ForallBlock {
-                            body: site.constraint(unit),
+                            body: site.constraint(unit, search),
                             over,
                         },
                         None => ConstraintEvaluation::Failure(no_kind_supplied(member)),

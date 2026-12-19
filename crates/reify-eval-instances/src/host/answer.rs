@@ -6,6 +6,7 @@ use std::any::Any;
 use reify_core::{DefinitionName, PathKey, PathName, PathStep};
 use reify_eval_core::{Erased, Value};
 use reify_eval_source::{Argument, MemberTable, Sense};
+use reify_expr::kleene::KBool;
 
 use crate::affect::ProblemRelation;
 use crate::cause::Class;
@@ -17,6 +18,7 @@ use crate::failure::InstanceFailure;
 use crate::forall_block::BlockElements;
 use crate::forall_values::BlockValues;
 use crate::instance::PresentInstance;
+use crate::measured::Measured;
 use crate::port::PortGroup;
 use crate::problem::{
     ChildInstances, GuardAt, OutsideReads, PlacementAuto, Problem, ProblemChild, ProblemUnknown,
@@ -389,6 +391,26 @@ pub(crate) fn of_value(value: &Erased) -> HostAnswer {
         })
     } else {
         HostAnswer::Internal(<Erased as Value>::type_name(value))
+    }
+}
+
+/// The answer a measure gives: each comparison's difference in written
+/// order, and the state its comparisons imply.
+pub(crate) fn measure_answer(measured: &Measured) -> MeasureAnswer {
+    match measured {
+        Measured::None => MeasureAnswer::None,
+        Measured::Of(tree) => MeasureAnswer::Measure {
+            differences: tree
+                .comparisons()
+                .iter()
+                .map(|comparison| comparison.difference())
+                .collect(),
+            implies: match tree.state() {
+                KBool::True => ImpliedState::Satisfied,
+                KBool::False => ImpliedState::Violated,
+                KBool::Undef => ImpliedState::Undetermined,
+            },
+        },
     }
 }
 

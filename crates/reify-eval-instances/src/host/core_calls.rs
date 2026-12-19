@@ -46,6 +46,8 @@
 //! - `take_reports`: every report kept since they were last taken, in the
 //!   order the core told them; none is kept after, so a long-lived host
 //!   whose reader takes them holds none it has read;
+//! - `this_crates_kinds` adds the measure kind of leaf ε₁ (#11838) with one
+//!   more `Registered::kind` call;
 //! - `body_runs`: the core's count of body runs so far of each kind `new`
 //!   registers, through the one `Registered::kind` call that adds it; a
 //!   later kind leaf adds its kind with one more
@@ -89,6 +91,7 @@ use crate::host::core_report::CoreReport;
 use crate::host::stored_results::StoredResults;
 use crate::instance::InstanceKind;
 use crate::made_list::MadeListKind;
+use crate::measure::MeasureKind;
 use crate::member_table::MemberTableKind;
 use crate::member_values::MemberValuesKind;
 use crate::port::PortKind;
@@ -240,6 +243,7 @@ fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
         .and_then(Registered::kind::<ForallValuesKind>)
         .and_then(Registered::kind::<InstanceKind>)
         .and_then(Registered::kind::<MadeListKind>)
+        .and_then(Registered::kind::<MeasureKind>)
         .and_then(Registered::kind::<MemberTableKind>)
         .and_then(Registered::kind::<MemberValuesKind>)
         .and_then(Registered::kind::<PortKind>)

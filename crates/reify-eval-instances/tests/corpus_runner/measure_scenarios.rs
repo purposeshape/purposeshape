@@ -15,8 +15,10 @@
 //! measure no more than a verdict.
 //!
 //! On a small model, an edit that moves only a measured value moves the
-//! measure's difference and leaves the summary's body runs as they were:
-//! nothing that reads a verdict reads a measure (D9).
+//! measure's difference, keeps the verdict, and leaves the summary's body
+//! runs those of a host that asks no measure: nothing that reads a verdict
+//! reads a measure (D9). The summary itself re-runs on such an edit,
+//! since it reads every member, the edited one included.
 
 use std::str::FromStr;
 
@@ -240,13 +242,11 @@ impl Asking<'_> {
                     self.verdict_measured(&element, state, measure, member, frame);
                 }
             }
-            Ok(HostAnswer::Absent) => {
-                if measure != Ok(MeasureAnswer::Absent) {
-                    self.problem(
-                        path,
-                        format!("an absent constraint's measure is {measure:?}"),
-                    );
-                }
+            Ok(HostAnswer::Absent) if measure != Ok(MeasureAnswer::Absent) => {
+                self.problem(
+                    path,
+                    format!("an absent constraint's measure is {measure:?}"),
+                );
             }
             _ => {}
         }
@@ -464,33 +464,49 @@ fn differences(host: &mut Host, loaded: &Loaded, at: &str) -> Vec<f64> {
     }
 }
 
-#[test]
-fn scenario_i7_an_edit_moving_a_measured_value_moves_the_measure_and_not_the_summary() {
-    let before = "structure def E { param x : Length = 5mm  constraint x >= 3mm }\n";
-    let after = "structure def E { param x : Length = 6mm  constraint x >= 3mm }\n";
+/// The summary's body runs across loading `before`, asking `E`'s summary,
+/// editing to `after` and asking it again, on a fresh host that asks the
+/// measure of `E/constraint[0]` beside each summary where `measuring`,
+/// with the measure's differences in millimetres before and after.
+fn edited_runs(before: &str, after: &str, measuring: bool) -> (u64, Vec<Vec<f64>>) {
     let kinds = MemberKinds::built();
     let roots = [in_entry("E")];
     let mut host = Host::debugging();
     let loaded = host.load(&definitions(before), &kinds, &roots, &Settings::default());
     let summary = path("E/summary");
     let first = host.answer(&loaded, &summary);
-    let moved = differences(&mut host, &loaded, "E/constraint[0]");
-    assert_eq!(moved.len(), 1);
-    assert!((moved[0] - 2.0).abs() < 1e-9, "x − 3 mm is 2 mm: {moved:?}");
-    let summary_runs = host.body_runs().of_kind("instances.summary");
+    let mut measured = Vec::new();
+    if measuring {
+        measured.push(differences(&mut host, &loaded, "E/constraint[0]"));
+    }
     let edited = loaded.edit(&definitions(after), &kinds, &roots, &Settings::default());
     assert_eq!(host.answer(&edited, &summary), first);
     assert_eq!(
         host.answer(&edited, &path("E/constraint[0]")),
         Ok(HostAnswer::Verdict(VerdictAnswer::Satisfied))
     );
-    let moved = differences(&mut host, &edited, "E/constraint[0]");
-    assert_eq!(moved.len(), 1);
-    assert!((moved[0] - 3.0).abs() < 1e-9, "x − 3 mm is 3 mm: {moved:?}");
-    assert_eq!(
-        host.body_runs().of_kind("instances.summary"),
-        summary_runs,
-        "the verdict kept its state, so the summary is found again, not re-run"
-    );
+    if measuring {
+        measured.push(differences(&mut host, &edited, "E/constraint[0]"));
+    }
     assert!(host.take_reports().is_empty());
+    (host.body_runs().of_kind("instances.summary"), measured)
+}
+
+#[test]
+fn scenario_i7_an_edit_moving_a_measured_value_moves_the_measure_and_not_the_summary() {
+    let before = "structure def E { param x : Length = 5mm  constraint x >= 3mm }\n";
+    let after = "structure def E { param x : Length = 6mm  constraint x >= 3mm }\n";
+    let (unmeasured_runs, _) = edited_runs(before, after, false);
+    let (measured_runs, measured) = edited_runs(before, after, true);
+    let [first, again] = measured.as_slice() else {
+        panic!("the measure was asked twice: {measured:?}");
+    };
+    assert_eq!(first.len(), 1);
+    assert!((first[0] - 2.0).abs() < 1e-9, "x − 3 mm is 2 mm: {first:?}");
+    assert_eq!(again.len(), 1);
+    assert!((again[0] - 3.0).abs() < 1e-9, "x − 3 mm is 3 mm: {again:?}");
+    assert_eq!(
+        measured_runs, unmeasured_runs,
+        "the summary reads no measure: asking measures beside it changes none of its runs"
+    );
 }
