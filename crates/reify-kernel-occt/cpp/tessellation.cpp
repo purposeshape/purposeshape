@@ -266,7 +266,7 @@ TessResult tessellate_shape(const OcctShape& shape, double tolerance) {
             // In both branches, flip the normal for REVERSED faces so that supplied normals
             // remain consistent with the outward winding emitted below.
             // Idiom mirrors `if (face.Orientation() == TopAbs_REVERSED) { n.Reverse(); }`
-            // used in occt_wrapper.cpp (`face_outward_unit_normal_at_uv`, `curvature_at`).
+            // used in shape_queries.cpp (`face_outward_unit_normal_at_uv`, `curvature_at`).
             if (tri->HasNormals()) {
                 for (int i = 1; i <= nb_nodes; ++i) {
                     gp_Dir n = tri->Normal(i);

@@ -42,10 +42,10 @@ namespace occt {
 /// squared axis floor, so it has no Rust partner and is deliberately unpaired.
 constexpr double CPP_DIR_MAG_MIN = 1e-10;
 
-/// Defined in occt_wrapper.cpp.
+/// Defined in shape_queries.cpp.
 const TopoDS_Shape& live_topology(const OcctShape& shape);
 
-/// Defined in occt_wrapper.cpp.
+/// Defined in shape_queries.cpp.
 gp_Vec face_outward_unit_normal(const TopoDS_Face& face, const char* who);
 
 /// Defined in boolean_ops.cpp.
