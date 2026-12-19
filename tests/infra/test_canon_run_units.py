@@ -109,6 +109,10 @@ def never_read_host():
     raise AssertionError("host.toml was read for a row that does not need it")
 
 
+def never_read_mountinfo():
+    raise AssertionError("mountinfo was read for a row that does not need it")
+
+
 class HostConfig(unittest.TestCase):
     def setUp(self):
         self.tmp = scratch(self)
@@ -369,10 +373,6 @@ class DecideMode(unittest.TestCase):
         canon = os.path.join(tmp, "canon")
         build_dir = tree.root / "target"
         record_out_dir(build_dir, "tauri-x", os.path.join(canon, "target/debug/build/tauri-x/out"))
-
-        def never_read_mountinfo():
-            raise AssertionError("mountinfo was read for a row that does not need it")
-
         decision = canon_run.build_dir_decision(tree, build_dir, canon, never_read_host, never_read_mountinfo)
         self.assertIs(decision.mode, canon_run.Mode.REFUSED)
         self.assertIs(decision.fix, canon_run.Fix.DELETE_BUILD_DIR)
@@ -704,6 +704,12 @@ class BoundRoute(CliCase):
     def bound(self, *args):
         return fx.run_bound(self.tree, self.sub, *args, env=self.env, runner_dir=self.tmp)
 
+    def without_a_real_sccache(self):
+        """Drop the fake sccache from PATH, skipping where /usr/bin or /bin would supply a real one."""
+        if shutil.which("sccache", path="/usr/bin:/bin"):
+            self.skipTest("a real sccache is installed in /usr/bin or /bin")
+        self.env["PATH"] = f"{self.tree}/scripts/canon-bin:{self.fake}:/usr/bin:/bin"
+
     def one_call(self, result, status=0):
         self.assertEqual(result.returncode, status, result.stderr)
         [call] = fx.read_calls(self.fake)
@@ -778,9 +784,7 @@ class BoundRoute(CliCase):
 
     def test_status_reports_a_cache_policy_refusal_with_no_fix(self):
         """A fresh build directory meets the same refusal, so deleting this one fixes nothing."""
-        if shutil.which("sccache", path="/usr/bin:/bin"):
-            self.skipTest("a real sccache is installed in /usr/bin or /bin")
-        self.env["PATH"] = f"{self.tree}/scripts/canon-bin:{self.fake}:/usr/bin:/bin"
+        self.without_a_real_sccache()
         result = self.bound("status")
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
@@ -901,9 +905,7 @@ class BoundRoute(CliCase):
                 self.assertEqual(STARTUP_IGNORED & fx.ignored_signals(out), set())
 
     def test_sharing_without_a_real_sccache_is_refused_before_anything_runs(self):
-        if shutil.which("sccache", path="/usr/bin:/bin"):
-            self.skipTest("a real sccache is installed in /usr/bin or /bin")
-        self.env["PATH"] = f"{self.tree}/scripts/canon-bin:{self.fake}:/usr/bin:/bin"
+        self.without_a_real_sccache()
         self.assert_refused(self.bound("cargo", "build"), "sccache")
         self.assertFalse(os.path.exists(os.path.join(self.target, ".reify-build-root")))
 

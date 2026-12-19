@@ -151,7 +151,9 @@ class RecordedRootConflicts(HostCase):
         shutil.rmtree(self.target_b)
         result = fx.run([self.trampoline_b, *fx.CARGO_TEST], cwd=self.tree_b, env=env)
         self.assert_passed_at(result, self.tree_b)
-        self.assertIsNone(status()["fix"])
+        report = status()
+        self.assertEqual(report["build_dir_mode"], "real_path", report["reason"])
+        self.assertIsNone(report["fix"])
 
     def test_canon_stamped_target_built_elsewhere_is_refused(self):
         env = fx.cargo_env(self.tmp, self.tree_b)
