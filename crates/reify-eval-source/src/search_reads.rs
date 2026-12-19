@@ -10,6 +10,8 @@
 //! table. The connectives are kept, never folded: how `or` or an
 //! implication folds into a cost is a consumer's choice.
 
+use std::collections::BTreeMap;
+
 use reify_ir::BinOp;
 
 use crate::located_term::Located;
@@ -99,28 +101,22 @@ impl Comparing {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct SearchReads {
     /// Each constraint with a measure, by its own unit, with its measure.
-    pub measures: Vec<(UnitId, MeasureUnit)>,
+    pub measures: BTreeMap<UnitId, MeasureUnit>,
     /// Each objective, by its own unit, with a unit per term, in the order
     /// of the affect pass's `ObjectiveAffects::terms`.
-    pub terms: Vec<(UnitId, Vec<UnitId>)>,
+    pub terms: BTreeMap<UnitId, Vec<UnitId>>,
 }
 
 impl SearchReads {
     /// The measure of the constraint whose own unit is `constraint`; `None`
     /// where it has none.
     pub fn measure_of(&self, constraint: UnitId) -> Option<&MeasureUnit> {
-        self.measures
-            .iter()
-            .find(|(unit, _)| *unit == constraint)
-            .map(|(_, measure)| measure)
+        self.measures.get(&constraint)
     }
 
     /// The term units of the objective whose own unit is `objective`.
     pub fn terms_of(&self, objective: UnitId) -> Option<&[UnitId]> {
-        self.terms
-            .iter()
-            .find(|(unit, _)| *unit == objective)
-            .map(|(_, terms)| terms.as_slice())
+        self.terms.get(&objective).map(Vec::as_slice)
     }
 }
 

@@ -10,8 +10,9 @@
 //! from a later unit are renamed so no two collide, and each carries its
 //! entry of its own unit's table; each constructor site inside a piece is
 //! placed in the new tree and its chain numbered again; the functions are
-//! the pieces' units' functions, each once; and its read set is what the new
-//! tree reads. Its content is derived from the pieces
+//! the pieces' units' functions, each once, the unit marked where two of
+//! them cannot be told apart; and its read set is what the new tree reads.
+//! Its content is derived from the pieces
 //! ([`UnitContent::assembled`]), since the frames the full content walk
 //! needs are consumed when units are finished.
 
@@ -291,15 +292,17 @@ impl<'d> Pieces<'d> {
             structure,
         );
         let units: Vec<&Unit> = self.units.iter().map(|piece| piece.unit).collect();
+        let (functions, clash) = functions(&units);
         Unit {
             content,
             references: ReferenceTable::new(references),
             sites: ConstructorSites::rebased(&tree, sites),
-            functions: functions(&units),
+            functions,
             unresolved_call: units.iter().find_map(|unit| unit.unresolved_call.clone()),
             indistinguishable_functions: units
                 .iter()
-                .find_map(|unit| unit.indistinguishable_functions.clone()),
+                .find_map(|unit| unit.indistinguishable_functions.clone())
+                .or(clash),
             span: source.span,
             read_references: unit::references_read(&tree),
             tree,
@@ -314,19 +317,41 @@ impl Piece<'_> {
 }
 
 /// The functions of `units`, each once, as reify-expr looks a call up: by
-/// name and parameter types.
-fn functions(units: &[&Unit]) -> Arc<[CompiledFunction]> {
+/// name and parameter types; and the name of the first function that two
+/// units carry in different versions with that one signature, as when two
+/// modules each declare it, where there is one. reify-expr would call one
+/// of the two for both, so the unit is marked as a written unit reaching
+/// both is ([`Unit::indistinguishable_functions`]), never left to call the
+/// first.
+fn functions(units: &[&Unit]) -> (Arc<[CompiledFunction]>, Option<String>) {
     if let [unit] = units {
-        return Arc::clone(&unit.functions);
+        return (Arc::clone(&unit.functions), None);
     }
     let mut found: Vec<CompiledFunction> = Vec::new();
+    let mut clash = None;
     for function in units.iter().flat_map(|unit| unit.functions.iter()) {
-        if !found
-            .iter()
-            .any(|held| held.name == function.name && held.params == function.params)
-        {
-            found.push(function.clone());
+        match found.iter().find(|held| one_signature(held, function)) {
+            None => found.push(function.clone()),
+            Some(held) => {
+                if clash.is_none() && format!("{held:?}") != format!("{function:?}") {
+                    clash = Some(function.name.clone());
+                }
+            }
         }
     }
-    found.into()
+    (found.into(), clash)
 }
+
+/// Whether reify-expr's lookup, by name and parameter types, finds `a` and
+/// `b` alike.
+fn one_signature(a: &CompiledFunction, b: &CompiledFunction) -> bool {
+    a.name == b.name
+        && a.params.len() == b.params.len()
+        && a.params
+            .iter()
+            .zip(&b.params)
+            .all(|((_, of_a), (_, of_b))| of_a == of_b)
+}
+
+#[cfg(test)]
+mod tests;

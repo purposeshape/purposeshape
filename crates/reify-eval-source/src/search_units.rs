@@ -130,13 +130,13 @@ fn table_search(
             && let Some(shape) = measure_split::split(unit, frame)
         {
             let built = assembled_unit::measure(frame, writer.units.get(unit), &shape);
-            search.measures.push((
+            search.measures.insert(
                 unit,
                 MeasureUnit {
                     unit: push(built),
                     shape,
                 },
-            ));
+            );
         }
         if member.objective.is_some() {
             let affects = objectives.next().unwrap_or_else(|| {
@@ -152,7 +152,7 @@ fn table_search(
                     .iter()
                     .map(|term| push(assembled_unit::term(frame, source, &term.term)))
                     .collect();
-                search.terms.push((unit, terms));
+                search.terms.insert(unit, terms);
             }
         }
     });
