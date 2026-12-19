@@ -54,7 +54,7 @@ TopoDS_Shape unwrap_boolean_compound(const TopoDS_Shape& raw);
 /// Defined in occt_wrapper.cpp.
 TopoDS_Shape fuse_shape_list(const TopTools_ListOfShape& shapes, BooleanBuildProgress& progress);
 
-/// Defined in occt_wrapper.cpp.
+/// Defined in offset_ops.cpp.
 const char* surface_kind_name(GeomAbs_SurfaceType type);
 
 /// Defined in transform_ops.cpp.

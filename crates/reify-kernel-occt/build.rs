@@ -49,6 +49,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/tessellation.cpp");
     println!("cargo:rerun-if-changed=cpp/shape_construction.cpp");
     println!("cargo:rerun-if-changed=cpp/transform_ops.cpp");
+    println!("cargo:rerun-if-changed=cpp/offset_ops.cpp");
     println!("cargo:rerun-if-changed=cpp/occt_common.h");
     println!("cargo:rerun-if-changed=cpp/occt_wrapper_internal.h");
     println!("cargo:rerun-if-changed=cpp/step_io.cpp");
@@ -87,6 +88,7 @@ fn main() {
         .file("cpp/tessellation.cpp")
         .file("cpp/shape_construction.cpp")
         .file("cpp/transform_ops.cpp")
+        .file("cpp/offset_ops.cpp")
         .file("cpp/step_io.cpp")
         .file("cpp/boolean_safe_frame.cpp")
         .file("cpp/boolean_progress_indicator.cpp")
