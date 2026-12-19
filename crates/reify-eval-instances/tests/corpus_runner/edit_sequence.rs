@@ -28,8 +28,7 @@ use crate::declared_roots::{declared_roots, roots_row_problems};
 use crate::entry::Edit;
 use crate::evaluate_step::{
     Answers, Beside, BesidePaths, answer_problems, ask, asked_fresh, demanded, orders_differ,
-    rows_at, settings,
-    summary_of,
+    rows_at, settings, summary_of,
 };
 use crate::ready::{ReadyEntry, ready_entries};
 use crate::seeded::seeded;

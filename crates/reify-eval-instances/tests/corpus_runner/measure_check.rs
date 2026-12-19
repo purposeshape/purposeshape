@@ -41,8 +41,7 @@ pub fn measure_mismatch(
                 .zip(differences)
                 .enumerate()
                 .filter_map(|(at, (expected, answered))| {
-                    value_mismatch(expected, answered)
-                        .map(|why| format!("comparison {at}: {why}"))
+                    value_mismatch(expected, answered).map(|why| format!("comparison {at}: {why}"))
                 })
                 .collect();
             (!missed.is_empty()).then(|| {

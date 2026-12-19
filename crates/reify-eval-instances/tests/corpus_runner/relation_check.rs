@@ -623,8 +623,12 @@ mod tests {
             let rows = [(&row_at, &form)];
             let asked = demanded(&rows);
             let asked: Vec<&InstancePath> = asked.iter().collect();
-            let problems =
-                answer_problems(&asked, &rows, &answered(at, &form, &[root]), &Beside::default());
+            let problems = answer_problems(
+                &asked,
+                &rows,
+                &answered(at, &form, &[root]),
+                &Beside::default(),
+            );
             match missed {
                 None => assert!(problems.is_empty(), "{form:?}: {problems:#?}"),
                 Some(constraint) => {
