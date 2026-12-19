@@ -2039,16 +2039,14 @@ pub(crate) fn resolve_type_alias_expr(
                 // count, its diagnostic in `tmp_diags`. Under Propagate the
                 // body is the Error and the diagnostic surfaces here, so
                 // `type Bad = P<Int, Int>` stays loud at its definition and
-                // no use site reports it again. Under Defer the Error is NOT
-                // stored as the body: a parametric alias resolved whole to
-                // Error is never instantiated, so every use would check
-                // clean. Nor may it fall to the simple-name tail below, which
-                // answers `P`'s own body when that body resolved whole
-                // (`type P<T> = List<Length>`), so `W` would silently become
-                // it. The body stays unresolved (`None`, its diagnostic
-                // discarded), and the use-site instantiation (A2 in
-                // resolve_type_alias_expr_with_subst) reports the coded error
-                // at the use span.
+                // no use site reports it again. Under Defer the body stays
+                // unresolved (`None`, its diagnostic discarded) rather than
+                // being stored as the Error. It may not fall to the
+                // simple-name tail below, which answers `P`'s own body when
+                // that body resolved whole (`type P<T> = List<Length>`), so
+                // `W` would silently become it. The use-site instantiation
+                // (A2 in resolve_type_alias_expr_with_subst) reports the coded
+                // error once, at the use span.
                 match bound {
                     Some(ty) if ty.is_error() => {
                         if inner_diag_policy == AliasInnerDiagPolicy::Propagate {
@@ -2493,13 +2491,18 @@ fn resolve_entity_name_with_shadowing(
     // anything else `resolve_type_with_aliases` resolves (a builtin such as
     // `Int`, `Length` or `Orientation`) takes no type arguments, so the written
     // ones are one coded arity error, not silently dropped. A parametric alias
-    // and an unknown name fall through: `resolve_type_expr`'s parametric-alias
-    // arm and the callers' unresolved handling still run. Step 3 below hides a
-    // parametric alias's entry, so that arm runs for every parametric alias,
-    // including one whose body the alias DFS resolved whole because the body
-    // names no parameter (`type Gq<T> = List<Length>`).
+    // and an unknown name fall through: each caller's own parametric-alias and
+    // unresolved handling still runs. In the `resolve_type_expr` caller a
+    // parametric alias reaching here is instantiated by that caller's
+    // parametric-alias arm, since step 3 below hides its entry. That includes
+    // one whose body the alias DFS resolved whole because the body names no
+    // parameter (`type Gq<T> = List<Length>`). The alias-body caller
+    // (`resolve_type_alias_expr_with_subst`) binds an applied parametric alias
+    // in its own arm before calling this helper, so none reaches here from it.
+    //
+    // The one alias lookup serves this step and step 3.
+    let alias = rctx.aliases.lookup(name);
     if !type_args.is_empty() {
-        let alias = rctx.aliases.lookup(name);
         let kind = if rctx.type_params.contains(name) {
             Some(TypeCtorKind::TypeParam)
         } else if let Some(entry) = alias {
@@ -2521,19 +2524,21 @@ fn resolve_entity_name_with_shadowing(
     }
 
     // Step 3 — builtins, type params, NON-parametric aliases, structures,
-    // traits. A parametric alias's entry is hidden from this simple-name step
-    // (the name resolves in a context with no aliases), so its use is always
-    // instantiated by `resolve_type_expr`'s parametric-alias arm, which decides
-    // both its count and its bare form.
-    let hidden_alias_ctx;
-    let simple_name_ctx = match rctx.aliases.lookup(name) {
+    // traits. A parametric alias's entry is hidden from this simple-name step:
+    // the name resolves in a context with no aliases, so a type parameter,
+    // structure or builtin of the same name still wins, and otherwise the name
+    // falls through. In the `resolve_type_expr` caller its parametric-alias arm
+    // then instantiates the use, deciding both its count and its bare form. In
+    // the alias-body caller an applied parametric alias was already bound by
+    // that caller's own arm, and a bare one falls through to `None`, just as a
+    // bare alias whose body names its parameter does.
+    let simple = match alias {
         Some(entry) if !entry.type_params.is_empty() => {
-            hidden_alias_ctx = rctx.with_aliases(&NO_ALIASES);
-            &hidden_alias_ctx
+            resolve_type_with_aliases(name, &rctx.with_aliases(&NO_ALIASES))
         }
-        _ => rctx,
+        _ => resolve_type_with_aliases(name, rctx),
     };
-    if let Some(ty) = resolve_type_with_aliases(name, simple_name_ctx) {
+    if let Some(ty) = simple {
         if matches!(ty, Type::StructureRef(_)) && names_shadowing_enum(name, type_args, rctx) {
             return Some(
                 resolve_fallback_bare_enum(name, rctx, diagnostics, span)
