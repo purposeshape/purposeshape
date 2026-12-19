@@ -1,7 +1,7 @@
 //! Tests for meta block compilation — `meta { key = "value" }` and `meta.key` access.
 
 use reify_core::Severity;
-use reify_ir::{CompiledExpr, CompiledExprKind};
+use reify_ir::{CompiledExpr, CompiledExprKind, Value};
 use reify_test_support::{compile_first_template, get_let_expr_in_template};
 
 // ---------------------------------------------------------------------------
@@ -33,7 +33,7 @@ fn meta_block_stored_in_template() {
 }
 
 // ---------------------------------------------------------------------------
-// step-3: meta.key compiles to MetaAccess with Type::String
+// step-3: meta.key compiles to its meta block's string, a String literal
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -56,11 +56,8 @@ fn meta_access_compiles_to_string() {
 
     let expr = get_let_expr_in_template(&template, "desc");
     match &expr.kind {
-        CompiledExprKind::MetaAccess { entity, key } => {
-            assert_eq!(entity, "Bracket");
-            assert_eq!(key, "description");
-        }
-        other => panic!("expected MetaAccess, got {:?}", other),
+        CompiledExprKind::Literal(Value::String(s)) => assert_eq!(s, "A bracket"),
+        other => panic!("expected the meta block's String literal, got {:?}", other),
     }
     assert_eq!(expr.result_type, reify_core::Type::String);
 }
@@ -325,7 +322,8 @@ fn meta_block_no_duplicate_keys_no_error() {
 }
 
 // ---------------------------------------------------------------------------
-// step-11: meta.key works inside constraint expressions
+// step-11: meta.key inside a constraint compiles to its meta block's string,
+// so the constraint needs no runtime meta capability to evaluate
 // ---------------------------------------------------------------------------
 
 /// Recursively checks whether any node in the expression tree is a MetaAccess.
@@ -364,8 +362,9 @@ fn meta_access_in_constraint_context() {
 
     let constraint_expr = &template.constraints[0].expr;
     assert!(
-        contains_meta_access(constraint_expr),
-        "constraint expr should contain a MetaAccess node, got: {:?}",
+        !contains_meta_access(constraint_expr),
+        "a constraint must carry no MetaAccess node, which needs a runtime meta \
+         capability to evaluate, got: {:?}",
         constraint_expr.kind
     );
 
@@ -373,14 +372,16 @@ fn meta_access_in_constraint_context() {
     match &constraint_expr.kind {
         CompiledExprKind::BinOp { op, left, .. } => {
             assert_eq!(*op, reify_ir::BinOp::Eq, "expected Eq comparison");
-            // LHS should be the MetaAccess
+            // LHS should be the meta block's string for `tag`
             match &left.kind {
-                CompiledExprKind::MetaAccess { entity, key } => {
-                    assert_eq!(entity, "Bracket");
-                    assert_eq!(key, "tag");
+                CompiledExprKind::Literal(Value::String(s)) => {
+                    assert_eq!(s, "valid");
                     assert_eq!(left.result_type, reify_core::Type::String);
                 }
-                other => panic!("expected MetaAccess as LHS of comparison, got {:?}", other),
+                other => panic!(
+                    "expected the meta block's String literal as LHS of comparison, got {:?}",
+                    other
+                ),
             }
         }
         other => panic!("expected BinOp at top level of constraint, got {:?}", other),
