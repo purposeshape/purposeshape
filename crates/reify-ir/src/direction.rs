@@ -284,4 +284,95 @@ mod tests {
         );
         assert!(DirectionFault::NonFinite.to_string().contains("non-finite"));
     }
+
+    // ── from_cross: the one degeneracy rule for a pair of vectors ───────────
+
+    /// A unit vector in the xz-plane, `angle` radians from +z towards +x.
+    fn tilted_from_z(angle: f64) -> [f64; 3] {
+        [angle.sin(), 0.0, angle.cos()]
+    }
+
+    #[test]
+    fn from_cross_of_perpendicular_axes_is_the_minted_unit() {
+        let u = UnitVec3::from_cross([0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+            .expect("perpendicular axes span a direction");
+        assert_eq!(bits(u), bits(unit([0.0, 1.0, 0.0])));
+    }
+
+    /// The raw cross product of the 1 µm edges has magnitude 1e-12, which
+    /// `from_vector`'s absolute floor refuses; the pair rule has no floor.
+    #[test]
+    fn from_cross_accepts_the_one_micrometre_edge_pair() {
+        let (a, b) = ([1e-6, 0.0, 0.0], [0.0, 1e-6, 0.0]);
+        assert!(UnitVec3::from_vector(cross_raw(a, b)).is_err());
+        let u = UnitVec3::from_cross(a, b).expect("the 1 um edges are perpendicular");
+        assert_eq!(u.components(), [0.0, 0.0, 1.0]);
+    }
+
+    fn cross_raw(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    }
+
+    #[test]
+    fn from_cross_refuses_operands_1e_10_rad_apart_as_parallel() {
+        let fault = UnitVec3::from_cross([0.0, 0.0, 1.0], tilted_from_z(1e-10)).unwrap_err();
+        let DirectionFault::Parallel { sine } = fault else {
+            panic!("expected Parallel, got {fault:?}");
+        };
+        assert!((sine - 1e-10).abs() <= 1e-20, "sine {sine:e}");
+
+        let message = fault.to_string();
+        assert!(message.contains(&format!("{sine:e}")), "{message}");
+        assert!(
+            message.contains(&format!(
+                "{:e}",
+                reify_core::vecmath::PARALLEL_SINE_TOLERANCE
+            )),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn from_cross_of_a_non_finite_operand_is_non_finite() {
+        let good = [1.0, 0.0, 0.0];
+        for bad in [
+            [f64::NAN, 0.0, 0.0],
+            [0.0, f64::INFINITY, 0.0],
+            [0.0, 0.0, f64::NEG_INFINITY],
+        ] {
+            assert_eq!(
+                UnitVec3::from_cross(bad, good),
+                Err(DirectionFault::NonFinite),
+                "{bad:?} first"
+            );
+            assert_eq!(
+                UnitVec3::from_cross(good, bad),
+                Err(DirectionFault::NonFinite),
+                "{bad:?} second"
+            );
+        }
+    }
+
+    #[test]
+    fn from_cross_is_a_fixed_point_of_from_vector() {
+        let pairs = [
+            ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            ([1e-6, 0.0, 0.0], [0.0, 1e-6, 0.0]),
+            ([0.0, 0.0, 1.0], tilted_from_z(1e-6)),
+            ([1.0, 2.0, 3.0], [-4.0, 0.5, 2.0]),
+            ([1e200, 1e200, 0.0], [-1e200, 1e200, 0.0]),
+        ];
+        let sampled = seeded_sample(2000);
+        let sampled_pairs = sampled.chunks_exact(2).map(|p| (p[0], p[1]));
+        for (a, b) in pairs.into_iter().chain(sampled_pairs) {
+            let Ok(u) = UnitVec3::from_cross(a, b) else {
+                continue;
+            };
+            assert_eq!(bits(unit(u.components())), bits(u), "{a:?} x {b:?}");
+        }
+    }
 }
