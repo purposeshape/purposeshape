@@ -509,10 +509,23 @@ async fn open_file_engine(
     path: String,
 ) -> Result<PublishedState, String> {
     let engine = Arc::clone(&state.engine);
-    let (canonical, open) = reify_gui::commands::open_file_evaluation(engine, path);
-    let opened = evals.submit(open).await?;
-    watch_file(&app, &state, &canonical);
-    Ok(opened)
+    // The watcher follows the opened file inside the queued job, so a
+    // close_document queued behind this open stops it afterwards.
+    let follow = move |file: &Path| watch_file(&app, &app.state::<AppState>(), file);
+    let open = reify_gui::commands::open_file_evaluation(engine, path, follow);
+    evals.submit(open).await
+}
+
+/// The backend half of abandoning a Start-view open whose engine load was in flight.
+#[tauri::command]
+async fn close_document(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    evals: tauri::State<'_, Arc<EvalQueue>>,
+) -> Result<(), String> {
+    let stop = move || reify_gui::watcher::stop_watcher(&app.state::<AppState>().watcher);
+    let close = reify_gui::commands::close_document_evaluation(Arc::clone(&state.engine), stop);
+    evals.submit(close).await.map(|_| ())
 }
 
 #[tauri::command]
@@ -1190,6 +1203,7 @@ fn main() {
             record_recent,
             take_initial_file_load_failure,
             open_file_engine,
+            close_document,
             export,
             get_source_location,
             get_entity_tree,
