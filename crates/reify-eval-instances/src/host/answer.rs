@@ -69,12 +69,16 @@ pub struct GapAnswer {
 
 /// A constraint's measure, read through the final answer (PRD
 /// solve-on-the-core 5.6, leaf ε₁ #11838). It answers what its constraint
-/// answers where that gives no verdict.
+/// answers where that is absent or failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MeasureAnswer {
-    /// The node gives no verdict, as a forall block's own path does, or
-    /// its constraint is no combination of numeric comparisons.
+    /// The constraint is no combination of numeric comparisons.
     None,
+    /// The node gives no constraint's verdict, so has no measure to ask:
+    /// an instance, a cell, a summary, a forall block's own path (each of
+    /// whose elements is a constraint with its own), or the built-in
+    /// verdict on arguments.
+    NoVerdict,
     /// Each comparison's difference, its left side less its right, in
     /// written order, and the state its comparisons imply under the
     /// connectives as written.

@@ -5,7 +5,9 @@
 //! beside the paths (`Host::measure`).
 //!
 //! `measure = "none"` is met by a constraint that is no combination of
-//! numeric comparisons; `measure = { differences = [...] }` by a measure
+//! numeric comparisons, and missed at a path that gives no constraint's
+//! verdict (`MeasureAnswer::NoVerdict`), so a row written at a cell's or an
+//! instance's path is caught; `measure = { differences = [...] }` by a measure
 //! with as many comparisons, each comparison's difference, its left side
 //! less its right, compared in SI by the value matcher, in written order.
 //! A path the host refuses is a miss naming the refusal.
@@ -103,6 +105,17 @@ mod tests {
             None
         );
         assert!(measure_mismatch(&at, &Measure::None, &measured(&[2.0])).is_some());
+    }
+
+    #[test]
+    fn a_none_row_at_a_path_that_gives_no_constraints_verdict_is_a_miss() {
+        let at = path("M.x");
+        let found = measure_mismatch(&at, &Measure::None, &Ok(MeasureAnswer::NoVerdict))
+            .expect("a `none` row at a cell's path misses");
+        assert!(
+            found.contains("NoVerdict"),
+            "names what was answered: {found}"
+        );
     }
 
     #[test]

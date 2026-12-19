@@ -125,7 +125,7 @@ const LIB_B: &str = "module b\n\
                      pub fn tripled(x : Length) -> Length { helper(x) }\n";
 
 /// The measure unit of the `k`th constraint of `definition`'s own table.
-fn measure_unit<'d>(definition: &'d Definition, k: usize) -> &'d Unit {
+fn measure_unit(definition: &Definition, k: usize) -> &Unit {
     let constraint = definition
         .members
         .iter()

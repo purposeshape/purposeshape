@@ -357,13 +357,15 @@ impl Host {
             HostAnswer::Pending(failure) => {
                 return Ok(MeasureAnswer::Failed(AnswerFailure::Fault(failure)));
             }
-            _ => return Ok(MeasureAnswer::None),
+            _ => return Ok(MeasureAnswer::NoVerdict),
         }
         let at = at.child(step_map::measure());
         let read = self.on_core.read_at::<Measured>(snapshot, at.clone());
         Ok(match read {
             Read::Value(measured) => answer::measure_answer(&measured),
-            Read::Absent => MeasureAnswer::None,
+            // A verdict with no measure child is no constraint's: the
+            // built-in verdict on arguments.
+            Read::Absent => MeasureAnswer::NoVerdict,
             Read::PresenceUndetermined(class) => MeasureAnswer::PresenceUndetermined(class),
             Read::Failed => MeasureAnswer::Failed(self.failure_at(loaded, at)),
         })
@@ -372,7 +374,7 @@ impl Host {
     /// The cell of the term `term` of the objective `objective` of the
     /// instance at `instance` of the program `loaded`, each numbered in the
     /// problem's order (leaf ε₁ #11838).
-    // G-allow: the host's interface; a solve's terms are read through the walk, and the tests read them by path
+    // G-allow: the host's interface; its production caller is the session layer (#10551), and the tests read terms by path until then
     pub fn term(
         &mut self,
         loaded: &Loaded,

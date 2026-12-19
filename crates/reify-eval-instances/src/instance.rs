@@ -151,13 +151,15 @@ pub(crate) struct InstanceKind;
 /// root, what its definition's table declares, what the table written in
 /// its braces declares, the guard cells of its arguments among the
 /// braces', the parameters its declarer gave an argument, its definition,
-/// its solve, and, for a purpose instance, its subjects.
+/// its solve, for a purpose instance its subjects, and the cells of the
+/// terms of the objectives both tables write.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PresentInstance {
     position: Position,
     at_root: bool,
     own: Declared,
     braces: Declared,
+    terms: Vec<DeclaredTerm>,
     given: Vec<Given>,
     definition: DefinitionName,
     solve: Solve,
@@ -179,8 +181,7 @@ struct Solve {
 /// position `k`, the count cells of the list collections its count
 /// constraints give the count of, its guard cells, the unknowns it writes
 /// as arguments, the purposes it applies, the `k`th at position `k`, the
-/// connectors of its typed connects, its subs' placements, and the cells
-/// of its objectives' terms.
+/// connectors of its typed connects, and its subs' placements.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 struct Declared {
     members: Vec<DeclaredMember>,
@@ -191,7 +192,6 @@ struct Declared {
     purposes: Vec<DeclaredPurpose>,
     connectors: Vec<DeclaredConnector>,
     ats: Vec<DeclaredAt>,
-    terms: Vec<DeclaredTerm>,
 }
 
 /// A constraint, and the guard cells it is declared under.
@@ -303,8 +303,7 @@ impl Kind for InstanceKind {
             return out.own.constraint(k, &place);
         }
         if let Some((objective, term)) = step_map::term_of(step) {
-            return term_cells::declaration(&out.own.terms, objective, term, &place)
-                .or_else(|| term_cells::declaration(&out.braces.terms, objective, term, &place));
+            return term_cells::declaration(&out.terms, objective, term, &place);
         }
         if let Some(k) = step_map::braces_constraint_index(step) {
             return out.braces.constraint(k, &place);
@@ -363,7 +362,7 @@ impl Kind for InstanceKind {
             .chain(at_cells::steps(&out.own.ats))
             .chain(out.guard_steps())
             .chain(out.auto_steps())
-            .chain(term_cells::steps(&out.own.terms).chain(term_cells::steps(&out.braces.terms)))
+            .chain(term_cells::steps(&out.terms))
             .chain(fixed)
             .chain(step_map::structural_query_steps())
             .chain(constrained)
@@ -563,27 +562,29 @@ impl Written<'_> {
         at_root: bool,
         member_kinds: &MemberKinds,
     ) -> PresentInstance {
-        let mut objectives = 0;
+        let own_site = TableSite::Definition(self.definition);
+        let braces_site = self.braces.map(|braces| {
+            let site = TableSite::Braces {
+                writer: &braces.writer,
+            };
+            (&braces.table, site)
+        });
         let own = Declared::of(
             self.table,
             member_kinds,
             &Scope {
-                site: TableSite::Definition(self.definition),
+                site: own_site,
                 arguments: self.arguments,
             },
-            &mut objectives,
         );
-        let mut braces = match self.braces {
-            Some(braces) => Declared::of(
-                &braces.table,
+        let mut braces = match braces_site {
+            Some((table, site)) => Declared::of(
+                table,
                 member_kinds,
                 &Scope {
-                    site: TableSite::Braces {
-                        writer: &braces.writer,
-                    },
+                    site,
                     arguments: None,
                 },
-                &mut objectives,
             ),
             None => Declared::default(),
         };
@@ -615,6 +616,7 @@ impl Written<'_> {
                 in_braces: self.braces.is_some(),
             },
             subjects: self.subjects.cloned().unwrap_or_default(),
+            terms: term_cells::declared((self.table, own_site), braces_site),
             own,
             braces,
         }
@@ -622,14 +624,8 @@ impl Written<'_> {
 }
 
 impl Declared {
-    /// What `table`, written where `scope` says, declares, its objectives
-    /// numbered from `*objectives` on.
-    fn of(
-        table: &MemberTable,
-        member_kinds: &MemberKinds,
-        scope: &Scope<'_>,
-        objectives: &mut usize,
-    ) -> Self {
+    /// What `table`, written where `scope` says, declares.
+    fn of(table: &MemberTable, member_kinds: &MemberKinds, scope: &Scope<'_>) -> Self {
         Declared {
             members: declared_members(table, member_kinds, scope),
             constraints: declared_constraints(table, member_kinds, scope.site),
@@ -639,7 +635,6 @@ impl Declared {
             purposes: applied_purpose::declared(table, member_kinds, scope.site),
             connectors: connectors::declared(table, member_kinds, scope.site),
             ats: at_cells::declared(table, scope.site),
-            terms: term_cells::declared(table, scope.site, objectives),
         }
     }
 

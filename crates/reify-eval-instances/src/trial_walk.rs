@@ -227,8 +227,14 @@ pub enum Measure {
     None,
     /// Its comparisons, with both sides, under the connectives as written.
     Of(MeasureTree),
-    /// The read of the measure gave no value although the verdict did.
-    Unread,
+    /// The read of the measure gave no value although the verdict did:
+    /// the measure is not there, as below the built-in verdict on
+    /// arguments.
+    Absent,
+    /// Whether the measure is there is undetermined, of this class.
+    PresenceUndetermined(Class),
+    /// The read of the measure failed.
+    Failed,
 }
 
 /// What a walk of a part reads beside its verdicts and structure, each
@@ -702,25 +708,28 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
 
     /// Keeps the instance at `at`, whose problem is `problem`, as entered,
     /// and for a part what the part reaches there and one level below;
-    /// gives the constraints that count for the part there, none for a
-    /// walk of everything.
-    fn enter(&mut self, at: Vec<Step>, problem: EnteredProblem) -> Option<Vec<ConstraintName>> {
+    /// gives what the part reaches there, none for a walk of everything.
+    fn enter(&mut self, at: Vec<Step>, problem: EnteredProblem) -> Option<PartReach> {
         let relation = &problem.get().relation;
         let reach = self.part.as_mut().map(|part| {
             let reach = part.reach.get(&at).cloned().unwrap_or(PartReach::Whole);
             part.below.insert(at.clone(), reach.below(relation));
             reach
         });
-        let counting = reach.as_ref().map(|reach| reach.counting(relation));
-        self.entered.push(Entered { at, problem, reach });
-        counting
+        self.entered.push(Entered {
+            at,
+            problem,
+            reach: reach.clone(),
+        });
+        reach
     }
 
     /// The owner, whose problem is `owner`, then every instance found
     /// below it.
     async fn all(&mut self, owner: &OwnProblem) -> Result<(), Stopped> {
-        let counting = self.enter(Vec::new(), EnteredProblem::Owner(owner.clone()));
-        self.instance(&[], owner.as_problem(), counting).await?;
+        let reach = self.enter(Vec::new(), EnteredProblem::Owner(owner.clone()));
+        self.instance(&[], owner.as_problem(), reach.as_ref())
+            .await?;
         while let Some(at) = self.pending.pop() {
             let problem_at = joined(&at, [&step_map::problem()]);
             let Some(problem) = self
@@ -729,22 +738,24 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             else {
                 continue;
             };
-            let counting = self.enter(at.clone(), EnteredProblem::Read(Arc::clone(&problem)));
-            self.instance(&at, &problem, counting).await?;
+            let reach = self.enter(at.clone(), EnteredProblem::Read(Arc::clone(&problem)));
+            self.instance(&at, &problem, reach.as_ref()).await?;
         }
         Ok(())
     }
 
     /// The constraints of the instance at `at`, whose problem is
-    /// `problem`, those of them in `counting` where it is some; the
+    /// `problem`, those of them that count for the part where it reaches
+    /// the instance as `reach`, all of them for a walk of everything; the
     /// instances below it, and those its constraints and the cells they
     /// read made, are left to visit.
     async fn instance(
         &mut self,
         at: &[Step],
         problem: &Problem,
-        counting: Option<Vec<ConstraintName>>,
+        reach: Option<&PartReach>,
     ) -> Result<(), Stopped> {
+        let counting = reach.map(|reach| reach.counting(&problem.relation));
         for constraint in &problem.constraints {
             if let Some(counting) = &counting
                 && !counting.contains(&ConstraintName::below_owner(vec![constraint.at.clone()]))
@@ -781,8 +792,10 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
                 self.verdict(at, verdict).await?;
             }
         }
-        if self.asks.terms {
-            self.terms_used(at, problem).await;
+        if self.asks.terms
+            && let Some(reach) = reach
+        {
+            self.terms_used(at, problem, reach).await;
         }
         self.made_by_autos(at, problem).await?;
         self.children(at, problem).await?;
@@ -790,16 +803,9 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
     }
 
     /// The cell of each objective term of the instance at `at`, whose
-    /// problem is `problem`, that the part uses there, as it reaches the
-    /// instance when entered, read through the trial and kept.
-    async fn terms_used(&mut self, at: &[Step], problem: &Problem) {
-        let Some(reach) = self
-            .entered
-            .last()
-            .and_then(|entered| entered.reach.clone())
-        else {
-            return;
-        };
+    /// problem is `problem`, that the part uses there, reaching it as
+    /// `reach`, read through the trial and kept.
+    async fn terms_used(&mut self, at: &[Step], problem: &Problem, reach: &PartReach) {
         for (objective, term) in reach.uses(&problem.relation) {
             let name = TermName::new(at.to_vec(), objective, term);
             let (read, depended) = self
@@ -827,7 +833,9 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
                 Measured::None => Measure::None,
                 Measured::Of(tree) => Measure::Of(tree.clone()),
             },
-            Read::Absent | Read::PresenceUndetermined(_) | Read::Failed => Measure::Unread,
+            Read::Absent => Measure::Absent,
+            Read::PresenceUndetermined(class) => Measure::PresenceUndetermined(class),
+            Read::Failed => Measure::Failed,
         }
     }
 

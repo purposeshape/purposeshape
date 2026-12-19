@@ -15,10 +15,12 @@
 //! measure no more than a verdict.
 //!
 //! On a small model, an edit that moves only a measured value moves the
-//! measure's difference, keeps the verdict, and leaves the summary's body
-//! runs those of a host that asks no measure: nothing that reads a verdict
-//! reads a measure (D9). The summary itself re-runs on such an edit,
-//! since it reads every member, the edited one included.
+//! measure's difference and keeps the verdict. On a host that asks no
+//! measure, answering the summary before and after the edit runs the
+//! measure kind not once: nothing that reads a verdict reads a measure
+//! (D9). The summary's own body runs are the same whether or not measures
+//! are asked beside it, but that alone shows nothing, since the summary
+//! reads the edited member and so re-runs on either host.
 
 use std::str::FromStr;
 
@@ -226,7 +228,7 @@ impl Asking<'_> {
                 self.verdict_measured(path, state, measure, member, frame)
             }
             Ok(HostAnswer::Present) => {
-                if measure != Ok(MeasureAnswer::None) {
+                if measure != Ok(MeasureAnswer::NoVerdict) {
                     self.problem(path, format!("a forall block's own measure is {measure:?}"));
                 }
                 for index in 0..MOST_ELEMENTS {
@@ -464,11 +466,12 @@ fn differences(host: &mut Host, loaded: &Loaded, at: &str) -> Vec<f64> {
     }
 }
 
-/// The summary's body runs across loading `before`, asking `E`'s summary,
-/// editing to `after` and asking it again, on a fresh host that asks the
-/// measure of `E/constraint[0]` beside each summary where `measuring`,
-/// with the measure's differences in millimetres before and after.
-fn edited_runs(before: &str, after: &str, measuring: bool) -> (u64, Vec<Vec<f64>>) {
+/// The body runs of the summary and of the measure kind across loading
+/// `before`, asking `E`'s summary, editing to `after` and asking it again,
+/// on a fresh host that asks the measure of `E/constraint[0]` beside each
+/// summary where `measuring`, with the measure's differences in
+/// millimetres before and after.
+fn edited_runs(before: &str, after: &str, measuring: bool) -> (Runs, Vec<Vec<f64>>) {
     let kinds = MemberKinds::built();
     let roots = [in_entry("E")];
     let mut host = Host::debugging();
@@ -489,15 +492,25 @@ fn edited_runs(before: &str, after: &str, measuring: bool) -> (u64, Vec<Vec<f64>
         measured.push(differences(&mut host, &edited, "E/constraint[0]"));
     }
     assert!(host.take_reports().is_empty());
-    (host.body_runs().of_kind("instances.summary"), measured)
+    let runs = Runs {
+        summary: host.body_runs().of_kind("instances.summary"),
+        measure: host.body_runs().of_kind("instances.measure"),
+    };
+    (runs, measured)
+}
+
+/// How many times the summary's body and the measure kind's ran.
+struct Runs {
+    summary: u64,
+    measure: u64,
 }
 
 #[test]
 fn scenario_i7_an_edit_moving_a_measured_value_moves_the_measure_and_not_the_summary() {
     let before = "structure def E { param x : Length = 5mm  constraint x >= 3mm }\n";
     let after = "structure def E { param x : Length = 6mm  constraint x >= 3mm }\n";
-    let (unmeasured_runs, _) = edited_runs(before, after, false);
-    let (measured_runs, measured) = edited_runs(before, after, true);
+    let (unmeasured, _) = edited_runs(before, after, false);
+    let (measuring, measured) = edited_runs(before, after, true);
     let [first, again] = measured.as_slice() else {
         panic!("the measure was asked twice: {measured:?}");
     };
@@ -506,7 +519,15 @@ fn scenario_i7_an_edit_moving_a_measured_value_moves_the_measure_and_not_the_sum
     assert_eq!(again.len(), 1);
     assert!((again[0] - 3.0).abs() < 1e-9, "x − 3 mm is 3 mm: {again:?}");
     assert_eq!(
-        measured_runs, unmeasured_runs,
-        "the summary reads no measure: asking measures beside it changes none of its runs"
+        unmeasured.measure, 0,
+        "the summary reads no measure: answering it before and after the edit runs none"
+    );
+    assert_ne!(
+        measuring.measure, 0,
+        "asking a measure runs the measure kind, so the count above can tell"
+    );
+    assert_eq!(
+        measuring.summary, unmeasured.summary,
+        "asking measures beside the summary changes none of its runs"
     );
 }

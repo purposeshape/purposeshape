@@ -46,14 +46,11 @@
 //! keyed by the sub's name, apart from the member. A connector sub is in
 //! space `connect`, keyed by its connect's position `k` among the table's
 //! connects; one written in a sub's braces in space `braces-connect`.
-//! A constraint's measure, `/measure`, is a fixed child of the constraint
-//! (leaf ε₁ #11838). An objective term's cell, `/term[o,j]`, is in space
-//! `term`, keyed by a chain of two site links: the objective's position
-//! `o` among the instance's objectives in the problem's order, its own
-//! table's then its braces', and the term's position `j` among that
-//! objective's terms. No typed step names either: the host reads a measure
-//! through its constraint's path and a term through its instance's path
-//! and the two positions.
+//! A constraint's measure, `/measure`, is its fixed child (leaf ε₁ #11838).
+//! An objective term's cell, `/term[o,j]`, is in space `term`, keyed by two
+//! site links: the objective's position `o` in the problem's order and the
+//! term's `j` among its terms. No typed step names either: the host reads
+//! them through the constraint's path, and the instance's and positions.
 //! There is no `/braces` node: a typed `/braces` and the step after it are one core
 //! step, so the typed steps are mapped as a list.
 //! So a typed `/defs[Name]` is two core steps, `fixed:defs` then
