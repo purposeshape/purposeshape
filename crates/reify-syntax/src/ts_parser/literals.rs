@@ -13,7 +13,8 @@ pub(super) struct DecodedString {
 
 /// One backslash sequence outside the §2.4 escape set.
 pub(super) struct InvalidEscape {
-    /// Byte range within the decoded body, starting at the backslash.
+    /// Byte range within the raw body passed to [`decode_string_body`],
+    /// starting at the backslash.
     pub(super) range: Range<usize>,
     pub(super) kind: InvalidEscapeKind,
 }
@@ -38,17 +39,25 @@ impl InvalidEscape {
     pub(super) fn message(&self) -> String {
         const VALID: &str = r#"`\n`, `\t`, `\\`, `\"` and `\uXXXX` (spec §2.4)"#;
         match self.kind {
-            InvalidEscapeKind::Unknown(c) => format!(
-                "invalid escape `\\{}` in string literal: the valid escapes are {VALID}",
-                c.escape_debug()
+            // Quote a visible char exactly as the user wrote it. Never
+            // `escape_debug`: it renders `\'` as `\\'`, a sequence the user
+            // never wrote (and a line break as `\\n`, which reads as the valid
+            // `\\` escape). An invisible char is named by its code point.
+            InvalidEscapeKind::Unknown(c) if c.is_control() || c.is_whitespace() => format!(
+                "invalid escape in string literal: a backslash followed by U+{:04X}; \
+                 the valid escapes are {VALID}",
+                u32::from(c)
             ),
+            InvalidEscapeKind::Unknown(c) => {
+                format!("invalid escape `\\{c}` in string literal: the valid escapes are {VALID}")
+            }
             InvalidEscapeKind::Brace(c) => format!(
                 "invalid escape `\\{c}` in string literal: write a literal `{c}` as `{c}{c}`"
             ),
-            InvalidEscapeKind::MalformedUnicode => {
-                "invalid unicode escape in string literal: `\\u` needs exactly four hex digits"
-                    .to_string()
-            }
+            InvalidEscapeKind::MalformedUnicode => format!(
+                "invalid unicode escape in string literal: `\\u` needs exactly {HEX_DIGITS} hex \
+                 digits"
+            ),
             InvalidEscapeKind::Surrogate(code) => format!(
                 "invalid unicode escape `\\u{code:04X}` in string literal: U+{code:04X} is a \
                  surrogate, not a Unicode scalar value"
@@ -91,33 +100,19 @@ pub(super) fn decode_string_body(raw: &str) -> DecodedString {
                     chars.next();
                     text.push('"');
                 }
-                Some('u') => match unicode_escape(&raw[i..]) {
-                    UnicodeEscape::Scalar(decoded) => {
-                        // Consume the `u` and its four hex digits.
-                        for _ in 0..5 {
-                            chars.next();
+                Some('u') => {
+                    let (consumed, decoded) = unicode_escape_at(raw, i);
+                    match decoded {
+                        Ok(decoded) => text.push(decoded),
+                        Err(bad) => {
+                            invalid.push(bad);
+                            // The recovery value: the consumed `\u`, verbatim.
+                            text.push_str(&raw[i..i + consumed]);
                         }
-                        text.push(decoded);
                     }
-                    bad => {
-                        let (len, kind) = match bad {
-                            UnicodeEscape::Surrogate(code) => {
-                                (6, InvalidEscapeKind::Surrogate(code))
-                            }
-                            _ => (
-                                malformed_unicode_len(&raw[i..]),
-                                InvalidEscapeKind::MalformedUnicode,
-                            ),
-                        };
-                        invalid.push(InvalidEscape {
-                            range: i..i + len,
-                            kind,
-                        });
-                        // Keep `\u` verbatim; resume after the `u`.
-                        chars.next();
-                        text.push_str("\\u");
-                    }
-                },
+                    // Skip the rest of what the escape consumed.
+                    while chars.next_if(|&(j, _)| j < i + consumed).is_some() {}
+                }
                 Some(other) => {
                     chars.next();
                     let kind = match other {
@@ -151,18 +146,57 @@ pub(super) fn decode_string_body(raw: &str) -> DecodedString {
     DecodedString { text, invalid }
 }
 
+/// The `\u` that opens a unicode escape.
+const UNICODE_PREFIX: &str = "\\u";
+/// Hex digits a unicode escape takes: exactly this many, no more, no fewer.
+const HEX_DIGITS: usize = 4;
+/// Byte length of a whole well-formed unicode escape.
+const UNICODE_ESCAPE_LEN: usize = UNICODE_PREFIX.len() + HEX_DIGITS;
+
+/// Decode the unicode escape at byte `at` of `raw` (where `raw[at..]` begins
+/// with `\u`). Returns the bytes it consumes from `at`, and the char it names
+/// or the invalid escape to report.
+///
+/// A valid escape consumes the whole `\uXXXX`. An invalid one consumes only
+/// the `\u`, so decoding resumes after the `u` and swallows no text, while the
+/// reported range still covers the digits the writer evidently meant.
+fn unicode_escape_at(raw: &str, at: usize) -> (usize, Result<char, InvalidEscape>) {
+    let s = &raw[at..];
+    let invalid = |len: usize, kind| InvalidEscape {
+        range: at..at + len,
+        kind,
+    };
+    match unicode_escape(s) {
+        UnicodeEscape::Scalar(c) => (UNICODE_ESCAPE_LEN, Ok(c)),
+        UnicodeEscape::Surrogate(code) => (
+            UNICODE_PREFIX.len(),
+            Err(invalid(
+                UNICODE_ESCAPE_LEN,
+                InvalidEscapeKind::Surrogate(code),
+            )),
+        ),
+        UnicodeEscape::Malformed => (
+            UNICODE_PREFIX.len(),
+            Err(invalid(
+                malformed_unicode_len(s),
+                InvalidEscapeKind::MalformedUnicode,
+            )),
+        ),
+    }
+}
+
 /// What the `\u` escape at the start of `s` (which begins with `\u`) denotes.
 enum UnicodeEscape {
-    /// Four hex digits naming a Unicode scalar value.
+    /// [`HEX_DIGITS`] hex digits naming a Unicode scalar value.
     Scalar(char),
-    /// Four hex digits naming a surrogate code point.
+    /// [`HEX_DIGITS`] hex digits naming a surrogate code point.
     Surrogate(u32),
-    /// Not followed by exactly four hex digits.
+    /// Not followed by exactly [`HEX_DIGITS`] hex digits.
     Malformed,
 }
 
 fn unicode_escape(s: &str) -> UnicodeEscape {
-    let Some(digits) = s.get(2..6) else {
+    let Some(digits) = s.get(UNICODE_PREFIX.len()..UNICODE_ESCAPE_LEN) else {
         return UnicodeEscape::Malformed;
     };
     if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -178,15 +212,17 @@ fn unicode_escape(s: &str) -> UnicodeEscape {
 }
 
 /// Byte length of a malformed `\u` escape at the start of `s`: the `\u` plus
-/// up to four following ASCII alphanumerics, the digits the writer evidently
-/// meant. It stops early at anything else (end of input, another escape's
-/// backslash), so the reported range never overlaps a following escape.
+/// up to [`HEX_DIGITS`] following ASCII alphanumerics, the digits the writer
+/// evidently meant. It stops early at anything else (end of input, another
+/// escape's backslash), so the reported range never overlaps a following
+/// escape.
 fn malformed_unicode_len(s: &str) -> usize {
-    2 + s[2..]
-        .bytes()
-        .take(4)
-        .take_while(|b| b.is_ascii_alphanumeric())
-        .count()
+    UNICODE_PREFIX.len()
+        + s[UNICODE_PREFIX.len()..]
+            .bytes()
+            .take(HEX_DIGITS)
+            .take_while(|b| b.is_ascii_alphanumeric())
+            .count()
 }
 
 #[cfg(test)]

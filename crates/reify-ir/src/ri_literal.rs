@@ -451,8 +451,8 @@ fn int_is_exactly_f64_representable(i: i64) -> bool {
 /// Whether a plain `.ri` string literal can carry `character` verbatim.
 ///
 /// `\` starts an escape and `"` ends the literal, so neither is carried
-/// verbatim, and neither is a control character (a raw newline/tab would not
-/// even lex). `{` and `}` are excluded separately: they fail the
+/// verbatim, nor is a control character (a raw newline/tab would not even
+/// lex). `{` and `}` are excluded separately: they fail the
 /// `string_literal` token and divert the text to `interpolated_string`, which
 /// treats `{expr}` as a hole — a brace-bearing string could therefore evaluate
 /// source. Plain and interpolated strings decode escapes the same way.

@@ -106,9 +106,13 @@ fn range_of(source: &str, needle: &str) -> (u32, u32) {
 }
 
 /// Assert `source` (one structure holding one `let`) parses to exactly one
-/// error located on `esc`, whose message contains `in_message`, and that the
-/// `let` is recovered rather than dropped (INV-SF-7).
+/// error located on `esc`, whose message quotes `in_message` in backticks,
+/// and that the `let` is recovered rather than dropped (INV-SF-7).
+///
+/// The backticks are load-bearing: a message quoting `\\'` for the source
+/// text `\'` contains `\'` as a substring, but not `` `\'` ``.
 fn assert_one_located_escape_error(source: &str, esc: &str, in_message: &str) {
+    let quoted = format!("`{in_message}`");
     let (members, errors) = parse_members(source);
     assert_eq!(
         errors.len(),
@@ -123,8 +127,8 @@ fn assert_one_located_escape_error(source: &str, esc: &str, in_message: &str) {
         errors[0]
     );
     assert!(
-        errors[0].message.contains(in_message),
-        "`{source}`: the message must contain `{in_message}`; got {:?}",
+        errors[0].message.contains(&quoted),
+        "`{source}`: the message must quote {quoted}; got {:?}",
         errors[0].message
     );
     assert_eq!(
@@ -145,9 +149,13 @@ fn assert_one_located_escape_error(source: &str, esc: &str, in_message: &str) {
 /// survives.
 #[test]
 fn invalid_escapes_are_located_errors_in_plain_and_interpolated_literals() {
-    // (escape as .ri source text, text the message must contain)
+    // (escape as .ri source text, text the message must quote)
     let table: &[(&str, &str)] = &[
         (r"\q", r"\q"),
+        // Quoted as written, not as `escape_debug` renders `'`.
+        (r"\'", r"\'"),
+        // A multibyte char: the error spans all three bytes of `\é`.
+        (r"\é", r"\é"),
         (r"\{", r"\{"),
         (r"\}", r"\}"),
         (r"\u12G4", r"\u"),
@@ -159,6 +167,41 @@ fn invalid_escapes_are_located_errors_in_plain_and_interpolated_literals() {
 
         let interp = format!(r#"structure S {{ let v = "a{esc}b{{x}}" }}"#);
         assert_one_located_escape_error(&interp, esc, in_message);
+    }
+}
+
+/// A backslash before an invisible char is named by code point rather than
+/// rendered as an escape the user never wrote (`\\n` for a line break reads
+/// as the valid `\\` escape). A raw tab lexes in a plain literal; a raw line
+/// break only in an interpolated chunk, whose scanner takes `\` plus any char.
+#[test]
+fn a_backslash_before_an_invisible_char_names_its_code_point() {
+    for (source, esc, code_point) in [
+        ("structure S { let v = \"a\\\tb\" }", "\\\t", "U+0009"),
+        (
+            "structure S { let v = \"a\\\n                    b{x}\" }",
+            "\\\n",
+            "U+000A",
+        ),
+    ] {
+        let (members, errors) = parse_members(source);
+        assert_eq!(
+            errors.len(),
+            1,
+            "{source:?}: expected one error, got {errors:?}"
+        );
+        assert_eq!(
+            (errors[0].span.start, errors[0].span.end),
+            range_of(source, esc),
+            "{source:?}: the error must cover exactly {esc:?}; got {:?}",
+            errors[0]
+        );
+        assert!(
+            errors[0].message.contains(code_point),
+            "{source:?}: the message must name {code_point}; got {:?}",
+            errors[0].message
+        );
+        assert_eq!(members.len(), 1, "{source:?}: the `let` must survive");
     }
 }
 
