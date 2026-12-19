@@ -7,6 +7,7 @@ use reify_core::{DefinitionName, PathKey, PathName, PathStep};
 use reify_eval_core::{Erased, Value};
 use reify_eval_source::{Argument, MemberTable, Sense};
 
+use crate::affect::ProblemRelation;
 use crate::cause::Class;
 use crate::cell_result::CellResult;
 use crate::constraint_name::{ConstraintName, UnknownName};
@@ -18,7 +19,8 @@ use crate::forall_values::BlockValues;
 use crate::instance::PresentInstance;
 use crate::port::PortGroup;
 use crate::problem::{
-    ChildInstances, GuardAt, OutsideReads, Problem, ProblemChild, ProblemUnknown, UnknownAt,
+    ChildInstances, GuardAt, OutsideReads, PlacementAuto, Problem, ProblemChild, ProblemUnknown,
+    UnknownAt,
 };
 use crate::solve_failure::SolveFailure;
 use crate::solve_reason::{Reason, StoppedBy};
@@ -53,6 +55,14 @@ pub enum HostAnswer {
     Pending(String),
     /// A value of a type no answer classifies yet, by its type's name.
     Internal(&'static str),
+}
+
+/// Where the gap of an undetermined verdict starts, its cause followed
+/// through the final answer (PRD solve-on-the-core 5.3, leaf γ₂ #11837):
+/// each place as typed steps below the root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GapAnswer {
+    pub starts_at: Vec<Vec<PathStep>>,
 }
 
 /// A verdict's state, and when it is undetermined, the class of why. Its
@@ -128,6 +138,8 @@ pub struct ProblemAnswer {
     pub objectives: Vec<ObjectiveAnswer>,
     pub outside: OutsideReadsAnswer,
     pub children: Vec<ChildAnswer>,
+    /// What its unknowns and inputs can affect, as the problem carries it.
+    pub relation: ProblemRelation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +149,9 @@ pub struct UnknownAnswer {
     pub guards: Vec<Vec<PathStep>>,
     /// The guard an `auto` parameter is given under by its declarer.
     pub given_under: Option<Vec<PathStep>>,
+    /// How a sub's placement written `at auto` is written; `None` for every
+    /// other unknown.
+    pub placement: Option<PlacementAuto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -424,6 +439,7 @@ fn problem_answer(problem: &Problem) -> ProblemAnswer {
             .collect(),
         outside: outside_answer(&problem.outside),
         children: problem.children.iter().map(child_answer).collect(),
+        relation: problem.relation.clone(),
     }
 }
 
@@ -435,6 +451,7 @@ fn unknown_answer(unknown: &ProblemUnknown) -> UnknownAnswer {
         },
         guards: typed_guards(&unknown.guards),
         given_under: unknown.given_under.as_ref().map(typed_guard),
+        placement: unknown.placement.clone(),
     }
 }
 

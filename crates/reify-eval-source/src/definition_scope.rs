@@ -2,11 +2,11 @@
 //! template of the definition whose instance it reads, or from a purpose's
 //! own cells, and the templates the modules its names bind in see.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use reify_compiler::{
     CompilationScope, CompiledField, CompiledPort, GuardedDeclGroup, SubComponentDecl,
-    TopologyTemplate, TraitContracts, UnitRegistry, ValueCellDecl, assoc_fn_keys,
+    TopologyTemplate, TraitContracts, UnitRegistry, ValueCellDecl,
 };
 use reify_core::{DefinitionName, SourceSpan, Type};
 
@@ -534,9 +534,17 @@ fn register_sub<'u>(
     registry: &'u HashMap<String, &'u TopologyTemplate>,
 ) {
     let element = key.map_or_else(|| sub.element_structure_name().to_string(), Clone::clone);
-    scope
-        .sub_component_types
-        .insert(sub.name.clone(), element.clone());
+    let child = registry.get(&element).copied();
+    scope.record_sub_members(
+        &sub.name,
+        &element,
+        // Qualified: one sub's member facts, unrelated to this crate's
+        // `ResolvedSubs` (a body's subs resolved to their targets).
+        child.map(|c| reify_compiler::ResolvedSub::new(member_types(c), BTreeSet::new())),
+    );
+    if let Some(child) = child {
+        scope.record_structure(&element, child);
+    }
     if sub.is_collection {
         scope.collection_sub_names.insert(sub.name.clone());
     }
@@ -545,17 +553,6 @@ fn register_sub<'u>(
             sub.name.clone(),
             sub.keyed_members.iter().map(|k| k.0.clone()).collect(),
         );
-    }
-    if let Some(child) = registry.get(&element) {
-        scope
-            .sub_member_types
-            .insert(sub.name.clone(), member_types(child));
-        scope
-            .sub_assoc_fn_keys
-            .insert(element.clone(), assoc_fn_keys(child));
-        scope
-            .sub_structure_traits
-            .insert(element, child.trait_bounds.clone());
     }
 }
 

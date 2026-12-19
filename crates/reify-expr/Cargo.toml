@@ -8,6 +8,7 @@ description = "Expression evaluator for Reify compiled expressions"
 [dependencies]
 workspace-feature-union.workspace = true
 reify-ast.workspace = true
+reify-builtins.workspace = true
 reify-core.workspace = true
 reify-ir.workspace = true
 reify-stdlib.workspace = true

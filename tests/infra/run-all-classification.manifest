@@ -208,6 +208,7 @@ test_occt_gated_scope.sh pool
 test_orchestrator_config_canonical_path.sh pool
 test_orchestrator_redeploy_restart.sh pool
 test_orchestrator_runtime_dirs_gitignored.sh pool
+test_pinned_build_tools.sh pool
 test_plan_capture_lib.sh pool
 test_portable_mtime.sh pool
 test_portable_sha256.sh pool
@@ -353,6 +354,7 @@ test_verify_admission_knob_parity.sh pool
 test_verify_background_sweep_ledger.sh pool
 test_verify_compile_gate.sh pool
 test_verify_confirm_failed.sh pool
+test_verify_confirm_outcome.sh pool
 test_verify_env_ambient_isolation.sh pool
 test_verify_events.sh pool
 test_verify_executor_contract.sh pool

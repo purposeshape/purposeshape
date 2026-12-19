@@ -773,3 +773,211 @@ use super::*;
         assert_eq!(diagnostics[0].code, Some(DiagnosticCode::QueryNotSupportedOnRepr));
         assert_eq!(diagnostics[0].severity, Severity::Error);
     }
+
+    // ── is_geometry_consumer_call: kernel-free measurement carve-out (task 7394)
+
+    /// A `FunctionCall` of `name` over `args`, typed `result_type`. The
+    /// classifier reads the name, the arg count, the args' static types and
+    /// any calls nested inside them, so each piece is set explicitly.
+    fn typed_call(
+        name: &str,
+        args: Vec<reify_ir::CompiledExpr>,
+        result_type: reify_core::Type,
+    ) -> reify_ir::CompiledExpr {
+        let mut content_hash = reify_core::ContentHash::of(&[reify_ir::TAG_FUNCTION_CALL])
+            .combine(reify_core::ContentHash::of_str(name));
+        for arg in &args {
+            content_hash = content_hash.combine(arg.content_hash);
+        }
+        reify_ir::CompiledExpr {
+            kind: reify_ir::CompiledExprKind::FunctionCall {
+                function: reify_ir::ResolvedFunction {
+                    name: name.to_string(),
+                    qualified_name: name.to_string(),
+                },
+                args,
+            },
+            result_type,
+            content_hash,
+        }
+    }
+
+    /// A `ValueRef` operand of static type `ty`.
+    fn operand(cell: &str, ty: reify_core::Type) -> reify_ir::CompiledExpr {
+        reify_ir::CompiledExpr::value_ref(reify_core::ValueCellId::new("T", cell), ty)
+    }
+
+    /// `angle(Direction, Direction)` and `distance(Point3<Length>,
+    /// Point3<Length>)` are pure math evaluated by reify-stdlib, so they are
+    /// not geometry consumers. The geometry arities of `distance`, the arity-3
+    /// relation forms, `distance` over any other Point pair, and a kernel-free
+    /// form whose operand needs a kernel still are.
+    #[test]
+    fn geometry_consumer_classifier_excludes_kernel_free_measurement_forms() {
+        use reify_core::Type;
+
+        let direction = || Type::Direction;
+        let point = || Type::point3(Type::length());
+        let call = typed_call;
+
+        // ── NOT consumers: the kernel-free arity-2 forms ─────────────────────
+        let angle_dirs = call(
+            "angle",
+            vec![operand("a", direction()), operand("b", direction())],
+            Type::angle(),
+        );
+        assert!(
+            !is_geometry_consumer_call(&angle_dirs),
+            "angle(Direction, Direction) is kernel-free and must not be a consumer"
+        );
+        let distance_points = call(
+            "distance",
+            vec![operand("p", point()), operand("q", point())],
+            Type::length(),
+        );
+        assert!(
+            !is_geometry_consumer_call(&distance_points),
+            "distance(Point3<Length>, Point3<Length>) is kernel-free and must not be a consumer"
+        );
+
+        // ── Still consumers: geometry arities of `distance` ──────────────────
+        for (label, a, b) in [
+            ("distance(Geometry, Point)", Type::Geometry, point()),
+            ("distance(Point, Geometry)", point(), Type::Geometry),
+            ("distance(Geometry, Geometry)", Type::Geometry, Type::Geometry),
+        ] {
+            let expr = call("distance", vec![operand("a", a), operand("b", b)], Type::length());
+            assert!(is_geometry_consumer_call(&expr), "{label} needs a kernel");
+        }
+
+        // ── Still consumers: arity-3 relation forms ──────────────────────────
+        let angle_relation = call(
+            "angle",
+            vec![
+                operand("a", direction()),
+                operand("b", direction()),
+                operand("t", Type::angle()),
+            ],
+            Type::Bool,
+        );
+        assert!(
+            is_geometry_consumer_call(&angle_relation),
+            "angle(Direction, Direction, Angle) keeps its classification"
+        );
+        let distance_relation = call(
+            "distance",
+            vec![
+                operand("p", point()),
+                operand("q", point()),
+                operand("d", Type::length()),
+            ],
+            Type::Bool,
+        );
+        assert!(
+            is_geometry_consumer_call(&distance_relation),
+            "distance(Point, Point, Length) keeps its classification"
+        );
+
+        // ── Still consumers: an operand that is itself a consumer ────────────
+        let centroid = call("centroid", vec![operand("b", Type::Geometry)], point());
+        let distance_nested = call(
+            "distance",
+            vec![centroid, operand("q", point())],
+            Type::length(),
+        );
+        assert!(
+            is_geometry_consumer_call(&distance_nested),
+            "distance(centroid(Geometry), Point) needs a kernel for its operand"
+        );
+        let normal = call(
+            "normal",
+            vec![operand("g", Type::Geometry), operand("p", point())],
+            direction(),
+        );
+        let angle_nested = call(
+            "angle",
+            vec![normal, operand("d", direction())],
+            Type::angle(),
+        );
+        assert!(
+            is_geometry_consumer_call(&angle_nested),
+            "angle(normal(Geometry, Point), Direction) needs a kernel for its operand"
+        );
+
+        // ── Still consumers: an operand that only the build path resolves ────
+        // A feature→datum projection (`sel.dir`, `sel.point`) and an ad-hoc
+        // face/edge selector are not consumer calls, yet only realization
+        // resolves them, so a kernel-less Undef must still be reported.
+        let face_selection = || operand("top", Type::Selector(reify_core::ty::SelectorKind::Face));
+        let projection = |method: &str, ty: Type| {
+            reify_ir::CompiledExpr::method_call(face_selection(), method.to_string(), vec![], ty)
+        };
+        let angle_projection = call(
+            "angle",
+            vec![projection("dir", direction()), operand("up", direction())],
+            Type::angle(),
+        );
+        assert!(
+            is_geometry_consumer_call(&angle_projection),
+            "angle(sel.dir, Direction) needs a kernel for its operand"
+        );
+        let distance_projection = call(
+            "distance",
+            vec![projection("point", point()), operand("q", point())],
+            Type::length(),
+        );
+        assert!(
+            is_geometry_consumer_call(&distance_projection),
+            "distance(sel.point, Point) needs a kernel for its operand"
+        );
+        let ad_hoc_face = reify_ir::CompiledExpr::ad_hoc_selector(
+            reify_ir::CompiledExpr::literal(reify_ir::Value::String("body".into()), Type::String),
+            reify_ir::SelectorKind::Face,
+            vec![reify_ir::CompiledExpr::literal(
+                reify_ir::Value::String("top".into()),
+                Type::String,
+            )],
+        );
+        // `.origin` of the face's Frame is a datum→datum projection, not a
+        // feature→datum one, so only the ad-hoc selector inside it needs the
+        // kernel.
+        let frame_origin =
+            reify_ir::CompiledExpr::method_call(ad_hoc_face, "origin".to_string(), vec![], point());
+        let distance_ad_hoc = call(
+            "distance",
+            vec![frame_origin, operand("q", point())],
+            Type::length(),
+        );
+        assert!(
+            is_geometry_consumer_call(&distance_ad_hoc),
+            "distance((body @ face(\"top\")).origin, Point) needs a kernel for its operand"
+        );
+
+        // ── Still consumers: Point operands the kernel-free form refuses ─────
+        // reify-stdlib evaluates `distance` only over `Point3<Length>`, so any
+        // other Point pair keeps the consumer classification instead of
+        // leaving its Undef unreported.
+        for (label, a, b) in [
+            (
+                "distance(Point3<Real>, Point3<Real>)",
+                Type::point3(Type::dimensionless_scalar()),
+                Type::point3(Type::dimensionless_scalar()),
+            ),
+            (
+                "distance(Point2<Length>, Point2<Length>)",
+                Type::point2(Type::length()),
+                Type::point2(Type::length()),
+            ),
+            (
+                "distance(Point3<Length>, Point2<Length>)",
+                point(),
+                Type::point2(Type::length()),
+            ),
+        ] {
+            let expr = call("distance", vec![operand("a", a), operand("b", b)], Type::length());
+            assert!(
+                is_geometry_consumer_call(&expr),
+                "{label} is not the kernel-free form and keeps its classification"
+            );
+        }
+    }

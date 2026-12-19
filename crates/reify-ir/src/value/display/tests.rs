@@ -1295,3 +1295,35 @@ mod selector {
             "Display of equal selectors must produce identical strings");
     }
 }
+
+// ── Value::Geometry prints the description's tree ──────────────────────────
+mod geometry {
+    use super::*;
+    use crate::value::GeometryDescription;
+
+    fn a_box() -> GeometryDescription {
+        GeometryDescription::operation(
+            "box",
+            vec![
+                Value::length(0.04),
+                Value::length(0.04),
+                Value::length(0.005),
+            ],
+        )
+        .expect("a well-formed box description")
+    }
+
+    #[test]
+    fn display_is_the_description_s_printed_tree() {
+        let d = a_box();
+        let v = Value::Geometry(d.clone());
+        assert_eq!(format!("{v}"), format!("{d}"));
+    }
+
+    #[test]
+    fn hover_and_display_text_name_the_root_operation() {
+        let v = Value::Geometry(a_box());
+        assert!(v.format_hover().contains("box"), "{}", v.format_hover());
+        assert!(v.format_display().contains("box"), "{}", v.format_display());
+    }
+}

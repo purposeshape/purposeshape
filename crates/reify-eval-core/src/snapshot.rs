@@ -8,6 +8,7 @@ use imbl::OrdMap;
 
 use crate::content::Content;
 use crate::core_id::CoreId;
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::hash::{Encoder, Hash128};
 use crate::input::{Input, InputKey};
 
@@ -86,6 +87,25 @@ impl SnapshotTokens {
     /// it is a single insert or removal.
     fn lock(&self) -> MutexGuard<'_, BTreeMap<SnapshotId, Weak<()>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The snapshots the host holds, by their inputs.
+impl Fingerprinted for SnapshotTokens {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let tokens = self.lock();
+        let held = tokens.iter().filter(|(_, token)| token.strong_count() > 0);
+        let held: Vec<SnapshotId> = held.map(|(id, _)| *id).collect();
+        canon.item(&held)
+    }
+}
+
+/// A snapshot by its inputs; the core that made it is the core described.
+impl Fingerprinted for SnapshotId {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let SnapshotId { core: _, inputs } = self;
+        canon.hash(inputs.0);
+        Ok(())
     }
 }
 

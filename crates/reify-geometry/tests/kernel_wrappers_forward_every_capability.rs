@@ -35,29 +35,18 @@ const CORE_METHODS: [&str; 5] = ["execute", "query", "export", "tessellate", RES
 const RESET: &str = "reset";
 
 /// The flat capability methods that still carry a trait default. Shrinking:
-/// ε₄ #8968 and ε₅ #8969 remove its remaining members, and with them the
-/// method from the trait.
-const FLAT_CAPABILITY_METHODS: [&str; 20] = [
+/// ε₅ #8969 removes its remaining members, and with them the method from the
+/// trait.
+const FLAT_CAPABILITY_METHODS: [&str; 9] = [
     "execute_with_history",
     "execute_with_history_controlled",
     "release",
     "query_many",
     "export_with_options",
     "tessellate_with_topology",
-    "densify_grid_to_sampled",
-    "ingest_mesh",
-    "ingest_mesh_at_resolution",
-    "register_mesh_handle",
-    "ingest_dense_sdf",
     "measure_mesh_deviation",
-    "volume_mesh",
-    "mesh_surface_to_volume",
-    "mesh_surface_to_volume_attributed",
-    "store_volume_mesh",
     "closest_point_on_shape",
     "vertex_point",
-    "realize_mesh_from_voxel",
-    "surface_options_content_hash",
 ];
 
 /// How many delegating-wrapper accessors may be masked workspace-wide.

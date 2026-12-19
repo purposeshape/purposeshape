@@ -1167,6 +1167,15 @@ describe('bridge launcher commands', () => {
     expect(result).toBeNull();
   });
 
+  it('closeDocument invokes close_document', async () => {
+    mockInvoke.mockResolvedValue(null);
+
+    const result = await bridgeAll.closeDocument();
+
+    expect(mockInvoke).toHaveBeenCalledWith('close_document');
+    expect(result).toBeUndefined();
+  });
+
   it('setMode invokes set_mode with { mode } and resolves the ModeState', async () => {
     const state = { mode: 'debug', debug_port: 3939 };
     mockInvoke.mockResolvedValue(state);

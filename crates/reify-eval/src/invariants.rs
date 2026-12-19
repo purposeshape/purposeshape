@@ -81,7 +81,7 @@ pub struct StaleUndefViolation {
 ///    `geometry_ops::symbolic_eval_helper_for_name`, read through
 ///    `geometry_ops::is_symbolic_eval_wired_selector_ctor`) resolves only
 ///    against a realized kernel; likewise a feature→datum projection
-///    (`geometry_ops::is_feature_datum_projection_call`) or an ad-hoc
+///    (`geometry_ops::query::is_feature_datum_projection_call`) or an ad-hoc
 ///    topology selector (`CompiledExprKind::AdHocSelector`, e.g.
 ///    `body @ face("top")`). This rule CLOSES the class the old name lists
 ///    missed — GD&T `max_deviation`, `split`, `feature`, the conformance
@@ -89,12 +89,14 @@ pub struct StaleUndefViolation {
 ///    upkeep, while the eval-wired guard keeps the net tight (a well-formed
 ///    `faces_by_normal` &c. that stays `Undef` is a real bug, not exempt).
 ///    The kernel geometry-query family
-///    (`is_geometry_consumer_call`: `volume`/`centroid`/…, `angle`) and the
+///    (`is_geometry_consumer_call`: `volume`/`centroid`/…, minus its
+///    kernel-free measurement forms such as `angle(Direction, Direction)`,
+///    which reify-stdlib evaluates) and the
 ///    kinematic/dynamics queries stay REGISTRY-keyed: they are build()-only
-///    but consume ABSTRACTED handles (direction vectors, mechanism snapshots,
-///    body-ids), not a geometry-typed arg the structural rule can see — a
-///    bounded, stable set, unlike the open-ended geometry-consumer class the
-///    structural rule absorbs. Checked anywhere in the expr tree AND,
+///    but consume ABSTRACTED handles (mechanism snapshots, body-ids), not a
+///    geometry-typed arg the structural rule can see — a bounded, stable set,
+///    unlike the open-ended geometry-consumer class the structural rule
+///    absorbs. Checked anywhere in the expr tree AND,
 ///    transitively, inside the body of any `UserFunctionCall` callee (e.g. a
 ///    stdlib helper like `body_mass_props` that calls `volume(...)`
 ///    internally — the call-site expr alone doesn't show it). Such calls are
@@ -298,8 +300,9 @@ const KINEMATIC_QUERY_NAMES: &[&str] = &["interferes", "interferes_with", "min_c
 /// 1. Structural node-kinds: an ad-hoc topology selector
 ///    (`CompiledExprKind::AdHocSelector`, e.g. `body @ face("top")`) and a
 ///    feature→datum projection method call
-///    (`geometry_ops::is_feature_datum_projection_call`, e.g. `feature.axis`/
-///    `.plane`/`.point`/`.dir`, gated on the receiver's static type).
+///    (`geometry_ops::query::is_feature_datum_projection_call`, e.g.
+///    `feature.axis`/`.plane`/`.point`/`.dir`, gated on the receiver's static
+///    type).
 ///
 /// 2. The DERIVED STRUCTURAL RULE (task γ / #4954): a call that *consumes* a
 ///    geometry/selector value ([`geometry_ops::consumes_geometry_or_selector`],
@@ -315,13 +318,15 @@ const KINEMATIC_QUERY_NAMES: &[&str] = &["interferes", "interferes_with", "min_c
 ///    arity/scheduling bug and stays a violation, NOT an exemption.
 ///
 /// 3. Registry recognition for the kernel geometry-query family
-///    (`geometry_ops::is_geometry_consumer_call` — `volume`/`centroid`/… and
-///    `angle` over direction vectors) and the kinematic/dynamics queries
+///    (`geometry_ops::is_geometry_consumer_call` — `volume`/`centroid`/…,
+///    minus its kernel-free measurement forms `angle(Direction, Direction)`
+///    and `distance(Point3<Length>, Point3<Length>)`, which reify-stdlib
+///    evaluates on every surface) and the kinematic/dynamics queries
 ///    (`KINEMATIC_QUERY_NAMES`/`DYNAMICS_QUERY_NAMES`). These are build()-only
-///    but consume ABSTRACTED handles (direction vectors, mechanism snapshots,
-///    body-ids) — NOT a geometry-typed arg — so the structural rule (2) cannot
-///    see them; they are a bounded, stable set keyed by their dispatch
-///    registries. (The whack-a-mole risk — an open-ended stream of NEW
+///    but consume ABSTRACTED handles (mechanism snapshots, body-ids) — NOT a
+///    geometry-typed arg — so the structural rule (2) cannot see them; they
+///    are a bounded, stable set keyed by their dispatch registries. (The
+///    whack-a-mole risk — an open-ended stream of NEW
 ///    geometry consumers — is what rule (2) structurally absorbs; these
 ///    families do not grow that way.)
 ///
@@ -334,7 +339,7 @@ const KINEMATIC_QUERY_NAMES: &[&str] = &["interferes", "interferes_with", "min_c
 fn is_build_only_dispatch_call(expr: &reify_ir::CompiledExpr) -> bool {
     // (1) Structural node-kinds: always build()-only.
     if matches!(expr.kind, CompiledExprKind::AdHocSelector { .. })
-        || crate::geometry_ops::is_feature_datum_projection_call(expr)
+        || crate::geometry_ops::query::is_feature_datum_projection_call(expr)
     {
         return true;
     }
@@ -346,8 +351,8 @@ fn is_build_only_dispatch_call(expr: &reify_ir::CompiledExpr) -> bool {
         return true;
     }
     // (3) Registry-keyed query families over abstracted handles (no
-    // geometry-typed arg for (2) to see): kernel geometry queries (incl.
-    // `angle`), kinematics, dynamics.
+    // geometry-typed arg for (2) to see): kernel geometry queries (minus
+    // their kernel-free measurement forms), kinematics, dynamics.
     if crate::geometry_ops::query::is_geometry_consumer_call(expr) {
         return true;
     }
@@ -968,11 +973,10 @@ mod tests {
         }
 
         // (3) REGISTRY — build-only query families that consume ABSTRACTED
-        // handles (direction vectors, mechanism snapshots, body-ids), NOT a
-        // geometry-typed arg. Tested with a non-geometry arg on purpose: the
-        // structural rule cannot see them, so the registry path must.
+        // handles (mechanism snapshots, body-ids), NOT a geometry-typed arg.
+        // Tested with a non-geometry arg on purpose: the structural rule
+        // cannot see them, so the registry path must.
         for name in [
-            "angle",           // over direction vectors
             "body_mass_props", // dynamics
             "interferes",      // kinematic — over a mechanism snapshot
             "interferes_with",
@@ -1027,6 +1031,23 @@ mod tests {
         assert!(
             !is_build_only_dispatch_call(&fn_call("single", &[])),
             "a zero-arg non-registry call consumes nothing — not build-only"
+        );
+
+        // NET STAYS TIGHT (task 7394): the kernel-free measurement forms are
+        // evaluated by reify-stdlib on every surface, so a well-formed one left
+        // Undef with its deps resolved is a real bug, not a build-only exemption.
+        let point = Type::point3(Type::length());
+        assert!(
+            !is_build_only_dispatch_call(&fn_call("angle", &[Type::Direction, Type::Direction])),
+            "angle(Direction, Direction) is kernel-free — must NOT be exempted"
+        );
+        assert!(
+            !is_build_only_dispatch_call(&fn_call("distance", &[point.clone(), point.clone()])),
+            "distance(Point3<Length>, Point3<Length>) is kernel-free — must NOT be exempted"
+        );
+        assert!(
+            is_build_only_dispatch_call(&fn_call("distance", &[geom.clone(), point.clone()])),
+            "distance(Geometry, Point3<Length>) needs a kernel — stays build-only"
         );
 
         // Feature→datum projection: a MethodCall on a geometry/selector receiver

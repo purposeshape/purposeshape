@@ -181,6 +181,25 @@ pub(crate) fn made(chain: &CallChain) -> Step {
     Step::chain(MADE, links(chain))
 }
 
+/// The call chain `step` is the made instance of; none for a step of
+/// another space.
+pub(crate) fn made_chain(step: &Step) -> Option<CallChain> {
+    match (step.space(), step.key()) {
+        (MADE, StepKey::Chain(links)) => CallChain::of_links(
+            links
+                .iter()
+                .map(|link| match *link {
+                    Link::Site(number) => Some(ChainLink::Number(number)),
+                    Link::Element(bits) => Some(ChainLink::Element(ElementKey::new(bits))),
+                    Link::Iteration(_) => None,
+                })
+                .collect::<Option<_>>()?,
+        )
+        .ok(),
+        _ => None,
+    }
+}
+
 /// The instance a cell opens from the value it holds.
 pub(crate) fn open() -> Step {
     Step::new(FIXED, StepKey::Name(OPEN_WORD.into()))
@@ -190,6 +209,12 @@ pub(crate) fn open() -> Step {
 /// the member read `chain` names.
 pub(crate) fn open_chain(chain: &CallChain) -> Step {
     Step::chain(OPEN, links(chain))
+}
+
+/// Whether `step` is that of an instance a node made or opened, which no
+/// declarer wrote: `/made[c]`, `/open` or `/open[c]`.
+pub(crate) fn is_made_or_opened(step: &Step) -> bool {
+    matches!(step.space(), MADE | OPEN) || *step == open()
 }
 
 /// The core links of `chain`, the one mapping of a made, an opened and an
@@ -478,6 +503,12 @@ pub(crate) fn braces_constraint_index(step: &Step) -> Option<u64> {
     }
 }
 
+/// Whether `step` is the step of a constraint, an instance's own or one
+/// written in a sub's braces.
+pub(crate) fn is_constraint(step: &Step) -> bool {
+    constraint_index(step).is_some() || braces_constraint_index(step).is_some()
+}
+
 /// The guard cell `k` among the guards written in a sub's braces, an
 /// argument's or a member's.
 pub(crate) fn braces_guard(k: u64) -> Step {
@@ -616,8 +647,8 @@ fn step_steps(step: &PathStep) -> Option<Vec<Step>> {
 /// The typed steps of `step`, one of the steps a problem holds below its
 /// instance: a member, a constraint, a guard cell, a count cell, an
 /// element, an unknown with no name of its own, a placement cell, a
-/// connector sub, or a braces member, constraint, guard cell or connector
-/// sub, which is two.
+/// connector sub, a made instance, or a braces member, constraint, guard
+/// cell or connector sub, which is two.
 /// Panics on any other, which no problem holds.
 pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
     if let Some(name) = member_name(step) {
@@ -644,6 +675,8 @@ pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
         vec![PathStep::Connect(k)]
     } else if let Some(k) = braces_connect_index(step) {
         vec![PathStep::Braces, PathStep::Connect(k)]
+    } else if let Some(chain) = made_chain(step) {
+        vec![PathStep::Made(chain)]
     } else {
         panic!("a problem holds no step of {step:?}'s space")
     }

@@ -33,6 +33,7 @@ import { alwaysMounted, mountedEntries, sidePanelTracks, type SidePanelEntry } f
 import { createSubscriptionSet, type SubscriptionRow, type Unsubscribe } from './app/subscriptionSet';
 import { createLauncherActions, LaunchFailure } from './app/launcherActions';
 import { createDebugBridgeStarter } from './app/debugBridgeStarter';
+import { openInEngine } from './app/openInEngine';
 import { KeyboardHelp } from './components/KeyboardHelp';
 import { CommandPalette } from './components/CommandPalette';
 import { useKeyboardShortcuts, paletteCommands, runCommand } from './hooks/useKeyboardShortcuts';
@@ -63,6 +64,7 @@ import {
   updateSource as bridgeUpdateSource,
   openFile as bridgeOpenFile,
   openFileEngine as bridgeOpenFileEngine,
+  closeDocument as bridgeCloseDocument,
   saveFile as bridgeSaveFile,
   createNewFile as bridgeCreateNewFile,
   listRecent as bridgeListRecent,
@@ -1198,8 +1200,9 @@ const App: Component = () => {
    * this in one place also ensures the batch() ordering invariant is never
    * accidentally diverged between callers — the subtle race it prevents is
    * documented in the batch() block below. Once `signal` is aborted (an
-   * abandoned launcher attempt), it sends no further engine request and writes
-   * no further store. It rejects if it has not yet written a store and returns
+   * abandoned launcher attempt), it sends no further engine request, except
+   * the close that undoes an engine open the abort interrupted, and writes no
+   * further store. It rejects if it has not yet written a store and returns
    * quietly otherwise, so an abandoned attempt never writes over a document
    * opened since.
    */
@@ -1209,7 +1212,11 @@ const App: Component = () => {
     // The canonical document key, not the spelling the user typed, keys the
     // engine, the editor tab, view persistence and the save path alike.
     const path = fileData.path;
-    const published = await bridgeOpenFileEngine(path);
+    const published = await openInEngine(path, signal, {
+      openFileEngine: bridgeOpenFileEngine,
+      closeDocument: bridgeCloseDocument,
+      notify: (message) => showToast(message, 'error'),
+    });
     signal.throwIfAborted();
     editorStore.openFile(fileData);
     engineStore.applyPublishedState(published);

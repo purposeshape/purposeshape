@@ -15,9 +15,12 @@ mod decl_name_uses;
 pub mod decl_oracle;
 pub mod diagnostics;
 pub mod document;
+mod document_parse;
 pub mod goto_def;
 pub mod hover;
 pub mod lsp_method;
+#[cfg(test)]
+mod multi_file_fixtures;
 pub mod references;
 pub mod server;
 pub mod symbols;

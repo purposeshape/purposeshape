@@ -12,9 +12,10 @@ use reify_core::Type;
 
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::enums_phase;
-use crate::compile_builder::resolution_context::{ResolutionContext, resolution_context};
+use crate::compile_builder::resolution_context::resolution_context;
 use crate::name_env;
 use crate::prelude_context::PreludeContext;
+use crate::type_ctor_table::TypeCtorTable;
 use crate::type_resolution::{
     EnumFallback, EnumShadow, EnumTable, ResolutionCtx, TypeAliasRegistry, resolve_type_expr,
 };
@@ -23,7 +24,8 @@ use crate::type_resolution::{
 #[doc(hidden)]
 pub struct WrittenTypes {
     aliases: TypeAliasRegistry,
-    structures: HashSet<String>,
+    /// The structures and enums the module may name, with their type parameters.
+    ctors: TypeCtorTable,
     traits: HashSet<String>,
     /// The enums the module may name, the enum fallback.
     enum_fallback: EnumFallback,
@@ -49,7 +51,6 @@ impl WrittenTypes {
                 .cloned()
                 .collect(),
         ));
-        let structures = structure_names(&resolution);
         let enum_shadow = EnumShadow::new(
             enums_phase::build_enum_shadow_set(&resolution.ctx, resolution.prelude_refs),
             HashSet::new(),
@@ -57,7 +58,7 @@ impl WrittenTypes {
         let ctx = resolution.ctx;
         Self {
             aliases: ctx.alias_registry,
-            structures,
+            ctors: ctx.resolution_ctors,
             traits: ctx.resolution_trait_names,
             enum_fallback,
             enum_shadow,
@@ -69,31 +70,10 @@ impl WrittenTypes {
     pub fn resolve(&self, written: &TypeExpr, type_params: &HashSet<String>) -> Option<Type> {
         resolve_type_expr(
             written,
-            &ResolutionCtx::module(
-                &self.aliases,
-                &self.structures,
-                &self.traits,
-                &self.enum_shadow,
-            )
-            .with_enum_fallback(&self.enum_fallback)
-            .with_plain_type_params(type_params),
+            &ResolutionCtx::module(&self.aliases, &self.ctors, &self.traits, &self.enum_shadow)
+                .with_enum_fallback(&self.enum_fallback)
+                .with_plain_type_params(type_params),
             &mut Vec::new(),
         )
     }
-}
-
-/// The structure names the entities of a module resolve their types
-/// against: the module's own entities, then every prelude template.
-pub(crate) fn structure_names(resolution: &ResolutionContext<'_>) -> HashSet<String> {
-    resolution
-        .ctx
-        .local_entity_names()
-        .into_iter()
-        .chain(
-            resolution
-                .prelude_refs
-                .iter()
-                .flat_map(|m| m.templates.iter().map(|t| t.name.clone())),
-        )
-        .collect()
 }

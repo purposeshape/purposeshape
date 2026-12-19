@@ -15,6 +15,7 @@ use crate::content::Content;
 use crate::declaration::Declaration;
 use crate::declared_children::{DeclaredChildren, RunDeclarers};
 use crate::dependence::Dependence;
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::index::{Declared, Entry, Index, NodeKey, Place, StateId, Views};
 use crate::key::Key;
 use crate::path_table::{PathId, PathTable};
@@ -250,5 +251,44 @@ impl Lookup {
     /// Whether it was queued, which from then on it is not.
     pub fn take_queued(&mut self) -> bool {
         mem::take(&mut self.queued)
+    }
+}
+
+impl Fingerprinted for Lookup {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Lookup {
+            declared,
+            dependence,
+            key,
+            children,
+            reads,
+            queued,
+            check,
+        } = self;
+        canon.item(declared)?;
+        canon.item(dependence)?;
+        canon.item(key)?;
+        canon.item(children)?;
+        canon.item(reads)?;
+        canon.flag(*queued).item(check)
+    }
+}
+
+/// A check of the records where a lookup stands, before it opens a view
+/// to check them in; one with a view open is never described.
+impl Fingerprinted for Check {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Check {
+            at,
+            records,
+            record,
+            held,
+            view,
+            recording,
+        } = self;
+        canon.quiet(view.is_none())?;
+        canon.item(at)?;
+        canon.item(records)?;
+        canon.count(*record).count(*held).item(recording)
     }
 }

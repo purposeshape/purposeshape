@@ -237,19 +237,15 @@ fn field_user_trait_codomain_resolves_to_typed_field() {
 // ---------------------------------------------------------------------------
 // Negative tests — arity mismatch, regression via fall-through (step 1)
 //
-// These tests exercise the EXISTING fall-through behaviour (an arity mismatch
-// makes `resolve_parameterized_builtin_type` return None) that all sibling
-// builtins inherit.
-// No explicit arity-diagnostic arm is added for `Field`; the caller
-// (`entity.rs:472`) emits "unresolved type: Field<X>" with span label
-// "unknown type name". Both tests pass BEFORE step 2's impl.
+// An arity mismatch is the one coded builtin arity error every parameterized
+// builtin row shares (task 9358 α₁, PRD
+// docs/prds/v0_6/generic-instantiation-and-call-binding.md D5), never a silent
+// fall-through to "unresolved type: Field<X>".
 // ---------------------------------------------------------------------------
 
-/// `Field<Real>` (one type arg) fails the `type_args.len() == 2` guard, falls
-/// through to the catch-all `_ => return None`, and the caller emits an
-/// "unresolved type" diagnostic naming "Field".
+/// `Field<Real>` (one type arg) is one coded builtin arity error.
 #[test]
-fn field_arity_one_emits_unresolved_type_diagnostic() {
+fn field_arity_one_emits_the_builtin_arity_error() {
     let source = r#"structure def Body { param x : Field<Real> }"#;
     let module = compile_with_stdlib_helper(source);
 
@@ -258,25 +254,23 @@ fn field_arity_one_emits_unresolved_type_diagnostic() {
         .iter()
         .filter(|d| {
             d.severity == Severity::Error
-                && d.message.contains("unresolved type")
-                && d.message.contains("Field")
+                && d.message
+                    == "E_TYPE_ARG_ARITY: builtin type 'Field' expects 2 type argument(s), got 1"
         })
         .collect();
 
     assert!(
-        !matching.is_empty(),
-        "Field<Real> (arity 1) must produce at least one Error-severity diagnostic \
-         whose message contains both \"unresolved type\" and \"Field\"; \
+        matching.len() == 1,
+        "Field<Real> (arity 1) must produce exactly one coded arity Error diagnostic \
+         \
          got diagnostics: {:?}",
         module.diagnostics
     );
 }
 
-/// `Field<Real, Real, Real>` (three type args) fails the `type_args.len() == 2`
-/// guard, falls through to the catch-all `_ => return None`, and the caller
-/// emits an "unresolved type" diagnostic naming "Field".
+/// `Field<Real, Real, Real>` (three type args) is one coded builtin arity error.
 #[test]
-fn field_arity_three_emits_unresolved_type_diagnostic() {
+fn field_arity_three_emits_the_builtin_arity_error() {
     let source = r#"structure def Body { param x : Field<Real, Real, Real> }"#;
     let module = compile_with_stdlib_helper(source);
 
@@ -285,15 +279,15 @@ fn field_arity_three_emits_unresolved_type_diagnostic() {
         .iter()
         .filter(|d| {
             d.severity == Severity::Error
-                && d.message.contains("unresolved type")
-                && d.message.contains("Field")
+                && d.message
+                    == "E_TYPE_ARG_ARITY: builtin type 'Field' expects 2 type argument(s), got 3"
         })
         .collect();
 
     assert!(
-        !matching.is_empty(),
-        "Field<Real, Real, Real> (arity 3) must produce at least one Error-severity \
-         diagnostic whose message contains both \"unresolved type\" and \"Field\"; \
+        matching.len() == 1,
+        "Field<Real, Real, Real> (arity 3) must produce exactly one coded arity Error \
+         diagnostic; \
          got diagnostics: {:?}",
         module.diagnostics
     );

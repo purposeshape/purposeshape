@@ -19,7 +19,9 @@ recorded entry the rerun still fails, as `gui/<module> > <test>` (or `gui/<modul
 exit 0; or one refusal line, exit 64, when the record names no test, pins another tree, is not JSON, is
 missing beside the step's event stream (a step that ended unrecorded), or the rerun names none. Planted beside a
 debug manifest (executor_harness.confirm_state), the gui ids and the profile's are one sorted answer, and
-either leg's refusal is a WARNING in the private log when the other confirmed ids. Under the task role,
+either leg's refusal is a WARNING in the private log when the other confirmed ids. The confirm's outcome
+record (REIFY_VERIFY_CONFIRM_OUTCOME, private to the run) names the recorded gui ids the rerun cleared
+beside those it reproduced, and a refusal leaves none. Under the task role,
 whose plan has no recording gui step, a red record is refused by that cause. The planted record is never
 overwritten. This module never imports reify_verify.
 
@@ -38,13 +40,17 @@ INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
 from executor_harness import (  # noqa: E402
     NODE_RUNNER,
+    NOW_PASSES,
     STILL_FAILING,
     Setup,
     Side,
+    answer_of,
     apply_overlay,
+    combined,
     confirm_state,
     discard_farm,
     head_tree,
+    outcome_record,
     run_lane,
     run_py,
     stubbed,
@@ -229,11 +235,13 @@ def plant_stream_without_record(inputs: Path) -> dict[str, str]:
 
 
 class Confirmation:
-    """A confirm run's merged outcome, what its stubs logged, its private log, and the planted record's
-    bytes before and after (b'' when there is none)."""
+    """A confirm run's merged outcome, what its stubs logged, its private log, the planted record's
+    bytes before and after (b'' when there is none), and the outcome record it left (None when absent)."""
 
-    def __init__(self, side: Side, stub_log: str, log: str, planted: tuple[bytes, bytes]):
-        self.side, self.stub_log, self.log, self.planted = side, stub_log, log, planted
+    def __init__(
+        self, side: Side, stub_log: str, log: str, planted: tuple[bytes, bytes], outcome: dict | None = None
+    ):
+        self.side, self.stub_log, self.log, self.planted, self.outcome = side, stub_log, log, planted, outcome
 
     @property
     def runner_calls(self) -> list[str]:
@@ -273,21 +281,19 @@ def confirm(
 
     def keep(ran_side: Side) -> None:
         after = _read_bytes(ran_side.inputs / PLANTED_RECORD)
-        kept.append((_read_text(ran_side.root / "stub.log"), _read_text(ran_side.confirm_log), after))
+        outcome = ran_side.confirm_outcome
+        kept.append(
+            (
+                _read_text(ran_side.root / "stub.log"),
+                _read_text(ran_side.confirm_log),
+                after,
+                json.loads(outcome.read_text(encoding="utf-8")) if outcome.exists() else None,
+            )
+        )
 
     side = runner(stubbed(label, *argv, setup=setup, **env), keep=keep, merged=True)
-    stub_log, log, after = kept[0]
-    return Confirmation(side, stub_log, log, (bytes_before[0], after))
-
-
-def _both(*setups: Setup) -> Setup:
-    def setup(inputs: Path) -> dict[str, str]:
-        env: dict[str, str] = {}
-        for each in setups:
-            env.update(each(inputs) or {})
-        return env
-
-    return setup
+    stub_log, log, after, outcome = kept[0]
+    return Confirmation(side, stub_log, log, (bytes_before[0], after), outcome)
 
 
 def gui_id(module: str, test: str | None = None) -> str:
@@ -297,11 +303,6 @@ def gui_id(module: str, test: str | None = None) -> str:
 def debug_ids() -> list[str]:
     """The ids confirm_state's debug pass still fails, as the confirm prints them."""
     return [f"{name}{DEBUG_ID_SUFFIX}" for name in STILL_FAILING]
-
-
-def answer_of(*ids: str) -> str:
-    """The stdout of a confirm whose answer is `ids`: sorted, one per line."""
-    return "".join(f"{each}\n" for each in sorted(ids))
 
 
 class ConfirmAssertions(unittest.TestCase):
@@ -408,28 +409,43 @@ class TestTheConfirmRerunsTheGuiRecord(ConfirmAssertions):
         )
         cls.c11 = confirm(
             "C11: a debug manifest and a gui record both still fail",
-            _both(lambda inputs: plant_gui_record(inputs, a_fails), confirm_state()),
+            combined(lambda inputs: plant_gui_record(inputs, a_fails), confirm_state()),
             a_still_fails,
         )
         cls.c12 = confirm(
             "C12: the debug manifest still fails, the gui record pins another tree",
-            _both(lambda inputs: plant_gui_record(inputs, a_fails, tree_oid=ANOTHER_TREE), confirm_state()),
+            combined(lambda inputs: plant_gui_record(inputs, a_fails, tree_oid=ANOTHER_TREE), confirm_state()),
             a_still_fails,
         )
         cls.c13 = confirm(
             "C13: the gui record still fails, the debug manifest pins another tree",
-            _both(lambda inputs: plant_gui_record(inputs, a_fails), confirm_state(tree_oid=ANOTHER_TREE)),
+            combined(lambda inputs: plant_gui_record(inputs, a_fails), confirm_state(tree_oid=ANOTHER_TREE)),
             a_still_fails,
         )
 
     def test_c1_prints_the_recorded_failure_that_still_fails(self):
         self.assert_answer(self.c1, 100, f"{gui_id(A, 'a > fails')}\n")
 
+    def test_c1_the_outcome_record_names_the_cleared_gui_id(self):
+        self.assertEqual(
+            self.c1.outcome,
+            outcome_record(reproduced=[gui_id(A, "a > fails")], cleared=[gui_id(B, "b > fails")]),
+            self.c1.log,
+        )
+
     def test_c1_reruns_the_recorded_modules_once(self):
         self.assertEqual(self.c1.runner_argv(), [[A, B]], self.c1.stub_log)
 
     def test_c2_a_rerun_that_passes_confirms_nothing(self):
         self.assert_answer(self.c2, 0, "")
+
+    def test_c2_the_outcome_record_names_both_gui_ids_cleared(self):
+        self.assertEqual(
+            self.c2.outcome, outcome_record(cleared=[gui_id(A, "a > fails"), gui_id(B, "b > fails")]), self.c2.log
+        )
+
+    def test_c3_a_refusal_leaves_no_outcome_record(self):
+        self.assertIsNone(self.c3.outcome)
 
     def test_c3_a_record_with_no_test_is_refused_by_name(self):
         self.assert_refused(self.c3, "gui vitest step", "exit 124")
@@ -464,6 +480,15 @@ class TestTheConfirmRerunsTheGuiRecord(ConfirmAssertions):
     def test_c11_the_gui_and_the_profile_ids_are_one_sorted_answer(self):
         self.assert_answer(self.c11, 100, answer_of(gui_id(A, "a > fails"), *debug_ids()))
         self.assertEqual(self.c11.runner_argv(), [[A]], self.c11.stub_log)
+
+    def test_c11_the_outcome_record_merges_both_legs(self):
+        self.assertEqual(
+            self.c11.outcome,
+            outcome_record(
+                reproduced=[gui_id(A, "a > fails"), *debug_ids()], cleared=[f"{NOW_PASSES}{DEBUG_ID_SUFFIX}"]
+            ),
+            self.c11.log,
+        )
 
     def test_c12_a_gui_refusal_is_a_warning_when_a_profile_confirmed_ids(self):
         self.assert_answer(self.c12, 100, answer_of(*debug_ids()))

@@ -36,7 +36,7 @@
 //! unresolved name and `parse_and_compile_with_stdlib` panics on the compile error.
 
 use reify_core::{DiagnosticCode, DimensionVector, Severity, Type, ValueCellId};
-use reify_eval::compute_targets::fdm_slice::toolpath_to_value;
+use reify_eval::compute_targets::fdm_slice::{discover_default_slicer, toolpath_to_value};
 use reify_eval::compute_targets::register_compute_fns;
 use reify_ir::{ExportFormat, Value};
 use reify_test_support::stdlib_prelude;
@@ -64,13 +64,12 @@ fn make_occt_engine() -> reify_eval::Engine {
     reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)))
 }
 
-/// Is a real PrusaSlicer binary discoverable on `$PATH`? Uses the SAME discovery
-/// the trampoline uses (`discover_slicer` + `DEFAULT_SLICER_NAMES`), so this
-/// answers exactly "did the engine just run a real slicer or take the degraded
-/// path" for this process.
+/// Is a real PrusaSlicer binary discoverable on `$PATH`? Calls the trampoline's
+/// own discovery function (`discover_default_slicer`), so this answers exactly
+/// "did the engine just run a real slicer or take the degraded path" for this
+/// process.
 fn slicer_on_path() -> bool {
-    let path_var = std::env::var("PATH").unwrap_or_default();
-    reify_fdm::discover_slicer(&path_var, reify_fdm::DEFAULT_SLICER_NAMES).is_some()
+    discover_default_slicer().is_some()
 }
 
 /// Read a named field off a `StructureInstance` Value, asserting both the

@@ -17,9 +17,9 @@ use std::hash::{Hash, Hasher};
 use reify_eval_core::Hash128;
 use reify_eval_source::PortBody;
 use reify_eval_source::{
-    Argument, ArgumentScope, At, CollectionMember, CollectionRoot, Connection, Connector,
-    DeclaredType, ForallOver, Guard, KeyedEntry, Member, MemberOrigin, MemberTable, Sense, UnitId,
-    UnresolvedTypeArgument, Visibility,
+    Argument, ArgumentScope, At, AutoParameter, CollectionMember, CollectionRoot, Connection,
+    Connector, DeclaredType, ForallOver, Guard, KeyedEntry, Member, MemberOrigin, MemberTable,
+    Sense, UnitId, UnresolvedTypeArgument, Visibility, WrittenAuto,
 };
 use xxhash_rust::xxh3::Xxh3;
 
@@ -93,7 +93,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
     applied.hash(state);
     hash_collection(collection.as_ref(), state);
     hash_connection(connection.as_ref(), state);
-    hash_at(*at, state);
+    hash_at(at.as_ref(), state);
     hash_port(port.as_ref(), state);
     state.write_usize(branches.len());
     for branch in branches {
@@ -139,15 +139,25 @@ fn hash_connection<H: Hasher>(connection: Option<&Connection>, state: &mut H) {
     aligns.hash(state);
 }
 
-/// A sub's placement, hashed as whether there is one, then its form.
-fn hash_at<H: Hasher>(at: Option<At>, state: &mut H) {
+/// A sub's placement, hashed as whether there is one, then its form: an
+/// `auto`'s `free` mark and each parameter's name and unit too, so two
+/// placements that differ only in how their `auto` is written differ.
+fn hash_at<H: Hasher>(at: Option<&At>, state: &mut H) {
     match at {
         None => state.write_u8(0),
         Some(At::Pose(unit)) => {
             state.write_u8(1);
-            hash_unit(unit, state);
+            hash_unit(*unit, state);
         }
-        Some(At::Auto) => state.write_u8(2),
+        Some(At::Auto(WrittenAuto { free, parameters })) => {
+            state.write_u8(2);
+            free.hash(state);
+            state.write_usize(parameters.len());
+            for AutoParameter { name, unit } in parameters {
+                name.hash(state);
+                hash_unit(*unit, state);
+            }
+        }
     }
 }
 

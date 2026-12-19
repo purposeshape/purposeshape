@@ -6,6 +6,7 @@ mod cli_broken_pipe;
 mod cli_cache;
 mod cli_check_inline_geometry_constraint;
 mod cli_check_operation_refused;
+mod cli_eval_mechanism_errors;
 mod cli_eval_stock_extents;
 mod cli_fix_imports;
 mod cli_fix_imports_corpus;

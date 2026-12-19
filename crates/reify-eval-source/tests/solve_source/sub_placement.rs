@@ -39,7 +39,11 @@ fn a_placement_is_its_pose_s_unit_or_an_unknown_and_none_without_at() {
         "{:?}",
         member(table, "b").at
     );
-    assert_eq!(member(table, "c").at, Some(At::Auto));
+    assert!(
+        matches!(member(table, "c").at, Some(At::Auto(_))),
+        "{:?}",
+        member(table, "c").at
+    );
     assert!(member(table, "c").guard.is_some());
     let group = table
         .iter()

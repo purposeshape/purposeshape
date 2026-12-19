@@ -427,14 +427,17 @@ structure def Consumer {
 /// A GENERIC local enum is in the shadow set like a plain one (ruling
 /// esc-6955-5; PRD `docs/prds/v0_6/enum-shadow-coherence.md` boundary row 7 as
 /// amended). Its bare `Fit` is the local enum, not the prelude
-/// `std.tolerancing` structure, and takes the spec §3.9.2 arity check; its
-/// applied `Fit<Length>` keeps its args as `Type::Applied`.
+/// `std.tolerancing` structure, and takes the spec §3.9.2 arity check: the
+/// coded `enum 'Fit'` arity error names the enum, and the binder poisons the
+/// cell with `Type::Error` (task 9358 α₁). Its applied `Fit<Length>` never
+/// takes that bare-name check.
 ///
 /// The applied form compiles in a module of its own: the exact diagnostic
 /// count belongs to the bare use, which is what the ruling decides. The applied
-/// form is not clean today: it also draws a spurious TypeArgArity Error
-/// ("expected 0, got 1") checked against the prelude structure `Fit`, a defect
-/// owned by #11977, which can then assert zero diagnostics here.
+/// form is not clean today: it is bound against the prelude structure `Fit`,
+/// which takes no type arguments, so it is one coded TypeArgArity Error and a
+/// `Type::Error` cell (task 9358 α₁'s anti-cascade). That defect is owned by
+/// #11977, which can then assert `Type::Applied` and zero diagnostics here.
 #[test]
 fn generic_local_enum_shadows_prelude_structure() {
     const BARE: &str = r#"
@@ -455,7 +458,7 @@ structure def Consumer {
     param g: Fit<Length>
 }
 "#;
-    const ARITY: &str = "enum `Fit` expects 1 type argument, found 0";
+    const ARITY: &str = "E_TYPE_ARG_ARITY: enum 'Fit' expects 1 type argument(s), got 0";
 
     let bare = compile_source_with_stdlib(BARE);
     assert_eq!(
@@ -475,24 +478,35 @@ structure def Consumer {
         arity.message.contains(ARITY),
         "the one diagnostic must be the §3.9.2 arity error; got: {arity:?}"
     );
+    assert_eq!(
+        arity.code,
+        Some(DiagnosticCode::TypeArgArity),
+        "the arity diagnostic is the binder's coded error; got: {arity:?}"
+    );
     let f = member_cell_type(&bare, "Consumer", "f");
     assert_eq!(
         f,
-        Type::Enum("Fit".to_string()),
-        "the bare name of a GENERIC local `enum Fit<T>` must be shadowed: \
-         `param f : Fit` names the local enum, not the prelude structure def; \
-         got {f:?}"
+        Type::Error,
+        "the bare name of a GENERIC local `enum Fit<T>` with no default is the \
+         enum's arity error, which poisons the cell; got {f:?}"
     );
 
     let applied = compile_source_with_stdlib(APPLIED);
     let g = member_cell_type(&applied, "Consumer", "g");
     assert_eq!(
         g,
-        Type::Applied {
-            name: "Fit".to_string(),
-            args: vec![Type::length()],
-        },
-        "the applied `Fit<Length>` must keep its args as Type::Applied; got {g:?}"
+        Type::Error,
+        "the applied `Fit<Length>` is bound against the prelude structure `Fit` \
+         (#11977), so its arity error poisons the cell; got {g:?}"
+    );
+    assert!(
+        applied
+            .diagnostics
+            .iter()
+            .any(|d| d.message
+                == "E_TYPE_ARG_ARITY: structure 'Fit' expects 0 type argument(s), got 1"),
+        "the applied form draws the structure arity error; got: {:?}",
+        applied.diagnostics
     );
     let bare_arity: Vec<_> = applied
         .diagnostics

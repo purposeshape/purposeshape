@@ -6,6 +6,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::hash::{Encoder, Hash128};
 use crate::outcome::{Erased, Outcome, Value, tagged_content};
 use crate::path::Root;
@@ -105,3 +106,10 @@ impl PartialEq for Input {
 }
 
 impl Eq for Input {}
+
+impl Fingerprinted for InputKey {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        self.encode(canon.encoder());
+        Ok(())
+    }
+}

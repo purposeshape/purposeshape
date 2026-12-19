@@ -424,6 +424,53 @@ describe('App launcher Start view (alpha-spine β)', () => {
     expect(capturedEditorStore.state.activeFile).toBe('/designs/flange.ri');
   });
 
+  it('a Start-view open abandoned while the engine is loading closes that document in the backend, behind its open and ahead of the next open', async () => {
+    vi.mocked(bridge.openFile)
+      .mockResolvedValueOnce({ path: '/designs/bracket.ri', content: 'structure Bracket {}' })
+      .mockResolvedValueOnce({ path: '/designs/flange.ri', content: 'structure Flange {}' });
+    const abandonedReply = deferred<PublishedState>();
+    vi.mocked(bridge.openFileEngine)
+      .mockReturnValueOnce(abandonedReply.promise)
+      .mockResolvedValue(published(makeGuiState()));
+    await renderAndWaitForReady();
+
+    typeStartPath('/designs/bracket.ri');
+    fireEvent.click(screen.getByTestId('start-open-path'));
+    await waitFor(() => expect(bridge.openFileEngine).toHaveBeenCalledWith('/designs/bracket.ri'));
+    fireEvent.click(screen.getByTestId('start-document-cancel'));
+
+    expect(bridge.closeDocument).toHaveBeenCalledTimes(1);
+    const engineOpens = vi.mocked(bridge.openFileEngine).mock.invocationCallOrder;
+    const closes = vi.mocked(bridge.closeDocument).mock.invocationCallOrder;
+    expect(closes[0]).toBeGreaterThan(engineOpens[0]);
+
+    typeStartPath('/designs/flange.ri');
+    fireEvent.click(screen.getByTestId('start-open-path'));
+    await waitFor(() => expect(screen.queryByTestId('start-view')).toBeNull());
+    expect(closes[0]).toBeLessThan(vi.mocked(bridge.openFileEngine).mock.invocationCallOrder[1]);
+
+    abandonedReply.resolve(published(makeGuiState()));
+    await flushMacrotasks();
+
+    expect(openPaths()).toEqual(['/designs/flange.ri']);
+    expect(bridge.closeDocument).toHaveBeenCalledTimes(1);
+  });
+
+  it('a backend close that fails after an abandon is toasted', async () => {
+    vi.mocked(bridge.openFile).mockResolvedValueOnce({ path: '/designs/bracket.ri', content: 'structure Bracket {}' });
+    const abandonedReply = deferred<PublishedState>();
+    vi.mocked(bridge.openFileEngine).mockReturnValueOnce(abandonedReply.promise);
+    vi.mocked(bridge.closeDocument).mockRejectedValueOnce(new Error('engine gone'));
+    await renderAndWaitForReady();
+
+    typeStartPath('/designs/bracket.ri');
+    fireEvent.click(screen.getByTestId('start-open-path'));
+    await waitFor(() => expect(bridge.openFileEngine).toHaveBeenCalledWith('/designs/bracket.ri'));
+    fireEvent.click(screen.getByTestId('start-document-cancel'));
+
+    await waitFor(() => expect(toastTexts().some((t) => t.includes('engine gone'))).toBe(true));
+  });
+
   it('a Start-view open abandoned while reading the file sends no engine request', async () => {
     const read = deferred<FileData>();
     vi.mocked(bridge.openFile).mockReturnValueOnce(read.promise);
@@ -438,6 +485,7 @@ describe('App launcher Start view (alpha-spine β)', () => {
     await flushMacrotasks();
 
     expect(bridge.openFileEngine).not.toHaveBeenCalled();
+    expect(bridge.closeDocument).not.toHaveBeenCalled();
     expect(screen.getByTestId('start-view')).toBeTruthy();
     expect(openPaths()).toEqual([]);
   });

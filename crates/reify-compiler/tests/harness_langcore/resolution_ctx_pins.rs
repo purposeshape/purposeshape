@@ -231,7 +231,7 @@ fn trait_option_enum_let_default_is_injected_resolved() {
 }
 
 /// The §3.9.2 arity error a bare GENERIC enum draws when it has no defaults.
-const FIT_ARITY: &str = "enum `Fit` expects 1 type argument, found 0";
+const FIT_ARITY: &str = "E_TYPE_ARG_ARITY: enum 'Fit' expects 1 type argument(s), got 0";
 
 /// A bare local generic enum that shadows the prelude `structure def Fit`
 /// (`std.tolerancing`), written as a TRAIT member annotation, takes the same R2(b)/R3
@@ -244,7 +244,11 @@ const FIT_ARITY: &str = "enum `Fit` expects 1 type argument, found 0";
 /// member's extent turns this red.
 #[test]
 fn trait_bare_shadowing_generic_enum_takes_the_structure_arity_check() {
-    let arity = vec![(Severity::Error, None, FIT_ARITY.to_string())];
+    let arity = vec![(
+        Severity::Error,
+        Some(DiagnosticCode::TypeArgArity),
+        FIT_ARITY.to_string(),
+    )];
 
     let structure = compile_source_with_stdlib(
         "enum Fit<T> { A { v: T }, B }\n\

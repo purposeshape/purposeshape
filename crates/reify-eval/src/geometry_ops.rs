@@ -7,12 +7,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use reify_core::Diagnostic;
 use reify_expr::RealizedAnswer;
-use reify_ir::datum_projection::{FeatureDatumMember, ReceiverKind};
+use reify_ir::datum_projection::FeatureDatumMember;
 use reify_ir::kernel_calls;
 use reify_ir::realized_query::RealizedQueryKind;
-use reify_ir::{
-    GeometryHandleId, GeometryKernel, KernelHandle, KernelId, UnitVec3, decode_direction,
-};
+use reify_ir::{GeometryHandleId, GeometryKernel, KernelHandle, KernelId, decode_direction};
 // Only `compile_geometry_op` names `ValueMap` bare, and it shares this gate.
 #[cfg(any(test, feature = "test-instrumentation"))]
 use reify_ir::ValueMap;
@@ -4016,8 +4014,10 @@ pub(crate) fn is_symbolic_eval_wired_selector_ctor(expr: &reify_ir::CompiledExpr
 ///
 /// Deliberately `FunctionCall`-only: geometry/selector-receiver `MethodCall`s
 /// (the feature→datum projections) are governed by the narrow, receiver-type-
-/// gated [`is_feature_datum_projection_call`], so this rule does not broaden
-/// method-call exemptions beyond that documented set.
+/// gated
+/// [`is_feature_datum_projection_call`](query::is_feature_datum_projection_call),
+/// so this rule does not broaden method-call exemptions beyond that documented
+/// set.
 pub(crate) fn consumes_geometry_or_selector(expr: &reify_ir::CompiledExpr) -> bool {
     fn is_geometry_or_selector(t: &reify_core::Type) -> bool {
         matches!(
@@ -4522,35 +4522,6 @@ pub(crate) fn try_eval_resolve_selector(
         }
         _ => None,
     }
-}
-
-/// `true` iff `expr` is a feature→datum projection `MethodCall` — a
-/// `FeatureDatum` row of the datum-projection table (`reify_ir::datum_projection`)
-/// on a feature receiver, which [`try_eval_feature_datum_projection`] resolves.
-/// These are, like [`is_geometry_consumer_call`](query::is_geometry_consumer_call)'s builtins, resolvable ONLY via
-/// `engine_build.rs`'s `post_process_feature_datum_projections` — the pure
-/// `eval_datum_projection` (`reify-expr/src/lib.rs`) has no arm for a
-/// `Value::GeometryHandle`/`Value::Selector` receiver, so a feature→datum
-/// projection cell is `Value::Undef` after plain `eval()`/`eval_cached()` by
-/// design (task γ / #4954 boundary row: giving the receiver a first-class
-/// value cell means the checker's clause-4 "missing producer" exemption no
-/// longer fires once that receiver is minted to a symbolic placeholder, so
-/// this build()-only class needs its own clause-8 classifier entry — mirrors
-/// `is_geometry_consumer_call`'s existing partition).
-///
-/// Gated on the RECEIVER's static type ([`ReceiverKind::of_type`]), NOT on
-/// method name alone: `dir` is ALSO a pure datum→datum projection member
-/// (`Axis.dir`), resolved entirely by `eval_datum_projection` at plain eval
-/// time, so it must stay a plain (non-build-only) dependency when its receiver
-/// is a datum, not a feature.
-pub(crate) fn is_feature_datum_projection_call(expr: &reify_ir::CompiledExpr) -> bool {
-    matches!(
-        &expr.kind,
-        reify_ir::CompiledExprKind::MethodCall { object, method, args }
-            if args.is_empty()
-                && ReceiverKind::of_type(&object.result_type) == Some(ReceiverKind::Feature)
-                && FeatureDatumMember::from_name(method).is_some()
-    )
 }
 
 /// Kernel-backed evaluation of a feature → datum projection (`feature.axis` /
@@ -5194,7 +5165,7 @@ pub(crate) fn try_eval_topology_selector(
             // call.
             let a = resolve_direction_arg(&args[0], values, &function.name, "a", diagnostics)?;
             let b = resolve_direction_arg(&args[1], values, &function.name, "b", diagnostics)?;
-            Some(reify_ir::Value::angle(angle_between(a, b)))
+            Some(reify_ir::Value::angle(reify_stdlib::angle_between(a, b)))
         }
         TopologySelectorHelper::Normal => {
             // `normal(surface, point) -> Direction` (task 3615, KGQ-ζ; θ-b).
@@ -5267,14 +5238,6 @@ pub(crate) fn try_eval_topology_selector(
                 }
             };
 
-            // Euclidean distance between two SI-metre 3-D points.
-            let euclidean_3d = |a: [f64; 3], b: [f64; 3]| -> f64 {
-                let dx = a[0] - b[0];
-                let dy = a[1] - b[1];
-                let dz = a[2] - b[2];
-                (dx * dx + dy * dy + dz * dz).sqrt()
-            };
-
             let arg0_shape = resolve_geometry_handle_arg(&args[0], named_steps);
             // The point resolver is the SECOND probe (shape first, else point):
             // when it is reached the arg is already known not to be a resolvable
@@ -5325,7 +5288,10 @@ pub(crate) fn try_eval_topology_selector(
                         let cz = extract_si(&comps[2]);
                         match (cx, cy, cz) {
                             (Some(cx), Some(cy), Some(cz)) => {
-                                Some(reify_ir::Value::length(euclidean_3d(point, [cx, cy, cz])))
+                                Some(reify_ir::Value::length(reify_stdlib::euclidean_distance(
+                                    point,
+                                    [cx, cy, cz],
+                                )))
                             }
                             // Non-numeric component — unexpected but guarded;
                             // downgrade visibly rather than silently emitting NaN
@@ -5359,9 +5325,9 @@ pub(crate) fn try_eval_topology_selector(
                         }
                     }
                     (None, Some(pa), None, Some(pb)) => {
-                        // Point × Point: pure Euclidean, no kernel call (invariant
-                        // #4: 0 queries).
-                        Some(reify_ir::Value::length(euclidean_3d(pa, pb)))
+                        // Point × Point: the kernel-free form reify-stdlib also
+                        // evaluates on eval(); no kernel call (invariant #4).
+                        Some(reify_ir::Value::length(reify_stdlib::euclidean_distance(pa, pb)))
                     }
                     // Non-ValueRef / unresolvable args — fall through to None
                     // (invariants #1/#2).
@@ -6405,14 +6371,6 @@ fn dispatch_extract_subshapes(
             Some(reify_ir::Value::Undef)
         }
     }
-}
-
-/// The angle in radians, in `[0, π]`, between two unit directions: the cosine
-/// is their dot product, clamped against rounding past ±1.
-fn angle_between(a: UnitVec3, b: UnitVec3) -> f64 {
-    let [ax, ay, az] = a.components();
-    let [bx, by, bz] = b.components();
-    (ax * bx + ay * by + az * bz).clamp(-1.0, 1.0).acos()
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

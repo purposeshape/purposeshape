@@ -247,7 +247,7 @@ fn fn_signature_resolves_solid_builtin_alias() {
 ///   `ctx.resolution_trait_names`).
 /// - `phase_traits` compiles the `MyMat : MaterialSpec` conformance
 ///   relationship via `build_trait_registry` (reads
-///   `ctx.resolution_trait_names` / `ctx.resolution_structure_names`).
+///   `ctx.resolution_trait_names` / `ctx.resolution_ctors`).
 ///
 /// Note: because this source contains no local `trait` declarations,
 /// `compile_trait` is not invoked; the conformance check exercised here is

@@ -1490,7 +1490,7 @@ fn innermost_member_scope_at_integration_scoped_member_in_second_decl() {
     use crate::decl_oracle::innermost_member_scope_at;
     let source = "structure A {\n    param x: Length = 5mm\n}\nstructure B {\n    param x: Bool = true\n    let y = x\n}";
     let uri = test_uri();
-    let parsed = reify_syntax::parse(source, crate::document::document_module_path(&uri));
+    let parsed = reify_syntax::parse(source, crate::document_parse::document_module_path(&uri));
 
     let offset = source.find("let y").unwrap();
     let scope = innermost_member_scope_at(&parsed.declarations, offset)
@@ -1515,7 +1515,7 @@ fn innermost_member_scope_at_integration_cursor_outside_returns_none() {
     use crate::decl_oracle::innermost_member_scope_at;
     let source = "structure A {\n    param x: Length = 5mm\n}\nx\nstructure B {\n    param y: Length = 20mm\n}";
     let uri = test_uri();
-    let parsed = reify_syntax::parse(source, crate::document::document_module_path(&uri));
+    let parsed = reify_syntax::parse(source, crate::document_parse::document_module_path(&uri));
 
     let offset = source.find("\nx\n").unwrap() + 1;
     assert!(
@@ -1538,7 +1538,7 @@ fn innermost_member_scope_at_integration_missing_member_does_not_resolve() {
     use crate::decl_oracle::innermost_member_scope_at;
     let source = "structure A {\n    param x: Length = 5mm\n    let z = y\n}\nstructure B {\n    param y: Length = 20mm\n}";
     let uri = test_uri();
-    let parsed = reify_syntax::parse(source, crate::document::document_module_path(&uri));
+    let parsed = reify_syntax::parse(source, crate::document_parse::document_module_path(&uri));
 
     let offset = source.find("let z").unwrap();
     let scope = innermost_member_scope_at(&parsed.declarations, offset)

@@ -1,0 +1,263 @@
+//! What an instance's unknowns can affect (PRD solve-on-the-core 5.1 and
+//! 5.3, leaf γ₁ #11836; specification 1, "Affect", "Counts", "Reads
+//! directly"): the relation a problem carries for the arguments and braces
+//! its instance was actually given, built from the second output's
+//! per-definition relation (`reify_eval_source::TableAffects`) without
+//! evaluating anything.
+//!
+//! The relation is compositional. A problem names its own constraints and
+//! those of each instance one level below it; it names an instance below by
+//! typed steps, and says which of that instance's inputs a source reaches,
+//! or that it reaches the instance whole. A reader goes deeper through that
+//! instance's own problem, so a collection or a recursive definition stays
+//! finite. Places below the owner are named as every answer of a solve
+//! names them: a constraint by [`ConstraintName`], an unknown by
+//! [`UnknownName`]; an instance below, which no such type names, by typed
+//! steps, several of them, so that a claim followed down a path (leaf ψ₄,
+//! #12087) can name a deeper one.
+//!
+//! One value, read by the planning node and the solve through
+//! [`crate::before_trial::OwnProblem`] and answered by the host by path in
+//! [`crate::ProblemAnswer`], unchanged.
+//!
+//! Its places ([`Place`]) are where an undetermined verdict's cause can
+//! start, each with what can affect it (PRD 5.3, leaf γ₂ #11837).
+
+use reify_core::{AutoSite, PathName, PathStep};
+
+use crate::constraint_name::{ConstraintName, UnknownName};
+
+/// What a problem's unknowns and inputs can affect.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct ProblemRelation {
+    /// Each unknown the problem lists, in the problem's order.
+    pub unknowns: Vec<UnknownAffects>,
+    /// Each input the instance is given: each parameter its declarer wrote
+    /// an argument for or it was made with, in written order, then each
+    /// name of its braces' writer that the braces read.
+    pub inputs: Vec<InputAffects>,
+    /// Each objective, in the problem's order.
+    pub objectives: Vec<ObjectiveRelation>,
+    /// The groups its unknowns fall into, every guard and count taken as
+    /// "present if" (specification 1, "Group"), ordered by their first
+    /// unknown.
+    pub groups: Vec<UnknownGroup>,
+    /// What each argument the instance writes for an instance below, and
+    /// each of its names that braces it writes read, reads of unknowns (for
+    /// the report of a loop, PRD 5.8).
+    pub arguments: Vec<ArgumentRelation>,
+    /// Each place where an undetermined verdict's cause can start, with
+    /// what can affect it: the definition table's places, then the
+    /// constraints its braces write.
+    pub places: Vec<PlaceRelation>,
+    /// Each instance one level below the problem's instance, by typed steps
+    /// as [`BelowReach::steps`] names it, in table order, whether or not
+    /// anything reaches it: below an instance reached whole, every one is
+    /// reached (leaf γ₂ #11837).
+    pub instances_below: Vec<Vec<PathStep>>,
+}
+
+impl ProblemRelation {
+    /// What `unknown` can affect, where the problem lists it.
+    pub fn of_unknown(&self, unknown: &UnknownName) -> Option<&Reach> {
+        self.unknowns
+            .iter()
+            .find(|listed| &listed.unknown == unknown)
+            .map(|listed| &listed.reach)
+    }
+
+    /// The group `unknown` is in, where the problem lists it.
+    // G-allow: the planning node declares a solve per group (#11839), and a solve supposes its group's unknowns (ε₂ #11840)
+    pub fn group_of(&self, unknown: &UnknownName) -> Option<&UnknownGroup> {
+        self.groups
+            .iter()
+            .find(|group| group.unknowns.contains(unknown))
+    }
+
+    /// What can affect `place`, where the problem lists it.
+    pub fn place(&self, place: &Place) -> Option<&Affectors> {
+        self.places
+            .iter()
+            .find(|listed| &listed.place == place)
+            .map(|listed| &listed.affected_by)
+    }
+
+    /// What `input` can affect, where the instance is given it.
+    // G-allow: a reader composing down the tree follows a child's input by name (the corpus runner's relation_check; ε₂ #11840)
+    pub fn of_input(&self, input: &Input) -> Option<&Reach> {
+        self.inputs
+            .iter()
+            .find(|given| &given.input == input)
+            .map(|given| &given.reach)
+    }
+}
+
+/// A place where an undetermined verdict's cause can start (PRD 5.3, leaf
+/// γ₂ #11837), named below the problem's instance as the relation names
+/// everything.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Place {
+    /// A named member: its value, and whether it is present.
+    Member(PathName),
+    /// An element of the list collection named, read by index, whichever
+    /// index: the relation answers through the collection's count and
+    /// presence.
+    Element(PathName),
+    /// A constraint's own operation (a division by zero): the instance's
+    /// own `/constraint[k]`, or its braces' `/braces/constraint[k]`.
+    Constraint(ConstraintName),
+    /// An unknown with no name of its own, at its site.
+    Auto(AutoSite),
+}
+
+/// A place where a gap can start, and the unknowns and inputs of the
+/// problem that can affect it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PlaceRelation {
+    pub place: Place,
+    pub affected_by: Affectors,
+}
+
+/// Unknowns of the problem that share a link, directly or through others
+/// of the group: a constraint that counts for both, own, one level below or
+/// inside an instance both reach, a term of one of the problem's
+/// objectives, or a tie class of an instance below's inputs.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UnknownGroup {
+    /// Its unknowns, in the problem's order.
+    pub unknowns: Vec<UnknownName>,
+    /// Those of its unknowns whose presence, a guard each is listed under
+    /// or given under, another unknown of the group can affect: such a
+    /// group answers "not built yet" at first (PRD 5.3, 5.12).
+    pub marked: Vec<UnknownName>,
+}
+
+/// An unknown of the problem and what it can affect.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UnknownAffects {
+    pub unknown: UnknownName,
+    pub reach: Reach,
+}
+
+/// An input of the instance and what it can affect.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct InputAffects {
+    pub input: Input,
+    pub reach: Reach,
+}
+
+/// What an instance is given from outside it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Input {
+    /// The parameter its declarer wrote an argument for, or it was made
+    /// with. One given under a guard is an unknown of the problem too,
+    /// while the guard is false.
+    Parameter(PathName),
+    /// A name of the scope that wrote its braces, which they read.
+    Writer(PathName),
+}
+
+/// What one unknown or input can affect: the constraints that count for it,
+/// the instance's own and those one level below, and each instance below
+/// that it reaches.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct Reach {
+    /// The constraints it can affect: the instance's own, then those
+    /// written in its braces, each ascending, then, for each instance below
+    /// it reaches through inputs, that instance's own and its braces'. Those
+    /// of an instance reached whole are not named: every one counts.
+    pub constraints: Vec<ConstraintName>,
+    /// Each instance one level below that it reaches, in table order.
+    pub below: Vec<BelowReach>,
+}
+
+/// An instance below, by typed steps below the problem's instance, and how
+/// it is reached.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BelowReach {
+    /// A sub `[.d]`, a keyed entry `[.xs, ["k"]]`, a connector
+    /// `[/connect[k]]`, a made instance `[.d, /made[c]]`; or a member
+    /// `[.m]`, for every instance at or below it, reached whole.
+    pub steps: Vec<PathStep>,
+    pub reached: Reached,
+}
+
+/// How an instance below is reached.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Reached {
+    /// Through whether it exists, or in a way the source does not show:
+    /// every constraint inside it counts.
+    Whole,
+    /// Through the arguments of these of its parameters; a reader follows
+    /// them through that instance's own problem.
+    Inputs(Vec<PathName>),
+}
+
+/// One objective of the problem.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ObjectiveRelation {
+    /// Its terms, in written order (specification 2.6), each with what can
+    /// affect it.
+    pub terms: Vec<TermRelation>,
+    /// What can reach it otherwise than through the answer of another solve
+    /// (specification 1, "Reads directly").
+    pub reads_directly: Affectors,
+}
+
+/// One term of an objective.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TermRelation {
+    pub affected_by: Affectors,
+}
+
+/// The unknowns and inputs of the problem that can affect something, the
+/// unknowns in the problem's order.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct Affectors {
+    pub unknowns: Vec<UnknownName>,
+    pub inputs: Vec<Input>,
+}
+
+/// A value the instance writes that another instance reads, and the
+/// unknowns it reads.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ArgumentRelation {
+    pub read: ArgumentRead,
+    /// The problem's own unknowns it reads directly, in the problem's
+    /// order.
+    pub own: Vec<UnknownName>,
+    /// Each instance one level below whose unknowns it reads, or into which
+    /// it reads deeper.
+    pub below: Vec<UnknownsBelow>,
+}
+
+/// What an instance writes that another instance reads.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ArgumentRead {
+    /// The argument for `parameter` of the instance at `steps` below: a
+    /// sub's, a keyed entry's, a connector's or a made instance's.
+    Argument {
+        steps: Vec<PathStep>,
+        parameter: PathName,
+    },
+    /// The instance's name `name`, which a constraint of the braces written
+    /// for the instance at `steps` below reads.
+    Writer {
+        steps: Vec<PathStep>,
+        name: PathName,
+    },
+}
+
+/// The unknowns of one instance below that a read reaches.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UnknownsBelow {
+    /// The instance, by typed steps below the problem's instance.
+    pub steps: Vec<PathStep>,
+    /// The unknowns it reads there, each named below the problem's
+    /// instance.
+    pub unknowns: Vec<UnknownName>,
+    /// The members of that instance holding instances further down that the
+    /// read goes into; a reader follows them through that instance's own
+    /// problem.
+    pub through: Vec<PathName>,
+}

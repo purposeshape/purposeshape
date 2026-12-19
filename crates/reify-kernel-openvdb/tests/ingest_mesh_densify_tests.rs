@@ -1,4 +1,4 @@
-//! Tests for `GeometryKernel::ingest_mesh` override and
+//! Tests for `MeshIngest::ingest_mesh` override and
 //! `OpenVdbKernel::densify_grid_to_sampled` on the real OpenVDB kernel.
 
 // ---------------------------------------------------------------------------
@@ -17,7 +17,7 @@ fn box_2mm() -> reify_ir::Mesh {
 // ingest_mesh tests
 // ---------------------------------------------------------------------------
 
-/// `GeometryKernel::ingest_mesh` with a valid closed box mesh must:
+/// `MeshIngest::ingest_mesh` with a valid closed box mesh must:
 /// - return `Ok(handle)` with a non-INVALID id,
 /// - set `handle.repr = None` (Voxel kernel — no BRep sub-shape),
 /// - register active voxels (`active_voxel_count(handle.id) > 0`).
@@ -26,7 +26,7 @@ fn box_2mm() -> reify_ir::Mesh {
 /// Mesh inputs"))`, so the `Ok(handle)` assertion fails.
 #[test]
 fn ingest_mesh_valid_box_returns_handle_with_no_repr_and_active_voxels() {
-    use reify_ir::{GeometryHandleId, GeometryKernel};
+    use reify_ir::{GeometryHandleId, MeshIngest};
     use reify_kernel_openvdb::OpenVdbKernel;
 
     let mesh = box_2mm();
@@ -58,7 +58,7 @@ fn ingest_mesh_valid_box_returns_handle_with_no_repr_and_active_voxels() {
 /// `None` for an empty mesh.
 #[test]
 fn ingest_mesh_empty_mesh_returns_operation_failed() {
-    use reify_ir::{GeometryError, GeometryKernel, Mesh};
+    use reify_ir::{GeometryError, Mesh, MeshIngest};
     use reify_kernel_openvdb::OpenVdbKernel;
 
     let mesh = Mesh { vertices: vec![], indices: vec![], normals: None };
@@ -76,7 +76,7 @@ fn ingest_mesh_empty_mesh_returns_operation_failed() {
 /// that `honest_floor` would emit if called directly on the malformed mesh.
 #[test]
 fn ingest_mesh_non_multiple_of_3_vertices_returns_layout_error() {
-    use reify_ir::{GeometryError, GeometryKernel, Mesh};
+    use reify_ir::{GeometryError, Mesh, MeshIngest};
     use reify_kernel_openvdb::OpenVdbKernel;
 
     // 10 floats — not divisible by 3 (malformed flat xyz buffer).
@@ -117,7 +117,7 @@ fn ingest_mesh_non_multiple_of_3_vertices_returns_layout_error() {
 #[test]
 fn densify_grid_to_sampled_from_ingested_box_mesh() {
     use reify_expr::interp::{InterpolationMethod, interpolate_3d};
-    use reify_ir::{GeometryHandleId, GeometryKernel, QueryError, SampledGridKind};
+    use reify_ir::{GeometryHandleId, MeshIngest, QueryError, SampledGridKind, Voxelization};
     use reify_kernel_openvdb::OpenVdbKernel;
 
     let mesh = box_2mm();
@@ -206,7 +206,7 @@ fn densify_grid_to_sampled_from_ingested_box_mesh() {
 ///   trait object — ensures the override, not the default, is dispatched.
 #[test]
 fn densify_grid_to_sampled_via_trait_object() {
-    use reify_ir::{GeometryHandleId, GeometryKernel, QueryError, SampledGridKind};
+    use reify_ir::{GeometryHandleId, GeometryKernel, MeshIngest, QueryError, SampledGridKind};
     use reify_kernel_openvdb::OpenVdbKernel;
 
     let mesh = box_2mm();
@@ -217,8 +217,7 @@ fn densify_grid_to_sampled_via_trait_object() {
 
     // Call through a trait object — this is the path δ uses.
     let k: &mut dyn GeometryKernel = &mut kernel;
-    let field = k
-        .densify_grid_to_sampled(handle.id)
+    let field = reify_ir::kernel_calls::densify_grid_to_sampled(k, handle.id)
         .expect("densify_grid_to_sampled must succeed through a trait object");
 
     assert_eq!(
@@ -233,7 +232,7 @@ fn densify_grid_to_sampled_via_trait_object() {
     );
 
     // Invalid handle through the same trait object path.
-    let bad = k.densify_grid_to_sampled(GeometryHandleId(999_999));
+    let bad = reify_ir::kernel_calls::densify_grid_to_sampled(k, GeometryHandleId(999_999));
     assert!(
         matches!(bad, Err(QueryError::InvalidHandle(_))),
         "densify_grid_to_sampled with unknown handle via trait object must return \

@@ -1,0 +1,312 @@
+//! What each source of an instance can affect (PRD 5.3, leaf γ₁ #11836;
+//! specification 1, "Affect" and "Counts"): for each source a member table
+//! holds, the table's own constraints it can affect, and each instance one
+//! level below the table's instance that it reaches, with the inputs it
+//! reaches there and that instance's own constraints those inputs can
+//! affect, or reached whole. Built by the pass of [`crate::can_affect`] from
+//! source alone, never a value. The relation is compositional: a reader
+//! goes deeper through each instance's own relation, so a collection or a
+//! recursive definition stays finite.
+//!
+//! Where the pass cannot tell, the constraint counts: a constraint with no
+//! unit is affected by every source of its table, and an instance whose
+//! existence a source can affect (a guard, a count), or which a unit makes
+//! through what the pass does not see into (a function value, a lambda, a
+//! branch choosing between instances), is reached whole.
+
+use std::cmp::Ordering;
+
+use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathName, PathStep};
+
+use crate::located_term::Term;
+use crate::names::Names;
+
+/// What the sources of one member table can affect. A definition's table
+/// and a sub's or a keyed entry's braces carry their own; a group's branch
+/// carries none, since its members are counted in the table holding the
+/// group.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct TableAffects {
+    /// Each source of the table, in the order the table's walk first meets
+    /// it, with what it can affect; a source that can affect nothing is
+    /// listed too.
+    pub sources: Vec<SourceAffects>,
+    /// Each instance one level below whose definition the pass knows, with
+    /// the tie classes of its inputs, a class of one included: each input
+    /// some link inside it, at any depth, can be affected by, with those it
+    /// shares a group with. Two sources reaching inputs of one class share a
+    /// link (specification 1, "Group"), though no constraint of that
+    /// instance's own may count for both. A definition's table only.
+    pub below_ties: Vec<BelowTies>,
+    /// Each objective of the table, in table order.
+    pub objectives: Vec<ObjectiveAffects>,
+    /// Each guard of the table, its braces' guarded arguments' included, by
+    /// ascending number.
+    pub guards: Vec<GuardAffects>,
+    /// What each argument the table writes, and each name of the instance a
+    /// constraint of the braces it writes reads, reads of unknowns (PRD 5.3,
+    /// for the report of a loop). A definition's table only.
+    pub arguments: Vec<ArgumentReads>,
+    /// Each place where an undetermined verdict's cause can start, with the
+    /// sources that can affect it (leaf γ₂ #11837, [`crate::gap_places`]):
+    /// a definition's table lists its named members, its list collections'
+    /// elements, its constraints and its `auto` sites; a braces table its
+    /// constraints alone.
+    pub places: Vec<PlaceAffects>,
+    /// Each instance one level below the table's instance, by typed steps
+    /// as [`BelowReach::steps`] names it, in table order, each once, whether
+    /// or not a source reaches it, so that a reader can visit every one
+    /// below an instance reached whole (leaf γ₂ #11837). A definition's
+    /// table only.
+    pub instances_below: Vec<Vec<PathStep>>,
+}
+
+impl TableAffects {
+    /// What `source` can affect, where the table holds it.
+    pub fn of(&self, source: &Source) -> Option<&Reach> {
+        self.sources
+            .iter()
+            .find(|held| &held.source == source)
+            .map(|held| &held.reach)
+    }
+
+    /// The sources that can affect the guard numbered `index`.
+    pub fn guard(&self, index: u64) -> Option<&[Source]> {
+        self.guards
+            .iter()
+            .find(|guard| guard.index == index)
+            .map(|guard| guard.sources.as_slice())
+    }
+}
+
+/// A place where an undetermined verdict's cause can start, and the
+/// sources that can affect it, in the table's order of sources.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PlaceAffects {
+    pub place: GapPlace,
+    pub sources: Vec<Source>,
+}
+
+/// Where an undetermined verdict's cause can start, in a table's terms.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum GapPlace {
+    /// A named member: its value, and whether it is present.
+    Member(PathName),
+    /// An element of the list collection `name` read by index, whichever
+    /// index: whether it exists.
+    Element(PathName),
+    /// The own operation of the constraint numbered `k` among the table's
+    /// constraints (a braces table's: among its braces').
+    Constraint(u64),
+    /// An unknown with no name of its own, at its site.
+    Auto(AutoSite),
+}
+
+/// The tie classes of the inputs of one instance below.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BelowTies {
+    /// The instance, by typed steps below the table's instance, as
+    /// [`BelowReach::steps`] names it.
+    pub steps: Vec<PathStep>,
+    /// Its classes, each ordered by name, ordered by their first name.
+    pub classes: Vec<Names>,
+}
+
+/// One objective, split into its terms (specification 2.6).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ObjectiveAffects {
+    /// Its terms, in written order, each with what can affect it.
+    pub terms: Vec<TermAffects>,
+    /// The sources whose value can reach the objective without passing
+    /// through another unknown that some solve decides: through `let`s,
+    /// parameters and arguments, an instance below's parameter or `pub
+    /// let`, a named function's body, and a guard or a count the objective
+    /// is under (specification 1, "Reads directly"); unknowns and inputs
+    /// alike, so that an owner reads it directly through what it gives.
+    pub reads_directly: Vec<Source>,
+}
+
+/// One term of an objective, and the sources that can affect it, by any
+/// route.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TermAffects {
+    pub term: Term,
+    pub sources: Vec<Source>,
+}
+
+/// One guard: a member's or a group's `where`, or a guarded argument's in
+/// braces, by its number in the table's sequence of guards.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GuardAffects {
+    pub index: u64,
+    pub sources: Vec<Source>,
+}
+
+/// A value the table writes for an instance below, or one of its names that
+/// braces it writes read, and the unknowns it reads.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ArgumentReads {
+    pub read: WrittenValue,
+    /// The unknowns of the table's own instance it reads directly, in the
+    /// table's order of sources.
+    pub own: Vec<Source>,
+    /// Each instance one level below whose unknowns it reads, or into which
+    /// it reads deeper, in the order first met.
+    pub below: Vec<UnknownsRead>,
+}
+
+/// What a table writes that another instance reads.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum WrittenValue {
+    /// The argument for `parameter` of the instance at `steps` below: a
+    /// sub's, a keyed entry's, a connector's, or a made instance's.
+    Argument {
+        steps: Vec<PathStep>,
+        parameter: PathName,
+    },
+    /// The name `name` of the table's instance, which a constraint of the
+    /// braces written for the instance at `steps` below reads.
+    Writer {
+        steps: Vec<PathStep>,
+        name: PathName,
+    },
+}
+
+/// The unknowns of one instance below that a read reaches.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UnknownsRead {
+    /// The instance, by typed steps below the table's instance.
+    pub steps: Vec<PathStep>,
+    /// Its unknowns it reads directly, in that instance's terms.
+    pub unknowns: Vec<Source>,
+    /// The members of that instance holding instances further down that the
+    /// read goes into: a reader follows them through that instance's own
+    /// relation.
+    pub through: Vec<PathName>,
+}
+
+/// One source of a table and what it can affect.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SourceAffects {
+    pub source: Source,
+    pub reach: Reach,
+}
+
+/// Where a value can come into the table's instance that the source does
+/// not fix: an unknown of the instance, an input a writer may give, or a
+/// name of the braces' writer.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Source {
+    /// A member of the instance: a named unknown (a typed `let` or a `param`
+    /// written `auto`), or a parameter, whose argument a writer may give.
+    Member(PathName),
+    /// An unknown with no name of its own, at its rule-F site below the
+    /// instance that wrote it: an `auto` written as an argument of a sub, a
+    /// keyed entry or a connector, a sub's placement written `at auto`, or a
+    /// constructor call's `auto` that rule F anchors.
+    Auto(AutoSite),
+    /// A name of the scope that wrote the braces the table is written in,
+    /// read through `self`; only a braces table holds one.
+    Writer(PathName),
+}
+
+/// Sources are ordered by their structure: a member, then an `auto`, then a
+/// writer's name; names by their text; an `auto` by its anchor, then its
+/// segments in turn. The pass lists sources its table's order does not hold
+/// in this order, so what it records never depends on how a source prints.
+impl Ord for Source {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let rank = |source: &Source| match source {
+            Source::Member(_) => 0,
+            Source::Auto(_) => 1,
+            Source::Writer(_) => 2,
+        };
+        match (self, other) {
+            (Source::Member(a), Source::Member(b)) | (Source::Writer(a), Source::Writer(b)) => {
+                a.as_str().cmp(b.as_str())
+            }
+            (Source::Auto(a), Source::Auto(b)) => site_order(a, b),
+            _ => rank(self).cmp(&rank(other)),
+        }
+    }
+}
+
+impl PartialOrd for Source {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Two `auto` sites by their anchor, then their segments in turn.
+fn site_order(a: &AutoSite, b: &AutoSite) -> Ordering {
+    fn anchor(site: &AutoSite) -> (u8, &str, Option<&str>, u64) {
+        match site.anchor() {
+            AutoAnchor::Member { name, key } => {
+                (0, name.as_str(), key.as_ref().map(|key| key.as_str()), 0)
+            }
+            AutoAnchor::Connect(index) => (1, "", None, *index),
+        }
+    }
+    fn segment(segment: &AutoSiteSegment) -> (u8, &str, Option<&CallChain>) {
+        match segment {
+            AutoSiteSegment::Argument(name) => (0, name.as_str(), None),
+            AutoSiteSegment::Chain(chain) => (1, "", Some(chain)),
+            AutoSiteSegment::Placement => (2, "", None),
+        }
+    }
+    anchor(a).cmp(&anchor(b)).then_with(|| {
+        a.segments()
+            .iter()
+            .map(segment)
+            .cmp(b.segments().iter().map(segment))
+    })
+}
+
+/// What one source can affect.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct Reach {
+    /// The table's own constraints it can affect, by their number among the
+    /// instance's constraints (a braces table's: among its braces'),
+    /// ascending.
+    pub constraints: Vec<u64>,
+    /// Each instance one level below the table's instance that it reaches,
+    /// in table order.
+    pub below: Vec<BelowReach>,
+}
+
+/// An instance one level below, and how a source reaches it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BelowReach {
+    /// The typed steps below the table's instance: a sub `[d]`, a keyed
+    /// entry `[xs, ["k"]]`, a connector `[connect[k]]`, a made instance
+    /// `[d, made[c]]`; or a member `[m]`, whole, for every instance at or
+    /// below it (a list collection's elements, the instances a unit makes
+    /// through what the pass does not see into). Several steps, so that a
+    /// claim followed down a path (leaf ψ₄, #12087) can name a deeper one.
+    pub steps: Vec<PathStep>,
+    pub reached: Reached,
+}
+
+/// How a source reaches an instance below.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Reached {
+    /// It can affect whether the instance exists, or what it is given in a
+    /// way the pass cannot tell: every constraint inside it counts.
+    Whole,
+    /// It can affect what the instance's inputs are given.
+    Inputs(InputsReached),
+}
+
+/// The inputs of an instance below that a source reaches, and what they
+/// reach of the instance's own constraints.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct InputsReached {
+    /// The instance's parameters whose arguments it can affect.
+    pub inputs: Names,
+    /// The instance's own constraints those inputs can affect, by their
+    /// number among its constraints, ascending.
+    pub constraints: Vec<u64>,
+    /// The constraints written in the instance's braces it can affect, by
+    /// their number among the braces', ascending.
+    pub braces_constraints: Vec<u64>,
+}

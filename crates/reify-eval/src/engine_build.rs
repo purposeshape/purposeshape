@@ -146,7 +146,7 @@ fn conversion_source_key<'a, V>(
 /// diagnostic scan.
 ///
 /// Called from the `'convert:` loop below immediately after a successful
-/// `target_kernel.ingest_mesh(&mesh)`, forwarding `{source_kernel_id, pid}`
+/// `kernel_calls::ingest_mesh(target_kernel.as_mut(), &mesh)`, forwarding `{source_kernel_id, pid}`
 /// (the pre-conversion parent handle, seeded by [`record_solid_attribute`]
 /// at the engine seed site) onto `{target_kernel_id, handle.id}` (the fresh
 /// ingested handle). This is what lets
@@ -8491,15 +8491,15 @@ impl Engine {
                                     // per-parent loop since it does not depend on
                                     // `pid`.
                                     let options_hash = if from_marching_cubes {
-                                        source_key.and_then(|key| kernels.get(key)).map_or(
-                                            NO_OPTIONS,
-                                            |src| {
-                                                src.surface_options_content_hash(
+                                        source_key
+                                            .and_then(|key| kernels.get(key))
+                                            .and_then(|src| src.voxel_surfacing())
+                                            .map_or(NO_OPTIONS, |s| {
+                                                s.surface_options_content_hash(
                                                     surface_iso_level,
                                                     surface_adaptive,
                                                 )
-                                            },
-                                        )
+                                            })
                                     } else {
                                         NO_OPTIONS
                                     };
@@ -8629,7 +8629,8 @@ impl Engine {
                                         let mesh = match mesh_source {
                                             Some(src) => {
                                                 let produced = if from_marching_cubes {
-                                                    src.realize_mesh_from_voxel(
+                                                    kernel_calls::realize_mesh_from_voxel(
+                                                        src.as_ref(),
                                                         pid,
                                                         surface_iso_level,
                                                         surface_adaptive,
@@ -8728,9 +8729,12 @@ impl Engine {
                                         let ingested = if from_marching_cubes
                                             && matches!(geom_op, GeometryOp::Surface { .. })
                                         {
-                                            target_kernel.register_mesh_handle(&mesh)
+                                            kernel_calls::register_mesh_handle(
+                                                target_kernel.as_mut(),
+                                                &mesh,
+                                            )
                                         } else {
-                                            target_kernel.ingest_mesh(&mesh)
+                                            kernel_calls::ingest_mesh(target_kernel.as_mut(), &mesh)
                                         };
                                         match ingested {
                                             Ok(handle) => {
@@ -9543,7 +9547,7 @@ impl Engine {
                     match kernels.get(KernelId::Gmsh.as_registry_name()) {
                         Some(gmsh) => {
                             let stash_vm = mesh.clone();
-                            match gmsh.store_volume_mesh(mesh) {
+                            match kernel_calls::store_volume_mesh(gmsh.as_ref(), mesh) {
                                 Ok(id) => {
                                     volume_mesh = Some(MeshedVolume::push_gmsh_terminal(
                                         step_handles,
@@ -9690,7 +9694,8 @@ impl Engine {
                             // (boundary None) — honest degradation.
                             let mut stored = false;
                             if let Some((anchors, match_tol)) = &attributed {
-                                match gmsh.mesh_surface_to_volume_attributed(
+                                match kernel_calls::mesh_surface_to_volume_attributed(
+                                    gmsh.as_ref(),
                                     &surface,
                                     ElementOrderTag::P1,
                                     anchors,
@@ -9700,7 +9705,7 @@ impl Engine {
                                         // Task 4744 β step-20: clone for the
                                         // source-bundle stash (store consumes vm).
                                         let stash_vm = vm.clone();
-                                        match gmsh.store_volume_mesh(vm) {
+                                        match kernel_calls::store_volume_mesh(gmsh.as_ref(), vm) {
                                         Ok(id) => {
                                             volume_mesh = Some(MeshedVolume::push_gmsh_terminal(
                                                 step_handles,
@@ -9754,14 +9759,20 @@ impl Engine {
                                 |_params, _mesh| {
                                     unreachable!("sweep_step unreachable: force_tet=true")
                                 },
-                                || gmsh.mesh_surface_to_volume(&surface, ElementOrderTag::P1),
+                                || {
+                                    kernel_calls::mesh_surface_to_volume(
+                                        gmsh.as_ref(),
+                                        &surface,
+                                        ElementOrderTag::P1,
+                                    )
+                                },
                             );
                             match outcome {
                                 Ok(VolumeMeshOutcome::Tet(vm)) => {
                                     // Task 4744 β step-20: clone for the
                                     // source-bundle stash (store consumes vm).
                                     let stash_vm = vm.clone();
-                                    match gmsh.store_volume_mesh(vm) {
+                                    match kernel_calls::store_volume_mesh(gmsh.as_ref(), vm) {
                                         Ok(id) => {
                                             volume_mesh = Some(MeshedVolume::push_gmsh_terminal(
                                                 step_handles,
@@ -9861,7 +9872,8 @@ impl Engine {
                 };
                 if let Some(surface) = surface {
                     match kernels.get_mut(KernelId::OpenVdb.as_registry_name()) {
-                        Some(openvdb) => match openvdb.ingest_mesh(&surface) {
+                        Some(openvdb) => match kernel_calls::ingest_mesh(openvdb.as_mut(), &surface)
+                        {
                             Ok(handle) => {
                                 step_handles.push(KernelHandle {
                                     kernel: KernelId::OpenVdb,

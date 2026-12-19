@@ -12,7 +12,8 @@ mod common;
 mod pdoccover_fabrication {
     mod tests {
         use crate::common::pdoccover_tree::{
-            FIX_CENSUS, FIX_RI, FIX_STDLIB_CHUNK, finding_category, finding_name,
+            FIX_CENSUS, FIX_GEOMETRY_CENSUS, FIX_RI, FIX_STDLIB_CHUNK, finding_category,
+            finding_name,
         };
         use reify_audit::test_support::RepoFixture;
         use reify_audit::{EvidenceRef, Severity};
@@ -489,6 +490,62 @@ let x = offset_surface(s, 1mm)
                 "the finding must report the FIRST occurrence, so the reported line is \
                  stable as later mentions come and go; got {:?}",
                 findings[0].summary()
+            );
+        }
+
+        // ─────────────────────────────────────────────────────────────────────────────
+        // geometry-on-the-core β (#12294): reify-builtins sources are evidence
+        // ─────────────────────────────────────────────────────────────────────────────
+
+        /// A chunk claiming `frobnicate_solid(..)`.
+        const FROBNICATE_CHUNK: &str = "\
+# Stdlib
+
+- `extrude(profile, height)` — real.
+- `frobnicate_solid(w)` — real only if a source evidences it.
+";
+
+        /// The fabrication verdict on `frobnicate_solid` when its only source evidence
+        /// is a quoted literal in `evidence_path`.
+        fn frobnicate_fabricated_with_evidence_in(evidence_path: &str) -> bool {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut fx = RepoFixture::new(dir.path());
+            fx.write(
+                FIX_CENSUS,
+                "pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[\n    \"extrude\",\n];\n",
+            );
+            fx.write(
+                evidence_path,
+                "pub fn evidence() -> &'static str {\n    \"frobnicate_solid\"\n}\n",
+            );
+            fx.write(FIX_STDLIB_CHUNK, FROBNICATE_CHUNK);
+
+            let findings = fx.run(reify_audit::pdoccover::check);
+            findings.iter().any(|f| {
+                finding_category(f) == "fabricated-name" && finding_name(f) == "frobnicate_solid"
+            })
+        }
+
+        /// The geometry names file, and any other reify-builtins source, evidences
+        /// that a name exists.
+        #[test]
+        fn a_reify_builtins_source_is_existence_evidence() {
+            for path in [FIX_GEOMETRY_CENSUS, "crates/reify-builtins/src/registry.rs"] {
+                assert!(
+                    !frobnicate_fabricated_with_evidence_in(path),
+                    "a quoted name in {path} must evidence that the name exists"
+                );
+            }
+        }
+
+        /// reify-builtins' tests are not evidence: tests name things never built.
+        #[test]
+        fn a_reify_builtins_test_is_not_existence_evidence() {
+            assert!(
+                frobnicate_fabricated_with_evidence_in(
+                    "crates/reify-builtins/tests/dag_invariant.rs"
+                ),
+                "a quoted name in a reify-builtins test must not evidence the name"
             );
         }
     }

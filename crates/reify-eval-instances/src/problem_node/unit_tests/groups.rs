@@ -1,0 +1,228 @@
+//! The groups a problem's relation carries, and the presence mark (PRD
+//! solve-on-the-core 5.3 item 3; specification 1, "Group", "Link"): the
+//! unknowns that share a link, with every guard and count taken as
+//! "present if", fall into one group; an unknown whose presence another
+//! unknown of its own group can affect is marked.
+
+use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, PathStep};
+
+use super::models::{frames, name, root_problem};
+use crate::affect::ProblemRelation;
+use crate::constraint_name::UnknownName;
+use crate::step_map;
+use crate::test_support::{compiled, in_entry};
+
+fn member(text: &str) -> UnknownName {
+    UnknownName::below_owner(vec![step_map::member(&name(text))])
+}
+
+/// The `auto` written for the parameter `parameter` of the sub `sub`.
+fn argument_auto(sub: &str, parameter: &str) -> UnknownName {
+    let site = AutoSite::new(
+        AutoAnchor::Member {
+            name: name(sub),
+            key: None,
+        },
+        vec![AutoSiteSegment::Argument(name(parameter))],
+    )
+    .expect("one segment");
+    UnknownName::below_owner(vec![step_map::auto(&site)])
+}
+
+/// The relation's groups, each its unknowns.
+fn groups(relation: &ProblemRelation) -> Vec<Vec<UnknownName>> {
+    relation
+        .groups
+        .iter()
+        .map(|group| group.unknowns.clone())
+        .collect()
+}
+
+fn groups_of(source: &str, definition: &str) -> Vec<Vec<UnknownName>> {
+    groups(&root_problem(source, definition).relation)
+}
+
+/// solve-objectives/objective-term-links-only-what-it-reads: a sum's terms,
+/// through a `let` too, two objectives, and a constant factor distributed
+/// over a sum each tie one unknown, so `rail` and `post` are apart; a
+/// product is one term, which ties them.
+#[test]
+fn an_objective_groups_only_the_unknowns_one_of_its_terms_ties() {
+    let source = frames();
+    for definition in ["Frame", "FrameLet", "FrameTwo", "FrameScaled"] {
+        assert_eq!(
+            groups_of(&source, definition),
+            [vec![member("rail")], vec![member("post")]],
+            "{definition}"
+        );
+    }
+    assert_eq!(
+        groups_of(&source, "FrameProd"),
+        [vec![member("rail"), member("post")]]
+    );
+}
+
+/// solve-left-out/left-out-constraint-still-ties: `load / (a * b) <=
+/// 200MPa` counts for both, so `a` and `b` are one group.
+#[test]
+fn a_constraint_that_counts_for_two_unknowns_groups_them() {
+    let source = "structure def Tie {\n    param load : Force\n    let a : Length = auto\n    \
+                  let b : Length = auto\n    constraint a >= 5mm\n    constraint a <= 3mm\n    \
+                  constraint b == 7mm\n    constraint load / (a * b) <= 200MPa\n}\n";
+    assert_eq!(groups_of(source, "Tie"), [vec![member("a"), member("b")]]);
+}
+
+/// Two owner unknowns written into one child whose inner constraint reads
+/// both inputs fall in one group, one level down and two (through the
+/// child's tie class of its inputs); written into two inputs no link reads
+/// together, they stay apart.
+#[test]
+fn unknowns_a_childs_link_reads_together_are_one_group() {
+    let source = "structure def Pair { param p : Length   param q : Length = 1mm   \
+                  param c : Length = 1mm   constraint p + q <= 10mm   constraint c >= 0mm }\n\
+                  structure def Mid { param a : Length   param b : Length   \
+                  sub x : Pair { p = a   q = b } }\n\
+                  structure def OwnerP { let x : Length = auto   let y : Length = auto   \
+                  sub pr : Pair { p = x   q = y } }\n\
+                  structure def OwnerM { let u : Length = auto   let v : Length = auto   \
+                  sub m : Mid { a = u   b = v } }\n\
+                  structure def OwnerC { let x : Length = auto   let y : Length = auto   \
+                  sub pr : Pair { p = x   c = y } }\n";
+    let both = [vec![member("x"), member("y")]];
+    assert_eq!(groups_of(source, "OwnerP"), both);
+    assert_eq!(
+        groups_of(source, "OwnerM"),
+        [vec![member("u"), member("v")]],
+        "`Mid`'s own sub is called `x`, so its writer's unknowns are not"
+    );
+    assert_eq!(
+        groups_of(source, "OwnerC"),
+        [vec![member("x")], vec![member("y")]]
+    );
+}
+
+/// unknowns/guarded-sub-auto-controlled-by-owner-unknown-left-open: `x`
+/// controls the guard of the sub `b`, for which the owner writes `len =
+/// auto`; `x` reaches `b` whole, so the two are one group, and the `auto`,
+/// whose presence `x` can affect, is marked. Where the guard reads no
+/// unknown, the `auto` is alone and not marked.
+#[test]
+fn an_unknown_whose_presence_its_group_can_affect_is_marked() {
+    let source = "structure def Beam { param len : Length   constraint len >= 10mm   \
+                  constraint len <= 10mm }\n\
+                  structure def Asm {\n    let x : Length = auto\n    constraint x == 20mm\n    \
+                  sub b : Beam where x > 15mm { len = auto }\n}\n\
+                  structure def AsmOn {\n    param on : Bool = true\n    let x : Length = auto\n    \
+                  constraint x == 20mm\n    sub b : Beam where on { len = auto }\n}\n";
+    let len = argument_auto("b", "len");
+    let asm = root_problem(source, "Asm").relation;
+    assert_eq!(groups(&asm), [vec![member("x"), len.clone()]]);
+    assert_eq!(asm.groups[0].marked, std::slice::from_ref(&len));
+    let on = root_problem(source, "AsmOn").relation;
+    assert_eq!(groups(&on), [vec![member("x")], vec![len.clone()]]);
+    assert!(
+        on.groups.iter().all(|group| group.marked.is_empty()),
+        "{:#?}",
+        on.groups
+    );
+    let group = on.group_of(&len).expect("`len`'s `auto` is in a group");
+    assert_eq!(group.unknowns, [len]);
+}
+
+/// The instance layer groups a problem's unknowns by the links the second
+/// output's pass groups a definition's inputs by. Each model is written
+/// twice: with its members `let`s written `auto`, whose groups the problem
+/// of a root lists; and with them parameters, whose tie classes the pass
+/// records for an owner writing it. Both name the same groups, on the
+/// Frame family, `Tie`, and owners whose members meet one level down and
+/// two. (A parameter written `auto` would not do for the first form: the
+/// relation of a parameter already follows its own solve's group.)
+#[test]
+fn the_groups_agree_with_the_tie_classes_the_pass_records() {
+    let models = [
+        ("Frame", "rail post", "minimize rail + post"),
+        (
+            "FrameLet",
+            "rail post",
+            "let total = rail + post   minimize total",
+        ),
+        ("FrameTwo", "rail post", "minimize rail   minimize post"),
+        ("FrameProd", "rail post", "minimize rail * post"),
+        ("FrameScaled", "rail post", "minimize 2 * (rail + post)"),
+        ("Tie", "a b", "constraint load / (a * b) <= 200MPa"),
+        ("OwnerP", "x y", "sub pr : Pair { p = x   q = y }"),
+        ("OwnerC", "x y", "sub pr : Pair { p = x   c = y }"),
+        ("OwnerM", "u v", "sub m : Mid { a = u   b = v }"),
+    ];
+    let mut source = String::from(
+        "structure def Pair { param p : Length   param q : Length = 1mm   \
+         param c : Length = 1mm   constraint p + q <= 10mm   constraint c >= 0mm }\n\
+         structure def Mid { param a : Length   param b : Length   \
+         sub x : Pair { p = a   q = b } }\n",
+    );
+    for (model, members, rest) in models {
+        let forms = [
+            (model.to_owned(), "let", "auto"),
+            (format!("{model}Given"), "param", "1mm"),
+        ];
+        for (definition, keyword, written) in forms {
+            let declared: String = members
+                .split(' ')
+                .map(|member| {
+                    format!(
+                        "{keyword} {member} : Length = {written}   constraint {member} >= 1mm   "
+                    )
+                })
+                .collect();
+            source.push_str(&format!(
+                "structure def {definition} {{ param load : Force = 1N   {declared}{rest} }}\n"
+            ));
+        }
+        source.push_str(&format!(
+            "structure def {model}Owner {{ sub d : {model}Given }}\n"
+        ));
+    }
+    let definitions = compiled(&source);
+    for (model, members, _) in models {
+        let listed: Vec<&str> = members.split(' ').collect();
+        let mut grouped: Vec<Vec<String>> = groups_of(&source, model)
+            .into_iter()
+            .map(|group| {
+                group
+                    .iter()
+                    .map(|unknown| match unknown.typed().as_slice() {
+                        [PathStep::Member(member)] => member.as_str().to_owned(),
+                        other => panic!("`{model}` lists only its members: {other:?}"),
+                    })
+                    .collect()
+            })
+            .collect();
+        let owner = &definitions
+            .get(&in_entry(&format!("{model}Owner")))
+            .unwrap_or_else(|| panic!("the source defines `{model}Owner`"))
+            .members;
+        let mut classes: Vec<Vec<String>> = owner
+            .reads()
+            .affects
+            .below_ties
+            .iter()
+            .filter(|below| below.steps == [PathStep::Member(name("d"))])
+            .flat_map(|below| &below.classes)
+            .map(|class| {
+                class
+                    .iter()
+                    .map(|member| member.as_str())
+                    .filter(|member| listed.contains(member))
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|class| !class.is_empty())
+            .collect();
+        for group in grouped.iter_mut().chain(classes.iter_mut()) {
+            group.sort();
+        }
+        grouped.sort();
+        classes.sort();
+        assert_eq!(grouped, classes, "`{model}`'s groups and its tie classes");
+    }
+}

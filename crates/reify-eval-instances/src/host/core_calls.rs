@@ -77,6 +77,7 @@ use crate::cell::CellKind;
 use crate::collection::CollectionKind;
 use crate::constrained::ConstrainedKind;
 use crate::constraint::ConstraintKind;
+use crate::core_seam::Read;
 use crate::definition_table::DefinitionTableKind;
 use crate::failure::InstanceFailure;
 use crate::forall_block::ForallBlockKind;
@@ -364,12 +365,38 @@ impl OnCore {
         snapshot: &Snapshot,
         path: Path,
     ) -> Option<std::sync::Arc<T>> {
+        match self.read_at::<T>(snapshot, path) {
+            Read::Value(value) => Some(value),
+            Read::Absent | Read::PresenceUndetermined(_) | Read::Failed => None,
+        }
+    }
+
+    /// What a read of a `T` at `path` gives, taken from a final answer as
+    /// `answer` takes one: its value; absent; presence undetermined, of its
+    /// class; or failed, a value of another type and a pending answer
+    /// included.
+    ///
+    /// # Panics
+    ///
+    /// As `answer`.
+    pub(crate) fn read_at<T: reify_eval_core::Value>(
+        &mut self,
+        snapshot: &Snapshot,
+        path: Path,
+    ) -> Read<T> {
         match self.final_answer(snapshot, path) {
             Answer::Final(outcome @ Outcome::Value(_)) => match outcome.downcast::<T>() {
-                Outcome::Value(value) => Some(value),
-                Outcome::Absent | Outcome::Failure(_) => None,
+                Outcome::Value(value) => Read::Value(value),
+                Outcome::Absent | Outcome::Failure(_) => Read::Failed,
             },
-            Answer::Final(Outcome::Absent | Outcome::Failure(_)) | Answer::Pending { .. } => None,
+            Answer::Final(Outcome::Absent) => Read::Absent,
+            Answer::Final(Outcome::Failure(Failure::Described { description, .. })) => {
+                match description.read::<PresenceUndetermined>() {
+                    Some(undetermined) => Read::PresenceUndetermined(undetermined.class),
+                    None => Read::Failed,
+                }
+            }
+            Answer::Final(Outcome::Failure(_)) | Answer::Pending { .. } => Read::Failed,
             Answer::Intermediate(_) => unreachable!("`answer` takes a final or pending answer"),
         }
     }
