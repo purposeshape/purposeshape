@@ -1000,11 +1000,11 @@ pub(crate) struct PreludeRegistries<'r, 't> {
 /// 2. **The prelude fallback is load-bearing, not belt-and-braces.** Stdlib
 ///    templates live in the prelude and are deliberately NOT merged into
 ///    `CompiledModule::templates` (io-export δ / esc-4287-15), so a bare
-///    `find_template` never sees them. Task #5867: that miss left
-///    `sub_member_types` / `sub_realization_names` unpopulated while
-///    `sub_component_types` was populated — precisely the "forward-declared"
-///    shape that makes a relaying `let` lower to a `RealizationDecl` instead of
-///    a value cell, silently.
+///    `find_template` never sees them. Task #5867: that miss recorded the sub
+///    with its structure name but no member facts — precisely the
+///    "forward-declared" shape (`SubFacts::is_forward_declared`) that makes a
+///    relaying `let` lower to a `RealizationDecl` instead of a value cell,
+///    silently.
 /// 3. **The registry consulted must be UNFILTERED by `EntityKind`.** This
 ///    reads [`PreludeRegistries::sub_target`], never `ctor`: the latter is
 ///    `EntityKind::Structure`-filtered on purpose, because it drives

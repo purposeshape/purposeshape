@@ -533,7 +533,7 @@ pub(crate) fn resolve_member_path(
 /// Type the chain's innermost node — the only place this resolver looks at a
 /// non-`MemberAccess` AST form.
 ///
-/// `scope.names` is consulted BEFORE `scope.sub_component_types`: a name
+/// `scope.names` is consulted BEFORE the scope's sub records: a name
 /// registered as a value shadows a same-named sub, matching the lookup order the
 /// existing `expr.rs` identifier arm uses.
 fn root_binding(expr: &reify_ast::Expr, scope: &CompilationScope) -> Option<RootBinding> {
@@ -559,16 +559,13 @@ fn root_binding(expr: &reify_ast::Expr, scope: &CompilationScope) -> Option<Root
             receiver_path: vec![name.clone()],
         });
     }
-    scope
-        .sub_component_types
-        .get(name.as_str())
-        .map(|structure| RootBinding {
-            ty: Type::StructureRef(structure.clone()),
-            // `self.X` ≡ `X` (spec §8.6): a bare sub root names the same scoped
-            // entity the `self.`-prefixed form does.
-            scoped_entity: Some(format!("{}.{}", scope.entity_name, name)),
-            receiver_path: vec![name.clone()],
-        })
+    scope.sub_facts(name.as_str()).map(|facts| RootBinding {
+        ty: Type::StructureRef(facts.structure_name().to_owned()),
+        // `self.X` ≡ `X` (spec §8.6): a bare sub root names the same scoped
+        // entity the `self.`-prefixed form does.
+        scoped_entity: Some(format!("{}.{}", scope.entity_name, name)),
+        receiver_path: vec![name.clone()],
+    })
 }
 
 /// The PRD §7 synthesized-member table — members no `TopologyTemplate`
@@ -1264,8 +1261,8 @@ mod tests {
         members.iter().fold(root, |acc, m| ast_dot(acc, m))
     }
 
-    /// What is visible at the chain ROOT: the two maps `resolve_member_path`
-    /// consults (`names`, then `sub_component_types`) plus the `self` gate.
+    /// What is visible at the chain ROOT: what `resolve_member_path` consults
+    /// (`names`, then the scope's sub records) plus the `self` gate.
     ///
     /// A data seed rather than a `FnOnce(&mut CompilationScope<'_>)` callback:
     /// the scope borrows the template registry for a higher-ranked lifetime, and
@@ -1274,7 +1271,7 @@ mod tests {
     struct RootSeed {
         /// `scope.names`: the let-instance / param / purpose-param root family.
         names: Vec<(&'static str, Type)>,
-        /// `scope.sub_component_types`: sub_name → structure_name.
+        /// Forward-declared sub records: sub_name → structure_name.
         subs: Vec<(&'static str, &'static str)>,
         is_entity_scope: bool,
     }
@@ -1297,9 +1294,7 @@ mod tests {
             );
         }
         for (sub, structure) in seed.subs {
-            scope
-                .sub_component_types
-                .insert(sub.to_string(), structure.to_string());
+            scope.record_sub_members(sub, structure, None);
         }
         body(&scope)
     }

@@ -146,7 +146,9 @@ pub const WILDCARD_STRUCTURE_KIND: &str = reserved_names::WILDCARD_STRUCTURE_KIN
 pub use port_path::{ElementIndex, PortPath, PortRoot};
 pub use prelude_context::PreludeContext;
 #[doc(hidden)]
-pub use scope::{ArmMemberMap, AssocFnDispatchCandidate, CompilationScope, SubClusterEntry};
+pub use scope::sub_facts::{ArmMemberMap, ResolvedSub, SubClusterEntry};
+#[doc(hidden)]
+pub use scope::{AssocFnDispatchCandidate, CompilationScope};
 #[doc(hidden)]
 pub use source_unit::{
     ElementBinder, ElementStanding, SourceUnitNames, SourceUnitSpec, compile_source_unit,
@@ -159,7 +161,7 @@ pub use source_unit_tables::{
 #[doc(hidden)]
 pub use template_substitution::{substituted_template, substituted_type};
 #[doc(hidden)]
-pub use trait_contracts::{TraitContracts, assoc_fn_keys, assoc_fn_symbol};
+pub use trait_contracts::{TraitContracts, assoc_fn_symbol};
 pub use type_compat::{implicitly_converts_to, type_compatible};
 pub use types::*;
 #[doc(hidden)]
