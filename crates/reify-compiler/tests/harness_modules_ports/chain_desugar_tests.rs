@@ -707,8 +707,9 @@ structure def S {
 
 /// An element whose sub is missing from `sub_port_directions` is handed back
 /// untouched, not diagnosed here — per that map's absence contract a miss means
-/// "not resolvable at this point in the compile", which covers a typo as well
-/// as a child declared later in the module (#7374).
+/// "not resolvable at this point in the compile". Here the miss is a typo'd
+/// sub target (`Vnet`); a child merely declared later in the module is
+/// compiled first (task 6960) and no longer misses.
 ///
 /// So `compile_connection`'s pre-existing `undefined port` error is what the
 /// designer sees, and no §6.2 diagnostic is added on top of it. This pins the
@@ -718,8 +719,8 @@ fn chain_element_absent_from_sub_port_directions_passes_through() {
     let source = r#"
 trait Air { param d : Length }
 structure def S {
-    sub a = Vent()
-    sub b = Vent()
+    sub a = Vnet()
+    sub b = Vnet()
     chain a -> b
 }
 structure def Vent {
@@ -730,7 +731,11 @@ structure def Vent {
 
     let module = compile_source(source);
     let errors = errors_only(&module);
-    let messages: Vec<&str> = errors.iter().map(|d| d.message.as_str()).collect();
+    let messages: Vec<&str> = errors
+        .iter()
+        .map(|d| d.message.as_str())
+        .filter(|m| m.contains("undefined port"))
+        .collect();
     assert_eq!(
         messages,
         vec![

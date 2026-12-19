@@ -999,59 +999,49 @@ structure S {
     assert_list_of_struct_ref(x_ty, "Empty", "");
 }
 
-// ─── task-1770 step-3: fallback path — forward reference (sub_member_types returns None) ───
+// ─── task-1770 step-3: a forward-referenced collection sub lowers like a backward one ───
 
 #[test]
 fn collection_sub_fallback_forward_ref_uses_type_name() {
-    // S is declared BEFORE Bolt.  When the compiler processes S, Bolt's template has not
-    // yet been compiled, so sub_member_types.get("bolts") returns None — triggering the
-    // outer-None branch of the fallback (different from step-1's empty-BTreeMap branch).
-    // The fix should make both branches produce List(StructureRef("Bolt")), not
-    // List(StructureRef("bolts")).
-    //
-    // Assertions:
-    //   (a) cell ID : S.__list_bolts  (coarse fallback ID)
-    //   (b) type    : List(StructureRef("Bolt"))  — structure TYPE name
-    let source = r#"structure S {
-    sub bolts : List<Bolt>
-    let x = self.bolts
-}
-structure Bolt {
-    param diameter : Length = 10mm
-}"#;
-    let compiled = parse_and_compile(source);
-    let s_template = compiled
-        .templates
-        .iter()
-        .find(|t| t.name == "S")
-        .expect("S template");
+    // S is declared BEFORE Bolt. This once reached the outer-None branch of the
+    // fallback (Bolt not yet compiled, so no `sub_member_types` entry), which
+    // must name the structure TYPE, not the field. Since task 6960 the unified
+    // pass compiles a structure's local sub targets first, so the forward order
+    // takes the resolved path: `self.bolts` must lower exactly as it does with
+    // Bolt declared first — same referenced cells and type
+    // List(StructureRef("Bolt")), never List(StructureRef("bolts")).
+    const S: &str = "structure S {\n    sub bolts : List<Bolt>\n    let x = self.bolts\n}\n";
+    const BOLT: &str = "structure Bolt {\n    param diameter : Length = 10mm\n}\n";
 
-    let x_cell = s_template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == "x")
-        .expect("x value cell");
+    let lowered = |source: &str| {
+        let compiled = parse_and_compile(source);
+        let x = compiled
+            .templates
+            .iter()
+            .find(|t| t.name == "S")
+            .expect("S template")
+            .value_cells
+            .iter()
+            .find(|vc| vc.id.member == "x")
+            .expect("x value cell")
+            .default_expr
+            .clone()
+            .expect("x default_expr");
+        (x.collect_value_refs(), x.result_type)
+    };
 
-    // (a) cell ID must be S.__list_bolts (coarse fallback — Bolt was not yet compiled)
-    let expected_id = ValueCellId::new("S", "__list_bolts");
-    let x_refs = x_cell
-        .default_expr
-        .as_ref()
-        .expect("x default_expr")
-        .collect_value_refs();
-    assert!(
-        x_refs.contains(&expected_id),
-        "forward-ref fallback should reference S.__list_bolts, got: {:?}",
-        x_refs
+    let (forward_refs, forward_ty) = lowered(&format!("{S}{BOLT}"));
+    let (backward_refs, backward_ty) = lowered(&format!("{BOLT}{S}"));
+
+    assert_list_of_struct_ref(&forward_ty, "Bolt", "forward order");
+    assert_eq!(
+        forward_ty, backward_ty,
+        "self.bolts must have the same type in both declaration orders"
     );
-
-    // (b) type must be List(StructureRef("Bolt")) — the structure type name
-    let x_ty = &x_cell
-        .default_expr
-        .as_ref()
-        .expect("x default_expr")
-        .result_type;
-    assert_list_of_struct_ref(x_ty, "Bolt", "");
+    assert_eq!(
+        forward_refs, backward_refs,
+        "self.bolts must reference the same cells in both declaration orders"
+    );
 }
 
 // ─── task-1770 step-4: self/bare equivalence on the fallback path ───

@@ -2,9 +2,10 @@
 //! compiles `structure` / `occurrence` templates AND free-fn bodies (plus any
 //! param defaults `phase_fn_param_defaults` left pending) interleaved in
 //! declaration order, so each sees the authoritative output of everything
-//! declared above it. Also forwards `import` declarations into `ctx.imports`
-//! and runs the joint self-check; the remaining decl arms are passthroughs
-//! (already compiled in earlier phases).
+//! declared above it — except that an entity's local sub targets compile
+//! before it, in the order `pass_schedule` gives. Also forwards `import`
+//! declarations into `ctx.imports` and runs the joint self-check; the
+//! remaining decl arms are passthroughs (already compiled in earlier phases).
 //!
 //! ## Import warning policy (task 2226)
 //!
@@ -39,6 +40,7 @@ use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::defs_phase::build_constraint_def_registry;
 use crate::compile_builder::fields_phase::build_field_registry;
 use crate::compile_builder::functions_phase::{ResolutionTable, SourceOrderFnEnv};
+use crate::compile_builder::pass_schedule::{PassSchedule, PassStep};
 use crate::compile_builder::traits_phase::{build_trait_registry, trait_home_enum_names};
 use crate::conformance::ObligationProvenance;
 use crate::conformance::arg_conformance::{
@@ -77,9 +79,11 @@ use reify_core::overload::{type_carries_trait_object, type_carries_type_param};
 /// Run phase-11, the unified source-order pass, over `parsed.declarations`.
 ///
 /// Constructs phase-local registries (`trait_registry`, `field_registry`,
-/// `constraint_def_registry`) and dispatches each declaration, in source order,
-/// to its handler. Structure / Occurrence arms call `compile_entity` and push
-/// onto `ctx.templates`. The Function arm is the ONLY site that compiles a free
+/// `constraint_def_registry`) and dispatches each step of the
+/// [`PassSchedule`] to its handler: every non-entity declaration in source
+/// order, each structure / occurrence after its local sub targets (see
+/// `pass_schedule`). Entity steps call `compile_entity` and push onto
+/// `ctx.templates`, which is restored to declaration order after the loop. The Function arm is the ONLY site that compiles a free
 /// fn's body (and its pending defaults), against the templates built so far,
 /// then swaps the real fn into the call table for later declarations. Import
 /// arm appends to `ctx.imports` unconditionally; a "not resolved" warning is
@@ -239,32 +243,44 @@ pub(crate) fn phase_entities(
         &ctx.unit_registry,
     );
 
-    for decl in &parsed.declarations {
+    // The order the loop compiles in: entities after their local sub targets,
+    // every other declaration at its source position (`pass_schedule`). Only
+    // first definitions are scheduled.
+    let schedule = PassSchedule::build(&parsed.declarations, |name, span| {
+        ctx.is_first_entity_def(name, span)
+    });
+
+    for step in schedule.steps() {
+        let decl = match step {
+            PassStep::Entity(entity) => {
+                compile_entity_decl(
+                    entity.entity_ref(),
+                    entity.kind(),
+                    &ctx.resolution_enums,
+                    CallTable::with_pending(&resolution_functions, &pending),
+                    &trait_registry,
+                    &rctx,
+                    &field_registry,
+                    &constraint_def_registry,
+                    &ctx.unit_registry,
+                    &ambient_defaults,
+                    None, // file scope
+                    &mut ctx.pending_bound_checks,
+                    &mut ctx.pending_auto_resolutions,
+                    &mut ctx.pending_sub_override_autos,
+                    &mut ctx.pending_connect_auto_params,
+                    &mut ctx.diagnostics,
+                    &mut ctx.templates,
+                    &mut rejected_param_defaults,
+                    &prelude_registries,
+                );
+                continue;
+            }
+            PassStep::Declaration(decl) => decl,
+        };
         match decl {
-            reify_ast::Declaration::Structure(structure) => {
-                if ctx.is_first_entity_def(&structure.name, structure.span) {
-                    compile_entity_decl(
-                        EntityDefRef::from(structure),
-                        EntityKind::Structure,
-                        &ctx.resolution_enums,
-                        CallTable::with_pending(&resolution_functions, &pending),
-                        &trait_registry,
-                        &rctx,
-                        &field_registry,
-                        &constraint_def_registry,
-                        &ctx.unit_registry,
-                        &ambient_defaults,
-                        None, // file scope
-                        &mut ctx.pending_bound_checks,
-                        &mut ctx.pending_auto_resolutions,
-                        &mut ctx.pending_sub_override_autos,
-                        &mut ctx.pending_connect_auto_params,
-                        &mut ctx.diagnostics,
-                        &mut ctx.templates,
-                        &mut rejected_param_defaults,
-                        &prelude_registries,
-                    );
-                }
+            reify_ast::Declaration::Structure(_) => {
+                // Compiled by the `PassStep::Entity` arm, in `pass_schedule`'s order.
             }
             reify_ast::Declaration::Enum(_) => {
                 // Already collected by pre_pass::collect_decl_refs.
@@ -349,30 +365,8 @@ pub(crate) fn phase_entities(
             reify_ast::Declaration::Trait(_) => {
                 // Already compiled by traits_phase::phase_traits.
             }
-            reify_ast::Declaration::Occurrence(occurrence) => {
-                if ctx.is_first_entity_def(&occurrence.name, occurrence.span) {
-                    compile_entity_decl(
-                        EntityDefRef::from(occurrence),
-                        EntityKind::Occurrence,
-                        &ctx.resolution_enums,
-                        CallTable::with_pending(&resolution_functions, &pending),
-                        &trait_registry,
-                        &rctx,
-                        &field_registry,
-                        &constraint_def_registry,
-                        &ctx.unit_registry,
-                        &ambient_defaults,
-                        None, // file scope
-                        &mut ctx.pending_bound_checks,
-                        &mut ctx.pending_auto_resolutions,
-                        &mut ctx.pending_sub_override_autos,
-                        &mut ctx.pending_connect_auto_params,
-                        &mut ctx.diagnostics,
-                        &mut ctx.templates,
-                        &mut rejected_param_defaults,
-                        &prelude_registries,
-                    );
-                }
+            reify_ast::Declaration::Occurrence(_) => {
+                // Compiled by the `PassStep::Entity` arm, in `pass_schedule`'s order.
             }
             reify_ast::Declaration::Field(_) => {
                 // Already compiled by fields_phase::phase_fields.
@@ -454,6 +448,10 @@ pub(crate) fn phase_entities(
             }
         }
     }
+
+    // `CompiledModule::templates` lists templates in declaration order,
+    // whatever order the schedule compiled them in.
+    schedule.restore_declaration_order(&mut ctx.templates);
 
     // ── Unified-pass epilogue (task 5494) ──
     //

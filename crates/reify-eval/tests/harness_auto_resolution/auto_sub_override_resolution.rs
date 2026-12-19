@@ -45,10 +45,10 @@
 //! 25 mm correctly.
 
 use reify_constraints::{DimensionalSolver, SimpleConstraintChecker};
-use reify_core::{DiagnosticCode, Severity, ValueCellId};
+use reify_core::{Severity, ValueCellId};
 use reify_eval::Engine;
 use reify_ir::{DeterminacyState, Value};
-use reify_test_support::{parse_and_compile_with_stdlib, scalar_si};
+use reify_test_support::{compile_source_with_stdlib, parse_and_compile_with_stdlib, scalar_si};
 
 // ── Shared fixtures ───────────────────────────────────────────────────────────
 
@@ -560,37 +560,21 @@ structure Bearing { param bore : Length = 5mm }
     );
 }
 
-// ── Test (g): S2 — dangling forward-declared member emits ConstraintIndeterminate ─
+// ── Test (g): S2 — dangling member of a forward-declared child is a compile error ─
 
-/// (g) A constraint referencing a non-existent member of a forward-declared child
-/// (member NOT in param_overrides) must surface a `ConstraintIndeterminate`
-/// warning rather than failing silently.
+/// (g) A constraint referencing a non-existent member of a child declared AFTER
+/// its parent (member NOT in param_overrides) is a compile-time error.
 ///
-/// When `b` is forward-declared, `try_resolve_cross_sub_geometry_value_ref`
-/// emits a `ValueCellRef` for any member access on `b` — including members that
-/// do not exist in the child (there is no member-existence check at compile time
-/// for the forward-declared branch).  At check time the backing cell is absent,
-/// so `reify_expr::eval_expr` returns `Value::Undef` via `get_or_undef`, and
-/// `SimpleConstraintChecker` emits a `ConstraintIndeterminate` warning
-/// (`"constraint <id> indeterminate: undefined inputs"`).
-///
-/// Note: `engine.check()` is used instead of `engine.eval()` because
-/// `ConstraintIndeterminate` is emitted by `SimpleConstraintChecker` during the
-/// post-solve constraint-check pass (`check_constraints_against_templates`),
-/// which `eval()` alone does not invoke.  `check()` calls `eval()` + the
-/// post-solve pass, so it surfaces the diagnostic correctly.
-///
-/// Note: this is a deliberate downgrade from the legacy hard
-/// `"unresolvable GeomRef::Sub"` error.  A future design follow-up could
-/// promote the warning to an error after the post-pass can distinguish
-/// forward-declared members vs genuinely absent ones.
-///
-/// Expected GREEN on arrival — `check()` already emits the diagnostic via
-/// `SimpleConstraintChecker`; this test closes the reviewer's "verify eval
-/// emits a diagnostic" item (task 4123 S2) and guards against future silent
-/// regressions.
+/// The unified pass compiles a structure's local sub targets before it
+/// (`compile_builder/pass_schedule.rs`, task 6960), so `Bearing` is compiled
+/// when `A`'s sub pre-pass runs and `self.b.nonexistent` takes the ordinary
+/// member-existence check, exactly as it does when `Bearing` is declared first.
+/// Before that, the forward-declared branch emitted a `ValueCellRef` for any
+/// member access on `b`, and the dangling read surfaced only at check time as a
+/// `ConstraintIndeterminate` warning — the downgrade this test's earlier form
+/// documented, and whose promotion to an error it named as the intended future.
 #[test]
-fn sub_override_auto_forward_declared_nonexistent_member_emits_indeterminate_warning() {
+fn sub_override_auto_forward_declared_nonexistent_member_is_a_compile_error() {
     // Parent before child; `nonexistent` is NOT a member of Bearing and is NOT
     // in param_overrides (empty body `{ }`).
     let source = r#"
@@ -600,47 +584,15 @@ structure A {
 }
 structure Bearing { param bore : Length = 10mm }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = compile_source_with_stdlib(source);
 
-    // No compile-time errors expected: the forward-declared branch emits a
-    // ValueCellRef for any member access, deferring the "does it exist?"
-    // check to the post-pass (and the post-pass only processes param_overrides,
-    // not constraint refs, so no error is produced there either).
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(
-        compile_errors.is_empty(),
-        "S2/dangling-ref: unexpected compile errors: {:?}",
         compile_errors
-    );
-
-    // Use engine.check() (eval + post-solve constraint pass) so that
-    // SimpleConstraintChecker.check() fires and emits ConstraintIndeterminate
-    // for the dangling `A.b.nonexistent` ref.  eval() alone only produces
-    // solver diagnostics (non-unique / infeasible), not ConstraintIndeterminate.
-    let mut engine = engine_with_solver();
-    let result = engine.check(&compiled);
-
-    // Must produce at least one diagnostic.
-    assert!(
-        !result.diagnostics.is_empty(),
-        "S2/dangling-ref: expected at least one check diagnostic for dangling \
-         member reference; got none"
-    );
-
-    // Must contain a ConstraintIndeterminate warning (not a hard error).
-    let indeterminate_warnings: Vec<_> = result
-        .diagnostics
-        .iter()
-        .filter(|d| {
-            d.severity == Severity::Warning
-                && d.code == Some(DiagnosticCode::ConstraintIndeterminate)
-        })
-        .collect();
-
-    assert!(
-        !indeterminate_warnings.is_empty(),
-        "S2/dangling-ref: expected a ConstraintIndeterminate warning for \
-         undefined inputs; diagnostics: {:?}",
-        result.diagnostics
+            .iter()
+            .any(|d| d.message.contains("nonexistent") && d.message.contains("'b'")),
+        "S2/dangling-ref: reading a non-existent member of a forward-declared \
+         child must be a compile error naming the member and the sub; got: {:?}",
+        compile_errors
     );
 }
