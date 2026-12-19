@@ -15,7 +15,7 @@
 //! then asserts the forward order matches it.
 
 use reify_compiler::CompiledModule;
-use reify_core::{DimensionVector, Type};
+use reify_core::{ContentHash, DimensionVector, Type};
 
 use crate::cell_type_lookup::member_cell_type;
 use crate::realization_lookup::assert_no_realization_named;
@@ -324,5 +324,168 @@ fn compiled_templates_keep_declaration_order() {
         vec!["Fwd", "Later"],
         "CompiledModule::templates must list templates in declaration order, \
          whatever order the pass compiled them in",
+    );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// (h)–(j) purpose-nested structures (task #6144)
+// ─────────────────────────────────────────────────────────────────────────────
+
+const SRC_TOP_READS_NESTED_FORWARD: &str = r#"
+structure def Fwd {
+    sub k = Inner()
+    let r = self.k.off
+}
+
+purpose Explore() {
+    structure def Inner {
+        param off : Length = 3mm
+    }
+}
+"#;
+
+const SRC_TOP_READS_NESTED_BACKWARD: &str = r#"
+purpose Explore() {
+    structure def Inner {
+        param off : Length = 3mm
+    }
+}
+
+structure def Fwd {
+    sub k = Inner()
+    let r = self.k.off
+}
+"#;
+
+/// A top-level structure whose sub target is a structure nested in a purpose
+/// declared later.
+#[test]
+fn top_level_reading_a_later_purpose_nested_structure_is_typed() {
+    assert_relay_is_length(
+        &compile(SRC_TOP_READS_NESTED_BACKWARD),
+        "Fwd",
+        "r",
+        "backward control",
+    );
+    assert_relay_is_length(
+        &compile(SRC_TOP_READS_NESTED_FORWARD),
+        "Fwd",
+        "r",
+        "forward order",
+    );
+}
+
+const SRC_NESTED_READS_TOP_FORWARD: &str = r#"
+purpose Explore() {
+    structure def Inner {
+        sub k = Later()
+        let r = self.k.off
+    }
+}
+
+structure def Later {
+    param off : Length = 3mm
+}
+"#;
+
+const SRC_NESTED_READS_TOP_BACKWARD: &str = r#"
+structure def Later {
+    param off : Length = 3mm
+}
+
+purpose Explore() {
+    structure def Inner {
+        sub k = Later()
+        let r = self.k.off
+    }
+}
+"#;
+
+/// A purpose-nested structure whose sub target is a top-level structure
+/// declared later.
+#[test]
+fn purpose_nested_structure_reading_a_later_top_level_structure_is_typed() {
+    assert_relay_is_length(
+        &compile(SRC_NESTED_READS_TOP_BACKWARD),
+        "Inner",
+        "r",
+        "backward control",
+    );
+    assert_relay_is_length(
+        &compile(SRC_NESTED_READS_TOP_FORWARD),
+        "Inner",
+        "r",
+        "forward order",
+    );
+}
+
+/// A fully-valid `Material(...)` constructor for steel.
+const STEEL_CTOR: &str = r#"Material(name: "steel", density: 7850kg/m^3, youngs_modulus: 200GPa)"#;
+
+/// A fully-valid `Material(...)` constructor for aluminum.
+const ALUMINUM_CTOR: &str =
+    r#"Material(name: "aluminum", density: 2700kg/m^3, youngs_modulus: 69GPa)"#;
+
+/// `default Material` at file scope (steel) and in the purpose (aluminum), a
+/// `Physical` structure nested in the purpose, and a top-level `User` that subs
+/// it, placed BEFORE or AFTER the purpose.
+fn ambient_source(user_first: bool) -> String {
+    let user = "structure def User {\n    sub k = InPurpose()\n}\n";
+    let purpose = format!(
+        "purpose Exploration() {{\n    default Material = {ALUMINUM_CTOR}\n\n    \
+         structure def InPurpose : Physical {{\n        \
+         param geometry : Solid = box(20mm, 20mm, 20mm)\n        \
+         let rho = material.density\n    }}\n}}\n"
+    );
+    let file_default = format!("default Material = {STEEL_CTOR}\n");
+    if user_first {
+        format!("{file_default}\n{user}\n{purpose}")
+    } else {
+        format!("{file_default}\n{purpose}\n{user}")
+    }
+}
+
+/// What a compile says about `InPurpose`'s injected material: the `material`
+/// cell's default expression, rendered, and its content hash (which, unlike
+/// the rendering, carries no source span, so it compares across layouts), and
+/// every error message (sorted: diagnostic order across entities is not a
+/// contract).
+fn injected_material(compiled: &CompiledModule) -> (String, Option<ContentHash>, Vec<String>) {
+    let cell = template(compiled, "InPurpose")
+        .value_cells
+        .iter()
+        .find(|c| c.id.member == "material")
+        .unwrap_or_else(|| panic!("InPurpose has no injected `material` cell"));
+    let mut errors: Vec<String> = reify_test_support::errors_only(compiled)
+        .iter()
+        .map(|d| d.message.clone())
+        .collect();
+    errors.sort();
+    (
+        format!("{:?}", cell.default_expr),
+        cell.default_expr.as_ref().map(|e| e.content_hash),
+        errors,
+    )
+}
+
+/// Control (green before and after the purpose-nested scheduling): a
+/// purpose-nested structure resolves its ambient default at its PURPOSE scope
+/// (aluminum, not the file's steel) whether or not an earlier top-level
+/// structure subs it.
+#[test]
+fn purpose_nested_structure_keeps_its_purpose_ambient_scope_when_subbed_earlier() {
+    let purpose_first = injected_material(&compile(&ambient_source(false)));
+    assert!(
+        purpose_first.0.contains("aluminum"),
+        "fixture premise: the purpose-level default must be the one injected; \
+         got: {}",
+        purpose_first.0,
+    );
+    let user_first = injected_material(&compile(&ambient_source(true)));
+    assert_eq!(
+        (user_first.1, user_first.2),
+        (purpose_first.1, purpose_first.2),
+        "InPurpose's injected material and the module's errors must not depend \
+         on whether User is declared before the purpose",
     );
 }

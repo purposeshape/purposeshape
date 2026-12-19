@@ -246,3 +246,29 @@ structure def C { param z : Length = 3mm }
     let names: Vec<&str> = templates.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["A", "B", "C", "Stray"]);
 }
+
+// (11)
+#[test]
+fn a_purpose_nested_sub_target_is_scheduled_first_with_its_purpose() {
+    let source = "\
+structure def Fwd { sub k = Inner() }
+purpose Explore() {
+    structure def Inner { param off : Length = 3mm }
+}
+";
+    let parsed = parse(source);
+    let schedule = PassSchedule::build(&parsed.declarations, |_, _| true);
+    assert_eq!(labels(&schedule), ["entity Inner", "entity Fwd"]);
+}
+
+// (12)
+#[test]
+fn a_purpose_yields_no_declaration_step() {
+    let source = "\
+purpose Explore() {
+    structure def Inner { param off : Length = 3mm }
+}
+fn f() -> Real { 1.0 }
+";
+    assert_eq!(schedule_labels(source), ["entity Inner", "fn f"]);
+}
