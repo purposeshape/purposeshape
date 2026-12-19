@@ -787,7 +787,7 @@ fn a_part_walk_asked_nothing_reads_no_measure() {
 /// the term's own, and an unassigned unknown leaves undefined only the
 /// terms that read it.
 #[test]
-fn scenario_i8_a_terms_cell_holds_its_own_value_under_a_trial() {
+fn scenario_i8() {
     let answers = term_probed(TERM_ENTRY, &["Frame", "FrameLet", "FrameTwo"]);
     for (root, answer) in &answers {
         let [first, second] = answer.trials.as_slice() else {

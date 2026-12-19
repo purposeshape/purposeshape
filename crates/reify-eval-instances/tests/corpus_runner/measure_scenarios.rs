@@ -73,7 +73,7 @@ struct Visited<'d> {
 }
 
 #[test]
-fn scenario_i7_a_measure_implies_its_verdicts_state_on_every_corpus_constraint() {
+fn scenario_i7() {
     let (entries, problems) = scenario_corpus();
     assert!(problems.is_empty(), "the corpus loads: {problems:?}");
     let mut met = Met::default();
