@@ -333,6 +333,49 @@ class DecideMode(unittest.TestCase):
             with self.subTest(row=row):
                 self.assertIs(self.decide(**row).cache_reason, canon_cache.Reason.NONE)
 
+    def test_each_refused_row_names_deleting_the_build_directory_as_its_fix(self):
+        for row in ({"stamp": "/somewhere/else"}, {"stamp": self.CANON, "route": canon_run.Route.NONE}):
+            with self.subTest(row=row):
+                decision = self.decide(**row)
+                self.assertIs(decision.mode, canon_run.Mode.REFUSED)
+                self.assertIs(decision.fix, canon_run.Fix.DELETE_BUILD_DIR)
+
+    def test_every_row_that_runs_has_no_fix(self):
+        for row in (
+            {"stamp": self.CANON, "route": canon_run.Route.BOUND},
+            {"stamp": self.CANON, "route": canon_run.Route.NAMESPACE},
+            {"built_in": True},
+            {"enabled": False},
+            {"enabled": True, "route": canon_run.Route.NONE},
+            {"enabled": True, "route": canon_run.Route.BOUND},
+            {"enabled": True, "route": canon_run.Route.NAMESPACE},
+        ):
+            with self.subTest(row=row):
+                self.assertIs(self.decide(**row).fix, canon_run.Fix.NONE)
+
+    def test_a_decision_that_runs_rejects_a_fix(self):
+        for mode in (canon_run.Mode.REAL_PATH, canon_run.Mode.CANON):
+            with self.subTest(mode=mode):
+                with self.assertRaises(ValueError) as caught:
+                    canon_run.Decision(mode, "x", fix=canon_run.Fix.DELETE_BUILD_DIR)
+                self.assertIn("delete_build_dir", str(caught.exception))
+                self.assertIn(mode.value, str(caught.exception))
+
+    def test_a_recorded_root_conflict_names_deleting_the_build_directory_as_its_fix(self):
+        """The conflict row reads neither host.toml nor mountinfo."""
+        tmp = scratch(self)
+        tree = canon_run.find_tree(fx.make_tree(tmp, "tree"), {})
+        canon = os.path.join(tmp, "canon")
+        build_dir = tree.root / "target"
+        record_out_dir(build_dir, "tauri-x", os.path.join(canon, "target/debug/build/tauri-x/out"))
+
+        def never_read_mountinfo():
+            raise AssertionError("mountinfo was read for a row that does not need it")
+
+        decision = canon_run.build_dir_decision(tree, build_dir, canon, never_read_host, never_read_mountinfo)
+        self.assertIs(decision.mode, canon_run.Mode.REFUSED)
+        self.assertIs(decision.fix, canon_run.Fix.DELETE_BUILD_DIR)
+
 
 class CanonBoundTo(unittest.TestCase):
     def setUp(self):
