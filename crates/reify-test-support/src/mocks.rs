@@ -1,5 +1,6 @@
-//! Test doubles for the constraint-checking, constraint-solving and geometry-kernel seams, each
-//! kept in a private child module and re-exported here by name.
+//! Test doubles for the constraint-checking, constraint-solving, geometry-kernel and
+//! containment-query seams, plus the `run_with_deadlock_timeout` concurrency-test helper. Each
+//! lives in a private child module and is re-exported here by name.
 
 mod checker_doubles;
 // `reify-expr` is an optional dependency enabled by `containment-doubles`

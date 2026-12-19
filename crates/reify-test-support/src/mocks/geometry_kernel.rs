@@ -127,10 +127,10 @@ pub struct MockGeometryKernel {
     /// The extraction answers `reify_ir::TopologyExtraction` serves: the
     /// keyed `with_extracted_*` / `with_extract_*_error` fixtures, and the
     /// [`Self::with_topology_extractor`] answer that takes precedence over them.
-    topology: TopologyFixtures,
+    topology_fixtures: TopologyFixtures,
     /// The [`Self::with_split_result`] fixtures `execute_split` answers from,
     /// and the `make_compound` input lists [`Self::compound_calls_ref`] reads.
-    multi_body: MultiBodyFixtures,
+    multi_body_fixtures: MultiBodyFixtures,
     /// Optional canned [`VolumeMesh`] returned from the `volume_mesh(handle)`
     /// accessor (realization-read task γ). When `Some`, every `volume_mesh`
     /// call on a live handle returns a clone of it; when `None`, it fails
@@ -166,8 +166,8 @@ impl MockGeometryKernel {
             typed_queries: HashMap::new(),
             typed_query_errors: HashMap::new(),
             fail_queries_after_dispatch: None,
-            topology: TopologyFixtures::default(),
-            multi_body: MultiBodyFixtures::default(),
+            topology_fixtures: TopologyFixtures::default(),
+            multi_body_fixtures: MultiBodyFixtures::default(),
             volume_mesh_output: None,
             next_ingest_id: None,
             ingested_handles: Arc::new(Mutex::new(Vec::new())),
@@ -510,7 +510,7 @@ impl MockGeometryKernel {
         parent: GeometryHandleId,
         edges: Vec<GeometryHandleId>,
     ) -> Self {
-        self.topology
+        self.topology_fixtures
             .seed(&mut self.handles, BRepKind::Edge, parent, Ok(edges));
         self
     }
@@ -524,7 +524,7 @@ impl MockGeometryKernel {
         parent: GeometryHandleId,
         faces: Vec<GeometryHandleId>,
     ) -> Self {
-        self.topology
+        self.topology_fixtures
             .seed(&mut self.handles, BRepKind::Face, parent, Ok(faces));
         self
     }
@@ -534,14 +534,14 @@ impl MockGeometryKernel {
     /// Typically used to inject `QueryError::InvalidHandle(parent)` for
     /// error-propagation tests.
     pub fn with_extract_edges_error(mut self, parent: GeometryHandleId, err: QueryError) -> Self {
-        self.topology
+        self.topology_fixtures
             .seed(&mut self.handles, BRepKind::Edge, parent, Err(err));
         self
     }
 
     /// Configure `extract_faces(parent)` to return an error.
     pub fn with_extract_faces_error(mut self, parent: GeometryHandleId, err: QueryError) -> Self {
-        self.topology
+        self.topology_fixtures
             .seed(&mut self.handles, BRepKind::Face, parent, Err(err));
         self
     }
@@ -555,7 +555,7 @@ impl MockGeometryKernel {
         parent: GeometryHandleId,
         vertices: Vec<GeometryHandleId>,
     ) -> Self {
-        self.topology
+        self.topology_fixtures
             .seed(&mut self.handles, BRepKind::Vertex, parent, Ok(vertices));
         self
     }
@@ -566,7 +566,7 @@ impl MockGeometryKernel {
         parent: GeometryHandleId,
         err: QueryError,
     ) -> Self {
-        self.topology
+        self.topology_fixtures
             .seed(&mut self.handles, BRepKind::Vertex, parent, Err(err));
         self
     }
@@ -583,7 +583,7 @@ impl MockGeometryKernel {
         + Sync
         + 'static,
     ) -> Self {
-        self.topology.set_extractor(Box::new(extractor));
+        self.topology_fixtures.set_extractor(Box::new(extractor));
         self
     }
 
@@ -594,7 +594,7 @@ impl MockGeometryKernel {
         target: GeometryHandleId,
         pieces: Vec<GeometryHandleId>,
     ) -> Self {
-        self.multi_body
+        self.multi_body_fixtures
             .seed_split(&mut self.handles, target, pieces);
         self
     }
@@ -1090,7 +1090,7 @@ impl MockGeometryKernel {
     /// failing call included. Clone it before the mock is boxed, as with
     /// [`Self::operations_ref`].
     pub fn compound_calls_ref(&self) -> Arc<Mutex<Vec<Vec<GeometryHandleId>>>> {
-        self.multi_body.compound_calls_ref()
+        self.multi_body_fixtures.compound_calls_ref()
     }
 
     /// Get a shared reference to recorded tessellate-tolerance values, in
@@ -1356,21 +1356,23 @@ impl reify_ir::TopologyExtraction for MockGeometryKernel {
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.topology.extract(&self.handles, BRepKind::Edge, handle)
+        self.topology_fixtures
+            .extract(&self.handles, BRepKind::Edge, handle)
     }
 
     fn extract_faces(
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.topology.extract(&self.handles, BRepKind::Face, handle)
+        self.topology_fixtures
+            .extract(&self.handles, BRepKind::Face, handle)
     }
 
     fn extract_vertices(
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.topology
+        self.topology_fixtures
             .extract(&self.handles, BRepKind::Vertex, handle)
     }
 }
@@ -1477,13 +1479,14 @@ impl reify_ir::VolumeMeshing for MockGeometryKernel {
 
 impl reify_ir::MultiBody for MockGeometryKernel {
     fn execute_split(&mut self, op: &GeometryOp) -> Result<Vec<GeometryHandleId>, GeometryError> {
-        self.multi_body.execute_split(&self.handles, op)
+        self.multi_body_fixtures.execute_split(&self.handles, op)
     }
 
     fn make_compound(
         &mut self,
         handles: &[GeometryHandleId],
     ) -> Result<GeometryHandle, GeometryError> {
-        self.multi_body.make_compound(&mut self.handles, handles)
+        self.multi_body_fixtures
+            .make_compound(&mut self.handles, handles)
     }
 }
