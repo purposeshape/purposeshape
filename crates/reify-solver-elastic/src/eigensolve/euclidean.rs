@@ -118,11 +118,13 @@ impl<K: StiffnessOp, M: MetricOp> LinOp<f64> for CompositeShiftInvertOp<'_, K, M
 ///
 /// # Panics
 ///
-/// Named-offending-value messages (Task-2544 convention), verified by
-/// `lanczos_shift_invert_panics_on_*` tests:
+/// Named-offending-value messages (Task-2544 convention), verified by the
+/// `lanczos_shift_invert_panics_on_*` tests and
+/// `every_entry_point_refuses_each_invalid_option_with_one_message`:
 ///
 /// - `opts.n_modes == 0` → `"EigenSolverOptions.n_modes = 0 is invalid; must be >= 1"`
 /// - `opts.tol` not finite or ≤ 0 → `"EigenSolverOptions.tol = … must be a finite positive value"`
+/// - `opts.sigma` not finite → `"EigenSolverOptions.sigma = … must be finite"`
 /// - `opts.max_iters == 0` → `"EigenSolverOptions.max_iters = 0 is invalid; must be >= 1"`
 /// - `k_op.n() != m_op.n()` → `"lanczos_shift_invert: dimension mismatch — k_op.n() = … but m_op.n() = …"`
 ///

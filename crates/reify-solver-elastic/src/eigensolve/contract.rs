@@ -325,7 +325,7 @@ pub enum ShiftInvertFailure {
     /// [`shift_is_numerically_singular`] also answers `true` for an EMPTY or
     /// non-finite spectrum, so this arm can be reached when a σ≠0 solve simply
     /// converged nothing.  The conflation is real, pinned by
-    /// `empty_spectrum_at_a_healthy_shift_is_reported_as_a_singular_shift`, and
+    /// `empty_and_non_finite_spectra_are_conflated_with_a_singular_shift`, and
     /// deliberately not split here — the split is tracked as #7617.
     ///
     /// [`shift_is_numerically_singular`]: super::shift_is_numerically_singular
