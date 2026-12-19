@@ -331,6 +331,87 @@ fn bare_phantom_parametric_alias_is_an_arity_error() {
     assert_eq!(cell_type(&module, "S", "a"), &Type::Error);
 }
 
+// Hiding the alias from the simple-name step hides ONLY the alias: a type
+// parameter or a structure that shares the parametric alias's name still wins
+// there, so the bare name is never handed to the alias arm as a 0-argument use.
+#[test]
+fn type_param_named_like_a_phantom_parametric_alias_still_resolves_as_the_param() {
+    let source = format!("{PHANTOM_PARAMETRIC_ALIAS}structure def D<P> {{ param a : P }}\n");
+    let module = compile_source(&source);
+    let errs = errors(&module);
+    assert!(errs.is_empty(), "{:?}", messages(&errs));
+    assert_eq!(cell_type(&module, "D", "a"), &Type::TypeParam("P".into()));
+}
+
+#[test]
+fn structure_named_like_a_phantom_parametric_alias_still_resolves_as_the_structure() {
+    let source = format!(
+        "{PHANTOM_PARAMETRIC_ALIAS}structure def P {{}}\nstructure def S {{ param a : P }}\n"
+    );
+    let module = compile_source(&source);
+    let errs = errors(&module);
+    assert!(errs.is_empty(), "{:?}", messages(&errs));
+    assert_eq!(cell_type(&module, "S", "a"), &sref("P"));
+}
+
+// A bare phantom parametric alias inside a NON-parametric alias body is the
+// coded 0-argument error at that definition, not a silently stored
+// `Option<List<Length>>`.
+#[test]
+fn bare_phantom_parametric_alias_in_a_non_parametric_alias_body_is_an_arity_error() {
+    let source = format!("{PHANTOM_PARAMETRIC_ALIAS}type W = Option<P>\n");
+    let module = compile_source(&source);
+    assert_sole_arity_error(
+        &module,
+        "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 0",
+    );
+}
+
+// A wrong-count phantom parametric alias nested in a builtin inside a
+// PARAMETRIC alias body reports the coded error, never `unresolved type`, and
+// reports exactly what the same body does when `P` names its parameter.
+#[test]
+fn phantom_parametric_alias_nested_in_a_parametric_alias_body_matches_its_control() {
+    let arity_messages = |p_body: &str| -> Vec<String> {
+        let source = format!(
+            "type P<T> = {p_body}\n\
+             type W<U> = Option<P<Int, Int>>\n\
+             structure def S {{ param w : W<Real> }}\n"
+        );
+        let module = compile_source(&source);
+        assert!(
+            !module
+                .diagnostics
+                .iter()
+                .any(|d| d.code == Some(DiagnosticCode::UnresolvedType)),
+            "`P` = `{p_body}`: an arity error must not cascade into `unresolved type`: {:?}",
+            module
+                .diagnostics
+                .iter()
+                .map(|d| &d.message)
+                .collect::<Vec<_>>()
+        );
+        let errs = errors(&module);
+        assert!(
+            !errs.is_empty(),
+            "`P` = `{p_body}`: the wrong count must be reported"
+        );
+        for err in &errs {
+            assert_eq!(
+                err.code,
+                Some(DiagnosticCode::TypeArgArity),
+                "`P` = `{p_body}`"
+            );
+            assert_eq!(
+                err.message, "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 2",
+                "`P` = `{p_body}`"
+            );
+        }
+        messages(&errs)
+    };
+    assert_eq!(arity_messages("List<Length>"), arity_messages("List<T>"));
+}
+
 // ─── Builtin, type-parameter, bare-alias and trait arity (#7337, R9, D4, D5) ──
 
 const NONGENERIC_BUILTIN_ARGS: &str =
