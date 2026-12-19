@@ -132,6 +132,41 @@ fn integration_orient_look_at_parallel_forward_up_returns_undef() {
     assert!(result.is_undef(), "parallel forward and up should return Undef, got {result:?}");
 }
 
+/// The one degeneracy rule for a direction derived from two vectors: `up` at
+/// 1e-10 rad from `forward` is at or below `PARALLEL_SINE_TOLERANCE`, so x =
+/// up × forward has no direction, although the cross product is not zero.
+#[test]
+fn integration_orient_look_at_nearly_parallel_forward_up_returns_undef() {
+    let angle: f64 = 1e-10;
+    let result = eval_builtin(
+        "orient_look_at",
+        &[
+            direction_val(0.0, 0.0, 1.0),
+            direction_val(angle.sin(), 0.0, angle.cos()),
+        ],
+    );
+    assert!(
+        result.is_undef(),
+        "up 1e-10 rad from forward should return Undef, got {result:?}"
+    );
+}
+
+#[test]
+fn integration_orient_look_at_up_one_microradian_from_forward_is_an_orientation() {
+    let angle: f64 = 1e-6;
+    let result = eval_builtin(
+        "orient_look_at",
+        &[
+            direction_val(0.0, 0.0, 1.0),
+            direction_val(angle.sin(), 0.0, angle.cos()),
+        ],
+    );
+    assert!(
+        matches!(result, Value::Orientation { .. }),
+        "up 1e-6 rad from forward should be an Orientation, got {result:?}"
+    );
+}
+
 // ── orient_basis takes three Direction axes ───────────────────────────────────
 
 #[test]
