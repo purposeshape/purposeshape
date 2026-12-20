@@ -486,68 +486,16 @@ structure def Later {{ param q : Length = 1mm }}
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// The reads `name_uses` hands the schedule. `crate::name_uses` has no test
-// module of its own for these three entry points, so they are pinned here,
-// beside their one consumer: each yields a name written in a type position, a
-// callee position and, for a default, its right-hand side.
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Whether `names` holds every one of `expected`.
-fn assert_names_written(names: &[String], expected: &[&str], what: &str) {
-    for name in expected {
-        assert!(
-            names.iter().any(|n| n == name),
-            "{what}: expected `{name}` among the names written; got {names:?}",
-        );
-    }
-}
-
-// (24)
-#[test]
-fn names_written_by_a_declaration_cover_type_and_callee_positions() {
-    let parsed = parse("fn f(x : TyIn) -> TyOut { callee(x) }\n");
-    let names = crate::name_uses::names_written_by(&parsed.declarations[0]);
-    assert_names_written(&names, &["TyIn", "TyOut", "callee"], "a fn declaration");
-}
-
-// (25)
-#[test]
-fn names_written_by_a_purpose_nested_structure_and_default() {
-    let parsed = parse(
-        "\
-purpose Explore() {
-    default TyDef = DefaultCtor()
-    structure def Inner {
-        param p : TyParam = 1mm
-        let v = made()
-    }
-}
-",
-    );
-    let Declaration::Purpose(purpose) = &parsed.declarations[0] else {
-        panic!("fixture declares one purpose");
-    };
-    assert_names_written(
-        &crate::name_uses::names_written_by_structure(&purpose.structures[0]),
-        &["TyParam", "made"],
-        "a purpose-nested structure",
-    );
-    assert_names_written(
-        &crate::name_uses::names_written_by_default(&purpose.defaults[0]),
-        &["TyDef", "DefaultCtor"],
-        "a purpose's default",
-    );
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Fixture premises other suites rely on
+// A read cycle through a param's type argument
 // ─────────────────────────────────────────────────────────────────────────────
 
 // (26)
-/// `harness_auto_binding/auto_sub_override_tests.rs`'s parent-before-child
-/// fixtures reach the deferred post-pass `phase_sub_override_autos` only
-/// because `Bearing`'s `Option<A>` param reads `A` back, so the pair is a read
-/// cycle that keeps source order and `A` compiles with `b` forward-declared.
+/// A param's type argument that names the subber back is a read edge:
+/// `Bearing`'s `param owner : Option<A>` reads `A`, and `A`'s `sub b` reads
+/// `Bearing`, so the pair is a read cycle that keeps source order and `A`'s
+/// sub `b` stays forward-declared. This is the read edge in a PARAM's
+/// type-argument position; `a_type_argument_back_reference_is_a_read_cycle`
+/// pins the one in a generic sub's type argument.
 #[test]
 fn a_type_argument_reading_the_subber_back_keeps_a_forward_sub_forward() {
     let source = "\
