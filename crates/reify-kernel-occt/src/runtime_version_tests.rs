@@ -251,3 +251,94 @@ fn this_process_binds_into_the_compiled_occt() {
         bound.path.display()
     );
 }
+
+// ---------------------------------------------------------------------------
+// Wiring: the first OCCT use in a process runs the runtime check.
+//
+// The check runs once per process, and every other test here that builds an
+// `OcctKernel` triggers it, so in a shared `cargo test` process a pin on one
+// entry would pass with that entry's own call deleted. The parent therefore
+// re-execs this test binary running ONLY the child, once per entry: a fresh
+// process in which that entry is the first OCCT use.
+// ---------------------------------------------------------------------------
+
+/// Names the entry the re-exec'd child drives: `kernel` or `step`.
+const ENTRY_ENV: &str = "REIFY_OCCT_RUNTIME_VERSION_ENTRY";
+
+/// Printed by the child once its assertions pass, so the parent can tell a
+/// real pass from libtest's filter matching zero tests.
+const ENTRY_CHILD_ASSERTED: &str = "reify-kernel-occt: runtime-version child asserted";
+
+/// Child of `first_occt_use_runs_the_runtime_check_and_logs_mapped_toolkits`.
+/// No-op unless re-exec'd by that parent, which names the entry in
+/// `ENTRY_ENV` at spawn.
+#[test]
+fn first_occt_use_child_records_the_runtime_check() {
+    let Some(entry) = std::env::var_os(ENTRY_ENV) else {
+        return;
+    };
+    let entry = entry.to_string_lossy().into_owned();
+    let dir = reify_test_support::prefixed_tempdir("reify-occt-runtime-version-");
+
+    let (subscriber, capture) =
+        reify_test_support::CapturingSubscriberBuilder::new(tracing::Level::DEBUG)
+            .target_prefix("reify_kernel_occt::runtime_version")
+            .build();
+    tracing::subscriber::with_default(subscriber, || match entry.as_str() {
+        "kernel" => {
+            let _kernel = crate::OcctKernel::new();
+        }
+        "step" => {
+            let missing = dir.path().join("missing.step");
+            assert!(
+                crate::StepDocument::read(&missing).is_err(),
+                "a nonexistent STEP file must not read"
+            );
+        }
+        other => panic!("unknown {ENTRY_ENV} entry {other:?}"),
+    });
+
+    let messages = capture.messages();
+    assert!(
+        messages.iter().any(|m| {
+            m.contains(crate::runtime_version::COMPILED_OCCT_VERSION)
+                && m.contains("libTKernel.so.")
+        }),
+        "[{entry}] the first OCCT use must log the mapped OCCT toolkits and the \
+         bound libTKernel at DEBUG (target reify_kernel_occt::runtime_version); \
+         captured: {messages:?}"
+    );
+    println!("{ENTRY_CHILD_ASSERTED}");
+}
+
+#[test]
+fn first_occt_use_runs_the_runtime_check_and_logs_mapped_toolkits() {
+    let exe = std::env::current_exe().expect("path to this test binary");
+    for entry in ["kernel", "step"] {
+        let out = std::process::Command::new(&exe)
+            .args([
+                "--exact",
+                "runtime_version_tests::first_occt_use_child_records_the_runtime_check",
+                "--nocapture",
+                "--test-threads=1",
+                "--color",
+                "never",
+            ])
+            .env(ENTRY_ENV, entry)
+            .output()
+            .expect("re-exec this test binary");
+
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "[{entry}] child test failed ({}):\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
+            out.status
+        );
+        assert!(
+            stdout.contains(ENTRY_CHILD_ASSERTED),
+            "[{entry}] child never reached its assertions (filter matched no test?):\n\
+             --- stdout ---\n{stdout}\n--- stderr ---\n{stderr}"
+        );
+    }
+}
