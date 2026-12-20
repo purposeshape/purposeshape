@@ -17,6 +17,11 @@
 //! and not the test solver's, and walks the part made of that unknown
 //! ([`trial_walk::walk_part`]) to the end, but for an unknown named
 //! `stopped…`, whose walk it stops at the first verdict read.
+//!
+//! The term probe ([`TermProbeKind`], ε₁ #11838) reads only the same seam
+//! too, but for its instance's cell `total`, read through its trial. It
+//! opens two trials of all its own unknowns and walks the part made of
+//! them, asked for measures and terms ([`trial_walk::Asks`]).
 
 use reify_core::PathStep;
 use reify_eval_core::{
@@ -26,14 +31,17 @@ use reify_ir::Value;
 
 use crate::before_trial::{self, OwnProblem, OwnUnknown, Presence, ReadFailed};
 use crate::cell_result::CellResult;
-use crate::constraint_name::{PlaceName, UnknownName};
+use crate::constraint_name::{PlaceName, TermName, TermValue, UnknownName};
 use crate::content::content_of;
 use crate::core_seam::{self, Read};
 use crate::decision::{Decision, Supposed};
 use crate::solve_failure::{SolveFailure, UnbuiltSolve};
 use crate::solve_reason::{Reason, StoppedBy};
 use crate::solve_results::Planning;
-use crate::trial_walk::{self, InnerDecision, Reading, Seen, Trial, VerdictSeen, Walked};
+use crate::step_map;
+use crate::trial_walk::{
+    self, Asks, InnerDecision, Measure, Reading, Seen, Trial, VerdictSeen, Walked,
+};
 
 /// A solve that is not built yet: it reads nothing and answers that
 /// failure.
@@ -332,6 +340,8 @@ pub(crate) struct GapVerdict {
     pub(crate) seen: Seen,
     pub(crate) first_hop: Vec<(Vec<PathStep>, bool)>,
     pub(crate) starts: Vec<(Vec<PathStep>, bool)>,
+    /// Whether the walk read its measure, which it is never asked to.
+    pub(crate) measured: bool,
 }
 
 /// A solve that reads what a body reads before its first trial, then, for
@@ -425,7 +435,7 @@ async fn gap_trial(
     let supposed = Supposed::Decision(Decision::decided(candidate.clone()));
     let trial = Trial::supposing(cx, [(unknown, supposed)]);
     let stops = member_name(&unknown).starts_with("stopped");
-    let walked = trial_walk::walk_part(&trial, problem, &[unknown], |reading| {
+    let walked = trial_walk::walk_part(&trial, problem, &[unknown], Asks::NOTHING, |reading| {
         stops && matches!(reading, Reading::Verdict(_))
     })
     .await;
@@ -465,7 +475,120 @@ fn gap_verdict(walked: &Walked, verdict: &VerdictSeen) -> GapVerdict {
         seen: verdict.seen.clone(),
         first_hop,
         starts,
+        measured: verdict.measure.is_some(),
     }
+}
+
+/// What the term probe answers: each of its two trials, in order.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TermProbeAnswer {
+    pub(crate) trials: Vec<TermTrial>,
+}
+
+/// One trial of the term probe: what its walk, asked for measures and
+/// terms, read, and its instance's cell `total` read through the trial.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TermTrial {
+    /// Each term the walk read, in order.
+    pub(crate) terms: Vec<(TermName, TermValue)>,
+    /// Each verdict the walk read, typed below the probe's instance, with
+    /// what it was and its measure.
+    pub(crate) verdicts: Vec<(Vec<PathStep>, Seen, Option<Measure>)>,
+    /// The cell `total` of the probe's instance, read through the trial.
+    pub(crate) total: TermValue,
+}
+
+/// A solve (leaf ε₁ #11838) that opens two trials of all its own
+/// unknowns, each supposed as [`term_trials`] says by its name, and walks
+/// the part made of all of them under each, asked for measures and terms,
+/// to the end; then reads its instance's cell `total` through the trial.
+pub(crate) struct TermProbeKind;
+
+impl Kind for TermProbeKind {
+    type Out = TermProbeAnswer;
+    const ID: KindId = KindId("instances.test.term-probe");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<TermProbeAnswer> {
+        match term_probed(cx).await {
+            Ok(answer) => core_seam::value(answer),
+            Err(failed) => core_seam::blocked_by(failed.at().clone()),
+        }
+    }
+
+    fn content(out: &TermProbeAnswer) -> Option<Hash128> {
+        Some(content_of(&format!("{out:?}")))
+    }
+
+    fn size(out: &TermProbeAnswer) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.trials.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+}
+
+/// What the term probe supposes an own unknown named `name` to hold in
+/// each of its two trials: `rail` 4 mm, then nothing assigned; `post` 6
+/// mm, then 2 mm; any other 5 mm in both.
+fn term_trials(name: &str) -> [Supposed; 2] {
+    let decided = |millimetres: f64| {
+        Supposed::Decision(Decision::decided(Value::length(millimetres / 1000.0)))
+    };
+    match name {
+        "rail" => [decided(4.0), Supposed::NotAssigned],
+        "post" => [decided(6.0), decided(2.0)],
+        _ => [decided(5.0), decided(5.0)],
+    }
+}
+
+async fn term_probed(cx: &Cx) -> Result<TermProbeAnswer, ReadFailed> {
+    let problem = before_trial::problem(cx).await?;
+    before_trial::given(cx, &problem).await?;
+    let mut own = Vec::new();
+    for unknown in problem.unknowns() {
+        if before_trial::presence(cx, unknown).await == Presence::Own {
+            own.push(unknown);
+        }
+    }
+    let mut trials = Vec::new();
+    for index in 0..2 {
+        let supposed = own.iter().map(|unknown| {
+            let [first, second] = term_trials(&member_name(unknown));
+            (*unknown, if index == 0 { first } else { second })
+        });
+        let trial = Trial::supposing(cx, supposed.collect::<Vec<_>>());
+        let asks = Asks {
+            measures: true,
+            terms: true,
+        };
+        let walked = trial_walk::walk_part(&trial, &problem, &own, asks, |_| false).await;
+        let total = trial
+            .read::<CellResult>(&before_trial::below_instance([&step_map::member(
+                &reify_core::PathName::new("total").expect("an identifier"),
+            )]))
+            .await
+            .0;
+        trials.push(TermTrial {
+            terms: walked
+                .terms()
+                .iter()
+                .map(|seen| (seen.term.clone(), seen.value.clone()))
+                .collect(),
+            verdicts: walked
+                .readings()
+                .iter()
+                .filter_map(|reading| match reading {
+                    Reading::Verdict(verdict) => Some((
+                        verdict.constraint.typed(),
+                        verdict.seen.clone(),
+                        verdict.measure.clone(),
+                    )),
+                    Reading::Structure(_) => None,
+                })
+                .collect(),
+            total: trial_walk::term_value(total),
+        });
+    }
+    Ok(TermProbeAnswer { trials })
 }
 
 #[cfg(test)]

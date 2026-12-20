@@ -149,6 +149,27 @@ impl PartReach {
         }
     }
 
+    /// The terms of the objectives of the instance whose relation is
+    /// `relation` that the part uses there, each by its objective's and
+    /// its own position, in order: every term for [`PartReach::Whole`];
+    /// otherwise each whose `affected_by` names an unknown or an input the
+    /// part moves (leaf ε₁ #11838).
+    pub(crate) fn uses(&self, relation: &ProblemRelation) -> Vec<(usize, usize)> {
+        relation
+            .objectives
+            .iter()
+            .enumerate()
+            .flat_map(|(objective, written)| {
+                written
+                    .terms
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, term)| self.meets(&term.affected_by))
+                    .map(move |(term, _)| (objective, term))
+            })
+            .collect()
+    }
+
     /// Whether `affectors` names an unknown or an input the part moves.
     fn meets(&self, affectors: &Affectors) -> bool {
         match self {

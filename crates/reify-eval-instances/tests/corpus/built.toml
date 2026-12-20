@@ -13,6 +13,7 @@ built = [
     "guard",
     "instance",
     "made",
+    "measure",
     "nested-solve",
     "one-name",
     "open",

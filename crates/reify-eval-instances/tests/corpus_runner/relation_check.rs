@@ -374,7 +374,9 @@ mod tests {
 
     use super::{counts_mismatch, problem_paths, ties_mismatch};
     use crate::answer_check;
-    use crate::evaluate_step::{Answers, Gaps, answer_problems, asked_fresh, demanded};
+    use crate::evaluate_step::{
+        Answers, Beside, BesidePaths, answer_problems, asked_fresh, demanded,
+    };
     use crate::expectation::Form;
     use crate::relation_forms::{Counts, Ties};
     use crate::scenario_builders::{compiled, in_entry, path};
@@ -426,7 +428,7 @@ mod tests {
             &Settings::default(),
             None,
             paths.iter(),
-            &[],
+            &BesidePaths::default(),
         )
         .0
     }
@@ -621,8 +623,12 @@ mod tests {
             let rows = [(&row_at, &form)];
             let asked = demanded(&rows);
             let asked: Vec<&InstancePath> = asked.iter().collect();
-            let problems =
-                answer_problems(&asked, &rows, &answered(at, &form, &[root]), &Gaps::new());
+            let problems = answer_problems(
+                &asked,
+                &rows,
+                &answered(at, &form, &[root]),
+                &Beside::default(),
+            );
             match missed {
                 None => assert!(problems.is_empty(), "{form:?}: {problems:#?}"),
                 Some(constraint) => {

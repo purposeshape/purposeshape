@@ -38,6 +38,8 @@ mod instance;
 mod kind_ids;
 mod made_arguments;
 mod made_list;
+mod measure;
+mod measured;
 mod member_evaluation;
 mod member_kinds;
 mod member_lists;
@@ -63,6 +65,7 @@ mod subject_bindings;
 mod summary;
 mod summary_result;
 mod table_site;
+mod term_cells;
 #[cfg(any(test, feature = "test-solver"))]
 mod test_solver;
 #[cfg(test)]
@@ -78,17 +81,20 @@ mod written_port;
 
 pub use affect::ProblemRelation;
 pub use cause::Class;
-pub use constraint_name::{ConstraintName, GuardName, PlaceName, UnknownName};
+pub use constraint_name::{
+    ConstraintName, GuardName, PlaceName, TermCause, TermName, TermValue, UnknownName,
+};
 pub use decision::{Decided, Decision, Note, Supposed};
 pub use failure::{CountFailure, InstanceFailure, Unbuilt};
 pub use host::{
     AnswerFailure, BodyRuns, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, CoreCounts,
     CoreReport, DecisionAnswer, DemandError, GapAnswer, GroupAnswer, GroupCounts, Host, HostAnswer,
-    InnerReasonAnswer, KeyedChildAnswer, Loaded, LoopReportAnswer, ObjectiveAnswer,
-    OutsideReadsAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, Registration, ReportAnswer,
-    Settings, SnapshotInputs, SolveAnswer, StoredResults, SummaryAnswer, Totals, UnknownAnswer,
-    VerdictAnswer,
+    ImpliedState, InnerReasonAnswer, KeyedChildAnswer, Loaded, LoopReportAnswer, MeasureAnswer,
+    ObjectiveAnswer, OutsideReadsAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, Registration,
+    ReportAnswer, Settings, SnapshotInputs, SolveAnswer, StoredResults, SummaryAnswer, TermAnswer,
+    Totals, UnknownAnswer, VerdictAnswer,
 };
+pub use measured::{Comparison, MeasureTree, Measured};
 pub use member_kinds::MemberKinds;
 pub use problem::{PlacementAuto, PlacementParameter};
 pub use solve_failure::{SolveFailure, UnbuiltSolve};

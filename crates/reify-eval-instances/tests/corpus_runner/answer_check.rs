@@ -22,8 +22,8 @@
 //! (expectation.rs, `Form::required_words`), and that leaf leaves them be.
 //! A form a leaf compares against more than one answer is not one answer's
 //! to meet: `counts` and `ties` rows are compared in `relation_check`
-//! (leaf γ₁, #11836), and `gap` and `affected_by` rows in `gap_check` (leaf
-//! γ₂, #11837).
+//! (leaf γ₁, #11836), `gap` and `affected_by` rows in `gap_check` (leaf
+//! γ₂, #11837), and `measure` rows in `measure_check` (leaf ε₁, #11838).
 
 use reify_eval_instances::{
     AnswerFailure, Class, HostAnswer, InstanceFailure, SolveFailure, Totals, VerdictAnswer,
@@ -105,7 +105,12 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
             ));
         }
         Form::Groups(_) => return not_yet(Need::Groups.owner()),
-        Form::Measure(_) => return not_yet(Need::Measure.owner()),
+        Form::Measure(_) => {
+            return Some(format!(
+                "a {form:?} row is not one answer's to meet: measure_check compares it against \
+                 the measure the host finds beside the constraint's verdict"
+            ));
+        }
         Form::Report(_) | Form::CountsFailure(_) | Form::Check(_) => {
             return not_yet(Need::SolveReport.owner());
         }
@@ -281,12 +286,14 @@ mod tests {
     /// Leaf γ₂ (#11837) compares a `gap` row against `Host::gap` and an
     /// `affected_by` row against the relation, in `gap_check`, as
     /// `relation_check` compares `counts` and `ties`: neither is one
-    /// answer's to meet.
+    /// answer's to meet. Nor is a `measure` row, which leaf ε₁ (#11838)
+    /// compares against `Host::measure` in `measure_check`.
     #[test]
     fn a_gap_or_affected_by_row_is_compared_elsewhere_not_by_one_answer() {
         for body in [
             r#"gap = { starts_at = ["Asm.load"] }"#,
             r#"affected_by = ["Asm.t"]"#,
+            r#"measure = "none""#,
         ] {
             let message = mismatch(&form(body), &HostAnswer::Present)
                 .unwrap_or_else(|| panic!("one answer never meets {body}"));

@@ -45,11 +45,12 @@ use crate::affect_sources::{
 use crate::constructor_sites::definition_text;
 use crate::definition_list::Definition;
 use crate::forall_range::{CollectionRoot, ForallOver};
+use crate::let_frame::LetFrame;
 use crate::link_groups::link_groups;
 use crate::made_reads::{MadeDefinition, made_value, read_steps, references_in};
 use crate::member_kind::MemberKind;
 use crate::member_table::{CollectionMember, DeclaredType, Member, MemberTable};
-use crate::objective_terms::{self, Located, Term, TermFrame, TermUnits};
+use crate::objective_terms::{self, Located, Term, TermUnits};
 use crate::reference_table::{Reference, ReferenceRead, ReferenceRoot};
 use crate::sub_placement::At;
 use crate::table_affects::Source;
@@ -1116,7 +1117,7 @@ impl<'d> AffectClosures<'d> {
                 continue;
             };
             let frame = Frame::braces(target, definition, Some(table));
-            let term_frame = TermFrame::braces(target, table, definition);
+            let term_frame = LetFrame::braces(target, table, definition);
             let key = BelowKey::Written(written.holder.clone());
             let mut links: Vec<(Sources, Sources)> = Vec::new();
             walk(table, &mut Vec::new(), &mut |member, enclosing| {
@@ -1171,7 +1172,7 @@ impl<'d> AffectClosures<'d> {
                 if member.objective.is_some() {
                     let terms = self.objective_terms(
                         frame,
-                        TermFrame::own(definition),
+                        LetFrame::own(definition),
                         member,
                         enclosing,
                         None,
@@ -1217,7 +1218,7 @@ impl<'d> AffectClosures<'d> {
                 continue;
             };
             let frame = Frame::braces(target, definition, Some(table));
-            let term_frame = TermFrame::braces(target, table, definition);
+            let term_frame = LetFrame::braces(target, table, definition);
             let key = BelowKey::Written(written.holder.clone());
             walk(table, &mut Vec::new(), &mut |member, enclosing| {
                 if member.objective.is_some() {
@@ -1245,7 +1246,7 @@ impl<'d> AffectClosures<'d> {
     pub(crate) fn objective_terms(
         &self,
         frame: Frame<'d>,
-        term_frame: TermFrame<'d>,
+        term_frame: LetFrame<'d>,
         member: &Member,
         enclosing: &[UnitId],
         lift: Option<&BelowKey>,
@@ -1285,7 +1286,7 @@ impl<'d> AffectClosures<'d> {
     fn located_sources(
         &self,
         frame: Frame<'d>,
-        term_frame: TermFrame<'d>,
+        term_frame: LetFrame<'d>,
         at: &Located,
         lift: Option<&BelowKey>,
     ) -> Sources {

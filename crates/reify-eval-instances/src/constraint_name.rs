@@ -17,7 +17,9 @@
 
 use reify_core::PathStep;
 use reify_eval_core::Step;
+use reify_ir::Value;
 
+use crate::cause::{Cause, Class};
 use crate::step_map;
 
 /// A constraint's verdict below the owner: a constraint, a block's
@@ -119,6 +121,74 @@ impl UnknownName {
         typed(&self.steps)
     }
 }
+
+/// An objective term's cell below the owner (PRD solve-on-the-core 5.6,
+/// leaf ε₁ #11838): the instance holding it, below the owner (none for
+/// the owner), its objective's position among that instance's objectives
+/// in the problem's order, and its own position among the objective's
+/// terms.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TermName {
+    instance: Vec<Step>,
+    objective: usize,
+    term: usize,
+}
+
+impl TermName {
+    /// The term at position `term` of the objective at position
+    /// `objective` of the instance at `instance` below the owner.
+    pub(crate) fn new(instance: Vec<Step>, objective: usize, term: usize) -> Self {
+        Self {
+            instance,
+            objective,
+            term,
+        }
+    }
+
+    /// The instance holding it, its steps below the owner typed.
+    // G-allow: a solve names the terms it compares candidates by through it (ε₂ #11840)
+    pub fn typed(&self) -> Vec<PathStep> {
+        typed(&self.instance)
+    }
+
+    /// Its objective's position among the instance's objectives.
+    // G-allow: a solve groups terms by objective through it (ε₂ #11840)
+    pub fn objective(&self) -> usize {
+        self.objective
+    }
+
+    /// Its position among its objective's terms.
+    // G-allow: a solve names the terms it compares candidates by through it (ε₂ #11840)
+    pub fn term(&self) -> usize {
+        self.term
+    }
+
+    /// The steps of its cell below the owner.
+    pub(crate) fn steps(&self) -> Vec<Step> {
+        let mut steps = self.instance.clone();
+        steps.push(step_map::term(self.objective, self.term));
+        steps
+    }
+}
+
+/// What a term's cell gave, read through a trial.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TermValue {
+    Value(Value),
+    /// Undefined, of this class, with its cause.
+    Undefined {
+        class: Class,
+        cause: TermCause,
+    },
+    Absent,
+    PresenceUndetermined(Class),
+    Failed,
+}
+
+/// An undefined term's cause: opaque, showing equality alone, so the core
+/// refs it holds stay this crate's (decision D2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TermCause(pub(crate) Cause);
 
 fn typed(steps: &[Step]) -> Vec<PathStep> {
     steps.iter().flat_map(step_map::typed).collect()

@@ -100,10 +100,17 @@
 //! An instance declares `/at[name]` for each single sub of its definition's
 //! own table written with `at` ([`crate::at_cells`]): a cell of the pose,
 //! or, for `at auto`, of its own unknown at `/auto[name/at]`.
+//!
+//! An instance declares `/term[o,j]` for each term of each objective its
+//! tables write ([`crate::term_cells`], leaf ε₁ #11838): a cell of the
+//! term's unit, under its objective's guards, which the summary does not
+//! read.
 
 use reify_core::{AutoSite, DefinitionName, PathName};
 use reify_eval_core::{Cx, Declaration, Hash128, InputKey, Kind, KindId, Produced, Ref, Step};
-use reify_eval_source::{CollectionMember, InstanceQuery, Member, MemberKind, MemberTable};
+use reify_eval_source::{
+    CollectionMember, InstanceQuery, Member, MemberKind, MemberTable, SearchReads,
+};
 
 use crate::applied_purpose::{self, DeclaredPurpose};
 use crate::argument_unknowns::{self, ArgumentUnknown};
@@ -133,6 +140,7 @@ use crate::placement::{Placement, each_member};
 use crate::step_map;
 use crate::subject_bindings::{SUBJECT_NAMES, SubjectNames};
 use crate::table_site::TableSite;
+use crate::term_cells::{self, DeclaredTerm};
 use crate::unit_key;
 use crate::written_arguments::WrittenArguments;
 use crate::written_braces::WrittenBraces;
@@ -143,13 +151,15 @@ pub(crate) struct InstanceKind;
 /// root, what its definition's table declares, what the table written in
 /// its braces declares, the guard cells of its arguments among the
 /// braces', the parameters its declarer gave an argument, its definition,
-/// its solve, and, for a purpose instance, its subjects.
+/// its solve, for a purpose instance its subjects, and the cells of the
+/// terms of the objectives both tables write.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PresentInstance {
     position: Position,
     at_root: bool,
     own: Declared,
     braces: Declared,
+    terms: Vec<DeclaredTerm>,
     given: Vec<Given>,
     definition: DefinitionName,
     solve: Solve,
@@ -233,7 +243,7 @@ enum ConstraintEvaluation {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 24;
+    const VERSION: u32 = 25;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -292,6 +302,9 @@ impl Kind for InstanceKind {
         if let Some(k) = step_map::constraint_index(step) {
             return out.own.constraint(k, &place);
         }
+        if let Some((objective, term)) = step_map::term_of(step) {
+            return term_cells::declaration(&out.terms, objective, term, &place);
+        }
         if let Some(k) = step_map::braces_constraint_index(step) {
             return out.braces.constraint(k, &place);
         }
@@ -349,6 +362,7 @@ impl Kind for InstanceKind {
             .chain(at_cells::steps(&out.own.ats))
             .chain(out.guard_steps())
             .chain(out.auto_steps())
+            .chain(term_cells::steps(&out.terms))
             .chain(fixed)
             .chain(step_map::structural_query_steps())
             .chain(constrained)
@@ -548,22 +562,27 @@ impl Written<'_> {
         at_root: bool,
         member_kinds: &MemberKinds,
     ) -> PresentInstance {
+        let own_site = TableSite::Definition(self.definition);
+        let braces_site = self.braces.map(|braces| {
+            let site = TableSite::Braces {
+                writer: &braces.writer,
+            };
+            (&braces.table, site)
+        });
         let own = Declared::of(
             self.table,
             member_kinds,
             &Scope {
-                site: TableSite::Definition(self.definition),
+                site: own_site,
                 arguments: self.arguments,
             },
         );
-        let mut braces = match self.braces {
-            Some(braces) => Declared::of(
-                &braces.table,
+        let mut braces = match braces_site {
+            Some((table, site)) => Declared::of(
+                table,
                 member_kinds,
                 &Scope {
-                    site: TableSite::Braces {
-                        writer: &braces.writer,
-                    },
+                    site,
                     arguments: None,
                 },
             ),
@@ -597,6 +616,7 @@ impl Written<'_> {
                 in_braces: self.braces.is_some(),
             },
             subjects: self.subjects.cloned().unwrap_or_default(),
+            terms: term_cells::declared((self.table, own_site), braces_site),
             own,
             braces,
         }
@@ -728,7 +748,12 @@ fn declared_constraints(
         &mut |member, placement| {
             if member.kind.gives_verdict() {
                 constraints.push(DeclaredConstraint {
-                    evaluated_by: constraint_evaluation(member, member_kinds, site),
+                    evaluated_by: constraint_evaluation(
+                        member,
+                        member_kinds,
+                        site,
+                        &table.reads().search,
+                    ),
                     guards: placement.under(site, member.guard),
                 });
             }
@@ -747,10 +772,11 @@ fn constraint_evaluation(
     member: &Member,
     member_kinds: &MemberKinds,
     site: TableSite<'_>,
+    search: &SearchReads,
 ) -> ConstraintEvaluation {
     match (member_kinds.recipe(member.kind), member.unit) {
         (Some(kind), Some(unit)) if kind == kind_ids::CONSTRAINT => {
-            ConstraintEvaluation::Constraint(site.constraint(unit))
+            ConstraintEvaluation::Constraint(site.constraint(unit, search))
         }
         (Some(kind), None) if kind == kind_ids::CONSTRAINT && site.in_braces() => {
             ConstraintEvaluation::Failure(written_with_no_unit())
@@ -758,13 +784,13 @@ fn constraint_evaluation(
         (Some(kind), Some(unit)) if kind == kind_ids::FORALL_BLOCK => {
             match ConstraintForm::of(member) {
                 ConstraintForm::OverValues(values) => ConstraintEvaluation::ForallValues {
-                    body: site.constraint(unit),
+                    body: site.constraint(unit, search),
                     values: site.unit(values),
                 },
                 ConstraintForm::OverCollection(Some((root, steps))) => {
                     match collection_at(root, steps) {
                         Some(over) => ConstraintEvaluation::ForallBlock {
-                            body: site.constraint(unit),
+                            body: site.constraint(unit, search),
                             over,
                         },
                         None => ConstraintEvaluation::Failure(no_kind_supplied(member)),

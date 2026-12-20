@@ -6,6 +6,7 @@ use std::any::Any;
 use reify_core::{DefinitionName, PathKey, PathName, PathStep};
 use reify_eval_core::{Erased, Value};
 use reify_eval_source::{Argument, MemberTable, Sense};
+use reify_expr::kleene::KBool;
 
 use crate::affect::ProblemRelation;
 use crate::cause::Class;
@@ -17,6 +18,7 @@ use crate::failure::InstanceFailure;
 use crate::forall_block::BlockElements;
 use crate::forall_values::BlockValues;
 use crate::instance::PresentInstance;
+use crate::measured::Measured;
 use crate::port::PortGroup;
 use crate::problem::{
     ChildInstances, GuardAt, OutsideReads, PlacementAuto, Problem, ProblemChild, ProblemUnknown,
@@ -63,6 +65,57 @@ pub enum HostAnswer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GapAnswer {
     pub starts_at: Vec<Vec<PathStep>>,
+}
+
+/// A constraint's measure, read through the final answer (PRD
+/// solve-on-the-core 5.6, leaf ε₁ #11838). It answers what its constraint
+/// answers where that is absent or failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MeasureAnswer {
+    /// The constraint is no combination of numeric comparisons.
+    None,
+    /// The node gives no constraint's verdict, so has no measure to ask:
+    /// an instance, a cell, a summary, a forall block's own path (each of
+    /// whose elements is a constraint with its own), or the built-in
+    /// verdict on arguments.
+    NoVerdict,
+    /// Each comparison's difference, its left side less its right, in
+    /// written order, and the state its comparisons imply under the
+    /// connectives as written.
+    Measure {
+        differences: Vec<reify_ir::Value>,
+        implies: ImpliedState,
+    },
+    /// The constraint is not there.
+    Absent,
+    /// Whether the constraint is there is undetermined, of this class.
+    PresenceUndetermined(Class),
+    Failed(AnswerFailure),
+}
+
+/// The state a measure's comparisons imply: the Kleene fold of the
+/// language's comparison table over its connectives as written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImpliedState {
+    Satisfied,
+    Violated,
+    Undetermined,
+}
+
+/// An objective term's cell, read through the final answer (leaf ε₁
+/// #11838).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TermAnswer {
+    /// A defined value.
+    Value(reify_ir::Value),
+    /// Undefined, of this class.
+    Undefined(Class),
+    /// The term is not there: its objective's guard is false, or the
+    /// instance has no such term.
+    Absent,
+    /// Whether the term is there is undetermined, of this class.
+    PresenceUndetermined(Class),
+    Failed(AnswerFailure),
 }
 
 /// A verdict's state, and when it is undetermined, the class of why. Its
@@ -342,6 +395,26 @@ pub(crate) fn of_value(value: &Erased) -> HostAnswer {
         })
     } else {
         HostAnswer::Internal(<Erased as Value>::type_name(value))
+    }
+}
+
+/// The answer a measure gives: each comparison's difference in written
+/// order, and the state its comparisons imply.
+pub(crate) fn measure_answer(measured: &Measured) -> MeasureAnswer {
+    match measured {
+        Measured::None => MeasureAnswer::None,
+        Measured::Of(tree) => MeasureAnswer::Measure {
+            differences: tree
+                .comparisons()
+                .iter()
+                .map(|comparison| comparison.difference())
+                .collect(),
+            implies: match tree.state() {
+                KBool::True => ImpliedState::Satisfied,
+                KBool::False => ImpliedState::Violated,
+                KBool::Undef => ImpliedState::Undetermined,
+            },
+        },
     }
 }
 

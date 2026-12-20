@@ -49,6 +49,15 @@
 //! reported, so [`Walked::readings`] is not all a part's trial depended
 //! on.
 //!
+//! A walk of a part reads more only when asked ([`Asks`]; leaf ε₁
+//! #11838, D9): with measures, the measure of each verdict that gave a
+//! value, right after it and before `stop_at` is shown the verdict
+//! ([`VerdictSeen::measure`]); with terms, at each instance it enters,
+//! after its constraints, the cell of each objective term the part uses
+//! there ([`PartReach::uses`]), kept in [`Walked::terms`] and not as
+//! readings, since no stop rule judges a term. Asked nothing, it makes
+//! exactly the reads it made before; [`walk`] never asks.
+//!
 //! INVARIANT: with a `stop_at` that stops at a read the test solver
 //! rejects (a read that depended on the trial and is a verdict not
 //! satisfied, or failed, or of undetermined presence), the walk makes
@@ -65,13 +74,16 @@ use crate::before_trial::{self, OwnProblem, OwnUnknown};
 use crate::cause::{Cause, Class};
 use crate::cause_follow::{Following, Got, Next, ReadAs, Wanted};
 use crate::cell_result::CellResult;
-use crate::constraint_name::{ConstraintName, Located, PlaceName, UnknownName};
+use crate::constraint_name::{
+    ConstraintName, Located, PlaceName, TermCause, TermName, TermValue, UnknownName,
+};
 use crate::core_seam::{self, Read, Supposition};
 use crate::decision::{Decision, Supposed};
 use crate::declarations::MadeList;
 use crate::elements::Elements;
 use crate::forall_block::{BlockElements, ForallBlockKind};
 use crate::forall_values::{BlockValues, ForallValuesKind};
+use crate::measured::{MeasureTree, Measured};
 use crate::affect::Place as RelationPlace;
 use crate::part_reach::{self, Affects, PartReach};
 use crate::problem::{ChildInstances, ConstraintShape, Problem, UnknownAt};
@@ -152,7 +164,8 @@ pub struct VerdictSeen {
     pub seen: Seen,
     /// Whether the read depended on what the trial supposes.
     pub depended: bool,
-    /// How far it is from holding: none until leaf ε₁ (#11838) builds it.
+    /// Its measure, read right after a verdict that gave a value where a
+    /// walk of a part is asked for measures ([`Asks`]); none otherwise.
     pub measure: Option<Measure>,
     /// Where its gap starts: some for each undetermined verdict a walk of a
     /// part ([`walk_part`]) reads, none otherwise.
@@ -206,9 +219,55 @@ pub enum Seen {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerdictCause(Cause);
 
-/// How far a constraint is from holding: the slot leaf ε₁ (#11838) fills.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Measure {}
+/// A constraint's measure as the walk read it (PRD solve-on-the-core 5.6,
+/// leaf ε₁ #11838).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Measure {
+    /// The constraint is no combination of numeric comparisons.
+    None,
+    /// Its comparisons, with both sides, under the connectives as written.
+    Of(MeasureTree),
+    /// The read of the measure gave no value although the verdict did:
+    /// the measure is not there, as below the built-in verdict on
+    /// arguments.
+    Absent,
+    /// Whether the measure is there is undetermined, of this class.
+    PresenceUndetermined(Class),
+    /// The read of the measure failed.
+    Failed,
+}
+
+/// What a walk of a part reads beside its verdicts and structure, each
+/// only when asked, so a walk asked nothing makes exactly the reads it
+/// made before (D9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asks {
+    /// Each verdict's measure, read right after a verdict that gave a
+    /// value.
+    pub measures: bool,
+    /// The cells of the objective terms the part uses, at each instance
+    /// entered, after its constraints.
+    pub terms: bool,
+}
+
+impl Asks {
+    /// Nothing beside the verdicts and structure.
+    // G-allow: a solve's walk that reads no measure and no term asks it (ε₂ #11840)
+    pub const NOTHING: Asks = Asks {
+        measures: false,
+        terms: false,
+    };
+}
+
+/// A term's cell a walk of a part read through its trial: not a reading,
+/// since no stop rule judges a term.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TermSeen {
+    pub term: TermName,
+    pub value: TermValue,
+    /// Whether the read depended on what the trial supposes.
+    pub depended: bool,
+}
 
 /// A read that finds what to read next, and what it gave.
 #[derive(Debug, Clone, PartialEq)]
@@ -260,6 +319,8 @@ pub struct Walked {
     /// Each place a gap reached that an entered instance's relation does
     /// not list, or that could not be placed, each once.
     unlisted: Vec<PlaceName>,
+    /// Each term cell read, where terms were asked, in the order read.
+    terms: Vec<TermSeen>,
 }
 
 /// An instance a walk entered: its steps below the owner (none for the
@@ -300,6 +361,14 @@ impl Walked {
     // G-allow: a solve's body judges a trial by it (reify-eval-solve, #11840)
     pub fn stopped(&self) -> bool {
         self.stopped
+    }
+
+    /// Each term cell a walk of a part asked for terms read, at each
+    /// instance it entered, in the order read: the terms the part uses
+    /// there ([`Asks::terms`]).
+    // G-allow: a solve compares its candidates by them (ε₂ #11840)
+    pub fn terms(&self) -> &[TermSeen] {
+        &self.terms
     }
 
     /// Whether the part a [`walk_part`] walked can affect `place`, a first
@@ -470,7 +539,9 @@ pub async fn walk(
     owner: &OwnProblem,
     stop_at: impl FnMut(&Reading) -> bool,
 ) -> Walked {
-    Walk::new(trial, stop_at, None).walked(owner).await
+    Walk::new(trial, stop_at, None, Asks::NOTHING)
+        .walked(owner)
+        .await
 }
 
 /// The walk of the part `part` of the owner's unknowns, whose problem is
@@ -480,16 +551,18 @@ pub async fn walk(
 /// gap starts, before `stop_at` is shown it; then each instance one level
 /// below that it reaches (`part_reach`). The reads that follow a cause are
 /// not readings: none is recorded or shown to `stop_at`, and whether it
-/// depended on the trial is not reported.
+/// depended on the trial is not reported. What `asks` asks is read beside
+/// them ([`Asks`]).
 // G-allow: a solve's body judges each trial of a part through it (reify-eval-solve, #11840)
 pub async fn walk_part(
     trial: &Trial<'_>,
     owner: &OwnProblem,
     part: &[OwnUnknown<'_>],
+    asks: Asks,
     stop_at: impl FnMut(&Reading) -> bool,
 ) -> Walked {
     let names: Vec<UnknownName> = part.iter().map(OwnUnknown::name).collect();
-    let mut walked = Walk::new(trial, stop_at, Some(Part::of(&names)))
+    let mut walked = Walk::new(trial, stop_at, Some(Part::of(&names)), asks)
         .walked(owner)
         .await;
     walked.unlisted = walked.unlisted_places();
@@ -540,6 +613,8 @@ struct Walk<'t, 'cx, F> {
     found: HashSet<Vec<Step>>,
     entered: Vec<Entered>,
     part: Option<Part>,
+    asks: Asks,
+    terms: Vec<TermSeen>,
 }
 
 /// What a walk of a part keeps as it goes: what the part reaches at each
@@ -581,7 +656,7 @@ impl Part {
 }
 
 impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
-    fn new(trial: &'t Trial<'cx>, stop_at: F, part: Option<Part>) -> Self {
+    fn new(trial: &'t Trial<'cx>, stop_at: F, part: Option<Part>, asks: Asks) -> Self {
         Walk {
             trial,
             stop_at,
@@ -590,6 +665,8 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             found: HashSet::new(),
             entered: Vec::new(),
             part,
+            asks,
+            terms: Vec::new(),
         }
     }
 
@@ -601,6 +678,7 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             stopped,
             entered: self.entered,
             unlisted: Vec::new(),
+            terms: self.terms,
         }
     }
 
@@ -630,25 +708,28 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
 
     /// Keeps the instance at `at`, whose problem is `problem`, as entered,
     /// and for a part what the part reaches there and one level below;
-    /// gives the constraints that count for the part there, none for a
-    /// walk of everything.
-    fn enter(&mut self, at: Vec<Step>, problem: EnteredProblem) -> Option<Vec<ConstraintName>> {
+    /// gives what the part reaches there, none for a walk of everything.
+    fn enter(&mut self, at: Vec<Step>, problem: EnteredProblem) -> Option<PartReach> {
         let relation = &problem.get().relation;
         let reach = self.part.as_mut().map(|part| {
             let reach = part.reach.get(&at).cloned().unwrap_or(PartReach::Whole);
             part.below.insert(at.clone(), reach.below(relation));
             reach
         });
-        let counting = reach.as_ref().map(|reach| reach.counting(relation));
-        self.entered.push(Entered { at, problem, reach });
-        counting
+        self.entered.push(Entered {
+            at,
+            problem,
+            reach: reach.clone(),
+        });
+        reach
     }
 
     /// The owner, whose problem is `owner`, then every instance found
     /// below it.
     async fn all(&mut self, owner: &OwnProblem) -> Result<(), Stopped> {
-        let counting = self.enter(Vec::new(), EnteredProblem::Owner(owner.clone()));
-        self.instance(&[], owner.as_problem(), counting).await?;
+        let reach = self.enter(Vec::new(), EnteredProblem::Owner(owner.clone()));
+        self.instance(&[], owner.as_problem(), reach.as_ref())
+            .await?;
         while let Some(at) = self.pending.pop() {
             let problem_at = joined(&at, [&step_map::problem()]);
             let Some(problem) = self
@@ -657,22 +738,24 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             else {
                 continue;
             };
-            let counting = self.enter(at.clone(), EnteredProblem::Read(Arc::clone(&problem)));
-            self.instance(&at, &problem, counting).await?;
+            let reach = self.enter(at.clone(), EnteredProblem::Read(Arc::clone(&problem)));
+            self.instance(&at, &problem, reach.as_ref()).await?;
         }
         Ok(())
     }
 
     /// The constraints of the instance at `at`, whose problem is
-    /// `problem`, those of them in `counting` where it is some; the
+    /// `problem`, those of them that count for the part where it reaches
+    /// the instance as `reach`, all of them for a walk of everything; the
     /// instances below it, and those its constraints and the cells they
     /// read made, are left to visit.
     async fn instance(
         &mut self,
         at: &[Step],
         problem: &Problem,
-        counting: Option<Vec<ConstraintName>>,
+        reach: Option<&PartReach>,
     ) -> Result<(), Stopped> {
+        let counting = reach.map(|reach| reach.counting(&problem.relation));
         for constraint in &problem.constraints {
             if let Some(counting) = &counting
                 && !counting.contains(&ConstraintName::below_owner(vec![constraint.at.clone()]))
@@ -709,9 +792,51 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
                 self.verdict(at, verdict).await?;
             }
         }
+        if self.asks.terms
+            && let Some(reach) = reach
+        {
+            self.terms_used(at, problem, reach).await;
+        }
         self.made_by_autos(at, problem).await?;
         self.children(at, problem).await?;
         self.named_below(at, problem).await
+    }
+
+    /// The cell of each objective term of the instance at `at`, whose
+    /// problem is `problem`, that the part uses there, reaching it as
+    /// `reach`, read through the trial and kept.
+    async fn terms_used(&mut self, at: &[Step], problem: &Problem, reach: &PartReach) {
+        for (objective, term) in reach.uses(&problem.relation) {
+            let name = TermName::new(at.to_vec(), objective, term);
+            let (read, depended) = self
+                .trial
+                .read::<CellResult>(&before_trial::below_instance(&name.steps()))
+                .await;
+            self.terms.push(TermSeen {
+                term: name,
+                value: term_value(read),
+                depended,
+            });
+        }
+    }
+
+    /// The measure of the verdict at `verdict`, read through the trial.
+    async fn measure(&self, verdict: &[Step]) -> Measure {
+        let at = joined(verdict, [&step_map::measure()]);
+        match self
+            .trial
+            .read::<Measured>(&before_trial::below_instance(&at))
+            .await
+            .0
+        {
+            Read::Value(measured) => match &*measured {
+                Measured::None => Measure::None,
+                Measured::Of(tree) => Measure::Of(tree.clone()),
+            },
+            Read::Absent => Measure::Absent,
+            Read::PresenceUndetermined(class) => Measure::PresenceUndetermined(class),
+            Read::Failed => Measure::Failed,
+        }
     }
 
     /// For a part, leaves to visit each instance one level below the
@@ -797,23 +922,29 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             .trial
             .read::<Verdict>(&before_trial::below_instance(&verdict))
             .await;
-        let (about, seen, gap) = match read {
+        let (about, seen, gap, measure) = match read {
             Read::Value(read) => {
                 let gap = match self.part {
                     Some(_) => follow(self.trial, &verdict, &read).await,
                     None => None,
                 };
-                (Some(read.about.clone()), seen(&read.state), gap)
+                let measure = match self.asks.measures {
+                    true => Some(self.measure(&verdict).await),
+                    false => None,
+                };
+                (Some(read.about.clone()), seen(&read.state), gap, measure)
             }
-            Read::Absent => (None, Seen::Absent, None),
-            Read::PresenceUndetermined(class) => (None, Seen::PresenceUndetermined(class), None),
-            Read::Failed => (None, Seen::Failed, None),
+            Read::Absent => (None, Seen::Absent, None, None),
+            Read::PresenceUndetermined(class) => {
+                (None, Seen::PresenceUndetermined(class), None, None)
+            }
+            Read::Failed => (None, Seen::Failed, None, None),
         };
         self.record(Reading::Verdict(VerdictSeen {
             constraint: ConstraintName::below_owner(verdict.clone()),
             seen,
             depended,
-            measure: None,
+            measure,
             gap,
         }))?;
         let Some(about) = about else {
@@ -891,6 +1022,22 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             depended,
         }))?;
         Ok(value)
+    }
+}
+
+/// What a read of a term's cell gave, as a term's value shows it.
+pub(crate) fn term_value(read: Read<CellResult>) -> TermValue {
+    match read {
+        Read::Value(cell) => match &cell.undefined {
+            None => TermValue::Value(cell.value.clone()),
+            Some(undefined) => TermValue::Undefined {
+                class: undefined.class(),
+                cause: TermCause(undefined.cause().clone()),
+            },
+        },
+        Read::Absent => TermValue::Absent,
+        Read::PresenceUndetermined(class) => TermValue::PresenceUndetermined(class),
+        Read::Failed => TermValue::Failed,
     }
 }
 

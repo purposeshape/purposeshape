@@ -152,6 +152,13 @@ impl Units {
         })
     }
 
+    /// Appends `unit`, a unit the second output builds after the units its
+    /// members name (`crate::search_units`), and gives its id.
+    pub(crate) fn push(&mut self, unit: Unit) -> UnitId {
+        self.units.push(unit);
+        UnitId::at(self.units.len() - 1)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (UnitId, &Unit)> {
         self.units
             .iter()

@@ -23,9 +23,10 @@ use reify_eval_source::DefinitionList;
 
 pub use answer::{
     AnswerFailure, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, DecisionAnswer, GapAnswer,
-    GroupAnswer, GroupCounts, HostAnswer, InnerReasonAnswer, KeyedChildAnswer, LoopReportAnswer,
-    ObjectiveAnswer, OutsideReadsAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, ReportAnswer,
-    SolveAnswer, SummaryAnswer, Totals, UnknownAnswer, VerdictAnswer,
+    GroupAnswer, GroupCounts, HostAnswer, ImpliedState, InnerReasonAnswer, KeyedChildAnswer,
+    LoopReportAnswer, MeasureAnswer, ObjectiveAnswer, OutsideReadsAnswer, PlanningAnswer,
+    ProblemAnswer, ReasonAnswer, ReportAnswer, SolveAnswer, SummaryAnswer, TermAnswer, Totals,
+    UnknownAnswer, VerdictAnswer,
 };
 pub use body_runs::BodyRuns;
 pub use core_calls::Registration;
@@ -35,8 +36,10 @@ pub use demand::DemandError;
 pub use stored_results::StoredResults;
 
 use crate::cause_follow::{Following, Got, Next, ReadAs, Wanted};
+use crate::cell_result::CellResult;
 use crate::constraint_name::PlaceName;
 use crate::core_seam::Read;
+use crate::measured::Measured;
 use crate::member_kinds::MemberKinds;
 use crate::step_map;
 #[cfg(any(test, feature = "test-solver"))]
@@ -331,6 +334,75 @@ impl Host {
                     }));
                 }
             }
+        }
+    }
+
+    /// The measure of the constraint at `path` of the program `loaded`
+    /// (PRD solve-on-the-core 5.6, leaf ε₁ #11838).
+    // G-allow: the corpus runner compares its `measure` rows with it (PRD solve-on-the-core 12.1 rule 9)
+    pub fn measure(
+        &mut self,
+        loaded: &Loaded,
+        path: &InstancePath,
+    ) -> Result<MeasureAnswer, DemandError> {
+        let at = demand::core_path(path)?;
+        let snapshot = &loaded.snapshot;
+        match self.on_core.answer(snapshot, at.clone()) {
+            HostAnswer::Verdict(_) => {}
+            HostAnswer::Absent => return Ok(MeasureAnswer::Absent),
+            HostAnswer::Failed(AnswerFailure::PresenceUndetermined(class)) => {
+                return Ok(MeasureAnswer::PresenceUndetermined(class));
+            }
+            HostAnswer::Failed(failure) => return Ok(MeasureAnswer::Failed(failure)),
+            HostAnswer::Pending(failure) => {
+                return Ok(MeasureAnswer::Failed(AnswerFailure::Fault(failure)));
+            }
+            _ => return Ok(MeasureAnswer::NoVerdict),
+        }
+        let at = at.child(step_map::measure());
+        let read = self.on_core.read_at::<Measured>(snapshot, at.clone());
+        Ok(match read {
+            Read::Value(measured) => answer::measure_answer(&measured),
+            // A verdict with no measure child is no constraint's: the
+            // built-in verdict on arguments.
+            Read::Absent => MeasureAnswer::NoVerdict,
+            Read::PresenceUndetermined(class) => MeasureAnswer::PresenceUndetermined(class),
+            Read::Failed => MeasureAnswer::Failed(self.failure_at(loaded, at)),
+        })
+    }
+
+    /// The cell of the term `term` of the objective `objective` of the
+    /// instance at `instance` of the program `loaded`, each numbered in the
+    /// problem's order (leaf ε₁ #11838).
+    // G-allow: the host's interface; its production caller is the session layer (#10551), and the tests read terms by path until then
+    pub fn term(
+        &mut self,
+        loaded: &Loaded,
+        instance: &InstancePath,
+        objective: usize,
+        term: usize,
+    ) -> Result<TermAnswer, DemandError> {
+        let at = demand::core_path(instance)?.child(step_map::term(objective, term));
+        let read = self
+            .on_core
+            .read_at::<CellResult>(&loaded.snapshot, at.clone());
+        Ok(match read {
+            Read::Value(cell) => match &cell.undefined {
+                None => TermAnswer::Value(cell.value.clone()),
+                Some(undefined) => TermAnswer::Undefined(undefined.class()),
+            },
+            Read::Absent => TermAnswer::Absent,
+            Read::PresenceUndetermined(class) => TermAnswer::PresenceUndetermined(class),
+            Read::Failed => TermAnswer::Failed(self.failure_at(loaded, at)),
+        })
+    }
+
+    /// The failure the final answer at `at` of `loaded` is, read again;
+    /// a pending answer, or a value, as a fault naming it.
+    fn failure_at(&mut self, loaded: &Loaded, at: Path) -> AnswerFailure {
+        match self.on_core.answer(&loaded.snapshot, at) {
+            HostAnswer::Failed(failure) => failure,
+            other => AnswerFailure::Fault(format!("{other:?}")),
         }
     }
 
