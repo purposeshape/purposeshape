@@ -66,11 +66,11 @@ pub enum Event {
     /// that run was given. In the debug mode set to re-run results returned
     /// again (`Builder::rerun_returned_again`), it also tells a run that
     /// returned last time's value again which its kind judges beyond its
-    /// tolerance of a cold re-run (`ClaimFailure::BeyondTolerance`): a
-    /// fault in the kind's duty under contract 5.6. Either is a fault in
-    /// the kind's obligations (O1, O2, O8), never an answer: the answers
-    /// told stand. It concerns a run, not a request, so no request is
-    /// named.
+    /// tolerance of a cold re-run (`ClaimFailure::BeyondTolerance`). A
+    /// false claim of determinism is a fault in the kind's obligations O1,
+    /// O2 or O8, and a result beyond its tolerance a fault in O19
+    /// (contract 5.6); neither is an answer, so the answers told stand. It
+    /// concerns a run, not a request, so no request is named.
     ClaimFailed {
         snapshot: SnapshotId,
         path: Path,

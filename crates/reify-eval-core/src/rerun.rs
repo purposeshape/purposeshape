@@ -228,26 +228,27 @@ impl Reruns {
         sections: Sections<'_>,
         told: Told<'_>,
     ) {
-        let applies = match (first.claim, first.given) {
-            (Claim::Deterministic, _) => &mut self.claims,
-            (Claim::NotDeterministic, Some(given)) if returned_again(first.outcome, given) => {
-                &mut self.returned_again
+        let (sample, applies) = match (first.claim, first.given, first.outcome) {
+            (Claim::Deterministic, _, _) => (&mut self.claims, Applies::Claim),
+            (Claim::NotDeterministic, Some(given), Outcome::Value(again))
+                if returned_again(first.outcome, given) =>
+            {
+                (&mut self.returned_again, Applies::ReturnedAgain(again))
             }
-            (Claim::NotDeterministic, _) => return,
+            (Claim::NotDeterministic, ..) => return,
         };
-        let (true, Some(transcript)) = (applies.draw(), transcript) else {
+        let (true, Some(transcript)) = (sample.draw(), transcript) else {
             return;
         };
         let kind = kinds.get(first.kind).expect("a body ran of this kind");
-        let check = match (first.claim, first.outcome) {
-            (Claim::Deterministic, _) => Check::Claim {
+        let check = match applies {
+            Applies::Claim => Check::Claim {
                 key: first.key,
                 content: Content::of_deterministic(first.outcome, kind, first.key),
             },
-            (Claim::NotDeterministic, Outcome::Value(again)) => Check::ReturnedAgain {
+            Applies::ReturnedAgain(again) => Check::ReturnedAgain {
                 again: Arc::clone(again),
             },
-            (Claim::NotDeterministic, _) => unreachable!("only a value is returned again"),
         };
         check.count_rerun(told.counters);
         let path = paths.path(first.node.path);
@@ -316,6 +317,15 @@ impl Reruns {
     }
 }
 
+/// Which check applies to a finished run, decided before its sample draws
+/// it: what the check is built from once it is drawn.
+enum Applies<'a> {
+    /// The run stands by a claim of determinism.
+    Claim,
+    /// The run returned `again`, last time's value, again.
+    ReturnedAgain(&'a Arc<Erased>),
+}
+
 /// What a re-run checks of its first run.
 enum Check {
     /// Its claim of determinism: the re-run's content, taken at the first
@@ -325,7 +335,8 @@ enum Check {
     /// That `again`, last time's value it returned again, is within its
     /// kind's tolerance of the outcome the re-run gives cold. Every event
     /// that keeps the re-run from a cold outcome on its run's answers
-    /// leaves it not judged, never reported.
+    /// leaves it not judged, never reported, as does a kind that could not
+    /// say, or panicked when asked.
     ReturnedAgain { again: Arc<Erased> },
 }
 
@@ -374,7 +385,7 @@ struct Judged {
     /// hash by value, having made every request its first run made, so
     /// only the requests were compared. Of a result returned again: the
     /// re-run reached no cold outcome on its run's answers, or its kind
-    /// could not say.
+    /// could not say, or panicked when asked.
     in_part: bool,
 }
 
@@ -517,10 +528,21 @@ impl Rerun {
             Check::ReturnedAgain { again } => {
                 let (cold, _) = claimed;
                 let read = ReadAnswers::new(plain_reads(&self.exchanges));
-                match kind.within_tolerance(&**again, &cold, &read) {
-                    Some(true) => Judged::held(),
-                    Some(false) => Judged::failed(ClaimFailure::BeyondTolerance),
-                    None => Judged::in_part(),
+                let said = catch_unwind(AssertUnwindSafe(|| {
+                    kind.within_tolerance(&**again, &cold, &read)
+                }));
+                match said {
+                    Ok(Some(true)) => Judged::held(),
+                    Ok(Some(false)) => Judged::failed(ClaimFailure::BeyondTolerance),
+                    Ok(None) => Judged::in_part(),
+                    Err(payload) => {
+                        // A kind that panics when asked cannot say (contract
+                        // Part C, esc-11889-4, choice (c)). Its payload is
+                        // dropped as `discard` drops a re-run, so that a
+                        // panic while dropping it cannot escape the core.
+                        let _ = catch_unwind(AssertUnwindSafe(move || drop(payload)));
+                        Judged::in_part()
+                    }
                 }
             }
         }
