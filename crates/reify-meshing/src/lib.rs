@@ -20,6 +20,7 @@ use reify_ir::{
     ElementOrderTag, IdentityBuildError, MeshIdentity, MeshStage, TessellatedBody, VolumeMesh,
 };
 
+pub mod protocol;
 pub mod wire;
 
 /// The version of the topological meshing sequence's output
