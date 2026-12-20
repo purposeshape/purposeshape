@@ -1427,22 +1427,23 @@ fn unseedable_explicit_type_arg_emits_diagnostic_rather_than_silent_leak() {
 /// the un-seedable test above: `Widget<Box<SealA>, auto: Gasket>()` is a valid
 /// use-site, so it must get a monomorph rather than a diagnostic.
 ///
-/// Known limitation (#7839): lowering keeps only the head name, so the
-/// predicate sees a bare `Box` — `SealA` is dropped and the still-generic
-/// `Box<X>` is seeded as if it were concrete. That is harmless here only
-/// because `Box` never uses `X`; this test does not endorse it, and so pins
-/// neither the mangle name nor `slot_t`'s type. Once lowering preserves
-/// `Type::Applied`, this goes RED until seeding learns it — the intended
-/// forcing function.
+/// The explicit type-arg is seeded with its arguments, not by its head alone
+/// (task 7839): `Box<SealA>` and `Box<SealB>` bind `T` to distinct applied
+/// types, so the two use sites get distinct monomorphs, each with `slot_t`
+/// typed by its own applied argument.
 #[test]
-fn explicit_applied_type_arg_is_seeded_by_head_only_known_limitation() {
+fn explicit_applied_type_arg_is_seeded_with_its_arguments() {
     let source = r#"
         trait Gasket {}
         structure def GasketA : Gasket { param g : Real = 1.0 }
         structure def SealA { param d : Real = 2.0 }
+        structure def SealB { param d : Real = 3.0 }
         structure def Box<X> { param d : Real = 1.0 }
         structure def Widget<T, U: Gasket> { param slot_t : T  param slot_u : U }
-        structure def WidgetAssembly { sub w = Widget<Box<SealA>, auto: Gasket>() }
+        structure def WidgetAssembly {
+            sub w = Widget<Box<SealA>, auto: Gasket>()
+            sub v = Widget<Box<SealB>, auto: Gasket>()
+        }
     "#;
 
     let compiled = bootstrap_compile_source_with_stdlib(source);
@@ -1456,43 +1457,69 @@ fn explicit_applied_type_arg_is_seeded_by_head_only_known_limitation() {
         errors
     );
 
-    // (2) 'w' points at a synthesized 'Widget$...' monomorph, not the generic.
-    let sub_w = sub_component(&compiled, "WidgetAssembly", "w");
-    assert!(
-        sub_w.structure_name.starts_with("Widget$"),
-        "sub 'w' must reference a 'Widget$...' monomorph, got: {:?}",
-        sub_w.structure_name
+    let mut monomorph_names = Vec::new();
+    for (sub, seal) in [("w", "SealA"), ("v", "SealB")] {
+        // (2) The sub points at a synthesized 'Widget$...' monomorph, not the generic.
+        let sub_decl = sub_component(&compiled, "WidgetAssembly", sub);
+        assert!(
+            sub_decl.structure_name.starts_with("Widget$"),
+            "sub '{sub}' must reference a 'Widget$...' monomorph, got: {:?}",
+            sub_decl.structure_name
+        );
+
+        // (3) That monomorph is concrete: no type_params, no top-level TypeParam cell.
+        let monomorph = find_template(&compiled.templates, &sub_decl.structure_name)
+            .unwrap_or_else(|| {
+                panic!(
+                    "sub '{sub}' names '{}', which is not in compiled.templates: {:?}",
+                    sub_decl.structure_name,
+                    template_names(&compiled)
+                )
+            });
+        assert!(
+            monomorph.type_params.is_empty(),
+            "monomorph '{}' must have no type_params, got: {:?}",
+            monomorph.name,
+            monomorph.type_params
+        );
+        let leaked_cells: Vec<_> = monomorph
+            .value_cells
+            .iter()
+            .filter(|c| matches!(&c.cell_type, Type::TypeParam(_)))
+            .map(|c| format!("'{}': {:?}", c.id.member, c.cell_type))
+            .collect();
+        assert!(
+            leaked_cells.is_empty(),
+            "monomorph '{}' retains TypeParam value cells: {:?}",
+            monomorph.name,
+            leaked_cells
+        );
+
+        // (4) `slot_t` is typed by the full applied argument.
+        let slot_t = monomorph
+            .value_cells
+            .iter()
+            .find(|c| c.id.member == "slot_t")
+            .unwrap_or_else(|| panic!("monomorph '{}' must have a 'slot_t' cell", monomorph.name));
+        assert_eq!(
+            slot_t.cell_type,
+            Type::Applied {
+                name: "Box".to_string(),
+                args: vec![Type::StructureRef(seal.to_string())],
+            },
+            "monomorph '{}': slot_t must be typed Box<{seal}>",
+            monomorph.name
+        );
+        monomorph_names.push(sub_decl.structure_name.clone());
+    }
+
+    // (5) Distinct applied arguments mint distinct monomorphs.
+    assert_ne!(
+        monomorph_names[0], monomorph_names[1],
+        "Widget<Box<SealA>, ..> and Widget<Box<SealB>, ..> must not share a monomorph"
     );
 
-    // (3) That monomorph is concrete: no type_params, no top-level TypeParam cell.
-    let monomorph =
-        find_template(&compiled.templates, &sub_w.structure_name).unwrap_or_else(|| {
-            panic!(
-                "sub 'w' names '{}', which is not in compiled.templates: {:?}",
-                sub_w.structure_name,
-                template_names(&compiled)
-            )
-        });
-    assert!(
-        monomorph.type_params.is_empty(),
-        "monomorph '{}' must have no type_params, got: {:?}",
-        monomorph.name,
-        monomorph.type_params
-    );
-    let leaked_cells: Vec<_> = monomorph
-        .value_cells
-        .iter()
-        .filter(|c| matches!(&c.cell_type, Type::TypeParam(_)))
-        .map(|c| format!("'{}': {:?}", c.id.member, c.cell_type))
-        .collect();
-    assert!(
-        leaked_cells.is_empty(),
-        "monomorph '{}' retains TypeParam value cells: {:?}",
-        monomorph.name,
-        leaked_cells
-    );
-
-    // (4) Eval-level: a compile-only test cannot see a hydration panic (#6854).
+    // (6) Eval-level: a compile-only test cannot see a hydration panic (#6854).
     let result = bootstrap_check_source_with_stdlib(source);
     let eval_errors = collect_errors(&result.diagnostics);
     assert!(
@@ -1519,8 +1546,8 @@ fn explicit_type_arg_naming_no_structure_is_not_seeded_and_is_diagnosed() {
     let widget_defaulting_t = "structure def Widget<U: Gasket, T = Nonexistent> \
                                { param slot_u : U  param slot_t : T }";
 
-    // The head-only `'List` needle holds before and after #7839 starts
-    // preserving the nested `<Real>`.
+    // The head-only `'List` needle matches whether or not lowering keeps the
+    // nested `<Real>` (preserved since task 7839).
     for (label, widget_def, use_site, offender) in [
         (
             "explicit undefined name",
