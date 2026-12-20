@@ -26,6 +26,8 @@ mod planning;
 pub mod reference_candidates;
 mod report;
 mod solve;
+#[cfg(test)]
+mod test_host;
 mod trials;
 mod unbuilt_kinds;
 

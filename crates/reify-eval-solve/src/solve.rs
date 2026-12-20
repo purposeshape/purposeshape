@@ -78,3 +78,6 @@ fn members(group: &Group, problem: &OwnProblem) -> Vec<GroupMember> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests;
