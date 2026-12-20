@@ -564,25 +564,26 @@ fn normalize_body_overload<'v>(
 }
 
 /// The trampoline's inputs once decoded: what every later phase reads.
+///
+/// Read-only once built. The values a phase takes ownership of — the
+/// realized solver mesh and the decode's own diagnostics — are returned
+/// beside it by [`decode_elastic_inputs`], never stored in it, so no phase
+/// can read a field another phase has already moved out.
 struct DecodedElasticInputs<'a> {
     model: MaterialModel,
     /// The box dims (SI metres); placeholders on the body overload.
     length: f64,
     width: f64,
     height: f64,
-    /// The handle whose realized tet `VolumeMesh` drives the solve, and that
-    /// mesh widened for the solver; both `None` on the synthetic box.
+    /// The handle whose realized tet `VolumeMesh` drives the solve; `None`
+    /// on the synthetic box.
     realized_handle: Option<&'a RealizationReadHandle>,
-    provided_mesh: Option<SolverMesh>,
     loads: Vec<LoadSpec>,
     has_gravity: bool,
     heterogeneous: bool,
     tip_force: [f64; 3],
     pressures: Vec<PressureSpec>,
     body_force: [f64; 3],
-    /// One `FeaPressureFaceUnresolved` Warning per pressure load whose face
-    /// the box does not have.
-    load_diagnostics: Vec<Diagnostic>,
     faces: Vec<FaceSupportSpec>,
     points: Vec<PointTarget>,
     support_count: usize,
@@ -593,20 +594,27 @@ struct DecodedElasticInputs<'a> {
     supports_span: Option<SourceSpan>,
     /// `None` for the options-less Field overload.
     options: Option<ElasticOptions>,
-    /// INV-PD-1's not-applicable warnings for the options.
-    honored_set_warnings: Vec<Diagnostic>,
     cg: CgSolverOptions,
     body_path: bool,
 }
 
 /// Every trampoline input of the dims-layout `value_inputs`, decoded in
 /// order: material → length → width → height → loads → supports → options
-/// (task 5087, PRD compute-fea-hardening D9). The FIRST input that does not
-/// decode is the `Failed` outcome, a coded Error naming that input (or a
-/// quiet failure for an unresolved one), never a panic. Each input binds its
-/// decoded value directly — a single extraction; re-extracting after a
-/// separate validate pass would be both wasteful and, for a heterogeneous
-/// material's non-Clone `Box<dyn Fn>` locator, impossible.
+/// (task 5087, PRD compute-fea-hardening D9), returned beside the two values
+/// a later phase takes ownership of:
+///   - the realized tet `VolumeMesh` of `realized_handle`, widened for the
+///     solver (`None` on the synthetic box), which the tet solve consumes;
+///   - the decode's own diagnostics, in the order the route reports them:
+///     one `FeaPressureFaceUnresolved` Warning per pressure load whose face
+///     the box does not have, then INV-PD-1's not-applicable warnings for
+///     the options.
+///
+/// The FIRST input that does not decode is the `Failed` outcome, a coded
+/// Error naming that input (or a quiet failure for an unresolved one), never
+/// a panic. Each input binds its decoded value directly — a single
+/// extraction; re-extracting after a separate validate pass would be both
+/// wasteful and, for a heterogeneous material's non-Clone `Box<dyn Fn>`
+/// locator, impossible.
 ///
 /// Loads (`decode_loads`): a missing or malformed field, or a load kind the
 /// solve does not honour, is a coded Failed. Supports (`decode_supports`):
@@ -631,7 +639,14 @@ fn decode_elastic_inputs<'a>(
     value_inputs: &[Value],
     realization_inputs: &'a [RealizationReadHandle],
     body_path: bool,
-) -> Result<DecodedElasticInputs<'a>, EarlyOutcome> {
+) -> Result<
+    (
+        DecodedElasticInputs<'a>,
+        Option<SolverMesh>,
+        Vec<Diagnostic>,
+    ),
+    EarlyOutcome,
+> {
     if let Value::Field {
         source: FieldSourceKind::AsPrintedZones,
         lambda,
@@ -752,41 +767,33 @@ fn decode_elastic_inputs<'a>(
     // The CG limits of every route (task 8244): the decoded options', or for
     // the options-less Field overload the stdlib's own `ElasticOptions()` ones.
     let cg = options.map_or_else(declared_cg_solver_options, |options| options.cg);
-    Ok(DecodedElasticInputs {
+    let mut decode_diagnostics = load_diagnostics;
+    decode_diagnostics.extend(honored_set_warnings);
+    let inputs = DecodedElasticInputs {
         model,
         length,
         width,
         height,
         realized_handle,
-        provided_mesh,
         loads,
         has_gravity,
         heterogeneous,
         tip_force,
         pressures,
         body_force,
-        load_diagnostics,
         faces,
         points,
         support_count,
         apply_face_clamp,
         supports_span: first_instance_source_span(&value_inputs[5]),
         options,
-        honored_set_warnings,
         cg,
         body_path,
-    })
+    };
+    Ok((inputs, provided_mesh, decode_diagnostics))
 }
 
 impl DecodedElasticInputs<'_> {
-    /// The decode's own diagnostics, in the order the route reports them:
-    /// the load warnings, then the honored-set warnings.
-    fn take_decode_diagnostics(&mut self) -> Vec<Diagnostic> {
-        let mut diagnostics = std::mem::take(&mut self.load_diagnostics);
-        diagnostics.append(&mut self.honored_set_warnings);
-        diagnostics
-    }
-
     /// The shell-route knobs of the options, `None` for the options-less
     /// Field overload.
     fn shell_params(&self) -> Option<ShellRouteParams> {
@@ -1203,11 +1210,12 @@ impl DispatchProgress {
 /// `target`, the override is `None` and the coordinate path runs unchanged.
 fn tet_boundary_conditions(
     inputs: &DecodedElasticInputs<'_>,
+    provided_mesh: Option<&SolverMesh>,
     route_diagnostics: &mut Vec<Diagnostic>,
 ) -> BcNodeSetOverride {
     route_diagnostics.extend(point_support_violations(
         &inputs.points,
-        inputs.provided_mesh.as_ref(),
+        provided_mesh,
         [inputs.length, inputs.width, inputs.height],
         inputs.apply_face_clamp,
     ));
@@ -1419,13 +1427,15 @@ fn tet_completed(
 /// `Freshness::Pending` (per compute-node-contract §2 — no bogus partial
 /// result cached).
 fn solve_tet_route(
-    mut inputs: DecodedElasticInputs<'_>,
+    inputs: &DecodedElasticInputs<'_>,
+    provided_mesh: Option<SolverMesh>,
     prior_warm_state: Option<&OpaqueState>,
     mut route_diagnostics: Vec<Diagnostic>,
     structured_detail: Vec<StructuredComputeDetail>,
 ) -> Result<ComputeOutcome, EarlyOutcome> {
     let progress = DispatchProgress::current();
-    let bc_override = tet_boundary_conditions(&inputs, &mut route_diagnostics);
+    let bc_override =
+        tet_boundary_conditions(inputs, provided_mesh.as_ref(), &mut route_diagnostics);
     refuse_accrued_errors(&mut route_diagnostics)?;
     let bcs = CantileverBcs {
         // Cloned (not moved): the adaptive branch reuses `bc_override` to
@@ -1435,9 +1445,8 @@ fn solve_tet_route(
         apply_face_clamp: inputs.apply_face_clamp,
         point_supports: inputs.points.clone(),
     };
-    let provided_mesh = inputs.provided_mesh.take();
     let (fea, fresh_warm) = solve_single_shot(
-        &inputs,
+        inputs,
         provided_mesh,
         prior_warm_state,
         &bcs,
@@ -1450,14 +1459,8 @@ fn solve_tet_route(
     let warm = donated_warm_state(fresh_warm);
     let grid = seed_grid(&fea);
 
-    let (aposteriori, refined_solve) = adaptive_refinement(
-        &inputs,
-        &bcs,
-        &fea,
-        &grid,
-        &progress,
-        &mut route_diagnostics,
-    )?;
+    let (aposteriori, refined_solve) =
+        adaptive_refinement(inputs, &bcs, &fea, &grid, &progress, &mut route_diagnostics)?;
     let reported = refined_solve.as_ref().unwrap_or(&fea);
     Ok(tet_completed(
         reported,
@@ -1879,8 +1882,8 @@ fn run_elastic_static(
     prior_warm_state: Option<&OpaqueState>,
 ) -> Result<ComputeOutcome, EarlyOutcome> {
     let (value_inputs, body_path) = normalize_body_overload(value_inputs, realization_inputs)?;
-    let mut inputs = decode_elastic_inputs(&value_inputs, realization_inputs, body_path)?;
-    let mut route_diagnostics = inputs.take_decode_diagnostics();
+    let (inputs, provided_mesh, mut route_diagnostics) =
+        decode_elastic_inputs(&value_inputs, realization_inputs, body_path)?;
     // R3b-1/#4802: the structured-detail accumulator both routes' Completed
     // outcome carries.
     let mut structured_detail: Vec<StructuredComputeDetail> = Vec::new();
@@ -1901,7 +1904,8 @@ fn run_elastic_static(
         ));
     }
     solve_tet_route(
-        inputs,
+        &inputs,
+        provided_mesh,
         prior_warm_state,
         route_diagnostics,
         structured_detail,
