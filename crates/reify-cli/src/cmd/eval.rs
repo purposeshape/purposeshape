@@ -5,13 +5,13 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use reify_compiler::program::CompiledProgram;
-use reify_core::{Diagnostic, Severity};
+use reify_core::{Diagnostic, Severity, ValueCellId};
 use reify_eval::LoadedProgram;
 
 use crate::args::split_cfg_args_or_usage;
 use crate::check_verdict::has_error_diagnostic;
 use crate::constraint_report::format_undef_cause;
-use crate::design_report::{DesignReport, DiagnosticCounts};
+use crate::design_report::{DesignReport, DiagnosticCounts, UndefCell};
 use crate::geometry_routing::{FrontEnd, geometry_routed_front_end};
 use crate::help::EVAL_USAGE;
 use crate::{configured_eval_engine, parse_and_prepare_program};
@@ -85,7 +85,9 @@ pub(crate) fn cmd_eval(args: &[String]) -> ExitCode {
 
     match options.report {
         None => emit_text(&front_end, options.explain_undef),
-        Some(ReportFormat::Json) => emit_report(&front_end, &compiled_program),
+        Some(ReportFormat::Json) => {
+            emit_report(&front_end, &compiled_program, options.explain_undef)
+        }
     }
 
     // Under --verbose, print a persistent-cache hit/miss summary to stderr so
@@ -233,39 +235,7 @@ fn emit_text(front_end: &FrontEnd, explain_undef: bool) {
 
     print_diagnostics(diagnostics);
 
-    // Emit undef notes: for each undef cell, report the complete root-cause
-    // set from β's tracer.  Notes go to stderr so stdout stays parseable.
-    //
-    // Source selection (Q2 / §8.4 noise gate):
-    //   DEFAULT         — undef cells in the printed `values` only (the
-    //                     requested outputs the user sees; unbound input params
-    //                     are absent from EvalResult.values so they are silenced
-    //                     as subject lines while still appearing as because-causes
-    //                     inside the wall_thickness note).
-    //   --explain-undef — ALL undef cells in engine.snapshot().values, incl.
-    //                     unbound input params and internal cells.
-    let mut undef_cells: Vec<reify_core::ValueCellId> = if explain_undef {
-        // Widen to ALL undef cells: iterate the full snapshot value map.
-        engine
-            .snapshot()
-            .map(|snap| {
-                snap.values
-                    .iter()
-                    .filter(|(_, (v, _))| v.is_undef())
-                    .map(|(id, _)| id.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        // Default: only the undef cells that were printed to stdout.
-        values
-            .iter()
-            .filter(|(_, v)| v.is_undef())
-            .map(|(id, _)| id.clone())
-            .collect()
-    };
-    undef_cells.sort_by_key(|id| id.to_string());
-    for id in &undef_cells {
+    for id in &selected_undef_cells(front_end, explain_undef) {
         let causes = engine.trace_undef_causes(id);
         if causes.is_empty() {
             continue;
@@ -279,6 +249,45 @@ fn emit_text(front_end: &FrontEnd, explain_undef: bool) {
     }
 }
 
+/// The undef cells `reify eval` explains, sorted by Display: the subjects of the
+/// stderr undef notes and the cells of the report's `undef_cells`, so the two
+/// outputs cannot disagree on scope.
+///
+/// Source selection (Q2 / §8.4 noise gate):
+///   DEFAULT         — undef cells in the printed `values` only (the requested
+///                     outputs the user sees; unbound input params are absent
+///                     from EvalResult.values so they are silenced as subject
+///                     lines while still appearing as because-causes inside the
+///                     wall_thickness note).
+///   --explain-undef — ALL undef cells in engine.snapshot().values, incl.
+///                     unbound input params and internal cells.
+fn selected_undef_cells(front_end: &FrontEnd, explain_undef: bool) -> Vec<ValueCellId> {
+    let mut undef_cells: Vec<ValueCellId> = if explain_undef {
+        // Widen to ALL undef cells: iterate the full snapshot value map.
+        front_end
+            .engine
+            .snapshot()
+            .map(|snap| {
+                snap.values
+                    .iter()
+                    .filter(|(_, (v, _))| v.is_undef())
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        // Default: only the undef cells that were printed to stdout.
+        front_end
+            .values
+            .iter()
+            .filter(|(_, v)| v.is_undef())
+            .map(|(id, _)| id.clone())
+            .collect()
+    };
+    undef_cells.sort_by_key(|id| id.to_string());
+    undef_cells
+}
+
 /// The diagnostics both outputs print to stderr, one `severity: message` line
 /// each.
 fn print_diagnostics(diagnostics: &[Diagnostic]) {
@@ -290,13 +299,22 @@ fn print_diagnostics(diagnostics: &[Diagnostic]) {
 /// The report output: the diagnostics to stderr exactly as the plain output
 /// prints them, and the design-health manifest to stdout in place of the value
 /// cells and undef notes.
-fn emit_report(front_end: &FrontEnd, program: &CompiledProgram) {
+fn emit_report(front_end: &FrontEnd, program: &CompiledProgram, explain_undef: bool) {
     print_diagnostics(&front_end.diagnostics);
+    // Traced before any later engine call in this path.
+    let undef_cells = selected_undef_cells(front_end, explain_undef)
+        .into_iter()
+        .map(|cell| UndefCell {
+            causes: front_end.engine.trace_undef_causes(&cell),
+            cell,
+        })
+        .collect();
     let report = DesignReport {
         entry_module: program.entry().path.to_dotted(),
         realized: front_end.realized,
         kernel: front_end.engine.default_kernel_name().map(str::to_owned),
         diagnostic_counts: DiagnosticCounts::of(&front_end.diagnostics),
+        undef_cells,
     };
     let document = serde_json::to_string_pretty(&report.to_json())
         .expect("a serde_json::Value always serializes");

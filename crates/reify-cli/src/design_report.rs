@@ -7,8 +7,11 @@
 
 use std::collections::BTreeMap;
 
-use reify_core::{Diagnostic, DiagnosticCode, Severity};
+use reify_core::{Diagnostic, DiagnosticCode, Severity, ValueCellId};
+use reify_ir::UndefCause;
 use serde_json::{Value as Json, json};
+
+use crate::constraint_report::format_undef_cause;
 
 /// The schema id every report carries under `schema`.
 pub(crate) const SCHEMA_ID: &str = "reify-design-health/v1";
@@ -24,11 +27,14 @@ pub(crate) struct DesignReport {
     pub(crate) kernel: Option<String>,
     /// The diagnostics `reify eval` printed to stderr, counted.
     pub(crate) diagnostic_counts: DiagnosticCounts,
+    /// The undef cells `reify eval` explains, in its (Display-sorted) order.
+    pub(crate) undef_cells: Vec<UndefCell>,
 }
 
 impl DesignReport {
     /// The report as one JSON object.
     pub(crate) fn to_json(&self) -> Json {
+        let undef_cells: Vec<Json> = self.undef_cells.iter().map(UndefCell::to_json).collect();
         json!({
             "schema": SCHEMA_ID,
             "entry_module": self.entry_module,
@@ -36,11 +42,49 @@ impl DesignReport {
             "kernel": self.kernel,
             "bodies": [],
             "census": [],
-            "undef_cells": [],
+            "undef_cells": undef_cells,
             "constraints": [],
             "diagnostic_counts": self.diagnostic_counts.to_json(),
         })
     }
+}
+
+/// One undef cell and every cause the engine's tracer recorded for it. A cell
+/// with no recorded cause is still listed, with `"causes": []`.
+pub(crate) struct UndefCell {
+    pub(crate) cell: ValueCellId,
+    pub(crate) causes: Vec<UndefCause>,
+}
+
+impl UndefCell {
+    fn to_json(&self) -> Json {
+        let mut causes: Vec<Json> = self.causes.iter().map(undef_cause_json).collect();
+        // By (kind, text), so the order never depends on the tracer's.
+        fn key(cause: &Json) -> (Option<&str>, Option<&str>) {
+            (cause["kind"].as_str(), cause["text"].as_str())
+        }
+        causes.sort_by(|a, b| key(a).cmp(&key(b)));
+        json!({"cell": self.cell.to_string(), "causes": causes})
+    }
+}
+
+/// One undef cause as `{kind, cell, text}`: `kind` names the variant, `cell` is
+/// the cell the cause blames (null when it blames none), and `text` is the
+/// stderr note's wording ([`format_undef_cause`]), so the two cannot drift.
+pub(crate) fn undef_cause_json(cause: &UndefCause) -> Json {
+    let (kind, cell) = match cause {
+        UndefCause::Unbound { param, .. } => ("unbound", Some(param)),
+        UndefCause::AwaitingSolve { param } => ("awaiting_solve", Some(param)),
+        UndefCause::SolveFailed { .. } => ("solve_failed", None),
+        UndefCause::OpContractFailed { .. } => ("op_contract_failed", None),
+        UndefCause::UserUndef { .. } => ("user_undef", None),
+        UndefCause::AwaitingRealization => ("awaiting_realization", None),
+    };
+    json!({
+        "kind": kind,
+        "cell": cell.map(ToString::to_string),
+        "text": format_undef_cause(cause),
+    })
 }
 
 /// Diagnostics counted per severity: by wire code, plus the uncoded ones.
