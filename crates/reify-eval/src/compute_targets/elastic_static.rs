@@ -186,6 +186,7 @@
 //! TODO: thread `StructureRegistry` through the trampoline signature once // ptodo:allow — permanent design note, no live owner
 //! ComputeFn/ComputeOutcome are moved into reify-ir.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -450,7 +451,7 @@ fn route_with_point_supports(
 /// semantics on both routes — the body's peak von Mises stress** — computed as
 /// the tet path's max over the solid stress field, or the shell path's max over
 /// all three through-thickness channels (top/mid/bottom); it is NOT a
-/// channel-specific summary (esc-3594 suggestion 4):
+/// channel-specific summary:
 ///   - **Tet/solid path** (task 4084/α): `displacement` + `stress` are populated
 ///     Regular3D Sampled `Value::Field`s; `frame` + `shell_channels` are `Undef`
 ///     (no per-element local frame / through-thickness data for solid elements —
@@ -470,133 +471,194 @@ pub fn solve_elastic_static_trampoline(
     prior_warm_state: Option<&OpaqueState>,
     _cancellation: &CancellationHandle,
 ) -> ComputeOutcome {
-    // ── Body-overload arg-layout normalization (task 4870) ────────────────────
-    //
-    // The `body : Solid` overload (solver_elastic.ri) replaces the three scalar
-    // dims with a single realized-solid arg, so the shared trampoline receives
-    //   [material, body(GeometryHandle), loads, supports, options]
-    // instead of the dims layout
-    //   [material, length, width, height, loads, supports, options].
-    // `body` is `Type::Geometry`, so it is excluded from the cache-key
-    // value_inputs but still appears here (the full evaluated arg list) at index
-    // [1]. Its value depends on the pass: a `Value::GeometryHandle` once the body
-    // is hydrated (the post-hydration redispatch), but `Value::Undef` during
-    // build()'s initial pre-hydration eval — a geometry `let` has no value cell
-    // at eval time, so `body` evaluates to Undef then (the same state the
-    // AsPrintedZones "body=Undef" guard below handles). Its realized tet
-    // `VolumeMesh` arrives via `realization_inputs`.
-    //
-    // Discriminate the body overload hydration-independently: [1] is a geometry
-    // arg (`GeometryHandle` OR `Undef`) AND [2] is a `List` (loads). Every dims
-    // overload puts a scalar `length` at [1] and a scalar `width` at [2], so this
-    // never misfires on the prismatic paths — they stay byte-identical (matching
-    // on [2] being a List is what makes the discriminator robust to the
-    // pre-hydration `Undef` at [1] without swallowing a degraded dims call).
-    //
-    // Normalize the body layout into the canonical dims layout with placeholder
-    // dims, then let the rest of the trampoline run unchanged: `solve_cantilever_
-    // fea` ignores length/width/height when `provided_mesh` is Some (it derives
-    // nx/ny/nz + BC node sets from the realized mesh AABB), and the body path
-    // forces the tet/solid route below (shells on arbitrary geometry are out of
-    // scope, and classify_shell needs prismatic dims the body path lacks).
+    match run_elastic_static(value_inputs, realization_inputs, prior_warm_state) {
+        Ok(outcome) => outcome,
+        Err(early) => *early,
+    }
+}
+
+/// An outcome a trampoline phase ends the solve with early, returned by the
+/// trampoline as-is. Boxed so a phase's `Result` stays small
+/// (`clippy::result_large_err`).
+type EarlyOutcome = Box<ComputeOutcome>;
+
+/// The `Failed` outcome of a trampoline input that does not decode: a coded
+/// Error naming the input, or a quiet failure for an unresolved one.
+fn decode_failed(err: InputDecodeError) -> EarlyOutcome {
+    Box::new(err.into_failed("solve_elastic_static_trampoline"))
+}
+
+/// The body overload's arguments in the dims layout every later phase reads,
+/// and whether the call is the body overload (task 4870).
+///
+/// The `body : Solid` overload (solver_elastic.ri) replaces the three scalar
+/// dims with a single realized-solid arg, so the shared trampoline receives
+///   [material, body(GeometryHandle), loads, supports, options]
+/// instead of the dims layout
+///   [material, length, width, height, loads, supports, options].
+/// `body` is `Type::Geometry`, so it is excluded from the cache-key
+/// value_inputs but still appears here (the full evaluated arg list) at index
+/// [1]. Its value depends on the pass: a `Value::GeometryHandle` once the body
+/// is hydrated (the post-hydration redispatch), but `Value::Undef` during
+/// build()'s initial pre-hydration eval — a geometry `let` has no value cell
+/// at eval time, so `body` evaluates to Undef then (the same state the
+/// AsPrintedZones "body=Undef" guard of [`decode_elastic_inputs`] handles).
+/// Its realized tet `VolumeMesh` arrives via `realization_inputs`.
+///
+/// The body overload is discriminated hydration-independently: [1] is a
+/// geometry arg (`GeometryHandle` OR `Undef`) AND [2] is a `List` (loads).
+/// Every dims overload puts a scalar `length` at [1] and a scalar `width` at
+/// [2], so this never misfires on the prismatic paths — they stay
+/// byte-identical (matching on [2] being a List is what makes the
+/// discriminator robust to the pre-hydration `Undef` at [1] without
+/// swallowing a degraded dims call).
+///
+/// The body layout is normalized into the canonical dims layout with
+/// placeholder dims, and the rest of the trampoline runs unchanged:
+/// `solve_cantilever_fea` ignores length/width/height when `provided_mesh` is
+/// Some (it derives nx/ny/nz + BC node sets from the realized mesh AABB), and
+/// the body path forces the tet/solid route (shells on arbitrary geometry are
+/// out of scope, and classify_shell needs prismatic dims the body path
+/// lacks).
+///
+/// Pre-hydration guard: during the initial eval() pass of build() the body
+/// geometry is not yet realized, so `realization_inputs` carries no usable
+/// tet mesh. That is a `Failed` with empty diagnostics, so build() proceeds
+/// and redispatch_geometry_consuming_compute_nodes re-invokes this
+/// trampoline once the VolumeMesh is projected.
+fn normalize_body_overload<'v>(
+    value_inputs: &'v [Value],
+    realization_inputs: &[RealizationReadHandle],
+) -> Result<(Cow<'v, [Value]>, bool), EarlyOutcome> {
     let body_path = matches!(
         value_inputs.get(1),
         Some(Value::GeometryHandle { .. }) | Some(Value::Undef)
     ) && matches!(value_inputs.get(2), Some(Value::List(_)));
-    let normalized_body_inputs: Vec<Value>;
-    let value_inputs: &[Value] = if body_path {
-        // Pre-hydration guard (mirrors the AsPrintedZones degraded-field guard
-        // below): during the initial eval() pass of build() the body geometry is
-        // not yet realized, so `realization_inputs` carries no usable tet mesh.
-        // Return Failed with empty diagnostics so build() proceeds and
-        // redispatch_geometry_consuming_compute_nodes re-invokes this trampoline
-        // once the VolumeMesh is projected.
-        if realized_solver_mesh_with_handle(realization_inputs).is_none() {
-            return ComputeOutcome::Failed { diagnostics: vec![], structured_detail: vec![] };
-        }
-        // Placeholder dims (1 m each): ignored by the solve because provided_mesh
-        // is Some, and the shell / thin-body advisories that would otherwise read
-        // them are suppressed on the body path (see the `!body_path` guards below).
-        let unit_len = || Value::Scalar { si_value: 1.0, dimension: DimensionVector::LENGTH };
-        normalized_body_inputs = vec![
-            value_inputs[0].clone(),                              // material
-            unit_len(),                                           // length (placeholder)
-            unit_len(),                                           // width  (placeholder)
-            unit_len(),                                           // height (placeholder)
-            value_inputs.get(2).cloned().unwrap_or(Value::Undef), // loads
-            value_inputs.get(3).cloned().unwrap_or(Value::Undef), // supports
-            value_inputs.get(4).cloned().unwrap_or(Value::Undef), // options
-        ];
-        &normalized_body_inputs
-    } else {
-        value_inputs
+    if !body_path {
+        return Ok((Cow::Borrowed(value_inputs), false));
+    }
+    if realized_solver_mesh_with_handle(realization_inputs).is_none() {
+        return Err(Box::new(ComputeOutcome::Failed {
+            diagnostics: vec![],
+            structured_detail: vec![],
+        }));
+    }
+    // Placeholder dims (1 m each): ignored by the solve because provided_mesh
+    // is Some, and the shell / thin-body advisories that would otherwise read
+    // them are suppressed on the body path (see the `!body_path` guards).
+    let unit_len = || Value::Scalar {
+        si_value: 1.0,
+        dimension: DimensionVector::LENGTH,
     };
+    let normalized = vec![
+        value_inputs[0].clone(),                              // material
+        unit_len(),                                           // length (placeholder)
+        unit_len(),                                           // width  (placeholder)
+        unit_len(),                                           // height (placeholder)
+        value_inputs.get(2).cloned().unwrap_or(Value::Undef), // loads
+        value_inputs.get(3).cloned().unwrap_or(Value::Undef), // supports
+        value_inputs.get(4).cloned().unwrap_or(Value::Undef), // options
+    ];
+    Ok((Cow::Owned(normalized), true))
+}
 
-    // ── Degraded-field guard (task #3787): graceful early-return when the ───────
-    // AsPrintedZones field lambda is Undef.  This occurs during the initial
-    // eval() pass of engine.build() when the body geometry is not yet realized
-    // (geometry lets have no value cell at eval time → body=Undef →
-    // as_printed_material returns a degraded field with lambda=Undef).
-    // Returning Failed here lets build() proceed; the engine's cascade re-dispatch
-    // (redispatch_as_printed_consuming_compute_nodes, task #3787) runs after
-    // redispatch_geometry_consuming_compute_nodes has hydrated the material cell,
-    // and re-invokes this trampoline with the non-degraded field.
-    if let Value::Field { source: FieldSourceKind::AsPrintedZones, lambda, .. } = &value_inputs[0]
+/// The trampoline's inputs once decoded: what every later phase reads.
+struct DecodedElasticInputs<'a> {
+    model: MaterialModel,
+    /// The box dims (SI metres); placeholders on the body overload.
+    length: f64,
+    width: f64,
+    height: f64,
+    /// The handle whose realized tet `VolumeMesh` drives the solve, and that
+    /// mesh widened for the solver; both `None` on the synthetic box.
+    realized_handle: Option<&'a RealizationReadHandle>,
+    provided_mesh: Option<SolverMesh>,
+    loads: Vec<LoadSpec>,
+    has_gravity: bool,
+    heterogeneous: bool,
+    tip_force: [f64; 3],
+    pressures: Vec<PressureSpec>,
+    body_force: [f64; 3],
+    /// One `FeaPressureFaceUnresolved` Warning per pressure load whose face
+    /// the box does not have.
+    load_diagnostics: Vec<Diagnostic>,
+    faces: Vec<FaceSupportSpec>,
+    points: Vec<PointTarget>,
+    support_count: usize,
+    /// Whether the face clamp applies beside the point supports.
+    apply_face_clamp: bool,
+    /// The `.ri` construction-site span of the supports list's first
+    /// instance.
+    supports_span: Option<SourceSpan>,
+    /// `None` for the options-less Field overload.
+    options: Option<ElasticOptions>,
+    /// INV-PD-1's not-applicable warnings for the options.
+    honored_set_warnings: Vec<Diagnostic>,
+    cg: CgSolverOptions,
+    body_path: bool,
+}
+
+/// Every trampoline input of the dims-layout `value_inputs`, decoded in
+/// order: material → length → width → height → loads → supports → options
+/// (task 5087, PRD compute-fea-hardening D9). The FIRST input that does not
+/// decode is the `Failed` outcome, a coded Error naming that input (or a
+/// quiet failure for an unresolved one), never a panic. Each input binds its
+/// decoded value directly — a single extraction; re-extracting after a
+/// separate validate pass would be both wasteful and, for a heterogeneous
+/// material's non-Clone `Box<dyn Fn>` locator, impossible.
+///
+/// Loads (`decode_loads`): a missing or malformed field, or a load kind the
+/// solve does not honour, is a coded Failed. Supports (`decode_supports`):
+/// an unknown support kind, a missing or malformed target is a coded Failed
+/// (PRD `trampoline-decode-and-result-build.md` D1); an Undef target is a
+/// support the cantilever does not realize, reported by the UnderConstrained
+/// advisory (esc-8683-2). Options ([6], `ElasticOptions::decode`): a missing
+/// or malformed field is a coded Failed, an Undef one a quiet Failed, never a
+/// stdlib default (S15 β); then checked against INV-PD-1's
+/// `ELASTIC_STATIC_HONORED_SET`.
+///
+/// Degraded-field guard (task #3787): an AsPrintedZones material whose field
+/// lambda is Undef is a quiet `Failed`. This occurs during the initial eval()
+/// pass of engine.build() when the body geometry is not yet realized
+/// (geometry lets have no value cell at eval time → body=Undef →
+/// as_printed_material returns a degraded field with lambda=Undef). Returning
+/// Failed lets build() proceed; the engine's cascade re-dispatch
+/// (redispatch_as_printed_consuming_compute_nodes, task #3787) runs after
+/// redispatch_geometry_consuming_compute_nodes has hydrated the material
+/// cell, and re-invokes this trampoline with the non-degraded field.
+fn decode_elastic_inputs<'a>(
+    value_inputs: &[Value],
+    realization_inputs: &'a [RealizationReadHandle],
+    body_path: bool,
+) -> Result<DecodedElasticInputs<'a>, EarlyOutcome> {
+    if let Value::Field {
+        source: FieldSourceKind::AsPrintedZones,
+        lambda,
+        ..
+    } = &value_inputs[0]
         && matches!(lambda.as_ref(), Value::Undef)
     {
-        return ComputeOutcome::Failed { diagnostics: vec![], structured_detail: vec![] };
+        return Err(Box::new(ComputeOutcome::Failed {
+            diagnostics: vec![],
+            structured_detail: vec![],
+        }));
     }
 
-    // ── Validate-all-inputs gate (task 5087, PRD compute-fea-hardening D9) ────
-    //
-    // Runs each Result-returning extractor/classifier below in sequence —
-    // material → length → width → height → loads — and returns
-    // `ComputeOutcome::Failed` with a diagnostic naming the offending arg on
-    // the FIRST `Err`, instead of panicking (the pre-D9 `FeaShimExt::fea_shim`
-    // behavior). Each arg binds its `Ok` value directly — a single extraction;
-    // re-extracting after a separate validate pass would be both wasteful and,
-    // for a heterogeneous material's non-Clone `Box<dyn Fn>` locator,
-    // impossible. `solve_elastic_static_trampoline` returns `ComputeOutcome`,
-    // not `Result`, so `?` cannot be used here; `gate_or_fail!` expands to the
-    // equivalent explicit `match` with an early `return` on `Err`, collapsing
-    // what would otherwise be five copy-pasted match/return arms (one per
-    // arg) into a single definition so the arg label can never drift from a
-    // copy-paste mistake.
-    //
-    // Scope: this gates value_inputs[0..=5] — material, the three lengths,
-    // loads (`decode_loads`: a missing or malformed field, or a load kind the
-    // solve does not honour, is a coded Failed) and supports (`decode_supports`: an unknown support kind, a
-    // missing or malformed target is a coded Failed, PRD
-    // `trampoline-decode-and-result-build.md` D1; an Undef target is a
-    // support the cantilever does not realize, reported by the
-    // UnderConstrained advisory below, esc-8683-2), then `options` ([6], the
-    // §(3b) `ElasticOptions::decode`: a missing or malformed field is a coded
-    // Failed, an Undef one a quiet Failed, never a stdlib default, S15 β;
-    // then checked against INV-PD-1's `ELASTIC_STATIC_HONORED_SET`).
-    //
-    // Each error names the input it was decoded from, so the arm takes no arg
-    // label.
-    macro_rules! gate_or_fail {
-        ($result:expr) => {
-            match $result {
-                Ok(v) => v,
-                Err(e) => return e.into_failed("solve_elastic_static_trampoline"),
-            }
-        };
-    }
-
-    // ── (1) Classify material and build MaterialModel (step-6: full dispatch) ──
+    // ── (1) Classify material and build MaterialModel ────────────────────────
     //
     // Dispatch on the StructureInstance type_name.  Anisotropic conformers
     // (OrthotropicMaterial, TransverseIsotropicMaterial) are produced by γ/3779
     // (stdlib/constitutive.ri); the isotropic fallback reads youngs_modulus+
     // poisson_ratio (unchanged from the pre-δ trampoline).
-    let model = gate_or_fail!(classify_material(&value_inputs[0]));
+    let model = classify_material(&value_inputs[0]).map_err(decode_failed)?;
 
     // ── (2) Extract geometry scalars (SI: metres) ─────────────────────────────
-    let length = gate_or_fail!(read_positional(&value_inputs[1], "length", &length_spec()));
-    let width = gate_or_fail!(read_positional(&value_inputs[2], "width", &length_spec()));
-    let height = gate_or_fail!(read_positional(&value_inputs[3], "height", &length_spec()));
+    let length =
+        read_positional(&value_inputs[1], "length", &length_spec()).map_err(decode_failed)?;
+    let width =
+        read_positional(&value_inputs[2], "width", &length_spec()).map_err(decode_failed)?;
+    let height =
+        read_positional(&value_inputs[3], "height", &length_spec()).map_err(decode_failed)?;
 
     // ── (3) Decode loads from value_inputs[4] and collect what the box applies ──
     //
@@ -618,14 +680,14 @@ pub fn solve_elastic_static_trampoline(
     //                  load needs it (a present one is checked on every
     //                  solve). A heterogeneous material has no uniform ρ:
     //                  its Gravity loads apply no body force, and the
-    //                  advisory below says so.
+    //                  advisory says so.
     //
     // All three compose: a scene may mix them in the same LoadCase.
     // The realized tet mesh, and the handle that carries it, are selected
     // here so the decode knows which path it reads the loads for (task
     // 4091/4092): the per-node boundary used for selector-resolved BCs rides
     // on the SAME handle whose VolumeMesh drives the solve, so its node
-    // indices line up. See (6a) for how the solve consumes them.
+    // indices line up.
     let (realized_handle, provided_mesh) =
         match realized_solver_mesh_with_handle(realization_inputs) {
             Some((h, mesh)) => (Some(h), Some(mesh)),
@@ -636,7 +698,9 @@ pub fn solve_elastic_static_trampoline(
     } else {
         LoadPath::ElasticBox
     };
-    let loads: &[LoadSpec] = &gate_or_fail!(decode_loads(&value_inputs[4], load_path)).loads;
+    let loads = decode_loads(&value_inputs[4], load_path)
+        .map_err(decode_failed)?
+        .loads;
     let has_gravity = loads
         .iter()
         .any(|load| matches!(load, LoadSpec::Gravity(_)));
@@ -649,18 +713,17 @@ pub fn solve_elastic_static_trampoline(
         } else {
             DensityNeed::CheckedIfPresent
         };
-        gate_or_fail!(homogeneous_density(&value_inputs[0], need))
+        homogeneous_density(&value_inputs[0], need).map_err(decode_failed)?
     };
     let ExtractedLoads {
         tip_force,
         pressures,
         body_force,
         diagnostics: load_diagnostics,
-    } = collect_loads(loads, density);
-    let supports = gate_or_fail!(decode_supports(&value_inputs[5]));
+    } = collect_loads(&loads, density);
+    let supports = decode_supports(&value_inputs[5]).map_err(decode_failed)?;
     let support_count = supports.len();
     let PartitionedSupports { faces, points } = partition_supports(supports);
-    let faces: &[FaceSupportSpec] = &faces;
 
     // ── (3a) Point supports (task 7189) ──────────────────────────────────────
     //
@@ -670,6 +733,84 @@ pub fn solve_elastic_static_trampoline(
     // supports add, never reinterpret, so a point-only model is held by
     // exactly its points (docs/notes/fea-point-supports.md).
     let apply_face_clamp = points.is_empty() || !faces.is_empty();
+
+    // The 6-param Field overload (task ε/#4757) declares no options, so
+    // value_inputs has only 6 elements and `options` is `None`: no
+    // `ElasticOptions` knob applies, so no shell classification, the solver's
+    // no-request execution state and no adaptive loop (#8307 gives that
+    // overload an options param).
+    let (options, honored_set_warnings) = match value_inputs.get(6) {
+        Some(options) => {
+            let decoded = ElasticOptions::decode(options).map_err(decode_failed)?;
+            let warnings =
+                check_honored_set(options, &ELASTIC_STATIC_HONORED_SET).map_err(decode_failed)?;
+            (Some(decoded), warnings)
+        }
+        None => (None, Vec::new()),
+    };
+    // The CG limits of every route (task 8244): the decoded options', or for
+    // the options-less Field overload the stdlib's own `ElasticOptions()` ones.
+    let cg = options.map_or_else(declared_cg_solver_options, |options| options.cg);
+    Ok(DecodedElasticInputs {
+        model,
+        length,
+        width,
+        height,
+        realized_handle,
+        provided_mesh,
+        loads,
+        has_gravity,
+        heterogeneous,
+        tip_force,
+        pressures,
+        body_force,
+        load_diagnostics,
+        faces,
+        points,
+        support_count,
+        apply_face_clamp,
+        supports_span: first_instance_source_span(&value_inputs[5]),
+        options,
+        honored_set_warnings,
+        cg,
+        body_path,
+    })
+}
+
+/// [`solve_elastic_static_trampoline`]'s phases, in order: an early outcome
+/// is the `Err`, the solve's own outcome the `Ok`.
+fn run_elastic_static(
+    value_inputs: &[Value],
+    realization_inputs: &[RealizationReadHandle],
+    prior_warm_state: Option<&OpaqueState>,
+) -> Result<ComputeOutcome, EarlyOutcome> {
+    let (value_inputs, body_path) = normalize_body_overload(value_inputs, realization_inputs)?;
+    let DecodedElasticInputs {
+        model,
+        length,
+        width,
+        height,
+        realized_handle,
+        provided_mesh,
+        loads,
+        has_gravity,
+        heterogeneous,
+        tip_force,
+        pressures,
+        body_force,
+        load_diagnostics,
+        faces,
+        points,
+        support_count,
+        apply_face_clamp,
+        supports_span,
+        options,
+        honored_set_warnings,
+        cg,
+        body_path,
+    } = decode_elastic_inputs(&value_inputs, realization_inputs, body_path)?;
+    let loads: &[LoadSpec] = &loads;
+    let faces: &[FaceSupportSpec] = &faces;
 
     // ── (3b) Shell-route dispatch (task 3594/δ) ──────────────────────────────
     //
@@ -686,24 +827,7 @@ pub fn solve_elastic_static_trampoline(
     // classification) falls through to the solid path. The upstream
     // `shell-extract::extract` graph dependency is wired by the engine_eval
     // lowering (step-12), not here (PRD §11 OQ-2).
-    //
-    // The 6-param Field overload (task ε/#4757) declares no options, so
-    // value_inputs has only 6 elements and `options` is `None`: no
-    // `ElasticOptions` knob applies, so no shell classification, the solver's
-    // no-request execution state and no adaptive loop (#8307 gives that
-    // overload an options param).
-    let (options, honored_set_warnings) = match value_inputs.get(6) {
-        Some(options) => {
-            let decoded = gate_or_fail!(ElasticOptions::decode(options));
-            let warnings = gate_or_fail!(check_honored_set(options, &ELASTIC_STATIC_HONORED_SET));
-            (Some(decoded), warnings)
-        }
-        None => (None, Vec::new()),
-    };
     let shell_params = options.map(|options| options.shell_route);
-    // The CG limits of every route (task 8244): the decoded options', or for
-    // the options-less Field overload the stdlib's own `ElasticOptions()` ones.
-    let cg = options.map_or_else(declared_cg_solver_options, |options| options.cg);
     // Body overload (task 4870): force the tet/solid route. Shells on arbitrary
     // geometry are out of scope (loads/supports/BCs stay placeholders per task
     // scope), and classify_shell would otherwise read the placeholder dims. On
@@ -794,8 +918,7 @@ pub fn solve_elastic_static_trampoline(
         }
     } else if apply_face_clamp && !any_support_targets(faces, SYNTHETIC_CLAMP_FACE) {
         let failure = FeaFailure::UnderConstrained { support_count };
-        let span = first_instance_source_span(&value_inputs[5]);
-        route_diagnostics.push(fea_diagnostic_to_core(&failure, span));
+        route_diagnostics.push(fea_diagnostic_to_core(&failure, supports_span));
     }
 
     // Heterogeneous-material + Gravity advisory (task ε/#4757).
@@ -845,10 +968,10 @@ pub fn solve_elastic_static_trampoline(
         );
         match policy {
             FailurePolicy::HardError => {
-                return ComputeOutcome::Failed {
+                return Err(Box::new(ComputeOutcome::Failed {
                     diagnostics: vec![Diagnostic::error(msg)],
                     structured_detail: vec![],
-                };
+                }));
             }
             FailurePolicy::TetFallbackWithWarning => {
                 route_diagnostics.push(Diagnostic::warning(msg));
@@ -903,10 +1026,10 @@ pub fn solve_elastic_static_trampoline(
                     ))
                     .with_code(DiagnosticCode::ShellTooThick),
                 );
-                return ComputeOutcome::Failed {
+                return Err(Box::new(ComputeOutcome::Failed {
                     diagnostics,
                     structured_detail: vec![],
-                };
+                }));
             }
             FailurePolicy::TetFallbackWithWarning => {
                 // `ShellForce::Auto`: warn and fall through to the tet path.
@@ -971,7 +1094,7 @@ pub fn solve_elastic_static_trampoline(
                 cg,
             ) {
                 Ok(solved) => solved,
-                Err(failure) => return fea_failure_outcome(failure, route_diagnostics),
+                Err(failure) => return Err(Box::new(fea_failure_outcome(failure, route_diagnostics))),
             };
 
         // `shell_channels_to_value` clones `mid_field` into the ShellStress.mid
@@ -1003,13 +1126,13 @@ pub fn solve_elastic_static_trampoline(
         // `CgWarmState` is donated back (warm-state caching is tet-only in v0.4).
         // `route_diagnostics` carries any XY-force-on-shell or dropped-support
         // warning emitted above.
-        return ComputeOutcome::Completed {
+        return Ok(ComputeOutcome::Completed {
             result,
             new_warm_state: None,
             cost_per_byte: None,
             diagnostics: route_diagnostics,
             structured_detail,
-        };
+        });
     }
 
     // ── (4) Supports: see §(3a) — the face clamp and any point-support patches
@@ -1123,10 +1246,10 @@ pub fn solve_elastic_static_trampoline(
         .iter()
         .any(|d| d.severity == reify_core::Severity::Error)
     {
-        return ComputeOutcome::Failed {
+        return Err(Box::new(ComputeOutcome::Failed {
             diagnostics: route_diagnostics,
             structured_detail: vec![],
-        };
+        }));
     }
 
     let bcs = CantileverBcs {
@@ -1157,9 +1280,9 @@ pub fn solve_elastic_static_trampoline(
         Ok(solve) => solve,
         Err(failure) => {
             if ctx_cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
-                return ComputeOutcome::Cancelled;
+                return Err(Box::new(ComputeOutcome::Cancelled));
             }
-            return fea_failure_outcome(failure, route_diagnostics);
+            return Err(Box::new(fea_failure_outcome(failure, route_diagnostics)));
         }
     };
 
@@ -1169,7 +1292,7 @@ pub fn solve_elastic_static_trampoline(
     // so that `run_compute_dispatch` leaves the output VC `Freshness::Pending`
     // (per compute-node-contract §2 — no bogus partial result cached).
     if ctx_cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
-        return ComputeOutcome::Cancelled;
+        return Err(Box::new(ComputeOutcome::Cancelled));
     }
 
     // ── (7) Build ElasticResult StructureInstance ────────────────────────────
@@ -1545,9 +1668,9 @@ pub fn solve_elastic_static_trampoline(
                 Ok(lane) => lane,
                 Err(failure) => {
                     if ctx_cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
-                        return ComputeOutcome::Cancelled;
+                        return Err(Box::new(ComputeOutcome::Cancelled));
                     }
-                    return fea_failure_outcome(failure, route_diagnostics);
+                    return Err(Box::new(fea_failure_outcome(failure, route_diagnostics)));
                 }
             };
             // Post-loop cancel check (reviewer_comprehensive amendment), the
@@ -1560,7 +1683,7 @@ pub fn solve_elastic_static_trampoline(
             // cancel raised after it. Returning `Cancelled` leaves the output VC
             // `Freshness::Pending` rather than caching a bogus partial result.
             if ctx_cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
-                return ComputeOutcome::Cancelled;
+                return Err(Box::new(ComputeOutcome::Cancelled));
             }
             route_diagnostics.push(diagnostic);
             // The error indicator describes the reported solve: the loop's
@@ -1687,13 +1810,13 @@ pub fn solve_elastic_static_trampoline(
     //                   `Auto`/`Off` (esc-3594 suggestion 3).  The shell path
     //                   also carries `route_diagnostics` (XY-force warning
     //                   emitted by task-4245 esc amendment).
-    ComputeOutcome::Completed {
+    Ok(ComputeOutcome::Completed {
         result,
         new_warm_state,
         cost_per_byte,
         diagnostics: route_diagnostics,
         structured_detail,
-    }
+    })
 }
 
 /// The tet path's Sampled `ElasticResult` channels, all on one grid.
