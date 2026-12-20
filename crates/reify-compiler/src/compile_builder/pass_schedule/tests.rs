@@ -486,14 +486,16 @@ structure def Later {{ param q : Length = 1mm }}
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Fixture premises other suites rely on
+// A read cycle through a param's type argument
 // ─────────────────────────────────────────────────────────────────────────────
 
 // (26)
-/// `harness_auto_binding/auto_sub_override_tests.rs`'s parent-before-child
-/// fixtures reach the deferred post-pass `phase_sub_override_autos` only
-/// because `Bearing`'s `Option<A>` param reads `A` back, so the pair is a read
-/// cycle that keeps source order and `A` compiles with `b` forward-declared.
+/// A param's type argument that names the subber back is a read edge:
+/// `Bearing`'s `param owner : Option<A>` reads `A`, and `A`'s `sub b` reads
+/// `Bearing`, so the pair is a read cycle that keeps source order and `A`'s
+/// sub `b` stays forward-declared. This is the read edge in a PARAM's
+/// type-argument position; `a_type_argument_back_reference_is_a_read_cycle`
+/// pins the one in a generic sub's type argument.
 #[test]
 fn a_type_argument_reading_the_subber_back_keeps_a_forward_sub_forward() {
     let source = "\
