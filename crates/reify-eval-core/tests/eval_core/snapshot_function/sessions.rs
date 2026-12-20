@@ -39,10 +39,12 @@ pub struct Walk {
 pub enum Merging {
     /// A session whose state (`Session::state`) was met with at least as
     /// many moves left is played and judged, but neither closed nor walked
-    /// on. Never where the alphabet offers `Trim` (`Walk::refuse_merging_a_trim`).
+    /// on: every gate and wider walk whose alphabet offers no `Trim`
+    /// (`gate_walk::GATE_MERGING`). Never where the alphabet offers `Trim`
+    /// (`Walk::refuse_merging_a_trim`).
     States,
-    /// Every session is closed and walked on: every gate and wider walk
-    /// (`gate_walk::GATE_MERGING`).
+    /// Every session is closed and walked on: a walk whose alphabet offers
+    /// `Trim`, and a test whose subject is the sessions themselves.
     Never,
 }
 

@@ -12,7 +12,7 @@ use super::families::{
 use super::gate_walk::{FIRST, FIRST_REQUEST, GATE_MERGING, GateWalk, demands, open};
 use super::moves::{Alphabet, Move, On};
 use super::reached::Count;
-use super::sessions::Walk;
+use super::sessions::{Merging, Walk};
 
 /// Edits in a row from the latest snapshot, each request for [s1], [s2]
 /// or both, with turns and waits. No budget, no `Forget`; side := 2 is
@@ -254,7 +254,8 @@ pub(crate) fn a_solve_beside_a_cell_an_edit_leaves_as_it_was_as_a_chain() -> Gat
         family,
         setup: vec![open(On::Held(FIRST), s), Move::Run],
         longest: 3,
-        merging: GATE_MERGING,
+        // The fingerprint promises nothing of a trim (contract 2.4).
+        merging: Merging::Never,
     };
     let required = [
         Count::StaleAnswerPossible,

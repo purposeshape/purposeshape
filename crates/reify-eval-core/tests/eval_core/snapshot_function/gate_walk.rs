@@ -24,11 +24,12 @@ pub(crate) struct GateWalk {
     lengthened: bool,
 }
 
-/// Every gate walk's merging, and so every wider walk's: none. The
-/// fingerprint lands with merging switched off in every walk, so that what
-/// a walk covers does not yet rest on it; the soundness harness
-/// (`merging`) holds the merges a walk would make all the same.
-pub(crate) const GATE_MERGING: Merging = Merging::Never;
+/// Every gate walk's merging, and so every wider walk's: each merges the
+/// sessions that reach a state it met before, unless its alphabet offers a
+/// trim, which the fingerprint promises nothing of: such a walk names
+/// `Merging::Never` itself (`Walk::refuse_merging_a_trim`;
+/// .claude/skills/eval-core-snapshot-function/SKILL.md, "The limit").
+pub(crate) const GATE_MERGING: Merging = Merging::States;
 
 /// The counts every walk reaches.
 const EVERY_WALK: [Count; 3] = [Count::Sessions, Count::Moves, Count::AnswersCompared];
