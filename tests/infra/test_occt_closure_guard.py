@@ -53,9 +53,8 @@ def run_walker(*args, env=None):
     )
 
 
-def major_minor(version):
-    return ".".join(version.split(".")[:2])
-
+# The walker's own major.minor projection, so the test spells it nowhere else.
+major_minor = oc.major_minor
 
 PIN = run_walker("pinned").stdout.strip()
 PIN_MAJMIN = major_minor(PIN)
