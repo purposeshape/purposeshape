@@ -7,7 +7,8 @@
 
 use reify_eval_core::{
     Budget, Builder, Core, Cx, Declaration, Event, Fingerprint, Hash128, Input, InputKey, Kind,
-    KindId, Outcome, OutsideFailure, Path, Previous, Produced, Ref, Request, Snapshot, Store, Turn,
+    KindId, Outcome, OutsideFailure, Path, Previous, Produced, Ref, Request, Snapshot, Store,
+    Substitution, Turn,
 };
 
 use crate::toy::{self, Contented, GateKeeper, ToyKernel, Watch};
@@ -828,4 +829,125 @@ fn what_a_run_was_handed_from_last_time_is_in_the_fingerprint() {
         answered.push(host.core.last_final(&p).map(|last| last.downcast::<i64>()));
     }
     assert_eq!(answered, [Some(Outcome::of(21)), Some(Outcome::of(20))]);
+}
+
+/// Reads its node "s", asks what it was handed from last time, and opens
+/// a view supposing "u", a node, to be 0, through which it reads the node
+/// "a" where it was handed 1 and the node "b" otherwise; it answers the
+/// very value s gave. A node the opener reads through its view that does
+/// not depend on the supposition is a member of what its trials rested
+/// on, and is not read outside its views (`Trials.outside`), where only
+/// that node's own input reads go; so what it was handed decides which
+/// node is the member.
+struct Steered;
+
+impl Kind for Steered {
+    type Out = i64;
+    const ID: KindId = KindId("fingerprint.steered");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let s = cx.read::<i64>(&Ref::binding("s")).await;
+        let handed_one = matches!(
+            cx.previous::<i64, ()>(),
+            Some(Previous {
+                outcome: Outcome::Value(last),
+                ..
+            }) if *last == 1
+        );
+        let view = cx.suppose(Substitution::of([(Ref::binding("u"), toy::supposed(0))]));
+        let member = if handed_one { "a" } else { "b" };
+        let _ = view.read::<i64>(&Ref::binding(member)).await;
+        drop(view);
+        Produced::Deterministic(s)
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// `top { s = cell[n], a = cell[x], b = cell[x], p = steered[s, u = s,
+/// a, b] }`, n = `n`, x = 5. a and b are of one declaration, so they read
+/// alike, and their answers on one snapshot have one key.
+fn steering(n: i64) -> Vec<(InputKey, Input)> {
+    let p = Declaration::new(Steered::ID)
+        .bind("s", toy::sibling(&["s"]))
+        .bind("u", toy::sibling(&["s"]))
+        .bind("a", toy::sibling(&["a"]))
+        .bind("b", toy::sibling(&["b"]));
+    let members = toy::members([
+        ("s", toy::cell(&["n"])),
+        ("a", toy::cell(&["x"])),
+        ("b", toy::cell(&["x"])),
+        ("p", p),
+    ]);
+    let mut inputs = vec![toy::named("n", n), toy::named("x", 5_i64)];
+    inputs.extend(toy::root_scope("top", members));
+    inputs
+}
+
+/// On a core that files no view-opener (`Builder::rested_on_alternatives(0)`),
+/// so that p's answers are held by the indexes alone and none is found in
+/// the store, the host holds the snapshot with n = 2 from the start. [p]
+/// is answered on n = `order[0]`, then on n = `order[1]`, each snapshot let
+/// go once its request ends, so that its index goes; then [p] on n = 2,
+/// whose request stays live. Each run of p is handed the answer before it:
+/// with `order` [1, 3], p on n = 2 is handed 3 and reads b through its
+/// view; with [3, 1], it is handed 1 and reads a. Either way its views
+/// read x outside them and reach the one stored result of a and b. Last,
+/// [s] on n = 1 and
+/// then on n = 3, each let go, reach the store's results in one order in
+/// both histories. Both file the same results, rank the entries the host
+/// holds alike, and leave the same last answers: at p, s's value on n = 2,
+/// which a stored result holds.
+fn steered_after(order: [i64; 2]) -> Host {
+    let builder = toy::with_every_kind().kind::<Steered>();
+    let builder = builder.expect("the kind's id is its own");
+    let mut host = Host::on(builder.rested_on_alternatives(0).debug_mode(), steering(2));
+    let (p, s) = (toy::below("top", &["p"]), toy::below("top", &["s"]));
+    let ask = |host: &mut Host, n: i64, at: &Path| {
+        let on = host.core.snapshot(steering(n));
+        let request = host
+            .core
+            .evaluate(&on, toy::demand([at]), Budget::unlimited());
+        host.run();
+        drop(on);
+        host.core.end(request);
+        host.run();
+    };
+    for n in order {
+        ask(&mut host, n, &p);
+    }
+    let _p = host.answered(&[&p]);
+    for n in [1, 3] {
+        ask(&mut host, n, &s);
+    }
+    host
+}
+
+/// The members of what a view-opener's trials rested on (`Trials.members`),
+/// which the host is told among the answer's reads (`Core::reads`,
+/// `Core::readers`). Where the store files the opener's result, they are
+/// the members of the record it is filed after, which the key it is
+/// stored at (`Entry.stored_at`, described) names. Here no opener is filed
+/// (`Builder::rested_on_alternatives(0)`), so they are what the run's
+/// trials read, and what the run was handed from last time steers which
+/// node that is: the two answers at p differ in it alone. No walk shows
+/// it: no walk's kind asks for what it was handed, and no walk sets the
+/// alternatives the store keeps.
+#[test]
+fn what_a_view_opener_s_trials_rested_on_is_in_the_fingerprint() {
+    let (through_b, through_a) = (steered_after([1, 3]), steered_after([3, 1]));
+    assert_ne!(described(&through_b), described(&through_a));
+    let p = toy::below("top", &["p"]);
+    let reads = [&through_b, &through_a].map(|host| {
+        let held = host.first.as_ref().expect("the host holds n = 2");
+        host.core.reads(held, &p)
+    });
+    assert_ne!(reads[0], reads[1]);
 }
