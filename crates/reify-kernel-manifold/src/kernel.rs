@@ -271,7 +271,7 @@ impl Default for ManifoldKernel {
 /// # Callers
 ///
 /// This is the canonical ingestion helper called by both
-/// [`GeometryKernel::ingest_mesh`] (production path) and the
+/// [`MeshIngest::ingest_mesh`](reify_ir::MeshIngest::ingest_mesh) (production path) and the
 /// `unit_cube_manifold` test fixture. Keeping the weld here ensures both
 /// callers benefit automatically.
 ///
@@ -827,14 +827,6 @@ impl GeometryKernel for ManifoldKernel {
         })
     }
 
-    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        <Self as reify_ir::MeshIngest>::ingest_mesh(self, mesh)
-    }
-
-    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        <Self as reify_ir::MeshIngest>::register_mesh_handle(self, mesh)
-    }
-
     fn topology_extraction(&mut self) -> Option<&mut dyn reify_ir::TopologyExtraction> {
         Some(self)
     }
@@ -1298,6 +1290,7 @@ impl KernelAttributeHook for ManifoldKernel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reify_ir::MeshIngest;
 
     // The `unit_cube_mesh` helper used by the boolean-op tests below
     // lives in [`crate::test_fixtures`] so the same fixture is shared by
@@ -1724,54 +1717,6 @@ mod tests {
         );
     }
 
-    /// Pins that `GeometryKernel::ingest_mesh` default returns
-    /// `Err(GeometryError::OperationFailed(_))` with the concrete kernel name
-    /// and the "does not accept Mesh inputs" sentinel phrase.
-    ///
-    /// Uses `reify_test_support::FailingMockGeometryKernel` — a non-overriding
-    /// `GeometryKernel` impl that is already an ungated dev-dep — so the test
-    /// exercises the trait default directly without requiring a new dependency
-    /// (e.g. `reify-kernel-fidget`). Design decision 4 (task 4047 plan.json):
-    /// "Negative test reuses `FailingMockGeometryKernel` rather than
-    /// `FidgetKernel`."
-    ///
-    /// Structural assertions:
-    /// - result is `Err(GeometryError::OperationFailed(_))` (match-on-variant;
-    ///   `GeometryError` does not derive `PartialEq`)
-    /// - the `OperationFailed` payload contains "FailingMockGeometryKernel"
-    ///   (proves `type_name::<Self>()` resolves to the *concrete* kernel name)
-    /// - the payload contains "does not accept Mesh inputs"
-    ///
-    /// RED: fails to compile until `ingest_mesh` is added to `GeometryKernel`
-    /// (step-2 of task 4047).
-    #[test]
-    fn ingest_mesh_on_non_overriding_kernel_returns_operation_failed_with_kernel_name() {
-        let mut kernel = reify_test_support::FailingMockGeometryKernel;
-        let result = kernel.ingest_mesh(&Mesh {
-            vertices: vec![],
-            indices: vec![],
-            normals: None,
-        });
-        match result {
-            Err(GeometryError::OperationFailed(msg)) => {
-                assert!(
-                    msg.contains("FailingMockGeometryKernel"),
-                    "OperationFailed payload must contain the concrete kernel name \
-                     (via type_name::<Self>()); got: {msg:?}",
-                );
-                assert!(
-                    msg.contains("does not accept Mesh inputs"),
-                    "OperationFailed payload must contain the sentinel phrase \
-                     \"does not accept Mesh inputs\"; got: {msg:?}",
-                );
-            }
-            other => panic!(
-                "ingest_mesh on a non-overriding kernel must return \
-                 Err(GeometryError::OperationFailed(_)); got {other:?}",
-            ),
-        }
-    }
-
     /// A single open triangle — three vertices, one triangle face. Not a
     /// closed manifold: three boundary edges, no closing surface, so
     /// `Mesh::check_mesh_contract` rejects it under `MeshInvariant::Closed` with
@@ -1794,7 +1739,7 @@ mod tests {
         }
     }
 
-    /// Pins that `GeometryKernel::ingest_mesh` returns
+    /// Pins that `MeshIngest::ingest_mesh` returns
     /// `Err(GeometryError::MeshContractViolation { kernel: "manifold", .. })`
     /// when given an invalid (non-closed) mesh — INV-GEO-1 kernel-seam γ.
     ///

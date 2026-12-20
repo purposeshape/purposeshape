@@ -26,12 +26,13 @@ use std::sync::Arc;
 use reify_core::PathStep;
 use reify_eval_core::{Cx, Ref, Step};
 
+use crate::affect::{ProblemRelation, Reach};
 use crate::cause::Class;
 use crate::constraint_name::{GuardName, UnknownName};
 use crate::core_seam::{self, Fate, Read};
 use crate::declarations;
 use crate::guards::{self, GuardReading};
-use crate::problem::{GuardAt, Problem, ProblemUnknown};
+use crate::problem::{GuardAt, PlacementAuto, Problem, ProblemUnknown};
 use crate::solve_failure::SolveFailure;
 use crate::step_map;
 
@@ -97,7 +98,19 @@ impl OwnProblem {
     /// Its unknowns, in its problem's order.
     // G-allow: a solve's body reads its unknowns through it (reify-eval-solve, #11840)
     pub fn unknowns(&self) -> impl Iterator<Item = OwnUnknown<'_>> {
-        self.0.unknowns.iter().map(|unknown| OwnUnknown { unknown })
+        let relation = &self.0.relation;
+        self.0
+            .unknowns
+            .iter()
+            .map(move |unknown| OwnUnknown { unknown, relation })
+    }
+
+    /// What its unknowns and inputs can affect (PRD 5.3): the constraints
+    /// that count for each, the terms of its objectives and what reads each
+    /// directly, and what its written arguments read.
+    // G-allow: the planning node groups by it (#11839), the walk under a trial and acceptance read it (ε₁ #11838, ε₂ #11840), a part's formulas (κ₁ #11846), the default (η #11843), the reports on an objective (ψ₅ #12089)
+    pub fn relation(&self) -> &ProblemRelation {
+        &self.0.relation
     }
 
     /// The problem itself, as this crate lays it out.
@@ -111,9 +124,10 @@ impl OwnProblem {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OwnUnknown<'p> {
     unknown: &'p ProblemUnknown,
+    relation: &'p ProblemRelation,
 }
 
-impl OwnUnknown<'_> {
+impl<'p> OwnUnknown<'p> {
     /// Its step below its instance, which is also its decision node's step
     /// below the instance's `solves`.
     // G-allow: a solve's body declares its decision nodes at it (reify-eval-solve, #11840)
@@ -125,6 +139,22 @@ impl OwnUnknown<'_> {
     // G-allow: a solve's body names an unknown in its reasons with it (reify-eval-solve, #11840)
     pub fn name(&self) -> UnknownName {
         self.unknown.name()
+    }
+
+    /// How its `auto` is written, where it is a sub's placement written
+    /// `at auto`; `None` for every other unknown.
+    // G-allow: leaf φ reads a placement's free mark and parameters (reify-eval-solve, #11860)
+    pub fn placement(&self) -> Option<&'p PlacementAuto> {
+        self.unknown.placement.as_ref()
+    }
+
+    /// What it can affect: the constraints that count for it, own and one
+    /// level below, and each instance below it reaches.
+    // G-allow: a solve judges a trial by the constraints that count (ε₂ #11840), and the planning node groups by them (#11839)
+    pub fn reach(&self) -> &'p Reach {
+        self.relation
+            .of_unknown(&self.unknown.name())
+            .expect("a problem's relation lists each of its unknowns")
     }
 }
 
@@ -261,10 +291,13 @@ mod tests {
     use reify_core::{PathName, PathStep};
     use reify_eval_core::Ref;
 
-    use super::{INSTANCE, ReadFailed, WRITER};
+    use std::sync::Arc;
+
+    use super::{INSTANCE, OwnProblem, ReadFailed, WRITER};
+    use crate::problem_node::problem_of;
     use crate::solve_failure::SolveFailure;
     use crate::step_map;
-    use crate::test_support::member_step;
+    use crate::test_support::{compiled, in_entry, member_step};
 
     /// A given argument's cell and a guard's are named by their typed steps
     /// below the instance, so a body of the solve crate can answer
@@ -304,5 +337,34 @@ mod tests {
         assert_eq!(*ReadFailed::untyped(writer.clone()).at(), writer);
         let problem = Ref::binding(INSTANCE).step(step_map::problem());
         assert_eq!(ReadFailed::untyped(problem).blocked(), None);
+    }
+
+    /// A body reads how its placement's `auto` is written from its own
+    /// unknown (PRD solve-on-the-core 5.3 item 4), for leaf φ (#11860); an
+    /// unknown that is no placement carries no form.
+    #[test]
+    fn an_own_unknown_says_how_its_placement_s_auto_is_written() {
+        let definitions = compiled(
+            "structure def Pin { param d : Length = 2mm }\n\
+             structure def Holder { sub pin : Pin at auto(seed = 3mm)  let x : Length = auto }\n",
+        );
+        let holder = in_entry("Holder");
+        let table = &definitions.get(&holder).expect("Holder is defined").members;
+        let problem = problem_of(&holder, table, None, None).expect("Holder lists its problem");
+        let own = OwnProblem(Arc::new(problem));
+        let forms: Vec<Option<(bool, Vec<&str>)>> = own
+            .unknowns()
+            .map(|unknown| {
+                unknown.placement().map(|placement| {
+                    let names = placement
+                        .parameters
+                        .iter()
+                        .map(|parameter| parameter.name.as_str())
+                        .collect();
+                    (placement.free, names)
+                })
+            })
+            .collect();
+        assert_eq!(forms, [Some((false, vec!["seed"])), None]);
     }
 }

@@ -6,13 +6,77 @@
 //! and drained, and Q11 once the core's drop has returned.
 
 use std::fmt;
-use std::thread;
+use std::thread::{self, ThreadId};
 
 use super::driver::Driver;
 use super::judge::Fault;
 use super::moves::{Move, Step};
-use crate::held_record::Reading;
+use crate::held_record::{Life, Reading, ResourceLife};
 use crate::released_once::rules::{self, Breach};
+
+/// What a later reading of the record can breach a rule over, after a
+/// session that has passed every rule so far: each thing in the order
+/// made, and each resource in the order of its first event. Moments and
+/// threads are left out: no release is pending (`pending`), so a later
+/// event breaks a rule against an earlier one only through what is kept
+/// here, whether a thing was let go and released and whether the kernel's
+/// thread made it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Account {
+    things: Vec<ThingAccount>,
+    resources: Vec<ResourceAccount>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ThingAccount {
+    side: Option<i64>,
+    by_the_kernel: bool,
+    let_go: bool,
+    released: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ResourceAccount {
+    the_kernel_s: bool,
+    died: bool,
+    torn_down: bool,
+}
+
+impl Account {
+    /// The account of `record`, the kernel's thread being `kernel`.
+    pub fn of(record: &Reading, kernel: Option<ThreadId>) -> Self {
+        let by_the_kernel = |life: &Life| life.made.is_some_and(|made| Some(made.on) == kernel);
+        let things = record.lives().into_iter().map(|life| ThingAccount {
+            side: life.side,
+            by_the_kernel: by_the_kernel(&life),
+            let_go: life.let_go.is_some(),
+            released: life.released.len(),
+        });
+        let resources = record.resources().into_iter().map(|resource| ResourceAccount {
+            the_kernel_s: Some(resource.home) == kernel,
+            died: resource.died.is_some(),
+            torn_down: resource.torn_down.is_some(),
+        });
+        Self {
+            things: things.collect(),
+            resources: resources.collect(),
+        }
+    }
+}
+
+/// Whether, in `record`, a thing let go is still to be released on the
+/// thread of its maker, a resource that has not died: when that release
+/// lands is how far that thread has got, not what the host called.
+pub fn pending(record: &Reading) -> bool {
+    let resources = record.resources();
+    let died = |life: &Life| {
+        let maker = life.made.map(|made| made.on);
+        let dead = |resource: &ResourceLife| Some(resource.home) == maker && resource.died.is_some();
+        resources.iter().any(dead)
+    };
+    let mut lives = record.lives().into_iter();
+    lives.any(|life| life.let_go.is_some() && life.released.is_empty() && !died(&life))
+}
 
 /// When the record was read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

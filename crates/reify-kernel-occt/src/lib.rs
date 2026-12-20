@@ -87,8 +87,8 @@ pub fn boolean_pass_count() -> u64 {
 
 /// The OCCT SONAME version this build links (`libTKernel.so.<version>`, e.g.
 /// `"7.8"`), as build.rs pinned it.
-pub fn occt_soname() -> Option<&'static str> {
-    option_env!("REIFY_OCCT_SONAME")
+pub fn occt_soname() -> &'static str {
+    env!("REIFY_OCCT_SONAME")
 }
 
 #[cfg(feature = "test-fixtures")]
@@ -806,8 +806,8 @@ impl OcctKernel {
     /// records (Modified / Generated / Deleted).
     ///
     /// The result is NORMALIZED (unwrapped to the tightest topology-preserving
-    /// type, then same-domain-unified) exactly like the plain `boolean_fuse`
-    /// arm, and the handle's `BRepKind` is classified from that real shape —
+    /// type, then same-domain-unified; `execute`'s Union arm runs this same
+    /// builder), and the handle's `BRepKind` is classified from that real shape —
     /// so a disjoint fuse registers as the multi-body
     /// `BRepKind::Compound`, not `Solid`. The history records describe the
     /// parent ↔ result correspondence emitted by
@@ -839,8 +839,8 @@ impl OcctKernel {
     /// the per-parent face/edge Modified/Generated/Deleted history records
     /// alongside the result shape.
     ///
-    /// The result is normalized like the plain `boolean_cut` arm and its
-    /// `BRepKind` is classified from the real shape (see `brep_kind_of_shape`),
+    /// The result is normalized (`execute`'s Difference arm runs this same
+    /// builder) and its `BRepKind` is classified from the real shape (see `brep_kind_of_shape`),
     /// so an empty or multi-body result is `BRepKind::Compound`, not `Solid`.
     ///
     /// Returns `Err(GeometryError::InvalidReference(_))` if either handle
@@ -865,8 +865,8 @@ impl OcctKernel {
     /// the per-parent face/edge Modified/Generated/Deleted history records
     /// alongside the result shape.
     ///
-    /// The result is normalized like the plain `boolean_common` arm and its
-    /// `BRepKind` is classified from the real shape (see `brep_kind_of_shape`),
+    /// The result is normalized (`execute`'s Intersection arm runs this same
+    /// builder) and its `BRepKind` is classified from the real shape (see `brep_kind_of_shape`),
     /// so an empty or multi-body result is `BRepKind::Compound`, not `Solid`.
     ///
     /// Returns `Err(GeometryError::InvalidReference(_))` if either handle

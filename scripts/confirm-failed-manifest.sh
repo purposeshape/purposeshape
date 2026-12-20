@@ -15,7 +15,9 @@
 #      confirm manifest and stamps a confirm-owned tree-OID sidecar.
 #   2. CONFIRM. The `--confirm-failed` code path, after it has re-run the
 #      manifest's subset. It runs `extract` against THAT run's own report and
-#      prints the result as its answer to dark-factory.
+#      prints the result as its answer to dark-factory, and runs `passed`
+#      against the same report to tell the recorded ids it cleared from those
+#      the subset pass never ran (its outcome record, task 12226).
 #
 # STDOUT IS A WIRE CONTRACT. dark-factory spawns the confirm run with its two
 # streams MERGED and parses every non-blank line as one confirmed-failing test
@@ -45,6 +47,14 @@
 #       failures. Exit 65 when the report is missing, empty or unparseable —
 #       with nothing on stdout, so an unreadable report can never be mistaken
 #       for "confirmed clean".
+#
+#   confirm-failed-manifest.sh passed <junit-report>
+#       Print the BARE ids of the testcases that passed — no <failure>,
+#       <error> or <skipped> child — one per line, sorted and deduplicated.
+#       Same exit contract as `extract`: 0 on a readable report, 65 with
+#       nothing on stdout when it is missing, empty or unparseable, 64 when
+#       the argument is missing. Both sets come from one predicate, so a
+#       testcase is never both failed and passed.
 #
 #   confirm-failed-manifest.sh record --nextest-rc <n> --junit <report> \
 #       --manifest <path> --sidecar <path> --profiles <str>
@@ -77,13 +87,15 @@ set -euo pipefail
 
 err() { printf 'confirm-failed-manifest.sh: %s\n' "$*" >&2; }
 
-# Extracts failing testcase/@name values from a JUnit report on argv[1].
-# Prints ids to stdout, diagnostics to stderr; exits 65 on unreadable input.
+# Prints the testcase/@name values of one outcome (argv[1]: failed|passed)
+# from a JUnit report on argv[2]: failed has a <failure>/<error> child, passed
+# has none of those nor a <skipped> one. Ids to stdout, diagnostics to stderr;
+# exits 65 on unreadable input.
 _CONFIRM_EXTRACT_PY='
 import sys
 import xml.etree.ElementTree as ET
 
-path = sys.argv[1]
+mode, path = sys.argv[1], sys.argv[2]
 try:
     root = ET.parse(path).getroot()
 except (OSError, ET.ParseError) as exc:
@@ -91,24 +103,36 @@ except (OSError, ET.ParseError) as exc:
         "confirm-failed-manifest.sh: unreadable JUnit report %s: %s\n" % (path, exc))
     raise SystemExit(65)
 
-failed = {
-    tc.get("name")
-    for tc in root.iter("testcase")
-    if tc.find("failure") is not None or tc.find("error") is not None
-}
-failed.discard(None)
-failed.discard("")
-sys.stdout.write("".join(name + "\n" for name in sorted(failed)))
+
+def failed(tc):
+    return tc.find("failure") is not None or tc.find("error") is not None
+
+
+def passed(tc):
+    return not failed(tc) and tc.find("skipped") is None
+
+
+wanted = failed if mode == "failed" else passed
+names = {tc.get("name") for tc in root.iter("testcase") if wanted(tc)}
+names.discard(None)
+names.discard("")
+sys.stdout.write("".join(name + "\n" for name in sorted(names)))
 '
 
-extract() {
-    local _junit="${1-}"
+# _ids_of <mode> <subcommand> <junit-report>: the ids of one outcome, or 64
+# naming <subcommand> when the report argument is missing.
+_ids_of() {
+    local _mode="$1" _subcommand="$2" _junit="${3-}"
     if [ -z "$_junit" ]; then
-        err "extract: missing <junit-report> argument"
+        err "$_subcommand: missing <junit-report> argument"
         return 64
     fi
-    python3 -c "$_CONFIRM_EXTRACT_PY" "$_junit"
+    python3 -c "$_CONFIRM_EXTRACT_PY" "$_mode" "$_junit"
 }
+
+extract() { _ids_of failed extract "${1-}"; }
+
+passed() { _ids_of passed passed "${1-}"; }
 
 record() {
     local _nextest_rc="" _junit="" _manifest="" _sidecar="" _profiles=""
@@ -180,9 +204,11 @@ record() {
 
 case "${1-}" in
     extract) shift; extract "$@" ;;
+    passed)  shift; passed "$@" ;;
     record)  shift; record "$@" ;;
     *)
         err "usage: confirm-failed-manifest.sh extract <junit-report>"
+        err "       confirm-failed-manifest.sh passed <junit-report>"
         err "       confirm-failed-manifest.sh record --nextest-rc <n> --junit <report> --manifest <path> --sidecar <path> --profiles <str>"
         exit 64
         ;;

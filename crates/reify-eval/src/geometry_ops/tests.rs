@@ -24422,9 +24422,8 @@
             // task #4759 — relational-walk v2 selectors (RED until step-4)
             "siblings_of_face",
             "ancestor_faces_of_edge",
-            // task 4952 α: `angle` is dispatched via the same build()-only
-            // TopologySelectorHelper path as `angle_between_surfaces` (see
-            // `is_geometry_consumer_call`'s doc comment).
+            // This arity-0 probe is not `angle`'s kernel-free arity-2 form,
+            // which `is_geometry_consumer_call` carves out (task 7394).
             "angle",
         ] {
             assert!(

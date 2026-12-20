@@ -94,6 +94,8 @@ The authoritative list of every knob the gate itself reads, plus `REIFY_VERIFY_D
 | `REIFY_VERIFY_CONFIRM_EVENTS_GUI` | text | `target/reify-confirm-gui-events.jsonl` | event stream the gui vitest reporter appends during a recording run |
 | `REIFY_VERIFY_CONFIRM_JUNIT` | text | `target/nextest/default/reify-confirm.xml` | JUnit report nextest writes for the recording and confirm passes |
 | `REIFY_VERIFY_CONFIRM_LOG` | text | derived: `<repo root>/target/reify-confirm-failed.log` | private log that takes every --confirm-failed diagnostic |
+| `REIFY_VERIFY_CONFIRM_OUTCOME` | text | `target/reify-confirm-failed-outcome.json` | --confirm-failed's structured answer: the recorded ids it reproduced, cleared and left inconclusive |
+| `REIFY_VERIFY_CONFIRM_DETECT_RECORD` | text | `target/reify-confirm-failed-detect.json` | a recording test run's verdict, its tree, exit status and failing steps, which --confirm-failed reads when no leg recorded an id |
 | `REIFY_VERIFY_NEXTEST_CONFIG` | text | empty | nextest config file to use instead of generating one |
 | **Scope and infra** | | | |
 | `REIFY_AFFECTED_CRATES_OVERRIDE` | text | empty | crate list used verbatim as the staged/branch affected-crate closure |
@@ -246,7 +248,7 @@ If it is ever cut at 30m, measure again and re-derive; do not multiply. The wall
 
 ## Merge-gate breadth: `merge_verify_workspace` (task 9871)
 
-**What it does.** Top-level `merge_verify_workspace: true` in `dark-factory-orchestrator.yaml` makes dark-factory's merge role run the yaml's global `test_command` / `lint_command` / `type_check_command` verbatim (`force_workspace`), before any file-scoping, fallback or trivial-pass logic. Those commands run with `DF_VERIFY_ROLE=merge`, under which `verify.sh` forces `--scope all` (contract C2), so the merge gate is the whole-workspace gate. Leave `merge_verify_breadth` at its default: `full` only widens *registered* DF module configs, and reify registers none.
+**What it does.** Top-level `merge_verify_workspace: true` in `dark-factory-orchestrator.yaml` makes dark-factory's merge role run the yaml's global `test_command` / `lint_command` / `type_check_command` verbatim (`force_workspace`), before any file-scoping, fallback or trivial-pass logic. Those commands run with `DF_VERIFY_ROLE=merge`, under which `verify.sh` forces `--scope all` (contract C2), so the merge gate is the whole-workspace gate. The narrow merge gate's docs command is C2's one sanctioned exception (`docs/prds/verify-scope-contract.md` §C2; `docs/notes/narrow-merge-gate.md`). Leave `merge_verify_breadth` at its default: `full` only widens *registered* DF module configs, and reify registers none.
 
 **Why reify needs it.** With no registered modules, DF's verify takes its no-module-config branch, and `_build_fallback_config` engages whenever the diff contains any `.py` file. It keeps a non-default `test_command` only when a collectable `test_*.py`, a `conftest.py` or a test-data module was touched; otherwise it drops the test leg, at task **and** merge role. A diff touching only a non-test `.py` (e.g. a `scripts/*.py` helper) therefore merged on lint+type alone. DF task 7041 owns the DF-side fix; the knob closes reify's merge gate without waiting for it.
 

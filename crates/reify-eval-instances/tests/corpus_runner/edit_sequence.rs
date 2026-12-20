@@ -27,8 +27,8 @@ use crate::debug_mode::report_problems;
 use crate::declared_roots::{declared_roots, roots_row_problems};
 use crate::entry::Edit;
 use crate::evaluate_step::{
-    Answers, answer_problems, ask, asked_fresh, demanded, orders_differ, rows_at, settings,
-    summary_of,
+    Answers, Beside, BesidePaths, answer_problems, ask, asked_fresh, demanded, orders_differ,
+    rows_at, settings, summary_of,
 };
 use crate::ready::{ReadyEntry, ready_entries};
 use crate::seeded::seeded;
@@ -112,7 +112,8 @@ pub fn edit_sequence(entry: &LoadedEntry) -> Result<EditSequence, Problem> {
     let rows: Vec<_> = steps(entry)
         .flat_map(|after_edit| rows_at(entry, after_edit).0)
         .collect();
-    let row_paths = demanded(&rows);
+    let demanded_paths = demanded(&rows);
+    let row_paths: Vec<&InstancePath> = demanded_paths.iter().collect();
     let programs = iter::once(&file.text)
         .chain(&texts)
         .zip(steps(entry))
@@ -295,13 +296,15 @@ fn fresh(
     candidates: Option<&TestCandidates>,
     order: Order,
 ) -> (Answers, Vec<CoreReport>) {
-    asked_fresh(
+    let (answers, _, reports) = asked_fresh(
         &program.definitions,
         &program.roots,
         settings,
         candidates,
         order.arranged(paths).into_iter(),
-    )
+        &BesidePaths::default(),
+    );
+    (answers, reports)
 }
 
 /// Every way `entry`'s answers after each edit miss what its rows after
@@ -341,7 +344,7 @@ fn step_problems(entry: &LoadedEntry, paths: &[&InstancePath], step: &EditedStep
         (first != again).then(|| orders_differ(path, first, again))
     });
     problems.extend(
-        answer_problems(paths, &rows, rows_order)
+        answer_problems(paths, &rows, rows_order, &Beside::default())
             .into_iter()
             .chain(differing)
             .map(|what| Problem::new(&entry.id, what)),

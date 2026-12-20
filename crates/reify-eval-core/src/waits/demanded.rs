@@ -42,6 +42,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::counters::Bookkeeping;
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::index::NodeKey;
 use crate::snapshot::SnapshotId;
 
@@ -357,5 +358,38 @@ impl Demanded {
             self.on_snapshot.remove(&snapshot);
         }
         true
+    }
+}
+
+/// The marks, each node's support and its demanded waiters. The roots a
+/// request or a walk sets follow from those, but a node ring-breaking
+/// started again is marked only here; and which node hangs from which,
+/// which history decides, decides how many bookkeeping steps a later cut
+/// takes. The count on each snapshot follows from the supports, and the
+/// tally only measures.
+impl Fingerprinted for Demanded {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Demanded {
+            marked,
+            support,
+            supporters,
+            on_snapshot: _,
+            bookkeeping: _,
+        } = self;
+        canon.item(marked.as_slice())?;
+        canon.item(support)?;
+        canon.item(supporters)
+    }
+}
+
+impl Fingerprinted for Support {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        match self {
+            Support::Root => {
+                canon.tag("root");
+                Ok(())
+            }
+            Support::Waiter(waiter) => canon.tag("waiter").item(waiter),
+        }
     }
 }

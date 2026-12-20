@@ -19,48 +19,53 @@
 //! `enums_phase::resolve_enum_variant_payloads` +
 //! `enums_phase::bind_resolution_enums`, and before
 //! `functions_phase::phase_fn_signatures`) stores the result on
-//! `CompilationCtx.resolution_trait_names` / `CompilationCtx.resolution_structure_names`.
+//! `CompilationCtx.resolution_trait_names` / `CompilationCtx.resolution_ctors`.
 //! Both `phase_fn_signatures` and `phase_traits` then read the cached ctx
 //! fields instead of rebuilding or doing without.
 //!
 //! All inputs required for construction are available before
 //! `phase_fn_signatures`:
 //! - `ctx.seen_entity_names` — populated by `pre_pass::collect_decl_refs`
-//! - `trait_refs` / `fn_refs` — populated by `pre_pass::collect_decl_refs`
-//! - `prelude.trait_defs` / `prelude.templates` / `prelude.functions` — from the
-//!   caller's prelude
+//! - `ctx.enum_defs` — populated by `pre_pass::collect_decl_refs`
+//! - the `DeclRefs` trait, fn, structure and enum refs — populated by
+//!   `pre_pass::collect_decl_refs`
+//! - `prelude.trait_defs` / `prelude.templates` / `prelude.enum_defs` /
+//!   `prelude.functions` — from the caller's prelude
 
-use reify_ast::{FnDef, TraitDecl};
+use std::collections::HashMap;
 
 use crate::compile_builder::ctx::CompilationCtx;
+use crate::compile_builder::pre_pass::DeclRefs;
+use crate::name_env;
+use crate::type_ctor_table::{CtorTypeParams, TypeCtorTable};
 use crate::types::CompiledModule;
 
-/// Pre-compute the trait-name, structure/occurrence-name and declared-fn-name
-/// sets and store them on `ctx` for consumption by downstream phases.
+/// Pre-compute the trait-name set, the constructor table and the declared-fn-name
+/// set and store them on `ctx` for consumption by downstream phases.
 ///
 /// **Must be called** after `aliases_phase::phase_aliases` and **before**
 /// `enums_phase::resolve_enum_variant_payloads` (which reads the name sets to
 /// resolve variant field types) and `functions_phase::phase_fn_signatures`.
 ///
-/// The first two sets mirror the construction logic previously local to
-/// `phase_traits` (lines 71-97 of the original `traits_phase.rs`) verbatim, so
-/// they are semantically identical — they just live on `ctx` instead of a local
-/// let. `declared_fn_names` (task #5371) joined them because it has the same
+/// The trait names and the table's structure names mirror the construction
+/// logic previously local to `phase_traits` (lines 71-97 of the original
+/// `traits_phase.rs`), so they are semantically identical — they just live on
+/// `ctx` instead of a local let. `declared_fn_names` (task #5371) joined them because it has the same
 /// shape and the same two consumers, and because it must be complete before the
 /// first fn BODY compiles — which deriving it from compiled fn output cannot
 /// guarantee.
 pub(crate) fn build_resolution_names(
     ctx: &mut CompilationCtx,
     prelude: &[&CompiledModule],
-    trait_refs: &[&TraitDecl],
-    fn_refs: &[&FnDef],
+    decl_refs: &DeclRefs<'_>,
 ) {
     // Trait names: local declarations (from syntax) + every prelude trait def.
     // Collected before compile_trait runs so trait members whose types reference
     // other traits can resolve their siblings. Trait-name resolution is last in
     // precedence (builtins → type params → alias → structure → trait) so
     // existing name-reuse stays backward compatible.
-    ctx.resolution_trait_names = trait_refs
+    ctx.resolution_trait_names = decl_refs
+        .trait_refs
         .iter()
         .map(|t| t.name.clone())
         .chain(
@@ -70,20 +75,47 @@ pub(crate) fn build_resolution_names(
         )
         .collect();
 
-    // Structure/occurrence names: local structure and occurrence declarations
-    // (`ctx.local_template_name_iter()`, complete after
-    // pre_pass::collect_decl_refs) + every prelude module's exported templates
-    // (topology templates == structure instances whose names are also valid
-    // StructureRef targets).
-    ctx.resolution_structure_names = ctx
-        .local_template_name_iter()
-        .map(str::to_owned)
-        .chain(
-            prelude
-                .iter()
-                .flat_map(|m| m.templates.iter().map(|t| t.name.clone())),
-        )
+    // The constructor table (PRD
+    // docs/prds/v0_6/generic-instantiation-and-call-binding.md §5 D2).
+    //
+    // Structures: local structure, occurrence and purpose-nested structure
+    // declarations that define their name first (the names
+    // `ctx.local_template_name_iter()` yields), as written, then every prelude
+    // module's exported templates (topology templates == structure instances
+    // whose names are also valid StructureRef targets), compiled. The first
+    // entry for a name wins.
+    //
+    // Enums: the winners `name_env::bind_visible` offers, the same set
+    // `EnumTable::nameable` yields, so a hidden enum (a direct import's non-pub
+    // enum) cannot be spelled through the table. A local winner is held as
+    // written, a prelude one compiled.
+    let structures = decl_refs
+        .structure_ctors
+        .iter()
+        .map(|(name, params)| (name.to_string(), CtorTypeParams::Written(params.to_vec())))
+        .chain(prelude.iter().flat_map(|m| {
+            m.templates.iter().map(|t| {
+                (
+                    t.name.clone(),
+                    CtorTypeParams::Compiled(t.type_params.clone()),
+                )
+            })
+        }));
+    let mut local_enums: HashMap<&str, _> = HashMap::new();
+    for (name, params) in &decl_refs.enum_ctors {
+        local_enums.entry(*name).or_insert(*params);
+    }
+    let enums: Vec<(String, CtorTypeParams)> = name_env::bind_visible(&ctx.enum_defs, prelude)
+        .winners()
+        .map(|e| {
+            let params = match local_enums.get(e.name.as_str()) {
+                Some(written) => CtorTypeParams::Written(written.to_vec()),
+                None => CtorTypeParams::Compiled(e.type_params.clone()),
+            };
+            (e.name.clone(), params)
+        })
         .collect();
+    ctx.resolution_ctors = TypeCtorTable::new(structures, enums);
 
     // Declared fn names: every local `fn` declaration + every prelude function.
     //
@@ -94,7 +126,8 @@ pub(crate) fn build_resolution_names(
     // pass has finished.
     // `CompilationCtx::declared_fn_names` documents why that distinction is the
     // whole reason the set exists.
-    ctx.declared_fn_names = fn_refs
+    ctx.declared_fn_names = decl_refs
+        .fn_refs
         .iter()
         .map(|f| f.name.clone())
         .chain(

@@ -442,7 +442,7 @@ impl Mesh {
     /// move `self` into a [`ValidatedMesh`] carrying `tol`, the weld and any
     /// waiver. See `docs/prds/kernel-seam-contracts.md` §2/§3 for the full
     /// contract; real rustdoc naming each obligation lives on
-    /// [`GeometryKernel::tessellate`] and [`GeometryKernel::ingest_mesh`].
+    /// [`GeometryKernel::tessellate`] and [`MeshIngest::ingest_mesh`].
     ///
     /// `tol` is the [`MeshInvariant::NonDegenerate`] twice-area epsilon (a
     /// length-scale value; a triangle is degenerate when the magnitude of
@@ -459,7 +459,7 @@ impl Mesh {
     /// `clippy::result_large_err`: the tuple carries a whole [`Mesh`].
     ///
     /// [`GeometryKernel::tessellate`]: crate::geometry::GeometryKernel::tessellate
-    /// [`GeometryKernel::ingest_mesh`]: crate::geometry::GeometryKernel::ingest_mesh
+    /// [`MeshIngest::ingest_mesh`]: crate::geometry::MeshIngest::ingest_mesh
     // G-allow: production mint is admit_mesh in ζ₂ #8971 (kernel-interface-typed-seam.md §4.3)
     pub fn into_validated(
         self,

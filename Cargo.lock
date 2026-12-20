@@ -4635,6 +4635,7 @@ name = "reify-expr"
 version = "0.1.0"
 dependencies = [
  "reify-ast",
+ "reify-builtins",
  "reify-compiler",
  "reify-core",
  "reify-fdm",

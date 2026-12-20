@@ -40,8 +40,10 @@
 /// [`reify_stdlib::shaper_damping_ratio`] — the *same* single-source reader
 /// `build_train_for_shaper` builds the train with — so the sweep evaluates the
 /// train at exactly the ζ it was constructed from (no parallel default/parsing
-/// path that could drift). The Hz→rad/s conversion (`ω = 2π·f`) matches
-/// `build_train_for_shaper`'s marshalling boundary.
+/// path that could drift). A shaper with no resolvable design ζ — for example
+/// a `CascadedShaper`, which declares none — also returns [`f64::INFINITY`];
+/// no caller sweeps a cascade today. The Hz→rad/s conversion (`ω = 2π·f`)
+/// matches `build_train_for_shaper`'s marshalling boundary.
 ///
 /// `#[allow(dead_code)]`: permanent internal helper of the wired trajectory
 /// evaluation pipeline (simulate_trajectory_value / solve_tots, both wired via
@@ -74,7 +76,7 @@ pub fn worst_case_residual_fraction(
     // built the train (`reify_stdlib::shaper_damping_ratio`), so the sweep
     // evaluates the train at exactly the ζ it was constructed from — the default
     // and numeric-coercion contract cannot drift between the two.
-    let Ok(zeta) = reify_stdlib::shaper_damping_ratio(shaper) else {
+    let Ok(Some(zeta)) = reify_stdlib::shaper_damping_ratio(shaper) else {
         return f64::INFINITY;
     };
 
@@ -207,6 +209,35 @@ mod tests {
         assert!(
             worst.is_infinite() && worst > 0.0,
             "empty sweep (n_samples=0) should be +∞, got {worst}"
+        );
+    }
+
+    /// A shaper that BUILDS a train but has no resolvable design ζ reports +∞,
+    /// not a residual swept at an invented ζ = 0. A `CascadedShaper` declares
+    /// no `damping_ratio`, so it is the reachable case.
+    #[test]
+    fn shaper_without_a_design_zeta_is_infinity() {
+        let zv = shaper(
+            "ZVShaper",
+            vec![freq(10.0), ("damping_ratio", Value::Real(0.05))],
+        );
+        let cascade = shaper(
+            "CascadedShaper",
+            vec![("shapers", Value::List(vec![zv.clone()]))],
+        );
+        // Precondition: the +∞ comes from the missing ζ, not from a train that
+        // failed to build — the cascade builds, and its child alone sweeps finite.
+        assert!(
+            matches!(reify_stdlib::build_train_for_shaper(&cascade), Ok(Some(_))),
+            "the cascade over one ZV builds a train"
+        );
+        assert!(worst_case_residual_fraction(&zv, 9.0, 11.0, 21).is_finite());
+
+        let worst = worst_case_residual_fraction(&cascade, 9.0, 11.0, 21);
+        assert_eq!(
+            worst,
+            f64::INFINITY,
+            "a CascadedShaper has no design ζ, so its worst case is +∞, got {worst}"
         );
     }
 

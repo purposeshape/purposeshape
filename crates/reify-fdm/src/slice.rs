@@ -18,6 +18,7 @@
 //
 // The implementation is built incrementally across task η steps 1–12.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -38,11 +39,13 @@ pub const DEFAULT_SLICER_NAMES: &[&str] = &[
     "prusaslicer",
 ];
 
-/// The first of `candidates` found on the `$PATH`-style `path_var` string.
-/// `None` is the W_FDM_SLICER_UNAVAILABLE trigger (PRD open Q4). The lookup
-/// policy is [`reify_exec_lookup::find_executable_on_path`]'s.
-pub fn discover_slicer(path_var: &str, candidates: &[&str]) -> Option<PathBuf> {
-    reify_exec_lookup::find_executable_on_path(candidates, Some(std::ffi::OsStr::new(path_var)))
+/// The first of `candidates` found on `path_var`, the raw `$PATH` value as
+/// [`std::env::var_os`] returns it (`None` = unset). It is searched as-is, so a
+/// PATH that is not valid UTF-8 is not dropped. A `None` result is the
+/// W_FDM_SLICER_UNAVAILABLE trigger (PRD open Q4). The lookup policy is
+/// [`reify_exec_lookup::find_executable_on_path`]'s.
+pub fn discover_slicer(path_var: Option<&OsStr>, candidates: &[&str]) -> Option<PathBuf> {
+    reify_exec_lookup::find_executable_on_path(candidates, path_var)
 }
 
 // ── Settings → CLI args ────────────────────────────────────────────────────────

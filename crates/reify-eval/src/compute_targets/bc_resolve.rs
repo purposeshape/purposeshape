@@ -8,7 +8,7 @@
 //!
 //! * [`build_face_anchors`] — BUILD-time (live kernel): assembles the
 //!   `(face_handle, centroid)` anchor list the realization edge feeds to
-//!   `GeometryKernel::mesh_surface_to_volume_attributed`.
+//!   `VolumeMeshing::mesh_surface_to_volume_attributed`.
 //! * [`boundary_node_set`] — PURE (kernel-less): maps resolved face handles to
 //!   the sorted node-index set attributed `OnFace(handle)` on the realized mesh.
 //!
@@ -66,7 +66,7 @@ pub fn boundary_node_set(boundary: &BoundaryAssociation, faces: &[GeometryHandle
 /// queries [`GeometryQuery::Centroid`] and parses the kernel's
 /// `{"x","y","z"}` JSON payload into `[f64; 3]`. The result is the
 /// `face_anchors` input the realization edge feeds to
-/// [`GeometryKernel::mesh_surface_to_volume_attributed`], which nearest-matches
+/// [`VolumeMeshing::mesh_surface_to_volume_attributed`](reify_ir::VolumeMeshing::mesh_surface_to_volume_attributed), which nearest-matches
 /// each boundary node to the closest anchor.
 ///
 /// # Honest degradation (never panics)

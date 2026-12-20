@@ -6,8 +6,9 @@
 //! each argument its subs and keyed entries write is checked to name a
 //! parameter of its definition, read from that definition's table
 //! ([`crate::argument_names`]); and what it uses is recorded. Then the
-//! constructor `auto`s with an anchor are recorded ([`auto_anchors`]), and
-//! what each table's constraints can read ([`can_read`]).
+//! constructor `auto`s with an anchor are recorded ([`auto_anchors`]), what
+//! each table's constraints can read ([`can_read`]), and what each of its
+//! sources can affect ([`can_affect`]).
 
 use std::collections::HashMap;
 
@@ -15,6 +16,7 @@ use reify_core::{DefinitionName, Diagnostic, ModuleName, Type};
 
 use crate::argument_names::ArgumentNames;
 use crate::auto_anchors;
+use crate::can_affect;
 use crate::can_read;
 use crate::constructor_sites::ConstructorSites;
 use crate::definition_list::{Definition, DefinitionForm, LoweredDefinition};
@@ -24,6 +26,7 @@ use crate::module_context::{ModuleContext, ModuleSet};
 use crate::reached_functions::{self, ReachedFunctions};
 use crate::reference_table::{self, ForbiddenReads, MemberView, Roots, Standing, Tables};
 use crate::repeated_names::RepeatedNames;
+use crate::search_units;
 use crate::specialisation_reports::report_unrepeated;
 use crate::structure_names::StructureNames;
 use crate::subject_reads::{self, SubjectCheck};
@@ -166,6 +169,8 @@ pub(crate) fn finish<'p, 'm>(
         .collect();
     let anchored = auto_anchors::record(&mut definitions);
     can_read::record(&mut definitions, &anchored, stdlib);
+    can_affect::record(&mut definitions, stdlib);
+    search_units::record(&mut definitions, stdlib);
     definitions
 }
 

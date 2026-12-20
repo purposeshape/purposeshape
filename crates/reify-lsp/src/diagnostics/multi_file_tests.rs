@@ -5,17 +5,14 @@
 use std::path::Path;
 
 use reify_compiler::cfg::CfgSet;
-use reify_constraints::SimpleConstraintChecker;
-use reify_core::{ModulePath, ValueCellId};
+use reify_core::ValueCellId;
 use reify_ir::{Satisfaction, Value};
 use tower_lsp::lsp_types::{DiagnosticSeverity, Range, Url};
 
 use crate::diagnostics::{
     DiagnosticsResult, EvalState, compute_diagnostics_with_state, constraint_violated_message,
 };
-
-const PULLEY_10MM: &str =
-    "module parts\npub structure def Pulley {\n    param d : Length = 10mm\n}\n";
+use crate::multi_file_fixtures::{FEATURE_GATED_ENTRY, write_pulley_parts};
 
 fn entry_uri(dir: &Path) -> Url {
     Url::from_file_path(dir.join("main.ri")).expect("absolute path")
@@ -36,7 +33,7 @@ fn messages(result: &DiagnosticsResult) -> Vec<&str> {
 #[test]
 fn importing_entry_has_no_false_unknown_structure() {
     let guard = reify_test_support::prefixed_tempdir("reify-lsp-multifile-");
-    std::fs::write(guard.path().join("parts.ri"), PULLEY_10MM).expect("write parts.ri");
+    write_pulley_parts(guard.path());
     let entry = "module main\nimport parts\nstructure def Rig {\n    sub p = Pulley()\n    constraint p.d > 5mm\n}\n";
 
     let result = diagnose(guard.path(), entry);
@@ -192,8 +189,7 @@ fn rig_satisfaction(result: &DiagnosticsResult) -> Satisfaction {
 #[test]
 fn editing_an_import_with_unchanged_entry_text_re_evaluates() {
     let guard = reify_test_support::prefixed_tempdir("reify-lsp-multifile-");
-    let parts = guard.path().join("parts.ri");
-    std::fs::write(&parts, PULLEY_10MM).expect("write parts.ri");
+    let parts = write_pulley_parts(guard.path());
     let entry = "module main\nimport parts\nstructure def Rig {\n    sub p = Pulley()\n    constraint p.d > 5mm\n}\n";
     let uri = entry_uri(guard.path());
     let mut state = EvalState::new();
@@ -218,27 +214,6 @@ fn editing_an_import_with_unchanged_entry_text_re_evaluates() {
     assert_ne!(state.last_content_hash(), key_before);
 }
 
-#[test]
-fn an_import_free_document_keeps_the_module_content_hash_as_its_key() {
-    let guard = reify_test_support::prefixed_tempdir("reify-lsp-multifile-");
-    let source = "module solo\nstructure def Plate {\n    param w : Length = 10mm\n}\n";
-    let uri = Url::from_file_path(guard.path().join("solo.ri")).expect("absolute path");
-    let mut state = EvalState::new();
-
-    compute_diagnostics_with_state(&mut state, source, &uri);
-
-    let single_file = reify_compiler::program::compile_single_file(
-        &reify_compiler::parse_with_stdlib(source, ModulePath::single("solo")),
-        &reify_compiler::cfg::CfgSet::host_default(),
-        &SimpleConstraintChecker,
-    );
-    assert_eq!(state.last_content_hash(), Some(single_file.content_hash));
-}
-
-/// `Pulley` is referenced in type position, so an import gated out leaves it
-/// an unknown type, a hard Error, as in reify-cli's `cli_check_cfg.rs`.
-const FEATURE_GATED_ENTRY: &str = "module main\n#cfg(feature = \"pulleys\")\nimport parts\n\nstructure def Rig {\n    param marker : Pulley\n}\n";
-
 fn errors_naming(result: &DiagnosticsResult, name: &str) -> Vec<String> {
     result
         .diagnostics
@@ -249,9 +224,9 @@ fn errors_naming(result: &DiagnosticsResult, name: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_cfg_gated_import_is_followed_only_under_the_eval_states_cfg() {
+fn a_cfg_gated_import_is_followed_only_under_the_documents_cfg() {
     let guard = reify_test_support::prefixed_tempdir("reify-lsp-multifile-");
-    std::fs::write(guard.path().join("parts.ri"), PULLEY_10MM).expect("write parts.ri");
+    write_pulley_parts(guard.path());
 
     let host_default = diagnose(guard.path(), FEATURE_GATED_ENTRY);
     assert!(
@@ -261,11 +236,14 @@ fn a_cfg_gated_import_is_followed_only_under_the_eval_states_cfg() {
     );
 
     let cfg = CfgSet::from_args(["feature=pulleys"]).expect("valid cfg");
-    let selected = compute_diagnostics_with_state(
-        &mut EvalState::with_session_cfg(cfg),
-        FEATURE_GATED_ENTRY,
-        &entry_uri(guard.path()),
+    let document = crate::document::DocumentState::new(
+        entry_uri(guard.path()),
+        FEATURE_GATED_ENTRY.to_string(),
+        1,
+        cfg,
     );
+    let selected =
+        crate::diagnostics::compute_document_diagnostics(&mut EvalState::new(), &document);
     let errors: Vec<_> = selected
         .diagnostics
         .iter()

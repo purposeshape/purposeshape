@@ -6,14 +6,14 @@
 
 use reify_ir::{
     ExportError, ExportFormat, ExportOptions, GeometryHandleId, GeometryKernel, GeometryQuery,
-    QueryError, TessError, kernel_calls,
+    MeshIngest, QueryError, TessError, kernel_calls,
 };
 use reify_kernel_manifold::ManifoldKernel;
 use reify_test_support::kernel_assertions::core::DANGLING_HANDLE;
 
 fn kernel_with_live_cube() -> (ManifoldKernel, GeometryHandleId) {
     let mut kernel = ManifoldKernel::new();
-    let live = GeometryKernel::ingest_mesh(
+    let live = MeshIngest::ingest_mesh(
         &mut kernel,
         &reify_test_support::mesh_fixtures::unit_cube_mesh(),
     )

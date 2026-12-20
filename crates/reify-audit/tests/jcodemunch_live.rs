@@ -1226,7 +1226,7 @@ mod live_leg_seam {
     fn live_leg_rejects_the_construction_fail_soft() {
         let stderr = vacuous_pass_stderr(
             "reify-audit: jcodemunch unreachable at 'http://127.0.0.1:8917/mcp': \
-             jcodemunch HTTP error: POST http://127.0.0.1:8917/mcp: \
+             MCP HTTP error: POST http://127.0.0.1:8917/mcp: \
              http://127.0.0.1:8917/mcp: Connection Failed: Connect error: \
              Connection refused (os error 111) — PDEAD ran without jcodemunch; \
              every other selected detector still runs (pass --no-jcodemunch to \
@@ -1243,7 +1243,7 @@ mod live_leg_seam {
     fn live_leg_rejects_the_handshake_refused_construction_fail_soft() {
         let stderr = vacuous_pass_stderr(
             "reify-audit: jcodemunch handshake refused at 'http://127.0.0.1:8917/mcp': \
-             jcodemunch HTTP status error: POST http://127.0.0.1:8917/mcp: \
+             MCP HTTP status error: POST http://127.0.0.1:8917/mcp: \
              http://127.0.0.1:8917/mcp: status code 404 — PDEAD ran without \
              jcodemunch; every other selected detector still runs (pass \
              --no-jcodemunch to skip them deliberately)",

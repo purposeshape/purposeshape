@@ -585,6 +585,189 @@ fn a_coercion_the_repr_gate_refuses_keeps_the_gate_error_as_its_reason() {
     );
 }
 
+/// A face leaf with `query` on `realization`'s `kernel_handle`.
+fn face_leaf(
+    realization: &str,
+    kernel_handle: GeometryHandleId,
+    query: LeafQuery,
+) -> SelectorValue {
+    SelectorValue::leaf(
+        SelectorKind::Face,
+        target(realization, Some(kernel_handle)),
+        query,
+    )
+    .expect("Face leaf")
+}
+
+/// Reasons kept by the repr gate, asserted to be exactly one
+/// `QueryNotSupportedOnRepr` error; returns its message.
+fn the_one_repr_gate_reason(world: &RealizedWorld<'_>) -> String {
+    let reasons = world.take_selection_failures();
+    match reasons.as_slice() {
+        [reason]
+            if reason.severity == Severity::Error
+                && reason.code == Some(DiagnosticCode::QueryNotSupportedOnRepr) =>
+        {
+            reason.message.clone()
+        }
+        other => panic!("exactly one repr-gate error expected, got {other:?}"),
+    }
+}
+
+/// A union of a Mesh-capable leaf and a BRep-only leaf on a Mesh body is
+/// refused, and the diagnostic names the leaf that cannot resolve there (the
+/// BRep-only one), not the first leaf (review:12409:5aff098c1e33).
+#[test]
+fn a_mixed_capability_union_is_refused_naming_its_brep_only_leaf() {
+    let body = GeometryHandleId(1);
+    let mut fixture = Fixture::revolved_cylinder(body);
+    fixture
+        .reprs
+        .insert(RealizationNodeId::new("Body", 0), ReprKind::Mesh);
+    let walk = RealizedWalk::new();
+    let world = fixture.world(&walk);
+    let union = SelectorValue::union(vec![
+        face_leaf(
+            "Body",
+            body,
+            LeafQuery::ByNormal {
+                dir: [0.0, 0.0, 1.0],
+                tol_rad: 0.01,
+            },
+        ),
+        face_leaf(
+            "Body",
+            body,
+            LeafQuery::ByRole(reify_ir::Role::MidSurfaceFace),
+        ),
+    ])
+    .expect("union");
+
+    let answer = resolve_realized(
+        &selector_geometry(SelectorCoercion::List),
+        &[Value::Selector(union)],
+        &world,
+    );
+
+    assert!(is_selector_failure(&answer), "{answer:?}");
+    let message = the_one_repr_gate_reason(&world);
+    assert!(message.contains("faces_by_role"), "{message}");
+    assert!(!message.contains("faces_by_normal"), "{message}");
+}
+
+/// When several leaves are refused, the gate stops at the first (left-most)
+/// one: exactly one repr-gate error is kept, naming that leaf.
+#[test]
+fn a_union_with_two_refused_leaves_keeps_one_reason_naming_the_left_most() {
+    let body = GeometryHandleId(1);
+    let mut fixture = Fixture::revolved_cylinder(body);
+    fixture
+        .reprs
+        .insert(RealizationNodeId::new("Body", 0), ReprKind::Sdf);
+    let walk = RealizedWalk::new();
+    let world = fixture.world(&walk);
+    let union = SelectorValue::union(vec![
+        face_leaf("Body", body, LeafQuery::All),
+        face_leaf(
+            "Body",
+            body,
+            LeafQuery::ByRole(reify_ir::Role::MidSurfaceFace),
+        ),
+    ])
+    .expect("union");
+
+    let answer = resolve_realized(
+        &selector_geometry(SelectorCoercion::List),
+        &[Value::Selector(union)],
+        &world,
+    );
+
+    assert!(is_selector_failure(&answer), "{answer:?}");
+    let message = the_one_repr_gate_reason(&world);
+    assert!(message.contains("'faces'"), "{message}");
+    assert!(!message.contains("faces_by_role"), "{message}");
+}
+
+/// The repr is read per leaf: a BRep-only leaf on a Mesh target is refused
+/// though the first leaf's target is BRep (finding:fk-7d3117ccf8a7).
+#[test]
+fn a_union_leaf_on_a_mesh_target_is_refused_though_the_first_leaf_target_is_brep() {
+    let mut fixture = Fixture::new(MockGeometryKernel::new().with_extracted_faces(
+        GeometryHandleId(1),
+        vec![GeometryHandleId(10), GeometryHandleId(11)],
+    ));
+    fixture
+        .reprs
+        .insert(RealizationNodeId::new("A", 0), ReprKind::BRep);
+    fixture
+        .reprs
+        .insert(RealizationNodeId::new("B", 0), ReprKind::Mesh);
+    let walk = RealizedWalk::new();
+    let world = fixture.world(&walk);
+    let union = SelectorValue::union(vec![
+        face_leaf("A", GeometryHandleId(1), LeafQuery::All),
+        face_leaf(
+            "B",
+            GeometryHandleId(2),
+            LeafQuery::ByRole(reify_ir::Role::MidSurfaceFace),
+        ),
+    ])
+    .expect("union");
+
+    let answer = resolve_realized(
+        &selector_geometry(SelectorCoercion::List),
+        &[Value::Selector(union)],
+        &world,
+    );
+
+    assert!(is_selector_failure(&answer), "{answer:?}");
+    let message = the_one_repr_gate_reason(&world);
+    assert!(message.contains("faces_by_role"), "{message}");
+}
+
+/// Each leaf is gated on its own target: the Mesh-capable leaf on a Mesh
+/// target and the BRep-only leaf on a BRep target both pass.
+#[test]
+fn each_union_leaf_is_gated_on_its_own_target_repr() {
+    let mut fixture = Fixture::new(MockGeometryKernel::new().with_extracted_faces(
+        GeometryHandleId(1),
+        vec![GeometryHandleId(10), GeometryHandleId(11)],
+    ));
+    fixture
+        .reprs
+        .insert(RealizationNodeId::new("A", 0), ReprKind::Mesh);
+    fixture
+        .reprs
+        .insert(RealizationNodeId::new("B", 0), ReprKind::BRep);
+    let walk = RealizedWalk::new();
+    let world = fixture.world(&walk);
+    let union = SelectorValue::union(vec![
+        face_leaf("A", GeometryHandleId(1), LeafQuery::All),
+        face_leaf(
+            "B",
+            GeometryHandleId(2),
+            LeafQuery::ByRole(reify_ir::Role::MidSurfaceFace),
+        ),
+    ])
+    .expect("union");
+
+    let answer = resolve_realized(
+        &selector_geometry(SelectorCoercion::List),
+        &[Value::Selector(union)],
+        &world,
+    );
+
+    let RealizedAnswer::Value(value) = answer else {
+        panic!("each leaf is valid on its own repr; got {answer:?}");
+    };
+    assert_eq!(
+        kernel_handles(&value),
+        [Some(GeometryHandleId(10)), Some(GeometryHandleId(11))]
+    );
+    let reasons = world.take_selection_failures();
+    assert!(reasons.is_empty(), "{reasons:?}");
+}
+
 #[test]
 fn a_selector_over_an_unrealized_target_awaits_realization() {
     let mut fixture = Fixture::revolved_cylinder(GeometryHandleId(1));

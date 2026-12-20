@@ -5,7 +5,7 @@ use tower_lsp::lsp_types::{Location, Position, Range, Url};
 use crate::convert::{position_to_offset, span_to_range};
 use crate::cursor::{CursorTarget, ValueBinding, resolve_cursor, resolve_member_segment};
 use crate::decl_oracle::decl_name_token;
-use crate::document::parse_document;
+use crate::document_parse::parse_document;
 
 /// Compute go-to-definition for the symbol at the given position.
 ///

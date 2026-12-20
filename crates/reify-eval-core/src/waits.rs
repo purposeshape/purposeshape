@@ -18,6 +18,7 @@ mod demanded;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::counters::Bookkeeping;
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::index::NodeKey;
 use crate::snapshot::SnapshotId;
 
@@ -225,6 +226,22 @@ fn walk<'a, I: Iterator<Item = NodeKey>>(
         }
         None
     })
+}
+
+/// The waits, seen from the waiters: who awaits each node follows. With
+/// them, which nodes a demanded path waits on and why (`Demanded`). The
+/// tally only measures.
+impl Fingerprinted for Waits {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Waits {
+            awaits,
+            awaited_by: _,
+            demanded,
+            bookkeeping: _,
+        } = self;
+        canon.item(awaits)?;
+        canon.item(demanded)
+    }
 }
 
 #[cfg(test)]

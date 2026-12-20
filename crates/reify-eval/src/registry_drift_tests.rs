@@ -53,8 +53,8 @@
 //! equality. `is_geometry_consumer_call` in particular is a **union**
 //! spanning several compiler families, so per-pair correctness must be
 //! checked deliberately. Every intentional divergence from strict equality
-//! is recorded in the single ledger below, seeded by the `angle` gap
-//! (task 4952 α).
+//! is recorded in the single ledger below. Its seed entry, the `angle` gap
+//! (task 4952 α), is closed by task 7394.
 //!
 //! ## Negative-test proof recipe
 //!
@@ -264,11 +264,10 @@ const QUERY_CALL_LEDGER: &[&str] = &[
     "geo_equiv",
     "curvature",
     "normal",
-    // `angle`: also dispatched via the build()-only `TopologySelectorHelper`
-    // path despite being pure-math (acos/clamp/dot) — a pre-existing gap in
-    // the consumer allow-list, not a deliberate exclusion (task 4952 α;
-    // verbatim rationale at geometry_ops.rs:3942-3950). Re-ledgered in
-    // step-4 as the seed entry for the consumer-oracle direction.
+    // `angle`: a `TopologySelectorHelper` consumer name, not a whole-handle
+    // 1-arg query. Its arity-2 Direction form is excluded from the consumer
+    // oracle and evaluated by reify-stdlib (task 7394); see the closed seed
+    // entry below.
     "angle",
     // ── Distinct dispatch shapes, not `TopologySelectorHelper` routing ────
     // `max_deviation`: 2-arg DIRECT dispatch (`actual`, `nominal`) via
@@ -282,28 +281,16 @@ const QUERY_CALL_LEDGER: &[&str] = &[
     "feature",
 ];
 
-// ── Seed entry: the `angle` gap (task 4952 α) ───────────────────────────
+// ── Seed entry: the `angle` gap (task 4952 α), closed by task 7394 ──────
 //
-// `angle` IS recognized by `is_geometry_consumer_call` and IS a
+// `angle` IS recognized by `is_geometry_consumer_call` at the probe arity
+// this module uses (arity 1, Geometry-typed args) and IS a
 // `GEOMETRY_QUERY_NAMES` member, so it does NOT appear in
-// `CONSUMER_DIRECTION_A_LEDGER` below — Direction A holds for it without
-// relaxation. It is recorded here anyway because the *classification*
-// itself is a known gap, not because any assertion needs it ledgered.
-// Verbatim rationale from `geometry_ops.rs:3942-3950` (comment inside
-// `is_geometry_consumer_call`):
-//
-//   task 3614 (KGQ-ε): dispatched via the same build()-only
-//   TopologySelectorHelper::Angle path as `angle_between_surfaces`
-//   (try_eval_topology_selector) even though its own computation
-//   is pure-math (acos/clamp/dot) — a pre-existing gap in this
-//   allow-list (task 4952 α), not a deliberate exclusion: no
-//   classifier test asserted `angle` == false, and its own
-//   pinning test (`kernel_queries_angle_smoke.rs`) resolves it
-//   via `engine.build()`, not `engine.eval()`.
-//
-// task 5055 γ records the gap rather than silently baking it into a
-// passing assertion; fixing the classification itself is out of scope
-// (PRD §7.3 / Wave-3 bookmark task δ).
+// `CONSUMER_DIRECTION_A_LEDGER` below and no pin here moves. The gap this
+// entry recorded, a pure-math `angle(Direction, Direction)` classified as a
+// kernel-requiring consumer and so unresolved on the kernel-less eval
+// surface, is closed by task 7394: the arity-2 Direction form is excluded
+// from the consumer oracle and evaluated by reify-stdlib's `measure` module.
 
 /// `GEOMETRY_QUERY_NAMES` members intentionally NOT routed through
 /// `is_geometry_consumer_call` — Direction A (compiler ⇒ eval) divergences.

@@ -18,7 +18,7 @@ use crate::path_table::{PathId, PathTable};
 use crate::previous::{self, KeptState};
 use crate::produced::Claim;
 use crate::requests::Requests;
-use crate::store::{Filing, Store, StoredResult};
+use crate::store::{Answering, Filing, Store, StoredResult};
 use crate::task::Finished;
 use crate::unrepeatable::Origin;
 use crate::waits::{Loosened, Waits};
@@ -54,8 +54,11 @@ pub(crate) struct Place<'a> {
 /// filed. The answer is the result the store keeps where the run is
 /// filed, which is the first filed at its key: at most one result per key
 /// is live (contract 5.6), and a later run's own result is dropped, with
-/// what it holds. The result's claim, recorded beside it and on the
-/// answer, is the body's, but a view-opener whose trials took a result not
+/// what it holds. The answer remembers the key the store reports it holds
+/// that result at (`Entry::stored_at`), none where the run is filed
+/// nowhere or the store returned its result unfiled (`Answering`). The
+/// result's claim, recorded beside it and on the answer, is the body's,
+/// but a view-opener whose trials took a result not
 /// claimed deterministic, or one whose run asked for last time, is not
 /// deterministic, whatever its body claims (contract 5.6, as ruled,
 /// esc-10573-3). Whether the run asked for last time is recorded beside
@@ -120,53 +123,50 @@ pub(crate) fn filed(
     };
     let result = StoredResult {
         kind: declaration.kind(),
-        outcome: outcome.clone(),
+        outcome,
         content,
         claim,
-        kept: kept_state.clone(),
+        kept: kept_state,
         value_bytes,
         asked_last_time,
     };
-    let (views, kept) = if !opened_view {
-        (Views::NoneOpened, Some(store.file(chain, result, filing)))
+    let (views, answering) = if !opened_view {
+        (Views::NoneOpened, store.file(chain, result, filing))
     } else if chain.has_read_through_view() {
         let declared = declaration.content();
         let recorded = recording.finish(place.path, declared, place.limits, place.paths, kinds);
         match recorded {
             Some((rested_on, trials)) => {
                 let alternatives = place.alternatives;
-                let kept = store.file_rested_on(chain, rested_on, result, alternatives, filing);
-                (Views::Opened(Some(trials)), kept)
+                let answering =
+                    store.file_rested_on(chain, rested_on, result, alternatives, filing);
+                (Views::Opened(Some(trials)), answering)
             }
-            None => (Views::Opened(None), None),
+            None => (Views::Opened(None), Answering::Unfiled(result)),
         }
     } else {
-        (Views::Opened(None), None)
+        (Views::Opened(None), Answering::Unfiled(result))
     };
-    let claim_failure = kept
-        .as_ref()
-        .filter(|kept| claim == Claim::Deterministic && held_differs(kept, content, kind, key))
-        .map(|_| ClaimFailure::OtherContentThanHeld);
-    let (outcome, content, claim, kept_state, asked_last_time) = match kept {
-        Some(kept) => (
-            kept.outcome,
-            kept.content,
-            kept.claim,
-            kept.kept,
-            kept.asked_last_time,
-        ),
-        None => (outcome, content, claim, kept_state, asked_last_time),
+    let claim_failure = match &answering {
+        Answering::At(_, kept)
+            if claim == Claim::Deterministic && held_differs(kept, content, kind, key) =>
+        {
+            Some(ClaimFailure::OtherContentThanHeld)
+        }
+        Answering::At(..) | Answering::Unfiled(_) => None,
     };
+    let (answer, stored_at) = answering.into_parts();
     let entry = Entry {
         declaration: Some(declaration),
         children_declared: children,
         reads: reads.into(),
         views,
         run_declarers,
-        claim: Some(claim),
-        kept: kept_state,
-        asked_last_time,
-        ..Entry::settled(outcome, content, dependence)
+        claim: Some(answer.claim),
+        kept: answer.kept,
+        asked_last_time: answer.asked_last_time,
+        stored_at,
+        ..Entry::settled(answer.outcome, answer.content, dependence)
     };
     Filed {
         entry,

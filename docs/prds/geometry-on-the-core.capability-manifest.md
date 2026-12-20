@@ -59,7 +59,7 @@ Nothing was built for this manifest. Its pointers and checks were resolved with 
 
 | Capability | Verdict | Evidence | Check |
 |---|---|---|---|
-| description-module | PASS | built here: the description and selector types in a new file `crates/reify-ir/src/geometry/description.rs` (PRD 5.4, 12.2 β files) | path exists: `crates/reify-ir/src/geometry/description.rs` |
+| description-module | PASS | built here: the description and selector types in a new file `crates/reify-ir/src/value/geometry_description.rs` (PRD 5.4, 12.2 β files) | path exists: `crates/reify-ir/src/value/geometry_description.rs` |
 | value-geometry-variant | PASS | built here: `Value::Geometry`, one new variant of `reify_ir::Value` (PRD 5.4, D1) | pattern `^\s+Geometry\b` present under `crates/reify-ir/src/value/value_type.rs` |
 | released-arm-in-value-type-kind-matches | PASS | built here: the one arm of the held `crates/reify-eval/src/lib.rs::value_type_kind_matches` that Leo released (Q16), reading `Value::Geometry` | pattern `Value::Geometry\b` present under `crates/reify-eval/src/lib.rs` |
 | kept-exhaustive-matches-gain-an-arm | PASS | built here: an arm in the kept exhaustive match of `crates/reify-eval/src/realized_world.rs` (PRD 5.4) | pattern `Value::Geometry\b` present under `crates/reify-eval/src/realized_world.rs` |

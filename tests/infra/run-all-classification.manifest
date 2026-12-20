@@ -193,6 +193,7 @@ test_migration_note.sh pool
 test_migration_note_v0_2.sh pool
 test_migration_note_v0_3.sh pool
 test_nan_safe_ordering_guard_wired.sh pool
+test_narrow_merge_gate_policy.sh pool
 test_nextest_slow_priority.sh pool
 test_no_bare_holder_sleep_grace.sh pool
 test_no_dead_taskmaster_artifacts.sh pool
@@ -208,6 +209,7 @@ test_occt_gated_scope.sh pool
 test_orchestrator_config_canonical_path.sh pool
 test_orchestrator_redeploy_restart.sh pool
 test_orchestrator_runtime_dirs_gitignored.sh pool
+test_pinned_build_tools.sh pool
 test_plan_capture_lib.sh pool
 test_portable_mtime.sh pool
 test_portable_sha256.sh pool
@@ -353,6 +355,7 @@ test_verify_admission_knob_parity.sh pool
 test_verify_background_sweep_ledger.sh pool
 test_verify_compile_gate.sh pool
 test_verify_confirm_failed.sh pool
+test_verify_confirm_outcome.sh pool
 test_verify_env_ambient_isolation.sh pool
 test_verify_events.sh pool
 test_verify_executor_contract.sh pool
@@ -365,6 +368,7 @@ test_verify_ld_library_path_scope.sh pool
 test_verify_ledger_cli.sh pool
 test_verify_ledger_e2e.sh pool
 test_verify_ledger_lane_seed.sh pool
+test_verify_narrow_merge_gate.sh pool
 test_verify_narrowing_selection.sh pool
 test_verify_offline_debug_profile.sh pool
 test_verify_offline_gui_confirm.sh pool

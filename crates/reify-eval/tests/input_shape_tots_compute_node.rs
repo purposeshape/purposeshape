@@ -730,7 +730,7 @@ fn a_50_hz_zv_shaper_builds_exactly_the_2pi_50_train() {
             .unwrap_or_else(|| panic!("{what}: ZVShaper is a recognised shaper"));
         assert_eq!(train.points(), expected, "{what}");
     }
-    assert_eq!(shaper_damping_ratio(&absent_damping), Ok(0.0));
+    assert_eq!(shaper_damping_ratio(&absent_damping), Ok(Some(0.0)));
 }
 
 /// (c) The TOTS limit and solver fields are read in their declared

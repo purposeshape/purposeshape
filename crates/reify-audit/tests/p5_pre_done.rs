@@ -57,7 +57,7 @@ mod tests {
             "5000".to_string(),
             TaskMetadata {
                 task_id: "5000".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec!["crates/reify-shell-extract/src/pruning.rs".to_string()],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -81,7 +81,7 @@ mod tests {
             "5001".to_string(),
             TaskMetadata {
                 task_id: "5001".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec!["crates/x/clean.rs".to_string()],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -184,7 +184,7 @@ mod tests {
             "5000".to_string(),
             TaskMetadata {
                 task_id: "5000".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec!["crates/reify-shell-extract/src/pruning.rs".to_string()],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -208,7 +208,7 @@ mod tests {
             "5001".to_string(),
             TaskMetadata {
                 task_id: "5001".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec!["crates/x/clean.rs".to_string()],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),

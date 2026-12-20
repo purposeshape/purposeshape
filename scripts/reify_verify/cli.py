@@ -29,10 +29,12 @@ _ACTION_VALUES = frozenset(action.value for action in Action)
 GATE_ACTIONS = (Action.TEST, Action.LINT, Action.TYPECHECK, Action.ALL)
 CONFIRMABLE_ACTIONS = (Action.TEST, Action.ALL)
 VALUE_FLAGS = ("--profile", "--scope", "--test-threads")
+NARROW_MERGE_GATE = "--narrow-merge-gate"
 SWITCHES = {
     "--narrow": "narrow",
     "--include-infra": "include_infra",
     "--confirm-failed": "confirm_failed",
+    NARROW_MERGE_GATE: "narrow_merge_gate",
 }
 _PLAN_FORMAT_FLAGS = frozenset(plan_format.value for plan_format in PlanFormat)
 HELP_TOKENS = ("-h", "--help")
@@ -115,6 +117,14 @@ USAGE = (
         "--narrow",
         "With --scope staged: narrow the test, check and clippy",
         "passes to the affected crates.",
+    ),
+    *_option(
+        NARROW_MERGE_GATE,
+        "With --scope branch only: dark-factory's narrow merge gate.",
+        "Runs only the infra checks the branch delta selects, with no",
+        "gui step and no cargo step but a reify-audit release pre-build",
+        "for a .rs delta, even when a force_scope_all role would widen",
+        "it: the one exception to contract C2.",
     ),
     *_option("--include-infra", "Also run the static infra checks."),
     *_option(
@@ -244,6 +254,14 @@ def _validate(raw: dict, env: dict[str, str]) -> Invocation:
     profile_arg = _member(ProfileSelection, raw.get("--profile"), "--profile")
     scope = _member(Scope, raw.get("--scope", Scope.ALL.value), "--scope")
     test_threads = _test_threads(raw.get("--test-threads"))
+    narrow_merge_gate = raw.get("narrow_merge_gate", False)
+    if narrow_merge_gate and scope is not Scope.BRANCH:
+        raise CliError(
+            (
+                f"{ERROR}{NARROW_MERGE_GATE} is valid only with an explicit --scope "
+                f"{Scope.BRANCH.value} (got '--scope {scope.value}')",
+            )
+        )
     confirm_failed = raw.get("confirm_failed", False)
     if confirm_failed:
         _check_confirm_failed(action, env)
@@ -262,6 +280,7 @@ def _validate(raw: dict, env: dict[str, str]) -> Invocation:
         test_threads=test_threads,
         role=role,
         query=query,
+        narrow_merge_gate=narrow_merge_gate,
     )
 
 

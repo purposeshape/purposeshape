@@ -69,13 +69,12 @@ pub(crate) const CPP_LINE_WIRE_MIN_LENGTH_SQ: f64 = 1e-10;
 const _: () = assert!(RUST_LINE_WIRE_MIN_LENGTH_SQ < CPP_LINE_WIRE_MIN_LENGTH_SQ);
 
 /// Minimum squared magnitude of an axis/direction vector — primary Rust-layer
-/// floor, applied to the revolve axis (`validate_revolve_params`), the
-/// extrude_infinite direction, and the rotate, rotate_around, mirror and arc
-/// axes.
+/// floor, applied by `op_args::validate_axis` to every axis, direction and
+/// plane normal it validates.
 ///
 /// Bounded extrude and extrude_symmetric do NOT apply it: their Rust check is
 /// `validate_extrude_distance` (finite, non-zero) alone, so a tiny non-zero
-/// distance reaches the C++ floor in `make_prism` / `make_prism_with_history`.
+/// distance reaches the C++ floor in `make_prism_with_history`.
 ///
 /// Rejects sub-micrometer, physically meaningless axes: the minimum magnitude
 /// is its square root.

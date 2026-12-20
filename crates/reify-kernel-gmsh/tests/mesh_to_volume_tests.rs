@@ -6,7 +6,7 @@
 mod clamp_probe;
 
 use reify_kernel_gmsh::{GmshKernel, MeshingOptions};
-use reify_ir::{ElementOrderTag, GeometryHandleId, GeometryKernel, QueryError};
+use reify_ir::{ElementOrderTag, GeometryHandleId, GeometryKernel, QueryError, VolumeMeshing};
 use reify_test_support::mesh_fixtures::{tessellated_cylinder_mesh, unit_cube_mesh};
 use reify_kernel_gmsh::{ffi, init};
 
@@ -76,7 +76,7 @@ fn cube_surface_produces_nonempty_p1_tet_mesh() {
 
 /// γ store/retrieve round-trip: a `VolumeMesh` produced by `mesh_to_volume`
 /// can be stored in the kernel via `store_volume_mesh` and read back by handle
-/// through the `GeometryKernel::volume_mesh` accessor, preserving its
+/// through the `VolumeMeshing::volume_mesh` accessor, preserving its
 /// structural invariants (multiple-of-4 P1 connectivity, >0 tets,
 /// `element_order == P1`).
 ///
@@ -137,9 +137,9 @@ fn trait_mesh_surface_to_volume_then_store_round_trips_through_dyn_kernel() {
     let kernel_ref: &dyn GeometryKernel = &kernel;
 
     // (1) Produce a tet VolumeMesh VALUE via the trait method.
-    let produced = kernel_ref
-        .mesh_surface_to_volume(&cube, ElementOrderTag::P1)
-        .expect("trait mesh_surface_to_volume must succeed for a closed unit-cube surface");
+    let produced =
+        reify_ir::kernel_calls::mesh_surface_to_volume(kernel_ref, &cube, ElementOrderTag::P1)
+            .expect("trait mesh_surface_to_volume must succeed for a closed unit-cube surface");
     assert_eq!(
         produced.element_order(),
         Some(ElementOrderTag::P1),
@@ -160,13 +160,11 @@ fn trait_mesh_surface_to_volume_then_store_round_trips_through_dyn_kernel() {
 
     // (2) Store it via the trait method → handle.
     let produced_clone = produced.clone();
-    let handle = kernel_ref
-        .store_volume_mesh(produced)
+    let handle = reify_ir::kernel_calls::store_volume_mesh(kernel_ref, produced)
         .expect("trait store_volume_mesh must return Ok(handle)");
 
     // (3) Read it back by handle → equal VolumeMesh (round-trip).
-    let read_back = kernel_ref
-        .volume_mesh(handle)
+    let read_back = reify_ir::kernel_calls::volume_mesh(kernel_ref, handle)
         .expect("volume_mesh(handle) must return the stored VolumeMesh");
     assert_eq!(
         read_back.element_order(),
@@ -207,11 +205,14 @@ fn trait_mesh_surface_to_volume_output_is_reproducible_across_repeated_calls() {
     const REPS: usize = 3;
     let reps: Vec<(Vec<f32>, Vec<u32>)> = (0..REPS)
         .map(|rep| {
-            let vm = kernel_ref
-                .mesh_surface_to_volume(&surface, ElementOrderTag::P1)
-                .unwrap_or_else(|e| {
-                    panic!("plain producer must succeed on the closed cylinder (rep {rep}): {e:?}")
-                });
+            let vm = reify_ir::kernel_calls::mesh_surface_to_volume(
+                kernel_ref,
+                &surface,
+                ElementOrderTag::P1,
+            )
+            .unwrap_or_else(|e| {
+                panic!("plain producer must succeed on the closed cylinder (rep {rep}): {e:?}")
+            });
             assert_eq!(
                 vm.element_order(),
                 Some(ElementOrderTag::P1),

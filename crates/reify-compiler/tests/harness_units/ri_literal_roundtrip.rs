@@ -359,11 +359,11 @@ fn fixed_regression_values_round_trip_exactly() {
         Case::new("bool false", Value::Bool(false)).emitting("false"),
         Case::new("string", Value::String("PLA".into())).emitting("\"PLA\""),
         Case::new("string with a dot", Value::String("M3x0.5".into())).emitting("\"M3x0.5\""),
-        // The two string shapes where "lower_string_literal performs NO escape
-        // decoding, so these are verbatim-safe" is LEAST self-evident. That
-        // premise is about the LEXER, and a unit test in `ri_literal.rs` can
-        // only check what the serializer emits — only a parse-back reaches the
-        // lexer, so the claim is unpinned unless it is made here.
+        // The two string shapes where "an escape-free body is carried verbatim,
+        // so these are verbatim-safe" is LEAST self-evident. That premise is
+        // about the LEXER and the escape decoder, and a unit test in
+        // `ri_literal.rs` can only check what the serializer emits — only a
+        // parse-back reaches them, so the claim is unpinned unless it is made here.
         Case::new("empty string", Value::String(String::new())).emitting("\"\""),
         Case::new("non-ASCII string", Value::String("naïve—Ω".into())).emitting("\"naïve—Ω\""),
     ];

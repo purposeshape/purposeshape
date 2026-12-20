@@ -17,13 +17,14 @@ environment:
   the background, its stdin /dev/null, and goes on; its join waits for the
   lane and fails as a rendered step does, naming the join.
 
-A step that defers its failure (Step.defers_failure, a test pass of a role
-that does not fail fast) does not end the run: the first such status is held
-and the steps that also defer still run, so every pass of the test region
-runs. The run ends with the held status before the next step that does not
-defer starts, so a held failure ends the run as any failure does, and the
-cleanup lets the slot go. Each failing step still prints its own FAILED
-line, and a held failure prints no `all checks passed`.
+A step that defers its failure (Step.defers_failure: a test pass or a
+node-lane step of a role that does not fail fast) does not end the run: its
+status is held and every later step still runs, so a red gui vitest step
+skips neither heavy pass and a red pass skips no later step. A step that does
+not defer still ends the run when it fails. Either way the run's status is
+its first failure's, held or not; a run that reaches its end returns its
+first held failure, and the cleanup lets the slot go. Each failing step still
+prints its own FAILED line, and a held failure prints no `all checks passed`.
 
 Only step.kind and the step's record route a step; no text of its render
 does.
@@ -37,12 +38,15 @@ takes seconds, so a signal is never deferred for long. The cleanup runs once on 
 nothing: the node lane, if still unjoined, and a step still running are torn
 down (teardown), lane first; then a held slot is released or a holder still
 acquiring abandoned; then the run records are written, the background
-verdict (sweep) and the instrumentation journal's record (journal), each
+verdict (sweep), the detect record a recording test run leaves for
+--confirm-failed (detectrecord, opened before planning, so a refusal
+replaces it too) and the instrumentation journal's record (journal), each
 carrying the run's status; then the test-count tally's scratch dir is
 removed; and a nextest config the plan generated is removed, though a
 caller's never is. Any other exception is raised again after it. Each step
 runs under the journal's env for it, with the tally's additions (testcounts),
-and the journal and the tally note each step's start and end. Only a run
+and the journal and the tally note each step's start and end, the detect
+record each step's failure. Only a run
 that executed every step attests its test counts: after the last step, held
 failures included, and for an empty plan; never on an early stop, a refusal
 or a signal. Importing this module installs no handler and creates nothing.
@@ -54,7 +58,8 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from reify_verify import build, render, stepproc, teardown
+from reify_verify import build, detectrecord, render, stepproc, teardown
+from reify_verify.detectrecord import NoRecorder, Recorder
 from reify_verify.diagnostics import emit
 from reify_verify.holder import Holder
 from reify_verify.invocation import Invocation
@@ -165,6 +170,7 @@ class RunState:
         self.verdict: BackgroundVerdict | None = None
         self.journal: Journal | NoJournal | None = None
         self.tally: TestTally | NoTally | None = None
+        self.detect: Recorder | NoRecorder | None = None
 
     def clean_up(self, status: int, signal_name: str):
         """Tear down and release the live processes, write the run records with `status`, remove the
@@ -174,6 +180,8 @@ class RunState:
             self.live.close()
         if self.verdict is not None:
             self.verdict.record(status)
+        if self.detect is not None:
+            self.detect.record(status)
         if self.journal is not None:
             self.journal.finalize(status, signal_name)
         if self.tally is not None:
@@ -191,6 +199,7 @@ def _plan_and_run(
     state: RunState,
 ) -> int:
     with gate:
+        state.detect = _detect_recorder(invocation, env, repo_root)
         planned = build.plan_or_refused(invocation, env, repo_root)
         if not isinstance(planned, Refused):
             state.config = planned.nextest_config
@@ -208,7 +217,15 @@ def _plan_and_run(
         )
         state.tally = open_tally(env, repo_root, journaled=isinstance(state.journal, Journal))
     state.live = Live(gate, steps_env, repo_root, ROLE_TABLE[invocation.role].admission_exempt)
-    return _run_plan(planned, state.live, state.journal, state.tally)
+    return _run_plan(planned, state.live, state.journal, state.tally, state.detect)
+
+
+def _detect_recorder(invocation: Invocation, env: Mapping[str, str], repo_root: Path) -> Recorder | NoRecorder:
+    """The run's detect record: kept by a run of a role that records confirm manifests and runs the test
+    family, so a lint run never replaces a test run's verdict."""
+    if ROLE_TABLE[invocation.role].records_confirm_manifest and build.Families.of(invocation.action).test:
+        return detectrecord.open_recorder(env, repo_root)
+    return NoRecorder()
 
 
 def _run_facts(planned: build.Planned, env: Mapping[str, str], started_at: float) -> RunFacts:
@@ -289,7 +306,11 @@ class Live:
 
 
 def _run_plan(
-    planned: build.Planned, live: Live, journal: Journal | NoJournal, tally: TestTally | NoTally
+    planned: build.Planned,
+    live: Live,
+    journal: Journal | NoJournal,
+    tally: TestTally | NoTally,
+    detect: Recorder | NoRecorder,
 ) -> int:
     """The plan's status. The tally attests only where every step has run: an early return skips it."""
     plan = planned.plan
@@ -301,11 +322,9 @@ def _run_plan(
         return 0
     held = 0
     for index, step in enumerate(plan.steps):
-        if held and not step.defers_failure:
-            return held
-        status = _run_recorded_step(index, step, live, journal, tally)
+        status = _run_recorded_step(index, step, live, journal, tally, detect)
         if status and not step.defers_failure:
-            return status
+            return held or status
         held = held or status
     tally.attest()
     if held:
@@ -315,15 +334,22 @@ def _run_plan(
 
 
 def _run_recorded_step(
-    index: int, step: Step, live: Live, journal: Journal | NoJournal, tally: TestTally | NoTally
+    index: int,
+    step: Step,
+    live: Live,
+    journal: Journal | NoJournal,
+    tally: TestTally | NoTally,
+    detect: Recorder | NoRecorder,
 ) -> int:
-    """Step `index`'s status, run under the journal's env with the tally's additions, both noting its edges."""
+    """Step `index`'s status, run under the journal's env with the tally's additions, both noting its edges,
+    and the detect record noting its failure."""
     env = tally.step_env(index, step, journal.step_env(index))
     journal.step_began(index)
     tally.step_began(index, step, env)
     status = _run_step(step, live, env)
     journal.step_ended(index, status)
     tally.step_ended(index, step, env, status)
+    detect.step_ended(index, step, status)
     return status
 
 

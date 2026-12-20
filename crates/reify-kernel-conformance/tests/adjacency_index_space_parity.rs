@@ -15,7 +15,9 @@ mod query_wire;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use reify_ir::{GeometryHandleId, GeometryKernel, GeometryQuery, KernelFault, QueryError, Value};
+use reify_ir::{
+    GeometryHandleId, GeometryKernel, GeometryQuery, KernelFault, MeshIngest, QueryError, Value,
+};
 use reify_kernel_manifold::ManifoldKernel;
 
 /// A face's outward direction on an axis-aligned box: `(axis, ±1)`.

@@ -77,7 +77,7 @@ fn tessellation_and_volume_mesh_outputs_are_independent_configurations() {
     let handle = kernel.execute(&box_op()).expect("mock execute").id;
 
     let surface = kernel.tessellate(handle, 0.1).expect("tessellation");
-    let volume = kernel.volume_mesh(handle).expect("volume mesh");
+    let volume = reify_ir::kernel_calls::volume_mesh(kernel.as_ref(), handle).expect("volume mesh");
 
     assert_same_mesh(&surface, &single_triangle());
     assert_eq!(volume.vertices, unit_tet().vertices);

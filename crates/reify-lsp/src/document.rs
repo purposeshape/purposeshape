@@ -1,40 +1,14 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use reify_ast::ParsedModule;
+use reify_compiler::cfg::CfgSet;
 use reify_core::ModulePath;
 use tower_lsp::lsp_types::Url;
 
-/// The module path a document parses as.
-///
-/// A document backed by a file takes the path `compile_program` compiles that
-/// file as ([`reify_compiler::module_path_for_entry`]), so the LSP's parse and
-/// the program compile describe one module. A document with no file (an
-/// `untitled:` buffer) has nothing to derive a path from and takes the fixed
-/// name `unnamed`; its compile applies no module-header rule, so that name is
-/// inert.
-pub(crate) fn document_module_path(uri: &Url) -> ModulePath {
-    match uri.to_file_path() {
-        Ok(path) => reify_compiler::module_path_for_entry(&path),
-        Err(()) => ModulePath::single("unnamed"),
-    }
-}
-
-/// The prelude-aware parse of `source` under the module path of the document
-/// at `uri` ([`document_module_path`]).
-pub(crate) fn parse_document(source: &str, uri: &Url) -> ParsedModule {
-    parse_under(source, document_module_path(uri))
-}
-
-/// The document parse policy: a prelude-aware parse of `text` under `path`.
-///
-/// The one spelling of it, shared by [`parse_document`] and the per-version
-/// cache in [`DocumentState::parsed_module`], so a cached parse and a fresh
-/// one cannot drift apart.
-fn parse_under(text: &str, path: ModulePath) -> ParsedModule {
-    reify_compiler::parse_with_stdlib(text, path)
-}
+use crate::analysis::{Analysis, DocumentInput, EngineMode, analyse};
+use crate::document_parse::{document_module_path, parse_under};
 
 /// State of a single open document.
 pub struct DocumentState {
@@ -50,6 +24,15 @@ pub struct DocumentState {
     /// the footgun of a per-call module path that a cache hit would silently
     /// ignore.
     module_path: ModulePath,
+    /// The URI this document was opened at, fixed at construction: the
+    /// identity [`DocumentState::analysis`] compiles the document as (its
+    /// entry path for a `file:` URI, a detached entry otherwise).
+    uri: Url,
+    /// The cfg this document compiles under, fixed at construction from the
+    /// [`DocumentStore`]'s session cfg. A session-cfg change re-stamps the
+    /// document (a fresh `DocumentState`, fresh caches), so the memo below can
+    /// never hold a compile under a cfg other than this one.
+    cfg: CfgSet,
     /// Lazily-filled, per-version cache of the prelude-aware parse of `text`.
     ///
     /// Filled on the first [`DocumentState::parsed_module`] call after this
@@ -60,21 +43,37 @@ pub struct DocumentState {
     /// data race. The `Mutex` provides interior mutability so the cache can
     /// fill while a caller holds only a shared reference to the document.
     parsed_cache: Mutex<Option<Arc<ParsedModule>>>,
+    /// Lazily-filled, per-version memo of this document's [`Analysis`]: its
+    /// one compile, its eval-readiness verdict, and the check its views share.
+    ///
+    /// Keyed by document version the same way `parsed_cache` is: a version
+    /// bump or a session-cfg change replaces the whole `DocumentState`, and
+    /// with it this memo.
+    analysis: OnceLock<Arc<Analysis>>,
 }
 
 impl DocumentState {
-    /// Create a new document state with an empty parse cache.
+    /// Create the state of the document at `uri`, version `version`, whose
+    /// text is `text`, compiling under `cfg`, with empty caches.
     ///
-    /// `module_path` is the document's module identity (derived from its URI by
-    /// the [`DocumentStore`]); it is stored once and reused for every parse of
-    /// this document, so the cached parse is never keyed by a per-request value.
-    pub fn new(text: String, version: i32, module_path: ModulePath) -> Self {
+    /// The document's module identity is derived from `uri` here, once, and
+    /// reused for every parse of this document, so the cached parse is never
+    /// keyed by a per-request value.
+    pub fn new(uri: Url, text: String, version: i32, cfg: CfgSet) -> Self {
         Self {
             text,
             version,
-            module_path,
+            module_path: document_module_path(&uri),
+            uri,
+            cfg,
             parsed_cache: Mutex::new(None),
+            analysis: OnceLock::new(),
         }
+    }
+
+    /// The URI this document was opened at.
+    pub fn uri(&self) -> &Url {
+        &self.uri
     }
 
     /// Return the prelude-aware parse of this document, parsing once and caching
@@ -85,7 +84,7 @@ impl DocumentState {
     /// so repeated calls always describe the same module — there is no per-call
     /// module argument that a cache hit could silently ignore. The first call
     /// parses `text` under the document parse policy (the one
-    /// [`parse_document`] applies) and stores the
+    /// [`crate::document_parse::parse_document`] applies) and stores the
     /// result behind an `Arc`; later calls return a clone of the SAME `Arc` (a
     /// cache hit — deterministically verifiable with `Arc::ptr_eq`). Lock
     /// poisoning is recovered rather than propagated, matching the crate's
@@ -95,9 +94,14 @@ impl DocumentState {
     /// The lock is held across the parse on purpose: concurrent callers for
     /// this version wait for the one in-flight parse and share its `Arc`
     /// (single-flight) rather than parsing again. A cold call can therefore
-    /// block its thread for up to one parse, so callers invoke it inside their
+    /// block its thread for up to one parse, so request handlers invoke it
+    /// inside their
     /// [`BlockingWorkPlacement`](crate::blocking_work::BlockingWorkPlacement)
-    /// work, never inline on an async executor.
+    /// work, never inline on an async executor. The one sanctioned inline
+    /// caller is the diagnostics pass, which `did_open` and `did_change` run
+    /// on their own task so edits cannot reorder (rationale:
+    /// `crate::server::ReifyLanguageServer::evaluate_and_forward_logs`, PRD
+    /// tooling-front-end §12 Q2).
     pub fn parsed_module(&self) -> Arc<ParsedModule> {
         let mut cache = self.parsed_cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(parsed) = cache.as_ref() {
@@ -122,12 +126,63 @@ impl DocumentState {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
+
+    /// Return this document version's [`Analysis`], compiling once and
+    /// memoising the result for the lifetime of this `DocumentState`.
+    ///
+    /// The compile reads the cached parse ([`DocumentState::parsed_module`]),
+    /// the document's URI and its cfg, all fixed at construction, so there is
+    /// no per-call argument a memo hit could silently ignore. Later calls
+    /// return a clone of the SAME `Arc` (verifiable with `Arc::ptr_eq`). The
+    /// analysis is traced ([`EngineMode::Traced`]): its views explain undef
+    /// members.
+    ///
+    /// Single-flight like `parsed_module`: concurrent callers for this version
+    /// wait for the one in-flight compile and share its `Arc`. A cold call can
+    /// therefore block its thread for one compile, so request handlers invoke
+    /// it inside their
+    /// [`BlockingWorkPlacement`](crate::blocking_work::BlockingWorkPlacement)
+    /// work, never inline on an async executor. The one sanctioned inline
+    /// caller is the diagnostics pass, as for `parsed_module` (rationale:
+    /// `crate::server::ReifyLanguageServer::evaluate_and_forward_logs`); by
+    /// single-flight, that inline call can also wait for a request's
+    /// in-flight compile of the same version, which it then shares. The check
+    /// is not run here: [`Analysis::check`] builds it on a view's first ask.
+    pub fn analysis(&self) -> Arc<Analysis> {
+        Arc::clone(self.analysis.get_or_init(|| {
+            Arc::new(analyse(
+                DocumentInput::with_parse(&self.text, &self.uri, self.parsed_module(), &self.cfg),
+                EngineMode::Traced,
+            ))
+        }))
+    }
+
+    /// Test-only peek at the analysis memo WITHOUT forcing a compile, the
+    /// memo's counterpart of [`DocumentState::peek_cached_parse`].
+    #[cfg(test)]
+    pub(crate) fn peek_analysis(&self) -> Option<Arc<Analysis>> {
+        self.analysis.get().cloned()
+    }
 }
 
-/// Stores open document contents, keyed by URI.
-#[derive(Default)]
+/// Stores open document contents, keyed by URI, and the session cfg every
+/// one of them compiles under.
 pub struct DocumentStore {
     documents: HashMap<Url, Arc<DocumentState>>,
+    /// The cfg every document of the session compiles under: diagnostics,
+    /// hover and completion alike, since all of them read a document's
+    /// [`DocumentState::analysis`]. The one copy in the server;
+    /// [`DocumentStore::set_session_cfg`] is its one writer.
+    session_cfg: CfgSet,
+}
+
+impl Default for DocumentStore {
+    fn default() -> Self {
+        Self {
+            documents: HashMap::new(),
+            session_cfg: CfgSet::host_default(),
+        }
+    }
 }
 
 impl DocumentStore {
@@ -135,25 +190,70 @@ impl DocumentStore {
         Self::default()
     }
 
-    pub fn open(&mut self, uri: Url, text: String, version: i32) {
-        let module_path = document_module_path(&uri);
-        self.documents
-            .insert(uri, Arc::new(DocumentState::new(text, version, module_path)));
+    /// The state this store would hold for `text` at `uri`, version
+    /// `version`: stamped with the session cfg, with empty caches. Nothing is
+    /// stored.
+    ///
+    /// [`DocumentStore::open`] builds the state it stores through this;
+    /// [`DocumentStore::update`] and [`DocumentStore::set_session_cfg`] stamp
+    /// the same session cfg, spelled out on the disjoint field because they
+    /// hold a slot of the map.
+    fn state_for(&self, uri: Url, text: String, version: i32) -> DocumentState {
+        DocumentState::new(uri, text, version, self.session_cfg.clone())
     }
 
-    pub fn update(&mut self, uri: &Url, text: String, version: i32) -> bool {
-        if let Some(slot) = self.documents.get_mut(uri) {
-            // Replace the whole state — and its empty cache — so the prior
-            // version's parse is structurally invalidated (cache keyed by
-            // document version). This is the invalidation point. The module
-            // path is re-derived from the (unchanged) URI so the fresh state
-            // parses under the same module identity.
-            let module_path = document_module_path(uri);
-            *slot = Arc::new(DocumentState::new(text, version, module_path));
-            true
-        } else {
-            false
+    /// Open the document at `uri` and return its state, as stored.
+    pub fn open(&mut self, uri: Url, text: String, version: i32) -> Arc<DocumentState> {
+        let state = Arc::new(self.state_for(uri.clone(), text, version));
+        self.documents.insert(uri, Arc::clone(&state));
+        state
+    }
+
+    /// Replace the held document at `uri` with version `version` of `text`
+    /// and return its state, as stored, mirroring [`DocumentStore::open`].
+    ///
+    /// `None`, storing nothing and dropping `text`, when the store does not
+    /// hold `uri`: an edit to a document that was never opened has no state
+    /// to replace.
+    pub fn update(&mut self, uri: &Url, text: String, version: i32) -> Option<Arc<DocumentState>> {
+        let slot = self.documents.get_mut(uri)?;
+        // Replace the whole state — and its empty caches — so the prior
+        // version's parse and analysis are structurally invalidated (caches
+        // keyed by document version). This is the invalidation point. The
+        // module path is re-derived from the (unchanged) URI so the fresh
+        // state parses under the same module identity. `state_for`'s stamp,
+        // spelled out on the disjoint field: a `&self` call cannot borrow
+        // while `slot` does.
+        *slot = Arc::new(DocumentState::new(
+            uri.clone(),
+            text,
+            version,
+            self.session_cfg.clone(),
+        ));
+        Some(Arc::clone(slot))
+    }
+
+    /// Compile every document under `cfg` from now on. A cfg other than the
+    /// one held re-stamps every open document with it (a fresh
+    /// `DocumentState`, same text and version, empty caches) and returns
+    /// `true`; the cfg already held changes nothing, keeps every warm memo,
+    /// and returns `false`.
+    pub fn set_session_cfg(&mut self, cfg: CfgSet) -> bool {
+        if self.session_cfg == cfg {
+            return false;
         }
+        self.session_cfg = cfg;
+        // `state_for`'s stamp, spelled out on the disjoint field: a `&self`
+        // call cannot borrow inside this `iter_mut`.
+        for (uri, slot) in self.documents.iter_mut() {
+            *slot = Arc::new(DocumentState::new(
+                uri.clone(),
+                slot.text.clone(),
+                slot.version,
+                self.session_cfg.clone(),
+            ));
+        }
+        true
     }
 
     pub fn close(&mut self, uri: &Url) {
@@ -199,6 +299,7 @@ impl DocumentStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::multi_file_fixtures::{FEATURE_GATED_ENTRY, write_feature_gated_entry};
 
     fn test_uri(name: &str) -> Url {
         Url::parse(&format!("file:///{name}.ri")).unwrap()
@@ -227,7 +328,9 @@ mod tests {
         let mut store = DocumentStore::new();
         let uri = test_uri("bar");
         store.open(uri.clone(), "original".to_string(), 1);
-        store.update(&uri, "updated".to_string(), 2);
+        store
+            .update(&uri, "updated".to_string(), 2)
+            .expect("opened");
         let doc = store.get(&uri).unwrap();
         assert_eq!(doc.text, "updated");
         assert_eq!(doc.version, 2);
@@ -252,20 +355,29 @@ mod tests {
     }
 
     #[test]
-    fn update_unopened_document_returns_false() {
+    fn update_unopened_document_returns_none_and_stores_nothing() {
         let mut store = DocumentStore::new();
         let uri = test_uri("unknown");
-        let found = store.update(&uri, "text".to_string(), 1);
-        assert!(!found, "update on unopened URI should return false");
+        assert!(
+            store.update(&uri, "text".to_string(), 1).is_none(),
+            "update on an unopened URI must refuse it"
+        );
+        assert!(store.get(&uri).is_none(), "and must store nothing");
     }
 
     #[test]
-    fn update_opened_document_returns_true() {
+    fn update_opened_document_returns_the_stored_state() {
         let mut store = DocumentStore::new();
         let uri = test_uri("known");
         store.open(uri.clone(), "original".to_string(), 1);
-        let found = store.update(&uri, "updated".to_string(), 2);
-        assert!(found, "update on opened URI should return true");
+        let updated = store
+            .update(&uri, "updated".to_string(), 2)
+            .expect("update on an opened URI must succeed");
+        assert_eq!(updated.text, "updated");
+        assert!(
+            Arc::ptr_eq(&updated, &store.get(&uri).expect("still open")),
+            "update must return the very state it stored"
+        );
     }
 
     #[test]
@@ -325,7 +437,7 @@ mod tests {
         let uri_b = test_uri("beta");
         store.open(uri_a.clone(), "aaa".to_string(), 1);
         store.open(uri_b.clone(), "bbb".to_string(), 4);
-        store.update(&uri_b, "bbb2".to_string(), 7);
+        store.update(&uri_b, "bbb2".to_string(), 7).expect("opened");
 
         let versions = store.snapshot_versions();
 
@@ -448,12 +560,14 @@ mod tests {
         assert_eq!(a.declarations.len(), 1, "v1 has one declaration");
 
         // v2: two declarations — fresh DocumentState with an empty cache.
-        store.update(
-            &uri,
-            "structure A {\n    param x: Length = 1mm\n}\nstructure B {\n    param y: Length = 2mm\n}"
-                .to_string(),
-            2,
-        );
+        store
+            .update(
+                &uri,
+                "structure A {\n    param x: Length = 1mm\n}\nstructure B {\n    param y: Length = 2mm\n}"
+                    .to_string(),
+                2,
+            )
+            .expect("opened");
         let c = {
             let doc = store.get(&uri).expect("document should exist at v2");
             doc.parsed_module()
@@ -505,12 +619,177 @@ mod tests {
                 "{file_name}: open's cached parse must name compile_program's entry module"
             );
 
-            assert!(store.update(&uri, text.to_string(), 2));
+            store.update(&uri, text.to_string(), 2).expect("opened");
             let updated = store.get(&uri).expect("updated").parsed_module().path.clone();
             assert_eq!(
                 updated, expected,
                 "{file_name}: update's cached parse must name compile_program's entry module"
             );
         }
+    }
+
+    // --- γ₂ #9326: the per-version analysis memo ---
+
+    /// Two `analysis()` calls on one document version return the SAME `Arc`,
+    /// and the document was compiled once: the memo is per version, like the
+    /// parse cache. The text carries a nonce comment so the census, keyed by
+    /// the text, counts only this test's compiles.
+    #[test]
+    fn analysis_memo_compiles_once_per_version() {
+        let mut store = DocumentStore::new();
+        let uri = test_uri("analysis-memo");
+        let text = "// census nonce: analysis_memo_compiles_once_per_version\n\
+                    structure A {\n    param x: Length = 1mm\n}\n";
+        store.open(uri.clone(), text.to_string(), 1);
+        let doc = store.get(&uri).expect("document should exist");
+
+        let a = doc.analysis();
+        let b = doc.analysis();
+
+        assert!(
+            Arc::ptr_eq(&a, &b),
+            "a second analysis() on one version must return the memoised Arc"
+        );
+        assert_eq!(
+            crate::analysis::census::compiles_of(text),
+            1,
+            "one document version compiles once"
+        );
+    }
+
+    /// A version bump replaces the whole `DocumentState`, so the new version's
+    /// analysis is a different `Arc` that reflects the new text, as
+    /// `update_invalidates_parse_cache` pins for the parse.
+    #[test]
+    fn update_invalidates_analysis_memo() {
+        let mut store = DocumentStore::new();
+        let uri = test_uri("analysis-invalidate");
+        store.open(
+            uri.clone(),
+            "structure A {\n    param x: Length = 1mm\n}".to_string(),
+            1,
+        );
+        let v1 = store.get(&uri).expect("document at v1").analysis();
+        assert!(
+            v1.compiled().templates.iter().all(|t| t.name != "B"),
+            "v1 declares no B"
+        );
+
+        store
+            .update(
+                &uri,
+                "structure A {\n    param x: Length = 1mm\n}\nstructure B {\n    param y: Length = 2mm\n}"
+                    .to_string(),
+                2,
+            )
+            .expect("opened");
+        let v2 = store.get(&uri).expect("document at v2").analysis();
+
+        assert!(
+            !Arc::ptr_eq(&v1, &v2),
+            "a version bump must invalidate the analysis memo"
+        );
+        assert!(
+            v2.compiled().templates.iter().any(|t| t.name == "B"),
+            "the new version's analysis must reflect the new text"
+        );
+    }
+
+    /// [`write_feature_gated_entry`] into a fresh tempdir. Return the guard
+    /// that keeps the directory on disk, and the entry's URI.
+    fn feature_gated_entry_on_disk() -> (reify_test_support::temp_dirs::TempDir, Url) {
+        let guard = reify_test_support::prefixed_tempdir("reify-lsp-document-cfg-");
+        let uri = write_feature_gated_entry(guard.path());
+        (guard, uri)
+    }
+
+    /// The messages of `analysis`'s compile Errors that name `Pulley`.
+    fn errors_naming_pulley(analysis: &Analysis) -> Vec<String> {
+        analysis
+            .compiled()
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == reify_core::Severity::Error && d.message.contains("Pulley"))
+            .map(|d| d.message.clone())
+            .collect()
+    }
+
+    /// The memo compiles under the store's session cfg, and changing that cfg
+    /// re-stamps every open document; setting the same cfg again is a no-op
+    /// that keeps the warm memo.
+    #[test]
+    fn analysis_memo_compiles_under_the_session_cfg() {
+        let (_guard, uri) = feature_gated_entry_on_disk();
+
+        let mut store = DocumentStore::new();
+        store.open(uri.clone(), FEATURE_GATED_ENTRY.to_string(), 1);
+        let host_default = store.get(&uri).expect("opened").analysis();
+        assert!(
+            !errors_naming_pulley(&host_default).is_empty(),
+            "under the host default the gated import is inert, so Pulley must be unknown"
+        );
+
+        let pulleys = CfgSet::from_args(["feature=pulleys"]).expect("valid cfg");
+        assert!(
+            store.set_session_cfg(pulleys.clone()),
+            "a different cfg must re-stamp the open documents"
+        );
+        let selected = store.get(&uri).expect("still open").analysis();
+        let errors = errors_naming_pulley(&selected);
+        assert!(
+            errors.is_empty(),
+            "under feature=pulleys the import is live, expected no Pulley error, got {errors:?}"
+        );
+
+        assert!(
+            !store.set_session_cfg(pulleys),
+            "the same cfg again must not re-stamp anything"
+        );
+        let kept = store.get(&uri).expect("still open").analysis();
+        assert!(
+            Arc::ptr_eq(&selected, &kept),
+            "an unchanged cfg must keep the document's warm analysis memo"
+        );
+    }
+
+    /// A document opened after the session cfg is set compiles under that
+    /// cfg, not the host default.
+    #[test]
+    fn open_stamps_the_session_cfg() {
+        let (_guard, uri) = feature_gated_entry_on_disk();
+
+        let mut store = DocumentStore::new();
+        assert!(
+            store.set_session_cfg(CfgSet::from_args(["feature=pulleys"]).expect("valid cfg")),
+            "precondition: feature=pulleys differs from the host default"
+        );
+        let opened = store.open(uri, FEATURE_GATED_ENTRY.to_string(), 1);
+        let errors = errors_naming_pulley(&opened.analysis());
+        assert!(
+            errors.is_empty(),
+            "open must stamp the session cfg, under which the import is live; \
+             expected no Pulley error, got {errors:?}"
+        );
+    }
+
+    /// `peek_analysis` observes the memo without filling it.
+    #[test]
+    fn peek_analysis_observes_the_memo_without_filling_it() {
+        let mut store = DocumentStore::new();
+        let uri = test_uri("analysis-peek");
+        store.open(
+            uri.clone(),
+            "structure A {\n    param x: Length = 1mm\n}".to_string(),
+            1,
+        );
+        let doc = store.get(&uri).expect("document should exist");
+
+        assert!(
+            doc.peek_analysis().is_none(),
+            "a fresh document's memo is cold"
+        );
+        let analysis = doc.analysis();
+        let peeked = doc.peek_analysis().expect("analysis() fills the memo");
+        assert!(Arc::ptr_eq(&analysis, &peeked));
     }
 }

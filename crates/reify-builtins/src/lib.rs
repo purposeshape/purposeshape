@@ -62,6 +62,7 @@
 // core stack; reify-builtins itself has no current trigger.
 #![allow(clippy::mutable_key_type)]
 
+pub mod geometry_names;
 pub mod macros;
 pub mod registry;
 pub mod resolvers;

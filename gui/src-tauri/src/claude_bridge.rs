@@ -92,6 +92,10 @@ pub enum OutboundMessage {
     ToolCall {
         id: String,
         tool_name: String,
+        /// The MCP server that serves the tool (e.g. `reify-debug`); None for a
+        /// claude CLI built-in, for which the sidecar omits the field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_server: Option<String>,
         tool_input: Value,
         /// The claude CLI's tool_use id, forwarded to the frontend in the
         /// `claude-tool-call` payload. Empty when an older sidecar omits it:
@@ -103,6 +107,10 @@ pub enum OutboundMessage {
     ToolResult {
         id: String,
         tool_name: String,
+        /// The MCP server that serves the tool (e.g. `reify-debug`); None for a
+        /// claude CLI built-in, for which the sidecar omits the field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_server: Option<String>,
         result: Value,
     },
     Done {
@@ -1002,19 +1010,27 @@ pub fn outbound_to_event(msg: &OutboundMessage) -> (String, Value) {
         OutboundMessage::ToolCall {
             id,
             tool_name,
+            tool_server,
             tool_input,
             tool_use_id,
         } => (
             "claude-tool-call".to_string(),
-            serde_json::json!({ "id": id, "tool_name": tool_name, "tool_input": tool_input, "tool_use_id": tool_use_id }),
+            with_tool_server(
+                serde_json::json!({ "id": id, "tool_name": tool_name, "tool_input": tool_input, "tool_use_id": tool_use_id }),
+                tool_server,
+            ),
         ),
         OutboundMessage::ToolResult {
             id,
             tool_name,
+            tool_server,
             result,
         } => (
             "claude-tool-result".to_string(),
-            serde_json::json!({ "id": id, "tool_name": tool_name, "result": result }),
+            with_tool_server(
+                serde_json::json!({ "id": id, "tool_name": tool_name, "result": result }),
+                tool_server,
+            ),
         ),
         OutboundMessage::Done { id } => {
             ("claude-done".to_string(), serde_json::json!({ "id": id }))
@@ -1043,6 +1059,15 @@ pub fn outbound_to_event(msg: &OutboundMessage) -> (String, Value) {
             }),
         ),
     }
+}
+
+/// Add `tool_server` to a tool event payload only when the tool has one, so a
+/// built-in's payload has no such key (absent, not null), as on the sidecar wire.
+fn with_tool_server(mut payload: Value, tool_server: &Option<String>) -> Value {
+    if let (Some(server), Some(fields)) = (tool_server, payload.as_object_mut()) {
+        fields.insert("tool_server".to_string(), Value::String(server.clone()));
+    }
+    payload
 }
 
 #[cfg(test)]

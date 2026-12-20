@@ -41,7 +41,7 @@ fn kernel_seam_leaf_ids() -> Vec<String> {
 
 fn leaf(id: &str, status: &str, prd: &str) -> TaskMetadata {
     TaskMetadata {
-        status: status.to_string(),
+        status: status.into(),
         prd: Some(prd.to_string()),
         ..legacy_meta(id)
     }
@@ -279,7 +279,7 @@ fn prd_paths_are_normalised_before_grouping() {
         .task(leaf("6002", "done", " docs/prds/x.md "))
         .task(leaf("6003", "done", prd))
         .task(TaskMetadata {
-            status: "pending".to_string(),
+            status: "pending".into(),
             ..legacy_meta("6004")
         });
 
@@ -417,7 +417,7 @@ fn cite_contradictions(project: &Project) -> Vec<Finding> {
 /// A task that belongs to no PRD, so lane 1 never groups it.
 fn task(id: &str, status: &str) -> TaskMetadata {
     TaskMetadata {
-        status: status.to_string(),
+        status: status.into(),
         ..legacy_meta(id)
     }
 }

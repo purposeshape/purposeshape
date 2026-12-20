@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::budget::{Allowance, Budget};
 use crate::core_id::CoreId;
 use crate::event::RequestId;
+use crate::fingerprint::{Canon, Described, Fingerprinted, Serial};
 use crate::index::{NodeKey, StateId};
 use crate::snapshot::SnapshotId;
 use crate::waits::{Loosened, Mark, Waits};
@@ -390,5 +391,44 @@ impl CountOn {
 
     fn any(&self, snapshot: SnapshotId) -> bool {
         self.0.contains_key(&snapshot)
+    }
+}
+
+/// A request, by its rank among the live requests; the core is the core
+/// described.
+impl Fingerprinted for RequestId {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let RequestId { core: _, serial } = self;
+        canon.serial(Serial::Request(*serial));
+        Ok(())
+    }
+}
+
+/// The live requests. The counts on each snapshot follow from where each
+/// request is and its allowance, which nodes want each request from what
+/// each wants, the nodes each request was told pending at from the
+/// requests owed each node (its mirror keeps emptied sets, which only
+/// history decides and nothing reads), and the count of requests opened
+/// only numbers the next.
+impl Fingerprinted for Requests {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Requests {
+            core: _,
+            on,
+            live_on: _,
+            bounded_on: _,
+            wants,
+            wanted_by: _,
+            demands,
+            allowances,
+            told_pending: _,
+            pending_to,
+            opened: _,
+        } = self;
+        canon.item(on)?;
+        canon.item(wants)?;
+        canon.item(demands)?;
+        canon.item(allowances)?;
+        canon.item(pending_to)
     }
 }

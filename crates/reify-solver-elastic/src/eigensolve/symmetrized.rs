@@ -14,10 +14,9 @@ use faer::mat::{MatMut, MatRef};
 use faer::matrix_free::LinOp;
 use faer::reborrow::{Reborrow, ReborrowMut};
 
-use super::{
-    EigenSolverOptions, EigenSolverResult, MetricOp, StiffnessOp, check_lanczos_options,
-    finish_lanczos_result, run_partial_self_adjoint_eigen,
-};
+use super::contract::{EigenSolverOptions, EigenSolverResult, check_options};
+use super::lanczos::{finish_lanczos_result, run_partial_self_adjoint_eigen};
+use super::operators::{MetricOp, StiffnessOp};
 use crate::split_cholesky::SplitCholesky;
 
 /// The SPD metric `W = G·Gᵀ` a Cholesky-symmetrized Lanczos runs in.
@@ -146,7 +145,7 @@ pub fn lanczos_shift_invert_in_metric<M: MetricOp>(
     b_op: &M,
     opts: EigenSolverOptions,
 ) -> EigenSolverResult {
-    check_lanczos_options(&opts);
+    check_options(&opts);
     let n = b_op.n();
     let factor = metric.factor();
     assert_eq!(

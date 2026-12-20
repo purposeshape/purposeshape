@@ -32,7 +32,7 @@ fn conform(
     traits: &[CompiledTrait],
     structure_def: &reify_ast::StructureDef,
     enum_defs: &crate::type_resolution::EnumTable,
-    structure_names: &HashSet<String>,
+    ctors: &crate::type_ctor_table::TypeCtorTable,
     trait_names: &HashSet<String>,
 ) -> ConformanceRun {
     let entity_ref = EntityDefRef::from(structure_def);
@@ -54,7 +54,7 @@ fn conform(
         &HashMap::new(),
         &crate::type_resolution::ResolutionCtx::module(
             &alias_registry,
-            structure_names,
+            ctors,
             trait_names,
             &crate::type_resolution::EnumShadow::default(),
         ),
@@ -154,7 +154,7 @@ fn conform_source_editing_ast(
         "declaration errors in conformance fixture: {:?}\n{source}",
         ctx.diagnostics
     );
-    build_resolution_names(&mut ctx, &[], &decl_refs.trait_refs, &decl_refs.fn_refs);
+    build_resolution_names(&mut ctx, &[], &decl_refs);
     bind_resolution_enums(&mut ctx, &[]);
     let trait_names = phase_traits(&mut ctx, &[], &decl_refs.trait_refs);
 
@@ -178,7 +178,7 @@ fn conform_source_editing_ast(
         &ctx.trait_defs,
         conformer,
         &ctx.resolution_enums,
-        &ctx.resolution_structure_names,
+        &ctx.resolution_ctors,
         &trait_names,
     );
     run.diagnostics.splice(0..0, ctx.diagnostics);
@@ -560,8 +560,9 @@ fn enum_typed_param_requirement_is_satisfied_by_enum_typed_member() {
 }
 
 /// A conformer `param` that gives a non-generic enum type arguments
-/// (`Polarity<Real>`) is a user-facing error, reported once. It is a diagnostic
-/// rather than a `debug_assert!`, so release builds surface it too.
+/// (`Polarity<Real>`) is a user-facing error, reported once: the one coded
+/// enum arity error of the type-argument binder (task 9358 α₁). It is a
+/// diagnostic rather than a `debug_assert!`, so release builds surface it too.
 #[test]
 fn enum_with_type_args_emits_error_diagnostic() {
     let run = conform_source(
@@ -572,21 +573,17 @@ fn enum_with_type_args_emits_error_diagnostic() {
             ",
     );
 
-    // No diagnostic code identifies this error, so its message does.
     let diagnostic = sole_diagnostic(&run);
-    assert!(
-        diagnostic
-            .message
-            .contains("enum `Polarity` does not accept type arguments"),
-        "wrong diagnostic: {}",
-        diagnostic.message
+    assert_eq!(diagnostic.code, Some(DiagnosticCode::TypeArgArity));
+    assert_eq!(
+        diagnostic.message,
+        "E_TYPE_ARG_ARITY: enum 'Polarity' expects 0 type argument(s), got 1"
     );
 }
 
 /// An unknown type name given type arguments (`NotAnEnum<Real>`) is one unresolved
 /// type, even with an enum declared. It neither resolves silently nor draws the
-/// enum-only "does not accept type arguments" error, which needs the name to be a
-/// declared enum.
+/// enum arity error, which needs the name to be a declared enum.
 #[test]
 fn unknown_named_type_with_type_args_produces_unresolved_diagnostic() {
     let run = conform_source(

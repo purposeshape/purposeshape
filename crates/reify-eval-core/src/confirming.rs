@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use crate::confirm::{Change, Check, Confirmer, Decision, Walk};
 use crate::counters::{Bookkeeping, Counters};
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::index::{Entry, Indexes, NodeKey, StateId};
 use crate::kept;
 use crate::kinds::Kinds;
@@ -416,4 +417,16 @@ impl Confirming {
 /// the snapshot's own state; none for a view, which no walk covers.
 fn covering(key: NodeKey) -> Option<SnapshotId> {
     key.state.view.is_none().then_some(key.state.snapshot)
+}
+
+impl Fingerprinted for Confirming {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Confirming {
+            walks,
+            confirmers,
+            bookkeeping: _,
+        } = self;
+        canon.item(walks)?;
+        canon.item(confirmers)
+    }
 }
