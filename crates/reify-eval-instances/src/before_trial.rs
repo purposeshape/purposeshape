@@ -108,7 +108,7 @@ impl OwnProblem {
     /// What its unknowns and inputs can affect (PRD 5.3): the constraints
     /// that count for each, the terms of its objectives and what reads each
     /// directly, and what its written arguments read.
-    // G-allow: the planning node groups by it (#11839), the walk under a trial and acceptance read it (ε₁ #11838, ε₂ #11840), a part's formulas (κ₁ #11846), the default (η #11843), the reports on an objective (ψ₅ #12089)
+    // G-allow: the planning node groups by it (#11839), acceptance reads it (ε₂ #11840), a part's formulas (κ₁ #11846), the default (η #11843), the reports on an objective (ψ₅ #12089)
     pub fn relation(&self) -> &ProblemRelation {
         &self.0.relation
     }
