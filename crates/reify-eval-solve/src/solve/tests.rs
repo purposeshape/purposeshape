@@ -349,6 +349,38 @@ fn a_blocking_failure_read_after_a_violation_still_blocks_in_either_order() {
     }
 }
 
+/// D10 outranks a part's answer whatever order the parts come in: `a` and
+/// `b` are split by an absent link; `a`'s two listed lengths both fit, a
+/// real tie the default would choose between (#11842), and `b`'s
+/// counting constraint fails for a cause no unknown can affect. Every
+/// part's trials run before any part is answered, so the solve is blocked
+/// whether `a` or `b` is written first.
+#[test]
+fn a_block_in_one_part_outranks_a_real_tie_in_another_whichever_is_written_first() {
+    let a = "let a : Length = auto";
+    let b = "let b : Length = auto";
+    for unknowns in [format!("{a}   {b}"), format!("{b}   {a}")] {
+        let source = format!(
+            "structure def S {{ param link : Bool = false   {unknowns}   \
+             let blank = box(10mm, 10mm, 10mm)   constraint a >= 3mm   constraint a <= 9mm   \
+             constraint b * 100mm * 1mm <= volume(blank)   \
+             constraint a + b <= 100mm where link }}\n"
+        );
+        let answered = answers(
+            &source,
+            "S",
+            &[("S.a", mms(&[4.0, 6.0])), ("S.b", mms(&[4.0]))],
+            &["S/solves.a", "S/solves.b"],
+        );
+        let blocked = blocked_by(vec![member("blank")]);
+        assert_eq!(
+            answered,
+            vec![blocked.clone(), blocked],
+            "unknowns written as: {unknowns}"
+        );
+    }
+}
+
 // The last trial and C4 (plan step-19 of #11840).
 
 const NESTED: &str = "structure def Beam { param len : Length   pub let k : Length = auto   \

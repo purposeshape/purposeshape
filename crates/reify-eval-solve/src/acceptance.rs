@@ -29,7 +29,7 @@
 use reify_core::PathStep;
 use reify_eval_instances::before_trial::{OwnProblem, OwnUnknown};
 use reify_eval_instances::trial_walk::{
-    self, Asks, DecisionSeen, Fate, InnerDecision, Measure, Reading, Seen, Walked,
+    self, Asks, DecisionSeen, FailedSeen, Fate, InnerDecision, Measure, Reading, Seen, Walked,
 };
 use reify_eval_instances::{
     ConstraintName, Decision, InnerReason, MeasureTree, PlaceName, Reason, Trial,
@@ -100,26 +100,7 @@ pub(crate) async fn judge(
                         judged.undetermined_at(&walked, &verdict.constraint, start, decision);
                     }
                 }
-                Seen::Failed(failed) => {
-                    if let Some(own) = failed.solves_own() {
-                        judged.shows(ShowsNothing::Failure(own));
-                    } else if failed.is_cycle() {
-                        judged.cycle = true;
-                    } else if failed
-                        .starts()
-                        .iter()
-                        .any(|start| walked.part_can_affect(start))
-                    {
-                        judged.turn_down(&verdict.constraint);
-                    } else if judged.blocked.is_none() {
-                        judged.blocked = Some(
-                            failed
-                                .starts()
-                                .first()
-                                .map_or_else(Vec::new, PlaceName::typed),
-                        );
-                    }
-                }
+                Seen::Failed(failed) => judged.failed(&walked, &verdict.constraint, failed),
             },
             Reading::Structure(read) => {
                 if read.depended
@@ -175,6 +156,33 @@ impl Judged {
 
     fn shows(&mut self, nothing: ShowsNothing) {
         self.nothing.get_or_insert(nothing);
+    }
+
+    /// A failed verdict of `constraint`, `failed`: showing nothing where it
+    /// failed for a solve's own failure inside (C4); a cycle; turning the
+    /// candidate down where the part can affect where the failure starts,
+    /// a fault the candidate causes (2.1); otherwise blocking the solve,
+    /// named by where the failure starts (D10), the first such verdict
+    /// read naming it.
+    fn failed(&mut self, walked: &Walked, constraint: &ConstraintName, failed: &FailedSeen) {
+        if let Some(own) = failed.solves_own() {
+            self.shows(ShowsNothing::Failure(own));
+        } else if failed.is_cycle() {
+            self.cycle = true;
+        } else if failed
+            .starts()
+            .iter()
+            .any(|start| walked.part_can_affect(start))
+        {
+            self.turn_down(constraint);
+        } else if self.blocked.is_none() {
+            self.blocked = Some(
+                failed
+                    .starts()
+                    .first()
+                    .map_or_else(Vec::new, PlaceName::typed),
+            );
+        }
     }
 
     /// An undetermined verdict of `constraint` whose gap starts at `start`,

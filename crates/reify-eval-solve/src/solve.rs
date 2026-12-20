@@ -12,9 +12,11 @@
 //! 3. for each part, the search's proposals ([`Search`]);
 //! 4. each proposal tried once, through the one trial builder ([`trials`]);
 //! 5. each trial judged by [`acceptance`] alone;
-//! 6. each part's answer ([`answers`]), then the last trial
-//!    ([`last_trial`]), and the result, every present unknown's decision
-//!    in its group's order.
+//! 6. once every part's trials have run, each part's answer
+//!    ([`answers`]), then the last trial ([`last_trial`]), and the result,
+//!    every present unknown's decision in its group's order. A trial that
+//!    blocks the solve or reads a cycle ends it at once, so it outranks
+//!    whatever any part's answer would give.
 //!
 //! The body claims its result deterministic: every search proposes from
 //! what was read before the first trial, and the core withdraws the claim
@@ -31,6 +33,7 @@ use reify_ir::Value;
 
 use crate::acceptance::{self, Judgement};
 use crate::answers::{self, Fitting, PartAnswer, PartOutcome};
+use crate::before_first_trial::Before;
 use crate::reference_candidates::{self, ReferenceCandidates};
 use crate::search::Search;
 use crate::unbuilt_kinds::{self, GroupMember, PartMember};
@@ -104,79 +107,25 @@ async fn solved<S: Search>(cx: &Cx) -> Result<SolveResult, Produced<SolveResult>
         .map(Link::Constraint)
         .collect();
     let parts = parts::parts(&before.own, &links(&problem, &before.own), &absent);
-    let lists: Vec<Vec<Option<Vec<Value>>>> = parts
-        .iter()
-        .map(|part| {
-            part.iter()
-                .map(|name| {
-                    let step = trials::own_unknown(&problem, name).step();
-                    listed.as_ref().and_then(|listed| listed.values_at(&step))
-                })
-                .collect()
-        })
-        .collect();
+    let lists = listed_for(&problem, &parts, listed.as_deref());
     for (part, lists) in parts.iter().zip(&lists) {
         if let Some(kind) = unbuilt_kinds::unbuilt_part(&part_members(&problem, part, lists)) {
             return Err(core_seam::not_built_yet(id, kind));
         }
     }
 
-    let present: Vec<UnknownName> = group
-        .unknowns
-        .iter()
-        .filter(|unknown| {
-            before.own.contains(unknown)
-                || before
-                    .undetermined
-                    .iter()
-                    .any(|(named, _)| named == *unknown)
-        })
-        .cloned()
-        .collect();
-    let mut decided = Vec::new();
+    let present = present_of(&group, &before);
+    // Every part's trials run before any part is answered: a block (D10)
+    // or a cycle in any part outranks the failures a part's answer gives
+    // (an inner solve's own, C4, or a real tie, #11842), so the order the
+    // parts come in, the order the unknowns are written in, never decides
+    // which the solve answers.
+    let mut outcomes = Vec::with_capacity(parts.len());
     for (part, lists) in parts.iter().zip(lists) {
-        let lists: Vec<Vec<Value>> = lists
-            .into_iter()
-            .map(|list| list.expect("unbuilt_part answered a part with an unlisted unknown"))
-            .collect();
-        let own: Vec<OwnUnknown<'_>> = part
-            .iter()
-            .map(|name| trials::own_unknown(&problem, name))
-            .collect();
-        let mut outcome = PartOutcome {
-            unknowns: own
-                .iter()
-                .map(|unknown| (unknown.name(), unknown.sort()))
-                .collect(),
-            fitting: Vec::new(),
-            turned_down: Vec::new(),
-            inner: None,
-            shows_nothing: None,
-        };
-        for candidate in S::proposals(&lists) {
-            let trial = trials::trial(cx, &problem, &present, part, &candidate);
-            match acceptance::judge(&trial, &problem, &own).await {
-                Judgement::Fits(closeness) => outcome.fitting.push(Fitting {
-                    values: candidate,
-                    closeness,
-                }),
-                Judgement::TurnedDown { by, inner } => {
-                    for constraint in by {
-                        if !outcome.turned_down.contains(&constraint) {
-                            outcome.turned_down.push(constraint);
-                        }
-                    }
-                    if outcome.inner.is_none() {
-                        outcome.inner = inner;
-                    }
-                }
-                Judgement::ShowsNothing(nothing) => {
-                    outcome.shows_nothing.get_or_insert(nothing);
-                }
-                Judgement::Blocked(by) => return Err(blocked(by)),
-                Judgement::Cycle => return Err(core_seam::cycle()),
-            }
-        }
+        outcomes.push(tried::<S>(cx, &problem, &present, part, lists).await?);
+    }
+    let mut decided = Vec::new();
+    for outcome in outcomes {
         match answers::answer(outcome) {
             PartAnswer::Decisions(decisions) => decided.extend(decisions),
             PartAnswer::Failure(failure) => return Err(core_seam::solve_failure(id, failure)),
@@ -205,6 +154,100 @@ async fn solved<S: Search>(cx: &Cx) -> Result<SolveResult, Produced<SolveResult>
             })
             .collect(),
     })
+}
+
+/// The values listed for each unknown of each of `parts`, by its step;
+/// none for an unknown nothing lists.
+fn listed_for(
+    problem: &OwnProblem,
+    parts: &[Vec<UnknownName>],
+    listed: Option<&ReferenceCandidates>,
+) -> Vec<Vec<Option<Vec<Value>>>> {
+    parts
+        .iter()
+        .map(|part| {
+            part.iter()
+                .map(|name| {
+                    let step = trials::own_unknown(problem, name).step();
+                    listed.and_then(|listed| listed.values_at(&step))
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The present unknowns of `group`, in its order: each of a part, and
+/// each of undetermined presence, which every trial supposes not
+/// assigned.
+fn present_of(group: &Group, before: &Before) -> Vec<UnknownName> {
+    group
+        .unknowns
+        .iter()
+        .filter(|unknown| {
+            before.own.contains(unknown)
+                || before
+                    .undetermined
+                    .iter()
+                    .any(|(named, _)| named == *unknown)
+        })
+        .cloned()
+        .collect()
+}
+
+/// What acceptance made of each candidate the search `S` proposes for
+/// `part`, whose unknowns have the listed values `lists`, one per unknown
+/// in its order, each tried once; or the solve's answer, where a trial
+/// blocks it (D10) or reads a cycle.
+async fn tried<S: Search>(
+    cx: &Cx,
+    problem: &OwnProblem,
+    present: &[UnknownName],
+    part: &[UnknownName],
+    lists: Vec<Option<Vec<Value>>>,
+) -> Result<PartOutcome<UnknownName>, Produced<SolveResult>> {
+    let lists: Vec<Vec<Value>> = lists
+        .into_iter()
+        .map(|list| list.expect("unbuilt_part answered a part with an unlisted unknown"))
+        .collect();
+    let own: Vec<OwnUnknown<'_>> = part
+        .iter()
+        .map(|name| trials::own_unknown(problem, name))
+        .collect();
+    let mut outcome = PartOutcome {
+        unknowns: own
+            .iter()
+            .map(|unknown| (unknown.name(), unknown.sort()))
+            .collect(),
+        fitting: Vec::new(),
+        turned_down: Vec::new(),
+        inner: None,
+        shows_nothing: None,
+    };
+    for candidate in S::proposals(&lists) {
+        let trial = trials::trial(cx, problem, present, part, &candidate);
+        match acceptance::judge(&trial, problem, &own).await {
+            Judgement::Fits(closeness) => outcome.fitting.push(Fitting {
+                values: candidate,
+                closeness,
+            }),
+            Judgement::TurnedDown { by, inner } => {
+                for constraint in by {
+                    if !outcome.turned_down.contains(&constraint) {
+                        outcome.turned_down.push(constraint);
+                    }
+                }
+                if outcome.inner.is_none() {
+                    outcome.inner = inner;
+                }
+            }
+            Judgement::ShowsNothing(nothing) => {
+                outcome.shows_nothing.get_or_insert(nothing);
+            }
+            Judgement::Blocked(by) => return Err(blocked(by)),
+            Judgement::Cycle => return Err(core_seam::cycle()),
+        }
+    }
+    Ok(outcome)
 }
 
 /// The solve blocked by what failed, by its typed steps below the
