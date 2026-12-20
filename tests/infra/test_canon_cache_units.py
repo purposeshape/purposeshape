@@ -827,6 +827,13 @@ class OpenSession(SessionCase):
                 self.assertEqual(self.delays, [])
                 self.assertEqual([name for name in os.listdir(self.build) if name.startswith(".reify-sccache.")], [])
 
+    def test_a_session_that_fails_to_start_leaves_no_session_file(self):
+        """Three read-only shared starts, then a read-only local fallback: the open fails and cleans up."""
+        with self.assertRaises(canon_cache.CacheSessionError):
+            self.open("readonly,readonly,readonly,readonly")
+        self.assertEqual(len(self.servers()), 4)
+        self.assertEqual(sorted(name for name in os.listdir(self.build) if name.startswith(".reify-sccache.")), [])
+
     def test_a_build_directory_that_cannot_be_created_is_a_session_error(self):
         blocker = Path(self.tmp, "a-file")
         blocker.write_text("")
@@ -992,12 +999,18 @@ class StaleSessionFiles(SessionCase):
         return process.pid
 
     def leave(self, pid):
-        """The three files a supervisor with this pid leaves behind, with their (type, text) by path."""
+        """Every path a supervisor with this pid, and its sccache server, leaves behind.
+
+        The lock is named by sccache 0.21.0's own rule, the socket path plus ".lock".
+        """
         files = canon_cache.SessionFiles.in_build_dir(self.build, pid)
+        lock = files.socket + ".lock"
         os.mknod(files.socket, stat.S_IFSOCK | 0o600)
         Path(files.err).write_text(f"server {pid} said goodbye\n")
         Path(files.uncached_log).write_text(f"cc {pid}\n")
-        return files
+        Path(lock).write_text("")
+        os.chmod(lock, 0o600)
+        return [files.socket, files.err, files.uncached_log, lock]
 
     @staticmethod
     def kind_and_text(path):
@@ -1007,14 +1020,13 @@ class StaleSessionFiles(SessionCase):
     def test_a_dead_supervisors_session_files_are_removed_when_a_session_opens(self):
         left = self.leave(self.dead_pid())
         session = self.open("ok")
-        for path in (left.socket, left.err, left.uncached_log):
+        for path in left:
             self.assertFalse(os.path.lexists(path), path)
         self.assertEqual(session.backend, canon_cache.Backend.SHARED)
         self.assertTrue(canon_cache.answers(session.environment.server.socket))
 
     def test_a_live_supervisors_session_files_are_kept(self):
-        left = self.leave(self.live_pid())
-        paths = (left.socket, left.err, left.uncached_log)
+        paths = self.leave(self.live_pid())
         before = {path: self.kind_and_text(path) for path in paths}
         self.open("ok")
         self.assertEqual({path: self.kind_and_text(path) for path in paths}, before)
@@ -1026,12 +1038,16 @@ class StaleSessionFiles(SessionCase):
             pass
         else:
             self.skipTest("this user may signal pid 1, so it cannot stand for another user's supervisor")
-        left = self.leave(1)
-        paths = (left.socket, left.err, left.uncached_log)
+        paths = self.leave(1)
         before = {path: self.kind_and_text(path) for path in paths}
         self.open("ok")
         self.assertEqual([path for path in paths if not os.path.lexists(path)], [])
         self.assertEqual({path: self.kind_and_text(path) for path in paths}, before)
+
+    def test_the_socket_lock_is_named_as_sccache_names_it(self):
+        """sccache 0.21.0 keeps its bind lock at SCCACHE_SERVER_UDS plus ".lock" (server.rs bind_unix_listener)."""
+        files = canon_cache.SessionFiles.in_build_dir(self.build, os.getpid())
+        self.assertEqual(files.socket_lock, files.socket + ".lock")
 
     def test_a_leftover_named_by_the_opening_process_is_removed(self):
         """Otherwise this session would count the stale lines as its own uncached compiles."""
@@ -1048,6 +1064,8 @@ class StaleSessionFiles(SessionCase):
             ".reify-sccache.0.sock",
             f".reify-sccache.0{dead}.sock",
             f".reify-sccache.{dead}.sock.old",
+            f".reify-sccache.{dead}.sock.lock.old",
+            f".reify-sccache.{dead}.err.lock",
             f".reify-sccache.{dead}.log",
             f"x.reify-sccache.{dead}.sock",
             f".reify-canon-uncached.{dead}.err",

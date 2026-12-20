@@ -46,6 +46,8 @@ from verify_events_lib import read_events  # noqa: E402
 #   mute           binds and reads each command line but never answers; holds
 #                  every connection open, and exits once a client that sent
 #                  `stop` hangs up
+# Every binding server keeps <SCCACHE_SERVER_UDS>.lock, as the pinned sccache
+# 0.21.0 does; exit and silent never bind, so they leave none.
 # Otherwise it is a client: --show-stats prints the server's stats in sccache
 # 0.14's JSON shape, --stop-server stops the server and waits for it to go, and
 # finding no listener is logged as `autostart`.
@@ -140,8 +142,12 @@ def serve():
         sys.stderr.write(READ_ONLY)
         sys.stderr.flush()
     path = os.environ["SCCACHE_SERVER_UDS"]
+    lock = os.open(path + ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    os.fchmod(lock, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
     listener = socket.socket(socket.AF_UNIX)
     listener.bind(path)
+    os.close(lock)
     listener.listen(8)
     if behaviour == "mute":
         held = []

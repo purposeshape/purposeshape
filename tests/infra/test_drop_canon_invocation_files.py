@@ -56,7 +56,7 @@ def plant_journal(build_dir):
 
 
 def plant_session_files(build_dir, pid):
-    """The socket node, server stderr and uncached log a supervisor with this pid leaves in build_dir."""
+    """Every SessionFiles path of a supervisor with this pid, planted in build_dir: the socket as a socket node."""
     named = CANON_CACHE.SessionFiles.in_build_dir(str(build_dir), pid)
     files = [Path(path) for path in dataclasses.astuple(named)]
     build_dir.mkdir(parents=True, exist_ok=True)
@@ -115,6 +115,16 @@ class DropRule(unittest.TestCase):
         self.assertEqual(result.returncode, 0, diag(result))
         self.assertEqual(result.stdout, "")
         self.assertEqual([path for path in planted if os.path.lexists(path)], [], diag(result))
+
+    def test_the_lock_sccache_keeps_beside_a_copied_socket_is_dropped(self):
+        """sccache 0.21.0 keeps `<SCCACHE_SERVER_UDS>.lock` beside its socket and never removes it."""
+        pid = dead_pid()
+        plant_session_files(self.tree, pid)
+        lock = Path(CANON_CACHE.SessionFiles.in_build_dir(str(self.tree), pid).socket + ".lock")
+        lock.write_text("")
+        result = drop(self.tree)
+        self.assertEqual(result.returncode, 0, diag(result))
+        self.assertFalse(os.path.lexists(lock), diag(result))
 
     def test_other_files_keep_their_bytes_and_mtimes(self):
         keepers = [self.tree / name for name in (
