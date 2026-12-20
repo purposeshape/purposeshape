@@ -1093,9 +1093,13 @@ fn skipped_version_does_not_disturb_neighbouring_versions() {
 }
 
 /// A pass the parser or the eval guard stops before evaluation leaves
-/// `EvalState` as the last evaluated pass left it, so the next pass over that
-/// content re-diagnoses it with the same eval diagnostics rather than a stale
-/// cache's empty ones.
+/// `EvalState` as the last evaluated pass left it.
+///
+/// The lock is the `last_content_hash()` and `is_engine_initialized()`
+/// assertions after each stopped pass. The closing re-diagnosis only shows the
+/// state is still usable: it passes on a warm or a cold re-eval alike, and
+/// `skipped_version_does_not_disturb_neighbouring_versions` already pins it
+/// across a guard skip.
 #[test]
 fn a_pass_stopped_before_eval_leaves_eval_state_unadvanced() {
     let uri = test_uri();

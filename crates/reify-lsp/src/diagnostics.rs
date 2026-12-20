@@ -36,7 +36,15 @@ pub struct EvalState {
     engine: reify_eval::Engine,
     version_counter: u64,
     /// The eval-cache key of the document `engine` holds a completed
-    /// evaluation of. Written only by `eval_stage`.
+    /// evaluation of. `eval_stage` writes it once evaluation and check finish.
+    ///
+    /// The compiler holds only part of that rule: `EvalOutcome`'s engine
+    /// borrow keeps `state` unwritable while the pure stages use it, but a
+    /// write in `compute_document_diagnostics` before `eval_stage`, or after
+    /// the last use of that borrow, still compiles. For the passes the parser
+    /// or the eval guard stops, `a_pass_stopped_before_eval_leaves_eval_state_unadvanced`
+    /// (`diagnostics/tests.rs`) locks that no write happens; nothing locks the
+    /// tail of an evaluated pass.
     last_eval_cache_key: Option<ContentHash>,
 }
 
@@ -397,8 +405,9 @@ struct EvalOutcome<'s> {
 ///
 /// The only stage that writes `state`. It records the version and the
 /// eval-cache key only after evaluation and check finish, so a pass that stops
-/// or panics earlier leaves the next one to cold-start; the outcome's engine
-/// borrow keeps every later stage read-only.
+/// or panics earlier leaves the next one to cold-start. While a later stage
+/// holds the outcome's engine borrow it cannot write `state`; what the borrow
+/// does not cover is named on [`EvalState`]'s `last_eval_cache_key`.
 fn eval_stage<'s>(state: &'s mut EvalState, document: &CompiledDocument) -> EvalOutcome<'s> {
     let key = document.eval_cache_key();
     // Warm only when the engine holds a completed evaluation of this key. The

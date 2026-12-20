@@ -102,7 +102,6 @@ mod tests {
     ///
     /// `Engine::set_panic_on_eval` needs reify-eval's `test-instrumentation`
     /// feature, enabled by reify-lsp's `[dev-dependencies]`.
-    #[cfg(any(test, feature = "test-support"))]
     fn build_engine_with_failed_cell(
         source: &str,
         cell_id: ValueCellId,
@@ -128,7 +127,6 @@ mod tests {
 
     /// Helper: [`freshness_diagnostics`] over `engine`'s evaluated state, with the
     /// guard valuation taken from the engine's snapshot values.
-    #[cfg(any(test, feature = "test-support"))]
     fn freshness_diagnostics_after_eval(
         engine: &reify_eval::Engine,
         document: &CompiledDocument,
@@ -144,7 +142,6 @@ mod tests {
     /// (a) [`freshness_diagnostics`] must emit an ERROR diagnostic with
     /// code [`LspDiagnosticCode::ComputationFailed`] for a cell whose freshness is Failed
     /// (forced-panic via test-instrumentation).
-    #[cfg(any(test, feature = "test-support"))]
     #[test]
     fn freshness_diagnostics_emits_failed_diagnostic_for_failed_cell() {
         // Force `Bracket.volume` (the only `let` in bracket_source) to fail.
@@ -210,7 +207,6 @@ mod tests {
     /// let-binding evaluation loop) — not `param` cells.  Hence we use a
     /// dedicated let-chain source rather than bracket_source (where `width` is
     /// a param and would not be affected by `set_panic_on_eval`).
-    #[cfg(any(test, feature = "test-support"))]
     #[test]
     fn freshness_diagnostics_emits_pending_diagnostic_for_pending_cell() {
         // Source with a let-chain: S.derived depends on S.base.
@@ -257,7 +253,6 @@ mod tests {
     ///   (iii) its `message` contains the parenthesized suffix
     ///         `"(because S.base failed)"` — pinning the exact user-visible
     ///         wording the enrichment introduces.
-    #[cfg(any(test, feature = "test-support"))]
     #[test]
     fn pending_diagnostic_message_includes_upstream_cell_name() {
         // Same let-chain source and setup as the sibling pending-diagnostic test.
