@@ -2423,7 +2423,10 @@ pub enum DiagnosticCode {
     /// (see `docs/prds/v0_6/tolerance-stackup-analysis.md` §4.4).
     StackupBadSamples,
     /// Origin: `crates/reify-expr/src/lib.rs` (`eval_solve_load_cases` emission
-    /// site).
+    /// site), and reify-eval's multi-case sweep
+    /// (`crates/reify-eval/src/compute_targets/load_cases.rs`,
+    /// `run_load_cases`), which emits it, in its own target's wording, for
+    /// every multi-case compute target.
     ///
     /// Emitted as `Severity::Error` when `solve_load_cases` receives an empty
     /// `cases` list (`[]`). Multi-load-case analysis requires at least one
@@ -6296,6 +6299,21 @@ pub enum DiagnosticCode {
     /// Origin: `reify_ast::ParseErrorKind::UnattributedFault` (task #8742). A CST fault no
     /// lowering error touched, reported by the module-level backstop.
     UnattributedParseFault,
+    /// Origin: `reify_meshing::MeshError::BudgetExceeded`, answered by
+    /// `reify_kernel_gmsh::run_mesh_topological`'s element-budget check
+    /// (docs/prds/fea-on-the-core.md P18; PRD prose `E_MESH_BUDGET_EXCEEDED`).
+    ///
+    /// Emitted when a mesh request's estimated tetrahedron count, taken from
+    /// the generated surface mesh before the volume is generated, exceeds the
+    /// host's element budget. The request is refused at once, with no
+    /// regeneration. The stored failure that carries this code is made by the
+    /// gmsh-pool leaf (#12320).
+    ///
+    /// Canonical message: ``"the mesh would hold an estimated <estimated>
+    /// tetrahedra, over the budget of <budget>"``.
+    ///
+    /// Severity: Error.
+    MeshBudgetExceeded,
 }
 
 impl DiagnosticCode {
@@ -6851,6 +6869,7 @@ impl DiagnosticCode {
         ),
         (DiagnosticCode::ModulePathMismatch, "E_MODULE_PATH_MISMATCH"),
         (DiagnosticCode::ModuleDeclMissing, "W_MODULE_DECL_MISSING"),
+        (DiagnosticCode::MeshBudgetExceeded, "E_MESH_BUDGET_EXCEEDED"),
     ];
 
     /// This code's primary mnemonic (its first [`Self::MNEMONICS`] row), or

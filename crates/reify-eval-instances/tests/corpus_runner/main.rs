@@ -33,6 +33,7 @@ mod parse_check;
 mod path_text;
 mod placement_scenarios;
 mod plan;
+mod planning_scenarios;
 mod port_scenarios;
 mod problem_scenarios;
 mod ready;

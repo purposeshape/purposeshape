@@ -17,3 +17,12 @@ catalogue_answer = "compiles: the catalogue's rows read paths of it"
 believed_answer = "refused: the second output reports the error DimensionMismatch, \"dimension mismatch in comparison: Scalar[m] vs Scalar[kg·m^-1·s^-2]\" (scenarios C1, C2 and C3)"
 rests_on = "the catalogue's From line: \"`peak_stress` is the documents' made-up FEA result, good to within 1 MPa; no such function exists.\""
 escalation = "esc-11834-1"
+
+[[disputed]]
+entry = "unknowns/guarded-sub-auto-controlled-by-owner-unknown-left-open"
+plan = "solve-on-the-core"
+path = "Asm.b, Asm/auto[b.len], Asm.b.len"
+catalogue_answer = "failure \"not built yet\", task 11864, kind \"an unknown inside structure that another unknown of the same solve controls\""
+believed_answer = "blocked: `b`'s guard cell `x > 15mm` reads the failed `Asm.x` and is blocked by it, and a failed guard blocks what it guards; `Asm.x` answers the pinned failure"
+rests_on = "the instance plan's D13 item 17 (\"A guard that fails blocks the member it guards\", ruled 2026-11-26) and the contract's \"blocked by the failure at this ref\""
+escalation = "esc-11839-1"

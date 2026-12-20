@@ -1,20 +1,28 @@
-//! The crate-wide mesh-size option-table discipline.
+//! The crate-wide gmsh option-table discipline: one scope for every writer.
 //!
 //! # The invariant
 //!
 //! Gmsh's option table is **process-global** and `gmshClear()` clears MODELS,
-//! not OPTIONS. Any size-controlling option written by one entry point
-//! therefore survives for the life of the process and is inherited by every
-//! later call that does not write it. So:
+//! not OPTIONS. Any option written by one entry point therefore survives for
+//! the life of the process and is inherited by every later call that does not
+//! write it. So:
 //!
-//! > **Every option in [`GMSH_SIZE_OPTION_DEFAULTS`] is at gmsh's documented
-//! > default outside a [`MeshSizeScope`].**
+//! > **Every option this crate writes rests at its resting value outside an
+//! > [`OptionScope`].**
 //!
-//! [`MeshSizeScope`] enforces that from both ends. [`MeshSizeScope::entered`]
-//! writes every entry of [`GMSH_SIZE_OPTION_DEFAULTS`] on the way IN, and
-//! `drop` writes them again on the way OUT — on every exit path, early
-//! `?`-returns included. An entry point layers its own deviations on top of
-//! the defaults the scope established, and they die with the scope.
+//! The resting values are two tables: [`GMSH_SIZE_OPTION_DEFAULTS`], the
+//! size-deciding options, and [`SEQUENCE_OPTION_RESTING_VALUES`], the other
+//! options a writer sets before generating (thread count, 3D algorithm,
+//! element order, recombination, terminal echo). A long-lived meshing worker
+//! serves many requests in one process, so a P2 request's `Mesh.ElementOrder`
+//! or one call's thread count would otherwise reach every later request
+//! (#7389).
+//!
+//! [`OptionScope`] enforces that from both ends. [`OptionScope::entered`]
+//! writes every entry of both tables on the way IN, and `drop` writes them
+//! again on the way OUT — on every exit path, early `?`-returns included. An
+//! entry point layers its own deviations on top of the resting values the
+//! scope established, and they die with the scope.
 //!
 //! Taking both halves in one type is what makes the invariant total, and
 //! either half alone is why this defect survived two earlier attempts at it.
@@ -32,10 +40,12 @@
 //!
 //! # Why DEFAULTS rather than "as found"
 //!
-//! Entering at defaults makes "as found" always "defaults", so neither half
+//! Entering at the resting values makes "as found" always the resting values
+//! (the initialiser leaves the table there too, `General.Terminal` included,
+//! so this holds for a process's first call as well), so neither half
 //! ever needs to read the table to know what to WRITE. The getter
 //! [`crate::ffi::option_get_number`] (task #6968) is used only to check that a
-//! write landed — see [`MeshSizeScope::entered`]'s "Why each write is read
+//! write landed — see [`OptionScope::entered`]'s "Why each write is read
 //! back" — and, in `tests/`, so the per-entry-point guards can OBSERVE the
 //! invariant directly instead of inferring it from mesh density.
 //!
@@ -58,7 +68,8 @@
 //!
 //! # Consumers
 //!
-//! Every entry point in this crate that writes a size option:
+//! Every entry point in this crate that writes an option, each with its own
+//! guard:
 //!
 //! * [`crate::refine_volume::refine_volume_with_size_field`] — guarded by
 //!   `tests/refine_volume_tests.rs::refine_volume_leaves_every_size_option_at_gmsh_defaults`.
@@ -76,31 +87,43 @@
 //!   Named rather than linked because `mesh_boundary` is
 //!   `#[cfg(feature = "mesh-morph")]`, so an intra-doc link to it is
 //!   unresolvable in a default-feature `cargo doc`.
+//! * [`crate::run_mesh::run_mesh_topological`] — guarded by
+//!   `tests/run_mesh_topological.rs::every_option_written_is_restored_on_every_exit`,
+//!   which reads both tables after each exit of the sequence, failures
+//!   included.
 //!
-//! [`MeshSizeScope::entered`]'s own failure path — the `Result` the four above
-//! only ever see as `Ok` — is pinned separately by
-//! `tests/mesh_size_scope_uninitialized.rs`, which is its own binary because
+//! [`OptionScope::entered`]'s own failure path — the `Result` the writers
+//! above only ever see as `Ok` — is pinned separately by
+//! `tests/option_scope_uninitialized.rs`, which is its own binary because
 //! it needs a process where `init::ensure_initialized` has never run.
 //!
-//! One guard per writer, all four reading the table through
-//! [`crate::ffi::option_get_number`] via one shared loop
-//! (`tests/common/clamp_probe.rs`), so none can rot into a comment. Both
+//! One guard per writer, each reading the table through
+//! [`crate::ffi::option_get_number`] (the size guards via one shared loop,
+//! `tests/common/clamp_probe.rs`), so none can rot into a comment. Both
 //! call-order directions are pinned together, in one process, by
-//! `tests/mesh_size_option_hermeticity.rs`, whose pair sweep runs all four
-//! writers against each other (the attributed producer's entry there is
-//! `#[cfg(feature = "mesh-morph")]`; the crate's self dev-dependency enables
-//! that feature for every `tests/` binary, so the gate always sees 4x4).
+//! `tests/mesh_size_option_hermeticity.rs`, whose
+//! `every_entry_point_measures_the_same_whatever_ran_before_it` runs every
+//! ordered pair of the writers it names (the attributed producer's entry
+//! there is `#[cfg(feature = "mesh-morph")]`; the crate's self
+//! dev-dependency enables that feature for every `tests/` binary, so the gate
+//! always sees that entry).
 //!
 //! # Adding a writer
 //!
-//! A fifth entry point that writes a size option must arm a scope, and any
-//! size-deciding process-global it writes must join
-//! [`GMSH_SIZE_OPTION_DEFAULTS`] with its default MEASURED, not assumed —
-//! including one that constant's "Membership" note lists as excluded, since
-//! what excludes it is precisely that nothing here writes it. The
-//! four guards above iterate that constant, so a new entry there is asserted
-//! against every existing writer on the day it lands — but nothing forces a
-//! new WRITER to arm a scope, which is why each one carries its own guard.
+//! A new entry point that writes an option must arm a scope, and any
+//! process-global option it writes must join one of the two tables with its
+//! resting value MEASURED, not assumed: a size-deciding one joins
+//! [`GMSH_SIZE_OPTION_DEFAULTS`] (including one that constant's "Membership"
+//! note lists as excluded, since what excludes it is precisely that nothing
+//! here writes it), any other joins [`SEQUENCE_OPTION_RESTING_VALUES`]. The
+//! size guards above iterate the size table and `tests/option_scope_resting_values.rs`
+//! reads both, so a new entry is asserted on the day it lands — but nothing
+//! forces a new WRITER to arm a scope, which is why each one carries its own
+//! guard.
+//!
+//! Per-entity mesh settings such as `ffi::mesh_set_recombine` are model state,
+//! not options: `gmshClear()` removes them with the model, so no scope tracks
+//! them.
 
 use reify_ir::GeometryError;
 
@@ -123,7 +146,7 @@ pub const GMSH_MESH_SIZE_MAX_DEFAULT: f64 = 1.0e22;
 /// with gmsh's default for it.
 ///
 /// The single source of truth for both halves of the discipline: what
-/// [`MeshSizeScope::entered`] establishes inbound and what `drop` restores
+/// [`OptionScope::entered`] establishes inbound and what `drop` restores
 /// outbound, and what each entry point's guard in `tests/` asserts. A future
 /// author adding a sixth such option needs to find exactly this list.
 ///
@@ -163,9 +186,49 @@ pub const GMSH_SIZE_OPTION_DEFAULTS: [(&str, f64); 5] = [
     ("Mesh.MeshSizeExtendFromBoundary", 1.0),
 ];
 
-/// RAII scope over gmsh's process-global size-option table: enters at gmsh's
-/// documented defaults and leaves at them, covering the early-`?`-return paths
-/// as well as success.
+/// Every process-global option a writer in this crate sets before generating,
+/// other than the size options, paired with its resting value.
+///
+/// # Membership: what this crate writes
+///
+/// An option joins when a writer in this crate first writes it, and only
+/// then: entering at a value this crate never chose would override an
+/// embedder's deliberate setting rather than close a leak of ours. Which
+/// writer sets which option is read from the writers' own code; it is not
+/// copied here, where it would drift.
+///
+/// # Resting values
+///
+/// Each is gmsh's default, MEASURED against the shipped library rather than
+/// assumed: `/opt/reify-deps/bin/gmsh` 4.15.2 `-0` on a `.geo` of
+/// `Printf("%g", General.NumThreads)` and friends prints `1`, `1`, `1`, `1`,
+/// and libgmsh reads the same right after `gmshInitialize`
+/// (`tests/option_scope_resting_values.rs`) — except `General.Terminal`, whose
+/// gmsh default is `1`. It rests at `0`, the crate's own value, which
+/// [`crate::init::try_ensure_initialized`] writes right after
+/// `gmshInitialize`: every writer silences gmsh, and resting it at `1` would
+/// make the next caller's `ffi::clear()` print to stdout.
+pub const SEQUENCE_OPTION_RESTING_VALUES: [(&str, f64); 5] = [
+    ("General.NumThreads", 1.0),
+    ("Mesh.Algorithm3D", 1.0),
+    ("Mesh.ElementOrder", 1.0),
+    ("Mesh.RecombinationAlgorithm", 1.0),
+    ("General.Terminal", 0.0),
+];
+
+/// The scope's whole table: the size options first, then the sequence
+/// options. The order is load-bearing for [`OptionScope::entered`]'s failure
+/// on an uninitialised library, which trips on `Mesh.MeshSizeMax`, the first
+/// entry whose resting value differs from the getter's `0.0` seed.
+fn scoped_options() -> impl Iterator<Item = (&'static str, f64)> {
+    GMSH_SIZE_OPTION_DEFAULTS
+        .into_iter()
+        .chain(SEQUENCE_OPTION_RESTING_VALUES)
+}
+
+/// RAII scope over gmsh's process-global option table: enters at every
+/// scoped option's resting value and leaves at it, covering the
+/// early-`?`-return paths as well as success.
 ///
 /// Arm one immediately after `init::ensure_initialized()`, then write the
 /// entry point's own deviations on top. Both directions matter and neither is
@@ -197,12 +260,13 @@ pub const GMSH_SIZE_OPTION_DEFAULTS: [(&str, f64); 5] = [
 /// [`crate::init::GMSH_LOCK`] (itself `pub` for the same order of reason), so
 /// the only way to construct one is to already hold the lock this crate
 /// serialises every gmsh call on.
-pub struct MeshSizeScope<'g>(std::marker::PhantomData<&'g std::sync::MutexGuard<'g, ()>>);
+pub struct OptionScope<'g>(std::marker::PhantomData<&'g std::sync::MutexGuard<'g, ()>>);
 
-impl<'g> MeshSizeScope<'g> {
-    /// Enter the scope: write every [`GMSH_SIZE_OPTION_DEFAULTS`] entry, so
-    /// the caller starts from a known table rather than from whatever a
-    /// sibling entry point last left behind.
+impl<'g> OptionScope<'g> {
+    /// Enter the scope: write every entry of [`GMSH_SIZE_OPTION_DEFAULTS`] and
+    /// then of [`SEQUENCE_OPTION_RESTING_VALUES`], so the caller starts from a
+    /// known table rather than from whatever a sibling entry point last left
+    /// behind.
     ///
     /// Takes the live `GMSH_LOCK` guard by reference purely for its lifetime —
     /// the guard itself is never touched.
@@ -228,24 +292,24 @@ impl<'g> MeshSizeScope<'g> {
     /// Verifying through [`crate::ffi::option_get_number`] catches both
     /// failures that can actually happen. An UNINITIALISED library: pre-init
     /// `gmshOptionGetNumber` leaves the out-param untouched and also returns
-    /// `ierr = 0`, so the wrapper reads its own `0.0` seed and every default
-    /// but `Mesh.MeshSizeMin`'s own `0.0` mismatches. A RENAMED OR REMOVED
+    /// `ierr = 0`, so the wrapper reads its own `0.0` seed and every resting
+    /// value but `Mesh.MeshSizeMin`'s own `0.0` mismatches. A RENAMED OR REMOVED
     /// option after a gmsh version bump: `ierr = 1`, so the getter itself
-    /// returns `Err`. The cost is five option-table lookups against a mesh
+    /// returns `Err`. The cost is ten option-table lookups against a mesh
     /// generation measured in milliseconds.
     ///
     /// A partial write before the failure needs no unwinding — `Self` is not
     /// yet constructed, so the caller propagates the error and the NEXT scope
-    /// re-establishes the defaults on entry.
+    /// re-establishes the resting values on entry.
     pub fn entered(_guard: &'g std::sync::MutexGuard<'g, ()>) -> Result<Self, GeometryError> {
-        for (option, default) in GMSH_SIZE_OPTION_DEFAULTS {
+        for (option, default) in scoped_options() {
             crate::ffi::option_set_number(option, default)?;
             let observed = crate::ffi::option_get_number(option)?;
             if observed != default {
                 return Err(GeometryError::OperationFailed(format!(
-                    "MeshSizeScope::entered: gmsh reported success writing {option} = \
-                     {default} but the table reads {observed}. The size-option table is \
-                     not at its defaults, so this call's output would be a function of \
+                    "OptionScope::entered: gmsh reported success writing {option} = \
+                     {default} but the table reads {observed}. The option table is \
+                     not at its resting values, so this call's output would be a function of \
                      what ran before it rather than of its own arguments. The usual cause \
                      is gmsh not being initialized — init::ensure_initialized() must run \
                      before a scope is entered"
@@ -256,11 +320,11 @@ impl<'g> MeshSizeScope<'g> {
     }
 }
 
-impl Drop for MeshSizeScope<'_> {
+impl Drop for OptionScope<'_> {
     fn drop(&mut self) {
         // Best-effort, like the trailing `ffi::clear()`: a failure here cannot
         // be reported from `drop` and must not mask the real result.
-        for (option, default) in GMSH_SIZE_OPTION_DEFAULTS {
+        for (option, default) in scoped_options() {
             let _ = crate::ffi::option_set_number(option, default);
         }
     }

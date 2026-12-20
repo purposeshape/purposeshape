@@ -34,27 +34,12 @@ pub(crate) fn detect_recursive_structures(
         crate::containment_graph::sub_component_forward_adjacency(templates, &name_to_idx);
 
     let n = templates.len();
-
-    // Tarjan's SCC state
-    let mut st = TarjanState {
-        index: vec![None; n],
-        lowlink: vec![0; n],
-        on_stack: vec![false; n],
-        scc_stack: Vec::new(),
-        index_counter: 0,
-        sccs: Vec::new(),
-    };
-
-    for start in 0..n {
-        if st.index[start].is_none() {
-            tarjan_scc_visit(start, &adjacency, &mut st);
-        }
-    }
+    let sccs = strongly_connected_components(&adjacency);
 
     // Single pass: tag cycle participants, emit diagnostics, and collect cyclic SCCs.
     let mut in_cycle = vec![false; n];
     let mut cyclic_sccs: Vec<HashSet<String>> = Vec::new();
-    for scc in &st.sccs {
+    for scc in &sccs {
         let is_cycle = if scc.len() > 1 {
             true
         } else {
@@ -101,6 +86,26 @@ pub(crate) fn detect_recursive_structures(
     }
 
     cyclic_sccs
+}
+
+/// Each SCC of the index graph `adjacency`, in Tarjan's completion order.
+pub(crate) fn strongly_connected_components(adjacency: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let n = adjacency.len();
+    let mut st = TarjanState {
+        index: vec![None; n],
+        lowlink: vec![0; n],
+        on_stack: vec![false; n],
+        scc_stack: Vec::new(),
+        index_counter: 0,
+        sccs: Vec::new(),
+    };
+
+    for start in 0..n {
+        if st.index[start].is_none() {
+            tarjan_scc_visit(start, adjacency, &mut st);
+        }
+    }
+    st.sccs
 }
 
 /// Mutable state threaded through Tarjan's SCC traversal.

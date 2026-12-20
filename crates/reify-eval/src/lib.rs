@@ -89,7 +89,6 @@ mod engine_helpers;
 mod resolve_order;
 pub mod scope_containment;
 pub mod freshness_walk;
-pub mod gating;
 pub mod kernel_attribute_hook;
 pub mod kernel_registry;
 #[doc(hidden)]

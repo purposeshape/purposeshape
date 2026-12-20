@@ -417,7 +417,7 @@ fn center_of_mass_output_matches_centroid_for_uniform_density() {
 /// Document the density edge-case behavior of `InertiaTensor`.
 ///
 /// The C++ `query_inertia_tensor` implementation multiplies every entry of OCCT's
-/// volume-weighted matrix by `density` (a pure scalar multiply in occt_wrapper.cpp).
+/// volume-weighted matrix by `density` (a pure scalar multiply in shape_queries.cpp).
 /// This yields two documented edge behaviors:
 ///
 /// * **ρ = 0.0** → all 9 tensor entries are exactly 0.0 (zero density → zero mass →

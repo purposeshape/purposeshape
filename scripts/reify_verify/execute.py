@@ -378,7 +378,7 @@ def _run_main_shell(step: Step, text: str, live: Live, env: Mapping[str, str]) -
 
 
 def _status(returncode: int, text: str) -> int:
-    """bash's status for a step's returncode, reported as FAILED when it is not 0."""
+    """The shell status of a step's returncode (stepproc.shell_status), reported as FAILED when it is not 0."""
     status = stepproc.shell_status(returncode)
     if status != 0:
         emit((f"verify.sh: FAILED (exit {status}): {text}",))

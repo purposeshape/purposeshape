@@ -1,11 +1,10 @@
-"""testregion — the test region's inputs, resolved once per plan, and its steps in add_test_passes' order (PRD D1, D2).
+"""testregion — the test region's inputs, resolved once per plan, and its steps in run order (PRD D1, D2).
 
-A plan has a test region when it runs the test family over the Rust crates
-(bash's _plan_has_test_passes). resolve takes the plan-level facts build has
-already resolved, as one RegionInputs, and reads every knob the region needs
-at the tier bash reads it: the raw env for what verify.sh reads at load, the
-planning env for what it reads while planning. steps is a pure function of
-the TestRegion it returns.
+A plan has a test region when it runs the test family over the Rust crates.
+resolve takes the plan-level facts build has already resolved, as one
+RegionInputs, and reads every knob the region needs at its tier: the raw env
+for what is read at load, the planning env for what is read while planning.
+steps is a pure function of the TestRegion it returns.
 
 A release pass the run skips (RegionInputs.release_delta_skips) is the
 RELEASE_SKIP_MARKER line in its place.
@@ -22,6 +21,7 @@ refusal prints.
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import MappingProxyType
 
 from reify_verify import knobs, retry
 from reify_verify.gatepaths import COMPILE_GATE, GUI_CRATE_GUARD, VERIFY_SH
@@ -80,10 +80,9 @@ REGION_ENDS = (
 
 @dataclass(frozen=True)
 class PassWalls:
-    """The outer wall of the debug, release and gui-feature passes."""
+    """The outer wall of each profile's pass, keyed by Profile, and of the gui-feature pass."""
 
-    debug: str
-    release: str
+    profile: Mapping[Profile, str]
     gui_feature: str
 
 
@@ -91,8 +90,8 @@ class PassWalls:
 class RegionInputs:
     """The plan-level facts the region reads, resolved by the stages before it.
 
-    raw_env is the env verify.sh reads at load; planning_env the step env it
-    plans under. executing is false in print mode, which generates nothing.
+    raw_env is the env read at load; planning_env the step env the region is
+    planned under. executing is false in print mode, which generates nothing.
     """
 
     role_policy: RolePolicy
@@ -140,9 +139,8 @@ def resolve(inputs: RegionInputs) -> TestRegion | Refused:
 
     The config is resolved last, once, and only when a nextest pass will name
     it, so no refusal here leaves a generated file behind. Its lines still
-    print in bash's order: the retry's tree-drift line first, then the
-    generator's, then each pass's subset lines, as bash generates the file at
-    its first pass.
+    print in this order: the retry's tree-drift line first, then the
+    generator's, then each pass's subset lines.
     """
     role_policy = inputs.role_policy
     stamp = _attempt_stamp(inputs)
@@ -214,8 +212,7 @@ def _narrow(
                 spec = replace(spec, retry_ids=ids)
                 applied[spec.profile] = len(ids)
         narrowed.append(spec)
-    sizes = NextestSubsetsApplied(applied.get(Profile.DEBUG, 0), applied.get(Profile.RELEASE, 0))
-    return tuple(narrowed), sizes, tuple(lines)
+    return tuple(narrowed), MappingProxyType(applied), tuple(lines)
 
 
 def _profile_pass(profile: Profile, inputs: RegionInputs, heavy: HeavyPartition) -> PassSpec:
@@ -225,16 +222,14 @@ def _profile_pass(profile: Profile, inputs: RegionInputs, heavy: HeavyPartition)
     """
     run_ignored = profile in inputs.role_policy.runs_ignored_in
     if profile is Profile.DEBUG:
-        return PassSpec(
-            PassKind.PROFILE, profile, inputs.debug_selector, inputs.walls.debug,
-            heavy=heavy, run_ignored=run_ignored,
-        )
-    if inputs.role_policy.release_selector is ReleaseSelector.WORKSPACE:
+        selector = inputs.debug_selector
+    elif inputs.role_policy.release_selector is ReleaseSelector.WORKSPACE:
         selector = Workspace()
     else:
         selector = Packages(inputs.release_declared)
     return PassSpec(
-        PassKind.PROFILE, profile, selector, inputs.walls.release, heavy=heavy, run_ignored=run_ignored
+        PassKind.PROFILE, profile, selector, inputs.walls.profile[profile],
+        heavy=heavy, run_ignored=run_ignored,
     )
 
 

@@ -5019,7 +5019,7 @@ pub(crate) fn try_eval_topology_selector(
                     dispatch_point3_length_reply(kernel, &query, &function.name, diagnostics)
                 }
                 TopologySelectorHelper::IsOn => {
-                    // Use `reify_types::DEFAULT_POINT_ON_SHAPE_TOLERANCE_M` (= OCCT's
+                    // Use `reify_ir::DEFAULT_POINT_ON_SHAPE_TOLERANCE_M` (= OCCT's
                     // `Precision::Confusion()`, ~1e-7) as the default tolerance for the
                     // v0.1 2-arg `is_on(point, geometry)` form.  The constant is the
                     // single source of truth shared between this dispatcher and

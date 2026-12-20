@@ -76,7 +76,7 @@ Closure = NotComputed | Crates | AllCrates | Malformed
 
 
 def parse_closure(text: str, from_diff: bool) -> Closure:
-    """The one reading of a closure's text, split as bash's default IFS splits it."""
+    """The one reading of a closure's text, split on spaces, tabs and newlines."""
     names = _ifs_split(text)
     if not names and not from_diff:
         return NotComputed()
@@ -100,7 +100,7 @@ class Narrowing:
 
     @property
     def affected(self) -> tuple[str, ...]:
-        """bash's AFFECTED: the closure's words when this run may narrow."""
+        """The affected crates: the closure's words when this run may narrow."""
         return self.closure.words if self.narrow_eligible else ()
 
     @property
@@ -123,7 +123,7 @@ class Narrowing:
 
 
 def _narrows(closure: Closure) -> bool:
-    """As bash's: a closure holding a word narrows unless it is the exact ALL sentinel, so a
+    """A closure holding a word narrows unless it is the exact ALL sentinel, so a
     malformed override narrows too (closure_reaches_reify_gui still fails it wide)."""
     match closure:
         case Crates(names=names):
@@ -173,7 +173,7 @@ def _closure(
 
 
 def closure_reaches_reify_gui(mode: Scope, closure: Closure) -> bool:
-    """bash's four named arms: MERGE-GATE, FAIL-WIDE, COMPUTED-EMPTY, MEMBERSHIP."""
+    """Four named arms: MERGE-GATE, FAIL-WIDE, COMPUTED-EMPTY, MEMBERSHIP."""
     if mode is Scope.ALL:
         return True
     match closure:

@@ -14,7 +14,7 @@ use std::ops::ControlFlow;
 use reify_core::{ContentHash, ModulePath, PortDirection, SourceSpan, SpannedIdent};
 
 use crate::assignment_path::AssignmentPath;
-use crate::ast::{Expr, TypeExpr};
+use crate::ast::{Expr, TypeExpr, TypeExprKind};
 use crate::import_kind::ImportKind;
 use crate::parse_error::ParseError;
 
@@ -639,6 +639,21 @@ pub struct SubDecl {
 }
 
 impl SubDecl {
+    /// The structure each instance of this sub is: a keyed sub's element
+    /// structure from `type_args[0]` (its `structure_name` is the `Keyed`
+    /// wrapper), otherwise `structure_name`; the AST twin of the compiler's
+    /// `SubComponentDecl::element_structure_name`. A `List<T>` sub already
+    /// holds `T` in `structure_name`.
+    pub fn element_structure_name(&self) -> &str {
+        match (
+            self.keyed_members.is_empty(),
+            self.type_args.first().map(|t| &t.kind),
+        ) {
+            (false, Some(TypeExprKind::Named { name, .. })) => name,
+            _ => &self.structure_name,
+        }
+    }
+
     /// Each braces assignment as `(name, value, guard)`, in source order.
     ///
     /// Panics if `spec_param_overrides` and `spec_param_override_guards`

@@ -27,12 +27,12 @@ use crate::debug_mode::report_problems;
 use crate::declared_roots::{declared_roots, roots_row_problems};
 use crate::entry::Edit;
 use crate::evaluate_step::{
-    Answers, Beside, BesidePaths, answer_problems, ask, asked_fresh, demanded, orders_differ,
+    Answers, Beside, BesidePaths, answer_problems, ask, asked_fresh_on, demanded, orders_differ,
     rows_at, settings, summary_of,
 };
 use crate::ready::{ReadyEntry, ready_entries};
 use crate::seeded::seeded;
-use crate::solving::{entry_candidates, load, solving_host_and_kinds};
+use crate::solving::{Solver, entry_candidates, load};
 use crate::written_units::WrittenModule;
 
 /// What an entry's edits were asked, and how each step answered.
@@ -121,10 +121,11 @@ pub fn edit_sequence(entry: &LoadedEntry) -> Result<EditSequence, Problem> {
         .collect::<Result<Vec<_>, _>>()?;
     let paths = asked_paths(&row_paths, &programs);
     let settings = settings(entry);
-    let candidates = entry_candidates(entry)?;
+    let solver = Solver::of(entry);
+    let candidates = entry_candidates(entry, solver)?;
     let solving = candidates.as_ref();
     let [(in_rows_order, rows_reports), (in_reverse, reverse_reports)] =
-        ORDERS.map(|order| session(&programs, &paths, &settings, solving, order));
+        ORDERS.map(|order| session(&programs, &paths, &settings, solver, solving, order));
     let mut reports = [rows_reports, reverse_reports].concat();
     let steps = programs
         .into_iter()
@@ -133,7 +134,7 @@ pub fn edit_sequence(entry: &LoadedEntry) -> Result<EditSequence, Problem> {
         .zip(1..)
         .map(|((program, (rows_order, reverse)), edit)| {
             let [(rows_fresh, rows_found), (reverse_fresh, reverse_found)] =
-                ORDERS.map(|order| fresh(&program, &paths, &settings, solving, order));
+                ORDERS.map(|order| fresh(&program, &paths, &settings, solver, solving, order));
             reports.extend(rows_found.into_iter().chain(reverse_found));
             EditedStep {
                 edit,
@@ -256,13 +257,14 @@ fn session(
     programs: &[Program],
     paths: &[InstancePath],
     settings: &Settings,
+    solver: Solver,
     candidates: Option<&TestCandidates>,
     order: Order,
 ) -> (Vec<SessionEdit>, Vec<CoreReport>) {
     let (first, edited) = programs
         .split_first()
         .expect("a sequence starts from the source as written");
-    let (mut host, kinds) = solving_host_and_kinds();
+    let (mut host, kinds) = solver.host_and_kinds();
     let mut loaded = load(
         &mut host,
         &first.definitions,
@@ -293,13 +295,15 @@ fn fresh(
     program: &Program,
     paths: &[InstancePath],
     settings: &Settings,
+    solver: Solver,
     candidates: Option<&TestCandidates>,
     order: Order,
 ) -> (Answers, Vec<CoreReport>) {
-    let (answers, _, reports) = asked_fresh(
+    let (answers, _, reports) = asked_fresh_on(
         &program.definitions,
         &program.roots,
         settings,
+        solver,
         candidates,
         order.arranged(paths).into_iter(),
         &BesidePaths::default(),

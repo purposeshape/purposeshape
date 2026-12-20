@@ -1,8 +1,7 @@
 """maincheckout — the main checkout's path, never this worktree's, as lib_main_checkout.sh answers it (PRD D15).
 
-main_checkout_dir is verify.sh's _main_checkout_dir: the lib's
-reify_main_checkout, its stderr dropped, and None whenever there is no
-answer (a missing lib, a call that failed or never ran, an empty answer).
+main_checkout_dir is the lib's reify_main_checkout, its stderr dropped, and
+None whenever there is no answer (a missing lib, a call that failed or never ran, an empty answer).
 The run records (sweep, journal) read it for their default ledger paths.
 Importing this module runs nothing.
 """

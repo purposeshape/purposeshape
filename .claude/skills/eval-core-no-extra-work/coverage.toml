@@ -1,0 +1,160 @@
+# The coverage record of the no-extra-work check, one [[file]] per covered file.
+# SKILL.md beside it: "Coverage record" says how to read it, and "Re-confirming
+# the record" how to update it. tests/infra/test_skill_coverage_records.sh
+# fails while a listed file's `git hash-object` differs from its blob.
+
+[[file]]
+path = 'crates/reify-eval-core/src/in_progress.rs'
+blob = '7bb148757de92036fb26a5ac6232bc3b7bfb4062'
+what = '''
+`InProgress`: `stands`, `asks`, `ended`, `asked`, `joinable`, `join`, `left`:
+where a run stands, which lookups follow or join it, and when they are
+released'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/executor.rs'
+blob = '44788e5ea87f0e461996bf5a02043a3f495bb2eb'
+what = '''
+`look_up`, `step_lookup`, `follow` (a filed request, then one a run in flight
+made, then a standing run), `join_or_miss`, `miss`, `start` (where bodies are
+counted), `found`, `step_check`, `reply_to_body`, `release_joined`,
+`remove_reader`, the `Ask::Read` arm of `advance`; `needed`, `sync_roots`,
+`note_started`, `drop_unawaited_work` and `drop_loose_work` (since #11524, in
+place of `awaited_work`, `drop_unwanted_work` and `drop_work_not_awaited`: each
+node of `loose`, what a change to the wait relation handed back as loosened and
+what came into progress undemanded, withdrawn and abandoned while in progress
+and not `Waits::is_demanded`, at the events where the whole pass ran; since
+#11524's review, with debug assertions on, `check_loose` panics where a node in
+progress that no demanded path waits on is not in `loose` as `drop_loose_work`
+starts, and `check_wanted_marks` where the nodes `Mark::Wanted` is on are not
+the nodes live requests want as `sync_roots` starts, neither moving a counter),
+`drop_work_if_unwanted`, `end`, `replace_demand`, `release`,
+`charge_resolution`, `end_exhausted`, `end_outside`, `prune` (since #11524 by
+`Waits::awaits_work_on`); `break_rings` (since #11524 the nodes it started
+again are marked `Mark::Restarted` in the wait relation, kept until the next
+drop or ring-breaking)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/waits.rs'
+blob = '20bd453da4a3756b3ddce280751e5a7643226629'
+what = '''
+since #11524: which nodes a demanded path waits on, kept up to date by the
+support forest behind `Waits` (`is_demanded`, `awaits_work_on`), every mutator
+handing back what it loosened; the roots: `Mark::Wanted`, which `Requests`'
+mutators put on and take off as nodes start and stop being wanted,
+`Mark::Turn`, set by `sync_roots`, and `Mark::Restarted`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/waits/demanded.rs'
+blob = 'cf1633b9c07f53c14fc1266cb131bc160415ac9e'
+what = '''
+since #11524: which nodes a demanded path waits on, kept up to date by the
+support forest behind `Waits` (`is_demanded`, `awaits_work_on`), every mutator
+handing back what it loosened; the roots: `Mark::Wanted`, which `Requests`'
+mutators put on and take off as nodes start and stop being wanted,
+`Mark::Turn`, set by `sync_roots`, and `Mark::Restarted`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/requests.rs'
+blob = 'e1810e6bab94926add90e4791c967d664aa59a4c'
+what = '''
+since #11524: which nodes a demanded path waits on, kept up to date by the
+support forest behind `Waits` (`is_demanded`, `awaits_work_on`), every mutator
+handing back what it loosened; the roots: `Mark::Wanted`, which `Requests`'
+mutators put on and take off as nodes start and stop being wanted,
+`Mark::Turn`, set by `sync_roots`, and `Mark::Restarted`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/finish.rs'
+blob = '45275adb9db309878a6407f335f04be9109ad9b3'
+what = '''
+`finish::filed` (what a finished body files, and where; since #10576 it keeps
+a view-opener's members beside its outside set, which files nothing more)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/store.rs'
+blob = '09879c43ce35aab6a2ec82c43a736de9caa27ab3'
+what = '''
+`Store::file`, `file_rested_on`, `probe`, `selected`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/key.rs'
+blob = '5f850fc50a0330e668da1aae1f656affbb3e1b25'
+what = '''
+what enters a key, so what makes two nodes one computation: the recipe's key,
+then one step per read request, over its items and the contents they read, in
+order (`Key`, `Chain`)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/recipe.rs'
+blob = '07ba7f75e671e889c9dc9b1baadb407835db9045'
+what = '''
+what enters a key, so what makes two nodes one computation: what a node's kind
+contributes to every key of its results, its kind and the version of its
+body'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/lookup.rs'
+blob = 'bd4c55aa9a17b49173902fdc0f71c7e26d2ccfc1'
+what = '''
+what makes two nodes one computation: a lookup following the store from its
+recipe's key through the contents of what each stored request reads, to a
+result or a key where nothing is filed (`Lookup`)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/content.rs'
+blob = 'd7f658ffabdf28518d2b61175e623353e845970e'
+what = '''
+what enters a key, so what makes two nodes one computation: the content of an
+outcome, what a reader sees of it, hashed (`Content`)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/kept.rs'
+blob = 'cb8cdf03db615131c89d569de92de01a84b5d6d4'
+what = '''
+`kept::take_over` (what a new snapshot keeps of its source's demand)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/confirm.rs'
+blob = '4a8e661be6fb5e9706d7a8b77a53c913427d58b5'
+what = '''
+`Walk::decide` (reader-first; a kept reader that declared the entry, by
+`Entry::declared_child` in `index.rs` since #10576)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/index.rs'
+blob = 'c9d511034f7581ba3d222c38d503cc8e4359fc1f'
+what = '''
+`Entry::declared_child`, which `Walk::decide` calls for its reader-first test
+since #10576: a node one step below an answer, at a step its run declared, is
+a child it declared'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/counters.rs'
+blob = '4eb23cdc1675b45fb4dd4512120e76d943efaf84'
+what = '''
+`body_runs` (never a display run, since #10574), `display_runs` and
+`count_display_run` (the display runs of `display::publish`, counted apart,
+since #10574), `sections`, `results_trimmed`; `bookkeeping_steps` (since
+#11524), which the bench's bounds read and no walk does'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/host.rs'
+blob = 'de38a370ec379193242de0ae3ed646f71923f044'
+what = '''
+`Core::selected_store`, `Core::trim` (a cause, since #10573); `Core::reads` and
+`readers` (since #10576), host queries that only read a snapshot's index, so
+run no body and move no counter; the walks call them at each step (P9 of
+`eval-core-snapshot-function`) and judge the runs around them;
+`Core::last_final` (since #10574), a host query that reads only;
+`Core::state_fingerprint` (since #11516), a host query that reads only, which
+no gate walk calls while merging is off and which
+`eval-core-snapshot-function`'s soundness test calls once per session it
+groups'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/display.rs'
+blob = 'b9f239f3e82d554cff57ec1ac9d33ecadcd173d3'
+what = '''
+`display::publish` (since #10574): the display runs that show a reader's
+outcome, counted apart from body runs (`count_display_run`)'''

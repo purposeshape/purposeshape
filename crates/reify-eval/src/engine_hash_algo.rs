@@ -9,19 +9,17 @@
 //   include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine_hash_algo.rs"));
 //
 // There is ONE copy of the framing + hash + walk algorithm; any change here
-// affects both callers simultaneously. This directly addresses reviewer
-// issue #2 (algorithm-drift pin): previously `build.rs` had a duplicated
-// `push_framed + xxh3_128` implementation that was only loosely pinned by a
-// fixed-hex-literal test; now both binaries compile exactly the same source.
+// affects both callers simultaneously: both binaries compile exactly the
+// same source, so the build script's copy cannot drift from the library's.
 //
 // # Design constraints
 //
 // - Uses only `std::path`, `std::fs`, and `xxhash_rust::xxh3::xxh3_128`.
 //   No other deps — adding deps would pull them into the build-script compile
 //   graph and may conflict with the library's dep tree.
-// - No `use reify_types::...` (reify-types is not a build-dep of reify-eval).
+// - No `use reify_core::...` (reify-core is not a build-dep of reify-eval).
 // - The `xxh3_128` output formatted as `{:032x}` is byte-identical to
-//   `ContentHash::Display` — see `crates/reify-types/src/hash.rs:55-58` —
+//   `reify_core::ContentHash`'s `Display` impl —
 //   so all existing pinned-hex-literal tests continue to pass.
 // - Inner doc comments (`//!`) are intentionally avoided so this file can be
 //   `include!()`d into `build.rs` without triggering E0753.
@@ -392,8 +390,8 @@ fn is_editor_debris(file_name: &OsStr) -> bool {
 /// (see `compose_engine_version_hash_length_prefix_prevents_concat_collision`).
 ///
 /// The hash primitive is `xxhash_rust::xxh3::xxh3_128` — the same algorithm
-/// used by `reify_types::ContentHash`, formatted identically (`{:032x}` matches
-/// `ContentHash::Display` from `crates/reify-types/src/hash.rs:55-58`).
+/// used by `reify_core::ContentHash`, formatted identically (`{:032x}` matches
+/// `reify_core::ContentHash`'s `Display` impl).
 /// Cache-key invalidation does not require cryptographic collision resistance;
 /// xxh3 is appropriate and consistent with existing conventions.
 ///

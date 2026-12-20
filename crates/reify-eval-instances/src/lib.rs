@@ -48,6 +48,7 @@ mod member_values;
 mod name_declarations;
 mod part_reach;
 mod placement;
+pub mod planning_layout;
 mod port;
 mod port_members;
 mod presence;

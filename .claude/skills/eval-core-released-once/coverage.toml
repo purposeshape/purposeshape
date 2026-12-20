@@ -1,0 +1,203 @@
+# The coverage record of the released-once check, one [[file]] per covered file.
+# SKILL.md beside it: "Coverage record" says how to read it, and "Re-confirming
+# the record" how to update it. tests/infra/test_skill_coverage_records.sh
+# fails while a listed file's `git hash-object` differs from its blob.
+
+[[file]]
+path = 'crates/reify-eval-core/src/held.rs'
+blob = '300ca9129d5a51ca6b28eae9050badffde21ee27'
+what = '''
+`Held::new`, its `Deref` (the reach check on every read) and `Drop` (the
+release is sent once); `ReleaseHome::send` (the count is the maker core's; the
+count before the send); `ThingsMade`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/resource.rs'
+blob = '44b981aa74bee5a89a023a9b8c3e67d07b1776f3'
+what = '''
+`Resources::add` and `start` (the thread and the count a section's things go
+home to), `mark_dead`, `pending_releases`, `acknowledge_release`; `serve` (a
+section, a release, a stop; a dead resource drops both unrun and still
+reports; the thread serves past its core until all it made is released);
+`Drop for Resources` (stop, wait, untaken reports, `join_unless_held`)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/reach.rs'
+blob = 'd33098cc1bbe619227e097bcb0e8bfc9e4d9e922'
+what = '''
+`ResourceMark::serve_here`, `refuse_unreached` (only a resource of the thing's
+type, only by reach)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/section.rs'
+blob = 'e7e843e2ee01b01a1064ec41d2a598552be139a0'
+what = '''
+`Section::hold`, `progress`, `emit`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/job.rs'
+blob = 'a0ed5552e0a1b972d488c5297a609205cf40a242'
+what = '''
+`Job`, `Report`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/serve/section.rs'
+blob = '19061f63217d0bf78af4aad5692e76678d1c3533'
+what = '''
+`InFlight::start`, `arrived`, `deliver`, `starter`, `running`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/executor.rs'
+blob = '44788e5ea87f0e461996bf5a02043a3f495bb2eb'
+what = '''
+`drain`, `wait`, `deliver_one`, `hand_over` (a product goes to a waiting
+re-run, then only to a task that waits on that section), `take_in` and
+`waiting_on` (a note or a partial reaches only the run that waits on its
+section), `trim`, `prune`, `end`, `drop_unawaited_work` and `drop_loose_work`
+(since #11524, in place of `drop_work_not_awaited`; which nodes they withdraw
+is decided by `Waits::is_demanded`, in `waits.rs` and `waits/demanded.rs`) as
+far as they let a holder go, `take_events`, `into_store`, `selected_store`;
+that `resources` is the last field of `Executor`, so every other holder is
+dropped before the resources are stopped'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/task.rs'
+blob = 'cabfb4aedab11d34cb1e7e7b9462e3d66ec4495a'
+what = '''
+`Task::begin_section`, `waits_on`, `resume`, `abandon`, `discard`,
+`take_poll`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/rerun.rs'
+blob = '1cc5f7aef70298ce4670a79ca9f453b0c59804f6'
+what = '''
+`Reruns::deliver`, as far as a re-run is given no other run's product'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/trim.rs'
+blob = '74ec4ec27a4c560dd0fe5fd513c80d9bd75d0591'
+what = '''
+`trim::unkept` and `is_kept` (what keeps a result from `Core::trim`: a value
+while a holder beside the store shares its allocation; since #11996 a failure or
+an absent result while an entry of an open index was answered from its key,
+`Indexes::failure_and_absent_keys`)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/store.rs'
+blob = '09879c43ce35aab6a2ec82c43a736de9caa27ab3'
+what = '''
+`Store::remove_results`, `selected`, `clear`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/index.rs'
+blob = 'c9d511034f7581ba3d222c38d503cc8e4359fc1f'
+what = '''
+`Indexes::prune` and `Index::unkeep` (a settled entry survives the end of its
+request until its index is pruned)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/intermediate.rs'
+blob = 'bc30c86e20590049e5855af17aa7076f26772504'
+what = '''
+`Intermediates::forget`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/requests.rs'
+blob = '93ae8c20a2c4cff1219a70291518af71feefcb2c'
+what = '''
+that `Request` has no `Drop`, and that the mutators of `Requests`, which since
+#11524 put the roots of demand on and off in `Waits` (`Mark::Wanted`) and hand
+back what that loosened, let no holder go themselves'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/waits.rs'
+blob = '20bd453da4a3756b3ddce280751e5a7643226629'
+what = '''
+since #11524: `Waits::is_demanded`, which decides which nodes
+`drop_unawaited_work` and `drop_loose_work` of `executor.rs` withdraw, as far
+as they let a holder go'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/waits/demanded.rs'
+blob = 'cf1633b9c07f53c14fc1266cb131bc160415ac9e'
+what = '''
+since #11524: `Waits::is_demanded`, which decides which nodes
+`drop_unawaited_work` and `drop_loose_work` of `executor.rs` withdraw, as far
+as they let a holder go'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/past_core.rs'
+blob = '5598527c8167377a49aaaef3a563aacd7019fba8'
+what = '''
+the count of resources still waiting on their threads past their core
+(`resources_waiting_past_their_core`, and `WaitingPastCore`, the guard that
+counts one in and out), which the past-the-core walks read'''
+
+[[file]]
+path = 'crates/reify-eval-core/tests/eval_core/held_record.rs'
+blob = 'fd517f7da8d56cdef35e16b8327b234597acb30d'
+what = '''
+the record of what happens to the things one world's resources make, which
+every rule is judged on: each event with its thread, in the order of the list,
+the resources' own state under the record's one lock, and the "let go" a
+`Witnessed` notes at the drop of its last owner'''
+
+[[file]]
+path = 'crates/reify-eval-core/tests/eval_core/toy.rs'
+blob = 'b3315a27cc9fff20799929339b28d2cfec2efafb'
+what = '''
+the kernel's notes, `HeldBox`, `World::record`, `Watch::home`, the gates
+(`gated_in`, `gated_after_progress_in`, `pass_gate`),
+`ungated_holding_releases_in`, `ToyKernel::die` and `Dies`'''
+
+[[file]]
+path = 'crates/reify-eval-core/tests/eval_core/logged.rs'
+blob = 'fb77a0aabdbb8b99798515157c00519ee6b8de3a'
+what = '''
+`Run`, `Counting`: the bookkeeping family's log of each run's life, numbered
+from its first poll, with how it ended'''
+
+[[file]]
+path = 'crates/reify-eval-core/tests/eval_core/trim_kinds.rs'
+blob = 'bc66846c1dcb9175c635545bfbb9c608fadc04ae'
+what = '''
+`Refers`, the kind whose value refers to the box it read'''
+
+[[file]]
+path = 'crates/reify-eval-core/tests/eval_core/every_order.rs'
+blob = 'd864d1c7a881cfc59893a4d0c39163bba45b19f2'
+what = '''
+the permutations the walk of every order asks in'''
+
+[[file]]
+path = 'crates/reify-eval-core/tests/eval_core/snapshot_function/released.rs'
+blob = '3d7ff8fa9cf54b511525b6723b2926134cf0dc80'
+what = '''
+the rules of T10 judged inside the snapshot-function walk, on each session's
+record: Q1, Q2, Q3 and Q5 after every step, Q4 after a step that drains, Q6
+once the host has let go and the core is trimmed and drained, Q11 once the
+core's drop has returned (the file also holds, since #11516, `released::Account`
+and `pending`, which read the record for the walk's account,
+`eval-core-snapshot-function`'s "The fingerprint", and judge nothing)'''
+
+[[file]]
+path = 'crates/reify-eval-core/tests/eval_core/snapshot_function/driver.rs'
+blob = 'bb27fafbd9d8e29d0a53f4ee4f096f4d7fcf7424'
+what = '''
+`Driver::record` and `let_go_and_drop`: the snapshot-function walk's reading of
+the record, and its closing sequence, in which the host lets go of everything
+and drops the core'''
+
+[[file]]
+path = 'crates/reify-eval-core/tests/eval_core/sequences/released.rs'
+blob = 'ff04950e33c24433f2b708335849b5f56f46572f'
+what = '''
+the rules of T10 judged inside the random-sequence test, on the session's
+world after every host event and at the end'''
+
+[[file]]
+path = 'crates/reify-eval-core/tests/eval_core/sequences/session.rs'
+blob = '6744bbdc2bdb2195a6096195afa7c0ef801cea09'
+what = '''
+`Session::released_once` and `trimmed_bare`: where the random-sequence test
+judges the rules of T10 after each host event, and its closing sequence'''

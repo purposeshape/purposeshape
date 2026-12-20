@@ -9,14 +9,13 @@ reads. Each module declares the constants it uses, and --print-gates
 read_export and source_delta each fork ONE `bash -c` per call; run_script
 forks the script itself. Paths, the function name and its arguments travel as argv
 and are never interpolated into the script text. A lib is sourced and called
-under the nounset and pipefail a `$(...)` inherits from verify.sh's options.
+under nounset and pipefail, without errexit.
 ask reports a function that never ran as a NotCalled, never as a status.
 stream is the one call whose output is not captured: fds 0-2 are verify's, and
-it runs under verify.sh's own errexit, nounset and pipefail, as a function
-verify.sh calls directly does. Its bash leads a session of its own, and a
-TERM, INT or HUP verify receives while it runs is sent to that session, as
-the signal would end a function running in verify.sh itself; the call then
-reports an Interrupted.
+it runs under errexit, nounset and pipefail. Its bash leads a session of its
+own, and a TERM, INT or HUP verify receives while it runs is sent to that
+session, so the signal ends the function too; the call then reports an
+Interrupted.
 
 A data file that cannot be read raises DataFileUnreadable whatever the cause.
 Each reader turns that into its own conservative value and a stderr warning.
@@ -117,7 +116,7 @@ class DataFile(PlannerInput):
         return self.path
 
     def is_file(self, repo_root: Path) -> bool:
-        """bash's `[ -f ]`: a regular file, after symlinks; False whenever that cannot be told."""
+        """A regular file after following symlinks; False whenever that cannot be told."""
         return isfile(repo_root / self.path)
 
     def read_text(self, repo_root: Path) -> str:
@@ -154,7 +153,7 @@ class SourcedFile(PlannerInput):
         return None
 
     def path(self, env: Mapping[str, str]) -> str:
-        """bash's "$HOME/<file>"."""
+        """`<HOME>/<file>`, an unset HOME read as empty."""
         return f"{env.get('HOME', '')}/{self.home_relative}"
 
     def __str__(self) -> str:
@@ -213,8 +212,8 @@ def run(call: BashCall, args: Sequence[str], repo_root: Path, env: Mapping[str, 
     """The call's stdout and stderr lines; a non-zero exit raises BashCallError, as does a
     function that never ran.
 
-    cwd is repo_root, as under verify.sh's `cd "$REPO_ROOT"`, and stderr is
-    captured so the caller returns it in bash's stderr order.
+    cwd is repo_root, and stderr is captured so the caller returns it among
+    its own diagnostics, in order.
     """
     answer = ask(call, args, repo_root, env)
     if isinstance(answer, NotCalled):
@@ -344,8 +343,8 @@ def run_script(call: ScriptCall, args: Sequence[str], repo_root: Path, env: Mapp
 def read_export(export: BashExport, repo_root: Path, env: Mapping[str, str]) -> str:
     """The value `export.lib` exports as `export.name` when sourced under `env`, "" when it exports none.
 
-    bash's `${NAME:-}` reads an unset variable as empty, so this does too. A
-    failed `source` raises BashCallError.
+    An unset variable reads as empty. A failed `source` raises
+    BashCallError.
     """
     result = childproc.run(
         ["bash", "-c", _SOURCE_AND_PRINT, "bashcall", str(repo_root / export.lib), export.name],

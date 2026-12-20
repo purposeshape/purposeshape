@@ -28,6 +28,7 @@ import reify_audit_inputs  # noqa: E402
 from scope_record_harness import (  # noqa: E402
     STAGED_SCOPE,
     InClone,
+    base_env,
     discard_clone,
     leaf_globs,
     scope_record,
@@ -76,6 +77,26 @@ class TestSelectorCopiesMatchReifyAudit(InClone):
         for path, outcome in self.clone.read_each_staged_alone(paths, STAGED_SCOPE).items():
             with self.subTest(path=path):
                 self.assertIn(PTODO_LEAF, leaf_globs(scope_record(outcome)))
+
+    def test_no_unswept_extension_selects_the_ptodo_gate(self):
+        """The reverse direction: no other extension of a tracked file selects the PTODO leaf.
+
+        With test_every_swept_extension_selects_the_ptodo_gate this holds the
+        copy EQUAL to is_swept_ext over every extension the tree carries.
+        """
+        tracked = (path for path in self.clone.git("ls-files", "-z").split("\0") if path)
+        basenames = (path.rsplit("/", 1)[-1] for path in tracked)
+        universe = {name.rsplit(".", 1)[1].lower() for name in basenames if "." in name}
+        unswept = sorted(universe - set(self.extensions))
+        self.assertIn("md", unswept, f"the unswept-extension corpus is vacuous: {unswept}")
+        self.clone.reset()
+        probes = [f"docs/pt_probe.{extension}" for extension in unswept]
+        for path in probes:
+            self.clone.stage(path)
+        outcome = self.clone.py(STAGED_SCOPE, base_env())
+        self.assertNotIn(
+            PTODO_LEAF, leaf_globs(scope_record(outcome)), f"one of {probes} selected the PTODO gate"
+        )
 
     def test_is_swept_path_corpus_selects_the_pdiag_ratchet(self):
         for path in self.pdiag.swept:

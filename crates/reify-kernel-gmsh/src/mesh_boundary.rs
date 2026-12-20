@@ -31,10 +31,11 @@ use reify_ir::ElementOrderTag;
 use std::borrow::Cow;
 use crate::{
     auto_size::AutoSizeConfig,
+    element_codes,
     meshable_region::{
         FEATURE_EDGE_CLASSIFY_ANGLES, TetReadback, build_meshable_region, read_back_tet_mesh,
     },
-    mesh_size_scope::MeshSizeScope,
+    option_scope::OptionScope,
     mesh_volume::{compute_thickness_warnings, resolve_mesh_size},
     options::MeshingOptions,
     repair::{RepairConfig, repair_surface_mesh_with_correspondence},
@@ -600,8 +601,8 @@ fn run_meshing_with_entity_queries(
     // Declared after `_guard` so it drops first (Rust drops locals in reverse
     // declaration order): its restore writes land while GMSH_LOCK is still
     // held. Placed above the first `?` so every early return is covered, not
-    // only the success path. See `mesh_size_scope` for both directions.
-    let _size_scope = MeshSizeScope::entered(_guard.size_scope_witness())?;
+    // only the success path. See `option_scope` for both directions.
+    let _size_scope = OptionScope::entered(_guard.option_scope_witness())?;
     ffi::clear()?;
     ffi::option_set_number("General.Terminal", 0.0)?;
     // gmsh's diagnosis now reaches only the capture; armed and dropped exactly
@@ -644,7 +645,12 @@ fn run_meshing_with_entity_queries(
     let n_tris = surface.indices.len() / 3;
     let tri_tags: Vec<u64> = (1..=n_tris as u64).collect();
     let tri_node_tags: Vec<u64> = surface.indices.iter().map(|&i| i as u64 + 1).collect();
-    ffi::add_elements_2d(surf_tag, 2, &tri_tags, &tri_node_tags)?;
+    ffi::add_elements_2d(
+        surf_tag,
+        element_codes::TRIANGLE.code,
+        &tri_tags,
+        &tri_node_tags,
+    )?;
 
     // Shared with `mesh_to_volume`, at the same angles; the classify-angle
     // rationale lives with the builder.

@@ -146,8 +146,9 @@ pub use ffi::ffi::ToleranceAndPcurveCensus;
 /// dropped duplicates.
 ///
 /// Gated behind the `test-fixtures` feature, as is its bridge declaration.
-/// The C++ definition stays in `cpp/occt_wrapper.cpp` beside the private
-/// helper it drives; without the feature it is compiled but unreferenced.
+/// The C++ definition is in `cpp/sweep_ops.cpp` beside the private helper it
+/// drives, `revolve_synthesis_post_sort_and_dedup`; without the feature it is
+/// compiled but unreferenced.
 ///
 /// Integration tests reach this function via the self-dev-dep entry in
 /// `Cargo.toml` (`features = ["test-fixtures"]`).
