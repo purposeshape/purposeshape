@@ -16,7 +16,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::protocol::{
@@ -281,6 +281,12 @@ impl WorkerProcess {
         self.fault_injection
     }
 
+    /// Whether the worker was lost; a lost worker is reaped and answers its
+    /// loss to every request.
+    fn is_lost(&self) -> bool {
+        self.lost.is_some()
+    }
+
     /// Asks the worker to mesh `request`, waiting up to `deadline` for its
     /// reply and asking `cancelled` at least every [`CANCEL_POLL`]. A worker
     /// that dies, runs past the deadline, is cancelled or answers garbage is
@@ -510,15 +516,19 @@ pub struct WorkerConfig {
 /// The meshing service over a pool of worker processes: up to
 /// [`WorkerConfig::workers`] of them, started as requests need them, one
 /// request in flight on each. A lost worker is discarded and the next request
-/// starts a fresh one (the meshing plan's C9).
+/// starts a fresh one (the meshing plan's C9). Dropping the service drops
+/// every worker, each reaped before the drop returns.
 pub struct WorkerMeshService {
     config: WorkerConfig,
     gmsh_version: String,
     fault_injection: bool,
     pool: Mutex<Pool>,
+    /// Signalled whenever a worker or a slot is given back.
+    freed: Condvar,
 }
 
-/// The workers not serving a request, and how many workers are alive.
+/// The workers not serving a request, and how many workers are alive,
+/// serving or idle; never more than [`WorkerConfig::workers`].
 struct Pool {
     idle: Vec<WorkerProcess>,
     live: usize,
@@ -537,6 +547,7 @@ impl WorkerMeshService {
                 idle: vec![first],
                 live: 1,
             }),
+            freed: Condvar::new(),
             config,
         })
     }
@@ -554,6 +565,117 @@ impl WorkerMeshService {
     /// The pool's configuration.
     pub fn config(&self) -> &WorkerConfig {
         &self.config
+    }
+
+    /// Meshes `request` on an idle worker, a fresh one if fewer than N are
+    /// alive, or the first to come free. The request's deadline is the
+    /// config's; `cancelled` is asked at least every [`CANCEL_POLL`]. A lost
+    /// worker answers [`MeshError::WorkerLost`] and is discarded; a worker
+    /// that cannot be started answers `WorkerLost { why: Unstarted(..) }`.
+    pub fn mesh(
+        &self,
+        request: &MeshRequest,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<MeshReport, MeshError> {
+        let mut lease = self.lease().map_err(|error| MeshError::WorkerLost {
+            why: WorkerLoss::Unstarted(error),
+        })?;
+        lease
+            .worker()
+            .mesh(request, self.config.deadline, cancelled)
+    }
+
+    fn lock_pool(&self) -> MutexGuard<'_, Pool> {
+        self.pool.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// An idle worker, else a fresh one in a free slot, else the first
+    /// worker given back.
+    fn lease(&self) -> Result<Lease<'_>, StartError> {
+        let mut pool = self.lock_pool();
+        loop {
+            debug_assert!(pool.live <= self.config.workers.get());
+            if let Some(worker) = pool.idle.pop() {
+                return Ok(Lease::of(self, worker));
+            }
+            if pool.live < self.config.workers.get() {
+                pool.live += 1;
+                drop(pool);
+                return match self.start_worker() {
+                    Ok(worker) => Ok(Lease::of(self, worker)),
+                    Err(error) => {
+                        self.give_back(None);
+                        Err(error)
+                    }
+                };
+            }
+            pool = self
+                .freed
+                .wait(pool)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// A fresh worker, refused unless it reports the gmsh version the first
+    /// did, so [`Self::gmsh_version`] stays true of every worker. (A worker
+    /// speaking another protocol is refused by its handshake.)
+    fn start_worker(&self) -> Result<WorkerProcess, StartError> {
+        let worker = WorkerProcess::spawn(&self.config.program)?;
+        if worker.gmsh_version() != self.gmsh_version {
+            return Err(StartError::Handshake {
+                program: self.config.program.clone(),
+                loss: Box::new(WorkerLoss::Garbled {
+                    reason: format!(
+                        "it reports gmsh {}, and this service's first worker reported gmsh {}",
+                        worker.gmsh_version(),
+                        self.gmsh_version
+                    ),
+                }),
+            });
+        }
+        Ok(worker)
+    }
+
+    /// Returns a worker to the idle list, or, for `None`, frees its slot.
+    fn give_back(&self, worker: Option<WorkerProcess>) {
+        let mut pool = self.lock_pool();
+        match worker {
+            Some(worker) => pool.idle.push(worker),
+            None => pool.live -= 1,
+        }
+        drop(pool);
+        self.freed.notify_one();
+    }
+}
+
+/// One worker taken from the pool for one request. Dropping it gives the
+/// worker back, or, when the worker was lost or the request panicked,
+/// discards it and frees its slot.
+struct Lease<'a> {
+    service: &'a WorkerMeshService,
+    worker: Option<WorkerProcess>,
+}
+
+impl<'a> Lease<'a> {
+    fn of(service: &'a WorkerMeshService, worker: WorkerProcess) -> Self {
+        Self {
+            service,
+            worker: Some(worker),
+        }
+    }
+
+    fn worker(&mut self) -> &mut WorkerProcess {
+        self.worker
+            .as_mut()
+            .expect("a lease holds its worker until dropped")
+    }
+}
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        let worker = self.worker.take();
+        let serving = worker.filter(|worker| !worker.is_lost() && !std::thread::panicking());
+        self.service.give_back(serving);
     }
 }
 
