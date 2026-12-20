@@ -3016,6 +3016,46 @@ mod tests {
         );
     }
 
+    /// |q| = 1e-13 is at or below the shared floor (1e-12), so it is refused,
+    /// although it is above the f64::EPSILON floor this function used before
+    /// it moved onto `vecmath::quat_normalize`.
+    #[test]
+    fn orient_quaternion_below_the_shared_floor_returns_undef() {
+        let result = eval_builtin(
+            "orient_quaternion",
+            &[
+                Value::Real(1e-13),
+                Value::Real(0.0),
+                Value::Real(0.0),
+                Value::Real(0.0),
+            ],
+        );
+        assert!(
+            result.is_undef(),
+            "orient_quaternion(1e-13, 0, 0, 0) should return Undef, got {result:?}"
+        );
+    }
+
+    /// |q| = 2e-12 is above the shared floor, so it normalises to the identity.
+    #[test]
+    fn orient_quaternion_above_the_shared_floor_is_the_identity() {
+        assert_orientation_approx!(
+            eval_builtin(
+                "orient_quaternion",
+                &[
+                    Value::Real(2e-12),
+                    Value::Real(0.0),
+                    Value::Real(0.0),
+                    Value::Real(0.0)
+                ]
+            ),
+            1.0,
+            0.0,
+            0.0,
+            0.0
+        );
+    }
+
     // ── elementary_rotation_quat invalid-axis test ──────────────────────────
 
     /// Calling elementary_rotation_quat with axis > 2 must panic loudly.
