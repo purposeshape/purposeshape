@@ -105,7 +105,7 @@ fn an_unbuilt_binary_is_an_unprovable_reason() {
         .expect_err("no target/{release,debug}/reify is built");
     assert!(reason.contains("not built"), "{reason}");
     assert_eq!(
-        compare(FIXTURE, &[], Err(reason.clone()), &empty()),
+        compare(FIXTURE, &[], Err(reason.clone()), &empty()).verdict,
         Verdict::Unprovable(reason)
     );
 }
@@ -140,7 +140,7 @@ fn a_vouched_binary_is_still_unprovable_until_structured_egress() {
         !marker.exists(),
         "nothing parseable would come back, so the binary is not run"
     );
-    let verdict = compare(FIXTURE, &[], Err(reason), &empty());
+    let verdict = compare(FIXTURE, &[], Err(reason), &empty()).verdict;
     assert!(
         matches!(verdict, Verdict::Unprovable(_)),
         "never PASS on an unobserved binary: {verdict:?}"
@@ -148,7 +148,8 @@ fn a_vouched_binary_is_still_unprovable_until_structured_egress() {
 }
 
 /// The gate over the real tree: no fast-tier case may carry an unbaselined
-/// parity divergence, and every UNPROVABLE names its reason.
+/// parity divergence, every UNPROVABLE names its reason, and no parity row
+/// whose fixture's binary side was observed may have stopped firing.
 #[test]
 fn the_real_fast_tier_has_no_unbaselined_parity_divergence() {
     let root = repo_root();
@@ -159,6 +160,7 @@ fn the_real_fast_tier_has_no_unbaselined_parity_divergence() {
     let text = std::fs::read_to_string(layout.baseline_path()).expect("baseline readable");
     let baseline = BaselineFile::parse(&text).expect("baseline parses");
     let binary = TrustedReifyCheck::from_env(&root);
+    let mut stale = Vec::new();
     for case in fast {
         let check = check_faithful::check_file(&root.join(&case.fixture));
         let library: Vec<ParityKey> = check
@@ -166,12 +168,19 @@ fn the_real_fast_tier_has_no_unbaselined_parity_divergence() {
             .iter()
             .map(|d| ParityKey::new(phase_of(d.phase), &d.diagnostic))
             .collect();
-        let verdict = compare(
+        let outcome = compare(
             &case.fixture,
             &library,
             binary.observe(&case.fixture),
             &baseline,
         );
+        stale.extend(
+            outcome
+                .stale_rows(&case.fixture, &baseline)
+                .into_iter()
+                .map(|row| row.render()),
+        );
+        let verdict = outcome.verdict;
         assert!(
             !matches!(verdict, Verdict::Fail(_)),
             "{}: an unbaselined parity divergence: {}",
@@ -186,4 +195,11 @@ fn the_real_fast_tier_has_no_unbaselined_parity_divergence() {
             );
         }
     }
+    assert!(
+        stale.is_empty(),
+        "parity rows whose fixture was observed and which no longer fire (delete them from \
+         {}; `divergence-baseline-gen --write` does not judge parity rows):\n{}",
+        layout.baseline_path().display(),
+        stale.join("\n")
+    );
 }

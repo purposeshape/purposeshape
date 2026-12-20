@@ -11,7 +11,11 @@
 //! baseline, applied by the same function the judge run uses
 //! (`run::apply_baseline`), so a FAIL whose every fingerprint is a row is
 //! BASELINED naming its owners. Lane (b) of `crate::gate` leaves these rows
-//! alone: only this gate observes parity.
+//! alone, since the judge run never fires one: [`ParityOutcome::stale_rows`]
+//! is lane (b) for them, a row whose fixture's binary side was observed but
+//! which no longer fires. `divergence-baseline-gen --write` does not drop
+//! such a row (the bin runs no parity), so the parity gate's real-tree test
+//! names it for deletion by hand.
 //!
 //! A binary side that cannot be observed is UNPROVABLE with its reason, never
 //! PASS. [`TrustedReifyCheck`] is that binary side.
@@ -23,10 +27,10 @@ use std::process::Command;
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
 
-use crate::baseline::BaselineFile;
+use crate::baseline::{BaselineFile, BaselineRow};
 use crate::fixture::Phase;
 use crate::run::apply_baseline;
-use crate::verdict::{Mismatch, MismatchKind, Verdict};
+use crate::verdict::{FingerprintHead, Mismatch, MismatchKind, Verdict};
 
 /// What parity compares of one diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -64,6 +68,42 @@ impl ParityKey {
     }
 }
 
+/// One parity case: its verdict and, when the binary side was observed, every
+/// parity fingerprint it fired before the baseline was applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParityOutcome {
+    pub verdict: Verdict,
+    /// `None` when the binary side was not observed: a row on that fixture is
+    /// then neither stale nor live, since its substrate is absent.
+    pub fired: Option<Vec<String>>,
+}
+
+impl ParityOutcome {
+    /// Lane (b) for parity rows: every `parity-divergence` row of `baseline`
+    /// naming `fixture` that this outcome observed and did not fire. Rows of
+    /// another kind or another fixture are not judged here.
+    // G-allow: the parity gate's staleness lane (sole external caller: tests/parity_gate.rs's real-tree gate)
+    pub fn stale_rows<'b>(
+        &self,
+        fixture: &str,
+        baseline: &'b BaselineFile,
+    ) -> Vec<&'b BaselineRow> {
+        let Some(fired) = &self.fired else {
+            return Vec::new();
+        };
+        baseline
+            .rows
+            .iter()
+            .filter(|row| {
+                let head = FingerprintHead::parse(&row.fingerprint);
+                head.fixture == fixture
+                    && head.kind == Some(MismatchKind::ParityDivergence)
+                    && !fired.contains(&row.fingerprint)
+            })
+            .collect()
+    }
+}
+
 /// Judge parity on the fixture at repo-relative `fixture`: `library`'s keys
 /// against the `binary`'s, or the reason the binary could not be observed.
 // G-allow: the parity gate's judge (sole external caller: tests/parity_gate.rs, where the library rung is available); a [[bin]] cannot host the dev-only library side
@@ -72,10 +112,15 @@ pub fn compare(
     library: &[ParityKey],
     binary: Result<Vec<ParityKey>, String>,
     baseline: &BaselineFile,
-) -> Verdict {
+) -> ParityOutcome {
     let binary = match binary {
         Ok(keys) => keys,
-        Err(reason) => return Verdict::Unprovable(reason),
+        Err(reason) => {
+            return ParityOutcome {
+                verdict: Verdict::Unprovable(reason),
+                fired: None,
+            };
+        }
     };
     // Multiset difference both ways: + library-only, - binary-only.
     let mut balance: HashMap<&ParityKey, i64> = HashMap::new();
@@ -95,9 +140,16 @@ pub fn compare(
     // Deterministic order: the map's is not.
     mismatches.sort_by_cached_key(|m| m.fingerprint_at(fixture));
     if mismatches.is_empty() {
-        return Verdict::Pass;
+        return ParityOutcome {
+            verdict: Verdict::Pass,
+            fired: Some(Vec::new()),
+        };
     }
-    apply_baseline(fixture, mismatches, baseline).0
+    let (verdict, fired) = apply_baseline(fixture, mismatches, baseline);
+    ParityOutcome {
+        verdict,
+        fired: Some(fired),
+    }
 }
 
 /// The binary side: a `reify check` binary trusted for this tree, or the
@@ -250,7 +302,10 @@ mod tests {
         let lib = keys(&library());
         let mut bin = lib.clone();
         bin.reverse();
-        assert_eq!(compare(&fixture(), &lib, Ok(bin), &empty()), Verdict::Pass);
+        assert_eq!(
+            compare(&fixture(), &lib, Ok(bin), &empty()).verdict,
+            Verdict::Pass
+        );
     }
 
     #[test]
@@ -258,7 +313,7 @@ mod tests {
         let lib = keys(&library());
         let mut changed = library();
         changed[0].code = Some(DiagnosticCode::ModulePathMismatch);
-        let verdict = compare(&fixture(), &lib, Ok(keys(&changed)), &empty());
+        let verdict = compare(&fixture(), &lib, Ok(keys(&changed)), &empty()).verdict;
         assert!(
             fail_kinds(&verdict)
                 .iter()
@@ -279,7 +334,7 @@ mod tests {
     #[test]
     fn a_diagnostic_on_one_side_only_fails_naming_it() {
         let lib = keys(&library());
-        let only_library = compare(&fixture(), &lib, Ok(lib[..1].to_vec()), &empty());
+        let only_library = compare(&fixture(), &lib, Ok(lib[..1].to_vec()), &empty()).verdict;
         let detail = detail_of(&fixture(), &only_library);
         assert!(
             detail.contains(&render_code(DiagnosticCode::Shadowing)),
@@ -292,7 +347,7 @@ mod tests {
             Phase::Parse,
             &error(DiagnosticCode::ModulePathMismatch, 0, 1, "extra"),
         ));
-        let only_binary = compare(&fixture(), &lib, Ok(extra), &empty());
+        let only_binary = compare(&fixture(), &lib, Ok(extra), &empty()).verdict;
         let detail = detail_of(&fixture(), &only_binary);
         assert!(
             detail.contains(&render_code(DiagnosticCode::ModulePathMismatch)),
@@ -306,7 +361,7 @@ mod tests {
         let lib = keys(&library());
         let mut moved = library();
         moved[0].labels[0].span = SourceSpan::new(11, 20);
-        let verdict = compare(&fixture(), &lib, Ok(keys(&moved)), &empty());
+        let verdict = compare(&fixture(), &lib, Ok(keys(&moved)), &empty()).verdict;
         assert_eq!(
             fail_kinds(&verdict),
             vec![MismatchKind::ParityDivergence],
@@ -320,7 +375,7 @@ mod tests {
         let mut reworded = library();
         reworded[0].message = "an entirely different wording".to_string();
         assert_eq!(
-            compare(&fixture(), &lib, Ok(keys(&reworded)), &empty()),
+            compare(&fixture(), &lib, Ok(keys(&reworded)), &empty()).verdict,
             Verdict::Pass
         );
     }
@@ -351,7 +406,7 @@ mod tests {
         rows.sort();
         let both = BaselineFile::parse(&format!("{}\n{}\n", rows[0], rows[1])).unwrap();
         assert_eq!(
-            compare(&fixture(), &lib, Ok(bin.clone()), &both),
+            compare(&fixture(), &lib, Ok(bin.clone()), &both).verdict,
             Verdict::Baselined(vec![12143, 12144])
         );
 
@@ -360,7 +415,7 @@ mod tests {
             fp(DiagnosticCode::FallbackType)
         ))
         .unwrap();
-        let verdict = compare(&fixture(), &lib, Ok(bin), &one);
+        let verdict = compare(&fixture(), &lib, Ok(bin), &one).verdict;
         let detail = detail_of(&fixture(), &verdict);
         assert_eq!(fail_kinds(&verdict).len(), 1, "{detail}");
         assert!(
@@ -375,12 +430,77 @@ mod tests {
         let reason = "the reify binary is stale: target/.reify-bin-sha is not HEAD".to_string();
         assert_eq!(
             compare(&fixture(), &lib, Err(reason.clone()), &empty()),
-            Verdict::Unprovable(reason)
+            ParityOutcome {
+                verdict: Verdict::Unprovable(reason),
+                fired: None
+            }
         );
         assert_eq!(
-            compare(&fixture(), &[], Err("no binary".to_string()), &empty()),
+            compare(&fixture(), &[], Err("no binary".to_string()), &empty()).verdict,
             Verdict::Unprovable("no binary".to_string()),
             "even an empty library side never passes on an unobserved binary"
+        );
+    }
+
+    /// A parity row: `fixture()`'s library-only FallbackType divergence.
+    fn parity_row_baseline(extra: &[String]) -> BaselineFile {
+        let mut rows = vec![format!(
+            "{}@parity-divergence:ERROR:{}:check :: sc-f3d1cd :: #12143 :: library-only",
+            fixture(),
+            render_code(DiagnosticCode::FallbackType)
+        )];
+        rows.extend(extra.iter().cloned());
+        rows.sort();
+        BaselineFile::parse(&format!("{}\n", rows.join("\n"))).unwrap()
+    }
+
+    #[test]
+    fn a_parity_row_an_observed_fixture_no_longer_fires_is_stale() {
+        let lib = keys(&library());
+        let baseline = parity_row_baseline(&[]);
+        // Observed, and the two sides now agree: the row is stale.
+        let agreed = compare(&fixture(), &lib, Ok(lib.clone()), &baseline);
+        assert_eq!(agreed.verdict, Verdict::Pass);
+        let stale = agreed.stale_rows(&fixture(), &baseline);
+        assert_eq!(stale, vec![&baseline.rows[0]]);
+        // Control: observed and still firing, the row is live (BASELINED).
+        let firing = compare(&fixture(), &lib, Ok(lib[1..].to_vec()), &baseline);
+        assert_eq!(firing.verdict, Verdict::Baselined(vec![12143]));
+        assert!(firing.stale_rows(&fixture(), &baseline).is_empty());
+        // Control: an unobserved binary judges no row.
+        let unobserved = compare(&fixture(), &lib, Err("no binary".to_string()), &baseline);
+        assert!(unobserved.stale_rows(&fixture(), &baseline).is_empty());
+    }
+
+    #[test]
+    fn parity_staleness_judges_only_parity_rows_of_its_own_fixture() {
+        let other = format!("{FIXTURES_DIR}/9.2/other.ri");
+        let baseline = parity_row_baseline(&[
+            format!(
+                "{other}@parity-divergence:ERROR:{}:check :: sc-f3d1cd :: #12143 :: other fixture",
+                render_code(DiagnosticCode::FallbackType)
+            ),
+            format!(
+                "{}@silent-accept:check :: sc-f3d1cd :: #12143 :: a judge-run row",
+                fixture()
+            ),
+        ]);
+        let lib = keys(&library());
+        let agreed = compare(&fixture(), &lib, Ok(lib.clone()), &baseline);
+        let stale: Vec<&str> = agreed
+            .stale_rows(&fixture(), &baseline)
+            .iter()
+            .map(|r| r.fingerprint.as_str())
+            .collect();
+        assert_eq!(
+            stale,
+            [format!(
+                "{}@parity-divergence:ERROR:{}:check",
+                fixture(),
+                render_code(DiagnosticCode::FallbackType)
+            )],
+            "only this fixture's parity row: another fixture's is its own case's, a \
+             judge-run row is lane (b) of the gate"
         );
     }
 }
