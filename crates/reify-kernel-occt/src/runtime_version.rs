@@ -14,6 +14,11 @@
 //! This module imports no other module of the crate, so `register` can take
 //! its stamp from here without adding a module cycle.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
 #[cxx::bridge(namespace = "occt")]
 mod ffi {
     unsafe extern "C++" {
@@ -35,4 +40,261 @@ pub(crate) const COMPILED_OCCT_VERSION: &str = env!("REIFY_OCCT_VERSION");
 /// `OCC_VERSION_COMPLETE` as the wrapper's C++ translation units saw it.
 pub(crate) fn compiled_occt_version_from_wrapper() -> String {
     ffi::occt_compiled_version()
+}
+
+/// The address the wrapper's own `Standard::Allocate` calls resolve to.
+pub(crate) fn occt_tkernel_probe_address() -> usize {
+    ffi::occt_tkernel_probe_address()
+}
+
+/// An OCCT version: `major.minor[.maintenance]`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct OcctVersion {
+    pub(crate) major: u32,
+    pub(crate) minor: u32,
+    pub(crate) maintenance: Option<u32>,
+}
+
+impl OcctVersion {
+    /// Whether the two share an ABI: OCCT's SONAME carries major.minor, so
+    /// maintenance releases of one major.minor are link-compatible.
+    pub(crate) fn same_abi(&self, other: &OcctVersion) -> bool {
+        (self.major, self.minor) == (other.major, other.minor)
+    }
+}
+
+impl fmt::Display for OcctVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)?;
+        if let Some(maintenance) = self.maintenance {
+            write!(f, ".{maintenance}")?;
+        }
+        Ok(())
+    }
+}
+
+impl FromStr for OcctVersion {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let invalid = || format!("{text:?} is not an OCCT version (major.minor[.maintenance])");
+        let segment = |s: &str| -> Result<u32, String> {
+            if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(invalid());
+            }
+            s.parse().map_err(|_| invalid())
+        };
+        let mut parts = text.split('.');
+        let major = segment(parts.next().ok_or_else(invalid)?)?;
+        let minor = segment(parts.next().ok_or_else(invalid)?)?;
+        let maintenance = parts.next().map(segment).transpose()?;
+        if parts.next().is_some() {
+            return Err(invalid());
+        }
+        Ok(OcctVersion {
+            major,
+            minor,
+            maintenance,
+        })
+    }
+}
+
+/// The libTKernel copy the wrapper's OCCT calls bind into.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct BoundTkernel {
+    pub(crate) version: OcctVersion,
+    pub(crate) path: PathBuf,
+}
+
+/// Why the OCCT the process runs on cannot be vouched for.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum OcctRuntimeVersionError {
+    /// The wrapper's calls bind into an OCCT of another major.minor.
+    Mismatch {
+        compiled: OcctVersion,
+        bound: OcctVersion,
+        library: PathBuf,
+    },
+    /// The probe address lies in no versioned libTKernel file.
+    Undeterminable {
+        compiled: OcctVersion,
+        probe_address: usize,
+        mapping: Option<PathBuf>,
+        reason: String,
+    },
+}
+
+/// Where the dual-load hazard and its guards are written down.
+const DUAL_LOAD_NOTE: &str = "docs/notes/occt-dual-load.md";
+
+impl fmt::Display for OcctRuntimeVersionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mismatch {
+                compiled,
+                bound,
+                library,
+            } => write!(
+                f,
+                "OCCT runtime version mismatch: reify-kernel-occt was compiled against \
+                 OCCT {compiled}, but its OCCT calls bind to OCCT {bound} ({}). The two \
+                 differ at major.minor, so the class layouts and ABI the wrapper compiled \
+                 against are not guaranteed; see {DUAL_LOAD_NOTE}",
+                library.display()
+            ),
+            Self::Undeterminable {
+                compiled,
+                probe_address,
+                mapping,
+                reason,
+            } => {
+                write!(
+                    f,
+                    "OCCT runtime version undeterminable: reify-kernel-occt was compiled \
+                     against OCCT {compiled}, but the libTKernel its calls bind to (probe \
+                     address {probe_address:#x}"
+                )?;
+                if let Some(mapping) = mapping {
+                    write!(f, ", in {}", mapping.display())?;
+                }
+                write!(
+                    f,
+                    ") names no OCCT version: {reason}. Expected and found cannot be \
+                     compared at major.minor, so the class layouts and ABI the wrapper \
+                     compiled against are not guaranteed; see {DUAL_LOAD_NOTE}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for OcctRuntimeVersionError {}
+
+/// One /proc/self/maps line: its address range and the mapped path, if any.
+struct MapsLine {
+    start: usize,
+    end: usize,
+    path: Option<PathBuf>,
+}
+
+/// Parse a maps line: `start-end perms offset dev inode [path]`. The path is
+/// every field after the fifth (a path may hold spaces), with a trailing
+/// ` (deleted)` (a library replaced on disk after load) stripped.
+fn parse_maps_line(line: &str) -> Option<MapsLine> {
+    let mut fields = line.split_whitespace();
+    let (start, end) = fields.next()?.split_once('-')?;
+    let start = usize::from_str_radix(start, 16).ok()?;
+    let end = usize::from_str_radix(end, 16).ok()?;
+    let rest: Vec<&str> = fields.skip(4).collect();
+    let path = (!rest.is_empty()).then(|| {
+        let joined = rest.join(" ");
+        PathBuf::from(joined.strip_suffix(" (deleted)").unwrap_or(&joined))
+    });
+    Some(MapsLine { start, end, path })
+}
+
+/// The `<version>` of a `lib<toolkit>.so.<version>` file name.
+fn soname_version<'p>(path: &'p Path, toolkit: &str) -> Option<&'p str> {
+    path.file_name()?
+        .to_str()?
+        .strip_prefix("lib")?
+        .strip_prefix(toolkit)?
+        .strip_prefix(".so.")
+}
+
+/// Verify that `probe_address` (where the wrapper's calls bind) lies in a
+/// libTKernel of `compiled`'s major.minor, per the `maps` text.
+pub(crate) fn verify_bound_tkernel(
+    compiled: &OcctVersion,
+    maps: &str,
+    probe_address: usize,
+) -> Result<BoundTkernel, OcctRuntimeVersionError> {
+    let undeterminable =
+        |mapping: Option<PathBuf>, reason: &str| OcctRuntimeVersionError::Undeterminable {
+            compiled: compiled.clone(),
+            probe_address,
+            mapping,
+            reason: reason.to_string(),
+        };
+    let Some(path) = maps
+        .lines()
+        .filter_map(parse_maps_line)
+        .find(|line| (line.start..line.end).contains(&probe_address))
+        .map(|line| line.path)
+    else {
+        return Err(undeterminable(None, "no mapping covers the address"));
+    };
+    let Some(path) = path else {
+        return Err(undeterminable(None, "the covering mapping is anonymous"));
+    };
+    let Some(suffix) = soname_version(&path, "TKernel") else {
+        return Err(undeterminable(
+            Some(path),
+            "the covering mapping is not a libTKernel.so.<version> file",
+        ));
+    };
+    let Ok(bound) = suffix.parse::<OcctVersion>() else {
+        return Err(undeterminable(
+            Some(path),
+            "the libTKernel file name carries no OCCT version",
+        ));
+    };
+    if !bound.same_abi(compiled) {
+        return Err(OcctRuntimeVersionError::Mismatch {
+            compiled: compiled.clone(),
+            bound,
+            library: path,
+        });
+    }
+    Ok(BoundTkernel {
+        version: bound,
+        path,
+    })
+}
+
+/// Every mapped OCCT toolkit file (`libTK<name>.so.<version>`), grouped by
+/// version; a file mapped in several segments appears once.
+pub(crate) fn mapped_occt_toolkits(maps: &str) -> BTreeMap<String, BTreeSet<PathBuf>> {
+    let mut groups: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
+    for line in maps.lines().filter_map(parse_maps_line) {
+        let Some(path) = line.path else { continue };
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some((stem, version)) = name.split_once(".so.") else {
+            continue;
+        };
+        let is_toolkit = stem.strip_prefix("libTK").is_some_and(|rest| {
+            !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric())
+        });
+        if !is_toolkit || version.parse::<OcctVersion>().is_err() {
+            continue;
+        }
+        groups.entry(version.to_string()).or_default().insert(path);
+    }
+    groups
+}
+
+/// One line describing the mapped OCCT toolkits: how many versions, and per
+/// version its toolkit count and directories.
+pub(crate) fn describe_mapped_toolkits(groups: &BTreeMap<String, BTreeSet<PathBuf>>) -> String {
+    let per_version: Vec<String> = groups
+        .iter()
+        .map(|(version, paths)| {
+            let dirs: BTreeSet<String> = paths
+                .iter()
+                .filter_map(|p| p.parent())
+                .map(|d| d.display().to_string())
+                .collect();
+            let dirs: Vec<String> = dirs.into_iter().collect();
+            format!(
+                "OCCT {version}: {} toolkits in {}",
+                paths.len(),
+                dirs.join(", ")
+            )
+        })
+        .collect();
+    let count = groups.len();
+    let noun = if count == 1 { "version" } else { "versions" };
+    format!("{count} OCCT {noun} mapped; {}", per_version.join("; "))
 }

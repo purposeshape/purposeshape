@@ -154,9 +154,15 @@ fn a_deleted_mapping_still_yields_its_version() {
 
 #[test]
 fn an_unidentifiable_binding_is_undeterminable() {
-    let unversioned = "7f4000000000-7f4000200000 r-xp 00000000 08:01 500 /opt/odd/lib/libTKernel.so\n";
+    let unversioned =
+        "7f4000000000-7f4000200000 r-xp 00000000 08:01 500 /opt/odd/lib/libTKernel.so\n";
     let cases: [(&str, String, usize, Option<&str>); 3] = [
-        ("inside the executable", dual_load_maps(), IN_EXECUTABLE, Some(EXECUTABLE)),
+        (
+            "inside the executable",
+            dual_load_maps(),
+            IN_EXECUTABLE,
+            Some(EXECUTABLE),
+        ),
         ("inside no mapping", dual_load_maps(), UNMAPPED, None),
         (
             "inside an unversioned libTKernel.so",
@@ -175,10 +181,16 @@ fn an_unidentifiable_binding_is_undeterminable() {
         let shown = err.to_string();
         let hex = format!("{address:#x}");
         for needle in ["7.8.1", hex.as_str()] {
-            assert!(shown.contains(needle), "[{label}] lacks {needle:?}: {shown}");
+            assert!(
+                shown.contains(needle),
+                "[{label}] lacks {needle:?}: {shown}"
+            );
         }
         if let Some(path) = mapping {
-            assert!(shown.contains(path), "[{label}] lacks the mapping {path:?}: {shown}");
+            assert!(
+                shown.contains(path),
+                "[{label}] lacks the mapping {path:?}: {shown}"
+            );
         }
     }
 }
@@ -212,7 +224,10 @@ fn describe_mapped_toolkits_names_each_version_count_and_directory() {
         "/usr/lib/x86_64-linux-gnu",
         "/opt/reify-deps/lib",
     ] {
-        assert!(shown.contains(needle), "description lacks {needle:?}: {shown}");
+        assert!(
+            shown.contains(needle),
+            "description lacks {needle:?}: {shown}"
+        );
     }
 }
 
