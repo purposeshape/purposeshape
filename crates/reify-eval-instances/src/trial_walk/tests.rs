@@ -470,6 +470,45 @@ fn a_failed_verdict_is_followed_to_where_its_failure_starts() {
     assert_eq!(at.starts, vec![(vec![member("blank")], false)]);
 }
 
+/// A failure that reaches the verdict through a `let` is followed past it
+/// to the cell it starts at: `S/constraint[2]` reads `v`, a `let` that
+/// reads `blank`, whose cell failed, so it starts at `S.blank`, never at
+/// `v`. Whether the part can affect the start is the start's own: `x`
+/// cannot affect `blank` built from constants, and can one built from
+/// `x`.
+#[test]
+fn a_failure_reaching_a_verdict_through_a_let_starts_where_it_failed() {
+    let model = |blank: &str| {
+        format!(
+            "structure def S {{ param x : Length = auto   let blank = {blank}   \
+             let v = volume(blank)   constraint x >= 3mm   constraint x <= 9mm   \
+             constraint x * 100mm * 1mm <= v }}\n"
+        )
+    };
+    let blank = PlaceName::new(vec![member_step("blank")], Located::Below);
+    for (written, affected) in [
+        ("box(10mm, 10mm, 10mm)", false),
+        ("box(x, 10mm, 10mm)", true),
+    ] {
+        let answers = gap_probed(&model(written), &["S"]);
+        let at = verdict(
+            trials(&answers, "S"),
+            &Value::length(0.005),
+            &[PathStep::Constraint(2)],
+        );
+        let Seen::Failed(failed) = &at.seen else {
+            panic!("S/constraint[2] fails with blank = {written}: {at:?}");
+        };
+        assert_eq!(failed.starts(), [blank.clone()], "blank = {written}");
+        assert_eq!(failed.solves_own(), None, "blank = {written}");
+        assert_eq!(
+            at.starts,
+            vec![(vec![member("blank")], affected)],
+            "blank = {written}"
+        );
+    }
+}
+
 /// A counting constraint whose guard reads a root parameter with no value
 /// is of undetermined presence, and its gap starts at that parameter,
 /// which the part cannot affect.

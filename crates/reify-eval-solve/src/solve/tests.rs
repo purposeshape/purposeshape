@@ -326,6 +326,39 @@ fn a_counting_constraint_failing_for_a_cause_the_part_cannot_affect_blocks_the_s
     assert_eq!(answered, vec![blocked_by(vec![member("blank")])]);
 }
 
+/// Specification 2.1: a counting constraint that fails where the part can
+/// affect where the failure starts turns the candidate down, a fault the
+/// candidate causes; D10 blocks the solve only where it cannot. The last
+/// constraint, present only for x above 5 mm, reads `volume(blank)`. With
+/// `blank` fed by `x`, 6 mm's trial fails at `blank`, which `x` affects:
+/// 6 mm is turned down and 4 mm decided. With `blank` fed by constants
+/// alone, the same trial blocks the solve, naming `blank`.
+#[test]
+fn a_counting_constraint_failing_for_a_cause_the_candidate_affects_turns_it_down() {
+    let model = |blank: &str| {
+        format!(
+            "structure def S {{ param x : Length = auto   let blank = {blank}   \
+             constraint x >= 3mm   constraint x <= 9mm   \
+             constraint x * 100mm * 1mm <= volume(blank) where x > 5mm }}\n"
+        )
+    };
+    let listed = [("S.x", mms(&[4.0, 6.0]))];
+    let caused = answers(
+        &model("box(x, 10mm, 10mm)"),
+        "S",
+        &listed,
+        &["S/solves.x", "S.x"],
+    );
+    assert_eq!(caused, vec![decided(mm(4.0)), HostAnswer::Value(mm(4.0))]);
+    let outside = answers(
+        &model("box(10mm, 10mm, 10mm)"),
+        "S",
+        &listed,
+        &["S/solves.x"],
+    );
+    assert_eq!(outside, vec![blocked_by(vec![member("blank")])]);
+}
+
 /// D10 does not depend on the order the constraints are written in: with
 /// a candidate (1 mm) that an earlier constraint turns down, the
 /// constraint failing for a cause the part cannot affect is still read,
