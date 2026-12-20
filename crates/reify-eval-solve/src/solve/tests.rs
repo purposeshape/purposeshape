@@ -345,6 +345,27 @@ fn an_inner_solve_s_own_failure_under_every_trial_is_the_outer_answer() {
     assert_eq!(answered, vec![not_built_yet(UnbuiltSolve::RealSearch)]);
 }
 
+// Reproduces review:11840:54e61e4a719e (spec Part 3, C4).
+/// C4: u = 10 mm fits with nothing reading `k` (the guarded block is
+/// absent); u = 20 mm's trial shows nothing, the inner solve answering its
+/// own "not built yet" for lack of candidates for `k`. That candidate's
+/// closeness is unknown, so the outer solve may not count it as not
+/// fitting: `u` answers the inner failure, not `decided 10 mm`.
+#[test]
+fn an_inner_solve_s_own_failure_under_one_trial_is_the_outer_answer_though_another_fits() {
+    let answered = answers(
+        "structure def Beam { param len : Length   \
+         where len > 15mm { pub let k : Length = auto   constraint k == 100mm - len / 2 } }\n\
+         structure def Asm { let u : Length = auto   constraint u >= 10mm   \
+         sub a : Beam { len = u }   \
+         where u > 15mm { constraint self.a.k <= 95mm } }\n",
+        "Asm",
+        &[("Asm.u", mms(&[10.0, 20.0]))],
+        &["Asm/solves.u"],
+    );
+    assert_eq!(answered, vec![not_built_yet(UnbuiltSolve::RealSearch)]);
+}
+
 /// With the inner `k` listed too, each outer trial runs the inner solve,
 /// and the last trial agrees with the accepting one.
 #[test]

@@ -321,18 +321,44 @@ mod tests {
         assert_eq!(failure, inner);
     }
 
-    /// A fitting candidate settles the part though another trial showed
-    /// nothing.
+    // Reproduces review:11840:54e61e4a719e (spec Part 3, C4).
+    /// C4: the outer solve may not count a candidate whose trial showed
+    /// nothing as not fitting. Its closeness is unknown, so it could be the
+    /// sole best, and deciding the candidate that fits could break C3: the
+    /// part answers the inner solve's own failure whatever fits.
     #[test]
-    fn a_fitting_candidate_settles_the_part_though_a_trial_showed_nothing() {
-        let mut part = outcome(&[("u", D)]);
-        part.fitting = vec![fits(ints(&[4]), &[])];
-        part.shows_nothing = Some(ShowsNothing::Failure(SolveFailure::NotBuiltYet {
+    fn a_trial_that_showed_an_inner_failure_answers_that_failure_though_another_candidate_fits()
+    {
+        let mut part = outcome(&[("n", D)]);
+        part.fitting = vec![fits(ints(&[2]), &[])];
+        let inner = SolveFailure::NotBuiltYet {
             kind: UnbuiltSolve::RealSearch,
-        }));
+        };
+        part.shows_nothing = Some(ShowsNothing::Failure(inner.clone()));
+        let PartAnswer::Failure(failure) = answer(part) else {
+            panic!("the inner solve's own failure, whatever fits");
+        };
+        assert_eq!(failure, inner);
+    }
+
+    // Reproduces review:11840:54e61e4a719e (spec Part 3, C4).
+    /// C4: a trial whose inner solve answered "none found" shows nothing,
+    /// so every unknown of the part answers "none found" whatever fits.
+    #[test]
+    fn a_trial_that_showed_none_found_answers_none_found_though_another_candidate_fits() {
+        let mut part = outcome(&[("a", D), ("b", R)]);
+        part.fitting = vec![fits(vec![Value::Int(3), Value::length(0.005)], &[])];
+        part.shows_nothing = Some(ShowsNothing::NoneFound {
+            stopped_by: StoppedBy::NoCandidates,
+            tie: Vec::new(),
+        });
+        let none_found = Decision::NotDecided(Reason::NoneFound {
+            stopped_by: StoppedBy::NoCandidates,
+            tie: vec![],
+        });
         assert_eq!(
             decisions(answer(part)),
-            vec![("u", Decision::decided(Value::Int(4)))]
+            vec![("a", none_found.clone()), ("b", none_found)]
         );
     }
 }
