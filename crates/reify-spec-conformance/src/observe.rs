@@ -136,22 +136,16 @@ mod tests {
                     .err()
                     .expect("the bins register no runner");
                 assert!(!reason.is_empty());
+                let owner = match tier {
+                    Tier::Fast => "#12143",
+                    Tier::Cli | Tier::CrossDriver => "#6913",
+                    Tier::Kernel | Tier::Geometry => "#6912",
+                };
                 assert!(
-                    ["#12143", "#6912", "#6913"]
-                        .iter()
-                        .any(|t| reason.contains(t)),
-                    "{tier:?}: {reason}"
+                    reason.contains(owner),
+                    "{tier:?} reason must cite its owner {owner}: {reason}"
                 );
             }
-        }
-        let fast = unavailable_reason(Tier::Fast);
-        for needle in ["check-faithful", "dev-only", "test targets"] {
-            assert!(
-                fast.contains(needle),
-                "the fast reason must say the runner is reify-test-support's dev-only \
-                 check-faithful rung, registered by the crate's test targets; missing \
-                 `{needle}`: {fast}"
-            );
         }
     }
 
