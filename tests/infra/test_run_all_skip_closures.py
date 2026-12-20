@@ -7,10 +7,11 @@ merge-gate-riders §4.1, K3).
 run_all.sh's content-skip engine skips a mapped member when no path of its
 closure changed since the member last passed. The guard module computes each
 rowed member's closure from the member's own source (closures(), and the
-`--print-closures` CLI the engine reads), so a statically visible dependency
-is covered by construction. These cases pin what a closure contains, and what
-the manifest lint (audit()) still reports: globs in rows, literal exemptions
-and exclusion records.
+`--print-closures` CLI the engine reads), so every dependency the computation
+follows (path tokens, `$SCRIPT_DIR` references and the Python import forms the
+guard's docstring lists) is covered by construction. These cases pin what a
+closure contains, and what the manifest lint (audit()) still reports: globs
+in rows, literal exemptions and exclusion records.
 
 Each fixture is a hermetic git repo whose root IS the infra dir, so the guard's
 repo-relative prefix is empty there and `tests/infra/` in the real checkout.
@@ -24,6 +25,7 @@ import io
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
@@ -287,6 +289,20 @@ class ClosureShape(GuardCase):
             {m: tuple(paths) for m, paths in parsed.items()}, closures(self.root, manifest)
         )
 
+    def test_inherited_git_env_does_not_redirect_the_guard(self):
+        # run_all.sh can run inside a merge hook, which exports GIT_DIR and GIT_INDEX_FILE
+        # for the repository being merged; the guard must still read infra_dir's own repo.
+        fixture_repo(self.root, {"test_g.sh": "bash scripts/g.sh\n", "scripts/g.sh": "true\n"})
+        manifest = write_manifest(self.root, "test_g.sh\n")
+        expected = closures(self.root, manifest)
+        with tempfile.TemporaryDirectory(prefix="skip-closures-other-") as other:
+            fixture_repo(Path(other), {"unrelated.sh": "true\n"})
+            with unittest.mock.patch.dict(
+                "os.environ",
+                {"GIT_DIR": f"{other}/.git", "GIT_INDEX_FILE": f"{other}/.git/index", "GIT_WORK_TREE": other},
+            ):
+                self.assertEqual(closures(self.root, manifest), expected)
+
 
 class CodeWalk(GuardCase):
     def test_sourced_lib_of_declared_script_in_closure(self):
@@ -352,6 +368,102 @@ class CodeWalk(GuardCase):
         )
         manifest = write_manifest(self.root, "test_w.sh docs/u.md\n")
         self.assert_in_closure(["pkg/__init__.py", "scripts/tool.sh"], "test_w.sh", manifest)
+
+    # Each import case below puts a distinct tool path in the submodule only, so the tool
+    # path in the closure proves the submodule was WALKED, not merely named.
+    def import_fixture(self, files: dict) -> Path:
+        fixture_repo(
+            self.root,
+            {
+                "test_w.sh": 'python3 "$SCRIPT_DIR/test_w.py"\n',
+                "pkg/__init__.py": "",
+                **files,
+            },
+        )
+        return write_manifest(self.root, "test_w.sh\n")
+
+    def test_dotted_import_walks_each_package_level(self):
+        manifest = self.import_fixture(
+            {
+                "test_w.py": "import pkg.sub.leaf as leaf\nleaf.f()\n",
+                "pkg/sub/__init__.py": 'A = "scripts/a.sh"\n',
+                "pkg/sub/leaf.py": 'B = "scripts/b.sh"\n',
+            }
+        )
+        self.assert_in_closure(
+            ["pkg/__init__.py", "pkg/sub/__init__.py", "pkg/sub/leaf.py", "scripts/a.sh", "scripts/b.sh"],
+            "test_w.sh",
+            manifest,
+        )
+
+    def test_from_dotted_import_walks_the_submodule(self):
+        manifest = self.import_fixture(
+            {
+                "test_w.py": "from pkg.sub import f\nf()\n",
+                "pkg/sub.py": 'TOOL = "scripts/sub_tool.sh"\n',
+            }
+        )
+        self.assert_in_closure(["pkg/sub.py", "scripts/sub_tool.sh"], "test_w.sh", manifest)
+
+    def test_from_package_import_walks_imported_submodules(self):
+        manifest = self.import_fixture(
+            {
+                "test_w.py": "from pkg import alpha, beta as b  # two submodules\n"
+                "from pkg import (\n"
+                "    gamma,\n"
+                "    delta as d,  # aliased\n"
+                ")\n"
+                "from pkg import (epsilon)\n"
+                "import zeta\n",
+                "pkg/alpha.py": 'T = "scripts/alpha.sh"\n',
+                "pkg/beta.py": 'T = "scripts/beta.sh"\n',
+                "pkg/gamma.py": 'T = "scripts/gamma.sh"\n',
+                "pkg/delta/__init__.py": 'T = "scripts/delta.sh"\n',
+                "pkg/epsilon.py": 'T = "scripts/epsilon.sh"\n',
+                "zeta.py": 'T = "scripts/zeta.sh"\n',
+            }
+        )
+        self.assert_in_closure(
+            [f"scripts/{name}.sh" for name in ("alpha", "beta", "gamma", "delta", "epsilon", "zeta")],
+            "test_w.sh",
+            manifest,
+        )
+        # Control: the paren list closed at `)`, so `import zeta` is not read as pkg/zeta.
+        self.assert_not_in_closure(["pkg/zeta.py"], "test_w.sh", manifest)
+
+    def test_relative_imports_resolve_against_the_importing_package(self):
+        manifest = self.import_fixture(
+            {
+                "test_w.py": "from pkg import main\nmain.run()\n",
+                "pkg/main.py": "from .knobs import K\nfrom . import util\nfrom ..top import t\n",
+                "pkg/knobs.py": 'T = "scripts/knobs.sh"\n',
+                "pkg/util.py": 'T = "scripts/util.sh"\n',
+                "top.py": 'T = "scripts/top.sh"\n',
+            }
+        )
+        self.assert_in_closure(
+            ["pkg/knobs.py", "pkg/util.py", "top.py", "scripts/knobs.sh", "scripts/util.sh", "scripts/top.sh"],
+            "test_w.sh",
+            manifest,
+        )
+
+    def test_absolute_import_inside_a_package_resolves_from_its_root(self):
+        # scripts/reify_verify's shape: a script beside a package whose modules import their
+        # siblings absolutely (`from pkg.plan import ...`), resolved from the package's parent.
+        fixture_repo(
+            self.root,
+            {
+                "test_m.sh": "python3 scripts/entry.py\n",
+                "scripts/entry.py": "from vpkg import cli\ncli.main()\n",
+                "scripts/vpkg/__init__.py": "",
+                "scripts/vpkg/cli.py": "from vpkg.plan import P\n",
+                "scripts/vpkg/plan.py": 'T = "scripts/plan_tool.sh"\n',
+            },
+        )
+        manifest = write_manifest(self.root, "test_m.sh\n")
+        self.assert_in_closure(
+            ["scripts/vpkg/cli.py", "scripts/vpkg/plan.py", "scripts/plan_tool.sh"], "test_m.sh", manifest
+        )
 
     def test_runner_code_deps_in_every_rowed_closure(self):
         fixture_repo(

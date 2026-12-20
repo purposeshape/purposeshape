@@ -11,7 +11,9 @@ closure byte-identical and the member is wrongly skipped. So the closure is
 COMPUTED here from the member's own source, and run_all.sh reads it through
 `--print-closures` (one `<member> <path>` line per pathspec, repo-relative,
 verbatim, sorted and unique). A manifest row is the member's opt-in plus the
-extras its strace audit found (tests/infra/skip_closure_trace.py); a member
+extras its strace audit found (the skip_closure_trace.py tool beside this
+module; named without its path because the code walk below would otherwise
+read the mention as a reference, and this module never runs it); a member
 without a row, or whose file is missing, gets no closure and is never skipped.
 
 A rowed member's closure is the union of:
@@ -26,8 +28,13 @@ A rowed member's closure is the union of:
 - CODE WALK: every tracked code file (*.sh, *.py, or mode 100755) reachable
   from the direct files. A walked file references another code file through
   an anchored token, `$SCRIPT_DIR/<f>` or `${SCRIPT_DIR}/<f>` resolved against
-  its own dir, or a Python `import X` / `from X import` resolved to X.py or
-  X/__init__.py beside it. Full-line comments are skipped.
+  its own dir, or a Python import (_ImportLines): `import a.b` and
+  `from a.b import n` give each package level's `.py` and `__init__.py`, and
+  n as a possible submodule, resolved against the file's own dir and, when
+  the file is inside a package, the parent of its outermost package;
+  `from .a import n` and `from . import n` resolve against the file's own
+  package (one level up per extra dot). A parenthesised import list may span
+  lines. Full-line comments are skipped.
 - WALKED NAMES: the NAMES of every walked code file (the runner's code
   included).
 - RUNNER REACH: the code walked from the runner's own code files in IMPLICIT.
@@ -47,7 +54,9 @@ script's sweeps and pattern strings are not this member's inputs, and a sweep
 a trace shows is a real input is an extra.
 
 What the computation cannot see: reads through variables, git objects, the
-binaries a member executes, and directory sweeps in walked code. Those inputs
+binaries a member executes, directory sweeps in walked code, and an import
+resolved through a sys.path entry the code adds at run time
+(`sys.path.insert(0, ...)` naming another dir). Those inputs
 need trace-audited extras in the member's row (or an AUDITED-NO-ROW record
 when they are E1-E4 inputs), and the engine's age/merge backstop covers the
 rest (PRD §4.2(5)).
@@ -74,8 +83,10 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import os
 import posixpath
 import re
+import subprocess
 import sys
 from collections import deque
 from dataclasses import dataclass
@@ -84,8 +95,6 @@ from functools import cache
 from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(INFRA_DIR))
-from tree_under_test import scratch_git  # noqa: E402
 
 CLOSURES_MANIFEST = "run-all-skip-closures.manifest"
 LITERALS_MANIFEST = "run-all-skip-literals.manifest"
@@ -117,8 +126,9 @@ _TRAILING = re.compile(r"[./,:;)]+$")
 _EXCLUSION_PREFIX = "# AUDITED-NO-ROW "
 _EXCLUSION = re.compile(r"# AUDITED-NO-ROW (\S+) (E[1-4]) \S")
 _SCRIPT_DIR_REF = re.compile(r"\$\{?SCRIPT_DIR\}?/([A-Za-z0-9_./-]+)")
-_FROM_IMPORT = re.compile(r"^\s*from\s+([A-Za-z_]\w*)[\w.]*\s+import\b")
+_FROM_IMPORT = re.compile(r"^\s*from\s+(\.*)\s*([A-Za-z_][\w.]*)?\s+import\b(.*)$")
 _IMPORT = re.compile(r"^\s*import\s+([A-Za-z_][\w.]*(?:\s+as\s+\w+)?(?:\s*,\s*[A-Za-z_][\w.]*(?:\s+as\s+\w+)?)*)")
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 
 
 class FindingKind(StrEnum):
@@ -139,6 +149,30 @@ class Finding:
 
     def line(self) -> str:
         return f"{self.member} {self.token} {self.kind}"
+
+
+def git_output(repo, *args) -> bytes:
+    """`git -C repo args` with hooks off and no inherited GIT_* variable (run_all.sh can run
+    inside a merge hook, whose GIT_DIR or GIT_INDEX_FILE would redirect the call); stdout bytes.
+
+    The guard runs on run_all.sh's production path, so it calls git here rather than through
+    a test-fixture helper."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(
+        ["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", *args],
+        env=env,
+        capture_output=True,
+        check=True,
+    ).stdout
+
+
+def tracked_dirs(tracked) -> frozenset[str]:
+    """`.` plus every proper ancestor directory of a tracked path: the tracked directories."""
+    dirs = {"."}
+    for path in tracked:
+        parts = path.split("/")[:-1]
+        dirs.update("/".join(parts[:n]) for n in range(1, len(parts) + 1))
+    return frozenset(dirs)
 
 
 def read_rows(path) -> dict[str, tuple[str, ...]]:
@@ -200,12 +234,12 @@ class Repo:
     @classmethod
     def of(cls, infra_dir) -> Repo:
         toplevel, _, prefix = (
-            scratch_git(infra_dir, "rev-parse", "--show-toplevel", "--show-prefix")
+            git_output(infra_dir, "rev-parse", "--show-toplevel", "--show-prefix")
             .decode()
             .partition("\n")
         )
         tracked, code = set(), set()
-        for entry in scratch_git(toplevel, "ls-files", "-s", "-z").decode().split("\0"):
+        for entry in git_output(toplevel, "ls-files", "-s", "-z").decode().split("\0"):
             meta, _, path = entry.partition("\t")
             if not path:
                 continue
@@ -214,16 +248,12 @@ class Repo:
                 code.add(path)
         top_dirs = {path.split("/", 1)[0] for path in tracked if "/" in path}
         top_files = {path for path in tracked if "/" not in path}
-        dirs = {"."}
-        for path in tracked:
-            parts = path.split("/")[:-1]
-            dirs.update("/".join(parts[:n]) for n in range(1, len(parts) + 1))
         return cls(
             Path(toplevel),
             prefix.strip(),
             frozenset(tracked),
             frozenset(code),
-            frozenset(dirs),
+            tracked_dirs(tracked),
             _token_pattern(top_dirs, top_files),
         )
 
@@ -252,14 +282,24 @@ class CodeGraph:
     def names(self, path: str) -> tuple[str, ...]:
         return self._scan(path)[1]
 
+    def _import_roots(self, here: str) -> tuple[str, ...]:
+        """The dirs an absolute import in a file of `here` resolves against: `here` (a script's
+        sys.path[0]) and, when `here` is inside a package (a tracked `__init__.py`), the parent
+        of its outermost package."""
+        top = here
+        while top and posixpath.join(top, "__init__.py") in self.repo.tracked:
+            top = posixpath.dirname(top)
+        return (here,) if top == here else (here, top)
+
     def _scan_file(self, path: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
         here = posixpath.dirname(path)
+        imports = _ImportLines(here, self._import_roots(here))
         code: dict[str, None] = {}
         names: dict[str, None] = {}
         for line in self.repo.text(path).splitlines():
             if line.lstrip().startswith("#"):
                 continue
-            for raw in (*self.repo.tokens(line), *_script_dir_refs(here, line), *_imports(here, line)):
+            for raw in (*self.repo.tokens(line), *_script_dir_refs(here, line), *imports.paths(line)):
                 candidate = _normal(raw)
                 if candidate is None or _is_glob(candidate) or candidate in self.repo.dirs:
                     continue
@@ -290,15 +330,74 @@ def _script_dir_refs(here: str, line: str):
             yield posixpath.normpath(posixpath.join(here, rel))
 
 
-def _imports(here: str, line: str):
-    modules = []
-    if match := _FROM_IMPORT.match(line):
-        modules.append(match.group(1))
-    elif match := _IMPORT.match(line):
-        modules.extend(item.split()[0].split(".")[0] for item in match.group(1).split(","))
-    for module in modules:
-        yield posixpath.join(here, module + ".py")
-        yield posixpath.join(here, module, "__init__.py")
+def _module_files(root: str, dotted: str):
+    """The files importing `dotted` from `root` may load: for each prefix `a`, `a.b`, ... of
+    it, `<root>/a.py` and `<root>/a/__init__.py` (a parent package's `__init__` runs first)."""
+    parts = dotted.split(".")
+    for n in range(1, len(parts) + 1):
+        stem = posixpath.join(root, *parts[:n])
+        yield stem + ".py"
+        yield posixpath.join(stem, "__init__.py")
+
+
+def _imported_names(text: str) -> list[str]:
+    """The names an import list, or one continuation line of a parenthesised list, imports:
+    comments, parentheses and `as` aliases dropped, `*` ignored."""
+    body = text.split("#", 1)[0].replace("(", " ").replace(")", " ")
+    return [w[0] for item in body.split(",") if (w := item.split()) and _IDENTIFIER.fullmatch(w[0])]
+
+
+class _ImportLines:
+    """The paths the Python imports on a file's lines resolve to, fed one non-comment line at a
+    time, because a parenthesised `from X import (` list continues over lines.
+
+    - `import a.b.c` and `from a.b.c import n`: each package level's `.py` and `__init__.py`
+      (_module_files), from each absolute-import root;
+    - `from X import n, ...`: also `X/n.py` and `X/n/__init__.py`, since n may be a submodule;
+    - `from .X import n` / `from . import n`: the same, from the importing file's package
+      (one `.` per level up), plus that package's `__init__.py`.
+    """
+
+    def __init__(self, here: str, roots: tuple[str, ...]):
+        self.here = here
+        self.roots = roots
+        self.open: tuple[str, ...] = ()  # the packages a still-open paren list imports from
+
+    def paths(self, line: str) -> list[str]:
+        if self.open:
+            packages = self.open
+            if ")" in line.split("#", 1)[0]:
+                self.open = ()
+            return list(_submodules(packages, _imported_names(line)))
+        if match := _FROM_IMPORT.match(line):
+            return self._from(*match.groups())
+        if match := _IMPORT.match(line):
+            modules = [item.split()[0] for item in match.group(1).split(",")]
+            return [p for root in self.roots for m in modules for p in _module_files(root, m)]
+        return []
+
+    def _from(self, dots: str, module: str | None, rest: str) -> list[str]:
+        if dots:
+            base = posixpath.join(self.here, *([".."] * (len(dots) - 1)))
+            roots, found = (base,), [posixpath.join(base, "__init__.py")]
+        elif module:
+            roots, found = self.roots, []
+        else:
+            return []
+        packages = tuple(posixpath.join(r, *module.split(".")) if module else r for r in roots)
+        if module:
+            found.extend(p for r in roots for p in _module_files(r, module))
+        imported = rest.split("#", 1)[0]
+        if "(" in imported and ")" not in imported:
+            self.open = packages
+        return [*found, *_submodules(packages, _imported_names(rest))]
+
+
+def _submodules(packages, names):
+    for package in packages:
+        for name in names:
+            yield posixpath.join(package, name + ".py")
+            yield posixpath.join(package, name, "__init__.py")
 
 
 def _direct_files(repo: Repo, own: str) -> tuple[str, ...]:

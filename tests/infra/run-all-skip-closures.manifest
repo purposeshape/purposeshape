@@ -29,8 +29,9 @@
 #   exemptions in tests/infra/run-all-skip-literals.manifest), the code it
 #   reaches, the paths that code names, present or deleted, the runner's own
 #   closure (the guard's IMPLICIT and the code it reaches) and the member's own
-#   file, plus this row's extras. A statically visible dependency is covered by
-#   construction, so a row never restates one.
+#   file, plus this row's extras. A dependency the computation follows (a path
+#   token, a $SCRIPT_DIR reference, or a Python import form the guard's docstring
+#   lists) is covered by construction, so a row never restates one.
 #
 #   The closure must be COMPLETE: every tracked file whose content could change
 #   the member's PASS/FAIL verdict. This is the exact INVERSE of the soundness
@@ -42,7 +43,8 @@
 # ---------------------------------------------------------------------------
 # EXTRAS NEED TRACE EVIDENCE
 #   The computation cannot see a read through a variable, a git object, a
-#   binary, or a directory sweep in walked code. tests/infra/skip_closure_trace.py
+#   binary, a directory sweep in walked code, or an import through a sys.path
+#   entry the code adds at run time. tests/infra/skip_closure_trace.py
 #   runs the member under strace and prints each tracked read its computed
 #   closure misses; each becomes an extra here (a directory read as its
 #   directory). Adding a row, and NARROWING one (removing or tightening an
