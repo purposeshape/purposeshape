@@ -24,6 +24,8 @@ pub mod client;
 pub mod protocol;
 pub mod wire;
 
+pub use client::{WorkerConfig, WorkerMeshService, WorkerProcess};
+
 /// The version of the topological meshing sequence's output
 /// (`reify_kernel_gmsh::run_mesh_topological`). Raised whenever that output
 /// changes for the same request, so a stored mesh made by an older sequence
@@ -157,7 +159,11 @@ impl fmt::Display for StartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound { tried } => {
-                f.write_str("no mesh worker was found; tried")?;
+                write!(
+                    f,
+                    "no mesh worker was found (set {} to name one); tried",
+                    client::WORKER_ENV
+                )?;
                 for path in tried {
                     write!(f, " {}", path.display())?;
                 }

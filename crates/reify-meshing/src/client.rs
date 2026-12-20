@@ -1,3 +1,481 @@
+//! The client: finds the worker binary, starts workers tied to this
+//! process's life, and asks them to mesh (PRD `docs/prds/fea-on-the-core.md`
+//! 5.2, the meshing plan's C9).
+//!
+//! [`WorkerProcess`] is one worker: its request and reply pipes, and the
+//! write end of its life pipe, which only this process holds. When this
+//! process ends by any route the life pipe reads end-of-file and the worker
+//! ends itself, so no worker outlives reify (PRD §6 invariant 3).
+//! [`WorkerMeshService`] is a pool of up to N of them.
+
+use std::ffi::{CString, OsStr};
+use std::io::{self, Read};
+use std::num::NonZeroUsize;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use crate::protocol::{
+    self, FrameError, HandshakeAnswer, Hello, LIFE_PIPE_FD, PROTOCOL_VERSION, VersionedReply,
+};
+use crate::{StartError, WorkerLoss};
+
+/// The environment variable naming the worker binary, which wins over the
+/// binary beside the running one.
+pub const WORKER_ENV: &str = "REIFY_MESH_WORKER";
+
+/// The worker binary's file name, looked for beside the running binary.
+pub const WORKER_BINARY_NAME: &str = "reify-mesh-worker";
+
+/// How long a started worker has to answer its handshake, which initialises
+/// gmsh. Separate from a request's deadline.
+pub const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How often a wait for a reply wakes to ask whether it was cancelled.
+pub const CANCEL_POLL: Duration = Duration::from_millis(50);
+
+/// How long a dropped worker has to end on its closed life pipe before it is
+/// killed.
+const DROP_GRACE: Duration = Duration::from_secs(5);
+
+/// The worker binary: the one `variable` names when it is set and not empty,
+/// else the one beside `current_exe`. Either must be an executable regular
+/// file; a named worker that is not is reported, never replaced by the
+/// sibling.
+pub fn discover_worker(
+    variable: Option<&OsStr>,
+    current_exe: &Path,
+) -> Result<PathBuf, StartError> {
+    let candidate = match variable {
+        Some(named) if !named.is_empty() => PathBuf::from(named),
+        _ => match current_exe.parent() {
+            Some(dir) => dir.join(WORKER_BINARY_NAME),
+            None => return Err(StartError::NotFound { tried: Vec::new() }),
+        },
+    };
+    if is_executable_file(&candidate) {
+        Ok(candidate)
+    } else {
+        Err(StartError::NotFound {
+            tried: vec![candidate],
+        })
+    }
+}
+
+/// [`discover_worker`] over this process's `REIFY_MESH_WORKER` and its own
+/// binary.
+pub fn discover_worker_from_env() -> Result<PathBuf, StartError> {
+    let variable = std::env::var_os(WORKER_ENV);
+    let current_exe = std::env::current_exe().map_err(|error| StartError::NotFound {
+        tried: vec![PathBuf::from(format!("<the running binary: {error}>"))],
+    })?;
+    discover_worker(variable.as_deref(), &current_exe)
+}
+
+/// A regular file (symlinks followed) that `access(2)` lets this process
+/// execute.
+fn is_executable_file(path: &Path) -> bool {
+    if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        return false;
+    }
+    let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `c_path` is a valid NUL-terminated string that outlives the call.
+    unsafe { libc::access(c_path.as_ptr(), libc::X_OK) == 0 }
+}
+
+/// A pipe whose two ends are close-on-exec, so no child inherits either
+/// unless it is placed for that child alone.
+fn cloexec_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [0; 2];
+    // SAFETY: `fds` is a valid two-element array for pipe2 to fill.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: pipe2 succeeded, so both descriptors are open and owned by no
+    // one else.
+    Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
+}
+
+/// Places `read_end` on [`LIFE_PIPE_FD`] in the child, open across exec. Run
+/// between fork and exec, so it calls async-signal-safe functions only.
+fn place_life_pipe(read_end: i32) -> io::Result<()> {
+    // SAFETY: dup2 and fcntl are async-signal-safe and touch only the
+    // child's descriptor table.
+    let placed = unsafe {
+        if read_end == LIFE_PIPE_FD {
+            // dup2 onto itself would keep close-on-exec; clear it instead.
+            libc::fcntl(read_end, libc::F_SETFD, 0)
+        } else {
+            // dup2's new descriptor is not close-on-exec.
+            libc::dup2(read_end, LIFE_PIPE_FD)
+        }
+    };
+    if placed == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// How a worker was lost while a reply was awaited.
+enum Lost {
+    /// The reply pipe ended, or the request pipe refused a write: the worker
+    /// is gone, and its exit status says why.
+    EndOfStream,
+    /// No whole reply within this deadline.
+    Deadline(Duration),
+    Cancelled,
+    /// The reply could not be read as a frame.
+    Garbled(String),
+}
+
+/// The worker's exit status as a loss.
+fn loss_of(status: ExitStatus) -> WorkerLoss {
+    match (status.signal(), status.code()) {
+        (Some(signal), _) => WorkerLoss::Signalled { signal },
+        (None, Some(code)) => WorkerLoss::Exited { code },
+        (None, None) => WorkerLoss::Garbled {
+            reason: format!("the worker ended with an unreadable status {status}"),
+        },
+    }
+}
+
+/// Waits up to `timeout` (at least a millisecond) for `fd` to be readable or
+/// hung up. `false` on a timeout or an interrupted wait.
+fn poll_readable(fd: &impl AsRawFd, timeout: Duration) -> io::Result<bool> {
+    let mut pollfd = libc::pollfd {
+        fd: fd.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let millis = i32::try_from(timeout.as_millis())
+        .unwrap_or(i32::MAX)
+        .max(1);
+    // SAFETY: `pollfd` is one valid pollfd for the duration of the call.
+    match unsafe { libc::poll(&mut pollfd, 1, millis) } {
+        -1 => {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                Ok(false)
+            } else {
+                Err(error)
+            }
+        }
+        ready => Ok(ready > 0),
+    }
+}
+
+/// One worker process.
+pub struct WorkerProcess {
+    program: PathBuf,
+    child: Child,
+    requests: Option<ChildStdin>,
+    replies: ChildStdout,
+    /// The write end of the worker's life pipe; only this process holds it.
+    life: Option<OwnedFd>,
+    gmsh_version: String,
+    fault_injection: bool,
+    /// Set once the worker is lost; every later call answers it.
+    lost: Option<WorkerLoss>,
+}
+
+impl WorkerProcess {
+    /// Starts `program` with its life pipe on [`LIFE_PIPE_FD`] and completes
+    /// the handshake: the worker is ready to serve when this returns.
+    pub fn spawn(program: &Path) -> Result<Self, StartError> {
+        let spawn_error = |error: io::Error| StartError::Spawn {
+            program: program.to_path_buf(),
+            reason: error.to_string(),
+        };
+        let (life_read, life_write) = cloexec_pipe().map_err(spawn_error)?;
+        let read_end = life_read.as_raw_fd();
+        let mut command = Command::new(program);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        // SAFETY: the closure calls async-signal-safe functions only.
+        unsafe {
+            command.pre_exec(move || place_life_pipe(read_end));
+        }
+        let mut child = command.spawn().map_err(spawn_error)?;
+        // The child holds its own read end now; this process keeps only the
+        // write end.
+        drop(life_read);
+        let requests = child.stdin.take().expect("stdin was piped");
+        let replies = child.stdout.take().expect("stdout was piped");
+        let mut worker = Self {
+            program: program.to_path_buf(),
+            child,
+            requests: Some(requests),
+            replies,
+            life: Some(life_write),
+            gmsh_version: String::new(),
+            fault_injection: false,
+            lost: None,
+        };
+        worker.handshake()?;
+        Ok(worker)
+    }
+
+    fn handshake(&mut self) -> Result<(), StartError> {
+        let program = self.program.clone();
+        let failed = |loss: WorkerLoss| StartError::Handshake {
+            program: program.clone(),
+            loss: Box::new(loss),
+        };
+        let hello = Hello {
+            protocol_version: PROTOCOL_VERSION,
+        };
+        let payload = self
+            .exchange(&hello, HANDSHAKE_DEADLINE, &|| false)
+            .map_err(&failed)?;
+        let reply = match protocol::decode_handshake_reply(&payload) {
+            Ok(VersionedReply::Current(reply)) => reply,
+            Ok(VersionedReply::Other { protocol_version }) => {
+                return Err(StartError::ProtocolMismatch {
+                    ours: PROTOCOL_VERSION,
+                    theirs: protocol_version,
+                });
+            }
+            Err(error) => return Err(failed(self.lose(garbled(error)))),
+        };
+        match reply.answer {
+            HandshakeAnswer::Ready {
+                gmsh_version,
+                fault_injection,
+            } => {
+                self.gmsh_version = gmsh_version;
+                self.fault_injection = fault_injection;
+                Ok(())
+            }
+            HandshakeAnswer::Unavailable { reason } => Err(StartError::GmshUnavailable { reason }),
+        }
+    }
+
+    /// The worker's process id.
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// The program this worker runs.
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
+    /// The gmsh version the worker reported at its handshake.
+    pub fn gmsh_version(&self) -> &str {
+        &self.gmsh_version
+    }
+
+    /// Whether the worker honours a request's fault and answers probes.
+    pub fn fault_injection(&self) -> bool {
+        self.fault_injection
+    }
+
+    /// Sends one frame and waits up to `deadline` for one reply frame's
+    /// payload. Any other outcome loses the worker.
+    fn exchange<T: serde::Serialize>(
+        &mut self,
+        frame: &T,
+        deadline: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>, WorkerLoss> {
+        if let Some(loss) = &self.lost {
+            return Err(loss.clone());
+        }
+        let started = Instant::now();
+        let sent = match self.requests.as_mut() {
+            Some(requests) => protocol::write_frame(requests, frame),
+            None => Err(FrameError::EndOfStream),
+        };
+        if sent.is_err() {
+            return Err(self.lose(Lost::EndOfStream));
+        }
+        self.wait_for_reply(started, deadline, cancelled)
+            .map_err(|lost| self.lose(lost))
+    }
+
+    /// Reads exactly one frame from the reply pipe, waking at least every
+    /// [`CANCEL_POLL`] to ask `cancelled`, until `deadline` has passed since
+    /// `started`. The deadline bounds the whole frame, not only its first
+    /// byte.
+    fn wait_for_reply(
+        &mut self,
+        started: Instant,
+        deadline: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>, Lost> {
+        const PREFIX: usize = 4;
+        let mut frame: Vec<u8> = Vec::new();
+        let mut expected = PREFIX;
+        let mut have_len = false;
+        loop {
+            if frame.len() == expected {
+                if have_len {
+                    return Ok(frame.split_off(PREFIX));
+                }
+                let prefix: [u8; PREFIX] = frame[..].try_into().expect("a whole prefix");
+                expected = PREFIX + protocol::payload_len(prefix).map_err(garbled)?;
+                have_len = true;
+                continue;
+            }
+            let remaining = deadline.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err(Lost::Deadline(deadline));
+            }
+            let readable = poll_readable(&self.replies, remaining.min(CANCEL_POLL))
+                .map_err(|error| garbled(format!("waiting for the reply failed: {error}")))?;
+            if cancelled() {
+                return Err(Lost::Cancelled);
+            }
+            if readable {
+                self.read_into(&mut frame, expected)?;
+            }
+        }
+    }
+
+    /// Reads what is ready of the frame into `frame`, up to `expected` bytes
+    /// in all. Called only when the reply pipe is readable, so it does not
+    /// block.
+    fn read_into(&mut self, frame: &mut Vec<u8>, expected: usize) -> Result<(), Lost> {
+        let mut chunk = vec![0; (expected - frame.len()).min(1 << 16)];
+        match self.replies.read(&mut chunk) {
+            Ok(0) => Err(Lost::EndOfStream),
+            Ok(read) => {
+                frame.extend_from_slice(&chunk[..read]);
+                Ok(())
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(()),
+            Err(error) => Err(garbled(format!("reading the reply failed: {error}"))),
+        }
+    }
+
+    /// Ends the worker, reaps it, and records the loss every later call
+    /// answers.
+    fn lose(&mut self, lost: Lost) -> WorkerLoss {
+        // Killed in every case, so a worker that closed its reply pipe but
+        // lives on cannot block the wait. A worker that already ended keeps
+        // its own status.
+        let _ = self.child.kill();
+        let status = self.child.wait();
+        let loss = match lost {
+            Lost::Deadline(after) => WorkerLoss::Deadline { after },
+            Lost::Cancelled => WorkerLoss::Cancelled,
+            Lost::Garbled(reason) => WorkerLoss::Garbled { reason },
+            Lost::EndOfStream => match status {
+                Ok(status) => loss_of(status),
+                Err(error) => WorkerLoss::Garbled {
+                    reason: format!("the worker could not be reaped: {error}"),
+                },
+            },
+        };
+        self.requests = None;
+        self.life = None;
+        self.lost = Some(loss.clone());
+        loss
+    }
+}
+
+fn garbled(reason: impl ToString) -> Lost {
+    Lost::Garbled(reason.to_string())
+}
+
+impl Drop for WorkerProcess {
+    /// Closes the request pipe and the life pipe, on which the worker ends
+    /// itself, and reaps it; a worker still running after [`DROP_GRACE`] is
+    /// killed. The worker is reaped before this returns.
+    fn drop(&mut self) {
+        if self.lost.is_some() {
+            return;
+        }
+        self.requests = None;
+        self.life = None;
+        let closed = Instant::now();
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) if closed.elapsed() < DROP_GRACE => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                _ => {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// A pool of workers running one program.
+#[derive(Debug, Clone)]
+pub struct WorkerConfig {
+    /// The worker binary (see [`discover_worker`]).
+    pub program: PathBuf,
+    /// At most this many workers run at once.
+    pub workers: NonZeroUsize,
+    /// How long a request may wait for its reply before its worker is
+    /// killed.
+    pub deadline: Duration,
+}
+
+/// The meshing service over a pool of worker processes: up to
+/// [`WorkerConfig::workers`] of them, started as requests need them, one
+/// request in flight on each. A lost worker is discarded and the next request
+/// starts a fresh one (the meshing plan's C9).
+pub struct WorkerMeshService {
+    config: WorkerConfig,
+    gmsh_version: String,
+    fault_injection: bool,
+    pool: Mutex<Pool>,
+}
+
+/// The workers not serving a request, and how many workers are alive.
+struct Pool {
+    idle: Vec<WorkerProcess>,
+    live: usize,
+}
+
+impl WorkerMeshService {
+    /// Starts the first worker, so a program that cannot start or a gmsh
+    /// that cannot initialise is reported here, and records the gmsh version
+    /// it reports.
+    pub fn start(config: WorkerConfig) -> Result<Self, StartError> {
+        let first = WorkerProcess::spawn(&config.program)?;
+        Ok(Self {
+            gmsh_version: first.gmsh_version().to_string(),
+            fault_injection: first.fault_injection(),
+            pool: Mutex::new(Pool {
+                idle: vec![first],
+                live: 1,
+            }),
+            config,
+        })
+    }
+
+    /// The gmsh version every worker of this service reports.
+    pub fn gmsh_version(&self) -> &str {
+        &self.gmsh_version
+    }
+
+    /// Whether this service's workers honour a request's fault.
+    pub fn fault_injection(&self) -> bool {
+        self.fault_injection
+    }
+
+    /// The pool's configuration.
+    pub fn config(&self) -> &WorkerConfig {
+        &self.config
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;

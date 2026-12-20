@@ -14,18 +14,21 @@ fn a_program_that_does_not_exist_cannot_start() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let program = dir.path().join("no-such-worker");
 
-    let started = WorkerMeshService::start(common::config(
-        program.clone(),
-        1,
-        Duration::from_secs(60),
-    ));
+    let started =
+        WorkerMeshService::start(common::config(program.clone(), 1, Duration::from_secs(60)));
     match started.err() {
         Some(StartError::Spawn { program: named, .. }) => assert_eq!(named, program),
-        other => panic!("expected a spawn failure naming {}, got {other:?}", program.display()),
+        other => panic!(
+            "expected a spawn failure naming {}, got {other:?}",
+            program.display()
+        ),
     }
 
     match WorkerProcess::spawn(&program).err() {
         Some(StartError::Spawn { program: named, .. }) => assert_eq!(named, program),
-        other => panic!("expected a spawn failure naming {}, got {other:?}", program.display()),
+        other => panic!(
+            "expected a spawn failure naming {}, got {other:?}",
+            program.display()
+        ),
     }
 }
