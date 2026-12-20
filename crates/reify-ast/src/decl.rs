@@ -2672,6 +2672,78 @@ mod assignment_names_tests {
 }
 
 #[cfg(test)]
+mod element_structure_name_tests {
+    use super::member_test_fixtures::{sub_with_body, sub_with_keyed_members};
+    use super::{SubDecl, TypeExpr, TypeExprKind};
+    use reify_core::SourceSpan;
+
+    fn type_arg(kind: TypeExprKind) -> TypeExpr {
+        TypeExpr {
+            kind,
+            span: SourceSpan::new(0, 1),
+        }
+    }
+
+    fn named(name: &str) -> TypeExpr {
+        type_arg(TypeExprKind::Named {
+            name: name.into(),
+            type_args: vec![],
+        })
+    }
+
+    #[test]
+    fn a_keyed_sub_yields_its_element_structure_from_the_first_type_argument() {
+        let sub = SubDecl {
+            structure_name: "Keyed".to_string(),
+            type_args: vec![named("Vent")],
+            ..sub_with_keyed_members("vents", vec![("a", vec![])])
+        };
+        assert_eq!(sub.element_structure_name(), "Vent");
+    }
+
+    #[test]
+    fn a_non_keyed_sub_with_a_named_type_argument_yields_its_structure_name() {
+        let sub = SubDecl {
+            structure_name: "Wrapper".to_string(),
+            type_args: vec![named("C")],
+            ..sub_with_body("w", None)
+        };
+        assert_eq!(sub.element_structure_name(), "Wrapper");
+    }
+
+    #[test]
+    fn a_keyed_sub_whose_first_type_argument_is_not_named_yields_its_structure_name() {
+        let sub = SubDecl {
+            structure_name: "Keyed".to_string(),
+            type_args: vec![type_arg(TypeExprKind::IntegerLiteral(2))],
+            ..sub_with_keyed_members("vents", vec![("a", vec![])])
+        };
+        assert_eq!(sub.element_structure_name(), "Keyed");
+    }
+
+    #[test]
+    fn a_plain_sub_yields_its_structure_name() {
+        let sub = SubDecl {
+            structure_name: "Later".to_string(),
+            ..sub_with_body("l", None)
+        };
+        assert_eq!(sub.element_structure_name(), "Later");
+    }
+
+    #[test]
+    fn a_collection_sub_yields_its_element_structure_name() {
+        // `lower_sub` gives `sub bolts: List<Bolt>` `structure_name: "Bolt"`
+        // and `is_collection: true`.
+        let sub = SubDecl {
+            structure_name: "Bolt".to_string(),
+            is_collection: true,
+            ..sub_with_body("bolts", None)
+        };
+        assert_eq!(sub.element_structure_name(), "Bolt");
+    }
+}
+
+#[cfg(test)]
 mod find_param_default_span_tests {
     use super::member_test_fixtures::*;
     use super::{find_param_default_expr, find_param_default_span};
