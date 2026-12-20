@@ -2423,7 +2423,10 @@ pub enum DiagnosticCode {
     /// (see `docs/prds/v0_6/tolerance-stackup-analysis.md` §4.4).
     StackupBadSamples,
     /// Origin: `crates/reify-expr/src/lib.rs` (`eval_solve_load_cases` emission
-    /// site).
+    /// site), and reify-eval's multi-case sweep
+    /// (`crates/reify-eval/src/compute_targets/load_cases.rs`,
+    /// `run_load_cases`), which emits it, in its own target's wording, for
+    /// every multi-case compute target.
     ///
     /// Emitted as `Severity::Error` when `solve_load_cases` receives an empty
     /// `cases` list (`[]`). Multi-load-case analysis requires at least one

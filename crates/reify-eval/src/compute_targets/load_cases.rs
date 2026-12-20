@@ -7,11 +7,12 @@
 
 use std::collections::BTreeMap;
 
-use reify_core::Diagnostic;
+use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 use reify_ir::Value;
 use reify_ir::honored_set::HonoredSetDeclaration;
 
-use super::stdlib_inputs::check_honored_set;
+pub(super) use super::stdlib_inputs::LoadCaseParts;
+use super::stdlib_inputs::{NamedLoadCase, check_honored_set, decode_load_cases};
 use crate::{
     CancellationHandle, ComputeFn, ComputeOutcome, RealizationReadHandle, StructuredComputeDetail,
 };
@@ -28,23 +29,21 @@ pub(super) struct LoadCaseSweep {
     pub(super) load_case_honored_set: &'static HonoredSetDeclaration,
 }
 
-/// The fields of one `LoadCase` that its single-case inputs are built from.
-pub(super) struct LoadCaseParts {
-    pub(super) loads: Value,
-    pub(super) supports: Value,
-    /// `Some(x)` iff the case's `options` field is `Option(Some(x))`.
-    pub(super) options_override: Option<Value>,
-}
-
 /// Solves every case of `cases_val` with `sweep.solve_case`, in order, each on
 /// the inputs `per_case_inputs` builds from it and on the shared
 /// `realization_inputs`. Every sub-solve is cold: cross-case warm-state reuse
 /// is task 4152.
 ///
+/// `cases_val` and each case decode through the shared input-decode layer
+/// (`stdlib_inputs`), so a decode fault reports its own code and an
+/// unresolved (`Undef`) input fails quietly. An empty list fails coded
+/// `MultiLoadEmptyCases`.
+///
 /// Before a case solves, it is checked against
 /// `sweep.load_case_honored_set`: a not-applicable param set off its default
 /// warns, and an ignored one so set fails the sweep at that case. Either
-/// diagnostic names the case it was raised for.
+/// diagnostic, and a decode fault in the case's fields after its name, names
+/// the case it was raised for.
 ///
 /// `pre_sweep_diagnostics` were raised before the sweep; every outcome it
 /// reaches carries them first.
@@ -66,22 +65,34 @@ pub(super) fn run_load_cases(
         diagnostics: pre_sweep_diagnostics,
         ..CaseResults::default()
     };
-    let cases = match non_empty_cases(sweep, cases_val) {
+    let cases = match decode_load_cases(cases_val) {
         Ok(cases) => cases,
-        Err(diagnostic) => return results.failed(vec![diagnostic], vec![]),
+        Err(err) => return results.failed(err.to_diagnostic(sweep.label), vec![]),
     };
+    if cases.is_empty() {
+        let empty = Diagnostic::error(sweep.empty_cases_message)
+            .with_code(DiagnosticCode::MultiLoadEmptyCases);
+        return results.failed([empty], vec![]);
+    }
     for case_val in cases {
         if cancellation.is_cancelled() {
             return ComputeOutcome::Cancelled;
         }
-        let (name, parts) = match parse_load_case(sweep.label, case_val) {
-            Ok(parsed) => parsed,
-            Err(diagnostic) => return results.failed(vec![diagnostic], vec![]),
+        let case = match NamedLoadCase::decode(case_val) {
+            Ok(case) => case,
+            Err(err) => return results.failed(err.to_diagnostic(sweep.label), vec![]),
+        };
+        let parts = match case.parts() {
+            Ok(parts) => parts,
+            Err(err) => {
+                let diagnostics = in_case(&case, err.to_diagnostic(sweep.label));
+                return results.failed(diagnostics, vec![]);
+            }
         };
         match check_honored_set(case_val, sweep.load_case_honored_set) {
-            Ok(warnings) => results.warn(in_case(&name, warnings)),
+            Ok(warnings) => results.warn(in_case(&case, warnings)),
             Err(err) => {
-                let diagnostics = in_case(&name, err.to_diagnostic(sweep.label));
+                let diagnostics = in_case(&case, err.to_diagnostic(sweep.label));
                 return results.failed(diagnostics, vec![]);
             }
         }
@@ -99,7 +110,13 @@ pub(super) fn run_load_cases(
                 cost_per_byte: _,
                 diagnostics,
                 structured_detail,
-            } => results.record(sweep.label, name, result, diagnostics, structured_detail),
+            } => results.record(
+                sweep.label,
+                case.name.to_string(),
+                result,
+                diagnostics,
+                structured_detail,
+            ),
             ComputeOutcome::Cancelled => return ComputeOutcome::Cancelled,
             ComputeOutcome::Failed {
                 diagnostics,
@@ -112,68 +129,25 @@ pub(super) fn run_load_cases(
     results.completed()
 }
 
-fn non_empty_cases<'a>(
-    sweep: &LoadCaseSweep,
-    cases_val: &'a Value,
-) -> Result<&'a [Value], Diagnostic> {
-    match cases_val {
-        Value::List(cases) if cases.is_empty() => Err(Diagnostic::error(sweep.empty_cases_message)),
-        Value::List(cases) => Ok(cases),
-        other => Err(Diagnostic::error(format!(
-            "{}: cases argument must be Value::List, got {:?}",
-            sweep.label,
-            std::mem::discriminant(other)
-        ))),
-    }
-}
-
-/// `diagnostics` located in the `LoadCase` named `name`: each keeps its code,
-/// severity and wording, and its message gains ` (in LoadCase "<name>")` at
-/// the end, so the shared honored-set wording still opens it.
-fn in_case(name: &str, diagnostics: impl IntoIterator<Item = Diagnostic>) -> Vec<Diagnostic> {
+/// `diagnostics` located in `case`: each keeps its code, severity and
+/// wording, its message gains ` (in LoadCase "<name>")` at the end, so the
+/// shared wording still opens it, and, when the case carries the span it was
+/// built at, a label there names the case.
+fn in_case(
+    case: &NamedLoadCase<'_>,
+    diagnostics: impl IntoIterator<Item = Diagnostic>,
+) -> Vec<Diagnostic> {
+    let located = format!("in LoadCase \"{}\"", case.name);
     diagnostics
         .into_iter()
         .map(|mut diagnostic| {
-            diagnostic.message = format!("{} (in LoadCase \"{name}\")", diagnostic.message);
-            diagnostic
+            diagnostic.message = format!("{} ({located})", diagnostic.message);
+            match case.span {
+                Some(span) => diagnostic.with_label(DiagnosticLabel::new(span, located.clone())),
+                None => diagnostic,
+            }
         })
         .collect()
-}
-
-/// The `name` and [`LoadCaseParts`] of one `LoadCase` value.
-fn parse_load_case(label: &str, case_val: &Value) -> Result<(String, LoadCaseParts), Diagnostic> {
-    let Value::StructureInstance(data) = case_val else {
-        return Err(Diagnostic::error(format!(
-            "{label}: each case must be a LoadCase Value::StructureInstance, got {:?}",
-            std::mem::discriminant(case_val)
-        )));
-    };
-    let field = |field_name: &str| data.fields.get(&field_name.to_string());
-    let name = match field("name") {
-        Some(Value::String(name)) => name.clone(),
-        other => {
-            return Err(Diagnostic::error(format!(
-                "{label}: LoadCase.name must be Value::String, got {:?}",
-                other.map(std::mem::discriminant)
-            )));
-        }
-    };
-    let required = |field_name: &str| {
-        field(field_name).cloned().ok_or_else(|| {
-            Diagnostic::error(format!(
-                "{label}: LoadCase \"{name}\" is missing the \"{field_name}\" field"
-            ))
-        })
-    };
-    let parts = LoadCaseParts {
-        loads: required("loads")?,
-        supports: required("supports")?,
-        options_override: match field("options") {
-            Some(Value::Option(Some(options))) => Some((**options).clone()),
-            _ => None,
-        },
-    };
-    Ok((name, parts))
 }
 
 /// What the cases solved so far have produced.
@@ -212,9 +186,11 @@ impl CaseResults {
         }
     }
 
+    /// The `Failed` outcome carrying what was accumulated, then
+    /// `diagnostics` (none for a quiet failure) and `structured_detail`.
     fn failed(
         mut self,
-        diagnostics: Vec<Diagnostic>,
+        diagnostics: impl IntoIterator<Item = Diagnostic>,
         structured_detail: Vec<StructuredComputeDetail>,
     ) -> ComputeOutcome {
         self.diagnostics.extend(diagnostics);
