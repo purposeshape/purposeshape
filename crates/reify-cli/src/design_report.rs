@@ -8,7 +8,8 @@
 use std::collections::BTreeMap;
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity, ValueCellId};
-use reify_ir::UndefCause;
+use reify_eval::ConstraintCheckEntry;
+use reify_ir::{IndeterminateReason, Satisfaction, UndefCause};
 use serde_json::{Value as Json, json};
 
 use crate::constraint_report::format_undef_cause;
@@ -29,12 +30,19 @@ pub(crate) struct DesignReport {
     pub(crate) diagnostic_counts: DiagnosticCounts,
     /// The undef cells `reify eval` explains, in its (Display-sorted) order.
     pub(crate) undef_cells: Vec<UndefCell>,
+    /// The constraint graph re-checked against the evaluated (and, for a
+    /// geometry module, realized) values; [`to_json`](Self::to_json) renders
+    /// it in [`sort_constraints`] order.
+    pub(crate) constraints: Vec<ConstraintCheckEntry>,
 }
 
 impl DesignReport {
     /// The report as one JSON object.
     pub(crate) fn to_json(&self) -> Json {
         let undef_cells: Vec<Json> = self.undef_cells.iter().map(UndefCell::to_json).collect();
+        let mut constraints = self.constraints.clone();
+        sort_constraints(&mut constraints);
+        let constraints: Vec<Json> = constraints.iter().map(constraint_json).collect();
         json!({
             "schema": SCHEMA_ID,
             "entry_module": self.entry_module,
@@ -43,7 +51,7 @@ impl DesignReport {
             "bodies": [],
             "census": [],
             "undef_cells": undef_cells,
-            "constraints": [],
+            "constraints": constraints,
             "diagnostic_counts": self.diagnostic_counts.to_json(),
         })
     }
@@ -84,6 +92,37 @@ pub(crate) fn undef_cause_json(cause: &UndefCause) -> Json {
         "kind": kind,
         "cell": cell.map(ToString::to_string),
         "text": format_undef_cause(cause),
+    })
+}
+
+/// Order constraint entries by `(entity, index)`, the index compared as a
+/// number, so `#constraint[2]` precedes `#constraint[10]`.
+pub(crate) fn sort_constraints(entries: &mut [ConstraintCheckEntry]) {
+    entries.sort_by(|a, b| (&a.id.entity, a.id.index).cmp(&(&b.id.entity, b.id.index)));
+}
+
+/// One constraint verdict as `{id, label, status, reason, reason_class}`:
+/// `reason` is the [`IndeterminateReason`]'s Display (null on a definite
+/// verdict) and `reason_class` its `transient` / `structural` variant.
+pub(crate) fn constraint_json(entry: &ConstraintCheckEntry) -> Json {
+    let status = match entry.satisfaction {
+        Satisfaction::Satisfied => "satisfied",
+        Satisfaction::Violated => "violated",
+        Satisfaction::Indeterminate => "indeterminate",
+    };
+    let reason_class = entry
+        .indeterminate_reason
+        .as_ref()
+        .map(|reason| match reason {
+            IndeterminateReason::Transient(_) => "transient",
+            IndeterminateReason::Structural(_) => "structural",
+        });
+    json!({
+        "id": entry.id.to_string(),
+        "label": entry.label,
+        "status": status,
+        "reason": entry.indeterminate_reason.as_ref().map(ToString::to_string),
+        "reason_class": reason_class,
     })
 }
 

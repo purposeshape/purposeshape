@@ -86,7 +86,9 @@ pub(crate) fn cmd_eval(args: &[String]) -> ExitCode {
     match options.report {
         None => emit_text(&front_end, options.explain_undef),
         Some(ReportFormat::Json) => {
-            emit_report(&front_end, &compiled_program, options.explain_undef)
+            if let Err(code) = emit_report(&front_end, &compiled_program, options.explain_undef) {
+                return code;
+            }
         }
     }
 
@@ -298,8 +300,13 @@ fn print_diagnostics(diagnostics: &[Diagnostic]) {
 
 /// The report output: the diagnostics to stderr exactly as the plain output
 /// prints them, and the design-health manifest to stdout in place of the value
-/// cells and undef notes.
-fn emit_report(front_end: &FrontEnd, program: &CompiledProgram, explain_undef: bool) {
+/// cells and undef notes. A constraint re-check the engine refuses prints its
+/// error and no report.
+fn emit_report(
+    front_end: &FrontEnd,
+    program: &CompiledProgram,
+    explain_undef: bool,
+) -> Result<(), ExitCode> {
     print_diagnostics(&front_end.diagnostics);
     // Traced before any later engine call in this path.
     let undef_cells = selected_undef_cells(front_end, explain_undef)
@@ -309,14 +316,30 @@ fn emit_report(front_end: &FrontEnd, program: &CompiledProgram, explain_undef: b
             cell,
         })
         .collect();
+    // The snapshot's constraint graph re-checked against the front end's values
+    // (realize_for_check's, for a geometry module). The verdict diagnostics it
+    // returns are dropped: plain `reify eval` never prints them, and
+    // `diagnostic_counts` counts what it prints.
+    let constraints = match front_end
+        .engine
+        .check_constraints_with_values(&front_end.values)
+    {
+        Ok((constraints, _verdict_diagnostics)) => constraints,
+        Err(e) => {
+            eprintln!("Error: constraint check failed: {e}");
+            return Err(ExitCode::FAILURE);
+        }
+    };
     let report = DesignReport {
         entry_module: program.entry().path.to_dotted(),
         realized: front_end.realized,
         kernel: front_end.engine.default_kernel_name().map(str::to_owned),
         diagnostic_counts: DiagnosticCounts::of(&front_end.diagnostics),
         undef_cells,
+        constraints,
     };
     let document = serde_json::to_string_pretty(&report.to_json())
         .expect("a serde_json::Value always serializes");
     println!("{document}");
+    Ok(())
 }
