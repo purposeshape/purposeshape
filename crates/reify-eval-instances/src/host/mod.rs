@@ -66,7 +66,7 @@ pub struct Loaded {
 /// settings, say, which a kind registered from outside this crate reads
 /// through a `Binding::Input` of a declaration it builds (PRD
 /// solve-on-the-core 5.1).
-// G-allow: the host's interface; reify-eval-solve's bodies read such inputs, and the corpus runner loads them
+// G-allow: the host's interface; reify-eval-solve's bodies read such inputs (#11840), and the corpus runner loads them
 #[derive(Debug, Clone, Default)]
 pub struct SnapshotInputs {
     inputs: load::Inputs,
@@ -74,7 +74,7 @@ pub struct SnapshotInputs {
 
 impl SnapshotInputs {
     /// None.
-    // G-allow: the host's interface; reify-eval-solve's bodies read such inputs, and the corpus runner loads them
+    // G-allow: the host's interface; reify-eval-solve's bodies read such inputs (#11840), and the corpus runner loads them
     pub fn new() -> Self {
         Self::default()
     }
@@ -84,7 +84,7 @@ impl SnapshotInputs {
     /// # Panics
     ///
     /// If `key` is already set, naming it.
-    // G-allow: the host's interface; reify-eval-solve's bodies read such inputs, and the corpus runner loads them
+    // G-allow: the host's interface; reify-eval-solve's bodies read such inputs (#11840), and the corpus runner loads them
     pub fn with(mut self, key: InputKey, input: Input) -> Self {
         load::insert_once(&mut self.inputs, key, input);
         self
@@ -134,7 +134,7 @@ impl Host {
 
     /// A host in plain mode whose core also evaluates the kinds, and holds
     /// the resources, of `registration`.
-    // G-allow: reify-eval-solve's kinds are registered through it
+    // G-allow: reify-eval-solve's kinds are registered through it (#11840)
     pub fn with_registration(registration: Registration) -> Self {
         Self {
             on_core: OnCore::with_registration(registration),
@@ -143,7 +143,7 @@ impl Host {
 
     /// A host in the debug mode `debugging` sets, whose core also evaluates
     /// the kinds, and holds the resources, of `registration`.
-    // G-allow: the corpus runner builds its hosts with reify-eval-solve's kinds, each in the debug mode
+    // G-allow: the corpus runner builds its hosts with reify-eval-solve's kinds (#11840), each in the debug mode
     pub fn debugging_with(registration: Registration) -> Self {
         Self {
             on_core: OnCore::debugging_with(registration),
@@ -187,7 +187,7 @@ impl Host {
     /// # Panics
     ///
     /// If a key of `inputs` is one the program sets, naming it.
-    // G-allow: the host's interface; reify-eval-solve's bodies read such inputs, and the corpus runner loads them
+    // G-allow: the host's interface; reify-eval-solve's bodies read such inputs (#11840), and the corpus runner loads them
     pub fn load_with_inputs(
         &mut self,
         definitions: &DefinitionList,

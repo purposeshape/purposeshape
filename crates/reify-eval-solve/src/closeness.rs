@@ -252,7 +252,11 @@ mod tests {
             compared(Comparing::Ne, mm(1.0), mm(2.0)),
             bound(),
         ] {
-            assert_eq!(of(std::slice::from_ref(&unreached)), of(&[]), "{unreached:?}");
+            assert_eq!(
+                of(std::slice::from_ref(&unreached)),
+                of(&[]),
+                "{unreached:?}"
+            );
         }
     }
 }

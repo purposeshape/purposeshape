@@ -429,30 +429,40 @@ fn scenario_k1() {
     );
 }
 
+/// A K4 model: its source, the two values of `{note}` and of `{bound}`,
+/// its root and its unknown.
+struct K4Model {
+    source: &'static str,
+    notes: [&'static str; 2],
+    bounds: [&'static str; 2],
+    root: &'static str,
+    unknown: &'static str,
+}
+
 /// K4's models, each with its root and its unknown, of which one listed
 /// value fits. `{note}` is a literal no solve reads and `{bound}` one the
 /// solve reads, each edited from its first value to its second, which
 /// leaves the same value fitting. No solve is nested in either: `Beam` has
 /// no unknown of its own.
-const K4_MODELS: [(&str, [&str; 2], [&str; 2], &str, &str); 2] = [
-    (
-        "structure def S { param t : Length = auto   constraint t >= {bound}   constraint t <= \
-         9mm   let note : Length = {note} }\n",
-        ["1mm", "2mm"],
-        ["3mm", "4mm"],
-        "S",
-        "S.t",
-    ),
-    (
-        "structure def Beam { param len : Length   constraint len <= {bound}   let label : Length \
-         = {note} }\n\
-         structure def Asm { let u : Length = auto   constraint u >= 10mm   constraint u <= \
-         15mm   sub b : Beam { len = u } }\n",
-        ["1mm", "2mm"],
-        ["30mm", "31mm"],
-        "Asm",
-        "Asm.u",
-    ),
+const K4_MODELS: [K4Model; 2] = [
+    K4Model {
+        source: "structure def S { param t : Length = auto   constraint t >= {bound}   \
+                 constraint t <= 9mm   let note : Length = {note} }\n",
+        notes: ["1mm", "2mm"],
+        bounds: ["3mm", "4mm"],
+        root: "S",
+        unknown: "S.t",
+    },
+    K4Model {
+        source: "structure def Beam { param len : Length   constraint len <= {bound}   \
+                 let label : Length = {note} }\n\
+                 structure def Asm { let u : Length = auto   constraint u >= 10mm   \
+                 constraint u <= 15mm   sub b : Beam { len = u } }\n",
+        notes: ["1mm", "2mm"],
+        bounds: ["30mm", "31mm"],
+        root: "Asm",
+        unknown: "Asm.u",
+    },
 ];
 
 /// A K4 model's source, with `note` and `bound` written in.
@@ -467,7 +477,14 @@ fn k4_source(model: &str, note: &str, bound: &str) -> DefinitionList {
 #[test]
 fn scenario_k4() {
     let lists = [mm(2.0), mm(5.0), mm(12.0), mm(20.0), mm(40.0)];
-    for (model, [note, edited_note], [bound, edited_bound], root, unknown) in K4_MODELS {
+    for K4Model {
+        source: model,
+        notes: [note, edited_note],
+        bounds: [bound, edited_bound],
+        root,
+        unknown,
+    } in K4_MODELS
+    {
         let candidates = reference(&[(unknown, &lists)]);
         let (mut host, kinds) = Solver::SolveCrate.host_and_kinds();
         let roots = [in_entry(root)];
@@ -511,43 +528,47 @@ fn scenario_k4() {
     }
 }
 
+/// A K7 model: its source, its root, its candidates, its unknowns and the
+/// verdicts of its counting constraints.
+struct K7Model {
+    source: &'static str,
+    root: &'static str,
+    candidates: Candidates,
+    unknowns: Vec<&'static str>,
+    verdicts: Vec<&'static str>,
+}
+
 /// K7's models, each with its root, candidates, unknowns and the verdicts
 /// of its counting constraints. Every constraint of every instance counts
 /// for an unknown that is decided, so the last trial reads every verdict
 /// the summary reads.
-fn k7_models() -> Vec<(
-    &'static str,
-    &'static str,
-    Candidates,
-    Vec<&'static str>,
-    Vec<&'static str>,
-)> {
+fn k7_models() -> Vec<K7Model> {
     vec![
-        (
-            "structure def S { param t : Length = auto   constraint t >= 3mm   constraint t <= \
-             9mm }\n",
-            "S",
-            reference(&[("S.t", &[mm(2.0), mm(5.0), mm(12.0)])]),
-            vec!["S.t"],
-            vec!["S/constraint[0]", "S/constraint[1]"],
-        ),
-        (
-            "structure def Beam { param len : Length   constraint len <= 30mm }\n\
-             structure def Asm { let u : Length = auto   constraint u >= 10mm   sub b : Beam { \
-             len = u } }\n",
-            "Asm",
-            reference(&[("Asm.u", &[mm(5.0), mm(20.0), mm(40.0)])]),
-            vec!["Asm.u"],
-            vec!["Asm/constraint[0]", "Asm.b/constraint[0]"],
-        ),
-        (
-            "structure def P { let a : Length = auto   let b : Length = auto   constraint a >= \
-             3mm   constraint b <= 4mm   constraint a <= 5mm }\n",
-            "P",
-            reference(&[("P.a", &[mm(2.0), mm(4.0)]), ("P.b", &[mm(3.0), mm(6.0)])]),
-            vec!["P.a", "P.b"],
-            vec!["P/constraint[0]", "P/constraint[1]", "P/constraint[2]"],
-        ),
+        K7Model {
+            source: "structure def S { param t : Length = auto   constraint t >= 3mm   \
+                     constraint t <= 9mm }\n",
+            root: "S",
+            candidates: reference(&[("S.t", &[mm(2.0), mm(5.0), mm(12.0)])]),
+            unknowns: vec!["S.t"],
+            verdicts: vec!["S/constraint[0]", "S/constraint[1]"],
+        },
+        K7Model {
+            source: "structure def Beam { param len : Length   constraint len <= 30mm }\n\
+                     structure def Asm { let u : Length = auto   constraint u >= 10mm   \
+                     sub b : Beam { len = u } }\n",
+            root: "Asm",
+            candidates: reference(&[("Asm.u", &[mm(5.0), mm(20.0), mm(40.0)])]),
+            unknowns: vec!["Asm.u"],
+            verdicts: vec!["Asm/constraint[0]", "Asm.b/constraint[0]"],
+        },
+        K7Model {
+            source: "structure def P { let a : Length = auto   let b : Length = auto   \
+                     constraint a >= 3mm   constraint b <= 4mm   constraint a <= 5mm }\n",
+            root: "P",
+            candidates: reference(&[("P.a", &[mm(2.0), mm(4.0)]), ("P.b", &[mm(3.0), mm(6.0)])]),
+            unknowns: vec!["P.a", "P.b"],
+            verdicts: vec!["P/constraint[0]", "P/constraint[1]", "P/constraint[2]"],
+        },
     ]
 }
 
@@ -561,7 +582,14 @@ fn k7_models() -> Vec<(
 /// reads, so the scenario holds by that trial as well as by the last one.
 #[test]
 fn scenario_k7() {
-    for (source, root, candidates, unknowns, verdicts) in k7_models() {
+    for K7Model {
+        source,
+        root,
+        candidates,
+        unknowns,
+        verdicts,
+    } in k7_models()
+    {
         let (mut host, kinds) = Solver::SolveCrate.host_and_kinds();
         let loaded = load_given(
             &mut host,
