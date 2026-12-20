@@ -58,7 +58,7 @@ pub fn normalize3(v: [f64; 3]) -> Option<[f64; 3]> {
 /// A direction derived from two vectors is degenerate when the sine of the
 /// angle between them is at or below this. Dimensionless.
 ///
-/// 1e-9 is the value proposed to Leo, who holds the ruling on it. It matches
+/// 1e-9 is Leo's ruling (2026-12-20, escalation esc-12458-3). It matches
 /// the language's relative `==` tolerance (`scalar_tolerance`), and at that
 /// sine the normalised cross product still points within about 2e-7 rad of
 /// the true direction.

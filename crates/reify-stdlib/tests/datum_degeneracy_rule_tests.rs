@@ -6,8 +6,8 @@
 //! `reify_core::vecmath::PARALLEL_SINE_TOLERANCE`. The rule is dimensionless:
 //! a 1 µm triangle and a 1 km triangle of the same shape get the same verdict.
 //!
-//! The inputs sit either side of the proposed tolerance 1e-9 (1e-6 rad is
-//! accepted, 1e-10 rad refused). A different ruling moves only F2/F3 and P2/P3.
+//! The inputs sit either side of the ruled tolerance 1e-9 (1e-6 rad is
+//! accepted, 1e-10 rad refused). Changing that constant moves only F2/F3 and P2/P3.
 
 use reify_core::{DiagnosticCode, DimensionVector, Severity};
 use reify_ir::{UnitVec3, Value};
