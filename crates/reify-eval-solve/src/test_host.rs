@@ -45,9 +45,55 @@ pub(crate) fn answers_registered(
     candidates: &[(&str, Vec<Value>)],
     paths: &[&str],
 ) -> Vec<HostAnswer> {
+    asked_both_ways(
+        registration,
+        &Settings::default(),
+        source,
+        root,
+        candidates,
+        paths,
+    )
+}
+
+/// As [`answers`], the program loaded under `settings`.
+pub(crate) fn answers_with_settings(
+    settings: Settings,
+    source: &str,
+    root: &str,
+    candidates: &[(&str, Vec<Value>)],
+    paths: &[&str],
+) -> Vec<HostAnswer> {
+    asked_both_ways(
+        || crate::kinds(Registration::new()),
+        &settings,
+        source,
+        root,
+        candidates,
+        paths,
+    )
+}
+
+/// Each of `paths`' answers on fresh hosts with the kinds `registration`
+/// gives, under `settings`, asked in order and in reverse, which must
+/// agree.
+fn asked_both_ways(
+    registration: impl Fn() -> Registration,
+    settings: &Settings,
+    source: &str,
+    root: &str,
+    candidates: &[(&str, Vec<Value>)],
+    paths: &[&str],
+) -> Vec<HostAnswer> {
     let reversed: Vec<&str> = paths.iter().rev().copied().collect();
-    let forward = asked(registration(), source, root, candidates, paths);
-    let mut backward = asked(registration(), source, root, candidates, &reversed);
+    let forward = asked(registration(), settings, source, root, candidates, paths);
+    let mut backward = asked(
+        registration(),
+        settings,
+        source,
+        root,
+        candidates,
+        &reversed,
+    );
     backward.reverse();
     for ((at, forward), backward) in paths.iter().zip(&forward).zip(&backward) {
         assert_eq!(forward, backward, "`{at}` asked in order and in reverse");
@@ -55,9 +101,11 @@ pub(crate) fn answers_registered(
     forward
 }
 
-/// What a fresh host answers at each of `paths`, asked in that order.
+/// What a fresh host answers at each of `paths`, asked in that order, the
+/// program loaded under `settings`.
 fn asked(
     registration: Registration,
+    settings: &Settings,
     source: &str,
     root: &str,
     candidates: &[(&str, Vec<Value>)],
@@ -86,7 +134,7 @@ fn asked(
             None,
             PathName::new(root).expect("a root is an identifier"),
         )],
-        &Settings::default(),
+        settings,
         &SnapshotInputs::new().with(key, input),
     );
     let answers = paths

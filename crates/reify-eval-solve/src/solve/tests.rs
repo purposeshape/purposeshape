@@ -3,13 +3,13 @@
 
 use reify_core::PathStep;
 use reify_eval_instances::{
-    AnswerFailure, Class, DecisionAnswer, HostAnswer, ReasonAnswer, Registration, SolveFailure,
-    UnbuiltSolve,
+    AnswerFailure, Class, DecisionAnswer, HostAnswer, ReasonAnswer, Registration, Settings,
+    SolveFailure, UnbuiltSolve,
 };
 use reify_ir::Value;
 
 use crate::search::Search;
-use crate::test_host::{answers, answers_registered, mm};
+use crate::test_host::{answers, answers_registered, answers_with_settings, mm};
 
 fn decided(value: Value) -> HostAnswer {
     HostAnswer::Decision(DecisionAnswer::Decided {
@@ -387,6 +387,36 @@ fn nested_solves_decide_and_the_last_trial_agrees() {
             HostAnswer::Value(mm(20.0)),
             HostAnswer::Value(mm(90.0)),
         ]
+    );
+}
+
+// The ruled limit rule of specification 2.1 (plan step-33 of #11840).
+
+/// Specification 2.1, ruled 2026-12-10: "A candidate whose trial runs into
+/// the limit on the depth of a path is turned down like any other". Levels
+/// count as `guards-and-presence/recursion-deeper-than-path-limit-fails-limit`
+/// counts them: `Top` 0, `tree` 1, `tree.child` 2, `tree.child.child` 3.
+/// With s = 20 mm the tree ends at level 2 (span 10 mm, no child); with
+/// s = 100 mm a fourth level (span 12.5 mm) is too deep, so that candidate
+/// is turned down, never the solve blocked and never a fit.
+#[test]
+fn a_candidate_whose_trial_runs_into_the_depth_limit_is_turned_down() {
+    let answered = answers_with_settings(
+        Settings {
+            path_depth: Some(3),
+            ..Settings::default()
+        },
+        "structure def Tree { param span : Length   constraint span >= 1mm   \
+         sub child : Tree where span > 10mm { span = self.span / 2 } }\n\
+         structure def Top { let s : Length = auto   constraint s <= 1000mm   \
+         sub tree = Tree(span: s) }\n",
+        "Top",
+        &[("Top.s", mms(&[20.0, 100.0]))],
+        &["Top/solves.s", "Top.s"],
+    );
+    assert_eq!(
+        answered,
+        vec![decided(mm(20.0)), HostAnswer::Value(mm(20.0))]
     );
 }
 
