@@ -1,0 +1,185 @@
+# The coverage record of the trial-truth check, one [[file]] per covered file.
+# SKILL.md beside it: "Coverage record" says how to read it, and "Re-confirming
+# the record" how to update it. tests/infra/test_skill_coverage_records.sh
+# fails while a listed file's `git hash-object` differs from its blob.
+
+[[file]]
+path = 'crates/reify-eval-core/src/view.rs'
+blob = '44a11422c3c54b67478edf1c14af59e2a742de85'
+what = '''
+`View::read`; a view's ordinal, which its drop hands to `Mailbox::drop_view`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/cx.rs'
+blob = '5fbab4717f54b34d89ee929012467c7146bc12e9'
+what = '''
+`Cx::suppose`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/mailbox.rs'
+blob = '924a6a9f268634ec97d30559fc720e8f4b9474d5'
+what = '''
+`Mailbox::open_view` and `drop_view`, `Ask::ViewRead`, `Viewed`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/substitution.rs'
+blob = '9f1cd0bb4af4b3968a2edcbd35d02ecd621af71c'
+what = '''
+`Substitution::of`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/serve/view_read.rs'
+blob = 'd59e838db57016a59c7e2f291c652abd91b3aeae'
+what = '''
+`opens` (a body under a view opens its view inside it or defers), `open`
+(what a substitution's refs name; what is not supposable), `serve`,
+`Opener::target`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/serve/read.rs'
+blob = 'cac1aa676a673bcdfc99ecee3bb0119ec006c619'
+what = '''
+`settle` (a place already answered in the view is replied to at once, with its
+level)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/serve/child.rs'
+blob = '6c6fd8f3b0d03706db1da2718d791d84a6ed6a6c'
+what = '''
+the level of a declared child'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/dependence.rs'
+blob = 'f7bc4668a2db08c22c4d7f6fc9c0e40f90f23ead'
+what = '''
+`Dependence`: `NONE`, `inside`, `is_own`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/record.rs'
+blob = '54f0d56b2c44a84344af37b852868c111a9cbd59'
+what = '''
+`Reading::settled`, `awaits`, `reply`; `Answers::depended`, `dependence`,
+`into_viewed`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/resolve.rs'
+blob = '38e82a8657e1c6fa200cdac27e3a2b4dda28edb7'
+what = '''
+`target`, `declared_below` (a path's declaration has the level of its parent's
+answer), `recorded`, `declaration_of`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/index.rs'
+blob = 'c9d511034f7581ba3d222c38d503cc8e4359fc1f'
+what = '''
+`Indexes::open_view` (a view's index, its level, what it supposes),
+`Index::supposed`, `level`, `parent`, `opener`, `Entry::supposed`,
+`Indexes::opener_runs_in`, `file_declared_by_run`; `Entry::outside`, what an
+inherited opener's views read outside them, kept since #10576 beside the
+members of its record in a `Trials` (`Views::Opened`)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/executor.rs'
+blob = '44788e5ea87f0e461996bf5a02043a3f495bb2eb'
+what = '''
+`read_through_view`, `open_view`, `close`, `ensure`, `resolve`, `work_out` (the
+depth limit, the opener's own path, the supposed outcome, the lookup, an absent
+declaration, in that order), `await_opener`, `defer`, `pass_on`, `declare`,
+`dependence_so_far`, `await_reading`, `resume_reader`, the `ViewRead` arm of
+`advance` and its closing of dropped views, `break_rings` as far as it gives a
+ring's nodes a level, `follow` and `step_check` as far as a lookup under a view
+defers or misses and a stored opener is found again'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/task.rs'
+blob = 'cabfb4aedab11d34cb1e7e7b9462e3d66ec4495a'
+what = '''
+`Task::start`, `answer_read`, `dependence`, `view`, `opened`, `views`,
+`finish`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/lookup.rs'
+blob = 'bd4c55aa9a17b49173902fdc0f71c7e26d2ccfc1'
+what = '''
+`Lookup::new`, `advance`, `found`, `dependence` (a result found in the store
+gets the level of the lookup that found it; the store holds no level); since
+#10576 `found` keeps a found opener's members, named at its place, beside what
+its check's view read outside it (`Check::trials`), which adds no level'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/key.rs'
+blob = '5f850fc50a0330e668da1aae1f656affbb3e1b25'
+what = '''
+`Key::through_view`, `read_viewed`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/content.rs'
+blob = 'd7f658ffabdf28518d2b61175e623353e845970e'
+what = '''
+`Content::of_supposed` (a supposed outcome's content is in the key of whatever
+reads it)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/cycle.rs'
+blob = 'a80efc2e70679852023e73130956651823003618'
+what = '''
+`cycle::entry`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/finish.rs'
+blob = '45275adb9db309878a6407f335f04be9109ad9b3'
+what = '''
+`finish::filed` (the level of a finished answer)'''
+
+[[file]]
+path = 'crates/reify-eval-core/tests/eval_core/sequences/edited_snapshot.rs'
+blob = '99c8f7a199f9d296503dbdea83ca7d2da9172da2'
+what = '''
+the edited snapshot each trial is judged against'''
+
+[[file]]
+path = 'crates/reify-eval-core/tests/eval_core/sequences/single_view_reads.rs'
+blob = '8ee1161fe25bbf40cc89ac6754bafa04508db1d8'
+what = '''
+which reads the edited snapshot speaks for'''
+
+[[file]]
+path = 'crates/reify-eval-core/tests/eval_core/sequences/dependence.rs'
+blob = '7b924d1ff9b5710c7227a5af10324b2c3c89b1c4'
+what = '''
+the trace's rule for K3 and K4, in the ruled words of contract 6's "What
+"depended" means"'''
+
+[[file]]
+path = 'crates/reify-eval-core/tests/eval_core/sequences/reference.rs'
+blob = 'bc63f2d0bb89722365956bcdcc9b1a4197f1d344'
+what = '''
+each trial's structure, as the reference interpreter gives it'''
+
+[[file]]
+path = 'crates/reify-eval-core/tests/eval_core/sequences/edited_trials.rs'
+blob = '2e962febcaa33614855b310b6fb8cce6da00f39c'
+what = '''
+`sight`'''
+
+[[file]]
+path = 'crates/reify-eval-core/tests/eval_core/probe.rs'
+blob = 'fc46cfe3155133b3c270c68b358630d1813363ee'
+what = '''
+`logged_trials`, the walk of reads'''
+
+[[file]]
+path = 'crates/reify-eval-core/tests/eval_core/toy.rs'
+blob = 'b3315a27cc9fff20799929339b28d2cfec2efafb'
+what = '''
+`holds`, `part_as`, the toy kinds, and since #12207 `CallSite::reading_beside`
+and `toy::BESIDE`'''
+
+[[file]]
+path = 'crates/reify-eval-core/tests/eval_core/constant.rs'
+blob = '7b2b6ceecdac684a0673161cda197fedac7229ad'
+what = '''
+the constant kind (`Constant`, `constant_of`, `constant_absent`,
+`constant_failure`, `with_constants`): the node that holds each place a trial
+supposes in the edited snapshot, answering the supposed outcome and declaring
+children as that value does'''

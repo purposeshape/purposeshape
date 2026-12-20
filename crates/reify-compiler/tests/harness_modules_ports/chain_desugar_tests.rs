@@ -707,8 +707,10 @@ structure def S {
 
 /// An element whose sub is missing from `sub_port_directions` is handed back
 /// untouched, not diagnosed here — per that map's absence contract a miss means
-/// "not resolvable at this point in the compile", which covers a typo as well
-/// as a child declared later in the module (#7374).
+/// "not resolvable at this point in the compile". Here the miss is a typo'd
+/// sub target (`Vnet`); a child merely declared later in the module is
+/// compiled first (task 6960) and no longer misses, see
+/// `chain_element_whose_child_is_declared_later_infers_like_declared_first`.
 ///
 /// So `compile_connection`'s pre-existing `undefined port` error is what the
 /// designer sees, and no §6.2 diagnostic is added on top of it. This pins the
@@ -718,19 +720,19 @@ fn chain_element_absent_from_sub_port_directions_passes_through() {
     let source = r#"
 trait Air { param d : Length }
 structure def S {
-    sub a = Vent()
-    sub b = Vent()
+    sub a = Vnet()
+    sub b = Vnet()
     chain a -> b
-}
-structure def Vent {
-    port inlet : in Air { param d : Length = 5mm }
-    port outlet : out Air { param d : Length = 5mm }
 }
 "#;
 
     let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
-    let messages: Vec<&str> = errors.iter().map(|d| d.message.as_str()).collect();
+    let messages: Vec<&str> = errors
+        .iter()
+        .map(|d| d.message.as_str())
+        .filter(|m| m.contains("undefined port"))
+        .collect();
     assert_eq!(
         messages,
         vec![
@@ -745,5 +747,49 @@ structure def Vent {
         )),
         "a sub_port_directions miss must add no §6.2 diagnostic, got: {:?}",
         module.diagnostics
+    );
+}
+
+/// A child declared AFTER the structure that chains it infers the same ports
+/// as one declared first: the unified pass compiles the child first (task
+/// 6960), so its port directions are known when the chain desugars.
+#[test]
+fn chain_element_whose_child_is_declared_later_infers_like_declared_first() {
+    const PIPE: &str = r#"
+occurrence def Pipe {
+    port inlet : in FluidPort { param diameter : Length = 25mm }
+    port outlet : out FluidPort { param diameter : Length = 25mm }
+}
+"#;
+    const PIPELINE: &str = r#"
+structure def Pipeline {
+    sub p1 = Pipe()
+    sub p2 = Pipe()
+    chain p1 -> p2
+}
+"#;
+    const TRAIT: &str = "trait FluidPort { param diameter : Length }\n";
+
+    let endpoints = |source: String, order: &str| -> Vec<(String, String)> {
+        let module = compile_source(&source);
+        assert_no_error_diagnostics(&module.diagnostics, order);
+        module
+            .templates
+            .iter()
+            .find(|t| t.name == "Pipeline")
+            .unwrap_or_else(|| panic!("{order}: expected template Pipeline"))
+            .connections
+            .iter()
+            .map(|c| (c.left_port.clone(), c.right_port.clone()))
+            .collect()
+    };
+    let expected = vec![("p1.outlet".to_string(), "p2.inlet".to_string())];
+    assert_eq!(
+        endpoints(format!("{TRAIT}{PIPE}{PIPELINE}"), "declared first"),
+        expected,
+    );
+    assert_eq!(
+        endpoints(format!("{TRAIT}{PIPELINE}{PIPE}"), "declared later"),
+        expected,
     );
 }

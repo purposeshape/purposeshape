@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use reify_core::ModulePath;
 use reify_core::units::unit_symbol_to_si;
 
-use super::name_uses::{NameRole, NameUse, NameUses};
+use crate::name_uses::{NameRole, NameUse, NameUses};
 use crate::name_env::{self, Definition, Origin, Tier};
 use crate::parameterized_builtins::is_parameterized_builtin_name;
 use crate::type_resolution::resolve_type_name;

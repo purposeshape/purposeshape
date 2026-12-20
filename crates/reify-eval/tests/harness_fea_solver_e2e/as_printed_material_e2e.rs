@@ -20,13 +20,9 @@
 //! Only here does a real trampoline field round-trip through `sample_field_at`'s
 //! `AsPrintedZones` dispatch (step-6) on top of the real producer (step-8).
 //!
-//! The full `reify eval` CLI e2e on a realized body is owned by FDM ε (#3787);
-//! δ's user-observable signal is the value-layer field-production + `sample()`
-//! round-trip exercised here.
-//!
-//! RED until the trampoline (step-8) and the `sample_field_at` AsPrintedZones arm
-//! (step-6) are both wired (they are, from prior steps): this integration asserts
-//! they compose into a non-constant, build-Z-weakest sampled material field.
+//! The full `reify eval` CLI e2e on a realized body landed with FDM ε
+//! (introduced by #3787); δ's user-observable signal is the value-layer
+//! field-production + `sample()` round-trip exercised here.
 
 use std::sync::Arc;
 

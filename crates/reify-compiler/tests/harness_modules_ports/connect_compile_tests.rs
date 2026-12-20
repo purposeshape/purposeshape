@@ -473,17 +473,14 @@ structure def Asm {
     );
 }
 
-/// KNOWN GAP, pinned so it cannot change unobserved: the dotted check is
-/// DECLARATION-ORDER dependent. Entities compile in source order, so a child
-/// structure declared AFTER its parent is not in `compiled_templates` when the
-/// Sub pre-pass runs; `sub_port_directions` gets no entry and the endpoint stays
-/// unchecked.
-///
-/// This is `compile_connect_dotted_direction_error` verbatim with `Leaf` moved
-/// below `Asm` — same source, opposite verdict. Deferred to #7374; when that
-/// lands this test flips to expecting the error.
+/// The dotted check does not depend on declaration order: this is
+/// `compile_connect_dotted_direction_error` verbatim with `Leaf` moved below
+/// `Asm`, and it draws the same verdict. The unified pass compiles a
+/// structure's local sub targets before it (`compile_builder/pass_schedule.rs`,
+/// task 6960), so `Leaf`'s ports are recorded when `Asm`'s Sub pre-pass runs.
+/// Before that, this order left the endpoint unchecked (the #7374 gap).
 #[test]
-fn compile_connect_dotted_child_declared_later_unchecked() {
+fn compile_connect_dotted_child_declared_later_is_checked() {
     let source = r#"
 trait T { param d : Length }
 structure def Asm {
@@ -503,12 +500,13 @@ structure def Leaf {
         .find(|t| t.name == "Asm")
         .expect("expected template Asm");
 
-    assert_no_diagnostic(
+    assert_has_diagnostic(
         &module.diagnostics,
         Severity::Error,
         "incompatible port directions",
     );
-    assert_compat_constraint_literal(asm, true);
+    assert_eq!(asm.connections.len(), 1);
+    assert_compat_constraint_literal(asm, false);
 }
 
 /// A dotted endpoint naming a member that is NOT a port (`w` is a param) is left
@@ -813,13 +811,12 @@ fn compile_connect_dotted_declared_match_arm_cluster_member_is_not_undefined() {
     );
 }
 
-/// Deliberate pass (1), the negative control for the absence contract: with
-/// `Leaf` declared below `Asm` the child is not resolvable when `Asm` compiles,
-/// so even a true miss is left unchecked. GREEN before and after #7880; flips
-/// to expecting the error when #7374 lands (see
-/// `compile_connect_dotted_child_declared_later_unchecked`).
+/// A true miss is diagnosed whatever the declaration order: with `Leaf` declared
+/// below `Asm`, `e1.typo` draws the same error as when `Leaf` comes first,
+/// because the unified pass compiles `Leaf` before `Asm` (task 6960; see
+/// `compile_connect_dotted_child_declared_later_is_checked`).
 #[test]
-fn compile_connect_dotted_undeclared_member_child_declared_later_unchecked() {
+fn compile_connect_dotted_undeclared_member_child_declared_later_is_undefined() {
     let source = r#"
 trait T { param d : Length }
 structure def Asm {
@@ -832,8 +829,11 @@ structure def Leaf {
 }
 "#;
 
-    let module = bootstrap_compile_source(source);
-    assert_no_diagnostic(&module.diagnostics, Severity::Error, "undefined port");
+    let module = compile_source(source);
+    assert_eq!(
+        undefined_port_errors(&module.diagnostics),
+        vec![E1_TYPO_UNDEFINED]
+    );
 }
 
 /// A match-arm sub is a sub too: `s.typo` names nothing either arm declares.
@@ -905,11 +905,39 @@ structure def Asm {{
     );
 }
 
-/// Deliberate pass (3): `SlowLeaf` is declared after `Asm`, so that arm's child
-/// is unresolvable and the whole cluster reads as "not resolvable here" — the
-/// same shape as #7374. GREEN before and after the match-arm member-name entry.
+/// Deliberate pass (3): the `Slow` arm names a structure the module does not
+/// define, so that arm's child is unresolvable and the whole cluster reads as
+/// "not resolvable here". GREEN before and after the match-arm member-name
+/// entry.
 #[test]
 fn compile_connect_match_arm_sub_with_unresolvable_arm_unchecked() {
+    let source = r#"
+enum Mode { Fast, Slow }
+trait T { param d : Length }
+structure def FastLeaf {
+    port p : in T { param d : Length = 1mm }
+}
+structure def Asm {
+    param mode : Mode = Mode.Fast
+    match mode {
+        Fast => sub s : FastLeaf,
+        Slow => sub s : NoSuchLeaf
+    }
+    port src : out T { param d : Length = 1mm }
+    connect src -> s.typo
+}
+"#;
+
+    let module = compile_source(source);
+    assert_no_diagnostic(&module.diagnostics, Severity::Error, "undefined port");
+}
+
+/// An arm structure declared after `Asm` is resolvable: the unified pass
+/// compiles it first (task 6960), so `s.typo` draws the same error as in
+/// `compile_connect_match_arm_sub_undeclared_member_error`, where both arm
+/// structures come first. Before that, this order read as pass (3).
+#[test]
+fn compile_connect_match_arm_sub_with_arm_declared_later_is_checked() {
     let source = r#"
 enum Mode { Fast, Slow }
 trait T { param d : Length }
@@ -930,8 +958,11 @@ structure def SlowLeaf {
 }
 "#;
 
-    let module = bootstrap_compile_source(source);
-    assert_no_diagnostic(&module.diagnostics, Severity::Error, "undefined port");
+    let module = compile_source(source);
+    assert_eq!(
+        undefined_port_errors(&module.diagnostics),
+        vec!["undefined port 's.typo' in connect statement"]
+    );
 }
 
 // ── Step 23: connector_sub_content_hash_includes_type_and_params ─────

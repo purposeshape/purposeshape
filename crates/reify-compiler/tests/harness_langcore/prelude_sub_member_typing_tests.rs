@@ -20,6 +20,8 @@ use reify_compiler::{TopologyTemplate, ValueCellKind};
 use reify_core::{DimensionVector, Type};
 use reify_test_support::stdlib_prelude;
 
+use crate::realization_lookup::assert_no_realization_named;
+
 /// Fetch the named template from a compiled module.
 ///
 /// Thin wrapper over the crate's own `reify_compiler::find_template` — kept only
@@ -56,25 +58,6 @@ fn let_cell_type(tmpl: &TopologyTemplate, member: &str) -> Type {
         })
         .cell_type
         .clone()
-}
-
-/// Assert no `RealizationDecl` on `tmpl` carries the user-facing name `name`.
-///
-/// A relaying `let` over a sub member is a VALUE read; emitting a realization
-/// for it is the exact defect (`GeometryHandle { kernel_handle: None }` at
-/// eval). Other realizations on the template are left alone.
-fn assert_no_realization_named(tmpl: &TopologyTemplate, name: &str) {
-    let offending: Vec<&reify_compiler::RealizationDecl> = tmpl
-        .realizations
-        .iter()
-        .filter(|r| r.name.as_deref() == Some(name))
-        .collect();
-    assert!(
-        offending.is_empty(),
-        "template {}: `let {name}` reads a sub MEMBER VALUE and must not lower to a \
-         RealizationDecl; got: {offending:?}",
-        tmpl.name,
-    );
 }
 
 /// The Length-dimensioned scalar type, spelled once.

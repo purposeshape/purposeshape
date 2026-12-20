@@ -1,4 +1,4 @@
-//! Engine-side dispatcher for [`reify_types::KernelAttributeHook`].
+//! Engine-side dispatcher for [`reify_ir::KernelAttributeHook`].
 //!
 //! Wraps the per-kernel `attribute_hook()` accessor so call sites can
 //! delegate to whichever hook (if any) the active `GeometryKernel`
@@ -48,23 +48,23 @@ use reify_ir::{
     TopologyAttributeTable,
 };
 
-/// Engine-side dispatcher for [`reify_types::KernelAttributeHook`].
+/// Engine-side dispatcher for [`reify_ir::KernelAttributeHook`].
 ///
 /// Routes attribute-propagation work to whichever
-/// [`reify_types::KernelAttributeHook`] the active `GeometryKernel`
-/// advertises via [`reify_types::GeometryKernel::attribute_hook`]:
+/// [`reify_ir::KernelAttributeHook`] the active `GeometryKernel`
+/// advertises via [`reify_ir::GeometryKernel::attribute_hook`]:
 ///
 /// - **`Some(hook)`**: delegates to `hook.propagate_attributes(...)`,
 ///   surfacing the hook's outcome (`Propagated` / `Discarded` / runtime
 ///   `QueryError`) unchanged. The hook itself emits any required
 ///   diagnostics; this dispatcher does not duplicate them.
 /// - **`None`**: returns
-///   [`reify_types::KernelAttributeOutcome::FellThrough`] without writing
+///   [`reify_ir::KernelAttributeOutcome::FellThrough`] without writing
 ///   to `table`. Step 10 of plan #2657 adds a `tracing::debug!` diagnostic
 ///   on this branch to give operators visibility into the no-hook case.
 ///
 /// This signature deliberately mirrors
-/// [`reify_types::KernelAttributeHook::propagate_attributes`] so that
+/// [`reify_ir::KernelAttributeHook::propagate_attributes`] so that
 /// reading either makes the other intuitable.
 ///
 /// PRD line 70: kernels without a native attribute-tracking channel

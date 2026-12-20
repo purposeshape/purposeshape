@@ -999,59 +999,73 @@ structure S {
     assert_list_of_struct_ref(x_ty, "Empty", "");
 }
 
-// ─── task-1770 step-3: fallback path — forward reference (sub_member_types returns None) ───
+// ─── task-1770 step-3: fallback path — outer None (sub_member_types has no entry) ───
 
-#[test]
-fn collection_sub_fallback_forward_ref_uses_type_name() {
-    // S is declared BEFORE Bolt.  When the compiler processes S, Bolt's template has not
-    // yet been compiled, so sub_member_types.get("bolts") returns None — triggering the
-    // outer-None branch of the fallback (different from step-1's empty-BTreeMap branch).
-    // The fix should make both branches produce List(StructureRef("Bolt")), not
-    // List(StructureRef("bolts")).
-    //
-    // Assertions:
-    //   (a) cell ID : S.__list_bolts  (coarse fallback ID)
-    //   (b) type    : List(StructureRef("Bolt"))  — structure TYPE name
-    let source = r#"structure S {
-    sub bolts : List<Bolt>
-    let x = self.bolts
-}
-structure Bolt {
-    param diameter : Length = 10mm
-}"#;
-    let compiled = bootstrap_parse_and_compile(source);
-    let s_template = compiled
+/// The `x` let of template `S` in `compiled`: its referenced cells and type.
+fn s_x_lowering(compiled: &reify_compiler::CompiledModule) -> (Vec<ValueCellId>, reify_core::Type) {
+    let x = compiled
         .templates
         .iter()
         .find(|t| t.name == "S")
-        .expect("S template");
-
-    let x_cell = s_template
+        .expect("S template")
         .value_cells
         .iter()
         .find(|vc| vc.id.member == "x")
-        .expect("x value cell");
+        .expect("x value cell")
+        .default_expr
+        .clone()
+        .expect("x default_expr");
+    (x.collect_value_refs(), x.result_type)
+}
 
-    // (a) cell ID must be S.__list_bolts (coarse fallback — Bolt was not yet compiled)
+#[test]
+fn collection_sub_fallback_unknown_target_uses_type_name() {
+    // The outer-None branch of the fallback: `sub_member_types` has NO entry
+    // for `bolts` because no Blot template is available when S compiles
+    // (different from step-1's empty-BTreeMap branch). It must name the
+    // structure TYPE: List(StructureRef(..)), not List(StructureRef("bolts")).
+    //
+    // A Bolt declared after S used to reach this branch. Since task 6960 the
+    // unified pass compiles the local entities a structure reads first, so the
+    // fixture names a structure the module does not define (the unknown-sub
+    // error is expected and not asserted on); a target sharing a read cycle
+    // with S and declared after it is the only other shape that still gets
+    // here.
+    let source = r#"structure S {
+    sub bolts : List<Blot>
+    let x = self.bolts
+}"#;
+    let (refs, ty) = s_x_lowering(&compile_source(source));
+
+    // (a) cell ID : S.__list_bolts  (coarse fallback — no Blot template)
     let expected_id = ValueCellId::new("S", "__list_bolts");
-    let x_refs = x_cell
-        .default_expr
-        .as_ref()
-        .expect("x default_expr")
-        .collect_value_refs();
     assert!(
-        x_refs.contains(&expected_id),
-        "forward-ref fallback should reference S.__list_bolts, got: {:?}",
-        x_refs
+        refs.contains(&expected_id),
+        "outer-None fallback should reference S.__list_bolts, got: {refs:?}"
     );
+    // (b) type    : List(StructureRef("Blot"))  — structure TYPE name
+    assert_list_of_struct_ref(&ty, "Blot", "");
+}
 
-    // (b) type must be List(StructureRef("Bolt")) — the structure type name
-    let x_ty = &x_cell
-        .default_expr
-        .as_ref()
-        .expect("x default_expr")
-        .result_type;
-    assert_list_of_struct_ref(x_ty, "Bolt", "");
+#[test]
+fn collection_sub_forward_ref_lowers_like_backward_ref() {
+    // S is declared BEFORE Bolt. Since task 6960 the unified pass compiles
+    // Bolt first, so `self.bolts` must lower exactly as it does with Bolt
+    // declared first: same referenced cells, same type.
+    const S: &str = "structure S {\n    sub bolts : List<Bolt>\n    let x = self.bolts\n}\n";
+    const BOLT: &str = "structure Bolt {\n    param diameter : Length = 10mm\n}\n";
+
+    let (forward_refs, forward_ty) = s_x_lowering(&parse_and_compile(&format!("{S}{BOLT}")));
+    let (backward_refs, backward_ty) = s_x_lowering(&parse_and_compile(&format!("{BOLT}{S}")));
+
+    assert_eq!(
+        forward_ty, backward_ty,
+        "self.bolts must have the same type in both declaration orders"
+    );
+    assert_eq!(
+        forward_refs, backward_refs,
+        "self.bolts must reference the same cells in both declaration orders"
+    );
 }
 
 // ─── task-1770 step-4: self/bare equivalence on the fallback path ───

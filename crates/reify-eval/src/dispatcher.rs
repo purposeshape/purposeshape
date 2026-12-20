@@ -4,8 +4,8 @@
 //! # What this module does
 //!
 //! Given a registry of kernels (each described by a
-//! [`reify_types::CapabilityDescriptor`]), an [`reify_types::Operation`] to
-//! perform, a demanded output [`reify_types::ReprKind`], and a set of
+//! [`reify_ir::CapabilityDescriptor`]), an [`reify_ir::Operation`] to
+//! perform, a demanded output [`reify_ir::ReprKind`], and a set of
 //! currently-available reprs, [`dispatch`] picks the kernel +
 //! (possibly empty) conversion chain that minimises the number of
 //! conversion stages. The result is a [`DispatchPlan`] naming the final
@@ -23,12 +23,12 @@
 //! # Determinism contract
 //!
 //! 1. Plans are ranked strictly by conversion-stage count (BFS over
-//!    reachable [`reify_types::ReprKind`] states; first hit wins).
+//!    reachable [`reify_ir::ReprKind`] states; first hit wins).
 //! 2. Ties at equal stage-count are broken lexicographically on kernel
 //!    name. The `registry` parameter is a [`std::collections::BTreeMap`]
 //!    so kernel iteration order is lexicographic and stable across calls.
-//! 3. The BFS visited set is keyed on [`reify_types::ReprKind`] (4
-//!    variants), so the algorithm terminates after at most 4 expansions.
+//! 3. The BFS visited set is keyed on [`reify_ir::ReprKind`], so the
+//!    algorithm terminates after at most one expansion per variant.
 //!
 //! # Scope boundary (task 2641)
 //!
@@ -39,9 +39,9 @@
 //! OP-ROUTING at the op-execution seam (`execute_realization_ops`),
 //! tracked at time of writing under the multi-kernel-phase-3 DAG
 //! (tasks ~3439/3443/3444). Subsequent kernel adapter tasks (2643 Manifold,
-//! 2644 Fidget, 2645 OpenVDB) consume the [`reify_types::CapabilityDescriptor`]
-//! type defined alongside [`reify_types::Operation`] in the
-//! `reify-types` crate.
+//! 2644 Fidget, 2645 OpenVDB) consume the [`reify_ir::CapabilityDescriptor`]
+//! type defined alongside [`reify_ir::Operation`] in the
+//! `reify-ir` crate.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::time::Duration;
@@ -674,7 +674,7 @@ pub struct DispatchPlan {
 /// kernel-declared conversion `(Convert{from: popped_repr}, to)`,
 /// enqueuing `(to, chain ++ (kernel_name, popped_repr, to))` for any `to`
 /// not yet visited. BFS termination is guaranteed because the visited set
-/// is keyed on [`ReprKind`] (4 variants → at most 4 expansions).
+/// is keyed on [`ReprKind`] (at most one expansion per variant).
 ///
 /// **Tie-break.** Ties at equal stage-count are broken lexicographically on
 /// kernel name; the registry is a [`BTreeMap`] so kernel iteration is
@@ -687,7 +687,7 @@ pub struct DispatchPlan {
 ///
 /// **`None` returns** in three branches:
 ///   - (a) no conversion path from any repr in `available` reaches
-///     `demanded` (the BFS visited set covers all 4 [`ReprKind`] variants
+///     `demanded` (the BFS visited set covers every [`ReprKind`] variant
 ///     without producing the demanded one);
 ///   - (b) no registered kernel claims `(op, demanded)` in its supports
 ///     table — even when the demanded repr IS reachable;
@@ -712,7 +712,7 @@ pub fn dispatch(
     // probe pick a different kernel across runs even when the registered set
     // is identical, breaking the PRD's "Selection deterministic given pinned
     // runtime configuration" contract. `BTreeSet` traversal is ordered by
-    // `Ord` (BRep < Mesh < Sdf < Voxel per the enum declaration order); BFS
+    // `Ord` (`ReprKind`'s declaration order); BFS
     // by stage-count is preserved because all available reprs sit at distance
     // 0 regardless of seed order.
     let seeds: BTreeSet<ReprKind> = available.iter().copied().collect();
@@ -958,7 +958,7 @@ mod tests {
     }
 
     /// Pins the wire-contract of [`long_chain_diagnostic`] when the predicate
-    /// is true: the emitted [`reify_types::Diagnostic`] carries
+    /// is true: the emitted [`reify_core::Diagnostic`] carries
     /// `Severity::Warning` and `Some(DiagnosticCode::LongChainRealization)`.
     /// This is the load-bearing assertion downstream LSP / MCP consumers
     /// filter on. Mirrors
@@ -1892,7 +1892,7 @@ mod tests {
     }
 
     /// Pins the wire-contract of [`no_kernel_chain_diagnostic`]: the emitted
-    /// [`reify_types::Diagnostic`] carries `Severity::Error` and
+    /// [`reify_core::Diagnostic`] carries `Severity::Error` and
     /// `Some(DiagnosticCode::NoKernelChain)`. This is the load-bearing
     /// assertion downstream tasks δ/ε (3435/3436) filter on when wiring the
     /// dispatcher None-return into op-execution. Mirrors

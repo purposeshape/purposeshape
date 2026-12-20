@@ -13,7 +13,7 @@ use crate::op_env::OpEnv;
 use super::args::named::accept_length_point3;
 
 /// Sub-shape kind that the kernel-aware `@face` / `@edge` dispatch path
-/// is willing to accept — a strict subset of `reify_types::SelectorKind`
+/// is willing to accept — a strict subset of `reify_core::ty::SelectorKind`
 /// with `Point` excluded by construction.
 ///
 /// Layer 1 (`eval_expr`) resolves `@point` selectors directly from

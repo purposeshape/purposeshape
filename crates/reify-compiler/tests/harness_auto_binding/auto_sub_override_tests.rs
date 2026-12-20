@@ -151,19 +151,57 @@ fn sub_override_auto_free_emits_scoped_auto_free_cell() {
 
 // ── Forward-reference tests (step 9 RED → step 10 GREEN) ─────────────────────
 //
-// When the parent structure is declared BEFORE the child structure (a legal
-// forward-reference in the Reify grammar), the compiler processes the parent
-// first and the child's `value_cells` are not yet available.  The fix in
-// step 10 defers the override registration to a post-pass that runs after all
-// templates are compiled.
+// When the parent structure is compiled BEFORE the child structure, the
+// child's `value_cells` are not yet available.  The fix in step 10 defers the
+// override registration to a post-pass that runs after all templates are
+// compiled.
+//
+// Since task 6960 the unified pass compiles a child declared after its parent
+// FIRST unless the two share a read cycle (`compile_builder/pass_schedule.rs`).
+// So every parent-before-child fixture in this file declares
+// `BEARING_READING_A`, whose `owner` param reads `A` back: the pair keeps
+// source order, `A` compiles while `Bearing` is forward-declared, and the
+// override still takes the deferred post-pass `phase_sub_override_autos`.
+
+/// `Bearing`, declared after `A` and sharing a read cycle with it.
+const BEARING_READING_A: &str =
+    "structure Bearing {\n    param bore : Length = 10mm\n    param owner : Option<A> = none\n}";
 
 /// Build source where **parent comes first** (child `Bearing` declared after
-/// `A`), so the compiler processes A before Bearing is in `compiled_templates`.
+/// `A` and reading it back), so the compiler processes A before Bearing is in
+/// `compiled_templates`.
 fn source_parent_before_child(override_expr: &str) -> String {
-    format!(
-        "structure A {{ sub b : Bearing {{ bore = {override_expr} }} }}  \
-         structure Bearing {{ param bore : Length = 10mm }}",
-    )
+    format!("structure A {{ sub b : Bearing {{ bore = {override_expr} }} }}  {BEARING_READING_A}")
+}
+
+/// Fixture premise: in the parent-before-child layout `b` is still
+/// forward-declared when `A` compiles, so the tests below reach the deferred
+/// post-pass rather than the inline path. Their own assertions hold either
+/// way, so without this check a schedule that compiled `Bearing` first would
+/// move them onto the inline path with every test still green.
+///
+/// The probe: a read of a member `Bearing` lacks. A forward-declared sub's
+/// member reads are admitted unchecked, so it draws no error; once `Bearing`
+/// is compiled first it is diagnosed, as the child-first control shows.
+#[test]
+fn parent_before_child_fixture_leaves_the_child_forward_declared() {
+    let probe = "let r = self.b.nope";
+    let parent_first = format!("structure A {{ sub b : Bearing\n {probe} }}  {BEARING_READING_A}");
+    let child_first = format!("{BEARING_READING_A}  structure A {{ sub b : Bearing\n {probe} }}");
+    let names_nope = |source: &str| {
+        errors_only(&compile_source_with_stdlib(source))
+            .iter()
+            .any(|d| d.message.contains("nope"))
+    };
+    assert!(
+        names_nope(&child_first),
+        "control: with `Bearing` compiled first, reading `b.nope` must be diagnosed",
+    );
+    assert!(
+        !names_nope(&parent_first),
+        "premise broken: `b` is no longer forward-declared when `A` compiles, so the \
+         parent-before-child fixtures no longer reach `phase_sub_override_autos`",
+    );
 }
 
 /// (A) Parent before child, valid override `bore = auto` (strict).
@@ -330,9 +368,11 @@ fn sub_override_auto_duplicate_inline_path_emits_exactly_one_cell() {
 fn sub_override_auto_duplicate_deferred_path_emits_exactly_one_cell() {
     // Parent (A) before child (Bearing) → compiler processes A first, child is
     // forward-declared → post-pass `phase_sub_override_autos` path.
-    let source = "structure A { sub b : Bearing {\n    bore = auto\n    bore = auto\n} }  \
-         structure Bearing { param bore : Length = 10mm }";
-    let module = bootstrap_compile_source_with_stdlib(source);
+    let source = format!(
+        "structure A {{ sub b : Bearing {{\n    bore = auto\n    bore = auto\n}} }}  \
+         {BEARING_READING_A}"
+    );
+    let module = compile_source_with_stdlib(&source);
 
     assert!(
         errors_only(&module).is_empty(),
@@ -376,9 +416,9 @@ fn sub_override_auto_duplicate_deferred_path_emits_exactly_one_cell() {
 #[test]
 fn sub_override_auto_forward_declared_child_genuinely_missing_member_errors() {
     // Parent before child; `nope` is not a param of Bearing.
-    let source = "structure A { sub b : Bearing { nope = auto } }  \
-                  structure Bearing { param bore : Length = 10mm }";
-    let module = bootstrap_compile_source_with_stdlib(source);
+    let source =
+        format!("structure A {{ sub b : Bearing {{ nope = auto }} }}  {BEARING_READING_A}");
+    let module = compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     assert_eq!(
@@ -450,9 +490,11 @@ fn sub_override_auto_duplicate_inline_path_emits_warning() {
 #[test]
 fn sub_override_auto_duplicate_deferred_path_emits_warning() {
     // Parent (A) declared before child (Bearing) → deferred post-pass resolves.
-    let source = "structure A { sub b : Bearing {\n    bore = auto\n    bore = auto\n} }  \
-         structure Bearing { param bore : Length = 10mm }";
-    let module = bootstrap_compile_source_with_stdlib(source);
+    let source = format!(
+        "structure A {{ sub b : Bearing {{\n    bore = auto\n    bore = auto\n}} }}  \
+         {BEARING_READING_A}"
+    );
+    let module = compile_source_with_stdlib(&source);
 
     // No errors — duplicate is handled gracefully.
     assert!(
@@ -512,9 +554,11 @@ fn sub_override_auto_duplicate_absent_member_inline_path_emits_single_error() {
 #[test]
 fn sub_override_auto_duplicate_absent_member_deferred_path_emits_single_error() {
     // Parent (A) declared before child (Bearing) → deferred post-pass fires for `nope`.
-    let source = "structure A { sub b : Bearing {\n    nope = auto\n    nope = auto\n} }  \
-         structure Bearing { param bore : Length = 10mm }";
-    let module = bootstrap_compile_source_with_stdlib(source);
+    let source = format!(
+        "structure A {{ sub b : Bearing {{\n    nope = auto\n    nope = auto\n}} }}  \
+         {BEARING_READING_A}"
+    );
+    let module = compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     assert_eq!(
