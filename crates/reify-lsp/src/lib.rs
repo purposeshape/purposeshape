@@ -18,6 +18,7 @@ pub mod document;
 mod document_parse;
 pub mod goto_def;
 pub mod hover;
+mod lsp_diagnostic;
 pub mod lsp_method;
 #[cfg(test)]
 mod multi_file_fixtures;
