@@ -4,7 +4,7 @@
 //! onto the entry. The one difference from `reify check` is the constraint
 //! checker: every constraint is Indeterminate, as at compile time.
 //!
-//! [`compile_as_check`] is the one derivation of `reify check`'s front end
+//! `compile_as_check` is the one derivation of `reify check`'s front end
 //! (reify-cli `parse_and_compile_program`); this module and the check-faithful
 //! rung (`crate::check_faithful`) both compile through it and differ only in
 //! the checker they pass and the shape they report parse errors in.
@@ -49,12 +49,8 @@ pub(crate) fn compile_as_check(
     ))
 }
 
-/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axis 1): a stub
-/// (Indeterminate) compile-time constraint checker, not `reify check`'s
-/// `SimpleConstraintChecker` (it is otherwise `reify check`'s strict program
-/// compile). Prefer the check-faithful rung (`check_faithful::check_source_as`
-/// / `check_file`); the rung ratchet (`crate::rung_ratchet`) holds this rung's
-/// call sites to its ledger.
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axis 1 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
 ///
 /// Compile `source` as if it were the file at `path`. A source that does not
 /// parse is `Err` with its parse error messages.
@@ -67,12 +63,8 @@ pub fn bootstrap_compile_entry_source(path: &Path, source: &str) -> Result<Compi
     .map_err(|errors| errors.into_iter().map(|e| e.message).collect())
 }
 
-/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axis 1): a stub
-/// (Indeterminate) compile-time constraint checker, not `reify check`'s
-/// `SimpleConstraintChecker` (it is otherwise `reify check`'s strict program
-/// compile). Prefer the check-faithful rung (`check_faithful::check_source_as`
-/// / `check_file`); the rung ratchet (`crate::rung_ratchet`) holds this rung's
-/// call sites to its ledger.
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axis 1 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
 ///
 /// [`bootstrap_compile_entry_source`] over the file's own contents.
 pub fn bootstrap_compile_entry_file(path: &Path) -> Result<CompiledProgram, Vec<String>> {

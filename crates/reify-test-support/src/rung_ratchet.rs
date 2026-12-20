@@ -64,7 +64,9 @@ pub const CENSUS_PATHSPECS: &[&str] = &["crates/*.rs", "gui/src-tauri/*.rs"];
 /// its own.
 const HOME_QUALIFIERS: &[&str] = &["reify_test_support", "strict_compile"];
 
-/// One way a rung is unfaithful to `reify check`.
+/// One way a rung is unfaithful to `reify check`, numbered as the rungs' docs
+/// cite them. This enum is the one home of what each axis means; which rung
+/// carries which is [`UNFAITHFUL_RUNGS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Axis {
     /// 1: compile-time constraints run on a stub (every one Indeterminate),
@@ -123,9 +125,21 @@ const fn rung(name: &'static str, axes: &'static [Axis]) -> Rung {
     Rung { name, axes }
 }
 
-/// The registry: every unfaithful rung reify-test-support defines.
-/// `tests/rung_ratchet.rs` reconciles it with the `pub fn bootstrap_*`
-/// definitions under [`DEFINING_DIR`], both ways.
+/// The registry: every `bootstrap_*` rung reify-test-support defines, with
+/// the axes it carries. `tests/rung_ratchet.rs` reconciles it with the
+/// `pub fn bootstrap_*` definitions under [`DEFINING_DIR`], both ways.
+///
+/// It is not every unfaithful entry point, and the ratchet confines only the
+/// call sites of these names. Unregistered today, so their callers have no
+/// ledger row:
+/// - quiet helpers built on `MockConstraintChecker::new()` (axis 4):
+///   `eval_helpers::{make_engine_with_mock_kernel, build_against_mock_kernel,
+///   run_modify_pipeline}` and `fixtures::{bracket_engine, two_body_engine}`;
+/// - helpers that delegate to a rung (`compiled_problem::compiled_resolution_problem`,
+///   `declaration_diagnostics::assert_single_declaration_error`,
+///   `fixtures::two_body_module`): [`DEFINING_DIR`] is never a census subject;
+/// - a test-local helper that wraps a rung, counted only in the file that
+///   defines it, never in the files calling the helper.
 pub const UNFAITHFUL_RUNGS: &[Rung] = &[
     rung("bootstrap_compile_source", AMBIENT_COMPILE),
     rung("bootstrap_compile_source_named", NAMED_COMPILE),

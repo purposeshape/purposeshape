@@ -47,13 +47,8 @@ fn parse_with_stdlib_or_panic(source: &str) -> reify_ast::ParsedModule {
     parsed
 }
 
-/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axes 1, 2, 3): a
-/// stub (Indeterminate) compile-time constraint checker, not `reify check`'s
-/// `SimpleConstraintChecker`; an empty prelude, not `reify check`'s strict
-/// program compile; module identity `test`, not the file stem. Prefer the
-/// check-faithful rung (`check_faithful::check_source_as` / `check_file`); the
-/// rung ratchet (`crate::rung_ratchet`) holds this rung's call sites to its
-/// ledger.
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
 ///
 /// Parse and compile `source` without asserting absence of compile errors.
 /// Returns the compiled module with whatever diagnostics were produced.
@@ -69,12 +64,8 @@ pub fn bootstrap_compile_source(source: &str) -> reify_compiler::CompiledModule 
     reify_compiler::compile(&parsed)
 }
 
-/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axes 1, 2): a stub
-/// (Indeterminate) compile-time constraint checker, not `reify check`'s
-/// `SimpleConstraintChecker`; an empty prelude, not `reify check`'s strict
-/// program compile. Prefer the check-faithful rung
-/// (`check_faithful::check_source_as` / `check_file`); the rung ratchet
-/// (`crate::rung_ratchet`) holds this rung's call sites to its ledger.
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
 ///
 /// Like [`bootstrap_compile_source`] but uses a custom `module_name` for the module path
 /// instead of the default `"test"`.
@@ -90,13 +81,8 @@ pub fn bootstrap_compile_source_named(source: &str, module_name: &str) -> reify_
     reify_compiler::compile(&parsed)
 }
 
-/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axes 1, 2, 3): a
-/// stub (Indeterminate) compile-time constraint checker, not `reify check`'s
-/// `SimpleConstraintChecker`; a caller-chosen prelude, not `reify check`'s
-/// strict program compile; module identity `test`, not the file stem. Prefer
-/// the check-faithful rung (`check_faithful::check_source_as` / `check_file`);
-/// the rung ratchet (`crate::rung_ratchet`) holds this rung's call sites to its
-/// ledger.
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
 ///
 /// Like [`bootstrap_compile_source`] but compiled against `prelude`, the modules whose
 /// `pub` declarations the consumer sees. The consumer module is `"test"`, so
@@ -113,14 +99,8 @@ pub fn bootstrap_compile_source_with_prelude(
     reify_compiler::compile_with_prelude(&parsed, prelude)
 }
 
-/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axes 1, 2, 3): a
-/// stub (Indeterminate) compile-time constraint checker, not `reify check`'s
-/// `SimpleConstraintChecker`; the ambient whole-stdlib prelude, not `reify
-/// check`'s strict program compile (no NS-V1 visibility, NS-V2 fix-its or D-2
-/// shadowing Error); module identity `test`, not the file stem. Prefer the
-/// check-faithful rung (`check_faithful::check_source_as` / `check_file`); the
-/// rung ratchet (`crate::rung_ratchet`) holds this rung's call sites to its
-/// ledger.
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
 ///
 /// Parse and compile `source` with stdlib, without asserting absence of compile errors.
 ///
@@ -202,13 +182,8 @@ pub fn prelude_backed_functions(
     merged
 }
 
-/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axes 1, 2, 3): a
-/// stub (Indeterminate) compile-time constraint checker, not `reify check`'s
-/// `SimpleConstraintChecker`; an empty prelude, not `reify check`'s strict
-/// program compile; module identity `test`, not the file stem. Prefer the
-/// check-faithful rung (`check_faithful::check_source_as` / `check_file`); the
-/// rung ratchet (`crate::rung_ratchet`) holds this rung's call sites to its
-/// ledger.
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
 ///
 /// Parse and compile `source` WITHOUT asserting absence of parse errors.
 ///
@@ -233,14 +208,8 @@ pub fn bootstrap_compile_source_allow_parse_errors(source: &str) -> reify_compil
     reify_compiler::compile(&reify_syntax::parse(source, ModulePath::single("test")))
 }
 
-/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axes 1, 2, 3): a
-/// stub (Indeterminate) compile-time constraint checker, not `reify check`'s
-/// `SimpleConstraintChecker`; the ambient whole-stdlib prelude, not `reify
-/// check`'s strict program compile (no NS-V1 visibility, NS-V2 fix-its or D-2
-/// shadowing Error); module identity `test`, not the file stem. Prefer the
-/// check-faithful rung (`check_faithful::check_source_as` / `check_file`); the
-/// rung ratchet (`crate::rung_ratchet`) holds this rung's call sites to its
-/// ledger.
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
 ///
 /// Like [`bootstrap_compile_source_allow_parse_errors`] but parses with the stdlib
 /// prelude enum names pre-seeded and compiles with the full stdlib context
@@ -258,13 +227,8 @@ pub fn bootstrap_compile_source_with_stdlib_allow_parse_errors(
     ))
 }
 
-/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axes 1, 2, 3): a
-/// stub (Indeterminate) compile-time constraint checker, not `reify check`'s
-/// `SimpleConstraintChecker`; an empty prelude, not `reify check`'s strict
-/// program compile; module identity `test`, not the file stem. Prefer the
-/// check-faithful rung (`check_faithful::check_source_as` / `check_file`); the
-/// rung ratchet (`crate::rung_ratchet`) holds this rung's call sites to its
-/// ledger.
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
 ///
 /// Parse and compile `source`, then extract the first template.
 /// Returns the template and the full list of diagnostics.
@@ -283,13 +247,8 @@ pub fn bootstrap_compile_first_template(source: &str) -> (TopologyTemplate, Vec<
     (template, diagnostics)
 }
 
-/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axes 1, 2, 3): a
-/// stub (Indeterminate) compile-time constraint checker, not `reify check`'s
-/// `SimpleConstraintChecker`; an empty prelude, not `reify check`'s strict
-/// program compile; module identity `test`, not the file stem. Prefer the
-/// check-faithful rung (`check_faithful::check_source_as` / `check_file`); the
-/// rung ratchet (`crate::rung_ratchet`) holds this rung's call sites to its
-/// ledger.
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
 ///
 /// Parse and compile `source`, then extract the template with the given `name`.
 /// Returns the template and the full list of diagnostics.
@@ -307,13 +266,8 @@ pub fn bootstrap_compile_template(source: &str, name: &str) -> (TopologyTemplate
     (template, diagnostics)
 }
 
-/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axes 1, 2, 3): a
-/// stub (Indeterminate) compile-time constraint checker, not `reify check`'s
-/// `SimpleConstraintChecker`; an empty prelude, not `reify check`'s strict
-/// program compile; module identity `test`, not the file stem. Prefer the
-/// check-faithful rung (`check_faithful::check_source_as` / `check_file`); the
-/// rung ratchet (`crate::rung_ratchet`) holds this rung's call sites to its
-/// ledger.
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
 ///
 /// Parse `source`, assert no parse errors, compile, assert no compile errors.
 /// Returns the compiled module ready for eval.
@@ -328,14 +282,8 @@ pub fn bootstrap_parse_and_compile(source: &str) -> reify_compiler::CompiledModu
     compiled
 }
 
-/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axes 1, 2, 3): a
-/// stub (Indeterminate) compile-time constraint checker, not `reify check`'s
-/// `SimpleConstraintChecker`; the ambient whole-stdlib prelude, not `reify
-/// check`'s strict program compile (no NS-V1 visibility, NS-V2 fix-its or D-2
-/// shadowing Error); module identity `test`, not the file stem. Prefer the
-/// check-faithful rung (`check_faithful::check_source_as` / `check_file`); the
-/// rung ratchet (`crate::rung_ratchet`) holds this rung's call sites to its
-/// ledger.
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
 ///
 /// Parse `source`, assert no parse errors, compile with stdlib, assert no compile errors.
 /// Returns the compiled module ready for eval.
@@ -356,13 +304,8 @@ pub fn bootstrap_parse_and_compile_with_stdlib(source: &str) -> reify_compiler::
     compiled
 }
 
-/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axes 1, 2, 3): a
-/// stub (Indeterminate) compile-time constraint checker, not `reify check`'s
-/// `SimpleConstraintChecker`; an empty prelude, not `reify check`'s strict
-/// program compile; module identity `test`, not the file stem. Prefer the
-/// check-faithful rung (`check_faithful::check_source_as` / `check_file`); the
-/// rung ratchet (`crate::rung_ratchet`) holds this rung's call sites to its
-/// ledger.
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
 ///
 /// Parse `source`, compile, assert ≥1 Error-severity diagnostic is produced.
 /// If `needle` is non-empty, also assert at least one error message contains it.
@@ -387,13 +330,8 @@ pub fn bootstrap_parse_compile_expect_err(source: &str, needle: &str) -> reify_c
     compiled
 }
 
-/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axes 1, 2, 3): a
-/// stub (Indeterminate) compile-time constraint checker, not `reify check`'s
-/// `SimpleConstraintChecker`; an empty prelude, not `reify check`'s strict
-/// program compile; module identity `test`, not the file stem. Prefer the
-/// check-faithful rung (`check_faithful::check_source_as` / `check_file`); the
-/// rung ratchet (`crate::rung_ratchet`) holds this rung's call sites to its
-/// ledger.
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
 ///
 /// Compile `source` — whose length-semantic argument(s) are deliberately
 /// BARE — via the LENIENT [`bootstrap_compile_source`] (not [`bootstrap_parse_and_compile`],

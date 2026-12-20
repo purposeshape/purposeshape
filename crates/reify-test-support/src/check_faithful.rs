@@ -3,21 +3,12 @@
 //! raised it (PRD `docs/prds/v0_6/spec-conformance-suite.md` §8.6).
 //!
 //! This is the faithful default for a test that asks "what does `reify check`
-//! say about this source". It closes the four axes on which the bootstrap
-//! rungs (`bootstrap_compile_source` and kin) are deliberately unfaithful to the binary:
-//!
-//! 1. **The constraint checker.** Constraints are judged by the real
-//!    `reify_constraints::SimpleConstraintChecker` that reify-cli injects, not
-//!    a stub that answers Indeterminate.
-//! 2. **The prelude and the compile regime.** The source goes through the
-//!    strict program compile (`reify_compiler::program`), which follows its
-//!    `std.*` and user imports, applies NS-V1 visibility and NS-V2 fix-its and
-//!    rejects a stdlib shadow — not an empty prelude, and not the ambient
-//!    whole-stdlib compile.
-//! 3. **Module identity.** The module path is the file stem, and the module
-//!    header is checked against it, not a hardcoded `test`.
-//! 4. **Constraint verdicts by default.** Nothing defaults to Satisfied, as
-//!    `MockConstraintChecker::new()` does.
+//! say about this source". It closes all four axes on which the bootstrap
+//! rungs (`bootstrap_compile_source` and kin) are deliberately unfaithful to
+//! the binary ([`crate::rung_ratchet::Axis`]): constraints are judged by the
+//! real `reify_constraints::SimpleConstraintChecker` that reify-cli injects,
+//! the source goes through the strict program compile
+//! (`reify_compiler::program`), and the module path is the file stem.
 //!
 //! The front end is one derivation, `strict_compile::compile_as_check`, shared
 //! with [`crate::strict_compile`], whose only difference is its Indeterminate

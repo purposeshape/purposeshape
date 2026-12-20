@@ -7,11 +7,8 @@ use crate::compile::{bootstrap_parse_and_compile, bootstrap_parse_and_compile_wi
 use crate::diagnostics::{assert_no_error_diagnostics, collect_errors};
 use crate::mocks::{MockConstraintChecker, MockGeometryKernel};
 
-/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axis 4):
-/// `MockConstraintChecker::new()`, which reports every constraint Satisfied
-/// with zero diagnostics. Prefer the check-faithful rung
-/// (`check_faithful::check_source_as` / `check_file`); the rung ratchet
-/// (`crate::rung_ratchet`) holds this rung's call sites to its ledger.
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axis 4 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
 ///
 /// Create a new `Engine` backed by a fresh `MockConstraintChecker` and no
 /// geometry kernel. Suitable for tests that only need to evaluate logic
@@ -43,14 +40,8 @@ pub fn make_engine_with_mock_kernel() -> reify_eval::Engine {
     )
 }
 
-/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axes 1, 2, 3, 4):
-/// a stub (Indeterminate) compile-time constraint checker, not `reify check`'s
-/// `SimpleConstraintChecker`; an empty prelude, not `reify check`'s strict
-/// program compile; module identity `test`, not the file stem; it evaluates on
-/// `MockConstraintChecker::new()`, which reports every constraint Satisfied
-/// with zero diagnostics. Prefer the check-faithful rung
-/// (`check_faithful::check_source_as` / `check_file`); the rung ratchet
-/// (`crate::rung_ratchet`) holds this rung's call sites to its ledger.
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3, 4 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
 ///
 /// Parse, compile (asserting no errors), and evaluate `source` using a
 /// `MockConstraintChecker` engine. Returns the `EvalResult`.
@@ -74,13 +65,8 @@ pub fn bootstrap_eval_source(source: &str) -> reify_eval::EvalResult {
     result
 }
 
-/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axes 1, 2, 3): a
-/// stub (Indeterminate) compile-time constraint checker, not `reify check`'s
-/// `SimpleConstraintChecker`; an empty prelude, not `reify check`'s strict
-/// program compile; module identity `test`, not the file stem. Prefer the
-/// check-faithful rung (`check_faithful::check_source_as` / `check_file`); the
-/// rung ratchet (`crate::rung_ratchet`) holds this rung's call sites to its
-/// ledger.
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
 ///
 /// Parse, compile (asserting no errors), and check `source` using a
 /// `SimpleConstraintChecker` engine. Returns the `CheckResult`.
@@ -97,14 +83,8 @@ pub fn bootstrap_check_source(source: &str) -> reify_eval::CheckResult {
     engine.check(&compiled)
 }
 
-/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axes 1, 2, 3): a
-/// stub (Indeterminate) compile-time constraint checker, not `reify check`'s
-/// `SimpleConstraintChecker`; the ambient whole-stdlib prelude, not `reify
-/// check`'s strict program compile (no NS-V1 visibility, NS-V2 fix-its or D-2
-/// shadowing Error); module identity `test`, not the file stem. Prefer the
-/// check-faithful rung (`check_faithful::check_source_as` / `check_file`); the
-/// rung ratchet (`crate::rung_ratchet`) holds this rung's call sites to its
-/// ledger.
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
 ///
 /// Parse, compile with stdlib (asserting no errors), and check `source`
 /// using a `SimpleConstraintChecker` engine. Returns the `CheckResult`.
