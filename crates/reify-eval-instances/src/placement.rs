@@ -65,3 +65,13 @@ pub(crate) fn each_member<'t>(
         }
     }
 }
+
+/// Whether any member of `table`, written at `site`, has an objective,
+/// walking into branches as [`each_member`] does.
+pub(crate) fn writes_objective(table: &MemberTable, site: TableSite<'_>) -> bool {
+    let mut writes = false;
+    each_member(table, site, &Placement::default(), &mut |member, _| {
+        writes |= member.objective.is_some();
+    });
+    writes
+}

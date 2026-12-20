@@ -16,10 +16,11 @@
 //! a trial each name what they read by importing downward.
 
 use reify_core::PathStep;
-use reify_eval_core::Step;
+use reify_eval_core::{Hash128, Step};
 use reify_ir::Value;
 
 use crate::cause::{Cause, Class};
+use crate::content::content_of;
 use crate::step_map;
 
 /// A constraint's verdict below the owner: a constraint, a block's
@@ -119,6 +120,16 @@ impl UnknownName {
     /// Its steps below the owner, typed.
     pub fn typed(&self) -> Vec<PathStep> {
         typed(&self.steps)
+    }
+
+    /// Its steps below the owner, as the core takes them.
+    pub(crate) fn steps(&self) -> &[Step] {
+        &self.steps
+    }
+
+    // G-allow: the planning node of reify-eval-solve binds a decision node's unknown as a constant with it
+    pub fn content(&self) -> Hash128 {
+        content_of(self)
     }
 }
 
