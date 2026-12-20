@@ -44,13 +44,21 @@ use crate::decision::DecisionKind;
 use crate::planning::PlanningKind;
 use crate::report::ReportKind;
 use crate::reference::Reference;
+use crate::search::Search;
 use crate::solve::SolveKind;
 
 /// `registration` with this crate's kinds too.
 pub fn kinds(registration: Registration) -> Registration {
+    kinds_with::<Reference>(registration)
+}
+
+/// `registration` with this crate's kinds too, the solve's candidates
+/// proposed by the search `S` (the reference for [`kinds`], a stub for a
+/// test), under the same kind ids.
+pub(crate) fn kinds_with<S: Search>(registration: Registration) -> Registration {
     registration
         .kind::<PlanningKind>()
-        .kind::<SolveKind<Reference>>()
+        .kind::<SolveKind<S>>()
         .kind::<DecisionKind>()
         .kind::<ReportKind>()
 }

@@ -403,8 +403,13 @@ fn scenario_v1() {
     );
     assert_eq!(answered, vec![decided(mm(5.0)), HostAnswer::Value(mm(5.0))]);
 
-    let answered =
-        answers_registered(stubbed::<TwelveAlone>, BOUNDED, "S", &listed, &["S/solves.t"]);
+    let answered = answers_registered(
+        stubbed::<TwelveAlone>,
+        BOUNDED,
+        "S",
+        &listed,
+        &["S/solves.t"],
+    );
     assert_eq!(
         answered,
         vec![not_decided(ReasonAnswer::NoValueFits {
