@@ -147,6 +147,25 @@ mod tests {
         assert_eq!(failure.task(), Some(11840));
     }
 
+    /// A part for which no candidates are listed waits for the search that
+    /// would derive them: a discrete search (κ₂) or a real search (λ); a
+    /// part holding both sorts waits for ξ.
+    #[test]
+    fn a_part_with_no_candidates_listed_names_the_search_that_would_derive_them() {
+        for (kind, task) in [
+            (UnbuiltSolve::DiscreteSearch, 11847),
+            (UnbuiltSolve::RealSearch, 11848),
+            (UnbuiltSolve::DiscreteAndRealInOnePart, 11851),
+        ] {
+            assert_eq!(kind.task(), task, "{kind:?}");
+            assert!(!kind.text().is_empty(), "{kind:?} has a text");
+        }
+        assert_ne!(
+            UnbuiltSolve::DiscreteSearch.text(),
+            UnbuiltSolve::RealSearch.text()
+        );
+    }
+
     /// The three kinds the corpus pins, each with its text exactly as the
     /// corpus spells it and its owning task.
     #[test]

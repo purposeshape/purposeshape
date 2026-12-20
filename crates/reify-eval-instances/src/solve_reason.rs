@@ -91,3 +91,28 @@ impl Reason {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Reason, StoppedBy};
+
+    /// A last trial that disagreed with a part's accepting trial (PRD 5.5
+    /// step 6) is a reason of its own, told apart from a search that had
+    /// no candidates.
+    #[test]
+    fn a_last_trial_that_disagrees_is_its_own_reason() {
+        let none_found = |stopped_by| Reason::NoneFound {
+            stopped_by,
+            tie: Vec::new(),
+        };
+        let disagrees = none_found(StoppedBy::LastTrialDisagrees);
+        assert_ne!(
+            disagrees.content(),
+            none_found(StoppedBy::NoCandidates).content()
+        );
+        assert_eq!(
+            disagrees.content(),
+            none_found(StoppedBy::LastTrialDisagrees).content()
+        );
+    }
+}
