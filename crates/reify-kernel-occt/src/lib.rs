@@ -119,6 +119,8 @@ mod topological_weld;
 #[doc(hidden)]
 pub use step_document::xstep_cascade_unit_for_test;
 pub use step_document::{StepBodyError, StepDocument, StepReadError};
+// The error `StepReadError::OcctRuntime` carries, and the version type it names.
+pub use runtime_version::{OcctRuntimeVersionError, OcctVersion};
 // Re-export the result type so callers using the test-fixture wrapper below
 // can name it without reaching into the private bridge module.
 pub use ffi::ffi::RevolveSynthesisPostSortResult;

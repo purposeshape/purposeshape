@@ -2,15 +2,14 @@
 //! at runtime agree (task #7440).
 //!
 //! The reify process loads OCCT twice: system 7.8 directly, and the deps
-//! tree's 7.9 through libgmsh. These tests pin the compile-time half of that
-//! guard: `OCCT_KERNEL_VERSION` is the version the C++ wrapper was compiled
-//! against, and that version is the linked SONAME's at major.minor.
-
-/// The first two dot segments: the SONAME/ABI unit, as
-/// `scripts/check-manifold-deps.sh`'s `occt_majmin` projects it.
-fn major_minor(version: &str) -> Vec<&str> {
-    version.split('.').take(2).collect()
-}
+//! tree's 7.9 through libgmsh. These tests pin both halves of the guard:
+//! - the stamp: `OCCT_KERNEL_VERSION` is the version the C++ wrapper was
+//!   compiled against, and that version is the linked SONAME's at
+//!   major.minor;
+//! - the runtime binding: which libTKernel the wrapper's calls bind into,
+//!   judged over injected maps and over this process's own, how a bad verdict
+//!   is enforced (a panic, or a `StepReadError` on the fallible entry), and
+//!   that the first OCCT use in a fresh process runs the check.
 
 #[test]
 fn kernel_version_stamp_is_the_version_the_wrapper_compiled_against() {
@@ -24,9 +23,8 @@ fn kernel_version_stamp_is_the_version_the_wrapper_compiled_against() {
 
 #[test]
 fn kernel_version_stamp_matches_the_linked_soname_at_major_minor() {
-    assert_eq!(
-        major_minor(crate::OCCT_KERNEL_VERSION),
-        major_minor(crate::occt_soname()),
+    assert!(
+        v(crate::OCCT_KERNEL_VERSION).same_abi(&v(crate::occt_soname())),
         "OCCT_KERNEL_VERSION {} must agree at major.minor with the SONAME \
          build.rs linked ({})",
         crate::OCCT_KERNEL_VERSION,
@@ -46,8 +44,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::runtime_version::{
-    OcctRuntimeVersionError, OcctVersion, describe_mapped_toolkits, mapped_occt_toolkits,
-    verify_bound_tkernel,
+    BoundTkernel, OcctRuntimeVersionError, OcctVersion, describe_mapped_toolkits, enforce,
+    mapped_occt_toolkits, verify_bound_tkernel,
 };
 
 const SYSTEM_TKERNEL: &str = "/usr/lib/x86_64-linux-gnu/libTKernel.so.7.8.1";
@@ -231,6 +229,94 @@ fn describe_mapped_toolkits_names_each_version_count_and_directory() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Enforcement: what a verdict does at the two entries. `OcctKernel::new`
+// panics through `enforce`; `StepDocument::read`, already fallible, returns
+// the same error as `StepReadError::OcctRuntime`.
+// ---------------------------------------------------------------------------
+
+/// The text `enforce` panics with on `verdict`.
+fn enforce_panic_text(verdict: &Result<BoundTkernel, OcctRuntimeVersionError>) -> String {
+    let payload = std::panic::catch_unwind(|| enforce(verdict))
+        .expect_err("enforce must panic on a bad verdict");
+    if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else if let Some(text) = payload.downcast_ref::<&str>() {
+        text.to_string()
+    } else {
+        panic!("enforce's panic payload is not text")
+    }
+}
+
+#[test]
+fn enforce_panics_on_a_mismatch_naming_both_versions_and_the_bound_library() {
+    let verdict = verify_bound_tkernel(&v("7.8.1"), &dual_load_maps(), IN_DEPS_TKERNEL);
+    let err = verdict
+        .clone()
+        .expect_err("binding into 7.9.3 under a 7.8.1 build");
+    let shown = enforce_panic_text(&verdict);
+    assert_eq!(
+        shown,
+        err.to_string(),
+        "the panic text is the error's Display"
+    );
+    assert!(
+        shown.starts_with("OCCT runtime version mismatch"),
+        "the panic says what went wrong first: {shown}"
+    );
+    for needle in ["7.8.1", "7.9.3", DEPS_TKERNEL] {
+        assert!(
+            shown.contains(needle),
+            "the panic lacks {needle:?}: {shown}"
+        );
+    }
+}
+
+#[test]
+fn enforce_panics_on_an_undeterminable_binding_too() {
+    let verdict = verify_bound_tkernel(&v("7.8.1"), &dual_load_maps(), IN_EXECUTABLE);
+    let shown = enforce_panic_text(&verdict);
+    assert!(
+        shown.starts_with("OCCT runtime version undeterminable"),
+        "an unidentifiable binding must panic, not pass: {shown}"
+    );
+    for needle in ["7.8.1", EXECUTABLE] {
+        assert!(
+            shown.contains(needle),
+            "the panic lacks {needle:?}: {shown}"
+        );
+    }
+}
+
+#[test]
+fn enforce_returns_on_a_verified_binding() {
+    let verdict = verify_bound_tkernel(&v("7.8.1"), &dual_load_maps(), IN_SYSTEM_TKERNEL);
+    assert!(
+        verdict.is_ok(),
+        "binding into 7.8.1 under a 7.8.1 build: {verdict:?}"
+    );
+    enforce(&verdict);
+}
+
+#[test]
+fn a_step_read_refused_by_the_runtime_check_names_both_versions() {
+    let err = verify_bound_tkernel(&v("7.8.1"), &dual_load_maps(), IN_DEPS_TKERNEL)
+        .expect_err("binding into 7.9.3 under a 7.8.1 build");
+    let refused = crate::StepReadError::OcctRuntime(err.clone());
+    let shown = refused.to_string();
+    assert_eq!(
+        shown,
+        err.to_string(),
+        "the read error shows the runtime error"
+    );
+    for needle in ["7.8.1", "7.9.3", DEPS_TKERNEL] {
+        assert!(
+            shown.contains(needle),
+            "the read error lacks {needle:?}: {shown}"
+        );
+    }
+}
+
 /// LIVE: this test process's own binding, through the real provider.
 #[test]
 fn this_process_binds_into_the_compiled_occt() {
@@ -239,9 +325,8 @@ fn this_process_binds_into_the_compiled_occt() {
     let address = crate::runtime_version::occt_tkernel_probe_address();
     let bound = verify_bound_tkernel(&compiled, &maps, address)
         .unwrap_or_else(|err| panic!("this process must bind into its compiled OCCT: {err}"));
-    assert_eq!(
-        major_minor(&bound.version.to_string()),
-        major_minor(crate::occt_soname()),
+    assert!(
+        bound.version.same_abi(&v(crate::occt_soname())),
         "the bound libTKernel {} must be the linked SONAME's major.minor",
         bound.path.display()
     );
@@ -289,10 +374,14 @@ fn first_occt_use_child_records_the_runtime_check() {
             let _kernel = crate::OcctKernel::new();
         }
         "step" => {
+            // The runtime check passes on a healthy host, so the read fails on
+            // the missing file, not with `StepReadError::OcctRuntime`.
             let missing = dir.path().join("missing.step");
+            let read = crate::StepDocument::read(&missing);
             assert!(
-                crate::StepDocument::read(&missing).is_err(),
-                "a nonexistent STEP file must not read"
+                matches!(&read, Err(crate::StepReadError::Unreadable { path }) if path == &missing),
+                "a nonexistent STEP file must fail as Unreadable: {:?}",
+                read.as_ref().err()
             );
         }
         other => panic!("unknown {ENTRY_ENV} entry {other:?}"),

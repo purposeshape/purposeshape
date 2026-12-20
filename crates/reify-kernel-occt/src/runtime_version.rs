@@ -50,7 +50,7 @@ pub(crate) fn occt_tkernel_probe_address() -> usize {
 
 /// An OCCT version: `major.minor[.maintenance]`.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct OcctVersion {
+pub struct OcctVersion {
     pub(crate) major: u32,
     pub(crate) minor: u32,
     pub(crate) maintenance: Option<u32>,
@@ -109,7 +109,7 @@ pub(crate) struct BoundTkernel {
 
 /// Why the OCCT the process runs on cannot be vouched for.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) enum OcctRuntimeVersionError {
+pub enum OcctRuntimeVersionError {
     /// The wrapper's calls bind into an OCCT of another major.minor.
     Mismatch {
         compiled: OcctVersion,
@@ -303,17 +303,37 @@ pub(crate) fn describe_mapped_toolkits(groups: &BTreeMap<String, BTreeSet<PathBu
 /// The process's one verdict on which OCCT its OCCT calls bind into.
 static VERDICT: OnceLock<Result<BoundTkernel, OcctRuntimeVersionError>> = OnceLock::new();
 
+/// Whether the wrapper's OCCT calls bind into a libTKernel of
+/// [`COMPILED_OCCT_VERSION`]'s major.minor, as a structured error naming
+/// expected and found when they do not.
+///
+/// For entries that can already fail (`StepDocument::read`). The check, and
+/// its one DEBUG event listing the mapped OCCT toolkits, run once per process
+/// whichever entry comes first; every later call repeats the stored verdict.
+pub(crate) fn compiled_occt_verdict() -> Result<(), OcctRuntimeVersionError> {
+    match VERDICT.get_or_init(check_runtime_occt) {
+        Ok(_) => Ok(()),
+        Err(err) => Err(err.clone()),
+    }
+}
+
 /// Panic, with [`OcctRuntimeVersionError`]'s Display naming expected and
 /// found, unless the wrapper's OCCT calls bind into a libTKernel of
 /// [`COMPILED_OCCT_VERSION`]'s major.minor.
 ///
-/// Called at first OCCT use (`OcctKernel::new`, `StepDocument::read`). The
-/// check, and its one DEBUG event listing the mapped OCCT toolkits, run once
-/// per process; every later call repeats the stored verdict. On an
+/// For the infallible entry `OcctKernel::new`; it shares
+/// [`compiled_occt_verdict`]'s once-per-process verdict. On an
 /// `OcctKernelHandle`'s kernel thread the panic is recorded as
 /// `ActorState::Panicked`, so every request then refuses naming both versions.
 pub(crate) fn require_compiled_occt() {
-    if let Err(err) = VERDICT.get_or_init(check_runtime_occt) {
+    enforce(VERDICT.get_or_init(check_runtime_occt));
+}
+
+/// Panic with the error's Display on a bad verdict; return on a good one.
+/// Split from [`require_compiled_occt`] so the panic is testable on an
+/// injected verdict, not only on this process's real binding.
+pub(crate) fn enforce(verdict: &Result<BoundTkernel, OcctRuntimeVersionError>) {
+    if let Err(err) = verdict {
         panic!("{err}");
     }
 }

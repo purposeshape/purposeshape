@@ -27,12 +27,17 @@ watch it, and the decision not to change the split there.
    to. The binding is read from where the wrapper's `Standard::Allocate`
    resolves, located in `/proc/self/maps`; the version is taken from that
    mapped file's name. The comparison is at major.minor, the SONAME unit, so
-   a patch upgrade passes. A mismatch, or a binding that names no version,
-   panics at `OcctKernel::new` or `StepDocument::read`, once per process. On
-   an `OcctKernelHandle` every request then refuses with text naming expected
-   and found. The same check emits one DEBUG event (target
-   `reify_kernel_occt::runtime_version`) listing every mapped OCCT toolkit by
-   version and directory.
+   a patch upgrade passes. The check runs once per process, at whichever
+   entry comes first. A mismatch, or a binding that names no version, panics
+   at `OcctKernel::new`; on an `OcctKernelHandle` every request then refuses
+   with text naming expected and found. `StepDocument::read`, which already
+   returns a `Result`, instead fails with `StepReadError::OcctRuntime`,
+   carrying the same structured error. The same check emits one DEBUG event
+   (target `reify_kernel_occt::runtime_version`) listing every mapped OCCT
+   toolkit by version and directory. That event is visible only under a
+   tracing subscriber, which today means tests and the capture helpers in
+   `reify-test-support`: the shipped `reify` and `reify-gui` binaries install
+   none, so it reaches no log there.
 2. **Closure, before compile and after build.** `scripts/occt_closure.py`
    walks a resolved NEEDED closure with bare `ldd` (loader variables removed)
    and reads its `libTKernel` copies. It owns the one interim pin,
