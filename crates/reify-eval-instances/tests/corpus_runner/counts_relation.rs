@@ -35,7 +35,7 @@ use crate::compile_step::{compiled, entry_file};
 use crate::corpus_tree::LoadedEntry;
 use crate::decision_form::{DecisionWord, ValuePart};
 use crate::declared_roots::declared_roots;
-use crate::evaluate_step::Answers;
+use crate::evaluate_step::{Answers, demanded, path_rows};
 use crate::expectation::Form;
 use crate::expected_value;
 use crate::needs::Need;
@@ -164,34 +164,6 @@ fn read_problems(
     read
 }
 
-/// The `problem` paths the `counts` and `ties` rows of `entry`'s source as
-/// written read, as the runner asks them: each owner's, each on the way,
-/// and that of each instance holding a constraint a row names.
-fn rows_demand(entry: &LoadedEntry) -> Vec<InstancePath> {
-    let mut demanded = Vec::new();
-    for row in entry
-        .record
-        .expect
-        .iter()
-        .filter(|row| row.after_edit.is_none())
-    {
-        let Some(at) = &row.path else {
-            continue;
-        };
-        let named: Vec<&InstancePath> = match &row.form {
-            Form::Counts(counts) => counts.constraints.iter().chain(&counts.not).collect(),
-            Form::Ties(ties) => ties.by.iter().collect(),
-            _ => continue,
-        };
-        for problem in problem_paths(at, &named) {
-            if !demanded.contains(&problem) {
-                demanded.push(problem);
-            }
-        }
-    }
-    demanded
-}
-
 /// The instances one level below `instance` that its problem `answer`
 /// names: each child it lists (a sub, a keyed entry, a counted
 /// collection's first elements, a connector), and each made instance its
@@ -277,7 +249,7 @@ fn read_entry(entry: &LoadedEntry) -> Read {
         .filter_map(|row| row.path.as_ref())
         .collect();
     let roots = declared_roots(entry, &output.definitions, &paths);
-    read_problems(&output.definitions, &roots, &rows_demand(entry))
+    read_problems(&output.definitions, &roots, &demanded(&path_rows(entry).0))
 }
 
 /// How the `counts` and `ties` rows of `entry`'s source as written miss
@@ -308,19 +280,37 @@ fn entry<'e>(entries: &'e [LoadedEntry], id: &str) -> &'e LoadedEntry {
         .unwrap_or_else(|| panic!("the corpus has the entry `{id}`"))
 }
 
-/// The answer to `root`'s problem alone, `definitions` loaded with that one
-/// root on a host with no solve kinds.
-fn root_answers(definitions: &DefinitionList, root: &str) -> Answers {
+/// The answers to each of `asked`, `definitions` loaded with the one root
+/// `root` on a host with no solve kinds.
+fn answers_to(
+    definitions: &DefinitionList,
+    root: &DefinitionName,
+    asked: impl IntoIterator<Item = InstancePath>,
+) -> Answers {
     let mut host = Host::debugging();
     let loaded = host.load(
         definitions,
         &MemberKinds::built(),
-        &[in_entry(root)],
+        std::slice::from_ref(root),
         &Settings::default(),
     );
-    let problem = path(&format!("{root}/problem"));
-    let asked = host.answer(&loaded, &problem);
-    Answers::from([(problem, asked)])
+    asked
+        .into_iter()
+        .map(|problem| {
+            let answer = host.answer(&loaded, &problem);
+            (problem, answer)
+        })
+        .collect()
+}
+
+/// The answer to `root`'s problem alone, `definitions` loaded with that one
+/// root on a host with no solve kinds.
+fn root_answers(definitions: &DefinitionList, root: &str) -> Answers {
+    answers_to(
+        definitions,
+        &in_entry(root),
+        [path(&format!("{root}/problem"))],
+    )
 }
 
 /// `entry`'s entry file as written, compiled.
@@ -488,21 +478,8 @@ fn paths(texts: &[&str]) -> Vec<InstancePath> {
 /// problem, which decides it, and the problem of each instance holding a
 /// named constraint, which only finds that constraint.
 fn owner_answers(definitions: &DefinitionList, at: &InstancePath, counts: &Counts) -> Answers {
-    let mut host = Host::debugging();
-    let loaded = host.load(
-        definitions,
-        &MemberKinds::built(),
-        &[at.root().clone()],
-        &Settings::default(),
-    );
     let named: Vec<&InstancePath> = counts.constraints.iter().chain(&counts.not).collect();
-    problem_paths(at, &named)
-        .into_iter()
-        .map(|problem| {
-            let asked = host.answer(&loaded, &problem);
-            (problem, asked)
-        })
-        .collect()
+    answers_to(definitions, at.root(), problem_paths(at, &named))
 }
 
 /// How the relation of `at`'s owner, read from that owner's problem alone,
