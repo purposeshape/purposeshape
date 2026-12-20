@@ -1679,3 +1679,13 @@ shadow_eval:
     - glm-5.3-flash-endpoint
   control: implementer-opus-xhigh-control
   daily_budget_usd: 300.0
+
+# Canonical build path on this host, the workstation (dark_factory gate κ 10789, Leo's
+# "Go" 2026-12-20; dark-factory plans/canonical-build-path-shared-cache-prd.md C8, runbook
+# OPERATIONS.md §5a). Host-local: read only by the orchestrator that loads this file, never
+# carried in verify_env; remote hosts set theirs in the private verify-host roster. Its
+# cache policy lives in ~/.config/reify-canon/host.toml. expect_canon follows the in-service
+# check. Green tier; rollback is PRD decision 22, never a bare unset.
+build_canon:
+  root: /opt/reify-canon/ws
+  shim_dir: /home/leo/.local/share/reify-canon/bin
