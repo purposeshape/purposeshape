@@ -1092,6 +1092,71 @@ fn skipped_version_does_not_disturb_neighbouring_versions() {
     }
 }
 
+/// A pass the parser or the eval guard stops before evaluation leaves
+/// `EvalState` as the last evaluated pass left it, so the next pass over that
+/// content re-diagnoses it with the same eval diagnostics rather than a stale
+/// cache's empty ones.
+#[test]
+fn a_pass_stopped_before_eval_leaves_eval_state_unadvanced() {
+    let uri = test_uri();
+    let parse_error_src = "structure {";
+    let mut state = EvalState::new();
+
+    let stopped = compute_diagnostics_with_state(&mut state, parse_error_src, &uri);
+    assert!(
+        stopped.check_result.is_none(),
+        "anti-vacuity: a parse error must stop the pass before evaluation"
+    );
+    assert_eq!(state.last_content_hash(), None);
+    assert!(!state.is_engine_initialized());
+
+    let first_result = compute_diagnostics_with_state(&mut state, CIRCULAR_LET_SRC, &uri);
+    let key = state.last_content_hash();
+    assert!(
+        key.is_some(),
+        "an evaluated pass records its eval-cache key"
+    );
+    let first = circular_let_errors(&first_result);
+    assert!(
+        !first.is_empty(),
+        "the evaluated pass must report its circular let-binding ERROR; got: {:#?}",
+        first_result.diagnostics
+    );
+
+    compute_diagnostics_with_state(&mut state, parse_error_src, &uri);
+    assert_eq!(
+        state.last_content_hash(),
+        key,
+        "a pass stopped by a parse error must not advance the eval-cache key"
+    );
+    assert!(state.is_engine_initialized());
+
+    assert_compile_clean_typeparam_fixtures_carry_no_error();
+    let skipped =
+        compute_diagnostics_with_state(&mut state, DECLARED_ONLY_GENERIC_TYPEPARAM_SRC, &uri);
+    let skip_code = Some(LspDiagnosticCode::EvalSkippedUnrepresentableCell.into());
+    assert!(
+        skipped.diagnostics.iter().any(|d| d.code == skip_code),
+        "anti-vacuity: the eval guard must still skip this fixture; got: {:#?}",
+        skipped.diagnostics
+    );
+    assert!(skipped.check_result.is_none());
+    assert_eq!(
+        state.last_content_hash(),
+        key,
+        "a pass stopped by the eval guard must not advance the eval-cache key"
+    );
+    assert!(state.is_engine_initialized());
+
+    let again = compute_diagnostics_with_state(&mut state, CIRCULAR_LET_SRC, &uri);
+    assert_eq!(
+        circular_let_errors(&again),
+        first,
+        "the content last evaluated must be re-diagnosed with the same eval diagnostics"
+    );
+    assert!(again.check_result.is_some());
+}
+
 /// Eval-time diagnostics are reported on the first call on a fresh state
 /// and again on an unchanged repeat: both calls report the circular
 /// let-binding ERROR and a CheckResult, report the same set of those
