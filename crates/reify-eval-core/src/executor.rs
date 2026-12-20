@@ -153,10 +153,15 @@ pub(crate) struct Executor {
     /// path waited on at the moment it was handed in. Wherever work no
     /// demanded path waits on is dropped (`drop_unawaited_work`), every such
     /// node in progress is among them, so it is withdrawn without a pass
-    /// over all the work in progress. A node can still be left over from
-    /// the moment it went in: awaited again by a demanded path since, or
-    /// out of progress by some way other than a drop. A drop takes each
-    /// node out, leftovers too, and counts one bookkeeping step for each.
+    /// over all the work in progress. A node answered, or failed outside
+    /// the inputs, leaves it then (`settled`). A node can still be left
+    /// over from the moment it went in: awaited again by a demanded path
+    /// before the drop, as the lookups a ring-breaking makes to miss are,
+    /// which it marks restarted in the same call (99,998 of them on a ring
+    /// of 100,000 cells); or out of progress by a way other than a drop or
+    /// an answer, such as the closing of its view. A drop takes each node
+    /// out, leftovers too, and counts one bookkeeping step for each.
+    /// Removing those leftovers is owned by #12629.
     loose: BTreeSet<NodeKey>,
     /// The runs in flight, where each stands and what it asked on the way,
     /// and the lookups joined to each (contract 10).
@@ -653,6 +658,14 @@ impl Executor {
         self.hand_in([key]);
     }
 
+    /// Takes `key` out of `loose` as it is answered (`pass_on`, and the
+    /// wanted nodes a walk's end settles, `walk_ended`) or fails outside
+    /// the inputs (`end_outside`): it is no longer work in progress, so no
+    /// drop need take it out, and none counts a step for it.
+    fn settled(&mut self, key: NodeKey) {
+        self.loose.remove(&key);
+    }
+
     /// With debug assertions on, checks that the nodes `Mark::Wanted` is on
     /// in the wait relation are the nodes some live request wants: the
     /// roots `drop_loose_work` and `prune` read, and those `needed` gives
@@ -849,6 +862,7 @@ impl Executor {
         queue: &mut VecDeque<Work>,
     ) {
         self.hand_in(answered.loosened);
+        self.settled(key);
         for request in answered.tell {
             self.tell(request, key, answer.clone());
         }
@@ -1532,6 +1546,7 @@ impl Executor {
             let answer = Answer::Final(entry.outcome.clone());
             let (wanting, loosened) = self.requests.settle(&key, &mut self.waits);
             self.hand_in(loosened);
+            self.settled(key);
             for request in wanting {
                 self.tell(request, key, answer.clone());
             }
@@ -2339,6 +2354,7 @@ impl Executor {
             }
             let failed = finish::failed_outside(key, &mut self.waits, &mut self.requests);
             self.hand_in(failed.loosened);
+            self.settled(key);
             let last = self.indexes.last_final(key.path);
             for request in failed.tell {
                 let failure = failure.clone();
