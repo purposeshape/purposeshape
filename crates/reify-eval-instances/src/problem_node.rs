@@ -105,7 +105,8 @@ impl Kind for ProblemKind {
             + std::mem::size_of_val(out.relation.arguments.as_slice())
             + std::mem::size_of_val(out.relation.places.as_slice())
             + std::mem::size_of_val(out.relation.instances_below.as_slice())
-            + std::mem::size_of_val(out.read_at_writer.as_slice());
+            + std::mem::size_of_val(out.read_at_writer.as_slice())
+            + std::mem::size_of_val(out.links.as_slice());
         u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 }
@@ -163,6 +164,7 @@ pub(crate) fn problem_of(
     listing.problem.read_at_writer = read_at_writer(arguments);
     listing.problem.relation =
         problem_relations::relation_of(&listing.problem, table, arguments, braces);
+    listing.problem.links = problem_relations::links_of(&listing.problem, table, arguments, braces);
     Ok(listing.problem)
 }
 

@@ -35,6 +35,25 @@ pub(crate) struct Problem {
     /// What its unknowns and inputs can affect, for the arguments and braces
     /// its instance was given (PRD solve-on-the-core 5.3).
     pub(crate) relation: ProblemRelation,
+    /// Each of its own constraints listed under a guard, with the unknowns
+    /// that can affect its guards: what a solve reads before its first
+    /// trial to split a group by its absent links
+    /// ([`crate::before_trial::link_presence`]).
+    pub(crate) links: Vec<LinkGuards>,
+}
+
+/// A constraint of the problem's own listed under guards, and the unknowns
+/// of the problem that can affect any of those guards.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct LinkGuards {
+    /// The constraint's step below the instance.
+    pub(crate) at: Step,
+    /// Its guards, outermost first.
+    pub(crate) guards: Vec<GuardAt>,
+    /// The unknowns that can affect a guard of it, in the problem's order;
+    /// `None` where the second output records nothing of one of them, so
+    /// that whatever might affect it is not known.
+    pub(crate) affected_by: Option<Vec<UnknownName>>,
 }
 
 impl Problem {
