@@ -188,10 +188,14 @@ mod tests {
     use reify_core::DimensionVector;
     use reify_ir::Value;
 
-    use super::{Solver, tried_value};
+    use reify_eval_solve::ReferenceCandidates;
+
+    use super::{Candidates, Solver, entry_candidates, tried_value};
     use crate::expected_value::parse;
     use crate::needs::Need;
     use crate::ordered_answers::{candidates, mm};
+    use crate::scenario_builders::path;
+    use crate::seeded::seeded;
 
     fn needs(words: &[&str]) -> Vec<Need> {
         words
@@ -217,21 +221,51 @@ mod tests {
         }
     }
 
-    /// The solve crate takes no candidates: leaf ε₂ (#11840) gives them to
-    /// the reference. The test solver takes them, and either takes none.
+    /// An entry needing a word of solve-on-the-core gives its candidates
+    /// to the reference (leaf ε₂, #11840), as `ReferenceCandidates` built
+    /// from the same lists; the test solver still takes them as its own.
     #[test]
-    fn the_solve_crate_refuses_candidates_naming_epsilon_two() {
-        let given = candidates(&[("Asm.x", &[mm(3.0)])]);
-        let refused = Solver::SolveCrate
-            .candidates_refused(Some(&given))
-            .unwrap_or_else(|| panic!("the solve crate refuses candidates"));
-        assert!(
-            refused.contains("#11840"),
-            "the refusal names ε₂: {refused}"
+    fn the_solve_crate_takes_candidates_for_the_reference() {
+        let entry = seeded(
+            "seeded-listed-for-either-solver",
+            r#"tests = "seeded"
+rule = "seeded"
+provenance = "PRD 12.1 rule 10"
+needs = ["unknown", "reference"]
+answer_basis = "seeded"
+
+[[candidates.unknown]]
+path = "Asm.x"
+values = ["3 mm", "4 mm"]
+
+[[candidates.unknown]]
+path = "Asm.n"
+values = ["2"]
+"#,
+            "structure def Asm { let x : Length = auto   let n : Int = auto }\n",
         );
-        assert_eq!(Solver::SolveCrate.candidates_refused(None), None);
-        assert_eq!(Solver::TestSolver.candidates_refused(Some(&given)), None);
-        assert_eq!(Solver::TestSolver.candidates_refused(None), None);
+        let lists = [("Asm.x", vec![mm(3.0), mm(4.0)]), ("Asm.n", vec![Value::Int(2)])];
+        let reference = ReferenceCandidates::new(
+            lists
+                .iter()
+                .map(|(at, values)| (path(at), values.clone())),
+        )
+        .unwrap_or_else(|refused| panic!("the lists are taken: {refused:?}"));
+        let given = |solver: Solver| {
+            entry_candidates(&entry, solver)
+                .unwrap_or_else(|problem| panic!("{solver:?} takes the candidates: {problem}"))
+        };
+        assert_eq!(
+            given(Solver::SolveCrate),
+            Some(Candidates::Reference(reference))
+        );
+        assert_eq!(
+            given(Solver::TestSolver),
+            Some(Candidates::Test(candidates(&[
+                ("Asm.x", &[mm(3.0), mm(4.0)]),
+                ("Asm.n", &[Value::Int(2)]),
+            ])))
+        );
     }
 
     fn tried(text: &str) -> Result<Value, String> {

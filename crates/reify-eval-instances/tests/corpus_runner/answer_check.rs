@@ -294,14 +294,16 @@ fn host_class(class: UndeterminedClass) -> Class {
 mod tests {
     use reify_core::{InstancePath, PathName, PathStep};
     use reify_eval_instances::{
-        AnswerFailure, GroupAnswer, HostAnswer, InstanceFailure, PlanningAnswer, SolveFailure,
-        UnbuiltSolve,
+        AnswerFailure, Class, DecisionAnswer, GroupAnswer, HostAnswer, InstanceFailure,
+        PlanningAnswer, ReasonAnswer, SolveFailure, StoppedBy, UnbuiltSolve,
     };
     use reify_eval_source::MemberKind;
+    use reify_ir::Value;
     use serde::Deserialize;
 
     use super::{groups_mismatch, mismatch};
     use crate::expectation::{Expectation, Form};
+    use crate::ordered_answers::mm;
     use crate::scenario_builders::path;
 
     #[derive(Deserialize)]
@@ -352,12 +354,136 @@ mod tests {
         );
     }
 
+    fn decided(value: Value) -> HostAnswer {
+        HostAnswer::Decision(DecisionAnswer::Decided {
+            value,
+            notes: Vec::new(),
+        })
+    }
+
+    fn not_decided(reason: ReasonAnswer) -> HostAnswer {
+        HostAnswer::Decision(DecisionAnswer::NotDecided(reason))
+    }
+
+    /// One answer of each reason a decision row's words name, whatever it
+    /// carries, with the word that names it.
+    fn reasons() -> [(&'static str, HostAnswer); 4] {
+        [
+            (
+                "no-value-fits",
+                not_decided(ReasonAnswer::NoValueFits {
+                    turned_down: vec![vec![PathStep::Constraint(0)]],
+                    inner: None,
+                }),
+            ),
+            (
+                "not-unique",
+                not_decided(ReasonAnswer::NotUnique {
+                    shown: Box::new([Value::Int(1), Value::Int(2)]),
+                }),
+            ),
+            (
+                "none-found",
+                not_decided(ReasonAnswer::NoneFound {
+                    stopped_by: StoppedBy::LastTrialDisagrees,
+                    tie: Vec::new(),
+                }),
+            ),
+            (
+                "presence-undetermined",
+                not_decided(ReasonAnswer::PresenceUndetermined {
+                    guard: vec![PathStep::Member(
+                        PathName::new("on").expect("an identifier"),
+                    )],
+                    class: Class::Other,
+                }),
+            ),
+        ]
+    }
+
+    /// The reference compares a decision row (leaf ε₂, #11840): a bare
+    /// `decided` with its value is met by that value decided, and missed
+    /// by another value, by a decision not made, and by a plain value.
     #[test]
-    fn a_bare_decided_row_is_compared_by_the_reference() {
-        names_leaf(
-            &decision(r#"{ word = "decided", value = "3 mm" }"#),
-            "#11840",
-        );
+    fn a_bare_decided_row_is_met_by_that_value_decided() {
+        let row = decision(r#"{ word = "decided", value = "3 mm" }"#);
+        assert_eq!(mismatch(&row, &decided(mm(3.0))), None);
+        let [(_, no_value_fits), ..] = reasons();
+        for missed in [decided(mm(4.0)), no_value_fits, HostAnswer::Value(mm(3.0))] {
+            assert!(mismatch(&row, &missed).is_some(), "{missed:?}");
+        }
+        let bare = decision(r#"{ word = "decided" }"#);
+        assert_eq!(mismatch(&bare, &decided(mm(4.0))), None);
+    }
+
+    /// `one_of`, `range` and `near` are met by a value decided inside and
+    /// missed by one outside.
+    #[test]
+    fn a_decided_value_part_is_met_inside_and_missed_outside() {
+        for (part, inside, outside) in [
+            (
+                r#"one_of = ["2 mm", "3 mm"]"#,
+                vec![mm(2.0), mm(3.0)],
+                vec![mm(2.5), mm(4.0), Value::Int(2)],
+            ),
+            (
+                r#"range = { above = "1 mm", at_most = "1.001 mm" }"#,
+                vec![mm(1.0005), mm(1.001)],
+                vec![mm(1.0), mm(1.002), Value::Real(0.0010005)],
+            ),
+            (
+                r#"range = { at_least = "1 mm" }"#,
+                vec![mm(1.0), mm(50.0)],
+                vec![mm(0.999)],
+            ),
+            (
+                r#"range = { below = "5", at_least = "2" }"#,
+                vec![Value::Int(2), Value::Real(4.5)],
+                vec![Value::Int(5), Value::Int(1)],
+            ),
+            (
+                r#"near = { value = "3 mm", within = "0.01 mm" }"#,
+                vec![mm(3.0), mm(3.009), mm(2.991)],
+                vec![mm(3.02), mm(2.98), Value::Real(0.003)],
+            ),
+        ] {
+            let row = decision(&format!(r#"{{ word = "decided", {part} }}"#));
+            for value in inside {
+                assert_eq!(mismatch(&row, &decided(value.clone())), None, "{part}: {value:?}");
+            }
+            for value in outside {
+                assert!(
+                    mismatch(&row, &decided(value.clone())).is_some(),
+                    "{part}: {value:?}"
+                );
+            }
+        }
+    }
+
+    /// A reason's word is met by that reason whatever it carries, and by
+    /// no other reason and no decided value.
+    #[test]
+    fn a_reason_word_is_met_by_that_reason_whatever_it_carries() {
+        for (word, answer) in reasons() {
+            let row = decision(&format!(r#"{{ word = "{word}" }}"#));
+            assert_eq!(mismatch(&row, &answer), None, "{word}");
+            for (other, missed) in reasons() {
+                if other != word {
+                    assert!(mismatch(&row, &missed).is_some(), "{word} met by {other}");
+                }
+            }
+            assert!(mismatch(&row, &decided(mm(3.0))).is_some(), "{word}");
+        }
+    }
+
+    /// A list of words is met by an answer any of them names.
+    #[test]
+    fn a_list_of_words_is_met_by_any_of_them() {
+        let row = decision(r#"{ word = ["decided", "not-unique"] }"#);
+        let [_, (_, not_unique), (_, none_found), _] = reasons();
+        assert_eq!(mismatch(&row, &decided(mm(3.0))), None);
+        assert_eq!(mismatch(&row, &not_unique), None);
+        assert!(mismatch(&row, &none_found).is_some());
     }
 
     #[test]

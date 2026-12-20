@@ -1033,6 +1033,36 @@ fn an_entry_with_candidates_and_no_search_word_passes_in_its_reference_run() {
     assert!(problems.is_empty(), "unexpected problems: {problems:#?}");
 }
 
+/// A decision row is asked at its unknown's decision node, below its
+/// owner's `solves` at the unknown's own step, which the host answers with
+/// the decision (`HostAnswer::Decision`); a value row at the same path is
+/// asked at the unknown's cell. On the solve crate the reference tries the
+/// entry's candidates (leaf ε₂, #11840): `t` is decided 4 mm.
+#[test]
+fn a_decision_row_is_asked_at_its_unknown_s_decision_node() {
+    let entry = forced_entry(
+        &format!(r#"{FORCED_NEEDS}, "reference""#),
+        "\n[[expect]]\npath = \"Asm.a.t\"\ndecision = { word = \"decided\", value = \"4 mm\" }\n\n\
+         [[expect]]\npath = \"Asm.a.t\"\nvalue = \"4 mm\"\n",
+    );
+    let (rows, _) = path_rows(&entry);
+    let asked: Vec<String> = demanded(&rows).iter().map(ToString::to_string).collect();
+    assert_eq!(asked, ["Asm.a/solves.t", "Asm.a.t"]);
+    let runs = ready_runs_under(
+        &entry,
+        r#""constraint", "guard", "instance", "reference", "solve-forced", "unknown""#,
+    );
+    assert_eq!(
+        runs.iter().map(|ready| ready.run).collect::<Vec<_>>(),
+        [Run::Reference]
+    );
+    let problems: Vec<String> = evaluate_problems(&entry, runs[0])
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(problems.is_empty(), "unexpected problems: {problems:#?}");
+}
+
 /// Run on the test solver: the entry needs `real-search`, a word of
 /// solve-on-the-core, so the runner itself loads it on the solve crate's
 /// kinds (`solving::Solver`), which decide nothing until leaf ε₂ (#11840).
