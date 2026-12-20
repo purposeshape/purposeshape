@@ -193,6 +193,7 @@ test_migration_note.sh pool
 test_migration_note_v0_2.sh pool
 test_migration_note_v0_3.sh pool
 test_nan_safe_ordering_guard_wired.sh pool
+test_narrow_merge_gate_policy.sh pool
 test_nextest_slow_priority.sh pool
 test_no_bare_holder_sleep_grace.sh pool
 test_no_dead_taskmaster_artifacts.sh pool
@@ -367,6 +368,7 @@ test_verify_ld_library_path_scope.sh pool
 test_verify_ledger_cli.sh pool
 test_verify_ledger_e2e.sh pool
 test_verify_ledger_lane_seed.sh pool
+test_verify_narrow_merge_gate.sh pool
 test_verify_narrowing_selection.sh pool
 test_verify_offline_debug_profile.sh pool
 test_verify_offline_gui_confirm.sh pool

@@ -1525,6 +1525,65 @@ git:
   # dark-factory's warm-lane-gc.sh instead of scripts/warm-lane-gc.sh. Green tier;
   # revert by removing the entry and calling reload_config (DF OPERATIONS.md §5b).
   warm_lane_df_preferred_scripts: [warm-lane-gc.sh]
+  # Paths no narrow merge gate may take (docs/notes/narrow-merge-gate.md, "The forcing list and its census").
+  merge_config_only_full_gate_globs:
+    - "crates/reify-eval-core/tests/must_not_compile/*"
+    - "crates/reify-eval-core/src/cx.rs"
+    - "crates/reify-eval-core/src/kind.rs"
+    - "crates/reify-kernel-fidget/src/kernel.rs"
+    - "crates/reify-kernel-manifold/src/kernel.rs"
+    - "crates/reify-kernel-gmsh/src/kernel_real.rs"
+    - "crates/reify-kernel-openvdb/src/kernel_real.rs"
+    - "crates/reify-kernel-occt/src/handle.rs"
+    - "crates/reify-ir/src/geometry/kernel.rs"
+    - "crates/reify-eval-core/tests/eval_core/sequences/printed_faulty_cell.rs"
+    - "crates/reify-eval-core/tests/loopholes/*"
+    - "crates/reify-core/src/diagnostics.rs"
+    - "crates/reify-eval/src/geometry_ops.rs"
+    - "crates/reify-eval/src/engine_admin.rs"
+    - "crates/reify-eval/src/engine_eval.rs"
+    - "crates/reify-compiler/src/entity.rs"
+    - "crates/reify-compiler/src/functions.rs"
+    - "crates/reify-compiler/src/traits.rs"
+    - "crates/reify-compiler/src/expr.rs"
+    - "crates/reify-compiler/src/poison.rs"
+    - "crates/reify-compiler/src/member_access.rs"
+    - "crates/reify-compiler/src/conformance/*"
+    - "crates/reify-solver-elastic/src/*"
+    - "crates/reify-solver-elastic/tests/*"
+    - "crates/reify-audit/src/*"
+    - "crates/reify-audit/tests/engine_seam_orphans_g_allow.rs"
+    - "crates/reify-compiler/src/lib.rs"
+    - "crates/reify-compiler/src/module_dag.rs"
+    - "crates/reify-eval/src/compute_targets/elastic_static.rs"
+    - "crates/reify-eval/src/engine_hash_algo.rs"
+    - "crates/reify-eval/src/geometry_ops/query.rs"
+    - "crates/reify-eval/src/modal_ops.rs"
+    - "crates/reify-eval/src/persistent_cache/sweep.rs"
+    - "crates/reify-eval/src/trajectory_ops.rs"
+    - "crates/reify-git-env/src/lib.rs"
+    - "crates/reify-ir/src/geometry/export.rs"
+    - "crates/reify-ir/src/value/display.rs"
+    - "crates/reify-kernel-occt/src/fixtures.rs"
+    - "crates/reify-lsp/src/analysis.rs"
+    - "crates/reify-lsp/src/completion.rs"
+    - "crates/reify-lsp/src/goto_def.rs"
+    - "crates/reify-lsp/src/hover.rs"
+    - "crates/reify-lsp/src/symbols.rs"
+    - "crates/reify-mesh-morph/src/boundary.rs"
+    - "crates/reify-mesh-morph/src/diagnostics.rs"
+    - "crates/reify-mesh-morph/src/elasticity.rs"
+    - "crates/reify-mesh-morph/src/laplacian.rs"
+    - "crates/reify-mesh-morph/src/lib.rs"
+    - "crates/reify-mesh-morph/src/quality.rs"
+    - "crates/reify-runtime/src/commitment.rs"
+    - "crates/reify-stdlib/src/dfm.rs"
+    - "crates/reify-stdlib/src/tolerancing.rs"
+    - "docs/reify-language-spec.md"
+    - "docs/prds/v0_6/units-length-gate-completion.md"
+    - "docs/architecture-audit/g-tool-baseline-report.md"
+    - "docs/prds/kernel-seam-contracts.md"
+    - "docs/prds/*.capability-manifest.md"
 
 # Unknown-config-key census allowlist (dark-factory task 2989, filed as reify
 # task 5733 follow-up from escalation agent-followup-2989). 2989 adds a
@@ -1582,6 +1641,17 @@ merge_deep:
 # Leo 2026-11-29, gate esc-10458-1 ruling 4 (rules gate 11490 early): main-tip sweep off
 # for all projects. Restart-tier: takes effect at this orchestrator's next restart.
 main_tip_sweep_enabled: false
+
+# Narrow merge gate (dark_factory:11763): reify's adoption record is docs/notes/narrow-merge-gate.md.
+narrow_merge_gate:
+  enabled: true
+  docs_paths: ["*.md", "docs/**/*.md"]
+  global_commands:
+    docs:
+      test_command: "./scripts/verify.sh all --scope branch --include-infra --narrow-merge-gate"
+    comments:
+      lint_command: "cargo clippy --workspace --all-targets -- -D warnings"
+      test_command: "cargo test --doc --workspace"
 
 # First live shadow-eval campaign (Leo's ruling at dark_factory gate 5393, esc-5393-1,
 # 2026-12-18; dark-factory plans/live-shadow-eval-prd.md). Step 1: the implementer shape

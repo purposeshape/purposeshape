@@ -1545,3 +1545,26 @@ scripts/reify_verify/childproc.py        tests/infra/test_harness_layout.sh
 scripts/redeploy-jobserver-unit.sh            tests/infra/test_redeploy_jobserver_unit.sh
 scripts/setup-dev.sh                          tests/infra/test_redeploy_jobserver_unit.sh
 tests/infra/test_redeploy_jobserver_unit.py   tests/infra/test_redeploy_jobserver_unit.sh
+# Task 11729: docs these members read on the real checkout. The narrow merge gate's docs command runs mapped rows, so an edit to one of these docs selects its reader instead of forcing the full gate (docs/notes/narrow-merge-gate.md).
+docs/architecture-audit/jcodemunch-serve-activation.md    tests/infra/test_jcodemunch_index_units.sh
+docs/prds/reify-audit-p1-jcodemunch-substrate.md          tests/infra/test_jcodemunch_index_units.sh
+docs/releases/v0.2-alpha.md                               tests/infra/test_migration_note_v0_2.sh
+docs/releases/v0.3-alpha.md                               tests/infra/test_migration_note_v0_3.sh
+# Task 11729: the narrow merge gate's policy census and plan pin (docs/notes/narrow-merge-gate.md).
+dark-factory-orchestrator.yaml                    tests/infra/test_narrow_merge_gate_policy.sh
+scripts/verify-pipeline-guard.sh                  tests/infra/test_narrow_merge_gate_policy.sh
+scripts/verify-pipeline-paths.txt                 tests/infra/test_narrow_merge_gate_policy.sh
+scripts/verify-pipeline-infra-tests.txt           tests/infra/test_narrow_merge_gate_policy.sh
+tests/infra/test_narrow_merge_gate_policy.py      tests/infra/test_narrow_merge_gate_policy.sh
+tests/infra/test_narrow_merge_gate_policy.sh      tests/infra/test_narrow_merge_gate_policy.sh
+tests/infra/test_verify_narrow_merge_gate.py      tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/test_verify_narrow_merge_gate.sh      tests/infra/test_verify_narrow_merge_gate.sh
+# Task 11729: the shared infra-map parser both narrow-merge-gate members import, and the clone harness
+# test_verify_narrow_merge_gate.py runs in (scope_record_harness.py imports the other three).
+tests/infra/infra_test_map.py           tests/infra/test_narrow_merge_gate_policy.sh
+tests/infra/infra_test_map.py           tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/scope_record_harness.py     tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/verify_scenarios.py         tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/tree_under_test.py          tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/verify_ledger_env.py        tests/infra/test_verify_narrow_merge_gate.sh
