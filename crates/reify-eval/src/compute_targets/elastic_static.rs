@@ -777,114 +777,91 @@ fn decode_elastic_inputs<'a>(
     })
 }
 
-/// [`solve_elastic_static_trampoline`]'s phases, in order: an early outcome
-/// is the `Err`, the solve's own outcome the `Ok`.
-fn run_elastic_static(
-    value_inputs: &[Value],
-    realization_inputs: &[RealizationReadHandle],
-    prior_warm_state: Option<&OpaqueState>,
-) -> Result<ComputeOutcome, EarlyOutcome> {
-    let (value_inputs, body_path) = normalize_body_overload(value_inputs, realization_inputs)?;
-    let DecodedElasticInputs {
-        model,
-        length,
-        width,
-        height,
-        realized_handle,
-        provided_mesh,
-        loads,
-        has_gravity,
-        heterogeneous,
-        tip_force,
-        pressures,
-        body_force,
-        load_diagnostics,
-        faces,
-        points,
-        support_count,
-        apply_face_clamp,
-        supports_span,
-        options,
-        honored_set_warnings,
-        cg,
-        body_path,
-    } = decode_elastic_inputs(&value_inputs, realization_inputs, body_path)?;
-    let loads: &[LoadSpec] = &loads;
-    let faces: &[FaceSupportSpec] = &faces;
+impl DecodedElasticInputs<'_> {
+    /// The decode's own diagnostics, in the order the route reports them:
+    /// the load warnings, then the honored-set warnings.
+    fn take_decode_diagnostics(&mut self) -> Vec<Diagnostic> {
+        let mut diagnostics = std::mem::take(&mut self.load_diagnostics);
+        diagnostics.append(&mut self.honored_set_warnings);
+        diagnostics
+    }
 
-    // ── (3b) Shell-route dispatch (task 3594/δ) ──────────────────────────────
-    //
-    // Classify the body from `ElasticOptions.shell_force` (value_inputs[6]) and
-    // the thickness/extent ratio vs `shell_threshold`. On the Shell route,
-    // assemble through the MITC3 shell kernel (`solve_shell_static`) and return
-    // an ElasticResult carrying a real `ShellStress` `shell_channels` EARLY —
-    // before the §7a 4084/α tet resampling below. On the Tet route this `if`
-    // is skipped and execution falls through to the existing solid path,
-    // byte-identical to the pre-δ trampoline.
-    //
-    // Shells are an isotropic-material formulation in v0.4, so the branch is
-    // gated on `MaterialModel::Isotropic`; an anisotropic material (or a Tet
-    // classification) falls through to the solid path. The upstream
-    // `shell-extract::extract` graph dependency is wired by the engine_eval
-    // lowering (step-12), not here (PRD §11 OQ-2).
-    let shell_params = options.map(|options| options.shell_route);
-    // Body overload (task 4870): force the tet/solid route. Shells on arbitrary
-    // geometry are out of scope (loads/supports/BCs stay placeholders per task
-    // scope), and classify_shell would otherwise read the placeholder dims. On
-    // the dims path this is byte-identical to the pre-4870 `classify_shell` call.
-    let classified_route = match shell_params {
-        Some(ShellRouteParams {
+    /// The shell-route knobs of the options, `None` for the options-less
+    /// Field overload.
+    fn shell_params(&self) -> Option<ShellRouteParams> {
+        self.options.map(|options| options.shell_route)
+    }
+}
+
+/// The route the body solves on (task 3594/δ), with point supports
+/// accounted for (task 7189), pushing the point-support reroute diagnostic.
+///
+/// The body is classified from `ElasticOptions.shell_force` and the
+/// thickness/extent ratio vs `shell_threshold`. On the Shell route the body
+/// assembles through the MITC3 shell kernel (`solve_shell_static`) and
+/// returns an ElasticResult carrying a real `ShellStress` `shell_channels`
+/// EARLY — before the 4084/α tet resampling. On the Tet route the solid path
+/// runs, byte-identical to the pre-δ trampoline. The upstream
+/// `shell-extract::extract` graph dependency is wired by the engine_eval
+/// lowering, not here (PRD §11 OQ-2).
+///
+/// The body overload (task 4870) forces the tet/solid route: shells on
+/// arbitrary geometry are out of scope, and classify_shell would otherwise
+/// read the placeholder dims. With no options (the Field overload) there is
+/// no shell classification.
+///
+/// The shell path cannot honour PointSupports, so they route the body to
+/// tets (see `route_with_point_supports`) before any shell-route advisory or
+/// policy reads the route.
+fn decide_shell_route(
+    inputs: &DecodedElasticInputs<'_>,
+    route_diagnostics: &mut Vec<Diagnostic>,
+) -> ShellRoute {
+    let Some(ShellRouteParams {
+        shell_force,
+        shell_threshold,
+    }) = inputs.shell_params()
+    else {
+        return ShellRoute::Tet;
+    };
+    let classified_route = if inputs.body_path {
+        ShellRoute::Tet
+    } else {
+        classify_shell(
             shell_force,
+            inputs.length,
+            inputs.width,
+            inputs.height,
             shell_threshold,
-        }) if !body_path => classify_shell(shell_force, length, width, height, shell_threshold),
-        _ => ShellRoute::Tet,
+        )
     };
+    let (route, diagnostic) =
+        route_with_point_supports(classified_route, shell_force, !inputs.points.is_empty());
+    route_diagnostics.extend(diagnostic);
+    route
+}
 
-    // Diagnostics accrued by the shell-route material-compatibility policy
-    // (esc-3594 suggestion 3). The v0.4 MITC3 shell kernel is an ISOTROPIC
-    // formulation, so a Shell classification on a non-isotropic material cannot
-    // be honoured by the shell path. Rather than SILENTLY falling through to the
-    // tet/solid path (which contradicts the documented `ShellForce::On` hard-
-    // error intent), apply the `resolve_extraction_failure` policy: `On` aborts
-    // (the user demanded a shell solve — no silent fallback), `Auto`/`Off` fall
-    // back to tet with a VISIBLE warning carried to the final ComputeOutcome.
-    let mut route_diagnostics: Vec<Diagnostic> = load_diagnostics;
-    route_diagnostics.extend(honored_set_warnings);
-    // R3b-1/#4802: parallel structured-detail accumulator threaded into both
-    // ComputeOutcome::Completed returns (shell and tet paths).
-    let mut structured_detail: Vec<StructuredComputeDetail> = Vec::new();
-
-    // Task 7189: the shell path cannot honour PointSupports, so they route the
-    // body to tets (see `route_with_point_supports`) before any shell-route
-    // advisory or policy block below reads the route.
-    let shell_route = match shell_params {
-        Some(ShellRouteParams { shell_force, .. }) => {
-            let (route, diagnostic) =
-                route_with_point_supports(classified_route, shell_force, !points.is_empty());
-            route_diagnostics.extend(diagnostic);
-            route
-        }
-        None => classified_route,
-    };
-
-    // ── (task 2929) FEA pre-solve diagnostics ─────────────────────────────────
-    //
-    // Detect well-known failure modes BEFORE the solve and push warning
-    // diagnostics into `route_diagnostics` (the same vehicle used for the
-    // ShellTooThick and non-isotropic-material warnings above).
-    //
-    // Severity policy: advisory modes emit Warning and ride on
-    // ComputeOutcome::Completed; genuinely-unsolvable modes emit Error and
-    // return ComputeOutcome::Failed.  Per esc-2929-40 (relaxed scope), all
-    // diagnostics are emitted label-less (span=None).
-
+/// The FEA pre-solve advisories (task 2929), in order: no loads,
+/// under-constrained, heterogeneous gravity, thin body.
+///
+/// Well-known failure modes are detected BEFORE the solve. Severity policy:
+/// advisory modes emit Warning and ride on ComputeOutcome::Completed;
+/// genuinely-unsolvable modes emit Error and return ComputeOutcome::Failed.
+/// Per esc-2929-40 (relaxed scope), the diagnostics are label-less
+/// (span=None), except the present-but-unhonored supports advisory below.
+fn push_pre_solve_advisories(
+    inputs: &DecodedElasticInputs<'_>,
+    shell_route: ShellRoute,
+    route_diagnostics: &mut Vec<Diagnostic>,
+    structured_detail: &mut Vec<StructuredComputeDetail>,
+) {
     // No-loads advisory: all applied forces are exactly zero.
     // Forces come from user-provided `.ri` literals; they are never denormal in
     // practice, so `== 0.0` is the correct predicate (not a relative epsilon).
     // tip_force components == 0 ∧ pressures.is_empty() ∧ body_force == 0.
-    let no_tip_force = tip_force.iter().all(|&c| c == 0.0);
-    let no_body_force = body_force.iter().all(|&c| c == 0.0);
-    if no_tip_force && pressures.is_empty() && no_body_force {
+    let no_tip_force = inputs.tip_force.iter().all(|&c| c == 0.0);
+    let no_body_force = inputs.body_force.iter().all(|&c| c == 0.0);
+    if no_tip_force && inputs.pressures.is_empty() && no_body_force {
         route_diagnostics.push(fea_diagnostic_to_core(&FeaFailure::NoLoads, None));
     }
 
@@ -908,26 +885,28 @@ fn run_elastic_static(
     // full 6-DOF rigid-body null-space payload is only physically correct
     // for a FULLY unsupported body. Partial-constraint mode-subset analysis
     // for support_count>0 is out of scope (task #4090); mirrors the
-    // NoLoads/ThinBody advisories above, which likewise emit no
+    // NoLoads/ThinBody advisories, which likewise emit no
     // structured_detail.
-    if support_count == 0 {
+    if inputs.support_count == 0 {
         let failure = FeaFailure::UnderConstrained { support_count: 0 };
         route_diagnostics.push(fea_diagnostic_to_core(&failure, None));
         if let Some(detail) = fea_structured_detail(&failure) {
             structured_detail.push(StructuredComputeDetail::Fea(detail));
         }
-    } else if apply_face_clamp && !any_support_targets(faces, SYNTHETIC_CLAMP_FACE) {
-        let failure = FeaFailure::UnderConstrained { support_count };
-        route_diagnostics.push(fea_diagnostic_to_core(&failure, supports_span));
+    } else if inputs.apply_face_clamp && !any_support_targets(&inputs.faces, SYNTHETIC_CLAMP_FACE) {
+        let failure = FeaFailure::UnderConstrained {
+            support_count: inputs.support_count,
+        };
+        route_diagnostics.push(fea_diagnostic_to_core(&failure, inputs.supports_span));
     }
 
     // Heterogeneous-material + Gravity advisory (task ε/#4757).
     //
-    // A heterogeneous material has no uniform density, so step (3) reads none
-    // and its Gravity loads apply no body force. Emit a visible Warning so the
-    // caller is not surprised by the missing body force. Applying Gravity from
-    // the per-zone density is owned by #11171.
-    if heterogeneous && has_gravity {
+    // A heterogeneous material has no uniform density, so the load decode
+    // reads none and its Gravity loads apply no body force. Emit a visible
+    // Warning so the caller is not surprised by the missing body force.
+    // Applying Gravity from the per-zone density is owned by #11171.
+    if inputs.heterogeneous && inputs.has_gravity {
         route_diagnostics.push(Diagnostic::warning(format!(
             "Gravity load with heterogeneous AsPrintedZones material: per-zone \
              density is not yet supported; body force is computed as zero (gravity \
@@ -945,15 +924,49 @@ fn run_elastic_static(
     // they've done — self-contradictory noise.
     // `!body_path` (task 4870): on the body overload the dims are placeholders,
     // so a dims-derived thin-body advisory would be meaningless; suppress it.
-    if !body_path
+    if !inputs.body_path
         && shell_route != ShellRoute::Shell
-        && let Some(advisory) = thin_body_advisory(length, width, height, 10.0)
+        && let Some(advisory) = thin_body_advisory(inputs.length, inputs.width, inputs.height, 10.0)
     {
         route_diagnostics.push(fea_diagnostic_to_core(&advisory, None));
     }
+}
 
+/// The shell route's refusals, in order: a non-isotropic material, then a
+/// body too thick for shells. Under `ShellForce::On` either fails the solve;
+/// under `Auto` it pushes a Warning and the body falls back to tets.
+///
+/// Non-isotropic material: the v0.4 MITC3 shell kernel is an ISOTROPIC
+/// formulation, so a Shell classification on a non-isotropic material cannot
+/// be honoured by the shell path. Rather than SILENTLY falling through to the
+/// tet/solid path (which contradicts the documented `ShellForce::On` hard-
+/// error intent), the `resolve_extraction_failure` policy applies: `On`
+/// aborts (the user demanded a shell solve — no silent fallback), `Auto`/`Off`
+/// fall back to tet with a VISIBLE warning carried to the final
+/// ComputeOutcome.
+///
+/// Too thick (task ε #3837, PRD §7 rows 1–2): `is_too_thick_for_shell`
+/// shares `classify_shell`'s exact metric, so the route (Shell/Tet) and the
+/// too-thick flag can never contradict each other:
+///   - `On` + thin-enough  → Shell  + not-too-thick → shell solve runs.
+///   - `On` + too-thick    → Shell  + too-thick     → Hard Error (abort).
+///   - `Auto` + too-thick  → Tet    + too-thick     → Warning + tet fallback
+///     (classify_shell already routed Tet for this body, so the shell solve
+///      is skipped).
+///   - `Off`               → Tet    (regardless of thickness; silent).
+/// `is_too_thick_for_shell` returns `Some(ratio)` when too thick, so the
+/// decision and the message value come from one source. The body overload
+/// (task 4870) already forced the tet route, and its placeholder dims would
+/// spuriously trip the too-thick metric under default options, so it is not
+/// checked there.
+fn refuse_unsupported_shell_route(
+    inputs: &DecodedElasticInputs<'_>,
+    shell_route: ShellRoute,
+    route_diagnostics: &mut Vec<Diagnostic>,
+) -> Result<(), EarlyOutcome> {
+    let shell_params = inputs.shell_params();
     if shell_route == ShellRoute::Shell
-        && !matches!(model, MaterialModel::Isotropic(_))
+        && !matches!(inputs.model, MaterialModel::Isotropic(_))
         && let Some(ShellRouteParams { shell_force, .. }) = shell_params
     {
         let policy = resolve_extraction_failure(shell_force);
@@ -979,32 +992,13 @@ fn run_elastic_static(
         }
     }
 
-    // ── Too-thick dispatch-site policy (task ε #3837, PRD §7 rows 1–2) ─────────
-    //
-    // Gate placed AFTER `classify_shell` and BEFORE the shell-kernel branch.
-    // Mirrors the non-isotropic-material policy block above (same `resolve_
-    // extraction_failure` dispatch, same `route_diagnostics` vehicle).
-    //
-    // `is_too_thick_for_shell` shares `classify_shell`'s exact metric so the
-    // route (Shell/Tet) and the too-thick flag can never contradict each other:
-    //   - `On` + thin-enough  → Shell  + not-too-thick → shell solve runs.
-    //   - `On` + too-thick    → Shell  + too-thick     → Hard Error (abort).
-    //   - `Auto` + too-thick  → Tet    + too-thick     → Warning + tet fallback
-    //     (step-8; classify_shell already routed Tet for this body, so the
-    //      shell branch below is skipped even without an early return here).
-    //   - `Off`               → Tet    (regardless of thickness; silent).
-    // `is_too_thick_for_shell` returns `Some(ratio)` when too thick so the
-    // decision and the message value come from one source — no local
-    // re-derivation of `in_plane` / ratio needed (esc-3837 suggestion 4).
-    // `!body_path` (task 4870): the body overload already forced the tet route,
-    // and its placeholder dims would spuriously trip the too-thick metric under
-    // default options; the dims path is unchanged.
-    if !body_path
+    if !inputs.body_path
         && let Some(ShellRouteParams {
             shell_force,
             shell_threshold,
         }) = shell_params
-        && let Some(ratio) = is_too_thick_for_shell(length, width, height, shell_threshold)
+        && let Some(ratio) =
+            is_too_thick_for_shell(inputs.length, inputs.width, inputs.height, shell_threshold)
     {
         let policy = resolve_extraction_failure(shell_force);
         match policy {
@@ -1014,7 +1008,7 @@ fn run_elastic_static(
                 // Any Error the route already accrued rides along, so a
                 // forced shell route's FeaPointTargetRequiresTet (task 7189)
                 // reaches the user beside this one.
-                let mut diagnostics: Vec<Diagnostic> = route_diagnostics
+                let mut diagnostics: Vec<Diagnostic> = std::mem::take(route_diagnostics)
                     .into_iter()
                     .filter(|d| d.severity == reify_core::Severity::Error)
                     .collect();
@@ -1034,9 +1028,8 @@ fn run_elastic_static(
             FailurePolicy::TetFallbackWithWarning => {
                 // `ShellForce::Auto`: warn and fall through to the tet path.
                 // `classify_shell` already routed Tet for Auto+too-thick (ratio ≥
-                // threshold), so the shell branch below is skipped and
-                // shell_channels stays Undef→None.  The warning surfaces via the
-                // existing `route_diagnostics` vehicle.
+                // threshold), so the shell solve is skipped and shell_channels
+                // stays Undef→None.
                 //
                 // `ShellForce::Off` (@solid): SILENT — the §7 message names
                 // `ShellForce.Off` / @solid as the explicit opt-out, so a body
@@ -1058,82 +1051,141 @@ fn run_elastic_static(
             }
         }
     }
+    Ok(())
+}
 
-    if let (ShellRoute::Shell, MaterialModel::Isotropic(iso)) = (shell_route, &model) {
-        // Shell kernel takes a scalar transverse force; X/Y components are
-        // ignored on the shell route (in-plane directional shell loading is
-        // out of scope — task 4245 cylinder/PressureLoad exclusion).
-        //
-        // Warn when directional PointLoad(s) carry non-negligible in-plane
-        // (X/Y) force so the silent discard is visible to the caller.
-        // Threshold: XY magnitude > 1 ppm of Z magnitude (or 1 pN absolute),
-        // which avoids noise from floating-point rounding near exact-zero.
-        let xy_mag = (tip_force[0] * tip_force[0] + tip_force[1] * tip_force[1]).sqrt();
-        let z_ref = tip_force[2].abs().max(1e-12);
-        if xy_mag > z_ref * 1e-6 {
-            route_diagnostics.push(Diagnostic::warning(format!(
-                "PointLoad has non-negligible in-plane force components \
-                 (fx={:.3e}, fy={:.3e}) on the shell route; only the \
-                 transverse -Z component (fz={:.3e}) is applied. \
-                 In-plane shell loading is out of scope in this release \
-                 (task 4245). Use the tet/solid path for in-plane loads.",
-                tip_force[0], tip_force[1], tip_force[2],
-            )));
-        }
-        // Retired by #9119, which refuses these supports before routing.
-        route_diagnostics.extend(shell_dropped_support_warnings(faces));
-        let shell_tip_force = -tip_force[2];
-        // The shell solve has no cancel callback, so a failure is never a cancel.
-        let (channels, mid_field, max_von_mises, converged, iterations) =
-            match super::shell_solve::solve_shell_static(
-                length,
-                width,
-                height,
-                iso,
-                shell_tip_force,
-                cg,
-            ) {
-                Ok(solved) => solved,
-                Err(failure) => return Err(Box::new(fea_failure_outcome(failure, route_diagnostics))),
-            };
-
-        // `shell_channels_to_value` clones `mid_field` into the ShellStress.mid
-        // field, so the same field becomes BOTH `result.stress` and
-        // `shell_channels.mid` — the I-2 alias (their SampledField data are
-        // element-wise equal). This is the `Some(_)` arm of the 4067-shipped
-        // helper; the tet path keeps using its `None`→Undef arm untouched.
-        let shell_channels = shell_channels_to_value(&Some(channels), &mid_field);
-
-        // A single-shot cold solve (shells run their own cold CG; warm-state
-        // caching is tet-only in v0.4). Per-element shell displacement
-        // resampling is out of scope (task θ), and the derivative channels
-        // (divergence, gradient, curl, rotation, shear_angles) are tet-only
-        // (PRD §7), so those stay the honest Undef. Per-element local→global
-        // frames ride in `ShellChannels.frame` for the GUI populator (task θ);
-        // the top-level `frame` stays Undef.
-        let result = build_elastic_result(&ElasticResultParts {
-            shell_channels,
-            ..ElasticResultParts::single_shot(
-                Value::Undef,
-                mid_field,
-                max_von_mises,
-                converged,
-                iterations,
-            )
-        });
-
-        // One-shot shell solve: the shell kernel runs its own cold CG, so no
-        // `CgWarmState` is donated back (warm-state caching is tet-only in v0.4).
-        // `route_diagnostics` carries any XY-force-on-shell or dropped-support
-        // warning emitted above.
-        return Ok(ComputeOutcome::Completed {
-            result,
-            new_warm_state: None,
-            cost_per_byte: None,
-            diagnostics: route_diagnostics,
-            structured_detail,
-        });
+/// The shell route's solve (task 3594/δ): the MITC3 shell kernel on the
+/// isotropic `iso`, giving the Completed outcome, or the shell solve's
+/// failure carrying `route_diagnostics`.
+///
+/// A single-shot cold solve: the shell kernel runs its own cold CG, so no
+/// `CgWarmState` is donated back (warm-state caching is tet-only in v0.4).
+/// Per-element shell displacement resampling is out of scope (task θ), and
+/// the derivative channels (divergence, gradient, curl, rotation,
+/// shear_angles) are tet-only (PRD §7), so those stay the honest Undef.
+/// Per-element local→global frames ride in `ShellChannels.frame` for the GUI
+/// populator (task θ); the top-level `frame` stays Undef.
+fn solve_shell_route(
+    inputs: &DecodedElasticInputs<'_>,
+    iso: &IsotropicElastic,
+    mut route_diagnostics: Vec<Diagnostic>,
+    structured_detail: Vec<StructuredComputeDetail>,
+) -> ComputeOutcome {
+    let tip_force = inputs.tip_force;
+    // Shell kernel takes a scalar transverse force; X/Y components are
+    // ignored on the shell route (in-plane directional shell loading is
+    // out of scope — task 4245 cylinder/PressureLoad exclusion).
+    //
+    // Warn when directional PointLoad(s) carry non-negligible in-plane
+    // (X/Y) force so the silent discard is visible to the caller.
+    // Threshold: XY magnitude > 1 ppm of Z magnitude (or 1 pN absolute),
+    // which avoids noise from floating-point rounding near exact-zero.
+    let xy_mag = (tip_force[0] * tip_force[0] + tip_force[1] * tip_force[1]).sqrt();
+    let z_ref = tip_force[2].abs().max(1e-12);
+    if xy_mag > z_ref * 1e-6 {
+        route_diagnostics.push(Diagnostic::warning(format!(
+            "PointLoad has non-negligible in-plane force components \
+             (fx={:.3e}, fy={:.3e}) on the shell route; only the \
+             transverse -Z component (fz={:.3e}) is applied. \
+             In-plane shell loading is out of scope in this release \
+             (task 4245). Use the tet/solid path for in-plane loads.",
+            tip_force[0], tip_force[1], tip_force[2],
+        )));
     }
+    // Retired by #9119, which refuses these supports before routing.
+    route_diagnostics.extend(shell_dropped_support_warnings(&inputs.faces));
+    let shell_tip_force = -tip_force[2];
+    // The shell solve has no cancel callback, so a failure is never a cancel.
+    let (channels, mid_field, max_von_mises, converged, iterations) =
+        match super::shell_solve::solve_shell_static(
+            inputs.length,
+            inputs.width,
+            inputs.height,
+            iso,
+            shell_tip_force,
+            inputs.cg,
+        ) {
+            Ok(solved) => solved,
+            Err(failure) => return fea_failure_outcome(failure, route_diagnostics),
+        };
+
+    // `shell_channels_to_value` clones `mid_field` into the ShellStress.mid
+    // field, so the same field becomes BOTH `result.stress` and
+    // `shell_channels.mid` — the I-2 alias (their SampledField data are
+    // element-wise equal). This is the `Some(_)` arm of the 4067-shipped
+    // helper; the tet path keeps using its `None`→Undef arm untouched.
+    let shell_channels = shell_channels_to_value(&Some(channels), &mid_field);
+    let result = build_elastic_result(&ElasticResultParts {
+        shell_channels,
+        ..ElasticResultParts::single_shot(
+            Value::Undef,
+            mid_field,
+            max_von_mises,
+            converged,
+            iterations,
+        )
+    });
+
+    // `route_diagnostics` carries any XY-force-on-shell or dropped-support
+    // warning emitted above.
+    ComputeOutcome::Completed {
+        result,
+        new_warm_state: None,
+        cost_per_byte: None,
+        diagnostics: route_diagnostics,
+        structured_detail,
+    }
+}
+
+/// [`solve_elastic_static_trampoline`]'s phases, in order: an early outcome
+/// is the `Err`, the solve's own outcome the `Ok`.
+fn run_elastic_static(
+    value_inputs: &[Value],
+    realization_inputs: &[RealizationReadHandle],
+    prior_warm_state: Option<&OpaqueState>,
+) -> Result<ComputeOutcome, EarlyOutcome> {
+    let (value_inputs, body_path) = normalize_body_overload(value_inputs, realization_inputs)?;
+    let mut inputs = decode_elastic_inputs(&value_inputs, realization_inputs, body_path)?;
+    let mut route_diagnostics = inputs.take_decode_diagnostics();
+    // R3b-1/#4802: the structured-detail accumulator both routes' Completed
+    // outcome carries.
+    let mut structured_detail: Vec<StructuredComputeDetail> = Vec::new();
+    let shell_route = decide_shell_route(&inputs, &mut route_diagnostics);
+    push_pre_solve_advisories(
+        &inputs,
+        shell_route,
+        &mut route_diagnostics,
+        &mut structured_detail,
+    );
+    refuse_unsupported_shell_route(&inputs, shell_route, &mut route_diagnostics)?;
+    if let (ShellRoute::Shell, MaterialModel::Isotropic(iso)) = (shell_route, &inputs.model) {
+        return Ok(solve_shell_route(
+            &inputs,
+            iso,
+            route_diagnostics,
+            structured_detail,
+        ));
+    }
+    let DecodedElasticInputs {
+        model,
+        length,
+        width,
+        height,
+        realized_handle,
+        provided_mesh,
+        loads,
+        tip_force,
+        pressures,
+        body_force,
+        faces,
+        points,
+        apply_face_clamp,
+        options,
+        cg,
+        ..
+    } = inputs;
+    let loads: &[LoadSpec] = &loads;
+    let faces: &[FaceSupportSpec] = &faces;
 
     // ── (4) Supports: see §(3a) — the face clamp and any point-support patches
     // reach the solve together as a `CantileverBcs`.
