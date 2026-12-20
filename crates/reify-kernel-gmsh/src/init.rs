@@ -135,10 +135,13 @@ pub fn ensure_initialized() {
         .unwrap_or_else(|e| panic!("gmshInitialize failed during ensure_initialized: {e}"));
 }
 
-/// Whether this process has attempted gmsh's initialisation yet. Reading it
-/// has no side effect, so callers outside this crate may ask (a test that a
-/// process never touched gmsh, for instance).
-pub fn initialized_in_this_process() -> bool {
+/// Whether this process has attempted gmsh's initialisation yet, whatever its
+/// outcome: true after a failed `gmshInitialize` too, so it answers "did this
+/// process ever touch libgmsh", never "is gmsh up". Reading it has no side
+/// effect, so callers outside this crate may ask (a test that a process never
+/// touched gmsh, for instance).
+// G-allow: W5's probe that the reify process never initialises gmsh; its reader lands in δ₃ #12320
+pub fn init_attempted_in_this_process() -> bool {
     INIT.get().is_some()
 }
 

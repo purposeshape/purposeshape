@@ -132,6 +132,7 @@ impl MeshIdentity {
     /// The nodes of `faces` with their rims and corners: every node whose
     /// entity is one of the faces, an edge listing one of them, or a vertex
     /// ending such an edge. Sorted and distinct.
+    // G-allow: the engine's face-to-node selection; its consumer lands in ε #12321
     pub fn face_closure_nodes(
         &self,
         faces: &BTreeSet<u32>,
