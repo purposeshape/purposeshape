@@ -11,6 +11,8 @@
 
 use reify_ir::GeometryError;
 
+use crate::element_codes::{QUAD, TRIANGLE};
+
 /// Output of [`mesh_plane_2d`]: a 2D mesh in flat-XY layout with separate
 /// triangle and quad index buffers.
 ///
@@ -247,20 +249,22 @@ fn read_back_plane_mesh(
         Ok(out)
     };
 
-    let (_tri_tags, tri_node_tags) = ffi::get_elements_by_type(2)?;
-    if !tri_node_tags.len().is_multiple_of(3) {
+    let (_tri_tags, tri_node_tags) = ffi::get_elements_by_type(TRIANGLE.code)?;
+    if !tri_node_tags.len().is_multiple_of(TRIANGLE.nodes) {
         return Err(GeometryError::OperationFailed(format!(
-            "mesh_plane_2d: triangle node_tags.len()={} not a multiple of 3",
+            "mesh_plane_2d: triangle node_tags.len()={} not a multiple of {}",
             tri_node_tags.len(),
+            TRIANGLE.nodes,
         )));
     }
     let triangle_indices = remap(&tri_node_tags)?;
 
-    let (_quad_tags, quad_node_tags) = ffi::get_elements_by_type(3)?;
-    if !quad_node_tags.len().is_multiple_of(4) {
+    let (_quad_tags, quad_node_tags) = ffi::get_elements_by_type(QUAD.code)?;
+    if !quad_node_tags.len().is_multiple_of(QUAD.nodes) {
         return Err(GeometryError::OperationFailed(format!(
-            "mesh_plane_2d: quad node_tags.len()={} not a multiple of 4",
+            "mesh_plane_2d: quad node_tags.len()={} not a multiple of {}",
             quad_node_tags.len(),
+            QUAD.nodes,
         )));
     }
     let quad_indices = remap(&quad_node_tags)?;

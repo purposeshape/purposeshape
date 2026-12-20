@@ -14,15 +14,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use reify_ir::{BoundaryTopology, EntityRef, GeometryError, IdentityBuildError, TessellatedBody};
 
+use crate::element_codes::{LINE, POINT, TRIANGLE};
 use crate::ffi;
 use crate::init::GmshGuard;
-
-/// gmsh's element-type code for a 1-node point element.
-pub(crate) const POINT_ELEMENT: i32 = 15;
-/// gmsh's element-type code for a 2-node line element.
-pub(crate) const LINE_ELEMENT: i32 = 1;
-/// gmsh's element-type code for a 3-node triangle, the input's element.
-pub(crate) const TRIANGLE_ELEMENT: i32 = 2;
 
 /// One discrete entity of the model, with the nodes and elements it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,7 +83,7 @@ pub(crate) fn plan_discrete_model(body: &TessellatedBody) -> DiscreteModelPlan {
             boundary: vec![],
             nodes: place(node).into_iter().collect(),
             elements: Some(ElementBlock {
-                element_type: POINT_ELEMENT,
+                element_type: POINT.code,
                 tags: element_tags(1),
                 nodes: vec![u64::from(node) + 1],
             }),
@@ -111,7 +105,7 @@ pub(crate) fn plan_discrete_model(body: &TessellatedBody) -> DiscreteModelPlan {
         let nodes = interior.filter_map(|&node| place(node)).collect();
         let segments = path.nodes.len().saturating_sub(1);
         let elements = (segments > 0).then(|| ElementBlock {
-            element_type: LINE_ELEMENT,
+            element_type: LINE.code,
             tags: element_tags(segments),
             nodes: path
                 .nodes
@@ -151,7 +145,7 @@ pub(crate) fn plan_discrete_model(body: &TessellatedBody) -> DiscreteModelPlan {
             boundary,
             nodes,
             elements: Some(ElementBlock {
-                element_type: TRIANGLE_ELEMENT,
+                element_type: TRIANGLE.code,
                 tags: owned.iter().map(|&triangle| triangle as u64 + 1).collect(),
                 nodes: corners.map(|&node| u64::from(node) + 1).collect(),
             }),
@@ -260,7 +254,7 @@ pub(crate) struct ClassifiedModel {
 pub(crate) fn read_classified_model(_guard: &GmshGuard) -> Result<ClassifiedModel, GeometryError> {
     let mut model = ClassifiedModel::default();
     for tag in ffi::get_entity_tags(2)? {
-        let (triangle_tags, _) = ffi::get_elements_by_type_on(TRIANGLE_ELEMENT, tag)?;
+        let (triangle_tags, _) = ffi::get_elements_by_type_on(TRIANGLE.code, tag)?;
         model
             .surfaces
             .push(ClassifiedSurface { tag, triangle_tags });
@@ -647,7 +641,7 @@ mod tests {
             assert_eq!(
                 entity.elements,
                 Some(ElementBlock {
-                    element_type: POINT_ELEMENT,
+                    element_type: POINT.code,
                     tags: vec![12 + vertex as u64 + 1],
                     nodes: vec![node],
                 })
@@ -665,7 +659,7 @@ mod tests {
             assert_eq!(
                 entity.elements,
                 Some(ElementBlock {
-                    element_type: LINE_ELEMENT,
+                    element_type: LINE.code,
                     tags: vec![20 + edge as u64 + 1],
                     nodes: path.iter().map(|&node| u64::from(node) + 1).collect(),
                 })
@@ -687,7 +681,7 @@ mod tests {
             assert_eq!(
                 entity.elements,
                 Some(ElementBlock {
-                    element_type: TRIANGLE_ELEMENT,
+                    element_type: TRIANGLE.code,
                     tags: triangles.iter().map(|&t| t as u64 + 1).collect(),
                     nodes: triangles
                         .iter()

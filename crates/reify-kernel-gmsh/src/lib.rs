@@ -50,6 +50,10 @@ pub mod register;
 pub mod repair;
 pub mod through_thickness;
 
+// gmsh's element-type codes and node counts, the crate's one table of them.
+// A leaf, so `ffi` reads it without a module cycle.
+pub(crate) mod element_codes;
+
 // Real FFI bridge to libgmsh.
 pub mod ffi;
 

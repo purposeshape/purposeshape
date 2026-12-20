@@ -22,6 +22,7 @@ use reify_ir::{
 
 use crate::auto_size::{AutoSizeConfig, auto_mesh_size_from_features};
 use crate::discrete_model::{self, OrdinalMap};
+use crate::element_codes;
 use crate::ffi;
 use crate::fill_metrics::{TetFillReport, enclosed_volume_of_surface, tet_fill_report};
 use crate::init::{self, GmshGuard};
@@ -291,7 +292,7 @@ fn resolve_size(body: &TessellatedBody, size: SizeSpec) -> Result<f64, GmshMeshE
 /// generated surface's cannot be computed, and the estimate is 0 (the
 /// budget cannot bind) when neither can.
 fn estimate_tets(body: &TessellatedBody) -> Result<u64, GeometryError> {
-    let (_, triangle_nodes) = ffi::get_elements_by_type(discrete_model::TRIANGLE_ELEMENT)?;
+    let (_, triangle_nodes) = ffi::get_elements_by_type(element_codes::TRIANGLE.code)?;
     let (node_tags, coords) = ffi::get_nodes_all()?;
     let index_of: HashMap<u64, u32> = node_tags
         .iter()
@@ -466,8 +467,8 @@ fn read_back_identity(
     let codes = tet_readback::gmsh_element_codes(order);
     let mut face_triangles = vec![Vec::new(); body.topology.face_count() as usize];
     for (&surface, &face) in &map.surfaces {
-        let (_, nodes) = ffi::get_elements_by_type_on(codes.triangle, surface).map_err(at)?;
-        for element in nodes.chunks_exact(codes.triangle_nodes) {
+        let (_, nodes) = ffi::get_elements_by_type_on(codes.triangle.code, surface).map_err(at)?;
+        for element in nodes.chunks_exact(codes.triangle.nodes) {
             let corners = [
                 index_of(element[0])?,
                 index_of(element[1])?,

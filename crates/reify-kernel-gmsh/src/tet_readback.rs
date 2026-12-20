@@ -7,6 +7,7 @@
 
 use reify_ir::{ElementOrderTag, GeometryError};
 
+use crate::element_codes::{ElementType, TET, TET_10, TRIANGLE, TRIANGLE_6};
 use crate::ffi;
 
 /// Read this call's tetrahedra back out of gmsh, rejecting a buffer that
@@ -48,7 +49,7 @@ pub(crate) fn read_tet_connectivity_typed(
     element_order: ElementOrderTag,
 ) -> Result<Vec<u64>, TetReadbackFailure> {
     let (_elem_tags, elem_node_tags) =
-        ffi::get_elements_by_type(gmsh_element_codes(element_order).tet)
+        ffi::get_elements_by_type(gmsh_element_codes(element_order).tet.code)
             .map_err(TetReadbackFailure::Ffi)?;
     verify_tet_readback(&elem_node_tags, element_order).map_err(TetReadbackFailure::Readback)?;
     Ok(elem_node_tags)
@@ -94,39 +95,33 @@ impl TetReadbackError {
     }
 }
 
-/// gmsh's element-type codes for one element order, as
-/// [`ffi::get_elements_by_type`] takes them.
+/// gmsh's element types for one element order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct GmshElementCodes {
-    /// The tetrahedron: 4 (4-node) or 11 (10-node).
-    pub(crate) tet: i32,
-    /// The boundary triangle: 2 (3-node) or 9 (6-node).
-    pub(crate) triangle: i32,
-    /// Nodes per boundary triangle; its corners come first.
-    pub(crate) triangle_nodes: usize,
+    /// The tetrahedron: 4-node or 10-node.
+    pub(crate) tet: ElementType,
+    /// The boundary triangle: 3-node or 6-node, its corners first.
+    pub(crate) triangle: ElementType,
 }
 
-/// gmsh's element-type codes for `element_order`.
+/// gmsh's element types for `element_order`.
 ///
-/// gmsh numbers its element types by shape AND order (4 = 4-node tet, 11 =
-/// 10-node tet), so the code and the nodes-per-element stride the readback
-/// validates against are one fact: a site that asked gmsh for 10-node tets
-/// while validating against a 4-node stride would mis-slice the connectivity
-/// into plausible nonsense. [`read_tet_connectivity`] reads both from the same
-/// `element_order`, the code here and the stride from
-/// [`ElementOrderTag::nodes_per_tet`], so they cannot diverge per call. This
-/// is the crate's one gmsh element-type table.
+/// The codes and their node counts are [`crate::element_codes`]'s, the
+/// crate's one table of them; this picks one order's pair.
+/// [`read_tet_connectivity`] asks gmsh for this pair's tet code and validates
+/// the buffer against [`ElementOrderTag::nodes_per_tet`], both read from the
+/// same `element_order`, so the code and the stride cannot diverge per call.
+/// That the table's tet node count is the order's stride is pinned by this
+/// module's tests.
 pub(crate) fn gmsh_element_codes(element_order: ElementOrderTag) -> GmshElementCodes {
     match element_order {
         ElementOrderTag::P1 => GmshElementCodes {
-            tet: 4,
-            triangle: 2,
-            triangle_nodes: 3,
+            tet: TET,
+            triangle: TRIANGLE,
         },
         ElementOrderTag::P2 => GmshElementCodes {
-            tet: 11,
-            triangle: 9,
-            triangle_nodes: 6,
+            tet: TET_10,
+            triangle: TRIANGLE_6,
         },
     }
 }
@@ -153,7 +148,7 @@ fn verify_tet_readback(
 
 /// The decisions this module makes with no live gmsh model behind them: both
 /// [`verify_tet_readback`] verdicts over both element orders, the messages
-/// the old producers still read, and the one element-code table.
+/// the old producers still read, and each order's element-type pair.
 ///
 /// Neither verdict is reachable from a measured production path — the empty
 /// buffer for the reason [`read_tet_connectivity`] records. So without these,
@@ -200,23 +195,32 @@ mod tests {
     }
 
     #[test]
-    fn the_element_code_table_gives_each_orders_tet_and_boundary_triangle() {
+    fn each_order_names_its_own_tet_and_boundary_triangle() {
         assert_eq!(
             gmsh_element_codes(ElementOrderTag::P1),
             GmshElementCodes {
-                tet: 4,
-                triangle: 2,
-                triangle_nodes: 3,
+                tet: TET,
+                triangle: TRIANGLE,
             }
         );
         assert_eq!(
             gmsh_element_codes(ElementOrderTag::P2),
             GmshElementCodes {
-                tet: 11,
-                triangle: 9,
-                triangle_nodes: 6,
+                tet: TET_10,
+                triangle: TRIANGLE_6,
             }
         );
+    }
+
+    #[test]
+    fn the_tables_tet_node_count_is_the_orders_stride() {
+        for order in [ElementOrderTag::P1, ElementOrderTag::P2] {
+            assert_eq!(
+                gmsh_element_codes(order).tet.nodes,
+                order.nodes_per_tet(),
+                "{order:?}"
+            );
+        }
     }
 
     #[test]

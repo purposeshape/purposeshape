@@ -685,19 +685,11 @@ pub fn add_elements(
     node_tags: &[u64],
 ) -> Result<(), GeometryError> {
     // Mirror add_nodes' stride check: `node_tags.len()` must be
-    // `element_tags.len() * nodes_per_element`. Only the element types this
-    // crate actually feeds gmsh are checked — `15` (point), `1` (2-node
-    // line), `2` (3-node triangle) and `3` (4-node quad). For any other type
-    // the caller is on its own (gmsh's own error message will surface) and
-    // we let the call through.
-    let nodes_per_element: Option<usize> = match element_type {
-        15 => Some(1),
-        1 => Some(2),
-        2 => Some(3),
-        3 => Some(4),
-        _ => None,
-    };
-    if let Some(npe) = nodes_per_element
+    // `element_tags.len() * nodes_per_element`. Every type in
+    // `crate::element_codes`'s table is checked. For any other type the
+    // caller is on its own (gmsh's own error message will surface) and we let
+    // the call through.
+    if let Some(npe) = crate::element_codes::nodes_per_element(element_type)
         && node_tags.len() != element_tags.len() * npe
     {
         return Err(GeometryError::OperationFailed(format!(

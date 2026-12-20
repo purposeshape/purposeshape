@@ -91,6 +91,7 @@
 use reify_ir::{ElementOrderTag, GeometryError, Mesh, VolumeMesh};
 
 use crate::background_size_field::BackgroundSizeField;
+use crate::element_codes;
 use crate::options::MeshingOptions;
 
 use crate::meshable_region::{ClassifyAngles, build_meshable_region, read_back_tet_mesh};
@@ -234,7 +235,12 @@ pub fn refine_volume_with_size_field(
     let n_tris = surface.indices.len() / 3;
     let tri_tags: Vec<u64> = (1..=n_tris as u64).collect();
     let tri_node_tags: Vec<u64> = surface.indices.iter().map(|&i| i as u64 + 1).collect();
-    ffi::add_elements_2d(surf_tag, 2, &tri_tags, &tri_node_tags)?;
+    ffi::add_elements_2d(
+        surf_tag,
+        element_codes::TRIANGLE.code,
+        &tri_tags,
+        &tri_node_tags,
+    )?;
 
     build_meshable_region(
         &_guard,

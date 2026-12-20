@@ -31,6 +31,7 @@ use reify_ir::ElementOrderTag;
 use std::borrow::Cow;
 use crate::{
     auto_size::AutoSizeConfig,
+    element_codes,
     meshable_region::{
         FEATURE_EDGE_CLASSIFY_ANGLES, TetReadback, build_meshable_region, read_back_tet_mesh,
     },
@@ -644,7 +645,12 @@ fn run_meshing_with_entity_queries(
     let n_tris = surface.indices.len() / 3;
     let tri_tags: Vec<u64> = (1..=n_tris as u64).collect();
     let tri_node_tags: Vec<u64> = surface.indices.iter().map(|&i| i as u64 + 1).collect();
-    ffi::add_elements_2d(surf_tag, 2, &tri_tags, &tri_node_tags)?;
+    ffi::add_elements_2d(
+        surf_tag,
+        element_codes::TRIANGLE.code,
+        &tri_tags,
+        &tri_node_tags,
+    )?;
 
     // Shared with `mesh_to_volume`, at the same angles; the classify-angle
     // rationale lives with the builder.
