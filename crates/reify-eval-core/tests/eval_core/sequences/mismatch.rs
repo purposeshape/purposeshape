@@ -10,6 +10,7 @@ use super::edited_trials::Contradiction;
 use super::expected::Invalid;
 use super::released::Breached;
 use super::seen::Seen;
+use crate::held_record::Thing;
 
 /// What the debug mode found re-deriving a final answer, in a form that
 /// compares: another outcome, a stored chain reading a path the index has
@@ -206,14 +207,14 @@ pub enum Mismatch {
         cold: Box<Seen>,
         told: Box<Seen>,
     },
-    /// After a trim and a drain, the toy kernel holds `live` boxes where
-    /// the store holds `stored` results of the toy shape kinds, each of
-    /// which holds one box of its own: a box no stored result holds was
-    /// not released, or one a stored result holds was (contract 5.5).
+    /// After a trim and a drain, `outlived` are the boxes alive that no
+    /// stored toy-shape value holds, and `predeceased` the boxes such a
+    /// value holds that were released (contract 5.5); a failure or an
+    /// absent outcome holds no box.
     Kernel {
         event: usize,
-        live: usize,
-        stored: u64,
+        outlived: Vec<Thing>,
+        predeceased: Vec<Thing>,
     },
     /// After the last event, `Core::reads` at the told answer at `path`,
     /// whose node ran no trial, is not the reference's record of what its
@@ -501,13 +502,25 @@ impl fmt::Display for Mismatch {
             ),
             Mismatch::Kernel {
                 event,
-                live,
-                stored,
-            } => write!(
-                f,
-                "after event {event}, trimmed and drained: the toy kernel holds {live} boxes, the \
-                 store {stored} toy shapes"
-            ),
+                outlived,
+                predeceased,
+            } => {
+                write!(f, "after event {event}, trimmed and drained: ")?;
+                let mut parts = Vec::new();
+                if !outlived.is_empty() {
+                    parts.push(format!(
+                        "the toy kernel holds {}, which no stored result holds",
+                        things(outlived)
+                    ));
+                }
+                if !predeceased.is_empty() {
+                    parts.push(format!(
+                        "the toy kernel released {}, which a stored result holds",
+                        things(predeceased)
+                    ));
+                }
+                write!(f, "{}", parts.join("; "))
+            }
             Mismatch::Reads {
                 snapshot,
                 path,
@@ -541,4 +554,13 @@ impl fmt::Display for Mismatch {
             Mismatch::Released(breached) => write!(f, "{breached}"),
         }
     }
+}
+
+/// `things` named in order: "thing 1, thing 3".
+fn things(things: &[Thing]) -> String {
+    things
+        .iter()
+        .map(Thing::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }

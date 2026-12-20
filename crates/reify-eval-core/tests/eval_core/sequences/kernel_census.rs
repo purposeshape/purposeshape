@@ -3,6 +3,62 @@
 //! (contract 5.5). A failure or an absent outcome holds no box, and two
 //! results that share one allocation hold one box.
 
+use std::any::Any;
+use std::collections::BTreeSet;
+
+use reify_eval_core::{Core, Kind};
+
+use super::mismatch::Mismatch;
+use crate::held_record::Thing;
+use crate::toy;
+
+/// The boxes the store's results of the toy shape kinds hold, in either
+/// mode: one for each such result that is a value. A failure or an absent
+/// outcome holds none. The handle is read on the host thread, where a held
+/// thing's reach is not checked and the record notes no use.
+pub fn boxes_stored(core: &Core) -> BTreeSet<Thing> {
+    let mut boxes = BTreeSet::new();
+    let _ = core.selected_store(|result| {
+        let kind = result.kind();
+        if [toy::Shape::ID, toy::NondetShape::ID].contains(&kind)
+            && let Some(value) = result.value()
+        {
+            let shape = (value as &dyn Any)
+                .downcast_ref::<toy::BoxShape>()
+                .unwrap_or_else(|| panic!("a stored {kind:?} value is a box"));
+            boxes.insert(Thing(shape.handle.0));
+        }
+        false
+    });
+    boxes
+}
+
+/// The boxes alive in `world`: made and not released, whichever of its
+/// kernels made them.
+pub fn boxes_live(world: &toy::World) -> BTreeSet<Thing> {
+    world.record().unreleased().into_iter().collect()
+}
+
+/// Compares, after host event `event` and the trim and drain it ended
+/// with, the boxes the store holds with those alive: `Ok` where they are
+/// the same; otherwise the boxes alive that no stored result holds
+/// (outlived) and those a stored result holds that were released
+/// (predeceased), each in order.
+pub fn census(
+    event: usize,
+    stored: &BTreeSet<Thing>,
+    live: &BTreeSet<Thing>,
+) -> Result<(), Mismatch> {
+    if stored == live {
+        return Ok(());
+    }
+    Err(Mismatch::Kernel {
+        event,
+        outlived: live.difference(stored).copied().collect(),
+        predeceased: stored.difference(live).copied().collect(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -56,7 +112,9 @@ mod tests {
             toy::root("box", toy::shape("side")),
         ]);
 
-        let answer = toy::answer_alone(&mut core, &snapshot, &toy::at("box"));
+        let at = toy::at("box");
+        let (request, events) = toy::evaluate_to_rest(&mut core, &snapshot, &[&at]);
+        let answer = toy::the_answer(&events, &request, &at);
         assert!(
             matches!(answer, Answer::Final(Outcome::Value(_))),
             "{answer:?}"
@@ -74,7 +132,9 @@ mod tests {
         let mut core = toy::ungated_in(toy::with_toys(), &toy::Watch::default(), &world);
         let snapshot = core.snapshot([toy::root("box", toy::shape("side"))]);
 
-        let answer = toy::answer_alone(&mut core, &snapshot, &toy::at("box"));
+        let at = toy::at("box");
+        let (request, events) = toy::evaluate_to_rest(&mut core, &snapshot, &[&at]);
+        let answer = toy::the_answer(&events, &request, &at);
         assert_eq!(
             answer.downcast::<toy::BoxShape>(),
             Answer::Final(Outcome::Absent)
