@@ -75,7 +75,10 @@ PY_DOCSTRING_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunct
 
 # (site file glob, admitted path glob) -> why that site does not read the doc's content. Both keys
 # match with fnmatchcase. Each entry needs its one-line reason: a pointer inside an error message,
-# a fixture path inside a scratch repo, a reader every narrow docs run selects anyway.
+# a fixture path inside a scratch repo, a reader every narrow docs run selects anyway. An entry for
+# a site that names a few docs is keyed by each doc it names today, so a later real read of another
+# admitted doc from that file is not exempt; a doc glob keys only a bulk data file (a corpus, a
+# manifest, a survey, the crate Cargo.toml readme keys) or a reason that holds for the whole file.
 POINTER = "names the doc in a message, help text or ignore reason; never opens it"
 CITATION = "a citation carried as data (package description, provenance, rule, reference, basis, decision); nothing opens it"
 FIXTURE = "a path or text inside a fixture file or a scratch tree the member builds; the real doc is never read"
@@ -106,12 +109,15 @@ NOT_A_LIVE_READ: dict[tuple[str, str], str] = {
         ("crates/*/Cargo.toml", "docs/*"),
         ("tests/prd-gate/*", "docs/*"),
         ("crates/reify-compiler/stdlib/fdm*.ri", "docs/prds/v0_5/fdm-as-printed-fea.md"),
-        ("crates/reify-builtins/src/macros.rs", "docs/*"),
-        ("crates/reify-builtins/src/registry.rs", "docs/*"),
-        ("crates/reify-builtins/src/row.rs", "docs/*"),
+        ("crates/reify-builtins/src/macros.rs", "docs/prds/v0_6/builtin-signature-registry.md"),
+        ("crates/reify-builtins/src/registry.rs", "docs/design/geometric-relations.md"),
+        ("crates/reify-builtins/src/row.rs", "docs/prds/v0_6/builtin-signature-registry.md"),
         ("crates/reify-constraints/tests/adoption_ratchets.rs", "docs/prds/v0_6/solver-crates-layering.md"),
         ("crates/reify-solver-elastic/tests/adoption_ratchets.rs", "docs/prds/v0_6/solver-crates-layering.md"),
-        ("crates/reify-syntax/tests/harness_syntax_grammar/tracked_ri_parse_guard.rs", "*"),
+        ("crates/reify-syntax/tests/harness_syntax_grammar/tracked_ri_parse_guard.rs", "README.md"),
+        ("crates/reify-syntax/tests/harness_syntax_grammar/tracked_ri_parse_guard.rs", "docs/prds/instances-on-the-core.md"),
+        ("crates/reify-syntax/tests/harness_syntax_grammar/tracked_ri_parse_guard.rs", "docs/prds/v0_6/catalog-membership-constraint.md"),
+        ("crates/reify-syntax/tests/harness_syntax_grammar/tracked_ri_parse_guard.rs", "docs/prds/v0_6/step-assembly-import.md"),
         ("gui/sidecar/package-lock.json", "README.md"),
     ),
     **_entries(
@@ -119,7 +125,8 @@ NOT_A_LIVE_READ: dict[tuple[str, str], str] = {
         ("crates/reify-audit/src/pdiag.rs", "README.md"),
         ("crates/reify-audit/src/cite_grammar.rs", "docs/prds/v0_6/stdlib-namespace.md"),
         ("crates/reify-audit/src/plinecite_baseline.rs", "docs/prds/reify-audit-stale-line-cite-detector.md"),
-        ("crates/reify-audit/src/pprdstatus.rs", "docs/prds/v0_3/*"),
+        ("crates/reify-audit/src/pprdstatus.rs", "docs/prds/v0_3/auto-type-param-resolution-completion.md"),
+        ("crates/reify-audit/src/pprdstatus.rs", "docs/prds/v0_3/kinematic-constraints-completion.md"),
         ("crates/reify-audit/tests/fixtures/plinecite/out-of-scope-paths.txt", "README.md"),
         ("crates/reify-audit/tests/pcite.rs", "README.md"),
         ("crates/reify-audit/tests/pdcheck.rs", "README.md"),
@@ -134,7 +141,8 @@ NOT_A_LIVE_READ: dict[tuple[str, str], str] = {
         ("crates/reify-gcode/tests/fixtures/*.gcode", "docs/prds/v0_3/trajectory-input-shaping.md"),
         ("crates/reify-spec-conformance/tests/fixture_tree.rs", "README.md"),
         ("tests/infra/e3_analysis_fixtures.py", "docs/prds/v0_6/e3-decomposition-granularity-ab.md"),
-        ("tests/infra/test_delivered_check_drift.py", "docs/prds/v0_6/*"),
+        ("tests/infra/test_delivered_check_drift.py", "docs/prds/v0_6/solution-set-completeness.md"),
+        ("tests/infra/test_delivered_check_drift.py", "docs/prds/v0_6/solver-legibility-telemetry.md"),
         ("tests/infra/test_review_readme.py", "docs/getting-started.md"),
         ("tests/infra/test_run_all_skip_closures.py", "CLAUDE.md"),
     ),
@@ -166,54 +174,61 @@ NOT_A_LIVE_READ: dict[tuple[str, str], str] = {
         ("crates/reify-audit/tests/pdiag_baseline.rs", "docs/notes/diagnostic-severity-policy.md"),
         ("crates/reify-build-utils/tests/module_scc_ratchet.rs", "docs/invariants.md"),
         ("crates/reify-build-utils/tests/workspace_feature_union/main.rs", "docs/notes/workspace-feature-union.md"),
-        ("crates/reify-cli/tests/harness_cli_surface/cli_test_report_explain_doc_multi_file.rs", "docs/*"),
-        ("crates/reify-compiler/tests/harness_doc_chunks/call_arity_gate.rs", "docs/*"),
-        ("crates/reify-compiler/tests/harness_doc_chunks/prose_idiom_gate.rs", "docs/*"),
-        ("crates/reify-compiler/tests/harness_doc_chunks/solving_chunk_smoke.rs", "docs/*"),
-        ("crates/reify-compiler/tests/harness_modules_ports_stdlib/stdlib_lets_read_outside_tests.rs", "docs/*"),
-        ("crates/reify-compiler/tests/harness_structure_declarations/shadowing_warning_tests.rs", "docs/*"),
-        ("crates/reify-eval/src/modal_ops.rs", "docs/*"),
-        ("crates/reify-eval/tests/input_shape_eval_e2e.rs", "docs/*"),
-        ("crates/reify-eval/tests/morph_arm_e2e.rs", "docs/*"),
-        ("crates/reify-eval/tests/ports_breadth_integration_eval.rs", "docs/*"),
-        ("crates/reify-eval/tests/version_id_discipline_gate.rs", "docs/*"),
-        ("crates/reify-kernel-gmsh/tests/mesh_to_volume_tests.rs", "docs/*"),
-        ("crates/reify-kernel-gmsh/tests/volume_fill_fraction.rs", "docs/*"),
-        ("crates/reify-kernel-manifold/tests/kernel_attribute_hook_integration.rs", "docs/*"),
-        ("crates/reify-kernel-occt/tests/harness_occt/step_document_integration.rs", "docs/*"),
-        ("crates/reify-lsp/src/lib.rs", "docs/*"),
+        ("crates/reify-cli/tests/harness_cli_surface/cli_test_report_explain_doc_multi_file.rs", "docs/prds/v0_6/resolution-unification.md"),
+        ("crates/reify-compiler/tests/harness_doc_chunks/call_arity_gate.rs", "docs/reify-stdlib-reference.md"),
+        ("crates/reify-compiler/tests/harness_doc_chunks/prose_idiom_gate.rs", "docs/reify-stdlib-reference.md"),
+        ("crates/reify-compiler/tests/harness_doc_chunks/solving_chunk_smoke.rs", "docs/getting-started.md"),
+        ("crates/reify-compiler/tests/harness_doc_chunks/solving_chunk_smoke.rs", "docs/prds/v0_6/solver-driver-parity.md"),
+        ("crates/reify-compiler/tests/harness_modules_ports_stdlib/stdlib_lets_read_outside_tests.rs", "docs/prds/instances-on-the-core.md"),
+        ("crates/reify-compiler/tests/harness_structure_declarations/shadowing_warning_tests.rs", "docs/prds/shadowing-warning.md"),
+        ("crates/reify-eval/src/modal_ops.rs", "docs/prds/v0_6/dimension-checked-readers.md"),
+        ("crates/reify-eval/tests/input_shape_eval_e2e.rs", "docs/prds/v0_6/dimensioned-construction-strictness.md"),
+        ("crates/reify-eval/tests/morph_arm_e2e.rs", "docs/prds/v0_3/mesh-morphing.md"),
+        ("crates/reify-eval/tests/ports_breadth_integration_eval.rs", "docs/prds/v0_6/resolution-unification.md"),
+        ("crates/reify-eval/tests/version_id_discipline_gate.rs", "docs/invariants.md"),
+        ("crates/reify-kernel-gmsh/tests/mesh_to_volume_tests.rs", "docs/notes/adaptive-e2e-seed-mesh-drift-measurement.md"),
+        ("crates/reify-kernel-gmsh/tests/volume_fill_fraction.rs", "docs/prds/v0_6/meshing-service.md"),
+        ("crates/reify-kernel-manifold/tests/kernel_attribute_hook_integration.rs", "docs/prds/v0_2/persistent-naming-v2.md"),
+        ("crates/reify-kernel-occt/tests/harness_occt/step_document_integration.rs", "docs/prds/v0_6/step-assembly-import.md"),
+        ("crates/reify-lsp/src/lib.rs", "docs/prds/v0_6/tooling-front-end.md"),
         ("crates/reify-spec-conformance/tests/fixture_tree.rs", "docs/prds/v0_6/spec-conformance-suite.md"),
-        ("crates/reify-syntax/src/ts_parser.rs", "docs/*"),
-        ("gui/src-tauri/src/debug_protocol.rs", "docs/*"),
-        ("gui/src-tauri/src/engine.rs", "docs/*"),
-        ("gui/src-tauri/src/tests/claude_bridge_tests.rs", "docs/*"),
-        ("gui/src-tauri/src/tests/debug_server_tests/rebuild_cost.rs", "docs/*"),
+        ("crates/reify-syntax/src/ts_parser.rs", "docs/prds/v0_6/stdlib-namespace.md"),
+        ("gui/src-tauri/src/debug_protocol.rs", "docs/debug-mcp-recipe.md"),
+        ("gui/src-tauri/src/debug_protocol.rs", "docs/prds/v0_3/mesh-morphing.md"),
+        ("gui/src-tauri/src/engine.rs", "docs/prds/v0_3/kinematic-constraints-completion.md"),
+        ("gui/src-tauri/src/tests/claude_bridge_tests.rs", "docs/prds/v0_6/ai-native-editing.md"),
+        ("gui/src-tauri/src/tests/debug_server_tests/rebuild_cost.rs", "docs/debug-mcp-contract.md"),
         ("gui/src/__tests__/eventChannelConsumerCoverage.test.ts", "docs/prds/v0_5/buckling-eigensolver.md"),
         ("gui/test/visual/*.mjs", "docs/debug-mcp-contract.md"),
         ("gui/vitest-partition-guard.ts", "docs/notes/gui-vitest-shared-workers.md"),
-        ("scripts/audit-orphan-producers.sh", "*"),
-        ("scripts/check-compute-trampoline-registration.sh", "*"),
-        ("scripts/check-infra-classification-manifest.sh", "*"),
-        ("scripts/check-jcodemunch-fixtures.sh", "*"),
-        ("scripts/check-manifold-deps.sh", "*"),
-        ("scripts/git-rerere-guard.sh", "*"),
-        ("scripts/harness_layout.py", "*"),
-        ("scripts/jobserver-acceptance.py", "*"),
-        ("scripts/jobserver-tuning-harness.py", "*"),
-        ("scripts/refresh-warm-base.sh", "*"),
-        ("scripts/seed-warm-lane.sh", "*"),
-        ("scripts/setup-dev.sh", "*"),
-        ("scripts/smoke-jcodemunch-serve.sh", "*"),
-        ("scripts/spec-anchor-lint.sh", "*"),
-        ("scripts/task-branch-contamination-sweep.sh", "*"),
-        ("scripts/thin-warm-lane.sh", "*"),
-        ("scripts/warm-lane-degenerate-ref-check.sh", "*"),
-        ("scripts/warm-lane-gc.sh", "*"),
-        ("scripts/warm-lane-lock-guard.sh", "*"),
-        ("scripts/warm-lane-ref-check.sh", "*"),
-        ("scripts/workspace-feature-union.py", "*"),
+        ("scripts/audit-orphan-producers.sh", "docs/architecture-audit/g-reviewer-tool-session-prompt.md"),
+        ("scripts/check-compute-trampoline-registration.sh", "docs/prds/compute-fea-hardening.md"),
+        ("scripts/check-infra-classification-manifest.sh", "docs/prds/run-all-host-infra-partition.md"),
+        ("scripts/check-jcodemunch-fixtures.sh", "README.md"),
+        ("scripts/check-manifold-deps.sh", "CLAUDE.md"),
+        ("scripts/git-rerere-guard.sh", "docs/notes/git-rerere-shared-worktree-hazard.md"),
+        ("scripts/harness_layout.py", "docs/contributor/harness-layout-contract.md"),
+        ("scripts/jobserver-acceptance.py", "docs/prds/jobserver-merge-priority-balancer.md"),
+        ("scripts/jobserver-tuning-harness.py", "docs/prds/jobserver-merge-priority-balancer.md"),
+        ("scripts/refresh-warm-base.sh", "CLAUDE.md"),
+        ("scripts/seed-warm-lane.sh", "docs/notes/git-rerere-shared-worktree-hazard.md"),
+        ("scripts/seed-warm-lane.sh", "docs/prds/warm-lane-pool-cow-seeding.md"),
+        ("scripts/setup-dev.sh", "docs/getting-started.md"),
+        ("scripts/setup-dev.sh", "docs/notes/git-rerere-shared-worktree-hazard.md"),
+        ("scripts/smoke-jcodemunch-serve.sh", "docs/architecture-audit/jcodemunch-serve-activation.md"),
+        ("scripts/smoke-jcodemunch-serve.sh", "docs/prds/jcodemunch-substrate-restoration.capability-manifest.md"),
+        ("scripts/spec-anchor-lint.sh", "docs/notes/spec-anchor-contract.md"),
+        ("scripts/task-branch-contamination-sweep.sh", "docs/notes/task-branch-contamination-sweep.md"),
+        ("scripts/thin-warm-lane.sh", "docs/prds/warm-lane-pool-cow-seeding.md"),
+        ("scripts/thin-warm-lane.sh", "docs/prds/warm-lane-pool-sizing-lifecycle.md"),
+        ("scripts/warm-lane-degenerate-ref-check.sh", "docs/design/warm-lane-degenerate-ref-seam.md"),
+        ("scripts/warm-lane-gc.sh", "docs/prds/warm-lane-pool-cow-seeding.md"),
+        ("scripts/warm-lane-lock-guard.sh", "docs/design/merge-verify-lane-dispatch-seam.md"),
+        ("scripts/warm-lane-ref-check.sh", "docs/design/warm-lane-ref-visibility-seam.md"),
+        ("scripts/workspace-feature-union.py", "docs/notes/workspace-feature-union.md"),
         ("tests/infra/migration_note.py", "docs/prds/alpha-spine.md"),
-        ("tests/infra/test_nextest_slow_priority.sh", "docs/*"),
+        ("tests/infra/test_nextest_slow_priority.sh", "docs/notes/elastic-body-e2e-solver-threading-measurement.md"),
+        ("tests/infra/test_nextest_slow_priority.sh", "docs/prds/offline-deep-test-lane.md"),
         ("tests/infra/test_reify_audit_pdiag.sh", "docs/notes/diagnostic-severity-policy.md"),
         ("tests/infra/test_reify_audit_ptodo.sh", "docs/prds/reify-audit-ptodo-detector.md"),
     ),
@@ -573,13 +588,19 @@ class NarrowMergeGatePolicy(unittest.TestCase):
     def comment_gated_files(self) -> dict[str, str]:
         """{tracked file: the comment a cargo test outside the comments set reads in it}."""
         gated = {}
+        scopes = []
         for test in sorted(p for p in self.tracked if fnmatchcase(p, G_ALLOW_PIN_TESTS)):
             text = (REPO_ROOT / test).read_text(encoding="utf-8", errors="replace")
             for path in RS_PATH_LITERAL.findall(text):
                 if path in self.tracked:
                     gated[path] = f"a `// G-allow:` marker {test} pins"
-            for scope in ZERO_ORPHAN_SCOPE.findall(text):
-                gated[f"{scope}/lib.rs"] = f"the orphan_count-0 audit scope {scope} of {test}"
+            scopes.extend((scope, test) for scope in ZERO_ORPHAN_SCOPE.findall(text))
+        self.assertTrue(scopes, f"premise: a {G_ALLOW_PIN_TESTS} test declares an orphan_count-0 `const SCOPE`")
+        for scope, test in scopes:
+            members = sorted(p for p in self.tracked if p.startswith(f"{scope}/") and p.endswith(".rs"))
+            self.assertTrue(members, f"premise: {test}'s audit scope {scope} holds tracked .rs files")
+            for path in members:
+                gated[path] = f"the orphan_count-0 audit scope {scope} of {test}"
         for marker, gate, prefix in ESCAPE_MARKER_GATES:
             self.assertIn(gate, self.tracked, f"premise: {gate} honours `{marker}`")
             carriers = git("grep", "-l", "-F", marker, "--", f"{prefix}*.rs").split()
