@@ -952,8 +952,9 @@ fn push_pre_solve_advisories(
 ///   - `On` + too-thick    → Shell  + too-thick     → Hard Error (abort).
 ///   - `Auto` + too-thick  → Tet    + too-thick     → Warning + tet fallback
 ///     (classify_shell already routed Tet for this body, so the shell solve
-///      is skipped).
+///     is skipped).
 ///   - `Off`               → Tet    (regardless of thickness; silent).
+///
 /// `is_too_thick_for_shell` returns `Some(ratio)` when too thick, so the
 /// decision and the message value come from one source. The body overload
 /// (task 4870) already forced the tet route, and its placeholder dims would
