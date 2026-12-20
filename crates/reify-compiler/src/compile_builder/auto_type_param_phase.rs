@@ -59,7 +59,7 @@ use crate::auto_type_param::{
 };
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::traits_phase::build_trait_registry;
-use crate::entity::AutoClause;
+use crate::use_site_type_args::AutoClause;
 use crate::name_env;
 use crate::template_substitution::substituted_template;
 use crate::types::{

@@ -1,0 +1,127 @@
+//! Lowering of the type arguments written at a use site to [`Type`]s.
+//!
+//! A use site is a `sub x = Target<A, B>()` instantiation (including a
+//! match-arm sub) or a parameterized trait bound (`structure def S :
+//! Container<A>`). Every such site lowers its written type arguments through
+//! the two functions here, so all of them resolve a written argument the same
+//! way.
+//!
+//! The module imports nothing from `crate::entity`: `entity.rs` and
+//! `compile_builder/auto_type_param_phase.rs` import downward from it.
+
+use std::collections::HashSet;
+
+use reify_core::{Diagnostic, DiagnosticLabel, SourceSpan, Type};
+
+use crate::type_resolution::resolve_type_name;
+
+/// Reserved prefix used to mint the synthetic `Type::TypeParam` placeholder
+/// for an `auto:` / `auto(free):` type-argument slot (see
+/// [`lower_sub_type_args`]). The placeholder lives in the same
+/// `Type::TypeParam(_)` namespace as user-declared type-params and is
+/// transparently skipped by `check_type_param_bounds`, so a user-declared
+/// type-param sharing this prefix could mask the bound-check at the wrong
+/// site. `compile_entity` rejects this prefix at the declaration site (see
+/// `AutoTypeParamReservedPrefix` diagnostic) so the namespaces stay disjoint.
+pub(crate) const AUTO_TYPE_PARAM_PLACEHOLDER_PREFIX: &str = "__auto_";
+
+/// A single `auto:` / `auto(free):` type-argument clause within a
+/// sub-component instantiation's `type_args` list.
+///
+/// `position` is the index into the target template's `type_params` (and the
+/// matching `SubComponentDecl.type_args` placeholder slot). `bound` is the
+/// trait name the candidate must satisfy (e.g. `"Seal"`); `free` distinguishes
+/// strict `auto:` (`false`) from `auto(free):` (`true`).
+pub(crate) struct AutoClause {
+    /// Index into the target's `type_params` / the sub's `type_args` slots.
+    pub(crate) position: usize,
+    /// Strict (`false`) vs. free (`true`) resolution flag.
+    pub(crate) free: bool,
+    /// The required trait bound the resolved candidate must satisfy.
+    pub(crate) bound: String,
+    /// Span of the `auto:` clause, used for per-param diagnostic labels.
+    pub(crate) span: SourceSpan,
+}
+
+/// The lowered type arguments of one sub-component instantiation.
+pub(crate) struct LoweredSubTypeArgs {
+    /// One `Type` per written type argument, in source order. An `auto:` slot
+    /// holds its `Type::TypeParam("__auto_<bound>")` placeholder.
+    pub(crate) types: Vec<Type>,
+    /// One clause per `auto:` / `auto(free):` slot, in source order.
+    pub(crate) auto_clauses: Vec<AutoClause>,
+}
+
+/// Lower one written (non-`auto:`) type argument to a [`Type`].
+///
+/// A `Named` argument resolves as a builtin type name; failing that, it is a
+/// `Type::TypeParam` when it names one of `type_param_names`, and otherwise a
+/// `Type::StructureRef`. Any other kind is a dimensional expression, which a
+/// type-argument position does not admit: it is reported and lowers to
+/// `Type::Error`, preserving positional alignment for the bound checks.
+pub(crate) fn lower_written_type_arg(
+    ta: &reify_ast::TypeExpr,
+    type_param_names: &HashSet<String>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Type {
+    if let reify_ast::TypeExprKind::Named { name, .. } = &ta.kind {
+        resolve_type_name(name).unwrap_or_else(|| {
+            if type_param_names.contains(name) {
+                Type::TypeParam(name.clone())
+            } else {
+                Type::StructureRef(name.clone())
+            }
+        })
+    } else {
+        diagnostics.push(
+            Diagnostic::error(format!(
+                "unexpected dimensional expression in type argument: {}",
+                ta
+            ))
+            .with_label(DiagnosticLabel::new(
+                ta.span,
+                "unexpected dimensional expression in type argument",
+            )),
+        );
+        Type::Error
+    }
+}
+
+/// Lower the type arguments of one sub-component instantiation.
+///
+/// An `auto:` / `auto(free):` slot is lowered to a synthetic
+/// `Type::TypeParam("__auto_<bound>")` placeholder (skipped by
+/// `check_type_param_bounds`) and recorded as an [`AutoClause`]; the deferred
+/// `phase_auto_type_param_resolution` rewrites the slot to a concrete type once
+/// the target template is reachable (task 3558). Every other argument lowers
+/// through [`lower_written_type_arg`].
+///
+/// The function is pure: the caller decides what to do with the returned
+/// clauses (each sub site queues its own `AutoResolutionRequest`).
+pub(crate) fn lower_sub_type_args(
+    type_args: &[reify_ast::TypeExpr],
+    type_param_names: &HashSet<String>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> LoweredSubTypeArgs {
+    let mut auto_clauses: Vec<AutoClause> = Vec::new();
+    let types: Vec<Type> = type_args
+        .iter()
+        .enumerate()
+        .map(|(position, ta)| match &ta.kind {
+            reify_ast::TypeExprKind::Auto { free, bound } => {
+                auto_clauses.push(AutoClause {
+                    position,
+                    free: *free,
+                    bound: bound.clone(),
+                    span: ta.span,
+                });
+                Type::TypeParam(format!("{AUTO_TYPE_PARAM_PLACEHOLDER_PREFIX}{bound}"))
+            }
+            _ => lower_written_type_arg(ta, type_param_names, diagnostics),
+        })
+        .collect();
+    LoweredSubTypeArgs {
+        types,
+        auto_clauses,
+    }
+}
