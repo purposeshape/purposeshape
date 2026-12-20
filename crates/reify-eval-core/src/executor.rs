@@ -423,9 +423,10 @@ impl Executor {
     /// are untaken. The core's id, kinds and settings are fixed when it is
     /// built, a fresh nonce equals nothing held and the marks one caused are
     /// described with each stored result, and the counters only measure.
-    /// `loose` is left out: what the next drop withdraws follows from the
-    /// waits and the work in progress. Each of its nodes is a bookkeeping
-    /// step when that drop takes it, so that counter may still differ.
+    /// `loose` is described: what the next drop withdraws follows from the
+    /// waits and the work in progress, but how many bookkeeping steps it
+    /// counts turns on `loose`, since it counts one for each node it takes
+    /// out, a leftover too (contract 2.4).
     pub fn state_fingerprint(&self) -> Option<Fingerprint> {
         let Executor {
             core: _,
@@ -444,7 +445,7 @@ impl Executor {
             resolving,
             deferring,
             waits,
-            loose: _,
+            loose,
             in_progress,
             readings,
             intermediates,
@@ -477,6 +478,7 @@ impl Executor {
             canon.item(resolving)?;
             canon.item(deferring)?;
             canon.item(waits)?;
+            canon.item(loose)?;
             canon.item(in_progress)?;
             canon.item(readings)?;
             canon.item(ready)?;
@@ -1595,7 +1597,8 @@ impl Executor {
     /// no demanded path waits on once the roots are up to date
     /// (`sync_roots`): each node in progress outside the reach from the
     /// roots along the waits. What each withdrawal loosens is taken the
-    /// same way, until none is left; each node taken is a bookkeeping step.
+    /// same way, until none is left. Each node taken out is a bookkeeping
+    /// step, whether it is withdrawn or left alone as a leftover.
     /// A dropped body is abandoned, so a running section it started is
     /// told through `cancelled`.
     fn drop_loose_work(&mut self) {
