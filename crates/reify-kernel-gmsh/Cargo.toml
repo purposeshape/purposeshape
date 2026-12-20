@@ -18,6 +18,10 @@ build = "build.rs"
 # `reify-mesh-morph` here would form a Cargo cycle through
 # `reify-mesh-morph` → `reify-eval` → `reify-solver-elastic` → this crate.
 mesh-morph = []
+# Test-only: compiles `run_mesh::run_mesh_topological_omitting_volume`, the
+# hook that drives the topological sequence's `EmptyResult` exit. Enabled
+# only by the self dev-dependency below; production never enables it.
+test-hooks = []
 
 [dependencies]
 workspace-feature-union.workspace = true
@@ -43,8 +47,8 @@ reify-core.workspace = true
 reify-ir.workspace = true
 reify-eval.workspace = true
 reify-test-support.workspace = true
-# Self-dev-dep: activates `mesh-morph` for the integration test binaries in
+# Self-dev-dep: activates `mesh-morph` and `test-hooks` for the integration test binaries in
 # `tests/`, which are separate compilation units and so cannot see the
 # feature-gated items any other way.
-reify-kernel-gmsh = { path = ".", features = ["mesh-morph"] }
+reify-kernel-gmsh = { path = ".", features = ["mesh-morph", "test-hooks"] }
 

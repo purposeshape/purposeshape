@@ -117,6 +117,49 @@ pub fn run_mesh_topological(
     order: ElementOrderTag,
     budget: u64,
 ) -> Result<(VolumeMesh, MeshIdentity, MeshDiagnostics), GmshMeshError> {
+    run_sequence(body, size, order, budget, Hook::None)
+}
+
+/// [`run_mesh_topological`] with C4 step 4's volume left out, so gmsh's
+/// silent zero-tetrahedron `generate(3)` reaches the `EmptyResult` check
+/// (behind the stride check). Test-only: compiled under the `test-hooks`
+/// feature, which production never enables.
+#[cfg(feature = "test-hooks")]
+pub fn run_mesh_topological_omitting_volume(
+    body: &TessellatedBody,
+    size: SizeSpec,
+    order: ElementOrderTag,
+    budget: u64,
+) -> Result<(VolumeMesh, MeshIdentity, MeshDiagnostics), GmshMeshError> {
+    run_sequence(body, size, order, budget, Hook::OmitVolume)
+}
+
+/// A test-only variation of the sequence; production runs `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hook {
+    None,
+    /// Builds no volume, neither the input's nor the replacement.
+    #[cfg(feature = "test-hooks")]
+    OmitVolume,
+}
+
+impl Hook {
+    fn omits_volume(self) -> bool {
+        match self {
+            Self::None => false,
+            #[cfg(feature = "test-hooks")]
+            Self::OmitVolume => true,
+        }
+    }
+}
+
+fn run_sequence(
+    body: &TessellatedBody,
+    size: SizeSpec,
+    order: ElementOrderTag,
+    budget: u64,
+    hook: Hook,
+) -> Result<(VolumeMesh, MeshIdentity, MeshDiagnostics), GmshMeshError> {
     check_input(body)?;
     let h = resolve_size(body, size)?;
 
@@ -141,11 +184,16 @@ pub fn run_mesh_topological(
     }
 
     ffi::model_add("reify_topological_mesh").map_err(at(MeshStage::Model))?;
-    let plan = discrete_model::plan_discrete_model(body);
+    let mut plan = discrete_model::plan_discrete_model(body);
+    if hook.omits_volume() {
+        plan.entities.retain(|entity| entity.dim < 3);
+    }
     discrete_model::push_discrete_model(&guard, body, &plan).map_err(at(MeshStage::Model))?;
     ffi::classify_surfaces(PI, 1, 1, PI, 0).map_err(at(MeshStage::Classify))?;
     ffi::create_geometry(&[]).map_err(at(MeshStage::Geometry))?;
-    add_volume_if_none_survived().map_err(at(MeshStage::Geometry))?;
+    if !hook.omits_volume() {
+        add_volume_if_none_survived().map_err(at(MeshStage::Geometry))?;
+    }
     let classified =
         discrete_model::read_classified_model(&guard).map_err(at(MeshStage::Geometry))?;
     let map = discrete_model::map_ordinals(&classified, &body.topology)?;
