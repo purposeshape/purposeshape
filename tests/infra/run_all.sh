@@ -1543,8 +1543,9 @@ echo "=== Running all infra tests in: $INFRA_DIR ==="
 # Content-addressed per-member SKIP engine (task 5273, merge-gate-riders PRD
 # §4 rider γ). Drops a mapped drift-guard pool member from the merge-tier run
 # when its tracked-file closure is byte-identical (git tree compare +
-# worktree-clean) to its last-executed-green main sha, so an unchanged member
-# is not re-run every merge. A member is mapped by its row in
+# worktree-clean) to its green sha: the HEAD of its last execution, which
+# passed (a merge candidate, which may never land on main; PRD §4.2(2)), so an
+# unchanged member is not re-run every merge. A member is mapped by its row in
 # run-all-skip-closures.manifest; its closure is COMPUTED from its source by
 # tests/infra/skip_closures_guard.py (task 12224; that module's docstring is
 # the closure rule, and its IMPLICIT is the runner's own closure). This engine
@@ -1573,7 +1574,7 @@ echo "=== Running all infra tests in: $INFRA_DIR ==="
 # ===========================================================================
 _RA_SKIP_KEPT=()                 # result: the members the engine keeps, in input order
 declare -A _RA_SKIP_CLOSURE=()   # member basename -> computed closure pathspecs (one per line)
-declare -A _RA_STATE_GREEN=()    # member -> last-executed-green main sha
+declare -A _RA_STATE_GREEN=()    # member -> green sha (HEAD of its last passing execution)
 declare -A _RA_STATE_AT=()       # member -> last_executed_at (epoch seconds)
 declare -A _RA_STATE_MERGES=()   # member -> merges_at_last_exec
 declare -A _RA_SKIP_SKIPPED=()   # member -> 1 iff skipped this run

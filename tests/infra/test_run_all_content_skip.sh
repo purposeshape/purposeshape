@@ -5,8 +5,8 @@
 #
 # The skip engine drops a drift-guard pool member from the merge-tier run
 # when its tracked-file closure is byte-identical (git tree compare) to its
-# last-executed-green main sha, so an unchanged member is not re-run every
-# merge. A member is mapped by its run-all-skip-closures.manifest row; its
+# green sha (the HEAD of its last passing execution, a merge candidate), so
+# an unchanged member is not re-run every merge. A member is mapped by its run-all-skip-closures.manifest row; its
 # closure is computed by tests/infra/skip_closures_guard.py (task 12224).
 # Ships PRODUCTION-INERT:
 # active ONLY when REIFY_RUN_ALL_CONTENT_SKIP=1 AND the inbound role is
