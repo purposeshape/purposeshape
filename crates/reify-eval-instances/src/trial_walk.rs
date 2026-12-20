@@ -192,9 +192,11 @@ pub struct Gap {
 }
 
 impl Gap {
-    /// What the verdict itself read that was undefined.
-    // G-allow: the gap probe's tests read a verdict's first hop through it (solve_probe, test-only); acceptance reads only the starts
-    pub fn first_hop(&self) -> &[PlaceName] {
+    /// What the verdict itself read that was undefined: read by the walk
+    /// probe's tests (solve_probe) alone, as a solve's acceptance reads
+    /// only the starts.
+    #[cfg(test)]
+    pub(crate) fn first_hop(&self) -> &[PlaceName] {
         &self.first_hop
     }
 
@@ -311,9 +313,9 @@ pub struct Asks {
 }
 
 impl Asks {
-    /// Nothing beside the verdicts and structure.
-    // G-allow: this crate's `walk` (the test solver's) and the test-only walk probe (solve_probe) ask it
-    pub const NOTHING: Asks = Asks {
+    /// Nothing beside the verdicts and structure: what this crate's
+    /// `walk` (the test solver's) and the walk probe (solve_probe) ask.
+    pub(crate) const NOTHING: Asks = Asks {
         measures: false,
         terms: false,
     };
@@ -377,7 +379,9 @@ pub struct Walked {
     /// entered.
     entered: Vec<Entered>,
     /// Each place a gap reached that an entered instance's relation does
-    /// not list, or that could not be placed, each once.
+    /// not list, or that could not be placed, each once: recorded for the
+    /// walk probe's tests alone (`Walked::unlisted`).
+    #[cfg(test)]
     unlisted: Vec<PlaceName>,
     /// Each term cell read, where terms were asked, in the order read.
     terms: Vec<TermSeen>,
@@ -442,7 +446,7 @@ impl Walked {
     /// trial), and no where it reaches none of it. No for a place outside
     /// the owner. Yes where the place's instance's relation does not list
     /// it or the place could not be placed, for where it cannot tell, an
-    /// unknown can affect; only those are recorded ([`Walked::unlisted`]).
+    /// unknown can affect; only those are recorded (`Walked::unlisted`, test-only).
     /// After [`walk`], which walks no part, it is false.
     // G-allow: a solve's acceptance asks it of each gap's start
     pub fn part_can_affect(&self, place: &PlaceName) -> bool {
@@ -459,9 +463,10 @@ impl Walked {
     /// instance the walk never entered is not one: [`Walked::part_can_affect`]
     /// answers it true without listing it, whether `stop_at` stopped the
     /// walk first or that instance's problem gave no value through the
-    /// trial.
-    // G-allow: the walk probe's tests (solve_probe, test-only) require it empty, naming each place
-    pub fn unlisted(&self) -> &[PlaceName] {
+    /// trial. A test-only record: no solve reads it, so it is kept only
+    /// where the walk probe's tests (solve_probe) require it empty.
+    #[cfg(test)]
+    pub(crate) fn unlisted(&self) -> &[PlaceName] {
         &self.unlisted
     }
 
@@ -530,6 +535,7 @@ impl Walked {
     /// Each place the gaps of its readings reached that an entered
     /// instance's relation does not list, or that could not be placed,
     /// each once.
+    #[cfg(test)]
     fn unlisted_places(&self) -> Vec<PlaceName> {
         let mut unlisted: Vec<PlaceName> = Vec::new();
         let gaps = self.readings.iter().filter_map(|reading| match reading {
@@ -567,7 +573,7 @@ enum Answer {
     No,
     /// The relation of the entered instance holding it does not list it,
     /// or it could not be placed: a defect of the relation, which
-    /// [`Walked::unlisted`] records. The part is taken to affect it.
+    /// `Walked::unlisted` records in a test. The part is taken to affect it.
     Unlisted,
     /// It is in an instance the walk never entered that the part reaches
     /// toward. The part is taken to affect it, and it is not recorded.
@@ -637,10 +643,14 @@ pub async fn walk_part(
     stop_at: impl FnMut(&Reading) -> bool,
 ) -> Walked {
     let names: Vec<UnknownName> = part.iter().map(OwnUnknown::name).collect();
-    let mut walked = Walk::new(trial, stop_at, Some(Part::of(&names)), asks)
+    let walked = Walk::new(trial, stop_at, Some(Part::of(&names)), asks)
         .walked(owner)
         .await;
-    walked.unlisted = walked.unlisted_places();
+    #[cfg(test)]
+    let walked = Walked {
+        unlisted: walked.unlisted_places(),
+        ..walked
+    };
     walked
 }
 
@@ -760,6 +770,7 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             readings: self.readings,
             stopped,
             entered: self.entered,
+            #[cfg(test)]
             unlisted: Vec::new(),
             terms: self.terms,
         }
