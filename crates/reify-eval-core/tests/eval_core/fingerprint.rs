@@ -1173,3 +1173,63 @@ fn a_stored_result_s_unrepeatable_mark_is_in_the_fingerprint() {
         "r's result is removed in the first core alone"
     );
 }
+
+/// `top { p = cell[n], q = cell[n] }`, n = `n`: two nodes of one
+/// declaration, so their answers on one snapshot have one key.
+fn twins(n: i64) -> Vec<(InputKey, Input)> {
+    let members = toy::members([("p", toy::cell(&["n"])), ("q", toy::cell(&["n"]))]);
+    let mut inputs = vec![toy::named("n", n)];
+    inputs.extend(toy::root_scope("top", members));
+    inputs
+}
+
+/// A debug core whose host has let its first snapshot go. [p] is answered
+/// on n = `order[0]`, then on n = `order[1]`, each snapshot let go once
+/// its request ends, so that its index goes, and with it the order those
+/// answers were filed in. Then [q] on n = 1 and on n = 3, each let go,
+/// finds p's results in the store and reaches them in one order in both
+/// histories. So both hold no index, store the same results, reached in
+/// the same order, and have the same last answers at q and at the scope;
+/// the last answer at p is its answer on n = `order[1]`.
+fn last_answered_on(order: [i64; 2]) -> Host {
+    let mut host = Host::of(true, twins(2));
+    host.first = None;
+    let (p, q) = (toy::below("top", &["p"]), toy::below("top", &["q"]));
+    let ask = |host: &mut Host, n: i64, at: &Path| {
+        let on = host.core.snapshot(twins(n));
+        let request = host
+            .core
+            .evaluate(&on, toy::demand([at]), Budget::unlimited());
+        host.run();
+        drop(on);
+        host.core.end(request);
+        host.run();
+    };
+    for n in order {
+        ask(&mut host, n, &p);
+    }
+    for n in [1, 3] {
+        ask(&mut host, n, &q);
+    }
+    host
+}
+
+/// The last final answer at a path (`Indexes.last`), which the host is
+/// given by `Core::last_final`, a pending answer carries, and a run there
+/// is handed (`cx.previous`). Where the snapshot it was given on is still
+/// held, the order its index filed it in tells it; once that snapshot is
+/// let go and its index gone, only the last-answer table does. Here the
+/// two histories answer p on n = 1 and n = 3 in the two orders, and a
+/// node of p's declaration then reaches both results in one order, so the
+/// store's reach stamps do not tell the histories apart either.
+#[test]
+fn the_last_answer_at_a_path_is_in_the_fingerprint() {
+    let (three, one) = (last_answered_on([1, 3]), last_answered_on([3, 1]));
+    assert_ne!(described(&three), described(&one));
+    let p = toy::below("top", &["p"]);
+    let last = [&three, &one].map(|host| {
+        let last = host.core.last_final(&p);
+        last.map(|last| last.downcast::<i64>())
+    });
+    assert_eq!(last, [Some(Outcome::of(3)), Some(Outcome::of(1))]);
+}
