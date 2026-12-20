@@ -415,8 +415,8 @@ population.
   run. That leaf removes only `REIFY_VERIFY_EVENT_LOG` from the
   `tests/infra/test_*.sh` members it spawns. A member that runs `run_all.sh`
   fixtures without scrubbing the step's `REIFY_RUN_ALL_TIMING_OUT`
-  (`test_run_all.sh` does not scrub it) copies their records to the step
-  file, and the block folds the first of them.
+  (`test_run_all.sh` and its satellites do not scrub it) copies their
+  records to the step file, and the block folds the first of them.
 - **Fingerprint scan scope:** only `target/debug` and `target/release`;
   cross-target triples are not scanned.
 - **Concurrency counts are point samples** at the two edges of a step, not

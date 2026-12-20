@@ -882,7 +882,15 @@ runs every adopting member with an empty `CARGO_HOME` and
 | `test_portable_sha256.sh` | Tests `portable_sha256()` from `scripts/lib_portable.sh` |
 | `test_portable_timeout.sh` | Tests `portable_timeout()` from `scripts/lib_portable.sh` |
 | `test_release_mode_in_test_command.sh` | Tests dark-factory-orchestrator.yaml runs cargo test --release for release-only tests |
-| `test_run_all.sh` | Tests this `run_all.sh` discovery runner |
+| `test_run_all.sh` | Tests `run_all.sh`'s discovery, exit-code aggregation, Summary/FAILED output and spawn hygiene across every branch |
+| `run_all_test_preamble_lib.sh` | Shared library: the preamble `test_run_all.sh` and its satellites source (paths, flaky-ledger isolation, tmpdir cleanup, `run_all_test_require_inputs`, `mk_test_mock`, `events_count`) |
+| `test_run_all_pool.sh` | Tests `run_all.sh`'s H2 concurrent pool: concurrency, partition, output contract and order, the PSI soft-gate, the H3 host-infra exclusion, retry-once's negative directions and the Phase-1 throttle, fork-EAGAIN degrade and heartbeat |
+| `test_run_all_host_infra.sh` | Tests `run_all.sh --scope host-infra`: the exact host-exclusive set, its failure contract, Lane-X single-flight, the exactly-once partition and scope validation |
+| `test_run_all_flaky.sh` | Tests `run_all.sh`'s serial retry-once of a failed pool or intra-run-serial member and the durable FLAKY ledger |
+| `test_run_all_markers.sh` | Tests `run_all.sh`'s clock-stop reason marker on a pool slot wait, its partial FAILED/INTERRUPTED markers on SIGTERM and the INTERRUPTED-worktree marker |
+| `test_run_all_subset.sh` | Tests `run_all.sh`'s member-subset knob, subset clock-marker sanitization, FAIL-detail re-emission and the count-only probe |
+| `test_run_all_test_preamble_lib.sh` | Tests `run_all_test_preamble_lib.sh`: paths beside the lib, the private ledger export and its removal, `run_all_test_require_inputs` |
+| `test_run_all_test_preamble_lib.py` | Its stdlib-unittest body |
 | `test_setup_worktree_debug_port.sh` | Tests `allocate_free_port()` and `scripts/setup-worktree-debug-port.sh` |
 | `test_sync_comments_grep.sh` | Tests `sync_ref_helpers.sh`'s fn-existence regex and the POSIX portability of both scripts' grep calls (Sections 1-2), and `tests/sync_comments_test.sh`'s `extract_fn`, its guards and its end-to-end run on fixture trees (Sections 3-4) |
 | `test_sync_ref_helpers.sh` | Tests `sync_ref_helpers.sh`: `assert_sync_ref_exists`'s verdicts on fixture SYNC comments, and that a failed source leaves the caller's shell alive |
