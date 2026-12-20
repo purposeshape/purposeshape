@@ -1,9 +1,8 @@
-"""gitcall — one git command, run as verify.sh's `git -C "$REPO_ROOT" ...` runs it.
+"""gitcall — one git command, run as `git -C <repo_root> ...`.
 
 The caller's env is passed unmodified: the hook's GIT_* env is never scrubbed
-(consumer C18). git's stderr is captured, never printed. A caller mirroring a
-bash call that keeps git's stderr returns those lines among its warnings; one
-mirroring a `2>/dev/null` call drops them.
+(consumer C18). git's stderr is captured, never printed. A caller that reports
+git's stderr returns those lines among its warnings; any other drops them.
 """
 
 from collections.abc import Mapping

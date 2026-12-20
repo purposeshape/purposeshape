@@ -149,10 +149,10 @@ Guard: `tests/infra/test_verify_scope.sh` (PT-1, PT-1-vacuity, PT-CTRL-BRANCH, P
 
 ### The PTODO extension list is a derived copy of is_swept_ext
 
-The staged PTODO trigger's extension list copies `is_swept_ext` in `crates/reify-audit/src/ptodo.rs`, cited by function name, and the path is case-folded before matching, as `is_swept_ext` lowercases. The behavioural source of truth is a drift probe that re-derives the set from the Rust source and fails if `is_swept_ext` gains an extension the copy lacks. The probe is one-directional: a copy still carrying an extension the Rust function drops over-selects one cheap leaf, which is the safe direction of error.
+The staged PTODO trigger's extension list copies `is_swept_ext` in `crates/reify-audit/src/ptodo.rs`, cited by function name, and the path is case-folded before matching, as `is_swept_ext` lowercases. The behavioural source of truth is a drift probe that re-derives the set from the Rust source and holds the copy equal to it in both directions: every swept extension selects the leaf, and no other extension of a tracked file does.
 
 Symbol: `scripts/reify_verify/selection.py::PTODO_SWEPT_EXTENSIONS`
-Guard: `tests/infra/test_verify_scope.sh` (PT-DRIFT, PT-CASE), `tests/infra/test_verify_selector_copies.py`
+Guard: `tests/infra/test_verify_scope.sh` (PT-DRIFT, PT-CASE), `tests/infra/test_verify_selector_copies.py` (test_every_swept_extension_selects_the_ptodo_gate, test_no_unswept_extension_selects_the_ptodo_gate)
 
 ### The PDIAG ratchet fires on a branch that could move a count
 

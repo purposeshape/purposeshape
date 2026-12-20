@@ -1,10 +1,10 @@
 """diagnostics — the prefixes that mark a stderr line as verify.sh's own warning or error,
-or as the error of a lib verify.sh sources, the line an internal error prints, and
+or as the error of a lib the gate sources, the line an internal error prints, and
 emit, which writes diagnostic lines to fd 2.
 
 It imports nothing from the package, so every module that prints a diagnostic
 can import it. The `verify.sh: WARNING: invalid ...` lines in knobs and retry
-keep bash's colon form byte for byte and do not use WARNING.
+keep their colon form, a frozen contract (PRD D8), and do not use WARNING.
 """
 
 import os

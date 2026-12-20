@@ -4,13 +4,11 @@ The stages, each a function of the one before: resolve_scope settles the
 effective scope, gather_changed reads the changed paths, gather_facts reads
 what the classifier needs to know about them, and the pure decide_scope maps
 those facts to check families. decide runs the stages and returns the
-ScopeDecision and the scope stage's stderr lines, in the order bash prints
-them. decide_resolved runs every stage after resolve_scope, for a planner that
+ScopeDecision and the scope stage's stderr lines, in the order they print. decide_resolved runs every stage after resolve_scope, for a planner that
 must print other lines between the scope notices and the gather warnings.
 
-A changed-path git call that fails returns git's own stderr with its warning,
-as bash leaves it on the terminal; resolve_scope drops it, as bash's
-`2>/dev/null` does.
+A changed-path git call that fails returns git's own stderr with its warning;
+resolve_scope drops git's stderr.
 """
 
 import json
@@ -226,7 +224,7 @@ class ChangedSet:
 
 @dataclass(frozen=True)
 class GatherFailure:
-    """git's own stderr lines, then the fail-wide warning: bash's order."""
+    """git's own stderr lines, then the fail-wide warning, in that order."""
 
     warnings: tuple[str, ...]
 
