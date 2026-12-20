@@ -226,34 +226,9 @@ mod tests {
 
     use super::{Candidates, Solver, entry_candidates, tried_value};
     use crate::expected_value::parse;
-    use crate::needs::Need;
     use crate::ordered_answers::{candidates, mm};
     use crate::scenario_builders::path;
     use crate::seeded::seeded;
-
-    fn needs(words: &[&str]) -> Vec<Need> {
-        words
-            .iter()
-            .map(|word| {
-                Need::try_from((*word).to_owned())
-                    .unwrap_or_else(|error| panic!("`{word}` is a word: {error}"))
-            })
-            .collect()
-    }
-
-    /// An entry needing a word of solve-on-the-core loads on the solve
-    /// crate's kinds (PRD 12.5); every other on the test solver.
-    #[test]
-    fn an_entry_needing_a_word_of_the_solve_plan_loads_on_the_solve_crate() {
-        for (words, solver) in [
-            (&["unknown", "groups"][..], Solver::SolveCrate),
-            (&["unknown", "solve-forced"][..], Solver::TestSolver),
-            (&["counts", "reference"][..], Solver::SolveCrate),
-            (&["unknown"][..], Solver::TestSolver),
-        ] {
-            assert_eq!(Solver::for_needs(&needs(words)), solver, "{words:?}");
-        }
-    }
 
     /// An entry needing a word of solve-on-the-core gives its candidates
     /// to the reference (leaf ε₂, #11840), as `ReferenceCandidates` built

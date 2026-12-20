@@ -1063,6 +1063,60 @@ fn an_entry_with_candidates_and_no_search_word_passes_in_its_reference_run() {
     assert!(problems.is_empty(), "unexpected problems: {problems:#?}");
 }
 
+/// Two unknowns of one owner, each forced by a constraint of its own.
+const TWO_FORCED: &str = "structure def Asm { let x : Length = auto  let y : Length = auto  \
+                          constraint x == 1mm  constraint y == 2mm }\n";
+
+/// An entry that needs only the instance plan's words of a solve, and no
+/// word of the solve plan, is run with the reference (leaf ε₃, #11841),
+/// which tries every combination of the listed values
+/// (docs/prds/solve-on-the-core.md 5.5): `x` is decided 1 mm and `y` 2 mm,
+/// though no k-th value of one list fits with the k-th value of the other.
+#[test]
+fn an_entry_needing_only_the_instance_plan_s_solve_words_is_run_with_the_reference_over_every_combination()
+ {
+    let expectations = r#"tests = "seeded"
+rule = "seeded"
+provenance = "PRD 12.1 rule 10"
+needs = ["instance", "constraint", "unknown", "solve-forced"]
+answer_basis = "seeded"
+
+[[candidates.unknown]]
+path = "Asm.x"
+values = ["1 mm", "2 mm"]
+
+[[candidates.unknown]]
+path = "Asm.y"
+values = ["1 mm", "2 mm"]
+
+[[expect]]
+path = "Asm.x"
+value = "1 mm"
+
+[[expect]]
+path = "Asm.y"
+value = "2 mm"
+"#;
+    let entry = seeded("seeded-two-forced-unknowns", expectations, TWO_FORCED);
+    let runs = ready_runs_under(
+        &entry,
+        r#""constraint", "instance", "solve-forced", "unknown""#,
+    );
+    assert_eq!(
+        runs.iter().map(|ready| ready.run).collect::<Vec<_>>(),
+        [Run::Reference]
+    );
+    let problems: Vec<String> = evaluate_problems(&entry, runs[0])
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        problems.is_empty(),
+        "every combination of the lists is tried, so `x` and `y` are each decided: \
+         {problems:#?}"
+    );
+}
+
 /// A decision row is asked at its unknown's decision node, below its
 /// owner's `solves` at the unknown's own step, which the host answers with
 /// the decision (`HostAnswer::Decision`); a value row at the same path is
