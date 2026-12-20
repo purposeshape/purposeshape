@@ -668,8 +668,8 @@ fn line_segment<N: Nat>(start: Point<N,Length>, end: Point<N,Length>) -> Curve
 // scalars; see geometry_curve.rs:22
 fn line_segment(axis: Axis, start: Length, end: Length) -> Curve
 // Axis form: the segment of a datum axis between two signed distances along
-// it, from origin + start·dir to origin + end·dir. A zero-length segment
-// (|end − start| < 1e-12 m) is rejected at build. This is how a tolerance
+// it, from origin + start·dir to origin + end·dir. A segment whose start and
+// end coincide is rejected at build. This is how a tolerance
 // zone is anchored to a datum (see GD&T tolerance zones below).
 fn arc(center: Point3<Length>, radius: Length, start_angle: Angle, end_angle: Angle, normal: Direction) -> Curve
 fn helix(radius: Length, pitch: Length, height: Length) -> Curve

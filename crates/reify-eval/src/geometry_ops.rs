@@ -2802,13 +2802,10 @@ fn curve_line_segment(
         let distances = required_length_args(["start", "end"], kind, args, env, diagnostics);
         let (origin, dir) = axis?;
         let [start, end] = distances?;
-        // The Err alone reports this: every caller of `compile_geometry_op`
-        // surfaces it as an Error, so pushing a Warning here as well would
-        // only say the same thing twice, with no DiagnosticCode (INV-SF-6).
         if (end - start).abs() < DEGENERATE_LENGTH_M {
             return Err(format!(
-                "line_segment is a zero-length segment: start={start} m and end={end} m \
-                 (|end - start| must be >= 1e-12 m)"
+                "line_segment is a zero-length segment: start ({start} m) and end ({end} m) \
+                 coincide"
             ));
         }
         let [x1, y1, z1] = [0, 1, 2].map(|i| origin[i] + start * dir[i]);
