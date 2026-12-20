@@ -3,7 +3,7 @@
 //! writes without importing a defining module draws one coded Error naming
 //! the imports that would bring the name in.
 //!
-//! [`name_uses`](super::name_uses) finds the written names and
+//! [`name_uses`](crate::name_uses) finds the written names and
 //! [`attribution`](super::attribution) the std modules that can bind each.
 //! Visibility is the compile's own: a module is visible iff it is in the
 //! import tier the module was compiled against (whole-module, entity imports
@@ -19,7 +19,7 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath, Source
 
 use super::attribution::{ExportIndex, defining_std_modules};
 use super::coverage::{ImportCoverage, gated_off, in_effect};
-use super::name_uses::collect_name_uses;
+use crate::name_uses::collect_name_uses;
 use crate::cfg::CfgSet;
 use crate::re_exports::ReExports;
 use crate::types::CompiledModule;

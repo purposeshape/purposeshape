@@ -2,7 +2,7 @@
 //! `docs/prds/v0_6/stdlib-namespace.md` §4 D-9): which `import std.X` lines a
 //! module needs, derived from the names it writes.
 //!
-//! A purely syntactic walk ([`name_uses`]) finds every name the module writes
+//! A purely syntactic walk ([`name_uses`](crate::name_uses)) finds every name the module writes
 //! and the position it writes it in; [`attribution`] ranks the definitions of
 //! each name through `name_env`, so only names whose winning definition lives
 //! in a std module need an import. [`coverage`] decides which of those names
@@ -18,7 +18,6 @@ mod attribution;
 mod coverage;
 mod fixit;
 mod header_edit;
-mod name_uses;
 mod placement;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -27,10 +26,7 @@ use reify_ast::ParsedModule;
 use reify_core::{ContentHash, Diagnostic, DiagnosticIdentity, ModulePath, Severity};
 
 pub use fixit::std_import_fixits;
-pub use name_uses::{NameRole, NameUse};
-pub(crate) use name_uses::{
-    names_written_by, names_written_by_default, names_written_by_structure,
-};
+pub use crate::name_uses::{NameRole, NameUse};
 pub use placement::PlacementDefect;
 
 use crate::cfg::CfgSet;
@@ -194,7 +190,7 @@ pub fn derive_std_imports<'u>(
     universe: &[&'u CompiledModule],
 ) -> ImportPlan<'u> {
     let local = crate::compile_with_prelude_refs(parsed, universe, None);
-    let uses = name_uses::collect_name_uses(parsed);
+    let uses = crate::name_uses::collect_name_uses(parsed);
     let index = attribution::ExportIndex::new(&local, universe, &uses);
 
     let mut by_module: BTreeMap<String, (ModulePath, BTreeSet<NameUse>)> = BTreeMap::new();

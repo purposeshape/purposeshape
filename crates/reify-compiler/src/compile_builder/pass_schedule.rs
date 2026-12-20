@@ -48,9 +48,7 @@ use reify_ast::{Declaration, OccurrenceDef, StructureDef};
 use reify_core::SourceSpan;
 
 use crate::entity_def_ref::EntityDefRef;
-use crate::import_headers::{
-    names_written_by, names_written_by_default, names_written_by_structure,
-};
+use crate::name_uses::{names_written_by, names_written_by_default, names_written_by_structure};
 use crate::types::{EntityKind, TopologyTemplate};
 
 /// One step of the unified pass.
