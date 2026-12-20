@@ -16,13 +16,16 @@
 //! (#11840); the decision node, which passes its solve's decision on, or
 //! its failure; and the report node.
 
+mod closeness;
 mod core_seam;
 mod decision;
 pub mod kind_ids;
+mod parts;
 mod planning;
 pub mod reference_candidates;
 mod report;
 mod solve;
+mod trials;
 mod unbuilt_kinds;
 
 use reify_eval_instances::{MemberKinds, Registration};
