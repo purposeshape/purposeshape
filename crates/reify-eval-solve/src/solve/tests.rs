@@ -1,5 +1,6 @@
-//! The reference end to end through a real host (plan step-15 of #11840):
-//! each model's answers asked in both orders on fresh debug hosts.
+//! The reference end to end through a real host
+//! (docs/prds/solve-on-the-core.md sections 5.5 and 5.6): each model's
+//! answers asked in both orders on fresh debug hosts.
 
 use reify_core::PathStep;
 use reify_eval_instances::{
@@ -160,7 +161,8 @@ fn an_unknown_under_an_undefined_guard_is_presence_undetermined_naming_it() {
     );
 }
 
-// What is read before the first trial, and parts (plan step-17 of #11840).
+// What is read before the first trial (D6, specification Part 5 point
+// 11), and parts (specification 1, "Part"; Part 5 point 2).
 
 fn blocked_by(by: Vec<PathStep>) -> HostAnswer {
     HostAnswer::Failed(AnswerFailure::Solve(SolveFailure::Blocked { by }))
@@ -381,7 +383,7 @@ fn a_block_in_one_part_outranks_a_real_tie_in_another_whichever_is_written_first
     }
 }
 
-// The last trial and C4 (plan step-19 of #11840).
+// The last trial (PRD 5.5 step 6) and C4 (specification Part 3).
 
 const NESTED: &str = "structure def Beam { param len : Length   pub let k : Length = auto   \
     constraint k == 100mm - len / 2 }\n\
@@ -447,7 +449,7 @@ fn nested_solves_decide_and_the_last_trial_agrees() {
     );
 }
 
-// The ruled limit rule of specification 2.1 (plan step-33 of #11840).
+// The ruled limit rule of specification 2.1.
 
 /// Specification 2.1, ruled 2026-12-10: "A candidate whose trial runs into
 /// the limit on the depth of a path is turned down like any other". Levels
@@ -477,7 +479,7 @@ fn a_candidate_whose_trial_runs_into_the_depth_limit_is_turned_down() {
     );
 }
 
-// Scenario V1 (plan step-21 of #11840): a proposal a trial turns down is
+// Scenario V1 (PRD section 9): a proposal a trial turns down is
 // not the answer.
 
 const BOUNDED: &str =
