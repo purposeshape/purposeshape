@@ -220,5 +220,73 @@ class BinaryTest(FixtureDirTestCase):
         self.assert_walker(run_walker("binary", exe, "--linked", LINKED), 1, stderr=[LINKED, PIN])
 
 
+PREFLIGHT = os.path.join(ROOT, "scripts", "check-manifold-deps.sh")
+# The closure arm's [ok] record and its failure texts; each negative case pairs
+# its exit assert with one of these, so an upstream arm's exit cannot pass it.
+CLOSURE_OK = "OCCT closure:"
+CLOSURE_SPLIT = "interim OCCT split"
+CLOSURE_UNWALKABLE = "cannot walk the OCCT closure of"
+
+
+class PreflightClosureArmTest(FixtureDirTestCase):
+    """check-manifold-deps.sh's closure arm, end to end. The manifold-prebuilt
+    and tbb-pin arms read the live /opt/reify-deps (no override seam)."""
+
+    def preflight(self, gmsh_dir):
+        env = dict(os.environ)
+        for name in ("LD_LIBRARY_PATH", "LD_PRELOAD"):
+            env.pop(name, None)
+        env.update(fx.healthy_preflight_env(self.tmp, gmsh_dir))
+        return subprocess.run(
+            ["bash", PREFLIGHT], capture_output=True, text=True, env=env, check=False
+        )
+
+    def assert_preflight(self, result, ok, needles):
+        output = result.stdout + result.stderr
+        detail = f"exit {result.returncode}\n--- stdout ---\n{result.stdout}\n--- stderr ---\n{result.stderr}"
+        if ok:
+            self.assertEqual(result.returncode, 0, detail)
+        else:
+            self.assertNotEqual(result.returncode, 0, detail)
+        for needle in needles:
+            self.assertIn(needle, output, detail)
+
+    def test_libgmsh_at_the_pin_passes_with_an_ok_record(self):
+        gmsh_dir = fx.gmsh_lib(self.path("gmsh"), [PIN], "conda")
+        result = self.preflight(gmsh_dir)
+        self.assert_preflight(result, True, [])
+        record = [line for line in result.stdout.splitlines() if CLOSURE_OK in line]
+        self.assertTrue(record, f"no closure [ok] record:\n{result.stdout}")
+        self.assertIn(PIN, record[0])
+
+    def test_plain_regular_file_libgmsh_passes(self):
+        gmsh_dir = fx.gmsh_lib(self.path("gmsh"), [PIN], "plain")
+        self.assert_preflight(self.preflight(gmsh_dir), True, [CLOSURE_OK])
+
+    def test_libgmsh_off_the_pin_fails_naming_both_and_the_lib(self):
+        gmsh_dir = fx.gmsh_lib(self.path("gmsh"), [FOREIGN], "conda")
+        self.assert_preflight(
+            self.preflight(gmsh_dir),
+            False,
+            [CLOSURE_SPLIT, FOREIGN, PIN, os.path.join(gmsh_dir, "libgmsh.so")],
+        )
+
+    def test_libgmsh_with_two_copies_fails_naming_both(self):
+        gmsh_dir = fx.gmsh_lib(self.path("gmsh"), [PIN, LINKED_FULL], "conda")
+        self.assert_preflight(
+            self.preflight(gmsh_dir), False, [CLOSURE_SPLIT, PIN, LINKED_FULL]
+        )
+
+    def test_unwalkable_libgmsh_fails_naming_the_lib(self):
+        gmsh_dir = self.path("gmsh")
+        os.makedirs(gmsh_dir)
+        libgmsh = os.path.join(gmsh_dir, "libgmsh.so")
+        with open(libgmsh, "w", encoding="utf-8"):
+            pass
+        self.assert_preflight(
+            self.preflight(gmsh_dir), False, [CLOSURE_UNWALKABLE, libgmsh]
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

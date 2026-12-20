@@ -8,6 +8,11 @@ from a one-line C source written beside it, and every dependent carries
 RUNPATH `$ORIGIN`, so a fixture directory resolves on its own under bare
 `ldd`.
 
+`healthy_preflight_env` builds the other rows' fixtures for running
+scripts/check-manifold-deps.sh end to end. Its manifold-prebuilt and tbb-pin
+arms have no override seam and read the live /opt/reify-deps, the same
+documented caveat as tests/infra/test_occt_deps_preflight.sh.
+
 Two consumers share this one builder: tests/infra/test_occt_closure_guard.py
 imports it, and tests/infra/test_occt_deps_preflight.sh drives its CLI:
 
@@ -23,12 +28,18 @@ not named test_*, so neither runner discovers it as a test.
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tomllib
 
 GMSH_VERSION = "4.15.2"
 GMSH_SONAME = "libgmsh.so.4.15"
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+NATIVE_DEPS_TABLE = os.path.join(ROOT, "crates", "reify-build-utils", "native-deps.toml")
+PREFLIGHT = os.path.join(ROOT, "scripts", "check-manifold-deps.sh")
 
 
 class FixtureError(RuntimeError):
@@ -144,6 +155,77 @@ def binary_elf(path, needed_paths=(), runpath="$ORIGIN"):
         runpath=runpath,
         shared=False,
     )
+
+
+def native_deps_rows():
+    """crates/reify-build-utils/native-deps.toml, decoded."""
+    with open(NATIVE_DEPS_TABLE, "rb") as handle:
+        return tomllib.load(handle)
+
+
+def accepted_occt_soname():
+    """The first entry of check-manifold-deps.sh's OCCT_ACCEPTED_SONAMES."""
+    with open(PREFLIGHT, encoding="utf-8") as handle:
+        text = handle.read()
+    match = re.search(r"^OCCT_ACCEPTED_SONAMES=\(([^)]*)\)", text, re.MULTILINE)
+    if match is None or not match.group(1).split():
+        raise FixtureError("no OCCT_ACCEPTED_SONAMES=(...) assignment in " + PREFLIGHT)
+    return match.group(1).split()[0]
+
+
+def _touch(path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8"):
+        pass
+
+
+def _chain(directory, sentinel, version, leaf):
+    """<sentinel> -> <sentinel>.<version> -> <sentinel>.<version>.<leaf>"""
+    os.makedirs(directory, exist_ok=True)
+    real = "{}.{}.{}".format(sentinel, version, leaf)
+    _touch(os.path.join(directory, real))
+    _symlink(real, os.path.join(directory, "{}.{}".format(sentinel, version)))
+    _symlink("{}.{}".format(sentinel, version), os.path.join(directory, sentinel))
+
+
+def healthy_preflight_env(tmp, gmsh_lib_dir):
+    """Env overrides under which every check-manifold-deps.sh row arm passes,
+    with GMSH_LIB_DIR at `gmsh_lib_dir`, so the closure arm walks that libgmsh.
+
+    OCCT: the Debian two-hop chain at the guard's first accepted SONAME, every
+    xde_toolkits member, and the include sentinel. OpenVDB: its live chain
+    libopenvdb.so -> .13.0 -> .13.0.0 and its nested include sentinel. Gmsh:
+    the include sentinel. Sentinels, env names and toolkits come from
+    native-deps.toml, never restated here."""
+    rows = native_deps_rows()
+    occt, gmsh, openvdb = rows["occt"], rows["gmsh"], rows["openvdb"]
+    accepted = accepted_occt_soname()
+
+    occt_lib = os.path.join(tmp, "preflight-occt-lib")
+    _chain(occt_lib, occt["lib_sentinel"], accepted, "1")
+    for toolkit in occt.get("xde_toolkits", []):
+        name = "lib{}.so.{}".format(toolkit, accepted)
+        _touch(os.path.join(occt_lib, name + ".1"))
+        _symlink(name + ".1", os.path.join(occt_lib, name))
+    occt_inc = os.path.join(tmp, "preflight-occt-include")
+    _touch(os.path.join(occt_inc, occt["include_sentinel"]))
+
+    gmsh_inc = os.path.join(tmp, "preflight-gmsh-include")
+    _touch(os.path.join(gmsh_inc, gmsh["include_sentinel"]))
+
+    openvdb_lib = os.path.join(tmp, "preflight-openvdb-lib")
+    _chain(openvdb_lib, openvdb["lib_sentinel"], "13.0", "0")
+    openvdb_inc = os.path.join(tmp, "preflight-openvdb-include")
+    _touch(os.path.join(openvdb_inc, openvdb["include_sentinel"]))
+
+    return {
+        occt["lib_env"]: occt_lib,
+        occt["include_env"]: occt_inc,
+        gmsh["lib_env"]: gmsh_lib_dir,
+        gmsh["include_env"]: gmsh_inc,
+        openvdb["lib_env"]: openvdb_lib,
+        openvdb["include_env"]: openvdb_inc,
+    }
 
 
 def main(argv=None):
