@@ -498,19 +498,19 @@ fn decode_failed(err: InputDecodeError) -> EarlyOutcome {
 ///   [material, length, width, height, loads, supports, options].
 /// `body` is `Type::Geometry`, so it is excluded from the cache-key
 /// value_inputs but still appears here (the full evaluated arg list) at index
-/// [1]. Its value depends on the pass: a `Value::GeometryHandle` once the body
+/// `[1]`. Its value depends on the pass: a `Value::GeometryHandle` once the body
 /// is hydrated (the post-hydration redispatch), but `Value::Undef` during
 /// build()'s initial pre-hydration eval — a geometry `let` has no value cell
 /// at eval time, so `body` evaluates to Undef then (the same state the
 /// AsPrintedZones "body=Undef" guard of [`decode_elastic_inputs`] handles).
 /// Its realized tet `VolumeMesh` arrives via `realization_inputs`.
 ///
-/// The body overload is discriminated hydration-independently: [1] is a
-/// geometry arg (`GeometryHandle` OR `Undef`) AND [2] is a `List` (loads).
-/// Every dims overload puts a scalar `length` at [1] and a scalar `width` at
-/// [2], so this never misfires on the prismatic paths — they stay
-/// byte-identical (matching on [2] being a List is what makes the
-/// discriminator robust to the pre-hydration `Undef` at [1] without
+/// The body overload is discriminated hydration-independently: `[1]` is a
+/// geometry arg (`GeometryHandle` OR `Undef`) AND `[2]` is a `List` (loads).
+/// Every dims overload puts a scalar `length` at `[1]` and a scalar `width` at
+/// `[2]`, so this never misfires on the prismatic paths — they stay
+/// byte-identical (matching on `[2]` being a List is what makes the
+/// discriminator robust to the pre-hydration `Undef` at `[1]` without
 /// swallowing a degraded dims call).
 ///
 /// The body layout is normalized into the canonical dims layout with
@@ -612,7 +612,7 @@ struct DecodedElasticInputs<'a> {
 /// an unknown support kind, a missing or malformed target is a coded Failed
 /// (PRD `trampoline-decode-and-result-build.md` D1); an Undef target is a
 /// support the cantilever does not realize, reported by the UnderConstrained
-/// advisory (esc-8683-2). Options ([6], `ElasticOptions::decode`): a missing
+/// advisory (esc-8683-2). Options (`[6]`, `ElasticOptions::decode`): a missing
 /// or malformed field is a coded Failed, an Undef one a quiet Failed, never a
 /// stdlib default (S15 β); then checked against INV-PD-1's
 /// `ELASTIC_STATIC_HONORED_SET`.
@@ -1332,10 +1332,10 @@ fn donated_warm_state(fresh_warm: CgWarmState) -> (Option<OpaqueState>, Option<f
 /// counts + 1 per axis. Bounds = the per-axis AABB of the SOLVE mesh
 /// (`fea.coords`), so the grid always follows whichever mesh actually drove
 /// the solve (task 4091), with a single code path and no branch:
-///   - synthetic path → the solve coords span [0,L]×[0,W]×[0,H] only up to
+///   - synthetic path → the solve coords span `[0,L]×[0,W]×[0,H]` only up to
 ///     floating-point round-off (the max-face node evaluates `ix·length/nx`,
 ///     which need not recover `length` bit-for-bit), so the AABB equals the
-///     old hardcoded [length,width,height] bounds to within round-off —
+///     old hardcoded `[length,width,height]` bounds to within round-off —
 ///     numerically identical, NOT guaranteed bit-for-bit. The
 ///     synthetic-±50%-of-6 MPa regression guard in
 ///     tests/solve_elastic_static_e2e.rs stays GREEN with orders of magnitude
