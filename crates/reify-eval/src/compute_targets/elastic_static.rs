@@ -1138,265 +1138,327 @@ fn solve_shell_route(
     }
 }
 
-/// [`solve_elastic_static_trampoline`]'s phases, in order: an early outcome
-/// is the `Err`, the solve's own outcome the `Ok`.
-fn run_elastic_static(
-    value_inputs: &[Value],
-    realization_inputs: &[RealizationReadHandle],
-    prior_warm_state: Option<&OpaqueState>,
-) -> Result<ComputeOutcome, EarlyOutcome> {
-    let (value_inputs, body_path) = normalize_body_overload(value_inputs, realization_inputs)?;
-    let mut inputs = decode_elastic_inputs(&value_inputs, realization_inputs, body_path)?;
-    let mut route_diagnostics = inputs.take_decode_diagnostics();
-    // R3b-1/#4802: the structured-detail accumulator both routes' Completed
-    // outcome carries.
-    let mut structured_detail: Vec<StructuredComputeDetail> = Vec::new();
-    let shell_route = decide_shell_route(&inputs, &mut route_diagnostics);
-    push_pre_solve_advisories(
-        &inputs,
-        shell_route,
-        &mut route_diagnostics,
-        &mut structured_detail,
-    );
-    refuse_unsupported_shell_route(&inputs, shell_route, &mut route_diagnostics)?;
-    if let (ShellRoute::Shell, MaterialModel::Isotropic(iso)) = (shell_route, &inputs.model) {
-        return Ok(solve_shell_route(
-            &inputs,
-            iso,
-            route_diagnostics,
-            structured_detail,
-        ));
+/// The dispatch context's progress sink and cancel handle (task 4079), read
+/// once per solve from the thread-local `run_compute_dispatch` installs.
+struct DispatchProgress {
+    sink: Option<Arc<dyn crate::solver_progress::SolverProgressSink>>,
+    cancel: Option<CancellationHandle>,
+}
+
+impl DispatchProgress {
+    fn current() -> Self {
+        let (sink, cancel) =
+            crate::solver_progress::current_solve_dispatch_context().unwrap_or((None, None));
+        Self { sink, cancel }
     }
-    let DecodedElasticInputs {
-        model,
-        length,
-        width,
-        height,
-        realized_handle,
-        provided_mesh,
-        loads,
-        tip_force,
-        pressures,
-        body_force,
-        faces,
-        points,
-        apply_face_clamp,
-        options,
-        cg,
-        ..
-    } = inputs;
-    let loads: &[LoadSpec] = &loads;
-    let faces: &[FaceSupportSpec] = &faces;
 
-    // ── (4) Supports: see §(3a) — the face clamp and any point-support patches
-    // reach the solve together as a `CantileverBcs`.
+    /// Whether the dispatch's cancel handle has been triggered.
+    fn is_cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|c| c.is_cancelled())
+    }
 
-    // ── (5) Recover prior warm state ─────────────────────────────────────────
-    // `OpaqueState` has no `Clone`, so recover via `downcast_ref` + `CgWarmState::clone`
-    // (cheap — cloning Arc bumps a refcount, not the Vec payload).
-    let prior_cg = prior_warm_state.and_then(|s| s.downcast_ref::<CgWarmState>().cloned());
-
-    // ── (6) Delegate to shared FEA helper ────────────────────────────────────
-    //
-    // Read the thread-local dispatch context installed by `run_compute_dispatch`
-    // (task 4079). When a `SolverProgressSink` or cancel handle is present, build
-    // a per-iteration closure that: (a) emits a `SolverProgressUpdate` to the sink
-    // (throttled — see PROGRESS_STRIDE), THEN (b) polls the externally-set cancel
-    // handle and returns `Cancel` if set.  The sink has no access to the cancel
-    // handle and cannot raise a cancel through `on_iteration`; the emit-then-poll
-    // ordering simply ensures each iteration is reported before cancellation is
-    // checked.  The cancel check is NOT throttled so interruption is responsive.
-    let ctx = crate::solver_progress::current_solve_dispatch_context();
-    let (ctx_sink, ctx_cancel) = match ctx {
-        Some((s, c)) => (s, c),
-        None => (None, None),
-    };
-    // Emit every PROGRESS_STRIDE iterations (and always on iter 1) to bound IPC
-    // overhead — a solve running to the default max_iter=20000 fires at most
-    // ~2000 emit calls rather than 20000.  The cancel poll is unaffected.
-    let mut progress_closure = |iter: usize, residual: f64| -> CgIterationControl {
-        if let Some(ref sink) = ctx_sink
-            && (iter == 1 || iter.is_multiple_of(PROGRESS_STRIDE))
-        {
-            sink.on_iteration(&crate::solver_progress::SolverProgressUpdate {
-                solver_kind: "cg",
-                iter: iter as u32,
-                residual,
-            });
+    /// The single-shot CG solve's per-iteration callback, `None` when the
+    /// dispatch has neither a sink nor a cancel handle.
+    ///
+    /// It (a) emits a `SolverProgressUpdate` to the sink on iteration 1 and
+    /// every `PROGRESS_STRIDE` iterations thereafter, bounding IPC overhead (a
+    /// solve running to the default max_iter=20000 fires at most ~2000 emit
+    /// calls rather than 20000), THEN (b) polls the externally-set cancel
+    /// handle and returns `Cancel` if set. The sink has no access to the
+    /// cancel handle and cannot raise a cancel through `on_iteration`; the
+    /// emit-then-poll ordering simply ensures each iteration is reported before
+    /// cancellation is checked. The cancel poll is NOT throttled, so
+    /// interruption is responsive.
+    fn cg_callback(&self) -> Option<impl FnMut(usize, f64) -> CgIterationControl + '_> {
+        if self.sink.is_none() && self.cancel.is_none() {
+            return None;
         }
-        if ctx_cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
-            CgIterationControl::Cancel
-        } else {
-            CgIterationControl::Continue
-        }
-    };
-    let progress_opt: Option<&mut dyn FnMut(usize, f64) -> CgIterationControl> =
-        if ctx_sink.is_some() || ctx_cancel.is_some() {
-            Some(&mut progress_closure)
-        } else {
-            None
-        };
-    // Execution-mode knobs (task 2926): `ElasticOptions.deterministic` + `threads`
-    // (value_inputs[6]) select the assembly/CG SolverMode inside the helper via
-    // `resolve_execution_modes`. `deterministic` IS part of the persistent cache
-    // key; only `threads` is dropped (see `compute_options_hash`). The 6-param
-    // Field overload requests nothing: the solver's own no-request state.
-    let ExecutionParams {
-        deterministic,
-        threads: threads_opt,
-    } = options.map_or(ExecutionParams::NO_REQUEST, |options| options.execution);
+        Some(move |iter: usize, residual: f64| -> CgIterationControl {
+            if let Some(sink) = &self.sink
+                && (iter == 1 || iter.is_multiple_of(PROGRESS_STRIDE))
+            {
+                sink.on_iteration(&crate::solver_progress::SolverProgressUpdate {
+                    solver_kind: "cg",
+                    iter: iter as u32,
+                    residual,
+                });
+            }
+            if self.is_cancelled() {
+                CgIterationControl::Cancel
+            } else {
+                CgIterationControl::Continue
+            }
+        })
+    }
+}
 
-    // ── (6a) Realized-mesh consumption (task 4091) ────────────────────────────
-    //
-    // On the tet/solid path (after the shell early-return above), consume the
-    // realized tet `VolumeMesh` projected into `realization_inputs` when the
-    // consumer wires a geometry argument. `realized_solver_mesh` returns the
-    // first usable P1 tet mesh as `(coords, tet_connectivity)`, or `None` when
-    // no handle carries one (empty slice, content-None / BRep-only, surface-only,
-    // or a P2 / malformed mesh) — honest degradation that falls back to the
-    // synthetic box, numerically identical to the pre-4091 solver (the §7a grid
-    // bounds equal the scalar dims to within floating-point round-off, not
-    // necessarily bit-for-bit; realization-read-api §3.2-5). The `body : Solid`
-    // overload of `solve_elastic_static` (stdlib/solver_elastic.ri, #4870)
-    // delivers the realized body's VolumeMesh here, pinned end to end by
-    // tests/solve_elastic_static_body_e2e.rs; the scalar-dims overloads still
-    // arrive with an empty slice and take the synthetic-box fallback. The
-    // hand-built-handle contract is pinned by the in-crate `#[cfg(test)]`
-    // tests. `realized_handle` / `provided_mesh` were selected at (3), before
-    // the loads were decoded for their path.
-
-    // task 4092: map each Load/Support `target` (already-resolved face handles)
-    // onto the realized boundary → clamp/load node sets that supersede the
-    // coordinate cantilever BC. When no Load/Support carries a `target`
-    // (production today — the dormant activation seam), `bc_override` is `None`
-    // and the coordinate path runs unchanged (byte-identical, backward compatible).
+/// The tet route's boundary conditions, pushing their diagnostics: first the
+/// point supports that are off the body or under-restrained (task 7189),
+/// then the selector-resolved node sets (task 4092).
+///
+/// Each Load/Support `target` (already-resolved face handles) maps onto the
+/// realized boundary → clamp/load node sets that supersede the coordinate
+/// cantilever BC. On the synthetic box, or when no Load/Support carries a
+/// `target`, the override is `None` and the coordinate path runs unchanged.
+fn tet_boundary_conditions(
+    inputs: &DecodedElasticInputs<'_>,
+    route_diagnostics: &mut Vec<Diagnostic>,
+) -> BcNodeSetOverride {
     route_diagnostics.extend(point_support_violations(
-        &points,
-        provided_mesh.as_ref(),
-        [length, width, height],
-        apply_face_clamp,
+        &inputs.points,
+        inputs.provided_mesh.as_ref(),
+        [inputs.length, inputs.width, inputs.height],
+        inputs.apply_face_clamp,
     ));
-    let bc_override = if let Some(h) = realized_handle {
-        let (clamp, load, bc_diags) = loads_supports_to_bc_node_sets(h, loads, faces);
-        route_diagnostics.extend(bc_diags);
-        if clamp.is_none() && load.is_none() {
-            None
-        } else {
-            let to_usize = |v: Vec<u32>| v.into_iter().map(|n| n as usize).collect::<Vec<usize>>();
-            Some((clamp.map(to_usize), load.map(to_usize)))
-        }
-    } else {
+    let handle = inputs.realized_handle?;
+    let (clamp, load, bc_diags) =
+        loads_supports_to_bc_node_sets(handle, &inputs.loads, &inputs.faces);
+    route_diagnostics.extend(bc_diags);
+    if clamp.is_none() && load.is_none() {
         None
-    };
+    } else {
+        let to_usize = |v: Vec<u32>| v.into_iter().map(|n| n as usize).collect::<Vec<usize>>();
+        Some((clamp.map(to_usize), load.map(to_usize)))
+    }
+}
 
-    // The one pre-solve refusal. Every Error accrued so far fails the solve
-    // before it runs, never riding on a Completed: a present target that
-    // matched no boundary node (FeaFailure::SelectorNoMatch, task 4092
-    // step-16), an off-body or under-restrained point support (task 7189).
-    // Never silently apply an empty or singular boundary condition (2929
-    // severity policy: Error → ComputeOutcome::Failed).
+/// The one pre-solve refusal. Every Error accrued so far fails the solve
+/// before it runs, never riding on a Completed: a present target that
+/// matched no boundary node (FeaFailure::SelectorNoMatch, task 4092), an
+/// off-body or under-restrained point support (task 7189). An empty or
+/// singular boundary condition is never silently applied (2929 severity
+/// policy: Error → ComputeOutcome::Failed).
+fn refuse_accrued_errors(route_diagnostics: &mut Vec<Diagnostic>) -> Result<(), EarlyOutcome> {
     if route_diagnostics
         .iter()
         .any(|d| d.severity == reify_core::Severity::Error)
     {
         return Err(Box::new(ComputeOutcome::Failed {
-            diagnostics: route_diagnostics,
+            diagnostics: std::mem::take(route_diagnostics),
             structured_detail: vec![],
         }));
     }
+    Ok(())
+}
 
-    let bcs = CantileverBcs {
-        // Cloned (not moved): the task-4902 adaptive branch below reuses
-        // `bc_override` to seed `CantileverAdaptiveProblem` with the SAME
-        // BC selection this single-shot solve used.
-        node_override: bc_override.clone(),
-        apply_face_clamp,
-        point_supports: points,
-    };
-    let (fea, fresh_warm) = match solve_cantilever_fea(
-        &model,
-        length,
-        width,
-        height,
-        provided_mesh,
-        tip_force,
-        prior_cg,
-        &pressures,
-        body_force,
+/// The single-shot tet solve, `solve_cantilever_fea` under `bcs`, and the
+/// fresh `CgWarmState` it donates. A failure is `Cancelled` when the dispatch
+/// was cancelled, else the solve's failure carrying `route_diagnostics`.
+///
+/// It solves on `provided_mesh`, the realized tet `VolumeMesh` projected into
+/// `realization_inputs` (task 4091), or, when that is `None` (no handle
+/// carries a usable P1 tet mesh: an empty slice, content-None / BRep-only,
+/// surface-only, or a P2 / malformed mesh), on the synthetic box: honest
+/// degradation, numerically identical to the pre-4091 solver (the result
+/// grid bounds equal the scalar dims to within floating-point round-off, not
+/// necessarily bit-for-bit; realization-read-api §3.2-5). The `body : Solid`
+/// overload of `solve_elastic_static` (stdlib/solver_elastic.ri, #4870)
+/// delivers the realized body's VolumeMesh, pinned end to end by
+/// tests/solve_elastic_static_body_e2e.rs; the scalar-dims overloads arrive
+/// with an empty slice and take the synthetic-box fallback.
+///
+/// The prior warm state, if any, warm-starts the CG solve: `OpaqueState` has
+/// no `Clone`, so it is recovered via `downcast_ref` + `CgWarmState::clone`
+/// (cheap — cloning Arc bumps a refcount, not the Vec payload).
+///
+/// Execution-mode knobs (task 2926): `ElasticOptions.deterministic` +
+/// `threads` select the assembly/CG SolverMode inside the helper via
+/// `resolve_execution_modes`. `deterministic` IS part of the persistent cache
+/// key; only `threads` is dropped (see `compute_options_hash`). The 6-param
+/// Field overload requests nothing: the solver's own no-request state.
+fn solve_single_shot(
+    inputs: &DecodedElasticInputs<'_>,
+    provided_mesh: Option<SolverMesh>,
+    prior_warm_state: Option<&OpaqueState>,
+    bcs: &CantileverBcs,
+    progress: &DispatchProgress,
+    route_diagnostics: &mut Vec<Diagnostic>,
+) -> Result<(CantileverFeaSolve, CgWarmState), EarlyOutcome> {
+    let prior_cg = prior_warm_state.and_then(|s| s.downcast_ref::<CgWarmState>().cloned());
+    let ExecutionParams {
         deterministic,
-        threads_opt,
-        progress_opt,
-        &bcs,
+        threads,
+    } = inputs
+        .options
+        .map_or(ExecutionParams::NO_REQUEST, |options| options.execution);
+    let mut cg_callback = progress.cg_callback();
+    solve_cantilever_fea(
+        &inputs.model,
+        inputs.length,
+        inputs.width,
+        inputs.height,
+        provided_mesh,
+        inputs.tip_force,
+        prior_cg,
+        &inputs.pressures,
+        inputs.body_force,
+        deterministic,
+        threads,
+        cg_callback
+            .as_mut()
+            .map(|callback| callback as &mut dyn FnMut(usize, f64) -> CgIterationControl),
+        bcs,
         None,
-        cg,
-    ) {
-        Ok(solve) => solve,
-        Err(failure) => {
-            if ctx_cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
-                return Err(Box::new(ComputeOutcome::Cancelled));
-            }
-            return Err(Box::new(fea_failure_outcome(failure, route_diagnostics)));
-        }
-    };
+        inputs.cg,
+    )
+    .map_err(|failure| {
+        Box::new(if progress.is_cancelled() {
+            ComputeOutcome::Cancelled
+        } else {
+            fea_failure_outcome(failure, std::mem::take(route_diagnostics))
+        })
+    })
+}
 
-    // ── (6b) Cancel check ─────────────────────────────────────────────────────
-    //
-    // After the solve, if the cancel handle was triggered, return `Cancelled`
-    // so that `run_compute_dispatch` leaves the output VC `Freshness::Pending`
-    // (per compute-node-contract §2 — no bogus partial result cached).
-    if ctx_cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
-        return Err(Box::new(ComputeOutcome::Cancelled));
-    }
-
-    // ── (7) Build ElasticResult StructureInstance ────────────────────────────
-    //
-    // Built by `build_elastic_result` (compute_targets/elastic_result.rs).
-    //   - displacement / stress: Regular3D Sampled Value::Field (task 4084/α).
-    //   - frame:         Undef — tet stress is in the global Cartesian frame;
-    //                    no per-element local frame exists for solid elements.
-    //   - shell_channels: Undef — through-thickness top/mid/bottom is undefined
-    //                    for solid elements (PRD DR-3, task #4067 I-3). The shell
-    //                    path emits a real ShellStress here instead, via the §3b
-    //                    early return above (task 3594/δ).
-    // `cost_per_byte` is derived as 1/(warm-state size in bytes).
+/// The fresh `CgWarmState` donated back to the cache by
+/// `complete_compute_dispatch_atomically` (PRD §5), and its `cost_per_byte`:
+/// the reciprocal of its size in bytes, as a bigger state is pricier to
+/// keep. Tuners should replace this with a profiling-derived estimate.
+fn donated_warm_state(fresh_warm: CgWarmState) -> (Option<OpaqueState>, Option<f64>) {
     let size_bytes = fresh_warm.estimated_size_bytes();
-    // cost_per_byte: reciprocal of warm-state size — a bigger state is pricier
-    // to keep. Tuners should replace this with a profiling-derived estimate.
     let cost_per_byte = if size_bytes > 0 {
         Some(1.0 / size_bytes as f64)
     } else {
         None
     };
-    let new_warm_state = Some(fresh_warm.into_opaque_state());
+    (Some(fresh_warm.into_opaque_state()), cost_per_byte)
+}
 
-    // ── (7a) The Regular3D result grid, built from the SEED solve ────────────
-    //
-    // Every Sampled channel is resampled onto this grid, including an
-    // adaptive run's refined iterate and its error_indicator.
-    //
-    // Grid counts = solve-mesh element counts (nx × ny × nz); grid nodes =
-    // counts + 1 per axis. Bounds = the per-axis AABB of the SOLVE mesh
-    // (`fea.coords`), so the grid always follows whichever mesh actually drove
-    // the solve (task 4091), with a single code path and no branch:
-    //   - synthetic path → the solve coords span [0,L]×[0,W]×[0,H] only up to
-    //     floating-point round-off (the max-face node evaluates `ix·length/nx`,
-    //     which need not recover `length` bit-for-bit), so the AABB equals the
-    //     old hardcoded [length,width,height] bounds to within round-off —
-    //     numerically identical, NOT guaranteed bit-for-bit. The
-    //     synthetic-±50%-of-6 MPa regression guard in
-    //     tests/solve_elastic_static_e2e.rs stays GREEN with orders of magnitude
-    //     of margin over any ULP-level grid drift.
-    //   - realized path → the AABB correctly follows the realized geometry,
-    //     so the Sampled-field bounds span the realized mesh, not the scalars.
-    // This mirrors the PRD §4.1 grid-metadata invariant and keeps grid points
-    // coincident with FEA nodes for the prismatic box (linspace(0,L,L/nx) =
-    // node coords) — the Kronecker-δ accuracy proven in plan design_decision[1].
+/// The Regular3D result grid, built from the SEED solve `fea`. Every Sampled
+/// channel is resampled onto this grid, including an adaptive run's refined
+/// iterate and its error_indicator.
+///
+/// Grid counts = solve-mesh element counts (nx × ny × nz); grid nodes =
+/// counts + 1 per axis. Bounds = the per-axis AABB of the SOLVE mesh
+/// (`fea.coords`), so the grid always follows whichever mesh actually drove
+/// the solve (task 4091), with a single code path and no branch:
+///   - synthetic path → the solve coords span [0,L]×[0,W]×[0,H] only up to
+///     floating-point round-off (the max-face node evaluates `ix·length/nx`,
+///     which need not recover `length` bit-for-bit), so the AABB equals the
+///     old hardcoded [length,width,height] bounds to within round-off —
+///     numerically identical, NOT guaranteed bit-for-bit. The
+///     synthetic-±50%-of-6 MPa regression guard in
+///     tests/solve_elastic_static_e2e.rs stays GREEN with orders of magnitude
+///     of margin over any ULP-level grid drift.
+///   - realized path → the AABB correctly follows the realized geometry,
+///     so the Sampled-field bounds span the realized mesh, not the scalars.
+///
+/// This mirrors the PRD §4.1 grid-metadata invariant and keeps grid points
+/// coincident with FEA nodes for the prismatic box (linspace(0,L,L/nx) =
+/// node coords).
+fn seed_grid(fea: &CantileverFeaSolve) -> GridSpec {
     let (bounds_min, bounds_max) = aabb(&fea.coords);
-    let grid = GridSpec {
+    GridSpec {
         bounds_min,
         bounds_max,
         counts: [fea.nx, fea.ny, fea.nz],
+    }
+}
+
+/// The tet route's Completed outcome: the REPORTED solve resampled onto the
+/// seed `grid`, with the a-posteriori parts the adaptive branch selected,
+/// the donated warm state and every diagnostic the route raised.
+///
+/// `reported` is the adaptive loop's final iterate when it refined, else the
+/// seed solve. Both converged: an exhausted CG cap failed the solve before
+/// this. Tet/solid results carry no through-thickness data (task #4067, PRD
+/// S1 / DR-3 / I-3) and no per-element frame: stress is already global
+/// Cartesian. `rotation` (ruling #6164) and `shear_angles` (task #6183) are
+/// derived from the curl and gradient SampledFields at wrap time and stored
+/// nowhere.
+fn tet_completed(
+    reported: &CantileverFeaSolve,
+    grid: &GridSpec,
+    aposteriori: AposterioriParts,
+    (new_warm_state, cost_per_byte): (Option<OpaqueState>, Option<f64>),
+    route_diagnostics: Vec<Diagnostic>,
+    structured_detail: Vec<StructuredComputeDetail>,
+) -> ComputeOutcome {
+    let SampledResultChannels {
+        displacement,
+        stress,
+        divergence,
+        gradient,
+        curl,
+        rotation,
+        shear_angles,
+    } = sampled_result_channels(reported, grid);
+    let result = build_elastic_result(&ElasticResultParts {
+        displacement,
+        stress,
+        divergence,
+        gradient,
+        curl,
+        rotation,
+        shear_angles,
+        frame: Value::Undef,
+        shell_channels: Value::Undef,
+        max_von_mises: reported.max_von_mises,
+        converged: reported.converged,
+        iterations: u32::try_from(reported.iterations)
+            .expect("ElasticOptions.max_iter decodes within u32 and a solve returns within it"),
+        warm_started: reported.warm_started,
+        aposteriori,
+    });
+    ComputeOutcome::Completed {
+        result,
+        new_warm_state,
+        cost_per_byte,
+        diagnostics: route_diagnostics,
+        structured_detail,
+    }
+}
+
+/// The tet/solid route: its boundary conditions and the pre-solve refusal,
+/// the single-shot solve, a post-solve cancel check, the adaptive branch, and
+/// the Completed outcome.
+///
+/// The post-solve cancel check returns `Cancelled` when the cancel handle was
+/// triggered, so that `run_compute_dispatch` leaves the output VC
+/// `Freshness::Pending` (per compute-node-contract §2 — no bogus partial
+/// result cached).
+fn solve_tet_route(
+    mut inputs: DecodedElasticInputs<'_>,
+    prior_warm_state: Option<&OpaqueState>,
+    mut route_diagnostics: Vec<Diagnostic>,
+    structured_detail: Vec<StructuredComputeDetail>,
+) -> Result<ComputeOutcome, EarlyOutcome> {
+    let progress = DispatchProgress::current();
+    let bc_override = tet_boundary_conditions(&inputs, &mut route_diagnostics);
+    refuse_accrued_errors(&mut route_diagnostics)?;
+    let bcs = CantileverBcs {
+        // Cloned (not moved): the adaptive branch reuses `bc_override` to
+        // seed `CantileverAdaptiveProblem` with the SAME BC selection this
+        // single-shot solve used.
+        node_override: bc_override.clone(),
+        apply_face_clamp: inputs.apply_face_clamp,
+        point_supports: inputs.points.clone(),
     };
+    let provided_mesh = inputs.provided_mesh.take();
+    let (fea, fresh_warm) = solve_single_shot(
+        &inputs,
+        provided_mesh,
+        prior_warm_state,
+        &bcs,
+        &progress,
+        &mut route_diagnostics,
+    )?;
+    if progress.is_cancelled() {
+        return Err(Box::new(ComputeOutcome::Cancelled));
+    }
+    let warm = donated_warm_state(fresh_warm);
+    let grid = seed_grid(&fea);
+
+    // The adaptive branch reads these by name.
+    let (model, realized_handle, options, cg) = (
+        &inputs.model,
+        inputs.realized_handle,
+        inputs.options,
+        inputs.cg,
+    );
+    let (length, width, height) = (inputs.length, inputs.width, inputs.height);
+    let (tip_force, pressures, body_force) =
+        (inputs.tip_force, &inputs.pressures, inputs.body_force);
 
     // ── A-posteriori adaptive refinement (task 4902; v1 mesh-free UNIFORM
     // refinement — see `CantileverAdaptiveProblem`'s module docs + the plan
@@ -1720,7 +1782,7 @@ fn run_elastic_static(
             } = match lane_outcome {
                 Ok(lane) => lane,
                 Err(failure) => {
-                    if ctx_cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+                    if progress.is_cancelled() {
                         return Err(Box::new(ComputeOutcome::Cancelled));
                     }
                     return Err(Box::new(fea_failure_outcome(failure, route_diagnostics)));
@@ -1735,7 +1797,7 @@ fn run_elastic_static(
             // computed from partial displacements. §6b fires before this branch and cannot see a
             // cancel raised after it. Returning `Cancelled` leaves the output VC
             // `Freshness::Pending` rather than caching a bogus partial result.
-            if ctx_cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+            if progress.is_cancelled() {
                 return Err(Box::new(ComputeOutcome::Cancelled));
             }
             route_diagnostics.push(diagnostic);
@@ -1807,69 +1869,52 @@ fn run_elastic_static(
             (AposterioriParts::single_shot(), None)
         };
 
-    // ── (7b) Resample the REPORTED solve onto the seed grid ──────────────────
-    //
-    // `reported` is the adaptive loop's final iterate when it refined, else
-    // the seed `fea`. Both converged: an exhausted CG cap failed the solve above.
     let reported = refined_solve.as_ref().unwrap_or(&fea);
-    let SampledResultChannels {
-        displacement,
-        stress,
-        divergence,
-        gradient,
-        curl,
-        rotation,
-        shear_angles,
-    } = sampled_result_channels(reported, &grid);
-
-    // Tet/solid results carry no through-thickness data (task #4067, PRD S1 /
-    // DR-3 / I-3) and no per-element frame: stress is already global
-    // Cartesian. `rotation` (ruling #6164) and `shear_angles` (task #6183) are
-    // derived from the curl and gradient SampledFields at wrap time and stored
-    // nowhere.
-    let result = build_elastic_result(&ElasticResultParts {
-        displacement,
-        stress,
-        divergence,
-        gradient,
-        curl,
-        rotation,
-        shear_angles,
-        frame: Value::Undef,
-        shell_channels: Value::Undef,
-        max_von_mises: reported.max_von_mises,
-        converged: reported.converged,
-        iterations: u32::try_from(reported.iterations)
-            .expect("ElasticOptions.max_iter decodes within u32 and a solve returns within it"),
-        warm_started: reported.warm_started,
-        // task 2998/4902: trivial non-adaptive defaults OR the real
-        // adaptive-loop outcome, selected above.
+    Ok(tet_completed(
+        reported,
+        &grid,
         aposteriori,
-    });
-
-    // ── (8) Return ComputeOutcome::Completed ─────────────────────────────────
-    //
-    // `result`        — ElasticResult StructureInstance built above.
-    //
-    // `new_warm_state`— The fresh CgWarmState donated back to the cache by
-    //                   `complete_compute_dispatch_atomically` (PRD §5).
-    //
-    // `cost_per_byte` — 1 / size_bytes of the warm state.
-    //
-    // `diagnostics`   — `route_diagnostics`: empty on the normal tet path (an
-    //                   exhausted CG cap never reaches here: it failed the
-    //                   solve above), or a Warning when a Shell-classified
-    //                   non-isotropic body soft-fell-back to tet under
-    //                   `Auto`/`Off` (esc-3594 suggestion 3).  The shell path
-    //                   also carries `route_diagnostics` (XY-force warning
-    //                   emitted by task-4245 esc amendment).
-    Ok(ComputeOutcome::Completed {
-        result,
-        new_warm_state,
-        cost_per_byte,
-        diagnostics: route_diagnostics,
+        warm,
+        route_diagnostics,
         structured_detail,
-    })
+    ))
+}
+
+/// [`solve_elastic_static_trampoline`]'s phases, in order: an early outcome
+/// is the `Err`, the solve's own outcome the `Ok`.
+fn run_elastic_static(
+    value_inputs: &[Value],
+    realization_inputs: &[RealizationReadHandle],
+    prior_warm_state: Option<&OpaqueState>,
+) -> Result<ComputeOutcome, EarlyOutcome> {
+    let (value_inputs, body_path) = normalize_body_overload(value_inputs, realization_inputs)?;
+    let mut inputs = decode_elastic_inputs(&value_inputs, realization_inputs, body_path)?;
+    let mut route_diagnostics = inputs.take_decode_diagnostics();
+    // R3b-1/#4802: the structured-detail accumulator both routes' Completed
+    // outcome carries.
+    let mut structured_detail: Vec<StructuredComputeDetail> = Vec::new();
+    let shell_route = decide_shell_route(&inputs, &mut route_diagnostics);
+    push_pre_solve_advisories(
+        &inputs,
+        shell_route,
+        &mut route_diagnostics,
+        &mut structured_detail,
+    );
+    refuse_unsupported_shell_route(&inputs, shell_route, &mut route_diagnostics)?;
+    if let (ShellRoute::Shell, MaterialModel::Isotropic(iso)) = (shell_route, &inputs.model) {
+        return Ok(solve_shell_route(
+            &inputs,
+            iso,
+            route_diagnostics,
+            structured_detail,
+        ));
+    }
+    solve_tet_route(
+        inputs,
+        prior_warm_state,
+        route_diagnostics,
+        structured_detail,
+    )
 }
 
 /// The tet path's Sampled `ElasticResult` channels, all on one grid.
