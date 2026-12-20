@@ -16,7 +16,7 @@ use reify_ir::{
     AutoParam, CompiledExpr, CompiledExprKind, CompiledFunction,
     DeterminacyState, ErrorRef, Freshness, InterpolationKind, ObjectiveCombination,
     ObjectiveProvenance, ObjectiveSense, ObjectiveSet, OptimalityStatus, PersistentMap,
-    RankedSolveResult, ResolutionProblem, SampledField, SampledGridKind, SelectorKind,
+    ResolutionProblem, SampledField, SampledGridKind, SelectorKind,
     SnapshotProvenance, SolveResult, TermContribution, Value, ValueMap,
 };
 use reify_stdlib::MechanismError;
@@ -6106,36 +6106,10 @@ impl Engine {
                 let dispatcher = OptimizedComputeDispatcher::from_engine(self);
                 let (solve_result, optimality_status): (SolveResult, Option<OptimalityStatus>) =
                     if problem.objective.is_some() {
-                        match solver.solve_ranked_with_dispatch(&problem, Some(&dispatcher)) {
-                            // `..` drops the `completeness` verdict deliberately:
-                            // the engine does not consume the completeness axis
-                            // yet. δ #6709 → #6901 is the leaf that reads it (the
-                            // §3.4 verdict policy).
-                            RankedSolveResult::Ranked {
-                                mut candidates,
-                                optimality,
-                                ..
-                            } => {
-                                assert!(
-                                    !candidates.is_empty(),
-                                    "RankedSolveResult::Ranked must carry >=1 candidate (I2) (engine seam)"
-                                );
-                                let candidate = candidates.swap_remove(0);
-                                (
-                                    SolveResult::Solved {
-                                        values: candidate.values,
-                                        unique: candidate.unique,
-                                    },
-                                    Some(optimality),
-                                )
-                            }
-                            RankedSolveResult::Infeasible { diagnostics: d } => {
-                                (SolveResult::Infeasible { diagnostics: d }, None)
-                            }
-                            RankedSolveResult::NoProgress { reason: r } => {
-                                (SolveResult::NoProgress { reason: r }, None)
-                            }
-                        }
+                        // `into_winner` drops `completeness` deliberately: the engine does not consume it yet (δ #6709 → #6901 reads it, the §3.4 verdict policy).
+                        let ranked = solver.solve_ranked_with_dispatch(&problem, Some(&dispatcher));
+                        let optimality = ranked.optimality().cloned();
+                        (ranked.into_winner(), optimality)
                     } else {
                         (solver.solve_with_dispatch(&problem, Some(&dispatcher)), None)
                     };
@@ -7508,34 +7482,10 @@ impl Engine {
         // engine_eval.rs's per-template branch above, B5).
         let (solve_result, optimality_status): (SolveResult, Option<OptimalityStatus>) =
             if problem.objective.is_some() {
-                match solver.solve_ranked_with_dispatch(&problem, Some(&dispatcher)) {
-                    // `..` drops `completeness` for the reason given at the
-                    // per-template site in `eval()`.
-                    RankedSolveResult::Ranked {
-                        mut candidates,
-                        optimality,
-                        ..
-                    } => {
-                        assert!(
-                            !candidates.is_empty(),
-                            "RankedSolveResult::Ranked must carry >=1 candidate (I2) (engine seam)"
-                        );
-                        let candidate = candidates.swap_remove(0);
-                        (
-                            SolveResult::Solved {
-                                values: candidate.values,
-                                unique: candidate.unique,
-                            },
-                            Some(optimality),
-                        )
-                    }
-                    RankedSolveResult::Infeasible { diagnostics: d } => {
-                        (SolveResult::Infeasible { diagnostics: d }, None)
-                    }
-                    RankedSolveResult::NoProgress { reason: r } => {
-                        (SolveResult::NoProgress { reason: r }, None)
-                    }
-                }
+                // `into_winner` drops `completeness` for the reason given at the per-template site in `eval()`.
+                let ranked = solver.solve_ranked_with_dispatch(&problem, Some(&dispatcher));
+                let optimality = ranked.optimality().cloned();
+                (ranked.into_winner(), optimality)
             } else {
                 (solver.solve_with_dispatch(&problem, Some(&dispatcher)), None)
             };

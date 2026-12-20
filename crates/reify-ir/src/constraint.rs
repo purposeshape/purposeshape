@@ -370,6 +370,42 @@ impl SolveResult {
     }
 }
 
+impl crate::ranked::RankedCandidate {
+    /// The one candidate → [`SolveResult::Solved`] projection: the candidate's
+    /// values and its own `unique` flag.
+    pub fn to_solved(&self) -> SolveResult {
+        SolveResult::Solved {
+            values: self.values.clone(),
+            unique: self.unique,
+        }
+    }
+}
+
+impl crate::ranked::RankedSolveResult {
+    /// The one ranked → plain downgrade, the inverse direction of
+    /// [`SolveResult::into_ranked_pass_through`]: `Ranked` becomes its winner
+    /// (`candidates[0]`, I2 checked by [`Self::winner`]) as `Solved`;
+    /// `Infeasible` and `NoProgress` map 1:1.
+    ///
+    /// Drops `optimality` and `completeness`; a caller that needs the status
+    /// reads [`Self::optimality`] first.
+    #[track_caller]
+    pub fn into_winner(self) -> SolveResult {
+        match self {
+            ranked @ crate::ranked::RankedSolveResult::Ranked { .. } => ranked
+                .winner()
+                .map(crate::ranked::RankedCandidate::to_solved)
+                .expect("winner() is Some for every Ranked result"),
+            crate::ranked::RankedSolveResult::Infeasible { diagnostics } => {
+                SolveResult::Infeasible { diagnostics }
+            }
+            crate::ranked::RankedSolveResult::NoProgress { reason } => {
+                SolveResult::NoProgress { reason }
+            }
+        }
+    }
+}
+
 /// A constraint resolution problem — input to the constraint solver.
 #[derive(Debug, Clone)]
 pub struct ResolutionProblem {

@@ -42,12 +42,13 @@ use std::collections::HashMap;
 
 // ── S3 mock: an I2-violating solver that returns an empty Ranked result ────────
 //
-// Used to drive the debug_assert guards at the engine seam (step-4/5) and
-// registry seam (step-6/7).
+// Used to drive the I2 assert through both consuming seams: the engine and
+// the registry. Both reach the optimum through `RankedSolveResult::winner`,
+// I2's one assert (task 9298, ruling K3-D4).
 
 /// Minimal solver that intentionally violates I2: `solve_ranked` returns
-/// `Ranked { candidates: vec![], ... }`, which should trigger the debug_assert
-/// guard before `candidates.swap_remove(0)` is called.
+/// `Ranked { candidates: vec![], ... }`, which must trip the I2 assert in
+/// `RankedSolveResult::winner` before any candidate is indexed.
 struct EmptyRankedSolver;
 
 impl ConstraintSolver for EmptyRankedSolver {
@@ -64,8 +65,8 @@ impl ConstraintSolver for EmptyRankedSolver {
             candidates: vec![],
             optimality: OptimalityStatus::FeasibilityOnly,
             // #6706: carrying the field changes nothing about the I2 violation —
-            // the two `should_panic` tests below must still fire on the SAME
-            // messages, at the same two seams.
+            // the two `should_panic` tests below must still fire on the I2
+            // message, through both seams.
             completeness: reify_ir::Completeness::not_attempted(),
         }
     }
@@ -385,8 +386,8 @@ fn small_mm_objective_does_not_emit_solver_optimality_unproven() {
 
 /// Tiny objective source for S3 tests: one auto Length param with a `minimize`
 /// directive.  `objective.is_some()` → the engine calls `solve_ranked` → the
-/// EmptyRankedSolver returns `Ranked { candidates: vec![], ... }` → `swap_remove(0)`
-/// panics (before the guard) or `debug_assert!` fires (after the guard).
+/// EmptyRankedSolver returns `Ranked { candidates: vec![], ... }` → the I2
+/// `assert!` in `RankedSolveResult::winner` fires.
 const S3_OBJECTIVE_SOURCE: &str = r#"
 structure S {
     param x: Length = auto
@@ -396,20 +397,14 @@ structure S {
 }
 "#;
 
-/// [S3-engine] A solver that violates I2 (empty Ranked candidates) panics at the
-/// engine seam with the I2 assert message, not the opaque vec index message.
+/// [S3-engine] A solver that violates I2 (empty Ranked candidates) panics through
+/// the engine seam with the I2 assert message, not an opaque vec index message.
 ///
-/// Uses `assert!` (always-on, all build profiles) so the clear I2 diagnostic is
-/// present in both debug and release builds. The seam-specific suffix "(engine seam)"
-/// in the expected string uniquely pins this test to the engine_eval.rs guard and
-/// cannot be satisfied by the registry guard (which emits "(registry seam)").
-///
-/// RED before step-5 adds the guard: `candidates.swap_remove(0)` panics with
-/// "removal index (is 0) should be < len (is 0)", which does NOT contain the
-/// expected substring → `should_panic` mismatch FAILS.
-/// GREEN after step-5: assert fires first with the seam-specific I2 message.
+/// The bare engine (no registry) downgrades the ranked result with
+/// `RankedSolveResult::into_winner`, whose I2 check is the always-on `assert!` in
+/// `RankedSolveResult::winner`, present in debug and release builds alike.
 #[test]
-#[should_panic(expected = "RankedSolveResult::Ranked must carry >=1 candidate (I2) (engine seam)")]
+#[should_panic(expected = "RankedSolveResult::Ranked must carry >=1 candidate (I2)")]
 fn empty_ranked_candidates_trips_i2_assert_engine_seam() {
     let compiled = bootstrap_compile_source_with_stdlib(S3_OBJECTIVE_SOURCE);
     let mut engine = Engine::new(reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH), Box::new(MockConstraintChecker::new()), None)
@@ -419,28 +414,21 @@ fn empty_ranked_candidates_trips_i2_assert_engine_seam() {
 
 // ── S3 registry seam (task #4871) ─────────────────────────────────────────────
 
-/// [S3-registry] A solver wrapped in SolverRegistry that violates I2 panics at the
-/// REGISTRY seam (registry.rs) with the I2 assert message.
+/// [S3-registry] A solver wrapped in SolverRegistry that violates I2 panics in
+/// the REGISTRY seam with the I2 assert message.
 ///
 /// The registry routes the objective-bearing Dimensional component to
 /// EmptyRankedSolver.solve_ranked → returns Ranked { candidates: vec![], ... } →
-/// registry.rs panics internally BEFORE returning to the engine (distinct seam from
-/// the engine guard, so this exercises registry.rs independently).
-///
-/// Uses `assert!` (always-on, all build profiles) so the clear I2 diagnostic is
-/// present in both debug and release builds. The seam-specific suffix "(registry seam)"
-/// in the expected string uniquely pins this test to the registry.rs guard and cannot
-/// be satisfied by the engine guard (which emits "(engine seam)").
-///
-/// RED before step-7 adds the guard: registry.rs `candidates.swap_remove(0)` panics
-/// with "removal index (is 0) should be < len (is 0)" → should_panic mismatch FAILS.
-/// GREEN after step-7: assert fires first with the seam-specific I2 message.
+/// the registry's `RankedSolveResult::winner` call panics BEFORE control returns
+/// to the engine, so this exercises the registry path independently of the
+/// engine's own downgrade. Since task 9298 both seams share I2's one assert, so
+/// the message no longer names the seam.
 #[test]
-#[should_panic(expected = "RankedSolveResult::Ranked must carry >=1 candidate (I2) (registry seam)")]
+#[should_panic(expected = "RankedSolveResult::Ranked must carry >=1 candidate (I2)")]
 fn empty_ranked_candidates_trips_i2_assert_registry_seam() {
     let compiled = bootstrap_compile_source_with_stdlib(S3_OBJECTIVE_SOURCE);
     // Wrap the I2-violating solver in a SolverRegistry so the registry's
-    // solve_inner dispatches to EmptyRankedSolver and panics at registry.rs.
+    // solve_inner dispatches to EmptyRankedSolver and panics in the registry.
     let registry = reify_constraints::SolverRegistry::new(Box::new(EmptyRankedSolver));
     let mut engine = Engine::new(reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH), Box::new(MockConstraintChecker::new()), None)
         .with_solver(Box::new(registry));

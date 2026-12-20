@@ -11,6 +11,11 @@
 //!
 //! The `solve_ranked` trait method is task β; engine wiring + the
 //! `W_SOLVER_OPTIMALITY_UNPROVEN` diagnostic is task γ.
+//!
+//! Invariant I2 (a `Ranked` result carries at least one candidate) is asserted
+//! in one place, [`RankedSolveResult::winner`]; the ranked → plain downgrade
+//! every consumer uses, `RankedSolveResult::into_winner`, goes through it
+//! (task 9298, ruling K3-D4).
 
 /// Structured reason for [`OptimalityStatus::BestFound`].
 ///
@@ -141,6 +146,10 @@ pub struct RankedCandidate {
 ///   index 0 is the selected optimum.
 /// - Feasibility-only rankings are size-1 with no ordering claim.
 ///
+/// The non-empty half is checked by an always-on `assert!` in
+/// [`RankedSolveResult::winner`], which every consumer reaches the optimum
+/// through.
+///
 /// The `Infeasible` and `NoProgress` arms carry no `completeness` field: neither
 /// is a solution SET, so there is nothing for the axis to describe. `Infeasible`
 /// is already the strongest emptiness claim the old vocabulary could make; the
@@ -151,9 +160,10 @@ pub struct RankedCandidate {
 ///
 /// A well-formed [`crate::Completeness::Refuted`] set carries an **empty**
 /// `solutions` (see [`crate::SolutionSet::refuted`]), while I2 requires
-/// `Ranked.candidates` to be NON-empty — enforced by always-on `assert!` at both
-/// consumption seams (reify-eval's `engine_eval.rs`, reify-constraints'
-/// `registry.rs`). So `Refuted` is representable in [`crate::SolutionSet`] but in
+/// `Ranked.candidates` to be NON-empty — enforced by the always-on `assert!` in
+/// [`RankedSolveResult::winner`], through which both consumption seams
+/// (reify-eval's engine, reify-constraints' registry) take the optimum. So
+/// `Refuted` is representable in [`crate::SolutionSet`] but in
 /// no arm of this enum today: `Ranked { candidates: [], .. }` would violate I2,
 /// and `Infeasible`/`NoProgress` have no field to put it in.
 ///
@@ -163,10 +173,10 @@ pub struct RankedCandidate {
 /// exactly the false-completeness claim this axis exists to prevent):
 ///
 /// - declare `Ranked { candidates: [], completeness: Refuted { .. } }` the
-///   sanctioned I2 exemption and relax both asserts to admit precisely that
+///   sanctioned I2 exemption and relax the assert to admit precisely that
 ///   shape, **or**
 /// - widen `Infeasible` to `{ diagnostics, completeness }` and route the
-///   refutation there, leaving I2 and both asserts untouched.
+///   refutation there, leaving I2 and the assert untouched.
 ///
 /// ε's charter emits the refutation BEFORE any solver iteration, which the second
 /// option fits without touching I2 — but the decision is ε's, made with its
@@ -208,4 +218,35 @@ pub enum RankedSolveResult {
         /// Brief reason (e.g. `"iteration limit, no feasible point"`).
         reason: String,
     },
+}
+
+impl RankedSolveResult {
+    /// The selected optimum: `candidates[0]` for `Ranked`, `None` for the
+    /// failure arms.
+    ///
+    /// THE home of invariant I2's non-empty check. The `assert!` is always on,
+    /// in every build profile, so a solver violating I2 fails with this message
+    /// rather than an opaque index panic (task #4871 S3), and
+    /// `#[track_caller]` reports the consuming seam's location.
+    #[track_caller]
+    pub fn winner(&self) -> Option<&RankedCandidate> {
+        match self {
+            RankedSolveResult::Ranked { candidates, .. } => {
+                assert!(
+                    !candidates.is_empty(),
+                    "RankedSolveResult::Ranked must carry >=1 candidate (I2)"
+                );
+                candidates.first()
+            }
+            RankedSolveResult::Infeasible { .. } | RankedSolveResult::NoProgress { .. } => None,
+        }
+    }
+
+    /// The `Ranked` arm's optimality status, `None` for the failure arms.
+    pub fn optimality(&self) -> Option<&OptimalityStatus> {
+        match self {
+            RankedSolveResult::Ranked { optimality, .. } => Some(optimality),
+            RankedSolveResult::Infeasible { .. } | RankedSolveResult::NoProgress { .. } => None,
+        }
+    }
 }
