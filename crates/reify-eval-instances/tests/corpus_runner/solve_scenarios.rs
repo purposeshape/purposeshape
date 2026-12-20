@@ -1,36 +1,40 @@
 //! The solve's scenarios (docs/prds/instances-on-the-core.md section 10):
 //! an unknown's cell, the `solves` seam it reads its decision from, and the
-//! test solver of decision D8, driven through `Host` over sources the second
-//! output compiles.
+//! solve that decides it, the solve crate's reference over listed
+//! candidates (docs/prds/solve-on-the-core.md 5.5; leaf ε₃, #11841, moved
+//! them off the test solver of decision D8), driven through `Host` over
+//! sources the second output compiles.
 
 use reify_core::{DefinitionName, PathStep};
 use reify_eval_instances::{
     AnswerFailure, ChildInstancesAnswer, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds,
-    ProblemAnswer, Settings, TestCandidates, Totals, Unbuilt, VerdictAnswer,
+    ProblemAnswer, Settings, Totals, Unbuilt, VerdictAnswer,
 };
+use reify_eval_solve::ReferenceCandidates;
 
 use crate::debug_mode::assert_quiet;
 use crate::ordered_answers::{
     answers, assert_in_both_orders, candidates, mm, satisfied, summary_totals,
 };
 use crate::scenario_builders::{compiled, failed, in_entry, path};
-use crate::solving::{SOLVE_KIND, load};
+use crate::solving::{SOLVE_KIND, host_and_kinds, load};
 
-/// The table of member kinds this crate builds, its solve the test solver.
+/// The table of member kinds this crate builds, its solve the solve
+/// crate's.
 fn solving_kinds() -> MemberKinds {
-    MemberKinds::built().with_test_solver()
+    host_and_kinds().1
 }
 
-/// A fresh host whose core evaluates the test solver, loaded with `source`
-/// at `roots` and the candidates `solving`.
-fn solving_host(source: &str, roots: &[&str], solving: &TestCandidates) -> (Host, Loaded) {
+/// A fresh host whose core evaluates the solve crate's kinds, loaded with
+/// `source` at `roots` and the candidates `solving` for the reference.
+fn solving_host(source: &str, roots: &[&str], solving: &ReferenceCandidates) -> (Host, Loaded) {
     let definitions = compiled(source);
     let roots: Vec<DefinitionName> = roots.iter().map(|root| in_entry(root)).collect();
-    let mut host = Host::debugging_with_test_solver();
+    let (mut host, kinds) = host_and_kinds();
     let loaded = load(
         &mut host,
         &definitions,
-        &solving_kinds(),
+        &kinds,
         &roots,
         &Settings::default(),
         Some(solving),
@@ -38,7 +42,7 @@ fn solving_host(source: &str, roots: &[&str], solving: &TestCandidates) -> (Host
     (host, loaded)
 }
 
-/// What `at` answers, and how many times the test solver's solve ran on
+/// What `at` answers, and how many times the solve crate's solve ran on
 /// the host's core to answer it.
 fn answer_and_solve_runs(host: &mut Host, loaded: &Loaded, at: &str) -> (HostAnswer, u64) {
     let before = host.body_runs();
@@ -115,7 +119,7 @@ fn scenario_s7_unnamed() {
     }
 }
 
-/// Scenario S5: the test solver decides an unknown parameter under the
+/// Scenario S5: the reference decides an unknown parameter under the
 /// constraints of its own definition and of the braces that wrote its sub,
 /// which force a value the definition alone, whose first candidate is
 /// 12 mm, would not choose.
@@ -150,8 +154,8 @@ fn scenario_s5() {
 }
 
 /// Scenario S3: an unknown whose guard is false is absent, is not
-/// decided, and is left out of its owner's group, which the test solver
-/// matches as the present unknowns alone.
+/// decided, and is left out of its owner's group, which holds the present
+/// unknowns alone.
 #[test]
 fn scenario_s3() {
     const SOURCE: &str = "structure def Asm { param on : Bool = false   let x : Length = auto   \

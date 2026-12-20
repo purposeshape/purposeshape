@@ -2,14 +2,14 @@
 //! #11838): a constraint's measure implies the state its verdict has.
 //!
 //! Over every entry a whole-corpus scenario compiles
-//! (scenario_corpus.rs), on the test solver with the entry's candidates
-//! (solving.rs), the one solver that gives every entry's unknowns values
-//! whatever kind of problem each is in (the solve crate's reference,
-//! introduced by #11840, answers "not built yet" for a kind it has not
-//! built), every constraint each declared root's `problem` lists,
+//! (scenario_corpus.rs), on the solve crate's kinds with the entry's
+//! candidates for the reference (solving.rs; leaf ε₃, #11841), every
+//! constraint each declared root's `problem` lists,
 //! recursively through each single sub, and each element constraint of a
 //! forall block that answers, is asked its verdict and its measure
-//! (`Host::measure`). Where the verdict has a
+//! (`Host::measure`). A constraint that reads an unknown the reference
+//! cannot decide, one of a kind of problem not built yet or one with no
+//! list, is blocked, so its verdict has no state. Where the verdict has a
 //! state, the measure's implied state, the Kleene fold of the language's
 //! comparison table over the connectives as written, is that state; where
 //! there is no measure, the constraint's compiled unit, its `let`s looked
@@ -43,7 +43,7 @@ use crate::corpus_tree::LoadedEntry;
 use crate::declared_roots::declared_roots;
 use crate::evaluate_step::{path_rows, settings};
 use crate::scenario_corpus::scenario_corpus;
-use crate::solving::{Solver, entry_candidates, load_given};
+use crate::solving::{entry_candidates, host_and_kinds, load};
 
 /// How deep a chain of single subs, or of `let`s looked through, is
 /// followed: deeper than any corpus entry writes.
@@ -103,7 +103,7 @@ fn entry_met(entry: &LoadedEntry, met: &mut Met) {
         return;
     };
     let definitions = output.definitions;
-    let Ok(candidates) = entry_candidates(entry, Solver::TestSolver) else {
+    let Ok(candidates) = entry_candidates(entry) else {
         return;
     };
     let (rows, _) = path_rows(entry);
@@ -112,8 +112,8 @@ fn entry_met(entry: &LoadedEntry, met: &mut Met) {
     if roots.is_empty() {
         roots = default_roots(&definitions);
     }
-    let (mut host, kinds) = Solver::TestSolver.host_and_kinds();
-    let loaded = load_given(
+    let (mut host, kinds) = host_and_kinds();
+    let loaded = load(
         &mut host,
         &definitions,
         &kinds,

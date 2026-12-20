@@ -26,17 +26,14 @@ use crate::evaluate_step::{decision_node, settings, summary_of};
 use crate::ordered_answers::{answers_on, mm};
 use crate::scenario_builders::{self, in_entry, path};
 use crate::scenario_corpus::scenario_corpus;
-use crate::solving::{Candidates, Solver, entry_candidates, load_given};
-
-/// The id text of the solve crate's solve kind.
-const SOLVE: &str = "solve.solve";
+use crate::solving::{SOLVE_KIND, entry_candidates, host_and_kinds, load};
 
 /// The text a trial builder's refusal starts with (reify-eval-solve's
 /// trials.rs), which the core answers as the body's panic.
 const K1_REFUSAL: &str = "K1:";
 
 fn reference_host() -> Host {
-    Solver::SolveCrate.host_and_kinds().0
+    host_and_kinds().0
 }
 
 fn solve_kinds() -> MemberKinds {
@@ -44,13 +41,11 @@ fn solve_kinds() -> MemberKinds {
 }
 
 /// The reference's candidates: each path's list, in order.
-fn reference(lists: &[(&str, &[Value])]) -> Candidates {
-    Candidates::Reference(
-        ReferenceCandidates::new(lists.iter().map(|(at, values)| (path(at), values.to_vec())))
-            .unwrap_or_else(|refused| {
-                panic!("the reference takes the candidates {lists:?}: {refused:?}")
-            }),
-    )
+fn reference(lists: &[(&str, &[Value])]) -> ReferenceCandidates {
+    ReferenceCandidates::new(lists.iter().map(|(at, values)| (path(at), values.to_vec())))
+        .unwrap_or_else(|refused| {
+            panic!("the reference takes the candidates {lists:?}: {refused:?}")
+        })
 }
 
 /// The whole corpus, disputed entries included: a scenario reads a model
@@ -76,8 +71,8 @@ fn source_of(entry: &LoadedEntry) -> &str {
 }
 
 /// The candidates `entry` lists, as the reference takes them.
-fn candidates_of(entry: &LoadedEntry) -> Candidates {
-    entry_candidates(entry, Solver::SolveCrate)
+fn candidates_of(entry: &LoadedEntry) -> ReferenceCandidates {
+    entry_candidates(entry)
         .unwrap_or_else(|problem| panic!("{problem}"))
         .unwrap_or_else(|| panic!("{} lists candidates", entry.id))
 }
@@ -95,7 +90,7 @@ fn node(unknown: &str) -> String {
 fn in_both_orders(
     source: &str,
     root: &str,
-    candidates: &Candidates,
+    candidates: &ReferenceCandidates,
     paths: &[&str],
 ) -> Vec<HostAnswer> {
     let kinds = solve_kinds();
@@ -226,13 +221,13 @@ fn scenario_i5() {
 struct Nested<'s> {
     source: &'s str,
     root: &'s str,
-    candidates: Candidates,
+    candidates: ReferenceCandidates,
     outer: &'s str,
     outer_value: Value,
     inner: &'s str,
     twin_source: String,
     twin_root: &'s str,
-    twin_candidates: Candidates,
+    twin_candidates: ReferenceCandidates,
     twin_inner: &'s str,
 }
 
@@ -344,7 +339,7 @@ fn scenario_i9() {
 }
 
 /// K1: only the places that take its answer are supposed. Over every
-/// entry that loads on the solve kinds and compiles, loaded with its
+/// entry that compiles, each loaded on the solve kinds with its
 /// candidates, each listed unknown's decision node and each root's summary
 /// is asked, and no answer, and no report of the core, is a trial
 /// builder's refusal (the K1 guard of reify-eval-solve's trials.rs, a
@@ -354,10 +349,7 @@ fn scenario_k1() {
     let (entries, _) = scenario_corpus();
     let mut loaded_entries = 0;
     let mut refused = Vec::new();
-    for entry in entries
-        .iter()
-        .filter(|entry| Solver::of(entry) == Solver::SolveCrate)
-    {
+    for entry in &entries {
         let Some(file) = entry_file(entry) else {
             continue;
         };
@@ -371,7 +363,7 @@ fn scenario_k1() {
         {
             continue;
         }
-        let Ok(candidates) = entry_candidates(entry, Solver::SolveCrate) else {
+        let Ok(candidates) = entry_candidates(entry) else {
             continue;
         };
         let unknowns: Vec<InstancePath> = entry
@@ -393,8 +385,8 @@ fn scenario_k1() {
             .filter_map(decision_node)
             .chain(roots.iter().map(summary_of))
             .collect();
-        let (mut host, kinds) = Solver::SolveCrate.host_and_kinds();
-        let loaded = load_given(
+        let (mut host, kinds) = host_and_kinds();
+        let loaded = load(
             &mut host,
             &output.definitions,
             &kinds,
@@ -486,10 +478,10 @@ fn scenario_k4() {
     } in K4_MODELS
     {
         let candidates = reference(&[(unknown, &lists)]);
-        let (mut host, kinds) = Solver::SolveCrate.host_and_kinds();
+        let (mut host, kinds) = host_and_kinds();
         let roots = [in_entry(root)];
         let settings = Settings::default();
-        let loaded = load_given(
+        let loaded = load(
             &mut host,
             &k4_source(model, note, bound),
             &kinds,
@@ -515,13 +507,13 @@ fn scenario_k4() {
         };
         let unread = runs_after((edited_note, bound));
         assert_eq!(
-            unread.of_kind(SOLVE),
+            unread.of_kind(SOLVE_KIND),
             0,
             "the edit of a literal no solve reads runs no body of `{root}`'s solve: {unread:?}"
         );
         let read = runs_after((note, edited_bound));
         assert!(
-            read.of_kind(SOLVE) > 0,
+            read.of_kind(SOLVE_KIND) > 0,
             "the edit of a literal `{root}`'s solve reads runs its body: {read:?}"
         );
         assert_quiet(&mut host);
@@ -533,7 +525,7 @@ fn scenario_k4() {
 struct K7Model {
     source: &'static str,
     root: &'static str,
-    candidates: Candidates,
+    candidates: ReferenceCandidates,
     unknowns: Vec<&'static str>,
     verdicts: Vec<&'static str>,
 }
@@ -593,8 +585,8 @@ fn scenario_k7() {
         verdicts,
     } in k7_models()
     {
-        let (mut host, kinds) = Solver::SolveCrate.host_and_kinds();
-        let loaded = load_given(
+        let (mut host, kinds) = host_and_kinds();
+        let loaded = load(
             &mut host,
             &scenario_builders::compiled(source),
             &kinds,

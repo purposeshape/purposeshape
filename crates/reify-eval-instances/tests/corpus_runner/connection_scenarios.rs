@@ -18,6 +18,7 @@ use crate::ordered_answers::{
     answers, assert_in_both_orders, candidates, mm, satisfied, summary_totals, violated,
 };
 use crate::scenario_builders::compiled_with_errors;
+use crate::solving::host_and_kinds;
 
 const PART: &str = "trait T {}\n\
                     structure def Part { port o : out T {}  port i : in T {}  port i2 : in T {} \
@@ -106,7 +107,7 @@ fn a_connector_parameter_written_auto_is_an_unknown_of_the_declarer() {
          -> b.i : Hose {{ len = auto }}\n}}\n"
     );
     let solving = candidates(&[("Asm/auto[connect[0].len]", &[mm(1.0), mm(4.0)])]);
-    let kinds = MemberKinds::built().with_test_solver();
+    let kinds = host_and_kinds().1;
 
     let answered = answers(&source, "Asm", &kinds, Some(&solving), &["Asm/problem"]);
     let HostAnswer::Problem(problem) = &answered[0] else {

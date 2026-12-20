@@ -1,12 +1,12 @@
-//! Every entry is loaded on a host whose core evaluates its solver, in the
-//! core's debug mode, its table of member kinds naming that solver at
-//! `solves` ([`Solver`]). An entry that needs a word of
-//! docs/prds/solve-on-the-core.md loads on the solve crate's kinds (that
-//! PRD's 12.5, since leaf δ, #11839), whose reference tries the entry's
-//! `[candidates]` (leaf ε₂, #11840), a snapshot input
-//! (`ReferenceCandidates`). Every other entry loads on the test solver of
-//! decision D8, with the same lists for the solver to try, or none
-//! ([`Candidates`]).
+//! Every entry, and every runner scenario that gives candidates, is loaded
+//! on a host whose core evaluates the solve crate's kinds
+//! (docs/prds/solve-on-the-core.md 12.5), in the core's debug mode, its
+//! table of member kinds naming the solve crate's solve at `solves`
+//! ([`host_and_kinds`]). The reference (leaf ε₂, #11840) tries the entry's
+//! `[candidates]`, given as a snapshot input (`ReferenceCandidates`), and
+//! an entry with no list loads with none. Nothing is loaded on another
+//! solver: leaf ε₃ (#11841) deleted the test solver of decision D8, on
+//! which an entry needing no word of the solve plan used to load.
 //!
 //! A candidate is written in the catalogue's notation and tried as the
 //! evaluator's value: a number with a unit as its SI scalar, through the
@@ -16,126 +16,42 @@
 //! problem.
 
 use reify_core::DefinitionName;
-use reify_eval_instances::{
-    Host, Loaded, MemberKinds, Registration, Settings, SnapshotInputs, TestCandidates,
-};
+use reify_eval_instances::{Host, Loaded, MemberKinds, Registration, Settings, SnapshotInputs};
 use reify_eval_solve::ReferenceCandidates;
 use reify_eval_source::DefinitionList;
 use reify_ir::Value;
 
 use crate::corpus_tree::{LoadedEntry, Problem};
 use crate::expected_value::ExpectedValue;
-use crate::needs::Need;
-use crate::plan::Plan;
 use crate::value_match::in_si;
 
-/// The id text of the test solver's solve kind, whose body runs a host
-/// counts.
-pub const SOLVE_KIND: &str = "instances.test.solve";
+/// The id text of the solve crate's solve kind, whose body runs are a
+/// solve's own.
+pub const SOLVE_KIND: &str = reify_eval_solve::kind_ids::SOLVE.0;
 
-/// What evaluates an entry's solves.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Solver {
-    /// The test solver of decision D8, over the entry's candidates.
-    TestSolver,
-    /// The kinds of the crate reify-eval-solve.
-    SolveCrate,
-}
-
-impl Solver {
-    /// The solver of an entry needing `needs`: the solve crate where some
-    /// need is a word of solve-on-the-core, by its owning plan.
-    pub fn for_needs(needs: &[Need]) -> Self {
-        if needs
-            .iter()
-            .any(|need| need.owning_plan() == Some(Plan::Solve))
-        {
-            Solver::SolveCrate
-        } else {
-            Solver::TestSolver
-        }
-    }
-
-    /// The solver of `entry`.
-    pub fn of(entry: &LoadedEntry) -> Self {
-        Self::for_needs(&entry.record.needs)
-    }
-
-    /// A fresh host whose core evaluates the solver's kinds, in the core's
-    /// debug mode, and the table of member kinds this crate builds with the
-    /// solver at `solves`.
-    pub fn host_and_kinds(self) -> (Host, MemberKinds) {
-        match self {
-            Solver::TestSolver => (
-                Host::debugging_with_test_solver(),
-                MemberKinds::built().with_test_solver(),
-            ),
-            Solver::SolveCrate => (
-                Host::debugging_with(reify_eval_solve::kinds(Registration::new())),
-                reify_eval_solve::with_solves(MemberKinds::built()),
-            ),
-        }
-    }
-
-    /// The id text of the solver's solve kind, whose body runs are a
-    /// solve's own.
-    pub fn solve_kind(self) -> &'static str {
-        match self {
-            Solver::TestSolver => SOLVE_KIND,
-            Solver::SolveCrate => reify_eval_solve::kind_ids::SOLVE.0,
-        }
-    }
-}
-
-/// The candidates an entry gives its solver, from its `[candidates]`
-/// lists: the test solver's own, or the reference's (leaf ε₂, #11840),
-/// the same lists kept by unknown step.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Candidates {
-    Test(TestCandidates),
-    Reference(ReferenceCandidates),
+/// A fresh host whose core evaluates the solve crate's kinds, in the
+/// core's debug mode, and the table of member kinds this crate builds with
+/// the solve crate's solve at `solves`.
+pub fn host_and_kinds() -> (Host, MemberKinds) {
+    (
+        Host::debugging_with(reify_eval_solve::kinds(Registration::new())),
+        reify_eval_solve::with_solves(MemberKinds::built()),
+    )
 }
 
 /// The program of `definitions` loaded on `host`, with `candidates` for
-/// the test solver to try where there are any.
+/// the reference to try, as a snapshot input, where there are any.
 pub fn load(
     host: &mut Host,
     definitions: &DefinitionList,
     member_kinds: &MemberKinds,
     roots: &[DefinitionName],
     settings: &Settings,
-    candidates: Option<&TestCandidates>,
+    candidates: Option<&ReferenceCandidates>,
 ) -> Loaded {
     match candidates {
         None => host.load(definitions, member_kinds, roots, settings),
         Some(candidates) => {
-            host.load_solving(definitions, member_kinds, roots, settings, candidates)
-        }
-    }
-}
-
-/// As [`load`], with the candidates `given` for the solver that takes
-/// them: the test solver's through its own load, the reference's as a
-/// snapshot input.
-pub fn load_given(
-    host: &mut Host,
-    definitions: &DefinitionList,
-    member_kinds: &MemberKinds,
-    roots: &[DefinitionName],
-    settings: &Settings,
-    given: Option<&Candidates>,
-) -> Loaded {
-    match given {
-        None => load(host, definitions, member_kinds, roots, settings, None),
-        Some(Candidates::Test(candidates)) => load(
-            host,
-            definitions,
-            member_kinds,
-            roots,
-            settings,
-            Some(candidates),
-        ),
-        Some(Candidates::Reference(candidates)) => {
             let (key, input) = candidates.input();
             host.load_with_inputs(
                 definitions,
@@ -148,12 +64,9 @@ pub fn load_given(
     }
 }
 
-/// The candidates `entry` gives `solver`, none where it gives none; or the
-/// problem, naming the entry, that keeps them from being tried.
-pub fn entry_candidates(
-    entry: &LoadedEntry,
-    solver: Solver,
-) -> Result<Option<Candidates>, Problem> {
+/// The candidates `entry` gives the reference, none where it gives none;
+/// or the problem, naming the entry, that keeps them from being tried.
+pub fn entry_candidates(entry: &LoadedEntry) -> Result<Option<ReferenceCandidates>, Problem> {
     let Some(given) = &entry.record.candidates else {
         return Ok(None);
     };
@@ -173,20 +86,15 @@ pub fn entry_candidates(
             Ok((list.path.clone(), values))
         })
         .collect::<Result<Vec<_>, Problem>>()?;
-    let candidates = match solver {
-        Solver::TestSolver => TestCandidates::new(lists)
-            .map(Candidates::Test)
-            .map_err(|refusal| format!("the test solver refuses the candidates: {refusal:?}")),
-        Solver::SolveCrate => ReferenceCandidates::new(lists)
-            .map(Candidates::Reference)
-            .map_err(|refused| format!("the reference refuses the candidates: {refused:?}")),
-    };
-    candidates
-        .map(Some)
-        .map_err(|why| Problem::new(&entry.id, why))
+    ReferenceCandidates::new(lists).map(Some).map_err(|refused| {
+        Problem::new(
+            &entry.id,
+            format!("the reference refuses the candidates: {refused:?}"),
+        )
+    })
 }
 
-/// The value the test solver tries for `candidate`, or why it cannot be
+/// The value the reference tries for `candidate`, or why it cannot be
 /// tried.
 fn tried_value(candidate: &ExpectedValue) -> Result<Value, String> {
     match candidate {
@@ -205,9 +113,9 @@ fn tried_value(candidate: &ExpectedValue) -> Result<Value, String> {
             unit: None,
         } => Ok(integral(*magnitude).map_or(Value::Real(*magnitude), Value::Int)),
         ExpectedValue::Text(text) => Err(format!(
-            "is the text `\"{text}\"`, which the test solver cannot try"
+            "is the text `\"{text}\"`, which the reference cannot try"
         )),
-        other => Err(format!("is {other:?}, which the test solver cannot try")),
+        other => Err(format!("is {other:?}, which the reference cannot try")),
     }
 }
 
@@ -224,19 +132,18 @@ mod tests {
 
     use reify_eval_solve::ReferenceCandidates;
 
-    use super::{Candidates, Solver, entry_candidates, tried_value};
+    use super::{entry_candidates, tried_value};
     use crate::expected_value::parse;
-    use crate::ordered_answers::{candidates, mm};
+    use crate::ordered_answers::mm;
     use crate::scenario_builders::path;
     use crate::seeded::seeded;
 
-    /// An entry needing a word of solve-on-the-core gives its candidates
-    /// to the reference (leaf ε₂, #11840), as `ReferenceCandidates` built
-    /// from the same lists; the test solver still takes them as its own.
+    /// An entry gives its candidates to the reference (leaf ε₂, #11840), as
+    /// `ReferenceCandidates` built from the same lists.
     #[test]
     fn the_solve_crate_takes_candidates_for_the_reference() {
         let entry = seeded(
-            "seeded-listed-for-either-solver",
+            "seeded-listed-for-the-reference",
             r#"tests = "seeded"
 rule = "seeded"
 provenance = "PRD 12.1 rule 10"
@@ -264,21 +171,9 @@ decision = { word = "decided" }
         let reference =
             ReferenceCandidates::new(lists.iter().map(|(at, values)| (path(at), values.clone())))
                 .unwrap_or_else(|refused| panic!("the lists are taken: {refused:?}"));
-        let given = |solver: Solver| {
-            entry_candidates(&entry, solver)
-                .unwrap_or_else(|problem| panic!("{solver:?} takes the candidates: {problem}"))
-        };
-        assert_eq!(
-            given(Solver::SolveCrate),
-            Some(Candidates::Reference(reference))
-        );
-        assert_eq!(
-            given(Solver::TestSolver),
-            Some(Candidates::Test(candidates(&[
-                ("Asm.x", &[mm(3.0), mm(4.0)]),
-                ("Asm.n", &[Value::Int(2), Value::Int(5)]),
-            ])))
-        );
+        let given = entry_candidates(&entry)
+            .unwrap_or_else(|problem| panic!("the reference takes the candidates: {problem}"));
+        assert_eq!(given, Some(reference));
     }
 
     fn tried(text: &str) -> Result<Value, String> {
