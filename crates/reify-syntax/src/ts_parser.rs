@@ -11,6 +11,7 @@ mod fault_diagnosis;
 mod literals;
 mod member_list;
 mod scope;
+mod type_arg_literal;
 mod unit_exponent;
 
 use diag::DiagSink;
@@ -1338,11 +1339,13 @@ impl<'a> Lowering<'a> {
     /// - A `type_expr` / `parameterized_type` / `identifier` node, lowered to
     ///   `TypeExprKind::Named` (or a deeper structure) via `lower_type_expr_node`.
     /// - A `number_literal` node, used by parametric `Tensor<r,n,q>` and
-    ///   `Matrix<m,n,q>` syntax. Lowered to `TypeExprKind::IntegerLiteral`.
-    ///   Non-integer literals (e.g. `Tensor<2.5, ...>`) are recorded with the
-    ///   integer part dropped — type resolution issues a diagnostic when this
-    ///   variant appears in a non-Tensor/Matrix slot or when the literal is
-    ///   non-integral.
+    ///   `Matrix<m,n,q>` syntax. Lowered to `TypeExprKind::IntegerLiteral`;
+    ///   `_` digit separators are stripped (`1_000` is 1000). A literal not
+    ///   written in whole decimal digits (`2.5`, `2.0`, `1e2`) or above
+    ///   `u32::MAX` (`4294967296`) is refused with a parse error at the literal
+    ///   and left out of the list. Type
+    ///   resolution diagnoses the variant when it appears in a non-Tensor/Matrix
+    ///   slot.
     fn lower_type_args_from_node(&self, node: tree_sitter::Node) -> Vec<TypeExpr> {
         let mut args = Vec::new();
         let mut cursor = node.walk();
@@ -1374,15 +1377,13 @@ impl<'a> Lowering<'a> {
                     {
                         args.push(self.lower_type_expr_node(inner));
                     } else if inner.kind() == "number_literal" {
-                        let text = self.node_text(inner);
-                        // Parse as u32. Float literals (e.g. "2.5") fail to_parse and lower to 0;
-                        // type-resolution surfaces a diagnostic for non-integer / out-of-range
-                        // type arguments.
-                        let value: u32 = text.parse().unwrap_or(0);
-                        args.push(TypeExpr {
-                            kind: TypeExprKind::IntegerLiteral(value),
-                            span: self.span(inner),
-                        });
+                        match type_arg_literal::parse_type_arg_integer(self.node_text(inner)) {
+                            Ok(value) => args.push(TypeExpr {
+                                kind: TypeExprKind::IntegerLiteral(value),
+                                span: self.span(inner),
+                            }),
+                            Err(message) => self.errors.push_error(message, self.span(inner)),
+                        }
                     } else if inner.kind() == "auto_type_arg" {
                         // Locate the auto_keyword child to check for the free modifier.
                         // Reuses the same child_by_field_name("modifier").is_some() pattern as
