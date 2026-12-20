@@ -16,9 +16,11 @@ fn eval_datum_anchored_position_zone_example_succeeds() {
         status.success(),
         "reify eval datum_anchored_position_zone.ri should exit 0;\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
+    // `reify eval` prints diagnostics as lowercase `error:`; capitalised
+    // `Error:` comes from CLI argument parsing. Either one fails the gate.
     assert!(
-        !stderr.contains("Error:"),
-        "stderr should contain no Error diagnostics;\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        !stderr.contains("error:") && !stderr.contains("Error:"),
+        "stderr should contain no error diagnostics;\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
         stdout.contains("pilot_in_position = true"),
@@ -31,8 +33,10 @@ fn eval_datum_anchored_position_zone_example_succeeds() {
         "runout_zone",
         "perpendicularity_zone",
     ] {
+        // `.{cell} = ` so the module name `datum_anchored_position_zone`,
+        // which contains `datum_a` and `position_zone`, cannot satisfy it.
         assert!(
-            stdout.contains(cell),
+            stdout.contains(&format!(".{cell} = ")),
             "stdout should contain the {cell:?} cell;\nstdout:\n{stdout}\nstderr:\n{stderr}"
         );
     }
