@@ -10,28 +10,14 @@
 
 set -euo pipefail
 
-_TMPDIRS=()
-cleanup() { for d in "${_TMPDIRS[@]+${_TMPDIRS[@]}}"; do rm -rf "$d"; done; }
-trap cleanup EXIT
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-RUN_ALL="$SCRIPT_DIR/run_all.sh"
-LOAD_TOLERANCE_LIB="$SCRIPT_DIR/load_tolerance_lib.sh"
-VERIFY_EVENTS="$SCRIPT_DIR/verify_events.py"
-ORCHESTRATOR_YAML="$REPO_ROOT/dark-factory-orchestrator.yaml"
 
-# Harness-global default (task #5142 review remediation): isolate the ENTIRE
-# meta-suite from the real git-ignored default ledger
-# (data/verify-logs/flaky-ledger.jsonl). Any $RUN_ALL invocation below that
-# triggers a genuine FLAKY reclassification must never append to production
-# state. Tests 23a/23c/23d already set their own per-test
-# REIFY_RUN_ALL_FLAKY_LEDGER (inline env-prefix precedence wins over this
-# export); this default covers Test 18a's explicit override too, plus any
-# FUTURE flaky fixture that forgets isolation, by construction.
-_SUITE_LEDGER_DIR="$(mktemp -d)"
-_TMPDIRS+=("$_SUITE_LEDGER_DIR")
-export REIFY_RUN_ALL_FLAKY_LEDGER="$_SUITE_LEDGER_DIR/flaky-ledger.jsonl"
+# The preamble shared with the satellites: RUN_ALL, LOAD_TOLERANCE_LIB,
+# VERIFY_EVENTS, the _TMPDIRS/cleanup EXIT trap, the flaky-ledger isolation
+# export, mk_test_mock and events_count.
+[ -f "$SCRIPT_DIR/run_all_test_preamble_lib.sh" ] || { echo "ERROR: run_all_test_preamble_lib.sh not found at $SCRIPT_DIR/run_all_test_preamble_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/run_all_test_preamble_lib.sh"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
@@ -861,14 +847,6 @@ else
 fi
 
 # -- H9 shared fixture helpers (Tests 15-17) -------------------------------------
-# _mk_test_mock <path> <exit_code>: writes a minimal test_*.sh mock and
-# chmods it executable.
-_mk_test_mock() {
-    local _path="$1" _exit_code="${2:-0}"
-    printf '#!/usr/bin/env bash\nexit %s\n' "$_exit_code" > "$_path"
-    chmod +x "$_path"
-}
-
 # _mk_hostinfra_fixture_3x2x2 <dir>: writes the standard H9 fixture (3 pool +
 # 2 intra-run-serial + 2 host-exclusive, all exit 0) as
 # <dir>/classification.manifest plus matching mock files. Tests 15 and 17
@@ -888,7 +866,7 @@ test_hostx_1.sh host-exclusive
 test_hostx_2.sh host-exclusive
 EOF
     for _name in test_pool_1 test_pool_2 test_pool_3 test_serial_1 test_serial_2 test_hostx_1 test_hostx_2; do
-        _mk_test_mock "$_dir/${_name}.sh" 0
+        mk_test_mock "$_dir/${_name}.sh" 0
     done
 }
 
@@ -980,8 +958,8 @@ _TMPDIRS+=("$TMPDIR_T16")
 # Fixture manifest: 1 `pool` (must NOT run under --scope host-infra) + 2
 # `host-exclusive` (one passes, one fails). Different shape than the
 # T15/T17 3x2x2 fixture (needs a failing member), so it stays inline;
-# mock-file creation reuses the shared _mk_test_mock helper (defined
-# above Test 15).
+# mock-file creation reuses the shared mk_test_mock helper (from
+# run_all_test_preamble_lib.sh).
 MANIFEST_T16="$TMPDIR_T16/classification.manifest"
 cat > "$MANIFEST_T16" <<'EOF'
 test_pool_1.sh pool
@@ -989,9 +967,9 @@ test_hostx_ok.sh host-exclusive
 test_hostx_boom.sh host-exclusive
 EOF
 
-_mk_test_mock "$TMPDIR_T16/test_pool_1.sh" 0
-_mk_test_mock "$TMPDIR_T16/test_hostx_ok.sh" 0
-_mk_test_mock "$TMPDIR_T16/test_hostx_boom.sh" 1
+mk_test_mock "$TMPDIR_T16/test_pool_1.sh" 0
+mk_test_mock "$TMPDIR_T16/test_hostx_ok.sh" 0
+mk_test_mock "$TMPDIR_T16/test_hostx_boom.sh" 1
 
 # -- 16a: failure contract -----------------------------------------------
 LOCK_T16A="$TMPDIR_T16/lane-x-a.lock"
@@ -1364,19 +1342,6 @@ else
     assert "T18c: all-pass run Summary carries NO flaky-retried clause (got: ${t11b_out:-<unset>})" false
 fi
 
-# _events_count <channel> <event> [FIELD=VALUE...] -- prints how many <event>
-# records of the REIFY_VERIFY_EVENT_LOG file <channel> carry every FIELD=VALUE
-# (tests/infra/README.md "Verify event channel").
-_events_count() {
-    local _channel="$1" _event="$2" _where=() _clause
-    shift 2
-    for _clause in "$@"; do
-        _where+=(--where "$_clause")
-    done
-    python3 -I "$VERIFY_EVENTS" query "$_channel" --event "$_event" \
-        ${_where[@]+"${_where[@]}"} --count
-}
-
 # -- Test 19: pool discovery/partition-stage death emits a root-cause diagnostic
 # (task #5123, esc-5080-9): under fleet-wide host overload, run_all.sh's pool
 # path was observed to die IMMEDIATELY after the "INFO: run_all.sh pool: N="
@@ -1500,15 +1465,15 @@ assert "T19h: normal pool run exits 0" \
 # 19j anchors 19i against vacuity (the same env-passing shape does write
 # records once a run starts); 19k shows the normal run really ran its member,
 # which 19h's exit 0 alone would also report with no member run.
-t19i_starts="$(_events_count "$TMPDIR_T19/events-poisoned.jsonl" run_start)" || t19i_starts=reader-failed
+t19i_starts="$(events_count "$TMPDIR_T19/events-poisoned.jsonl" run_start)" || t19i_starts=reader-failed
 assert "T19i: the poisoned run wrote no run_start record -- it died in its setup span, before the run began (got $t19i_starts)" \
     test "$t19i_starts" = 0
 
-t19j_starts="$(_events_count "$TMPDIR_T19/events-good.jsonl" run_start branch=pool)" || t19j_starts=reader-failed
+t19j_starts="$(events_count "$TMPDIR_T19/events-good.jsonl" run_start branch=pool)" || t19j_starts=reader-failed
 assert "T19j: the normal pool run wrote exactly one run_start record, branch=pool (got $t19j_starts)" \
     test "$t19j_starts" = 1
 
-t19k_passes="$(_events_count "$TMPDIR_T19/events-good.jsonl" member_finish member=test_pool_1.sh verdict=PASS)" || t19k_passes=reader-failed
+t19k_passes="$(events_count "$TMPDIR_T19/events-good.jsonl" member_finish member=test_pool_1.sh verdict=PASS)" || t19k_passes=reader-failed
 assert "T19k: the normal pool run wrote exactly one PASS member_finish record for test_pool_1.sh (got $t19k_passes)" \
     test "$t19k_passes" = 1
 
@@ -2323,7 +2288,7 @@ fi
 
 # 25i: the channel closes the interrupted run with the same names T25c reads
 # off the text line. A list field matches by its JSON spelling.
-t25i_closes="$(_events_count "$T25_CHANNEL" run_finish interrupted=true 'failed=["test_pool_boom.sh"]')" || t25i_closes=reader-failed
+t25i_closes="$(events_count "$T25_CHANNEL" run_finish interrupted=true 'failed=["test_pool_boom.sh"]')" || t25i_closes=reader-failed
 assert "T25i: the event channel closes the interrupted run with failed=[test_pool_boom.sh] (got $t25i_closes matching run_finish records)" \
     test "$t25i_closes" = 1
 
@@ -2389,11 +2354,11 @@ assert "T25h: GREEN regression -- normal path exits 0" \
 
 # 25j/25k: the same normal run, read from its own channel. 25j shows the member
 # really ran and passed; 25k is the channel twin of 25f -- the trap never fired.
-t25j_passes="$(_events_count "$TMPDIR_T25B/events.jsonl" member_finish member=test_pool_1.sh verdict=PASS)" || t25j_passes=reader-failed
+t25j_passes="$(events_count "$TMPDIR_T25B/events.jsonl" member_finish member=test_pool_1.sh verdict=PASS)" || t25j_passes=reader-failed
 assert "T25j: GREEN regression -- the event channel records exactly one PASS member_finish for test_pool_1.sh (got $t25j_passes)" \
     test "$t25j_passes" = 1
 
-t25k_clean_ends="$(_events_count "$TMPDIR_T25B/events.jsonl" run_finish interrupted=false)" || t25k_clean_ends=reader-failed
+t25k_clean_ends="$(events_count "$TMPDIR_T25B/events.jsonl" run_finish interrupted=false)" || t25k_clean_ends=reader-failed
 assert "T25k: GREEN regression -- the event channel records exactly one run_finish, not interrupted (got $t25k_clean_ends)" \
     test "$t25k_clean_ends" = 1
 
@@ -3744,12 +3709,12 @@ TMPDIR_T32="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T32")
 T32_INFRA="$TMPDIR_T32/infra"
 mkdir "$T32_INFRA"
-_mk_test_mock "$T32_INFRA/test_alpha.sh" 0
-_mk_test_mock "$T32_INFRA/test_B.sh" 0
-_mk_test_mock "$T32_INFRA/test_a_b.sh" 0
-_mk_test_mock "$T32_INFRA/test_helpers.sh" 1
+mk_test_mock "$T32_INFRA/test_alpha.sh" 0
+mk_test_mock "$T32_INFRA/test_B.sh" 0
+mk_test_mock "$T32_INFRA/test_a_b.sh" 0
+mk_test_mock "$T32_INFRA/test_helpers.sh" 1
 mkdir "$T32_INFRA/test_dir.sh"
-_mk_test_mock "$TMPDIR_T32/linked_target.sh" 0
+mk_test_mock "$TMPDIR_T32/linked_target.sh" 0
 ln -s "$TMPDIR_T32/linked_target.sh" "$T32_INFRA/test_linked.sh"
 ln -s "$TMPDIR_T32/no_such_target.sh" "$T32_INFRA/test_dangling.sh"
 
