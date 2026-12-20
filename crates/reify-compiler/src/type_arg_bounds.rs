@@ -82,13 +82,16 @@ fn bound_subject(arg: &Type) -> BoundSubject<'_> {
         // Geometry-trait membership is inferred from kernel results, not
         // declared; `Solid`/`Geometry`/`DatumRef` all resolve here.
         Type::Geometry => BoundSubject::Unjudged,
-        // Not classified by this checker: an applied type is not looked up by
-        // its head name, and a union has no single nominal identity.
-        Type::Applied { .. } | Type::Union(_) => BoundSubject::Unjudged,
+        // A union has no single nominal identity.
+        Type::Union(_) => BoundSubject::Unjudged,
 
         Type::StructureRef(name) | Type::TraitObject(name) | Type::Enum(name) => {
             BoundSubject::Nominal(name)
         }
+        // An applied structure (`Box<A>`) is judged by its head template's
+        // declared trait conformance; its own arguments are checked against the
+        // head's bounds where the applied node is walked.
+        Type::Applied { name, .. } => BoundSubject::Nominal(name),
 
         Type::Bool
         | Type::Int
@@ -195,8 +198,9 @@ pub(crate) fn type_arg_bound_violations(
 /// Check that type arguments satisfy the bounds on type parameters.
 ///
 /// Each argument is judged by [`type_arg_bound_violations`]: forwarded, projected,
-/// geometry, applied (`Box<A>`), union and already-errored arguments are skipped;
-/// a user-declared type must declare conformance to every bound; a builtin type
+/// geometry, union and already-errored arguments are skipped; a user-declared
+/// type, or an applied structure (`Box<A>`) by its head, must declare
+/// conformance to every bound; a builtin type
 /// is rejected against every bound that names a trait, but only when `binding`
 /// is `Evidence`.
 /// When type_args are fewer than type_params, fill in defaults from TypeParam.default.
