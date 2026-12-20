@@ -493,7 +493,7 @@ fn sorted_distinct(ordinals: impl IntoIterator<Item = u32>) -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
-    use reify_ir::{EdgeKind, EdgePath};
+    use reify_ir::{EdgeKind, EdgePath, TopologyEntityKind};
     use reify_test_support::mesh_fixtures::tessellated_box_body;
 
     use super::*;
@@ -720,7 +720,7 @@ mod tests {
         assert_eq!(
             check_tag_range(&topology_with_face(largest + 1)),
             Err(IdentityBuildError::InputTooLarge {
-                entities: "faces",
+                entities: TopologyEntityKind::Face,
                 count: MAX_ENTITIES + 1,
                 limit: MAX_ENTITIES,
             })

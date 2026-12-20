@@ -971,7 +971,7 @@ mod tests {
             "a region on no face is not reported as one spanning an empty face list"
         );
         let too_large = IdentityBuildError::InputTooLarge {
-            entities: "faces",
+            entities: TopologyEntityKind::Face,
             count: 23,
             limit: 24,
         };
@@ -998,5 +998,27 @@ mod tests {
             IdentityBuildError::Input(input.clone())
         );
         assert_names(&IdentityBuildError::Input(input), &[&22]);
+    }
+
+    /// Reproduces declared defect review:12318:eee62077d89f: the kind of
+    /// entity a too-large body holds too many of was an open `&'static str`,
+    /// so a typo or a fifth kind compiled and a consumer could not match on it.
+    #[test]
+    fn each_topology_entity_kind_displays_its_plural() {
+        for (kind, plural) in [
+            (TopologyEntityKind::Vertex, "vertices"),
+            (TopologyEntityKind::Edge, "edges"),
+            (TopologyEntityKind::Face, "faces"),
+            (TopologyEntityKind::Solid, "solids"),
+        ] {
+            assert_eq!(kind.to_string(), plural);
+            let too_large = IdentityBuildError::InputTooLarge {
+                entities: kind,
+                count: 23,
+                limit: 24,
+            }
+            .to_string();
+            assert!(too_large.contains(plural), "{too_large} does not name {plural}");
+        }
     }
 }
