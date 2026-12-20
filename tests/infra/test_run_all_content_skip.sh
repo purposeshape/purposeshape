@@ -811,4 +811,184 @@ assert "S10 unresolved, role=task: no WARNING" \
     out_lacks "$RUN_OUT" "no main checkout resolves"
 RUN_SKIP_ENV=()
 
+# ===========================================================================
+# Section 11 (task 12224): the engine skips on the COMPUTED closure.
+#   A member's closure is computed from its own source by
+#   tests/infra/skip_closures_guard.py (`--print-closures`); its manifest row
+#   is the opt-in plus extras. Every mapped member below has a row naming only
+#   alpha_dep.txt, never the file under test, and a ledger green at the base
+#   commit with a fresh timestamp, so only the closure decides SKIP vs RUN.
+#   (c) and (d) are controls: the closure is not "everything", and a glob the
+#   member names reaches git unexpanded. (e) proves a failing closure
+#   computer fails open, loudly.
+# ===========================================================================
+
+# s11_fixture VARPREFIX — an empty hermetic repo plus its untracked
+# closures/state paths. Sets <VARPREFIX>_DIR / _CLOSURES / _STATE.
+s11_fixture() {
+    local _pfx="$1" _dir
+    _dir="$(mktemp -d)"; _TMPDIRS+=("$_dir")
+    _dir="$(cd "$_dir" && pwd -P)"
+    git_init_fixture "$_dir"
+    printf 'stable\n' > "$_dir/alpha_dep.txt"
+    printf -v "${_pfx}_DIR" '%s' "$_dir"
+    printf -v "${_pfx}_CLOSURES" '%s' "$_dir/_meta_closures.manifest"
+    printf -v "${_pfx}_STATE" '%s' "$_dir/_meta_state.ledger"
+}
+
+# s11_commit DIR MSG — commit every change in DIR; prints the new HEAD.
+s11_commit() {
+    git -C "$1" add -A
+    git -C "$1" commit -q -m "$2"
+    git -C "$1" rev-parse HEAD
+}
+
+# s11_ledger STATE GREEN MEMBER... — a ledger holding a fresh green for each MEMBER.
+s11_ledger() {
+    local _state="$1" _green="$2" _now _m
+    shift 2
+    _now="$(date +%s)"
+    { printf '__MERGES__ 3\n'; for _m in "$@"; do printf '%s %s %s 3\n' "$_m" "$_green" "$_now"; done; } > "$_state"
+}
+
+# -- 11a: a lib the member sources via $SCRIPT_DIR changed ⇒ RUN (delta) -------
+echo ""
+echo "--- Section 11a (task 12224): a sourced lib the row omits is in the computed closure ---"
+
+s11_fixture S11A
+cat > "$S11A_DIR/test_alpha.sh" <<'EOF'
+#!/usr/bin/env bash
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/alpha_lib.sh"
+exit 0
+EOF
+chmod +x "$S11A_DIR/test_alpha.sh"
+printf 'ALPHA=1\n' > "$S11A_DIR/alpha_lib.sh"
+S11A_GREEN="$(s11_commit "$S11A_DIR" base)"
+printf 'ALPHA=2\n' > "$S11A_DIR/alpha_lib.sh"
+s11_commit "$S11A_DIR" "touch the sourced lib" >/dev/null
+printf 'test_alpha.sh alpha_dep.txt\n' > "$S11A_CLOSURES"
+s11_ledger "$S11A_STATE" "$S11A_GREEN" test_alpha.sh
+
+run_skip "$S11A_STATE" "$S11A_CLOSURES" "$S11A_DIR"
+assert "S11a: the sourced-lib change emits RUN (delta) naming it" \
+    out_has "$RUN_OUT" "RUN (delta): test_alpha.sh touched=alpha_lib.sh"
+assert "S11a: the member is not skipped" \
+    out_lacks "$RUN_OUT" "SKIP (content-clean): test_alpha.sh"
+
+# -- 11b: a dep of the runner's own test_helpers.sh changed ⇒ every member runs --
+echo ""
+echo "--- Section 11b (task 12224): the runner closure reaches test_helpers.sh's deps ---"
+
+s11_fixture S11B
+cat > "$S11B_DIR/test_helpers.sh" <<'EOF'
+SCRIPT_DIR="${SCRIPT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+source "$SCRIPT_DIR/helper_dep.sh"
+EOF
+printf 'HELPER=1\n' > "$S11B_DIR/helper_dep.sh"
+mk_member "$S11B_DIR" test_alpha.sh 0
+mk_member "$S11B_DIR" test_beta.sh 0
+S11B_GREEN="$(s11_commit "$S11B_DIR" base)"
+printf 'HELPER=2\n' > "$S11B_DIR/helper_dep.sh"
+s11_commit "$S11B_DIR" "touch the helper dep" >/dev/null
+{ printf 'test_alpha.sh alpha_dep.txt\n'; printf 'test_beta.sh alpha_dep.txt\n'; } > "$S11B_CLOSURES"
+s11_ledger "$S11B_STATE" "$S11B_GREEN" test_alpha.sh test_beta.sh
+
+run_skip "$S11B_STATE" "$S11B_CLOSURES" "$S11B_DIR"
+assert "S11b: test_alpha.sh runs on the runner-lib change" \
+    out_has "$RUN_OUT" "RUN (delta): test_alpha.sh touched=helper_dep.sh"
+assert "S11b: test_beta.sh runs on the runner-lib change" \
+    out_has "$RUN_OUT" "RUN (delta): test_beta.sh touched=helper_dep.sh"
+assert "S11b: no member is skipped" \
+    out_lacks "$RUN_OUT" "SKIP (content-clean)"
+
+# -- 11c (control): a change outside every closure ⇒ still SKIP ----------------
+echo ""
+echo "--- Section 11c (task 12224): a change no closure names leaves the member skipped ---"
+
+s11_fixture S11C
+mk_member "$S11C_DIR" test_alpha.sh 0
+printf 'v1\n' > "$S11C_DIR/unrelated.txt"
+S11C_GREEN="$(s11_commit "$S11C_DIR" base)"
+printf 'v2\n' > "$S11C_DIR/unrelated.txt"
+s11_commit "$S11C_DIR" "touch an unrelated file" >/dev/null
+printf 'test_alpha.sh alpha_dep.txt\n' > "$S11C_CLOSURES"
+s11_ledger "$S11C_STATE" "$S11C_GREEN" test_alpha.sh
+
+run_skip "$S11C_STATE" "$S11C_CLOSURES" "$S11C_DIR"
+assert "S11c: the member is SKIPPED (content-clean) over an unrelated change" \
+    out_has "$RUN_OUT" "SKIP (content-clean): test_alpha.sh green=$S11C_GREEN"
+assert "S11c: the skipped member is not executed" \
+    out_lacks "$RUN_OUT" "--- Running: test_alpha.sh ---"
+
+# -- 11d (control): a glob the member names reaches git unexpanded -------------
+# run_all.sh runs from the fixture dir here, so a glob word-split unquoted by
+# the engine would expand to data/y.txt alone and miss the deleted data/x.txt.
+echo ""
+echo "--- Section 11d (task 12224): a deleted file under the member's glob ⇒ RUN (delta) ---"
+
+s11_fixture S11D
+cat > "$S11D_DIR/test_alpha.sh" <<'EOF'
+#!/usr/bin/env bash
+for f in data/*.txt; do :; done
+exit 0
+EOF
+chmod +x "$S11D_DIR/test_alpha.sh"
+mkdir -p "$S11D_DIR/data"
+printf 'x\n' > "$S11D_DIR/data/x.txt"
+printf 'y\n' > "$S11D_DIR/data/y.txt"
+S11D_GREEN="$(s11_commit "$S11D_DIR" base)"
+git -C "$S11D_DIR" rm -q data/x.txt
+s11_commit "$S11D_DIR" "delete data/x.txt" >/dev/null
+printf 'test_alpha.sh alpha_dep.txt\n' > "$S11D_CLOSURES"
+s11_ledger "$S11D_STATE" "$S11D_GREEN" test_alpha.sh
+
+pushd "$S11D_DIR" >/dev/null
+run_skip "$S11D_STATE" "$S11D_CLOSURES" "$S11D_DIR"
+popd >/dev/null
+assert "S11d: the deletion under the glob emits RUN (delta) naming it" \
+    out_has "$RUN_OUT" "RUN (delta): test_alpha.sh touched=data/x.txt"
+assert "S11d: the member is not skipped" \
+    out_lacks "$RUN_OUT" "SKIP (content-clean): test_alpha.sh"
+
+# -- 11e: the closure computer fails ⇒ one loud WARNING, full pool -------------
+echo ""
+echo "--- Section 11e (task 12224): a failing closure computer fails open, loudly ---"
+
+s11_fixture S11E
+mk_member "$S11E_DIR" test_alpha.sh 0
+S11E_GREEN="$(s11_commit "$S11E_DIR" base)"
+printf 'test_alpha.sh alpha_dep.txt\n' > "$S11E_CLOSURES"
+s11_ledger "$S11E_STATE" "$S11E_GREEN" test_alpha.sh
+
+# Non-vacuity: with a working computer this fixture SKIPs.
+run_skip "$S11E_STATE" "$S11E_CLOSURES" "$S11E_DIR"
+assert "S11e(anchor): the fixture SKIPs with a working closure computer" \
+    out_has "$RUN_OUT" "SKIP (content-clean): test_alpha.sh"
+
+S11E_REAL_PY="$(command -v python3)"
+S11E_STUB="$(mktemp -d)"; _TMPDIRS+=("$S11E_STUB")
+cat > "$S11E_STUB/python3" <<EOF
+#!/usr/bin/env bash
+for _a in "\$@"; do
+    case "\$_a" in *skip_closures_guard.py) exit 3 ;; esac
+done
+exec "$S11E_REAL_PY" "\$@"
+EOF
+chmod +x "$S11E_STUB/python3"
+s11_ledger "$S11E_STATE" "$S11E_GREEN" test_alpha.sh
+
+RUN_SKIP_ENV=(PATH="$S11E_STUB:$PATH")
+run_skip "$S11E_STATE" "$S11E_CLOSURES" "$S11E_DIR"
+RUN_SKIP_ENV=()
+S11E_LOUD="$(count_substr "$RUN_OUT" "WARNING: run_all.sh content-skip:")"
+assert "S11e: exactly one content-skip WARNING line" \
+    test "$S11E_LOUD" -eq 1
+assert "S11e: the WARNING names the closure computer" \
+    out_has "$RUN_OUT" "closure computer failed (rc=3)"
+assert "S11e: no SKIP line when the computer failed" \
+    out_lacks "$RUN_OUT" "SKIP (content-clean)"
+assert "S11e: the member is executed" \
+    out_has "$RUN_OUT" "--- Running: test_alpha.sh ---"
+
 test_summary
