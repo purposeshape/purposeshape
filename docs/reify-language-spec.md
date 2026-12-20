@@ -1235,7 +1235,8 @@ Every argument of a structure construction is checked at compile time against th
 
 - `T(field: v)` and `T(v1, v2)` in any expression position: a `let`, a `constraint`, a `forall` body, a free `fn` body, or a nested argument;
 - `sub x = T(...)`;
-- `sub x : T { field = v }`.
+- `sub x : T { field = v }`;
+- the connector block `connect a -> b : T { field = v }` (§6.1), alone or as a `forall` body. An `auto` entry there (`field = auto`) is checked by name through its own `connect` diagnostic, not by this table.
 
 Parameter defaults obey the same rule (`param label : String = 42` is an error). A non-conforming argument is an Error, so `reify check` exits non-zero. Evaluation does not re-check: compilation is the single enforcement point.
 
@@ -1290,7 +1291,7 @@ structure def Fixture {
 | `List<Geometry>` | a single selector such as `face(body, "y_max")` | **illegal at construction sites** today, though legal as a `fn` argument, where the callee receives the geometry it selects once it is realized and the selector itself where no realization ran (§3.3.3; see Known limitations) |
 | `List<Tr>` / `Set<Tr>` / `Option<Tr>`, `Tr` a trait | a structure conforming to `Tr`, directly or through refinement | legal |
 | `List<Tr>` / `Set<Tr>` / `Option<Tr>`, `Tr` a trait | a non-conforming structure | illegal |
-| bare trait `Tr` | anything | **not checked** in expression-position constructors (`let`, `fn` body, ...), a deliberate escape hatch; **checked** in both `sub` forms |
+| bare trait `Tr` | anything | **not checked** in expression-position constructors (`let`, `fn` body, ...), a deliberate escape hatch; **checked** in both `sub` forms and in a `connect` connector block |
 | structure `S` | another structure, or a primitive | illegal |
 | `String` / `Int` / `Bool` | any type not compatible with it | illegal |
 | `Direction` / `Axis` / `Plane` / `Frame` | any other type, a `Vector3` and another datum type included | illegal: only the same datum type is accepted; a `Vector3` at a `Direction` field is written `dir(x, y, z)` |

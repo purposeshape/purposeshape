@@ -7,6 +7,7 @@ use reify_core::{
 use reify_ir::{CompiledExpr, CompiledFunction, StructuralReason, Value};
 
 use crate::expr::{compile_expr, extract_auto_free};
+use crate::pending_bound_check::PendingBoundCheck;
 use crate::port_path::{Endpoint, EndpointTarget};
 use crate::scope::CompilationScope;
 use crate::scope::sub_facts::SubFacts;
@@ -167,6 +168,11 @@ pub(crate) struct ConnectAccumulator<'a> {
     /// connector type is forward-declared. Drained by the post-pass
     /// `phase_connect_auto_params` (task 4903).
     pub(crate) pending_connect_auto_params: &'a mut Vec<PendingConnectAutoParam>,
+    /// Sink for the deferred constructor check of each non-`auto` connector
+    /// block entry: one `PendingBoundCheck::CtorNamedArg` per entry, drained by
+    /// the post-pass `phase_pending_bound_checks` against the complete template
+    /// registry, so a forward-declared connector type is checked too.
+    pub(crate) pending_bound_checks: &'a mut Vec<PendingBoundCheck>,
 }
 
 /// Read-only context for compiling connections.
@@ -189,6 +195,10 @@ pub(crate) struct ConnectInput<'a> {
     pub(crate) params: &'a [(String, reify_ast::Expr)],
     pub(crate) port_mappings: &'a [(String, String)],
     pub(crate) span: SourceSpan,
+    /// The enclosing `forall` declaration's span when this connection is one
+    /// element of a resolved `forall` elaboration, else `None`. Carried onto
+    /// each queued `PendingBoundCheck::CtorNamedArg` as its dedup window.
+    pub(crate) forall_decl: Option<SourceSpan>,
 }
 
 /// Resolve a connect endpoint to the DECLARED direction of the port it names.
@@ -813,16 +823,27 @@ pub(crate) fn compile_connection(
         // Filter out `auto`/`auto(free)` params — those become scoped Auto cells
         // in the parent's value_cells (loop below); the Undef literal they would
         // otherwise compile to must not be the arg-map source of truth.
-        let compiled_args: Vec<(String, CompiledExpr)> = params
-            .iter()
-            .filter(|(_, expr)| extract_auto_free(expr).is_none())
-            .map(|(name, expr)| {
-                (
-                    name.clone(),
-                    compile_expr(expr, ctx.scope, ctx.enum_defs, ctx.functions, diagnostics),
-                )
-            })
-            .collect();
+        //
+        // Each remaining entry is a named constructor argument of `conn_type`:
+        // queue its deferred name-then-type check in the same pass, anchored at
+        // the entry's value (task 8125). An `auto` entry is name-checked by its
+        // own `connect` diagnostic below, so it is never queued here.
+        let mut compiled_args: Vec<(String, CompiledExpr)> = Vec::new();
+        for (name, expr) in params {
+            if extract_auto_free(expr).is_some() {
+                continue;
+            }
+            let compiled = compile_expr(expr, ctx.scope, ctx.enum_defs, ctx.functions, diagnostics);
+            acc.pending_bound_checks
+                .push(PendingBoundCheck::CtorNamedArg {
+                    target_name: conn_type.to_string(),
+                    arg_name: name.clone(),
+                    compiled_arg: compiled.clone(),
+                    span: expr.span,
+                    forall_decl: input.forall_decl,
+                });
+            compiled_args.push((name.clone(), compiled));
+        }
 
         // Connect-param auto bindings (task 3810/ε step-6):
         // For each `(name, expr)` in `params` where the value is `auto`/`auto(free)`,

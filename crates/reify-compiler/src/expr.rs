@@ -40,6 +40,7 @@ use crate::collection_literal_pushdown::{
     Engagement, PushDownResult, is_empty_coll_literal, list_engagement, map_engagement,
     push_down_expected_for_empty_coll, set_engagement,
 };
+use crate::conformance::arg_conformance::{ctor_unknown_field_error, is_settable_ctor_member};
 use crate::datum_projection::{DatumProjectionResolution, datum_projection_result_type};
 use crate::determinacy_intrinsic::determinacy_intrinsic_query;
 use crate::dfm_signatures::dfm_predicate_result_type;
@@ -2310,16 +2311,10 @@ fn compile_expr_guarded_with_expected_inner(
                 // Because no single predicate is right for every shape, the two
                 // diagnostics take the view that is SAFE IN THEIR OWN DIRECTION.
 
-                // (a) The externally-settable member set — WIDE on purpose, and
-                // evaluated LAZILY at its single use site rather than materialized
-                // here (see `is_settable_member` below). Used only to SUPPRESS
-                // `CtorUnknownField`, so over-inclusion can only make the
-                // diagnostic stay silent; it can never make it assert a falsehood.
-                // Every ambiguous `Auto` cell is included, so neither
-                // `priv param x : T = auto` nor an auto let can produce a false
-                // "has no parameter with that name". This is the same predicate
-                // already used by `connect.rs` and `traits.rs`. Matching on the
-                // VARIANT, not on `free`, covers strict `auto` and `auto(free)`.
+                // (a) The externally-settable member set: every `Param` and every
+                // `Auto` cell, WIDE where (b) is narrow, because it only ever
+                // SUPPRESSES `CtorUnknownField`. Why wide and why lazy:
+                // `conformance::arg_conformance::is_settable_ctor_member`.
 
                 // (b) The declared-param COUNT — the number `CtorArity` prints as
                 // its ceiling, so unlike (a) it must be a number the source
@@ -2464,7 +2459,7 @@ fn compile_expr_guarded_with_expected_inner(
                 // the IR is byte-for-byte what it was before ε — ε is
                 // diagnostics-only, and β's corpus survey must measure diagnostics,
                 // not behaviour drift. The diagnostic is keyed on the WIDE view
-                // (a), evaluated inline as `is_settable_member` below, because
+                // (a), `is_settable_ctor_member` below, because
                 // "could this name be a member the author wrote?" is the only
                 // question this message may safely answer — a false "no parameter
                 // with that name" is the one failure mode this code must never
@@ -2483,37 +2478,13 @@ fn compile_expr_guarded_with_expected_inner(
                     if let Some(pname) = arg_name
                         && !params.iter().any(|(n, _)| *n == pname.as_str())
                     {
-                        // View (a), evaluated inline. Deliberately NOT hoisted
-                        // into a `Vec` above: this branch runs only for a named
-                        // argument that already failed to bind, so a hoisted view
-                        // would allocate on every well-formed structure-ctor call
-                        // in the program to serve a lookup that almost never
-                        // happens. The scan is O(cells) against an O(cells) `Vec`
-                        // build plus an O(cells) `contains`, so the lazy form is
-                        // never slower even when it does fire.
-                        let is_settable_member = template.value_cells.iter().any(|vc| {
-                            vc.id.member == pname.as_str()
-                                && matches!(
-                                    vc.kind,
-                                    ValueCellKind::Param | ValueCellKind::Auto { .. }
-                                )
-                        });
-                        if !is_settable_member {
-                            diagnostics.push(
-                                crate::conformance::walk_ctx::diag_at(
-                                    crate::conformance::walk_ctx::CTOR_FIELD_CONFORMANCE_SEVERITY,
-                                    format!(
-                                        "E_CTOR_UNKNOWN_FIELD: unknown named argument '{}' \
-                                         in call to '{}'; '{}' has no parameter with that name",
-                                        pname, name, name
-                                    ),
-                                )
-                                .with_code(DiagnosticCode::CtorUnknownField)
-                                .with_label(DiagnosticLabel::new(
-                                    args[call_idx].span,
-                                    "unknown named argument",
-                                )),
-                            );
+                        // View (a), evaluated lazily; why wide and why lazy: the helper's doc.
+                        if !is_settable_ctor_member(template, pname) {
+                            diagnostics.push(ctor_unknown_field_error(
+                                pname,
+                                name,
+                                args[call_idx].span,
+                            ));
                         }
                         ordered_args.push((
                             format!("__arg{}", call_idx),
