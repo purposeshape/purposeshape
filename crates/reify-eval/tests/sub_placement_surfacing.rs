@@ -246,7 +246,7 @@ structure Assembly {
     sub n : Mid
     let body = box(20mm, 20mm, 20mm)
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
