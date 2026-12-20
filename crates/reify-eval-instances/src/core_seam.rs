@@ -276,6 +276,20 @@ impl Supposition<'_> {
         let viewed = self.view.read::<T>(at).await;
         (read_of(viewed.outcome), viewed.depended)
     }
+
+    /// As [`Supposition::read`], with the core's failure where the read
+    /// failed, so a walk can follow it to where it starts.
+    pub(crate) async fn read_failing<T: Value>(
+        &self,
+        at: &Ref,
+    ) -> (Read<T>, Option<Failure>, bool) {
+        let viewed = self.view.read::<T>(at).await;
+        let failure = match &viewed.outcome {
+            Outcome::Failure(failure) => Some(failure.clone()),
+            Outcome::Value(_) | Outcome::Absent => None,
+        };
+        (read_of(viewed.outcome), failure, viewed.depended)
+    }
 }
 
 /// Read as cells: a value of another type, which the typed read answers

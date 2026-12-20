@@ -12,11 +12,11 @@ use crate::constraint_name::{Located, PlaceName, TermValue, UnknownName};
 use crate::decision::Decision;
 use crate::host::{Host, HostAnswer, Loaded, Registration, Settings};
 use crate::member_kinds::MemberKinds;
+use crate::solve_failure::{SolveFailure, UnbuiltSolve};
 use crate::solve_probe::{
     GapProbeAnswer, GapProbeKind, GapTrial, GapVerdict, ProbeAnswer, ProbeDecisionKind, ProbeSeen,
     Probed, TermProbeAnswer, TermProbeKind, WalkProbeKind, decision_for,
 };
-use crate::solve_failure::{SolveFailure, UnbuiltSolve};
 use crate::solve_reason::{Reason, StoppedBy};
 use crate::test_support::{compiled, in_entry, member_step};
 
