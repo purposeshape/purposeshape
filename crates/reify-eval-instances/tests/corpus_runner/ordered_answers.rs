@@ -1,8 +1,9 @@
 //! What a member-form scenario asks a fresh host: the answers at a list of
 //! paths of one source loaded at one root, asked in order and in reverse,
 //! with the test solver over candidates where the scenario gives them, or
-//! on a host the scenario builds (docs/prds/instances-on-the-core.md
-//! section 10, the both-orders rule).
+//! on a host the scenario builds, with the candidates of the solver it
+//! evaluates, the test solver's or the reference's ([`Candidates`])
+//! (docs/prds/instances-on-the-core.md section 10, the both-orders rule).
 
 use reify_core::DimensionVector;
 use reify_eval_instances::{
@@ -12,7 +13,7 @@ use reify_ir::Value;
 
 use crate::debug_mode::assert_quiet;
 use crate::scenario_builders::{compiled, in_entry, path};
-use crate::solving::load;
+use crate::solving::{Candidates, load_given};
 
 /// What a fresh host, loaded with `source` and `member_kinds` at `root`,
 /// answers at each of `paths`, asked in that order: with no solve, or,
@@ -24,12 +25,13 @@ pub fn answers(
     solving: Option<&TestCandidates>,
     paths: &[&str],
 ) -> Vec<HostAnswer> {
+    let given = solving.cloned().map(Candidates::Test);
     answers_on(
         host_for(solving),
         source,
         root,
         member_kinds,
-        solving,
+        given.as_ref(),
         paths,
     )
 }
@@ -51,11 +53,11 @@ pub fn answers_on(
     source: &str,
     root: &str,
     member_kinds: &MemberKinds,
-    solving: Option<&TestCandidates>,
+    solving: Option<&Candidates>,
     paths: &[&str],
 ) -> Vec<HostAnswer> {
     let definitions = compiled(source);
-    let loaded = load(
+    let loaded = load_given(
         &mut host,
         &definitions,
         member_kinds,
@@ -83,23 +85,25 @@ pub fn assert_in_both_orders(
     solving: Option<&TestCandidates>,
     expected: &[(&str, HostAnswer)],
 ) {
+    let given = solving.cloned().map(Candidates::Test);
     assert_in_both_orders_on(
         || host_for(solving),
         source,
         root,
         member_kinds,
-        solving,
+        given.as_ref(),
         expected,
     );
 }
 
-/// As [`assert_in_both_orders`], each fresh host built by `host`.
+/// As [`assert_in_both_orders`], each fresh host built by `host`, loaded
+/// with the candidates `solving` gives its solver.
 pub fn assert_in_both_orders_on(
     host: impl Fn() -> Host,
     source: &str,
     root: &str,
     member_kinds: &MemberKinds,
-    solving: Option<&TestCandidates>,
+    solving: Option<&Candidates>,
     expected: &[(&str, HostAnswer)],
 ) {
     let in_order: Vec<&str> = expected.iter().map(|(at, _)| *at).collect();

@@ -122,8 +122,8 @@ pub enum Unbuilt {
     /// listed, an unknown of the declarer.
     Unknown,
     /// The solve's node at `/solves`, whose row of the table of member
-    /// kinds is empty: the solve crate supplies its kind, and leaf ε₂
-    /// (#11840) builds the solve.
+    /// kinds is empty: the solve crate supplies its kind (its solve
+    /// introduced by #11840).
     Solve,
     /// Something a sub's declarer wrote for it that the second output built
     /// no unit for: an argument, or a member or guard written in its
