@@ -119,7 +119,8 @@
         "reify-cli",
         "reify-gui",
         "reify-lsp",
-        "reify-mcp"
+        "reify-mcp",
+        "reify-mesh-worker"
       ]
     },
     {
