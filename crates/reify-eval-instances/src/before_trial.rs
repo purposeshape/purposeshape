@@ -289,11 +289,12 @@ pub(crate) fn below_instance<'a>(steps: impl IntoIterator<Item = &'a Step>) -> R
 #[cfg(test)]
 mod tests {
     use reify_core::{PathName, PathStep};
-    use reify_eval_core::Ref;
+    use reify_eval_core::{Ref, Step};
 
     use std::sync::Arc;
 
     use super::{INSTANCE, OwnProblem, ReadFailed, WRITER};
+    use crate::problem::UnknownSort;
     use crate::problem_node::problem_of;
     use crate::solve_failure::SolveFailure;
     use crate::step_map;
@@ -366,5 +367,46 @@ mod tests {
             })
             .collect();
         assert_eq!(forms, [Some((false, vec!["seed"])), None]);
+    }
+
+    /// A body reads the sort of each of its unknowns from its declared type
+    /// (a sub's argument `auto` from the parameter that receives it): a
+    /// scalar of any dimension is real, an integer, a boolean or an
+    /// enumeration discrete, anything else other. It says which search
+    /// derives a part's candidates, and whether a tie is the default's.
+    #[test]
+    fn an_own_unknown_says_its_sort() {
+        let definitions = compiled(
+            "enum Mode { Fast, Slow }\n\
+             structure def Child { param len : Length = 1mm }\n\
+             structure def S { param a : Length = auto  let r : Real = auto  param n : Int = \
+             auto  param b : Bool = auto  param m : Mode = auto  param s : String = auto  sub \
+             c : Child { len = auto } }\n",
+        );
+        let s = in_entry("S");
+        let table = &definitions.get(&s).expect("S is defined").members;
+        let problem = problem_of(&s, table, None, None).expect("S lists its problem");
+        let own = OwnProblem(Arc::new(problem));
+        let names = ["a", "r", "n", "b", "m", "s"].map(member_step);
+        let sorts: Vec<(Step, UnknownSort)> = own
+            .unknowns()
+            .map(|unknown| (unknown.step(), unknown.sort()))
+            .collect();
+        let steps: Vec<&Step> = sorts.iter().map(|(step, _)| step).collect();
+        assert_eq!(steps[..6], names.iter().collect::<Vec<_>>()[..], "{sorts:?}");
+        let sorts: Vec<UnknownSort> = sorts.into_iter().map(|(_, sort)| sort).collect();
+        assert_eq!(
+            sorts,
+            [
+                UnknownSort::Real,
+                UnknownSort::Real,
+                UnknownSort::Discrete,
+                UnknownSort::Discrete,
+                UnknownSort::Discrete,
+                UnknownSort::Other,
+                // `c`'s `len = auto`, received by a `Length` parameter.
+                UnknownSort::Real,
+            ]
+        );
     }
 }
