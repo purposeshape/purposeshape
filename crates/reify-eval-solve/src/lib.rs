@@ -20,12 +20,14 @@ mod core_seam;
 mod decision;
 pub mod kind_ids;
 mod planning;
-mod reference_candidates;
+pub mod reference_candidates;
 mod report;
 mod solve;
 mod unbuilt_kinds;
 
 use reify_eval_instances::{MemberKinds, Registration};
+
+pub use crate::reference_candidates::ReferenceCandidates;
 
 use crate::decision::DecisionKind;
 use crate::planning::PlanningKind;

@@ -1,3 +1,146 @@
+//! The values the reference tries (docs/prds/solve-on-the-core.md section
+//! 5.5 step 3; decision D8): an entry's candidate lists, one per unknown.
+//!
+//! A list is given at an unknown's path and kept at the step of the path's
+//! last step below its owner, the path without that step: a member for a
+//! named unknown, `/auto[site]` for one with no name of its own, as the
+//! instance crate's `planning_layout::unknown_step` maps it (this crate
+//! never builds a step itself). A solve cannot learn its own path, and the
+//! core shares a node between places whose reads give equal contents, so a
+//! solve asks by step: it is given the values every owner lists at that
+//! step, first-listed first, a value listed again dropped. The reference
+//! tries every combination of its part's lists, so one owner's lists need
+//! not be of one length, as the test solver's tuples must.
+//!
+//! The candidates are a snapshot input, under [`ReferenceCandidates::input`]'s
+//! key, so a solve that reads them is stored under them.
+
+use std::hash::{Hash, Hasher};
+
+use reify_core::InstancePath;
+use reify_eval_core::{Hash128, Input, InputKey, Step};
+use reify_eval_instances::planning_layout::unknown_step;
+use reify_ir::Value;
+
+/// An entry's candidate lists, in the order given.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReferenceCandidates {
+    lists: Vec<Listed>,
+}
+
+/// One list: its unknown's owner, the unknown's step below it, and the
+/// values in order.
+#[derive(Debug, Clone, PartialEq)]
+struct Listed {
+    owner: InstancePath,
+    step: Step,
+    values: Vec<Value>,
+}
+
+/// Why candidate lists are refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// The path's last step is no member and no `/auto[...]`, so it names
+    /// no unknown.
+    NotAnUnknown(InstancePath),
+    ListedTwice(InstancePath),
+}
+
+impl ReferenceCandidates {
+    /// The candidates `lists` give, each a path and its values in order.
+    pub fn new(
+        lists: impl IntoIterator<Item = (InstancePath, Vec<Value>)>,
+    ) -> Result<Self, Refused> {
+        let mut taken: Vec<Listed> = Vec::new();
+        for (path, values) in lists {
+            let Some((owner, step)) = owner_and_step(&path) else {
+                return Err(Refused::NotAnUnknown(path));
+            };
+            if taken
+                .iter()
+                .any(|listed| listed.owner == owner && listed.step == step)
+            {
+                return Err(Refused::ListedTwice(path));
+            }
+            taken.push(Listed {
+                owner,
+                step,
+                values,
+            });
+        }
+        Ok(Self { lists: taken })
+    }
+
+    /// The values listed at `step` below any owner, merged in first-listed
+    /// order, a value equal by content to one before it dropped; none where
+    /// no owner lists `step`.
+    pub(crate) fn values_at(&self, step: &Step) -> Option<Vec<Value>> {
+        let mut found = false;
+        let mut values: Vec<Value> = Vec::new();
+        let mut seen = Vec::new();
+        for listed in self.lists.iter().filter(|listed| listed.step == *step) {
+            found = true;
+            for value in &listed.values {
+                let content = value.content_hash();
+                if !seen.contains(&content) {
+                    seen.push(content);
+                    values.push(value.clone());
+                }
+            }
+        }
+        found.then_some(values)
+    }
+
+    /// The snapshot input the candidates are loaded as.
+    pub fn input(&self) -> (InputKey, Input) {
+        (input_key(), Input::of(self.clone(), self.content()))
+    }
+
+    fn content(&self) -> Hash128 {
+        let mut bytes = Bytes::default();
+        bytes.write_usize(self.lists.len());
+        for listed in &self.lists {
+            listed.owner.hash(&mut bytes);
+            listed.step.hash(&mut bytes);
+            bytes.write_usize(listed.values.len());
+            for value in &listed.values {
+                value.content_hash().hash(&mut bytes);
+            }
+        }
+        Hash128::of_bytes(&bytes.0)
+    }
+}
+
+/// The key the candidates are a snapshot input under.
+pub(crate) fn input_key() -> InputKey {
+    InputKey::named("solve.reference.candidates")
+}
+
+/// The owner of the unknown `path` names, and the unknown's step below it;
+/// none where its last step names no unknown.
+fn owner_and_step(path: &InstancePath) -> Option<(InstancePath, Step)> {
+    let (last, owner) = path.steps().split_last()?;
+    let step = unknown_step(last)?;
+    let owner = InstancePath::from_steps(path.root().clone(), owner.to_vec())
+        .expect("the steps before a path's last are a path");
+    Some((owner, step))
+}
+
+/// The bytes std `Hash` writes, hashed whole by the core's hash.
+#[derive(Default)]
+struct Bytes(Vec<u8>);
+
+impl Hasher for Bytes {
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+
+    fn finish(&self) -> u64 {
+        let bits = Hash128::of_bytes(&self.0).as_u128();
+        u64::try_from(bits & u128::from(u64::MAX)).expect("masked to 64 bits")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use reify_core::{InstancePath, PathName, PathStep};
