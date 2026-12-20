@@ -53,11 +53,10 @@
 # RUN_ALL_SUITES, run once per var, with every other ledger var unset) — but
 # that loop is driven off HOSTILE_LOOP_KEYS, an explicit allow-list literal
 # (grep for `HOSTILE_LOOP_KEYS=` in test_run_all_ambient_isolation.sh) that is
-# a deliberate SUBSET of this
-# ledger. A row here buys ledger-drift coverage only, not automatically a
-# hostile-ambient sub-case: see that file's Coverage-shape note (grep for
-# `Coverage-shape note`) for the canonical rationale — do not re-derive it
-# here.
+# a deliberate SUBSET of this ledger. A row here buys ledger-drift coverage
+# only, not automatically a hostile-ambient sub-case: see that file's
+# Coverage-shape note (grep for `Coverage-shape note`) for the canonical
+# rationale — do not re-derive it here.
 #
 # Format: one row per env var, `<KEY>` or `<KEY> strip`. `#`-comment and
 # blank lines ignored; any other row shape fails the guard.
