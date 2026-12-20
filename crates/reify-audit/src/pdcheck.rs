@@ -29,7 +29,9 @@
 use crate::kind::{Kind, Pattern, PdeliveredCheckKind};
 use crate::model::{GitUnanswered, git_unexamined};
 use crate::task_rows::{DbUse, PathHistory, TaskStatuses, path_present_in_tracked};
-use crate::{EvidenceRef, Finding, GitCommit, GitOps, Severity, TaskMetadata, TrackedFiles};
+use crate::{
+    EvidenceRef, Finding, GitCommit, GitOps, Severity, TaskMetadata, TrackedFiles, pattern_flag,
+};
 use std::collections::{HashMap, HashSet};
 
 /// Wire spelling of the only `kind` this lane reads. `script` and `manual`
@@ -269,7 +271,7 @@ fn resolve_delivered_check_paths(
     out.sort_by_cached_key(|f| (f.subject().sort_key(), check_name_of(f)));
     out.extend(git_unexamined(
         Pattern::PDeliveredCheckPath,
-        "PDCHECK",
+        pattern_flag::PDCHECK,
         &unanswered,
     ));
     out

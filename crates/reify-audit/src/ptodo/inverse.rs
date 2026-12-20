@@ -9,7 +9,7 @@ mod deprecated_dir;
 use crate::kind::{Kind, Pattern, PtodoKind};
 use crate::model::{GitUnanswered, git_unexamined};
 use crate::task_rows::{TaskStatuses, path_present_in_tracked};
-use crate::{EvidenceRef, Finding, Severity, TaskMetadata};
+use crate::{EvidenceRef, Finding, Severity, TaskMetadata, pattern_flag};
 use deprecated_dir::{DeprecatedDir, deprecated_dir_of};
 use std::collections::{HashMap, HashSet};
 
@@ -144,7 +144,11 @@ pub(crate) fn resolve_inverse(
     // Deterministic order: by task, then cited path. Deleted paths are absent
     // from `tracked` so there is no cross-lane sort key collision.
     out.sort_by_cached_key(|f| (f.subject().sort_key(), cited_path(f)));
-    out.extend(git_unexamined(Pattern::PTodo, "PTODO", &unanswered));
+    out.extend(git_unexamined(
+        Pattern::PTodo,
+        pattern_flag::PTODO,
+        &unanswered,
+    ));
 
     out
 }

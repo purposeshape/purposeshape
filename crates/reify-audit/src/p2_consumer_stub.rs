@@ -52,7 +52,9 @@ use crate::ptodo;
 use crate::source_shape::{CfgGate, TEST_OR_TEST_FEATURE};
 use crate::kind::{Kind, Pattern};
 use crate::model::{GitUnanswered, git_unexamined};
-use crate::{AuditContext, EvidenceRef, Finding, GitError, GitOps, Severity, TaskMetadata};
+use crate::{
+    AuditContext, EvidenceRef, Finding, GitError, GitOps, Severity, TaskMetadata, pattern_flag,
+};
 use std::collections::{HashMap, HashSet};
 
 /// Returns `Some(label)` if the line matches any canonical stub-pattern family,
@@ -545,6 +547,10 @@ pub fn check(ctx: &AuditContext) -> Vec<Finding> {
         );
     }
 
-    findings.extend(git_unexamined(Pattern::P2ConsumerStub, "P2", &unanswered));
+    findings.extend(git_unexamined(
+        Pattern::P2ConsumerStub,
+        pattern_flag::P2,
+        &unanswered,
+    ));
     findings
 }
