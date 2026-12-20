@@ -460,6 +460,15 @@ After the `reify-cli` pre-build, the plan writes HEAD to `target/.reify-bin-sha`
 Symbol: `scripts/reify_verify/build.py::CLI_BINARY_STAMP`
 Guard: `tests/infra/test_reify_bin_freshness.sh` (Check 18, the plan ordering); `tests/infra/test_prd_gate_corpus.sh` consumes the stamp
 
+### The tests' mesh worker is pre-built with its faults and named to every test
+
+A plan with a test region builds `reify-mesh-worker` with `--features fault-injection`, in the debug profile, immediately before the region, behind its manifest guard and under the pre-build wall (task 12319). That build writes `target/debug/reify-mesh-worker`. Every nextest pass, debug or release, runs its tests under the generated config's wrapper script, `env REIFY_MESH_WORKER=<that path>`, so a test that spawns a worker finds one that honours injected faults. The worker runs gmsh, which is native, so one debug build serves both passes. When the caller's environment already names a worker, the prebuild is not planned, and the generator passes the caller's value through verbatim. `scripts/gen-nextest-config.sh` writes the variable, not build.py, so confirm-failed re-runs, which call the same generator, see it too. nextest has no per-test env key. A setup script would add an `@setup-script:<name>` testsuite to the JUnit report the gate counts. A wrapper adds nothing to the report.
+
+The worker crate has unit tests only, in its `main.rs`. It has no `tests/` and no `examples/`, because cargo copies a bin to `target/debug/<bin>` whenever it builds that bin in Build mode, which nextest does for a package with integration tests or examples. With either, the nextest build after the prebuild would overwrite the fault-injection worker with a featureless one. Every process-level test of the worker therefore lives in `crates/reify-meshing/tests/` and finds the worker through `REIFY_MESH_WORKER`. In a lane, build it with `cargo build -p reify-mesh-worker --features fault-injection` and export the variable.
+
+Symbol: `scripts/reify_verify/build.py::_mesh_worker_prebuild`, `scripts/gen-nextest-config.sh`
+Guard: `tests/infra/test_verify_plan_model.py` (`TestMeshWorkerPrebuild`, `TestNextestConfigPath`)
+
 ### The run_all envelope carries exactly three tokens, one of them a backstop
 
 The pool step runs `tests/infra/run_all.sh` under one envelope wall with three environment tokens. `REIFY_AUDIT_NO_COLD_BUILD=1` is the backstop: if the pre-build was bypassed, the freshness guard skips rather than cold-building inside the wall. `REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=1` keeps host-exclusive members on their own lane. `REIFY_RUN_ALL_CONTENT_SKIP=1` arms run_all's content-addressed member skip, which run_all applies only for an inbound merge role. Each member is bounded inside the envelope by run_all.sh's own per-member timeout. Stderr is merged into stdout so dark-factory archives it; run_all's classifier markers stay intact, each being one write. The loader scrub stays a leading statement ahead of the `if`, never a fourth token beside these three: `tests/infra/test_run_all_ambient_isolation.sh` derives the injected-variable set from that window (knobs doc § "Loader path").

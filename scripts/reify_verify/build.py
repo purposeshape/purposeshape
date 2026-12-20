@@ -399,6 +399,7 @@ def _assemble(
         infra_suite_active=infra_suite_active,
         git_env_scrub_prefix=_git_env_scrub_prefix(repo_root, planning) if runs_selective else None,
         test_region=region,
+        caller_names_mesh_worker=caller_names_mesh_worker(planning),
     )
     return Plan(
         retry_marker=retry.marker(
@@ -416,6 +417,12 @@ def _assemble(
         environment=decided.step_env.lines,
         steps=build_steps(inputs),
     )
+
+
+def caller_names_mesh_worker(planning: Mapping[str, str]) -> bool:
+    """Whether the caller's environment already names the mesh worker the tests spawn (an empty
+    value names none, as gen-nextest-config.sh reads it)."""
+    return bool(planning.get(MESH_WORKER_ENV))
 
 
 def _has_test_region(families: "Families", decision: ScopeDecision) -> bool:
@@ -678,6 +685,7 @@ class PlanInputs:
     infra_suite_active: bool
     git_env_scrub_prefix: str | None
     test_region: TestRegion | None
+    caller_names_mesh_worker: bool
 
     def __post_init__(self):
         runs = _runs_selective_infra(
@@ -776,6 +784,10 @@ AUDIT_BINARY_MISSING = ArtifactAssertion(
 )
 CLI_BINARY = "target/release/reify"
 CLI_BINARY_STAMP = HeadStamp("target/.reify-bin-sha")
+MESH_WORKER_PACKAGE = "reify-mesh-worker"
+MESH_WORKER_MANIFEST = "crates/reify-mesh-worker/Cargo.toml"
+MESH_WORKER_FEATURES = ("fault-injection",)
+MESH_WORKER_ENV = "REIFY_MESH_WORKER"
 RUN_ALL_POOL_ENV = (
     ("REIFY_AUDIT_NO_COLD_BUILD", "1"),
     ("REIFY_RUN_ALL_EXCLUDE_HOST_INFRA", "1"),
@@ -968,6 +980,22 @@ def _dep_info_check(inputs: PlanInputs) -> tuple[Step, ...]:
     return (_tool(Phase.POSTFLIGHT, DEP_INFO_CHECK, DEP_INFO_CHECK.path),)
 
 
+def _mesh_worker_prebuild(inputs: PlanInputs) -> tuple[Step, ...]:
+    """Builds the worker the tests spawn, with its faults, in the debug profile for every pass."""
+    if inputs.test_region is None or inputs.caller_names_mesh_worker:
+        return ()
+    build = Cargo(
+        "build", Packages((MESH_WORKER_PACKAGE,)), ("--features", ",".join(MESH_WORKER_FEATURES)),
+        inputs.walls.prebuild, inputs.cargo_prio, stderr_to_stdout=True,
+    )
+    return (
+        Step(
+            StepKind.CARGO, Phase.MESH_WORKER_PREBUILD, Guarded("-f", MESH_WORKER_MANIFEST, build), None,
+            MESH_WORKER_MANIFEST,
+        ),
+    )
+
+
 def _test_region(inputs: PlanInputs) -> tuple[Step, ...]:
     """The nextest passes and their semaphore region; PlanInputs holds one exactly when the plan has it."""
     region = inputs.test_region
@@ -995,6 +1023,7 @@ EMITTERS = (
     Emitter("infra pool", (RUN_ALL.path,), _infra_pool),
     Emitter("narrow audit prebuild", (), _narrow_audit_prebuild),
     Emitter("selective infra", (), _selective_infra),
+    Emitter("mesh worker prebuild", (), _mesh_worker_prebuild),
     Emitter("test region", (*testregion.GATE_PATHS, DEP_INFO_CHECK.path, LEXER_MODULE), _test_region),
     Emitter("freshness check", (FRESHNESS_CHECK.path,), _freshness_check),
 )

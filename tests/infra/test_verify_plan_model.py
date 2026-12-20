@@ -170,6 +170,7 @@ def lint_inputs(env) -> build.PlanInputs:
         infra_suite_active=False,
         git_env_scrub_prefix=None,
         test_region=None,
+        caller_names_mesh_worker=False,
     )
 
 
@@ -681,7 +682,7 @@ class TestNextestConfigPath(unittest.TestCase):
         # The copy of .config/nextest.toml and its substitutions are still there.
         default = config["profile"]["default"]
         self.assertEqual(default["test-threads"], 3)
-        self.assertIsInstance(default["test-groups"]["occt"]["max-threads"], int)
+        self.assertIsInstance(config["test-groups"]["occt"]["max-threads"], int)
         self.assertEqual(default["junit"]["path"], "reify-confirm.xml")
 
     def test_a_callers_mesh_worker_is_named_verbatim(self):

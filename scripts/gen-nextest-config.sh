@@ -164,6 +164,22 @@
 #   Tightening escape hatch, on the same 32t workstation:
 #     REIFY_NEXTEST_TEST_THREADS_HARD_CAP=8 -> min(8,32)=8.
 #   Neither nproc nor getconf resolves: ${_nproc:-32} last resort -> 32.
+#
+# The mesh worker (task 12319): every test is run under a nextest WRAPPER
+# script, `env REIFY_MESH_WORKER=<worker>`, so the tests that spawn the gmsh
+# meshing worker find the one verify's prebuild made with `fault-injection`.
+# <worker> is the caller's REIFY_MESH_WORKER when set and not empty, else
+# $REPO_ROOT/target/debug/reify-mesh-worker. nextest has no per-test env key
+# (an `env` in an override is ignored), and a setup script would add an
+# `@setup-script:<name>` testsuite to the JUnit report the gate counts and
+# confirm-failed reads, where a wrapper adds nothing. The filter is `all()`
+# because a package() filter naming a non-member is a hard config error, and
+# this script is copied into scratch repos. Wrapper scripts are experimental,
+# so the generated file opens with `experimental = ["wrapper-scripts"]`: a
+# top-level key must precede every table. A worker path a TOML basic string
+# cannot hold verbatim (a double quote, a backslash, a control character) is
+# refused with exit 64 and nothing on stdout. Guard:
+# tests/infra/test_verify_plan_model.py TestNextestConfigPath.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -368,6 +384,16 @@ case "${REIFY_NEXTEST_CLI_TEST_THREADS:-}" in
         ;;
 esac
 
+# The mesh worker every test is told about (header: "The mesh worker").
+# Resolved and checked before the temp file exists, so a refusal leaves none.
+_mesh_worker="${REIFY_MESH_WORKER:-$REPO_ROOT/target/debug/reify-mesh-worker}"
+case "$_mesh_worker" in
+    (*[\"\\]*|*[[:cntrl:]]*)
+        echo "gen-nextest-config.sh: ERROR — REIFY_MESH_WORKER holds a double quote, a backslash or a control character, which the generated config's TOML string cannot hold verbatim. Refusing to generate a config that would name another worker." >&2
+        exit 64
+        ;;
+esac
+
 # Create a fresh temp file.  Template ends in X's (do NOT combine --suffix with
 # a .toml-terminated template — that form errors on some systems; empirically
 # confirmed during planning that the plain X-terminated template works).
@@ -414,9 +440,10 @@ tmp=$(mktemp "${TMPDIR:-/tmp}/reify-nextest-occt.XXXXXX")
 # runtime, Assertion I in tests/infra/test_nextest_slow_priority.sh rewrites
 # BOTH anchors in ONE generate and checks both landed, converting the silent
 # no-op into a loud CI failure.
+printf 'experimental = ["wrapper-scripts"]\n\n' > "$tmp"
 sed -e "s/^occt = { max-threads = [0-9][0-9]* }$/occt = { max-threads = ${cap} }/" \
     -e "s/^test-threads = \(\"num-cpus\"\|[0-9][0-9]*\)$/test-threads = ${tt}/" \
-    "$REPO_ROOT/.config/nextest.toml" > "$tmp"
+    "$REPO_ROOT/.config/nextest.toml" >> "$tmp"
 
 # JUnit capture, UNCONDITIONAL (task 7423/α, PRD verify-confirm-failed-self-
 # discovery §4.1.1).  nextest 0.9.136 has no --junit CLI flag: JUnit output is
@@ -446,6 +473,12 @@ sed -e "s/^occt = { max-threads = [0-9][0-9]* }$/occt = { max-threads = ${cap} }
 # fused inline into each nextest pass's own PLAN command: each pass must
 # extract its failures before the next pass overwrites the report.
 printf '\n[profile.default.junit]\npath = "reify-confirm.xml"\n' >> "$tmp"
+
+# Every test runs under `env REIFY_MESH_WORKER=<worker>` (header: "The mesh
+# worker"). env execs the test binary, so the test keeps its own pid.
+printf '\n[scripts.wrapper.reify-mesh-worker]\ncommand = ["env", "REIFY_MESH_WORKER=%s"]\n' \
+    "$_mesh_worker" >> "$tmp"
+printf '\n[[profile.default.scripts]]\nfilter = "all()"\nrun-wrapper = "reify-mesh-worker"\n' >> "$tmp"
 
 # Stdout contract: ONLY the path.
 printf '%s\n' "$tmp"
