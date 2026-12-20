@@ -1383,3 +1383,25 @@ fn a_probe_told_twice_on_one_snapshot_is_compared_once_and_on_two_snapshots_on_e
         );
     }
 }
+
+/// G0 at seed 215 of REIFY_EVAL_CORE_SEQUENCES=256, shrunk. A toy shape
+/// whose "side" reads absent answers absent. The store keeps that result
+/// while the snapshot's index entry answered from its key is open (contract
+/// 5.5; since #11996 by key), but it holds no box, and the kernel census
+/// counted it as one. At seed 215 itself, an edit had removed the shape's
+/// side input.
+#[rustfmt::skip]
+#[test]
+fn g0_case_from_seed_215() {
+    let case = Case {
+        inputs: inputs([
+            (root("r0"), declaration(scope("s7"))),
+            (named("s7"), members([(step("m0"), decl(ToyKind::Shape(Claim::Deterministic), []))])),
+        ]),
+        events: vec![
+            HostEvent::Evaluate { on: 0, paths: vec![path("r0", [step("m0")])], budget: None, then: Then::End },
+            HostEvent::Trim,
+        ],
+    };
+    if let Err(mismatch) = check(&case, &toy_core) { panic!("{mismatch}") }
+}
