@@ -656,10 +656,11 @@ pub(crate) fn execute(
             rotation,
             translation,
         } => {
-            // Unit-quaternion enforcement lives in the C++ helper
-            // `build_trsf`, whose error is already "quaternion"-tagged.
             validate_finite(rotation, "apply_transform rotation")?;
             validate_finite(translation, "apply_transform translation")?;
+            // The Rust check is the gate, with the text every kernel shares;
+            // the C++ helper `build_trsf` keeps its own check as the floor.
+            reify_core::vecmath::check_unit_quaternion(*rotation)?;
             let t = Transform3 {
                 qw: rotation[0],
                 qx: rotation[1],

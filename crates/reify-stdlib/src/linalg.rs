@@ -1,4 +1,5 @@
 use reify_core::DimensionVector;
+use reify_core::vecmath::cross3;
 use reify_ir::Value;
 
 use crate::helpers::{binary, complex_abs, sanitize_value, tensor_components_f64, unary};
@@ -151,10 +152,6 @@ fn direction_pair(a: &Value, b: &Value) -> Option<([f64; 3], [f64; 3])> {
         (Value::Direction(a), Value::Direction(b)) => Some((a.components(), b.components())),
         _ => None,
     }
-}
-
-fn cross3([a0, a1, a2]: [f64; 3], [b0, b1, b2]: [f64; 3]) -> [f64; 3] {
-    [a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0]
 }
 
 #[cfg(test)]

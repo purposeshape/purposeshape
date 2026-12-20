@@ -61,6 +61,7 @@
 use std::collections::HashMap;
 
 use reify_builtins::RelationKind;
+use reify_core::vecmath::{add3, cross3, dot3, norm3, quat_conj, quat_mul, scale3, sub3};
 use reify_core::{Diagnostic, DimensionVector, ValueCellId};
 use reify_ir::{
     DirectionFault, ResidualSource, SolveFailureCause, SolveResult, UnitVec3, Value,
@@ -1658,53 +1659,7 @@ fn quat_of(v: &Value) -> Option<[f64; 4]> {
     }
 }
 
-/// The Hamilton product `a ⊗ b` of two quaternions `[w, x, y, z]` (rotation compose:
-/// `a ⊗ b` applies `b` then `a`).
-fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
-    let [aw, ax, ay, az] = a;
-    let [bw, bx, by, bz] = b;
-    [
-        aw * bw - ax * bx - ay * by - az * bz,
-        aw * bx + ax * bw + ay * bz - az * by,
-        aw * by - ax * bz + ay * bw + az * bx,
-        aw * bz + ax * by - ay * bx + az * bw,
-    ]
-}
-
-/// The conjugate `[w, −x, −y, −z]` — the inverse of a UNIT quaternion.
-fn quat_conj(q: [f64; 4]) -> [f64; 4] {
-    [q[0], -q[1], -q[2], -q[3]]
-}
-
 // ── Small vec math ───────────────────────────────────────────────────────────
-
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn add3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-
-fn scale3(a: [f64; 3], s: f64) -> [f64; 3] {
-    [a[0] * s, a[1] * s, a[2] * s]
-}
-
-fn norm3(a: [f64; 3]) -> f64 {
-    dot3(a, a).sqrt()
-}
 
 /// An orthonormal pair spanning the plane perpendicular to unit-ish vector `n`.
 /// Picks the world axis least aligned with `n` to avoid a degenerate cross.
