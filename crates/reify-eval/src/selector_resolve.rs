@@ -525,37 +525,23 @@ pub fn resolve_against_face_normals(
     })
 }
 
-// ── First-leaf classification for the fail-closed gate (task #4812) ──────────
+// ── Per-leaf classification for the fail-closed gate (task #4812, #12409) ─────
 
-/// Map a selector's first-leaf intent to the [`reify_ir::QueryCapability`]
-/// the fail-closed gate needs (task #4812, P0β).
+/// Map one leaf query to the [`reify_ir::QueryCapability`] the fail-closed gate
+/// needs (task #4812, P0β).
 ///
-/// Walks to the first `Leaf` (left-most, mirroring `first_leaf_target`) and
-/// classifies by `LeafQuery`:
 /// - `Named(_)` → `None` (un-gated; PRD §7 forbids P0β from touching task 3523's substrate).
-/// - `ByRole(_)` → `Some(BRepOnly)` (construction-history-dependent; fails closed on Mesh
-///   until task 4262 writes the Manifold attribute table).
+/// - `ByRole(_)`, `CreatedByFeature(_)`, `SplitByFeature(_)` → `Some(BRepOnly)`
+///   (construction-history-dependent; fails closed on Mesh until task 4262 writes the
+///   Manifold attribute table).
 /// - All geometric-predicate/bulk variants → `Some(BRepAndMesh)` (resolves on BRep and Mesh,
 ///   fails closed on Sdf/Voxel/VolumeMesh).
 ///
-/// The match is EXHAUSTIVE (no `_` wildcard) so a future `LeafQuery` variant is a compile error.
-pub(crate) fn region_query_capability(
-    sv: &reify_ir::value::SelectorValue,
-) -> Option<reify_ir::QueryCapability> {
-    use reify_ir::value::{LeafQuery, SelectorNode};
+/// The match is EXHAUSTIVE (no `_` wildcard) so a future `LeafQuery` variant is a
+/// compile error.
+pub(crate) fn region_query_capability(query: &LeafQuery) -> Option<reify_ir::QueryCapability> {
     use reify_ir::QueryCapability;
 
-    fn first_leaf_query(node: &SelectorNode) -> Option<&LeafQuery> {
-        match node {
-            SelectorNode::Leaf { query, .. } => Some(query),
-            SelectorNode::Union(children) | SelectorNode::Intersect(children) => {
-                children.first().and_then(|c| first_leaf_query(&c.node))
-            }
-            SelectorNode::Difference(a, _) => first_leaf_query(&a.node),
-        }
-    }
-
-    let query = first_leaf_query(&sv.node)?;
     match query {
         LeafQuery::Named(_) => None,
         LeafQuery::ByRole(_) => Some(QueryCapability::BRepOnly),
@@ -581,33 +567,13 @@ pub(crate) fn region_query_capability(
     }
 }
 
-/// Derive a representative `.ri`-style helper name from a selector's first
-/// leaf for use in gate diagnostic messages (task #4812, P0β).
+/// A representative `.ri`-style helper name for one leaf, for gate diagnostic
+/// messages (task #4812, P0β).
 ///
-/// The name is human-readable but not prose-tested — the gate tests assert on
-/// `DiagnosticCode::QueryNotSupportedOnRepr`, not the message text.
-pub(crate) fn region_selector_display_name(sv: &reify_ir::value::SelectorValue) -> String {
-    use reify_core::ty::SelectorKind;
-    use reify_ir::value::{LeafQuery, SelectorNode};
-
-    fn first_leaf_with_kind(
-        kind: SelectorKind,
-        node: &SelectorNode,
-    ) -> Option<(SelectorKind, &LeafQuery)> {
-        match node {
-            SelectorNode::Leaf { query, .. } => Some((kind, query)),
-            SelectorNode::Union(children) | SelectorNode::Intersect(children) => children
-                .first()
-                .and_then(|c| first_leaf_with_kind(c.kind, &c.node)),
-            SelectorNode::Difference(a, _) => first_leaf_with_kind(a.kind, &a.node),
-        }
-    }
-
-    let (kind, query) = match first_leaf_with_kind(sv.kind, &sv.node) {
-        Some(pair) => pair,
-        None => return "selector".to_string(),
-    };
-
+/// The name is user-visible diagnostic content: it tells the user which leaf
+/// the repr gate refused, and the selector_resolve and realized_world gate
+/// tests pin it.
+pub(crate) fn leaf_display_name(kind: SelectorKind, query: &LeafQuery) -> String {
     let kind_str = match kind {
         SelectorKind::Face => "faces",
         SelectorKind::Edge => "edges",
@@ -636,17 +602,14 @@ pub(crate) fn region_selector_display_name(sv: &reify_ir::value::SelectorValue) 
         LeafQuery::ByExtremalCentroid { .. } => format!("{kind_str}_extremal_centroid"),
         LeafQuery::ByRole(role) => format!("{kind_str}_by_role({role:?})"),
         LeafQuery::Named(label) => format!("named({label:?})"),
-        // Task 4831 (P3β): fixed display names (not FeatureId-parametric —
-        // the gate tests assert on DiagnosticCode, not message text, per this
-        // fn's doc-comment above). Deliberate asymmetry (reviewer suggestion,
-        // amendment pass): the resolve-time empty→Undef warning in
+        // Task 4831 (P3β): fixed display names, not FeatureId-parametric.
+        // Deliberate asymmetry: the resolve-time empty→Undef warning in
         // `geometry_ops::resolve_selector_to_list` DOES embed the concrete
         // `FeatureId` in its message, because that warning fires once for a
         // specific query and the id is the whole diagnostic payload; this
         // gate-diagnostic name instead identifies the *query shape* (like
         // every other arm above) for the P0β capability gate, which is
-        // per-repr rather than per-feature. Not worth unifying since neither
-        // caller prose-tests the string.
+        // per-repr rather than per-feature.
         LeafQuery::CreatedByFeature(_) => format!("{kind_str}_created_by_feature"),
         LeafQuery::SplitByFeature(_) => format!("{kind_str}_split_by_feature"),
     }
