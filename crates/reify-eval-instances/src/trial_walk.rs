@@ -110,7 +110,7 @@ impl<'a> Trial<'a> {
     ///
     /// If an unknown is supposed twice, naming it; or if a decided value is
     /// undefined, which [`crate::Decided::new`] already refuses.
-    // G-allow: a solve's body opens each of its trials with it (reify-eval-solve, #11840)
+    // G-allow: a solve's body opens each of its trials with it (reify-eval-solve)
     pub fn supposing<'p>(
         cx: &'a Cx,
         own: impl IntoIterator<Item = (OwnUnknown<'p>, Supposed)>,
@@ -193,13 +193,13 @@ pub struct Gap {
 
 impl Gap {
     /// What the verdict itself read that was undefined.
-    // G-allow: a solve's acceptance reads a gap through it (ε₂ #11840)
+    // G-allow: a solve's acceptance reads a gap through it
     pub fn first_hop(&self) -> &[PlaceName] {
         &self.first_hop
     }
 
     /// Where the gap starts.
-    // G-allow: a solve's acceptance asks whether its part can affect each (ε₂ #11840)
+    // G-allow: a solve's acceptance asks whether its part can affect each
     pub fn starts(&self) -> &[PlaceName] {
         &self.starts
     }
@@ -267,7 +267,7 @@ impl FailedSeen {
     /// Where the failure starts: a node below the owner; outside it, a name
     /// of its writer; or, where a ref could not be placed, an unresolved
     /// start at the node that read it, never dropped.
-    // G-allow: a solve's acceptance asks whether its part can affect each (ε₂ #11840)
+    // G-allow: a solve's acceptance asks whether its part can affect each
     pub fn starts(&self) -> &[PlaceName] {
         &self.starts
     }
@@ -275,7 +275,7 @@ impl FailedSeen {
     /// The failure a solve described where it starts, which shows nothing
     /// of a trial (C4); none for the cycle ([`FailedSeen::is_cycle`]) and
     /// every other failure.
-    // G-allow: a solve's acceptance tells an inner solve's own failure by it (ε₂ #11840)
+    // G-allow: a solve's acceptance tells an inner solve's own failure by it
     pub fn solves_own(&self) -> Option<SolveFailure> {
         match &self.own {
             Some(OwnFailure::Solve(failure)) => Some(failure.clone()),
@@ -284,7 +284,7 @@ impl FailedSeen {
     }
 
     /// Whether the failure where it starts is the core's cycle.
-    // G-allow: a solve's acceptance tells a cycle by it (ε₂ #11840)
+    // G-allow: a solve's acceptance tells a cycle by it
     pub fn is_cycle(&self) -> bool {
         self.own == Some(OwnFailure::Cycle)
     }
@@ -292,7 +292,7 @@ impl FailedSeen {
     /// Whether the failure where it starts is a limit of the core's
     /// settings (depth or children), which a candidate that reaches it is
     /// turned down for (specification 2.1).
-    // G-allow: a solve's acceptance turns a candidate down by it (ε₂ #11840)
+    // G-allow: a solve's acceptance turns a candidate down by it
     pub fn is_limit(&self) -> bool {
         self.limit
     }
@@ -339,7 +339,7 @@ pub struct Asks {
 
 impl Asks {
     /// Nothing beside the verdicts and structure.
-    // G-allow: a solve's walk that reads no measure and no term asks it (ε₂ #11840)
+    // G-allow: a solve's walk that reads no measure and no term asks it
     pub const NOTHING: Asks = Asks {
         measures: false,
         terms: false,
@@ -439,13 +439,13 @@ impl EnteredProblem {
 
 impl Walked {
     /// Every read, in the order made.
-    // G-allow: a solve's body judges a trial by them (reify-eval-solve, #11840)
+    // G-allow: a solve's body judges a trial by them (reify-eval-solve)
     pub fn readings(&self) -> &[Reading] {
         &self.readings
     }
 
     /// Whether `stop_at` stopped the walk.
-    // G-allow: a solve's body judges a trial by it (reify-eval-solve, #11840)
+    // G-allow: a solve's body judges a trial by it (reify-eval-solve)
     pub fn stopped(&self) -> bool {
         self.stopped
     }
@@ -453,7 +453,7 @@ impl Walked {
     /// Each term cell a walk of a part asked for terms read, at each
     /// instance it entered, in the order read: the terms the part uses
     /// there ([`Asks::terms`]).
-    // G-allow: a solve compares its candidates by them (ε₂ #11840)
+    // G-allow: a solve compares its candidates by them
     pub fn terms(&self) -> &[TermSeen] {
         &self.terms
     }
@@ -471,7 +471,7 @@ impl Walked {
     /// it or the place could not be placed, for where it cannot tell, an
     /// unknown can affect; only those are recorded ([`Walked::unlisted`]).
     /// After [`walk`], which walks no part, it is false.
-    // G-allow: a solve's acceptance asks it of each gap's start (ε₂ #11840)
+    // G-allow: a solve's acceptance asks it of each gap's start
     pub fn part_can_affect(&self, place: &PlaceName) -> bool {
         match self.affects(place) {
             Answer::Yes | Answer::Unlisted | Answer::Unentered => true,
@@ -487,7 +487,7 @@ impl Walked {
     /// answers it true without listing it, whether `stop_at` stopped the
     /// walk first or that instance's problem gave no value through the
     /// trial.
-    // G-allow: a solve's tests require it empty, naming each place (ε₂ #11840)
+    // G-allow: a solve's tests require it empty, naming each place
     pub fn unlisted(&self) -> &[PlaceName] {
         &self.unlisted
     }
@@ -635,7 +635,7 @@ pub enum DecisionSeen {
 /// The walk of the owner, whose problem is `owner`, and of every instance
 /// found below it, through `trial`, until `stop_at` says to stop at a
 /// reading it was just shown.
-// G-allow: a solve's body judges each trial through it (reify-eval-solve, #11840)
+// G-allow: a solve's body judges each trial through it (reify-eval-solve)
 pub async fn walk(
     trial: &Trial<'_>,
     owner: &OwnProblem,
@@ -655,7 +655,7 @@ pub async fn walk(
 /// not readings: none is recorded or shown to `stop_at`, and whether it
 /// depended on the trial is not reported. What `asks` asks is read beside
 /// them ([`Asks`]).
-// G-allow: a solve's body judges each trial of a part through it (reify-eval-solve, #11840)
+// G-allow: a solve's body judges each trial of a part through it (reify-eval-solve)
 pub async fn walk_part(
     trial: &Trial<'_>,
     owner: &OwnProblem,
@@ -674,7 +674,7 @@ pub async fn walk_part(
 /// The decision of each unknown of each instance `walked` visited below
 /// the owner, read through `trial` at `<instance>/solves/<unknown step>`,
 /// in the order the walk visited them and each problem lists them.
-// G-allow: a solve's body tells an inner "none found" from an inner "no value fits" through it (reify-eval-solve, #11840)
+// G-allow: a solve's body tells an inner "none found" from an inner "no value fits" through it (reify-eval-solve)
 pub async fn inner_decisions(trial: &Trial<'_>, walked: &Walked) -> Vec<InnerDecision> {
     let mut decisions = Vec::new();
     let below = walked.entered.iter().filter(|entered| !entered.at.is_empty());

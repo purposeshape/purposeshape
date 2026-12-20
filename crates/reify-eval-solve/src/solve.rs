@@ -23,10 +23,10 @@
 
 use std::marker::PhantomData;
 
+use reify_core::PathStep;
 use reify_eval_core::{Binding, Cx, Declaration, Hash128, Input, Kind, KindId, Produced, Ref};
 use reify_eval_instances::before_trial::{self, INSTANCE, OwnProblem, OwnUnknown, WRITER};
 use reify_eval_instances::{ConstraintName, Decision, Group, SolveResult, UnknownName};
-use reify_core::PathStep;
 use reify_ir::Value;
 
 use crate::acceptance::{self, Judgement};
@@ -126,7 +126,10 @@ async fn solved<S: Search>(cx: &Cx) -> Result<SolveResult, Produced<SolveResult>
         .iter()
         .filter(|unknown| {
             before.own.contains(unknown)
-                || before.undetermined.iter().any(|(named, _)| named == *unknown)
+                || before
+                    .undetermined
+                    .iter()
+                    .any(|(named, _)| named == *unknown)
         })
         .cloned()
         .collect();
@@ -141,7 +144,10 @@ async fn solved<S: Search>(cx: &Cx) -> Result<SolveResult, Produced<SolveResult>
             .map(|name| trials::own_unknown(&problem, name))
             .collect();
         let mut outcome = PartOutcome {
-            unknowns: own.iter().map(|unknown| (unknown.name(), unknown.sort())).collect(),
+            unknowns: own
+                .iter()
+                .map(|unknown| (unknown.name(), unknown.sort()))
+                .collect(),
             fitting: Vec::new(),
             turned_down: Vec::new(),
             inner: None,
@@ -225,15 +231,16 @@ enum Link {
 fn links(problem: &OwnProblem, own: &[UnknownName]) -> Vec<(Link, Vec<UnknownName>)> {
     let relation = problem.relation();
     let mut links: Vec<(Link, Vec<UnknownName>)> = Vec::new();
-    let mut tie = |link: Link, unknown: &UnknownName| {
-        match links.iter_mut().find(|(listed, _)| *listed == link) {
-            Some((_, tied)) => {
-                if !tied.contains(unknown) {
-                    tied.push(unknown.clone());
-                }
+    let mut tie = |link: Link, unknown: &UnknownName| match links
+        .iter_mut()
+        .find(|(listed, _)| *listed == link)
+    {
+        Some((_, tied)) => {
+            if !tied.contains(unknown) {
+                tied.push(unknown.clone());
             }
-            None => links.push((link, vec![unknown.clone()])),
         }
+        None => links.push((link, vec![unknown.clone()])),
     };
     for unknown in own {
         let Some(reach) = relation.of_unknown(unknown) else {
@@ -248,7 +255,12 @@ fn links(problem: &OwnProblem, own: &[UnknownName]) -> Vec<(Link, Vec<UnknownNam
     }
     for (objective, relation) in relation.objectives.iter().enumerate() {
         for (term, affected) in relation.terms.iter().enumerate() {
-            for unknown in affected.affected_by.unknowns.iter().filter(|u| own.contains(u)) {
+            for unknown in affected
+                .affected_by
+                .unknowns
+                .iter()
+                .filter(|u| own.contains(u))
+            {
                 tie(Link::Term { objective, term }, unknown);
             }
         }

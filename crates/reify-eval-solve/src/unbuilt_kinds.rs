@@ -186,7 +186,11 @@ mod tests {
     fn a_part_with_an_unlisted_unknown_names_the_search_that_would_derive_its_candidates() {
         for (part, kind, task) in [
             (&[UNLISTED_REAL][..], UnbuiltSolve::RealSearch, 11848),
-            (&[LISTED_REAL, UNLISTED_REAL], UnbuiltSolve::RealSearch, 11848),
+            (
+                &[LISTED_REAL, UNLISTED_REAL],
+                UnbuiltSolve::RealSearch,
+                11848,
+            ),
             (&[UNLISTED_DISCRETE], UnbuiltSolve::DiscreteSearch, 11847),
             (&[UNLISTED_OTHER], UnbuiltSolve::DiscreteSearch, 11847),
             (
@@ -221,7 +225,11 @@ mod tests {
             &[UNLISTED_REAL, UNLISTED_DISCRETE_WITH_OBJECTIVE],
         ] {
             let kind = unbuilt_part(part);
-            assert_eq!(kind, Some(UnbuiltSolve::WrittenObjectiveOrDefault), "{part:?}");
+            assert_eq!(
+                kind,
+                Some(UnbuiltSolve::WrittenObjectiveOrDefault),
+                "{part:?}"
+            );
             assert_eq!(kind.map(UnbuiltSolve::task), Some(11842));
         }
     }

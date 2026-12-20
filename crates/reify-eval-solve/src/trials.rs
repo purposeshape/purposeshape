@@ -114,7 +114,11 @@ mod tests {
     #[test]
     fn every_present_unknown_of_the_group_is_supposed_once_the_part_s_at_the_candidate() {
         assert_eq!(
-            supposed(&["a", "b", "c"], &["c", "a"], &[Value::Int(3), Value::Int(1)]),
+            supposed(
+                &["a", "b", "c"],
+                &["c", "a"],
+                &[Value::Int(3), Value::Int(1)]
+            ),
             vec![
                 ("a", decided(1)),
                 ("b", Supposed::NotAssigned),

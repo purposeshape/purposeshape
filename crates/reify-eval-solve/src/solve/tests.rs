@@ -284,8 +284,20 @@ fn a_gap_the_part_can_affect_turns_down_and_one_it_cannot_is_left_out() {
     for (source, root, unknown, list, expected) in [
         (MAKES_GAP, "M", "n", ints(&[1, 2, 3]), Value::Int(3)),
         (MAKES_GAP, "S", "n", ints(&[1, 2, 3]), Value::Int(3)),
-        (THROUGH_LET, "LetForm", "n", ints(&[1, 2, 3, 4]), Value::Int(4)),
-        (THROUGH_LET, "InlineForm", "n", ints(&[1, 2, 3, 4]), Value::Int(4)),
+        (
+            THROUGH_LET,
+            "LetForm",
+            "n",
+            ints(&[1, 2, 3, 4]),
+            Value::Int(4),
+        ),
+        (
+            THROUGH_LET,
+            "InlineForm",
+            "n",
+            ints(&[1, 2, 3, 4]),
+            Value::Int(4),
+        ),
         (THROUGH_LET, "BracketLet", "t", mms(&[4.0, 5.0]), mm(5.0)),
         (THROUGH_LET, "BracketInline", "t", mms(&[4.0, 5.0]), mm(5.0)),
     ] {

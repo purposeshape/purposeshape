@@ -723,7 +723,10 @@ mod tests {
             ),
             None
         );
-        for missed in [UnbuiltSolve::RealSearch, UnbuiltSolve::PresenceAffectedInGroup] {
+        for missed in [
+            UnbuiltSolve::RealSearch,
+            UnbuiltSolve::PresenceAffectedInGroup,
+        ] {
             assert!(
                 mismatch(&structure, &not_built_yet(missed)).is_some(),
                 "the row is not met by {missed:?}"

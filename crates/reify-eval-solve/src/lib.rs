@@ -12,9 +12,10 @@
 //! every instance's `solves`, which answers its unknowns' groups and
 //! declares, for each group, its solve and report node, and for each
 //! unknown its decision node; the solve, which answers "not built yet" for
-//! its group's kind of problem, or for the solve itself, naming leaf ε₂
-//! (#11840); the decision node, which passes its solve's decision on, or
-//! its failure; and the report node.
+//! a kind of problem not built yet, naming the leaf that builds it, and
+//! otherwise runs its body with the reference over the listed candidates
+//! (introduced by #11840, PRD 5.5); the decision node, which passes its
+//! solve's decision on, or its failure; and the report node.
 
 mod acceptance;
 mod answers;
@@ -42,8 +43,8 @@ pub use crate::reference_candidates::ReferenceCandidates;
 
 use crate::decision::DecisionKind;
 use crate::planning::PlanningKind;
-use crate::report::ReportKind;
 use crate::reference::Reference;
+use crate::report::ReportKind;
 use crate::search::Search;
 use crate::solve::SolveKind;
 

@@ -237,16 +237,22 @@ mod tests {
     fn only_an_eq_reached_through_and_alone_is_compared() {
         let missed = || eq(near_20mm(0.5), mm(20.0));
         let bound = || compared(Comparing::Le, mm(1.0), mm(20.0));
-        assert_eq!(of(&[and(bound(), and(missed(), bound()))]).misses().len(), 1);
+        assert_eq!(
+            of(&[and(bound(), and(missed(), bound()))]).misses().len(),
+            1
+        );
         for unreached in [
             MeasureTree::Or(Box::new(missed()), Box::new(bound())),
             MeasureTree::Not(Box::new(compared(Comparing::Eq, mm(1.0), mm(2.0)))),
             MeasureTree::Implies(Box::new(bound()), Box::new(missed())),
-            and(bound(), MeasureTree::Or(Box::new(bound()), Box::new(missed()))),
+            and(
+                bound(),
+                MeasureTree::Or(Box::new(bound()), Box::new(missed())),
+            ),
             compared(Comparing::Ne, mm(1.0), mm(2.0)),
             bound(),
         ] {
-            assert_eq!(of(&[unreached.clone()]), of(&[]), "{unreached:?}");
+            assert_eq!(of(std::slice::from_ref(&unreached)), of(&[]), "{unreached:?}");
         }
     }
 }

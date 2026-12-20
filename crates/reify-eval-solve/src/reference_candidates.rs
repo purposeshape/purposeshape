@@ -183,12 +183,11 @@ mod tests {
     /// gives it values: first-listed first, a value listed again dropped.
     #[test]
     fn every_owner_listing_a_step_is_merged_in_first_listed_order_without_repeats() {
-        let candidates = taken(&[
-            ("A.s.p", &[3, 1]),
-            ("A.t.p", &[1, 5]),
-            ("B.p", &[5, 7, 3]),
-        ]);
-        assert_eq!(candidates.values_at(&member("p")), Some(ints(&[3, 1, 5, 7])));
+        let candidates = taken(&[("A.s.p", &[3, 1]), ("A.t.p", &[1, 5]), ("B.p", &[5, 7, 3])]);
+        assert_eq!(
+            candidates.values_at(&member("p")),
+            Some(ints(&[3, 1, 5, 7]))
+        );
     }
 
     /// Lists of unequal lengths are taken: the reference tries every

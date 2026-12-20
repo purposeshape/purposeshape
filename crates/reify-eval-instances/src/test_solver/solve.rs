@@ -30,8 +30,8 @@
 //! an unknown whose own presence is determined but which a sibling's
 //! undetermined presence leaves undecided. The test solver gives such an
 //! unknown the first undetermined guard its problem lists, which is not
-//! its own. How the reference answers it is leaf ε₂'s (#11840, the
-//! specification's 2.3), and leaf ε₃ (#11841) deletes this solver.
+//! its own. The reference answers it by the specification's 2.3
+//! (introduced by #11840), and leaf ε₃ (#11841) deletes this solver.
 
 use reify_eval_core::{Binding, Cx, Declaration, Hash128, Input, Kind, KindId, Produced, Step};
 

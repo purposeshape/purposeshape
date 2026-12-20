@@ -62,9 +62,13 @@ pub(crate) async fn judge(
         measures: true,
         terms: false,
     };
-    let walked = trial_walk::walk_part(trial, problem, part, asks, |reading| {
-        matches!(reading, Reading::Verdict(verdict) if verdict.seen == Seen::Violated)
-    })
+    let walked = trial_walk::walk_part(
+        trial,
+        problem,
+        part,
+        asks,
+        |reading| matches!(reading, Reading::Verdict(verdict) if verdict.seen == Seen::Violated),
+    )
     .await;
     let mut judged = Judged::default();
     let mut inner: Option<Vec<InnerDecision>> = None;
@@ -110,7 +114,8 @@ pub(crate) async fn judge(
                 }
             },
             Reading::Structure(read) => {
-                if read.depended && matches!(read.fate, Fate::Failed | Fate::PresenceUndetermined(_))
+                if read.depended
+                    && matches!(read.fate, Fate::Failed | Fate::PresenceUndetermined(_))
                 {
                     judged.turned_down_unnamed = true;
                 }

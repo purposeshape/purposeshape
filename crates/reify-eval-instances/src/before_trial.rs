@@ -74,7 +74,7 @@ impl ReadFailed {
     }
 
     /// The ref of what failed.
-    // G-allow: a solve's body turns it into its answer in its own core_seam (reify-eval-solve, #11840)
+    // G-allow: a solve's body turns it into its answer in its own core_seam (reify-eval-solve)
     pub fn at(&self) -> &Ref {
         &self.at
     }
@@ -84,7 +84,7 @@ impl ReadFailed {
     /// argument's cell, or a guard's. None where no typed step names it,
     /// the instance's own problem or a name read at its writer; the body
     /// then answers the core's blocked-by at [`ReadFailed::at`].
-    // G-allow: a solve's body answers "blocked" with it (reify-eval-solve, #11840)
+    // G-allow: a solve's body answers "blocked" with it (reify-eval-solve)
     pub fn blocked(&self) -> Option<SolveFailure> {
         self.below.clone().map(|by| SolveFailure::Blocked { by })
     }
@@ -96,7 +96,7 @@ pub struct OwnProblem(Arc<Problem>);
 
 impl OwnProblem {
     /// Its unknowns, in its problem's order.
-    // G-allow: a solve's body reads its unknowns through it (reify-eval-solve, #11840)
+    // G-allow: a solve's body reads its unknowns through it (reify-eval-solve)
     pub fn unknowns(&self) -> impl Iterator<Item = OwnUnknown<'_>> {
         let relation = &self.0.relation;
         self.0
@@ -108,7 +108,7 @@ impl OwnProblem {
     /// What its unknowns and inputs can affect (PRD 5.3): the constraints
     /// that count for each, the terms of its objectives and what reads each
     /// directly, and what its written arguments read.
-    // G-allow: the planning node of reify-eval-solve reads its groups from it, acceptance reads it (ε₂ #11840), a part's formulas (κ₁ #11846), the default (η #11843), the reports on an objective (ψ₅ #12089)
+    // G-allow: the planning node of reify-eval-solve reads its groups from it, acceptance reads it, a part's formulas (κ₁ #11846), the default (η #11843), the reports on an objective (ψ₅ #12089)
     pub fn relation(&self) -> &ProblemRelation {
         &self.0.relation
     }
@@ -122,7 +122,7 @@ impl OwnProblem {
     /// writer's cells is the writer's, which the problem cannot tell, and
     /// where the source cannot tell, it counts (specification 1,
     /// "Counts"); in the relation's order.
-    // G-allow: reify-eval-solve's before_first_trial reads what a group is given by it (ε₂ #11840)
+    // G-allow: reify-eval-solve's before_first_trial reads what a group is given by it
     pub fn inputs_given_to(&self, unknowns: &[UnknownName]) -> Vec<Input> {
         let reaches: Vec<&Reach> = unknowns
             .iter()
@@ -170,7 +170,7 @@ impl OwnProblem {
     /// second output records. A link whose guards an unknown of the group
     /// can affect, or whose guards' sources are not recorded, ties, and is
     /// not read.
-    // G-allow: reify-eval-solve's before_first_trial splits a group into parts by it (ε₂ #11840)
+    // G-allow: reify-eval-solve's before_first_trial splits a group into parts by it
     pub fn links_read_before_trial(&self, unknowns: &[UnknownName]) -> Vec<LinkRead> {
         let counts = |constraint: &ConstraintName| {
             unknowns.iter().any(|unknown| {
@@ -212,13 +212,13 @@ pub struct LinkRead {
 
 impl LinkRead {
     /// The constraint, below the owner.
-    // G-allow: reify-eval-solve's parts name a link by it (ε₂ #11840)
+    // G-allow: reify-eval-solve's parts name a link by it
     pub fn constraint(&self) -> &ConstraintName {
         &self.constraint
     }
 
     /// Its guard cells below the owner, outermost first.
-    // G-allow: reify-eval-solve's before_first_trial names what it read (ε₂ #11840)
+    // G-allow: reify-eval-solve's before_first_trial names what it read
     pub fn guards(&self) -> Vec<GuardName> {
         self.guards
             .iter()
@@ -249,13 +249,13 @@ pub struct OwnUnknown<'p> {
 impl<'p> OwnUnknown<'p> {
     /// Its step below its instance, which is also its decision node's step
     /// below the instance's `solves`.
-    // G-allow: a solve's body declares its decision nodes at it (reify-eval-solve, #11840)
+    // G-allow: a solve's body declares its decision nodes at it (reify-eval-solve)
     pub fn step(&self) -> Step {
         self.unknown.step()
     }
 
     /// Its name below the owner.
-    // G-allow: a solve's body names an unknown in its reasons with it (reify-eval-solve, #11840)
+    // G-allow: a solve's body names an unknown in its reasons with it (reify-eval-solve)
     pub fn name(&self) -> UnknownName {
         self.unknown.name()
     }
@@ -269,14 +269,14 @@ impl<'p> OwnUnknown<'p> {
 
     /// What it is solved as, from its declared type: a sub's argument
     /// `auto` by the parameter that receives it, a placement other.
-    // G-allow: reify-eval-solve's answers say by it which search derives a part's candidates and when the default would choose (ε₂ #11840)
+    // G-allow: reify-eval-solve's answers say by it which search derives a part's candidates and when the default would choose
     pub fn sort(&self) -> UnknownSort {
         self.unknown.sort
     }
 
     /// What it can affect: the constraints that count for it, own and one
     /// level below, and each instance below it reaches.
-    // G-allow: a solve judges a trial by the constraints that count (ε₂ #11840)
+    // G-allow: a solve judges a trial by the constraints that count
     pub fn reach(&self) -> &'p Reach {
         self.relation
             .of_unknown(&self.unknown.name())
@@ -301,7 +301,7 @@ pub enum Presence {
 /// The problem of the body's own instance, read at
 /// `Ref::binding(INSTANCE)/problem`; failed where it failed, or where it
 /// is not there, which a present instance never is.
-// G-allow: a solve's body reads its problem through it (reify-eval-solve, #11840)
+// G-allow: a solve's body reads its problem through it (reify-eval-solve)
 pub async fn problem(cx: &Cx) -> Result<OwnProblem, ReadFailed> {
     let at = below_instance([&step_map::problem()]);
     match core_seam::read_each::<Problem>(cx, std::slice::from_ref(&at))
@@ -321,7 +321,7 @@ pub async fn problem(cx: &Cx) -> Result<OwnProblem, ReadFailed> {
 /// them failed. So under a trial of its writer's solve, a solve takes in
 /// what that trial supposes of those names before it opens a view of its
 /// own, and nests inside that view (instance plan 5.6).
-// G-allow: a solve's body reads what it is given through it (reify-eval-solve, #11840)
+// G-allow: a solve's body reads what it is given through it (reify-eval-solve)
 pub async fn given(cx: &Cx, problem: &OwnProblem) -> Result<(), ReadFailed> {
     let outside = &problem.0.outside;
     read_given(cx, problem, outside.arguments.iter(), outside.writer.iter()).await
@@ -366,7 +366,7 @@ async fn read_given<'n>(
 /// instance is: an argument's cell at the instance, but that of an unknown
 /// of the problem, and a writer's name at the writer. Failed where the
 /// first of them failed.
-// G-allow: reify-eval-solve's before_first_trial reads what a group is given through it (ε₂ #11840)
+// G-allow: reify-eval-solve's before_first_trial reads what a group is given through it
 pub async fn given_to(
     cx: &Cx,
     problem: &OwnProblem,
@@ -389,7 +389,7 @@ pub async fn given_to(
 /// read outermost first, one per request, as [`presence`] reads an
 /// unknown's, stopping at the first that does not hold or is undefined.
 /// Failed where a guard failed, naming it: that blocks the solve.
-// G-allow: reify-eval-solve's before_first_trial splits a group into parts by it (ε₂ #11840)
+// G-allow: reify-eval-solve's before_first_trial splits a group into parts by it
 pub async fn link_presence(
     cx: &Cx,
     problem: &OwnProblem,
@@ -425,7 +425,7 @@ pub async fn link_presence(
 ///
 /// As [`guards::test_reading`] says, on a guard cell that is absent or of
 /// the wrong type, which no problem lists.
-// G-allow: a solve's body reads its unknowns' presence through it (reify-eval-solve, #11840)
+// G-allow: a solve's body reads its unknowns' presence through it (reify-eval-solve)
 pub async fn presence(cx: &Cx, unknown: OwnUnknown<'_>) -> Presence {
     for guard in &unknown.unknown.guards {
         match holds(cx, guard).await {
@@ -698,7 +698,8 @@ mod tests {
         for member in ["shaft_d", "w"] {
             let group = [unknown_named(&own, member)];
             assert!(
-                own.inputs_given_to(&group).contains(&Input::Writer(name("f"))),
+                own.inputs_given_to(&group)
+                    .contains(&Input::Writer(name("f"))),
                 "{member}'s group is given `f`"
             );
         }

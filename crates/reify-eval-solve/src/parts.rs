@@ -53,9 +53,15 @@ pub(crate) fn parts<U: PartialEq + Clone, L: PartialEq>(
 mod tests {
     use super::parts;
 
-    fn split(unknowns: &[&'static str], links: &[(u32, &[&'static str])], absent: &[u32]) -> Vec<Vec<&'static str>> {
-        let links: Vec<(u32, Vec<&'static str>)> =
-            links.iter().map(|(id, tied)| (*id, tied.to_vec())).collect();
+    fn split(
+        unknowns: &[&'static str],
+        links: &[(u32, &[&'static str])],
+        absent: &[u32],
+    ) -> Vec<Vec<&'static str>> {
+        let links: Vec<(u32, Vec<&'static str>)> = links
+            .iter()
+            .map(|(id, tied)| (*id, tied.to_vec()))
+            .collect();
         parts(unknowns, &links, absent)
     }
 

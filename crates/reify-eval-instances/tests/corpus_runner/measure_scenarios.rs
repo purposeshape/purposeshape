@@ -4,7 +4,9 @@
 //! Over every entry a whole-corpus scenario compiles
 //! (scenario_corpus.rs), on the test solver with the entry's candidates
 //! (solving.rs), the one solver that gives every entry's unknowns values
-//! before leaf ε₂ (#11840), since the solve crate decides none, every
+//! whatever kind of problem each is in (the solve crate's reference,
+//! introduced by #11840, answers "not built yet" for a kind it has not
+//! built), every
 //! constraint each declared root's `problem` lists, recursively through
 //! each single sub, and each element constraint of a forall block that
 //! answers, is asked
