@@ -537,6 +537,101 @@ mod tests {
         assert_eq!(read_soname_version(tmp, "TKernel"), Some("7.9.3".to_string()));
     }
 
+    /// Write `Standard_Version.hxx` into `dir` with `body` as its whole text.
+    fn write_version_header(dir: &Path, body: &str) -> PathBuf {
+        let header = dir.join("Standard_Version.hxx");
+        fs::write(&header, body).unwrap();
+        header
+    }
+
+    /// The macro block as OCCT 7.8.1 ships it (the real column spacing).
+    fn occt_version_header(complete: &str) -> String {
+        format!(
+            "#ifndef _Standard_Version_HeaderFile\n\
+             #define _Standard_Version_HeaderFile\n\
+             #define OCC_VERSION_MAJOR         7\n\
+             #define OCC_VERSION_STRING        \"7.8\"\n\
+             #define OCC_VERSION_COMPLETE     \"{complete}\"\n\
+             #endif\n"
+        )
+    }
+
+    #[test]
+    fn occt_compiled_version_reads_complete_matching_debian_soname() {
+        let guard = tempdir();
+        write_version_header(guard.path(), &occt_version_header("7.8.1"));
+        assert_eq!(
+            occt_compiled_version(guard.path(), "7.8"),
+            Ok("7.8.1".to_string())
+        );
+    }
+
+    #[test]
+    fn occt_compiled_version_accepts_conda_full_soname() {
+        let guard = tempdir();
+        write_version_header(guard.path(), &occt_version_header("7.9.3"));
+        assert_eq!(
+            occt_compiled_version(guard.path(), "7.9.3"),
+            Ok("7.9.3".to_string())
+        );
+    }
+
+    #[test]
+    fn occt_compiled_version_ignores_patch_drift() {
+        let guard = tempdir();
+        write_version_header(guard.path(), &occt_version_header("7.8.2"));
+        assert_eq!(
+            occt_compiled_version(guard.path(), "7.8.1"),
+            Ok("7.8.2".to_string())
+        );
+    }
+
+    #[test]
+    fn occt_compiled_version_missing_header_names_path() {
+        let guard = tempdir();
+        let header = guard.path().join("Standard_Version.hxx");
+        let err = occt_compiled_version(guard.path(), "7.8").unwrap_err();
+        let shown = err.to_string();
+        assert!(
+            shown.contains(&header.display().to_string()),
+            "error does not name the header path: {shown}"
+        );
+    }
+
+    #[test]
+    fn occt_compiled_version_without_macro_names_path_and_macro() {
+        let guard = tempdir();
+        let header = write_version_header(
+            guard.path(),
+            "#define OCC_VERSION_STRING        \"7.8\"\n",
+        );
+        let err = occt_compiled_version(guard.path(), "7.8").unwrap_err();
+        let shown = err.to_string();
+        assert!(
+            shown.contains(&header.display().to_string()),
+            "error does not name the header path: {shown}"
+        );
+        assert!(
+            shown.contains("OCC_VERSION_COMPLETE"),
+            "error does not name the macro: {shown}"
+        );
+    }
+
+    #[test]
+    fn occt_compiled_version_rejects_major_minor_disagreement() {
+        let guard = tempdir();
+        let header = write_version_header(guard.path(), &occt_version_header("7.9.3"));
+        let err = occt_compiled_version(guard.path(), "7.8").unwrap_err();
+        let shown = err.to_string();
+        for needle in ["7.9.3", "7.8", "major.minor"] {
+            assert!(shown.contains(needle), "error lacks {needle:?}: {shown}");
+        }
+        assert!(
+            shown.contains(&header.display().to_string()),
+            "error does not name the header path: {shown}"
+        );
+    }
+
     #[test]
     fn variant_set_equals_table_row_set() {
         let table = parse_table(TABLE_TOML);
