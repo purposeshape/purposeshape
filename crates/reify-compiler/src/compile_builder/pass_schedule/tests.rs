@@ -108,9 +108,8 @@ fn recursive_scc_terminates_and_schedules_each_entity_once() {
 structure def A { sub b = B() }
 structure def B { sub a : List<A> }
 ";
-    // The walk enters the cycle at A, so B compiles first and A's sub is typed
-    // from it; B's `List<A>` is the cycle's back edge.
-    assert_eq!(schedule_labels(source), ["entity B", "entity A"]);
+    // The members of a sub cycle keep source order.
+    assert_eq!(schedule_labels(source), ["entity A", "entity B"]);
 
     let source = "structure def Node { sub child : Node }\n";
     assert_eq!(schedule_labels(source), ["entity Node"]);
@@ -284,4 +283,54 @@ purpose Explore() {
 fn f() -> Real { 1.0 }
 ";
     assert_eq!(schedule_labels(source), ["entity Inner", "fn f"]);
+}
+
+// (13)
+#[test]
+fn a_sub_target_declared_above_compiles_before_its_subber_while_a_later_target_is_pulled() {
+    let source = "\
+structure def Gear { sub shaft = Shaft()
+ param pitch : Length = 2mm }
+structure def Gearbox { sub g = Gear() }
+structure def Shaft { param dia : Length = 5mm }
+";
+    assert_eq!(
+        schedule_labels(source),
+        ["entity Shaft", "entity Gear", "entity Gearbox"],
+    );
+}
+
+// (14)
+#[test]
+fn a_generic_subs_type_argument_is_not_a_sub_target() {
+    let source = "\
+structure def A { sub w : Wrapper<C> }
+structure def C { param p : Length = 1mm }
+";
+    assert_eq!(schedule_labels(source), ["entity A", "entity C"]);
+}
+
+// (15)
+#[test]
+fn a_sub_cycle_keeps_source_order_and_its_outside_targets_compile_first() {
+    let source = "\
+structure def A { sub c = C()
+ sub d = D() }
+structure def C { sub a : List<A> }
+structure def D { param q : Length = 1mm }
+";
+    assert_eq!(
+        schedule_labels(source),
+        ["entity D", "entity A", "entity C"],
+    );
+}
+
+// (16)
+#[test]
+fn a_type_argument_does_not_make_a_sub_cycle() {
+    let source = "\
+structure def A { sub w : Wrapper<B> }
+structure def B { sub a = A() }
+";
+    assert_eq!(schedule_labels(source), ["entity A", "entity B"]);
 }

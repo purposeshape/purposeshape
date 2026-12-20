@@ -489,3 +489,56 @@ fn purpose_nested_structure_keeps_its_purpose_ambient_scope_when_subbed_earlier(
          on whether User is declared before the purpose",
     );
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// (k) a sub target declared ABOVE stays typed while a later target is pulled
+// ─────────────────────────────────────────────────────────────────────────────
+
+const SRC_GEARBOX_BACKWARD: &str = r#"
+structure def Shaft {
+    param dia : Length = 5mm
+}
+
+structure def Gear {
+    sub shaft = Shaft()
+    param pitch : Length = 2mm
+}
+
+structure def Gearbox {
+    sub g = Gear()
+    let d = self.g.pitch
+}
+"#;
+
+const SRC_GEARBOX_REVIEW_ORDER: &str = r#"
+structure def Gear {
+    sub shaft = Shaft()
+    param pitch : Length = 2mm
+}
+
+structure def Gearbox {
+    sub g = Gear()
+    let d = self.g.pitch
+}
+
+structure def Shaft {
+    param dia : Length = 5mm
+}
+"#;
+
+#[test]
+fn a_sub_target_declared_above_stays_typed_while_a_later_target_is_pulled() {
+    // Defect review:6960:6dbcb9bc52cb.
+    assert_relay_is_length(
+        &compile(SRC_GEARBOX_BACKWARD),
+        "Gearbox",
+        "d",
+        "backward control",
+    );
+    assert_relay_is_length(
+        &compile(SRC_GEARBOX_REVIEW_ORDER),
+        "Gearbox",
+        "d",
+        "review order",
+    );
+}
