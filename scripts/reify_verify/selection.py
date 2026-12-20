@@ -59,13 +59,25 @@ CANONICAL_CONFIG_PATH_LEAF = "tests/infra/test_orchestrator_config_canonical_pat
 STAGED_WHOLE_TREE_LEAVES = (CITED_TEST_PATH_LEAF, CANONICAL_CONFIG_PATH_LEAF)
 PLINECITE_LEAF = "tests/infra/test_reify_audit_plinecite.sh"
 # The checks that read Rust comments, so a comment-only .rs change can red them; a narrow merge gate
-# runs every one for a delta holding a .rs path. A tests/infra member is a selective leaf; any other
-# is a static infra script build.py plans (its TEST_INFRA_CHECKS or LINT_INFRA_CHECKS).
+# runs every one for a delta holding a .rs path. Beyond PTODO and PLINECITE, the ratchet members here
+# scan Rust text that keeps some comment content (a `/* */` body, an escape or allow comment, a `//`
+# line inside an attribute run); the census is docs/notes/narrow-merge-gate.md. A tests/infra member
+# is a selective leaf; any other is a static infra script build.py plans (its TEST_INFRA_CHECKS or
+# LINT_INFRA_CHECKS).
 RUST_COMMENT_READERS = (
     PTODO_LEAF,
     PLINECITE_LEAF,
+    "tests/infra/test_analysis_stratum_ratchet.sh",
+    "tests/infra/test_compiler_namespace_ratchet.sh",
+    "tests/infra/test_debug_server_gating_boundary.sh",
+    "tests/infra/test_heavy_filter_atoms.sh",
+    "tests/infra/test_infra_adoption_ratchet.sh",
+    "tests/infra/test_no_new_wallclock_rust_deadlines.sh",
+    "tests/infra/test_no_prebuilt_reify_bin_spawn.sh",
+    "tests/infra/test_type_walker_adoption_ratchet.sh",
     "scripts/check-nan-safe-ordering.sh",
     "scripts/check-compute-trampoline-registration.sh",
+    "scripts/check_event_inventory.sh",
     "tests/sync_comments_test.sh",
 )
 INFRA_LEAF_PATTERN = "tests/infra/test_*.sh"

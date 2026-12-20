@@ -22,9 +22,10 @@ Cases:
       whole-tree leaves, so the set is non-vacuous;
   (b) a docs path that keys a scripts/verify-pipeline-infra-tests.txt row:
       that row's glob is among the leaves;
-  (c) a comment-only change to a crates/*/src/*.rs: the Rust-comment readers
-      run (PTODO, with its ratchet required; PLINECITE; nan-safe;
-      trampoline; sync_comments), and still no cargo step;
+  (c) a comment-only change to a crates/*/src/*.rs: the Rust-comment
+      readers run (PTODO, with its ratchet required; PLINECITE; nan-safe;
+      trampoline; event inventory; sync_comments; the Rust ratchet members
+      whose scan keeps comment text), and still no cargo step;
   (d) C2 regression: merge role, --scope branch, no switch, is widened by
       role_forces_all;
   (e) the switch with any scope but an explicit branch exits 64 naming it;
@@ -59,7 +60,20 @@ PLINECITE_LEAF = "tests/infra/test_reify_audit_plinecite.sh"
 RUST_COMMENT_STATIC_CHECKS = (
     "scripts/check-nan-safe-ordering.sh",
     "scripts/check-compute-trampoline-registration.sh",
+    "scripts/check_event_inventory.sh",
     "tests/sync_comments_test.sh",
+)
+# Members whose Rust scan keeps some comment text (a `/* */` body, an escape or allow comment, a `//`
+# line inside an attribute run), so a comment-only change can red them (docs/notes/narrow-merge-gate.md).
+RUST_COMMENT_LEAVES = (
+    "tests/infra/test_analysis_stratum_ratchet.sh",
+    "tests/infra/test_compiler_namespace_ratchet.sh",
+    "tests/infra/test_debug_server_gating_boundary.sh",
+    "tests/infra/test_heavy_filter_atoms.sh",
+    "tests/infra/test_infra_adoption_ratchet.sh",
+    "tests/infra/test_no_new_wallclock_rust_deadlines.sh",
+    "tests/infra/test_no_prebuilt_reify_bin_spawn.sh",
+    "tests/infra/test_type_walker_adoption_ratchet.sh",
 )
 RUST_CHANGE = "crates/reify-doc/src/lib.rs"
 RUST_COMMENT = "// narrow-merge-gate probe: a comment-only change\n"
@@ -183,7 +197,7 @@ class NarrowMergeGate(InClone):
             "a stale binary must not make the PTODO leaf vacuous",
         )
         self.assertIn(PLINECITE_LEAF, leaves, sorted(leaves))
-        for leaf in (CITED_TEST_PATH_LEAF, CANONICAL_CONFIG_PATH_LEAF):
+        for leaf in (CITED_TEST_PATH_LEAF, CANONICAL_CONFIG_PATH_LEAF, *RUST_COMMENT_LEAVES):
             self.assertIn(leaf, leaves, sorted(leaves))
         checks = self.static_checks(steps)
         for check in RUST_COMMENT_STATIC_CHECKS:

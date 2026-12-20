@@ -18,7 +18,11 @@ forced back to the full gate. This member holds the policy to its census:
   C. Rust self-readers: a .rs file that a test reads as text (include_str!,
      a trybuild input or a path its recorded .stderr quotes) is forced, since
      a comment-only change to it can red that test and the comments set does
-     not run it.
+     not run it;
+  D. comment-gated Rust files: a cargo test the comments set does not run
+     turns on comment text in these files (a pinned or zero-count
+     `// G-allow:` marker, or an escape marker its gate honours), so each is
+     forced.
 
 The census is a mechanical floor. Whole-subtree and whole-tree readers it
 cannot see are censused by hand in docs/notes/narrow-merge-gate.md.
@@ -31,6 +35,7 @@ run_all.sh discovers `test_*.sh` only; the gate runs this file through its
 thin wrapper tests/infra/test_narrow_merge_gate_policy.sh.
 """
 
+import ast
 import os
 import re
 import subprocess
@@ -61,14 +66,158 @@ COMMENT_MARKERS = {
     **dict.fromkeys((".rs", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".ri", ".cpp", ".h", ".grammar"), SLASH_COMMENT),
 }
 # A literal is the admitted path only when it stands alone as a path: no path character joins it on the
-# left, and none but a full stop (end of a sentence) on the right.
-PATH_CHARS_BEFORE = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./-")
-PATH_CHARS_AFTER = PATH_CHARS_BEFORE - {"."}
+# left, and none but a full stop (end of a sentence) on the right. A run of path characters is cut at
+# each `.md` that a full stop or the run's end follows; a cut that is an admitted path is a mention.
+PATH_RUN = re.compile(r"[A-Za-z0-9_./-]+")
+MD_SUFFIX = ".md"
+DOCS_SEGMENT = "docs/"
+PY_DOCSTRING_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
 # (site file glob, admitted path glob) -> why that site does not read the doc's content. Both keys
 # match with fnmatchcase. Each entry needs its one-line reason: a pointer inside an error message,
 # a fixture path inside a scratch repo, a reader every narrow docs run selects anyway.
-NOT_A_LIVE_READ: dict[tuple[str, str], str] = {}
+POINTER = "names the doc in a message, help text or ignore reason; never opens it"
+CITATION = "a citation carried as data (package description, provenance, rule, reference, basis, decision); nothing opens it"
+FIXTURE = "a path or text inside a fixture file or a scratch tree the member builds; the real doc is never read"
+INPUT = "a path handed to a planner, guard, classifier or footprint as a name; its content is never read"
+SELECTED = "read by tests/infra/test_cited_test_paths_resolve.sh, which every narrow docs run selects (STAGED_WHOLE_TREE_LEAVES)"
+MAP_ROW = "an infra-map row: the narrow docs command runs that row's test when the doc changes"
+SKIP_METADATA = "run_all.sh skip-engine metadata (a closure row or a literal exemption); it lists paths, never reads them"
+NOT_A_GATE = "an on-demand agent script no gate runs on the checkout; tests/infra/test_review_readme.py runs it in a scratch tree"
+CORPUS_TEXT = (
+    "corpus-entry provenance/rule/note/today text and runner messages; the corpus runner opens only files "
+    "under its own tests/corpus tree"
+)
+SURVEY_TEXT = (
+    "disposition and render text; the survey artifact's path is compared as a path and written only by an "
+    "#[ignore]d generator"
+)
+
+
+def _entries(reason: str, *pairs: tuple[str, str]) -> dict[tuple[str, str], str]:
+    return dict.fromkeys(pairs, reason)
+
+
+NOT_A_LIVE_READ: dict[tuple[str, str], str] = {
+    **_entries(CORPUS_TEXT, ("crates/reify-eval-instances/tests/*", "docs/*")),
+    **_entries(SURVEY_TEXT, ("crates/reify-compiler/tests/harness_ctor_conformance_survey/*", "docs/*")),
+    **_entries(
+        CITATION,
+        ("crates/*/Cargo.toml", "docs/*"),
+        ("tests/prd-gate/*", "docs/*"),
+        ("crates/reify-compiler/stdlib/fdm*.ri", "docs/prds/v0_5/fdm-as-printed-fea.md"),
+        ("crates/reify-builtins/src/macros.rs", "docs/*"),
+        ("crates/reify-builtins/src/registry.rs", "docs/*"),
+        ("crates/reify-builtins/src/row.rs", "docs/*"),
+        ("crates/reify-constraints/tests/adoption_ratchets.rs", "docs/prds/v0_6/solver-crates-layering.md"),
+        ("crates/reify-solver-elastic/tests/adoption_ratchets.rs", "docs/prds/v0_6/solver-crates-layering.md"),
+        ("crates/reify-syntax/tests/harness_syntax_grammar/tracked_ri_parse_guard.rs", "*"),
+        ("gui/sidecar/package-lock.json", "README.md"),
+    ),
+    **_entries(
+        FIXTURE,
+        ("crates/reify-audit/src/pdiag.rs", "README.md"),
+        ("crates/reify-audit/src/cite_grammar.rs", "docs/prds/v0_6/stdlib-namespace.md"),
+        ("crates/reify-audit/src/plinecite_baseline.rs", "docs/prds/reify-audit-stale-line-cite-detector.md"),
+        ("crates/reify-audit/src/pprdstatus.rs", "docs/prds/v0_3/*"),
+        ("crates/reify-audit/tests/fixtures/plinecite/out-of-scope-paths.txt", "README.md"),
+        ("crates/reify-audit/tests/pcite.rs", "README.md"),
+        ("crates/reify-audit/tests/pdcheck.rs", "README.md"),
+        ("crates/reify-audit/tests/pdiag_baseline.rs", "README.md"),
+        ("crates/reify-audit/tests/pdoccover_baseline.rs", "README.md"),
+        ("crates/reify-audit/tests/pdoccover_ledger.rs", "README.md"),
+        ("crates/reify-audit/tests/plinecite.rs", "README.md"),
+        ("crates/reify-audit/tests/runs_db_cli.rs", "README.md"),
+        ("crates/reify-audit/tests/pprdstatus.rs", "docs/prds/*"),
+        ("crates/reify-build-utils/tests/feature_activation_liveness/usage.rs", "README.md"),
+        ("crates/reify-compiler/tests/harness_doc_chunks/chunk_cite_gate.rs", "docs/prds/v0_6/doc-chunk-truth-enforcement.md"),
+        ("crates/reify-gcode/tests/fixtures/*.gcode", "docs/prds/v0_3/trajectory-input-shaping.md"),
+        ("crates/reify-spec-conformance/tests/fixture_tree.rs", "README.md"),
+        ("tests/infra/e3_analysis_fixtures.py", "docs/prds/v0_6/e3-decomposition-granularity-ab.md"),
+        ("tests/infra/test_delivered_check_drift.py", "docs/prds/v0_6/*"),
+        ("tests/infra/test_review_readme.py", "docs/getting-started.md"),
+        ("tests/infra/test_run_all_skip_closures.py", "CLAUDE.md"),
+    ),
+    **_entries(
+        INPUT,
+        ("crates/reify-audit/src/pdoccover.rs", "docs/prds/v0_6/doc-chunk-truth-enforcement.md"),
+        ("scripts/test_reify_overlap_detector.py", "README.md"),
+        ("tests/infra/scope_record_harness.py", "docs/getting-started.md"),
+        ("tests/infra/test_affected_crates_lib.sh", "CLAUDE.md"),
+        ("tests/infra/test_verify_pipeline_guard.sh", "docs/notes/spec-anchor-contract.md"),
+        ("tests/infra/test_verify_scope.sh", "docs/gui-event-channels/solver-progress.md"),
+        ("tests/infra/verify_scenarios.py", "docs/gui-event-channels/solver-progress.md"),
+    ),
+    **_entries(SELECTED, ("tests/infra/cited-test-path-baseline.manifest", "*")),
+    **_entries(MAP_ROW, ("scripts/verify-pipeline-infra-tests.txt", "*")),
+    **_entries(
+        SKIP_METADATA,
+        ("tests/infra/run-all-skip-closures.manifest", "*"),
+        ("tests/infra/run-all-skip-literals.manifest", "*"),
+    ),
+    **_entries(NOT_A_GATE, ("scripts/review-readme.sh", "*")),
+    **_entries(
+        POINTER,
+        ("crates/reify-audit/src/bin/*.rs", "docs/notes/diagnostic-severity-policy.md"),
+        ("crates/reify-audit/src/pdiag.rs", "docs/notes/diagnostic-severity-policy.md"),
+        ("crates/reify-audit/src/poldcore.rs", "docs/notes/old-evaluation-core-hold.md"),
+        ("crates/reify-audit/src/test_support.rs", "README.md"),
+        ("crates/reify-audit/tests/cli.rs", "docs/notes/diagnostic-severity-policy.md"),
+        ("crates/reify-audit/tests/pdiag_baseline.rs", "docs/notes/diagnostic-severity-policy.md"),
+        ("crates/reify-build-utils/tests/module_scc_ratchet.rs", "docs/invariants.md"),
+        ("crates/reify-build-utils/tests/workspace_feature_union/main.rs", "docs/notes/workspace-feature-union.md"),
+        ("crates/reify-cli/tests/harness_cli_surface/cli_test_report_explain_doc_multi_file.rs", "docs/*"),
+        ("crates/reify-compiler/tests/harness_doc_chunks/call_arity_gate.rs", "docs/*"),
+        ("crates/reify-compiler/tests/harness_doc_chunks/prose_idiom_gate.rs", "docs/*"),
+        ("crates/reify-compiler/tests/harness_doc_chunks/solving_chunk_smoke.rs", "docs/*"),
+        ("crates/reify-compiler/tests/harness_modules_ports_stdlib/stdlib_lets_read_outside_tests.rs", "docs/*"),
+        ("crates/reify-compiler/tests/harness_structure_declarations/shadowing_warning_tests.rs", "docs/*"),
+        ("crates/reify-eval/src/modal_ops.rs", "docs/*"),
+        ("crates/reify-eval/tests/input_shape_eval_e2e.rs", "docs/*"),
+        ("crates/reify-eval/tests/morph_arm_e2e.rs", "docs/*"),
+        ("crates/reify-eval/tests/ports_breadth_integration_eval.rs", "docs/*"),
+        ("crates/reify-eval/tests/version_id_discipline_gate.rs", "docs/*"),
+        ("crates/reify-kernel-gmsh/tests/mesh_to_volume_tests.rs", "docs/*"),
+        ("crates/reify-kernel-gmsh/tests/volume_fill_fraction.rs", "docs/*"),
+        ("crates/reify-kernel-manifold/tests/kernel_attribute_hook_integration.rs", "docs/*"),
+        ("crates/reify-kernel-occt/tests/harness_occt/step_document_integration.rs", "docs/*"),
+        ("crates/reify-lsp/src/lib.rs", "docs/*"),
+        ("crates/reify-spec-conformance/tests/fixture_tree.rs", "docs/prds/v0_6/spec-conformance-suite.md"),
+        ("crates/reify-syntax/src/ts_parser.rs", "docs/*"),
+        ("gui/src-tauri/src/debug_protocol.rs", "docs/*"),
+        ("gui/src-tauri/src/engine.rs", "docs/*"),
+        ("gui/src-tauri/src/tests/claude_bridge_tests.rs", "docs/*"),
+        ("gui/src-tauri/src/tests/debug_server_tests/rebuild_cost.rs", "docs/*"),
+        ("gui/src/__tests__/eventChannelConsumerCoverage.test.ts", "docs/prds/v0_5/buckling-eigensolver.md"),
+        ("gui/test/visual/*.mjs", "docs/debug-mcp-contract.md"),
+        ("gui/vitest-partition-guard.ts", "docs/notes/gui-vitest-shared-workers.md"),
+        ("scripts/audit-orphan-producers.sh", "*"),
+        ("scripts/check-compute-trampoline-registration.sh", "*"),
+        ("scripts/check-infra-classification-manifest.sh", "*"),
+        ("scripts/check-jcodemunch-fixtures.sh", "*"),
+        ("scripts/check-manifold-deps.sh", "*"),
+        ("scripts/git-rerere-guard.sh", "*"),
+        ("scripts/harness_layout.py", "*"),
+        ("scripts/jobserver-acceptance.py", "*"),
+        ("scripts/jobserver-tuning-harness.py", "*"),
+        ("scripts/refresh-warm-base.sh", "*"),
+        ("scripts/seed-warm-lane.sh", "*"),
+        ("scripts/setup-dev.sh", "*"),
+        ("scripts/smoke-jcodemunch-serve.sh", "*"),
+        ("scripts/spec-anchor-lint.sh", "*"),
+        ("scripts/task-branch-contamination-sweep.sh", "*"),
+        ("scripts/thin-warm-lane.sh", "*"),
+        ("scripts/warm-lane-degenerate-ref-check.sh", "*"),
+        ("scripts/warm-lane-gc.sh", "*"),
+        ("scripts/warm-lane-lock-guard.sh", "*"),
+        ("scripts/warm-lane-ref-check.sh", "*"),
+        ("scripts/workspace-feature-union.py", "*"),
+        ("tests/infra/migration_note.py", "docs/prds/alpha-spine.md"),
+        ("tests/infra/test_nextest_slow_priority.sh", "docs/*"),
+        ("tests/infra/test_reify_audit_pdiag.sh", "docs/notes/diagnostic-severity-policy.md"),
+        ("tests/infra/test_reify_audit_ptodo.sh", "docs/prds/reify-audit-ptodo-detector.md"),
+    ),
+}
 
 INCLUDE = re.compile(
     r"include_(?:str|bytes)!\s*\(\s*(?:\"(?P<literal>[^\"]*)\"|concat!\s*\((?P<concat>[^;]*?)\)\s*\))",
@@ -79,6 +228,19 @@ STRING_LITERAL = re.compile(r'"([^"]*)"')
 TRYBUILD_HARNESS = "trybuild::TestCases"
 TRYBUILD_INPUT = re.compile(r'"(tests/[^"]+)"')
 STDERR_QUOTE = re.compile(r"-->\s+(\S+?\.rs)\b")
+
+# reify-audit's G-allow pin tests (`cargo test -p reify-audit --test '*g_allow*'`, run with
+# REIFY_REQUIRE_ORPHAN_AUDIT=1 by the gate): each named file must keep its `// G-allow:` marker, and a
+# `const SCOPE` audit is held at orphan_count 0, so dropping any marker in that scope reds it.
+G_ALLOW_PIN_TESTS = "crates/reify-audit/tests/*g_allow*.rs"
+RS_PATH_LITERAL = re.compile(r'"(crates/[A-Za-z0-9_./-]+\.rs)"')
+ZERO_ORPHAN_SCOPE = re.compile(r'^const SCOPE: &str = "(crates/[^"*]+)";', re.MULTILINE)
+# (escape marker, the cargo test that honours it, the source prefix it scans): a file there that
+# carries the marker loses its exemption when a comment-only change drops the marker.
+ESCAPE_MARKER_GATES = (
+    ("version-id-gate: allow", "crates/reify-eval/tests/version_id_discipline_gate.rs", "crates/reify-eval/src/"),
+    ("ds-sentinel:allow", "crates/reify-audit/tests/pdssentinel.rs", "crates/reify-compiler/src/"),
+)
 
 
 def matches_path_glob(path: str, pattern: str) -> bool:
@@ -154,16 +316,51 @@ def is_comment_line(site: str, text: str) -> bool:
     return text.lstrip().startswith(markers) if markers else False
 
 
-def names_path(text: str, path: str) -> bool:
-    start = text.find(path)
-    while start >= 0:
-        end = start + len(path)
-        before = text[start - 1] if start else ""
-        after = text[end] if end < len(text) else ""
-        if before not in PATH_CHARS_BEFORE and after not in PATH_CHARS_AFTER:
-            return True
-        start = text.find(path, start + 1)
-    return False
+def named_paths(text: str, admitted: frozenset[str]) -> set[str]:
+    """The admitted paths `text` names standing alone (see PATH_RUN), plus a `docs/` path reached
+    through a root prefix: `$REPO_ROOT/docs/x.md`, `../../docs/x.md`, `CARGO_MANIFEST_DIR/../../docs/x.md`."""
+    named = set()
+    for run in PATH_RUN.findall(text):
+        cut = run.find(MD_SUFFIX)
+        while cut >= 0:
+            end = cut + len(MD_SUFFIX)
+            if end == len(run) or run[end] == ".":
+                named.update(_admitted_tails(run[:end], admitted))
+            cut = run.find(MD_SUFFIX, end)
+    return named
+
+
+def _admitted_tails(candidate: str, admitted: frozenset[str]) -> set[str]:
+    tails = {candidate} if candidate in admitted else set()
+    start = candidate.find(DOCS_SEGMENT)
+    while start > 0:
+        if candidate[start - 1] == "/" and candidate[start:] in admitted:
+            tails.add(candidate[start:])
+        start = candidate.find(DOCS_SEGMENT, start + 1)
+    return tails
+
+
+@lru_cache(maxsize=None)
+def docstring_lines(site: str) -> frozenset[int]:
+    """The 1-based lines of a tracked .py file's module, class and function docstrings: prose, not reads."""
+    if not site.endswith(".py"):
+        return frozenset()
+    try:
+        tree = ast.parse((REPO_ROOT / site).read_text(encoding="utf-8"))
+    except (SyntaxError, UnicodeDecodeError):
+        return frozenset()
+    lines = set()
+    for node in ast.walk(tree):
+        if isinstance(node, PY_DOCSTRING_OWNERS) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+                lines.update(range(first.lineno, first.end_lineno + 1))
+    return frozenset(lines)
+
+
+def reader_files(site: str) -> tuple[str, ...]:
+    """The files that stand for an infra site in a map row: itself, and a .py's same-stem .sh wrapper."""
+    return (site, site[: -len(".py")] + ".sh") if site.endswith(".py") else (site,)
 
 
 def crate_root(path: str, tracked: frozenset[str]) -> str:
@@ -188,6 +385,7 @@ class NarrowMergeGatePolicy(unittest.TestCase):
             path for path in cls.tracked if any(matches_path_glob(path, glob) for glob in cls.docs_paths)
         )
         cls._guard_cache = {}
+        cls._sites = None
 
     def forced(self, paths) -> set[str]:
         """Forced(p): the guard claims p, or a merge_config_only_full_gate_globs entry matches it."""
@@ -237,25 +435,31 @@ class NarrowMergeGatePolicy(unittest.TestCase):
     # --- B. docs readers -------------------------------------------------------------------------
 
     def read_sites(self) -> dict[str, list[tuple[str, int]]]:
-        """{admitted path: [(site file, line)]} over the reader trees' non-.md, non-comment lines."""
-        if not self.admitted:
-            return {}
+        """{admitted path: [(site file, line)]} over the reader trees' non-.md, non-comment lines.
+
+        One `.md` grep, then named_paths per line: a grep of every admitted path as its own pattern
+        takes minutes on a loaded host. Computed once per class; both B members read it."""
+        cls = type(self)
+        if cls._sites is not None:
+            return cls._sites
+        sites = defaultdict(list)
+        admitted = frozenset(self.admitted)
         found = subprocess.run(
-            ["git", "-C", str(REPO_ROOT), "grep", "-n", "-I", "-F", *(arg for p in self.admitted for arg in ("-e", p)),
+            ["git", "-C", str(REPO_ROOT), "grep", "-n", "-I", "-F", "-e", MD_SUFFIX,
              "--", *READER_TREES, ":!*.md", *(f":!{member}" for member in THIS_MEMBER)],
             capture_output=True, text=True,
-        )
-        if found.returncode not in (0, 1):
+        ) if admitted else None
+        if found is not None and found.returncode not in (0, 1):
             raise AssertionError(f"git grep exited {found.returncode}: {found.stderr}")
-        sites = defaultdict(list)
-        for line in found.stdout.splitlines():
+        for line in found.stdout.splitlines() if found is not None else ():
             site, number, text = line.split(":", 2)
-            if is_comment_line(site, text):
+            if is_comment_line(site, text) or int(number) in docstring_lines(site):
                 continue
-            for path in self.admitted:
-                if names_path(text, path) and not self.names_a_local_file(site, path):
+            for path in sorted(named_paths(text, admitted)):
+                if not self.names_a_local_file(site, path):
                     sites[path].append((site, int(number)))
-        return sites
+        cls._sites = dict(sites)
+        return cls._sites
 
     def names_a_local_file(self, site: str, path: str) -> bool:
         """A bare root-level name (README.md) beside a tracked file of that name names the local file."""
@@ -274,15 +478,16 @@ class NarrowMergeGatePolicy(unittest.TestCase):
                 continue
             for site, number in sites[path]:
                 if site.startswith(INFRA_TREE) and any(
-                    artifact == path and fnmatchcase(site, glob) for artifact, glob in rows
+                    artifact == path and fnmatchcase(reader, glob)
+                    for artifact, glob in rows for reader in reader_files(site)
                 ):
                     continue
                 if any(fnmatchcase(site, s) and fnmatchcase(path, p) for s, p in NOT_A_LIVE_READ):
                     continue
                 remedy = (
-                    f"add a `{path}  <glob matching {site}>` row to {INFRA_MAP}, or force it"
+                    f"or add a `{path}  <glob matching {site}>` row to {INFRA_MAP}"
                     if site.startswith(INFRA_TREE)
-                    else "force it, or add a NOT_A_LIVE_READ entry with its reason"
+                    else "or add a NOT_A_LIVE_READ entry with its reason"
                 )
                 failures.append(
                     f"{path} is admitted by docs_paths and read at {site}:{number}: force it "
@@ -359,6 +564,38 @@ class NarrowMergeGatePolicy(unittest.TestCase):
             f"{path} is read as text ({why}) but is not forced to the full gate: add it to "
             "git.merge_config_only_full_gate_globs"
             for path, why in sorted(reads.items())
+            if path not in forced
+        ]
+        self.assertEqual(unforced, [], "\n".join(unforced))
+
+    # --- D. comment-gated Rust files -------------------------------------------------------------
+
+    def comment_gated_files(self) -> dict[str, str]:
+        """{tracked file: the comment a cargo test outside the comments set reads in it}."""
+        gated = {}
+        for test in sorted(p for p in self.tracked if fnmatchcase(p, G_ALLOW_PIN_TESTS)):
+            text = (REPO_ROOT / test).read_text(encoding="utf-8", errors="replace")
+            for path in RS_PATH_LITERAL.findall(text):
+                if path in self.tracked:
+                    gated[path] = f"a `// G-allow:` marker {test} pins"
+            for scope in ZERO_ORPHAN_SCOPE.findall(text):
+                gated[f"{scope}/lib.rs"] = f"the orphan_count-0 audit scope {scope} of {test}"
+        for marker, gate, prefix in ESCAPE_MARKER_GATES:
+            self.assertIn(gate, self.tracked, f"premise: {gate} honours `{marker}`")
+            carriers = git("grep", "-l", "-F", marker, "--", f"{prefix}*.rs").split()
+            self.assertTrue(carriers, f"premise: some file under {prefix} carries `{marker}`")
+            for path in carriers:
+                gated[path] = f"a `{marker}` escape {gate} honours"
+        return gated
+
+    def test_d_comment_gated_rust_files_are_forced(self):
+        gated = self.comment_gated_files()
+        self.assertTrue(gated, "premise: the census finds the G-allow pins")
+        forced = self.forced(gated)
+        unforced = [
+            f"{path} carries {why}, which a comment-only change can drop, but is not forced to the "
+            "full gate: add it to git.merge_config_only_full_gate_globs"
+            for path, why in sorted(gated.items())
             if path not in forced
         ]
         self.assertEqual(unforced, [], "\n".join(unforced))
