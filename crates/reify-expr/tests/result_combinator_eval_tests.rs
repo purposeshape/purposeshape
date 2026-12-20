@@ -631,7 +631,7 @@ fn map_err_undef_subject_returns_undef() {
 /// the placeholder's `dflt`.
 #[test]
 fn e2e_result_unwrap_or_ok_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         "structure S { let v = unwrap_or(Ok { value: 5mm }, 0mm) }",
     );
     let expr = reify_test_support::get_let_expr(&module, "v");
@@ -663,7 +663,7 @@ fn e2e_result_unwrap_or_ok_with_stdlib() {
 /// an `Err` subject makes them diverge.
 #[test]
 fn e2e_result_or_else_err_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         r#"structure S { let v = or_else(Err { error: "e" }, Ok { value: 7mm }) }"#,
     );
     let expr = reify_test_support::get_let_expr(&module, "v");
@@ -697,7 +697,7 @@ fn e2e_result_or_else_err_with_stdlib() {
 /// `Ok` subject coincides with the placeholder's hardcoded `true`.
 #[test]
 fn e2e_result_is_ok_err_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         r#"structure S { let v = is_ok(Err { error: "e" }) }"#,
     );
     let expr = reify_test_support::get_let_expr(&module, "v");
@@ -728,7 +728,7 @@ fn e2e_result_is_ok_err_with_stdlib() {
 /// both.
 #[test]
 fn e2e_result_is_err_err_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         r#"structure S { let v = is_err(Err { error: "e" }) }"#,
     );
     let expr = reify_test_support::get_let_expr(&module, "v");
@@ -758,7 +758,7 @@ fn e2e_result_is_err_err_with_stdlib() {
 /// payload as `Result::Ok{value:..}`.
 #[test]
 fn e2e_ok_or_some_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         r#"structure S { let v = ok_or(some(5mm), "e") }"#,
     );
     let expr = reify_test_support::get_let_expr(&module, "v");
@@ -792,7 +792,7 @@ fn e2e_ok_or_some_with_stdlib() {
 /// because the assertion inspects only the `Err` payload.
 #[test]
 fn e2e_ok_or_none_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         r#"structure S { let v = ok_or(none, "e") }"#,
     );
     let expr = reify_test_support::get_let_expr(&module, "v");
@@ -842,7 +842,7 @@ fn e2e_ok_or_none_with_stdlib() {
 /// would be lockstep duplication and brittle to unrelated inference work.
 #[test]
 fn e2e_map_err_err_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         "structure S { let v = map_err(Err { error: 3mm }, |e: Length| e * 2) }",
     );
     let expr = reify_test_support::get_let_expr(&module, "v");

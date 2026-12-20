@@ -56,9 +56,15 @@ scripts/flake-density-report.py    tests/infra/test_flake_density_report.sh
 tests/infra/test_flake_density_report.py    tests/infra/test_flake_density_report.sh
 # Task 10282: the helper-mint guard's assertions live in its .py; a .py-only diff selects the wrapper.
 tests/infra/test_no_shared_tmp_python_helpers.py    tests/infra/test_no_shared_tmp_python_helpers.sh
-# Task 11058: an edit to the store-validity coverage record or to its gate's .py selects the gate.
-tests/infra/test_eval_core_store_validity_record.py    tests/infra/test_eval_core_store_validity_record.sh
-.claude/skills/eval-core-store-validity/coverage.toml    tests/infra/test_eval_core_store_validity_record.sh
+# Tasks 11058, 11504: an edit to a skill's coverage record, to the record gate's .py, or to scripts/reify_verify/selection.py, whose `mapped_globs` the gate reads the map with, selects the gate.
+# A new skill's coverage.toml takes a row here: the gate's EveryRecordSelectsTheGate fails a record without one. GateInputsSelectTheGate fails the gate's inputs without one.
+tests/infra/test_skill_coverage_records.py    tests/infra/test_skill_coverage_records.sh
+scripts/reify_verify/selection.py    tests/infra/test_skill_coverage_records.sh
+.claude/skills/eval-core-store-validity/coverage.toml    tests/infra/test_skill_coverage_records.sh
+.claude/skills/eval-core-released-once/coverage.toml    tests/infra/test_skill_coverage_records.sh
+.claude/skills/eval-core-trial-truth/coverage.toml    tests/infra/test_skill_coverage_records.sh
+.claude/skills/eval-core-snapshot-function/coverage.toml    tests/infra/test_skill_coverage_records.sh
+.claude/skills/eval-core-no-extra-work/coverage.toml    tests/infra/test_skill_coverage_records.sh
 # Task 10333: the selective-infra leaf fixture builders; an edit selects every suite that imports them.
 tests/infra/selective_infra_leaf_fixture.py    tests/infra/test_verify_selective_infra_*.sh
 # Task 10333: the selective-infra member-exit record's assertions live in its .py.
@@ -758,6 +764,16 @@ crates/reify-build-utils/src/lib.rs     tests/infra/test_occt_deps_preflight.sh
 crates/reify-build-utils/native-deps.toml  tests/infra/test_occt_deps_preflight.sh
 scripts/native_deps_table.py            tests/infra/test_occt_deps_preflight.sh
 scripts/setup-dev.sh                    tests/infra/test_occt_deps_preflight.sh
+# Task 7440: the OCCT closure arm of check-manifold-deps.sh and its walker.
+# scripts/occt_closure.py is read by both members (test_occt_deps_preflight.sh
+# derives its gmsh fixtures' pin from it); the shared ELF fixture builder feeds
+# both; the .py row is the wrapper pair shape of flake_density_report above.
+scripts/occt_closure.py                 tests/infra/test_occt_closure_guard.sh
+scripts/occt_closure.py                 tests/infra/test_occt_deps_preflight.sh
+scripts/check-manifold-deps.sh          tests/infra/test_occt_closure_guard.sh
+tests/infra/test_occt_closure_guard.py  tests/infra/test_occt_closure_guard.sh
+tests/infra/occt_closure_fixtures.py    tests/infra/test_occt_closure_guard.sh
+tests/infra/occt_closure_fixtures.py    tests/infra/test_occt_deps_preflight.sh
 # Task 8654: the runtime loader-path helper. Its class outputs are pinned in the
 # ld-scope member; its launcher consumer (lib_gui_launch.sh) in run_gui_scripts.
 # Task 11727: canon_interactive copies the helper into its GUI tree and asserts
@@ -969,6 +985,9 @@ tests/infra/test_tree_sitter_abi_pin.py    tests/infra/test_tree_sitter_abi_pin.
 # Task 10264: a current src/ needs no tree-sitter CLI on PATH; generation still does.
 scripts/tree-sitter-generate.sh      tests/infra/test_tree_sitter_generate_without_cli.sh
 tests/infra/test_tree_sitter_generate_without_cli.py    tests/infra/test_tree_sitter_generate_without_cli.sh
+# S18 λ (#9109): the stub tree-sitter CLI both hermetic members of the generate script copy.
+tests/infra/fixtures/tree_sitter_stub_cli.sh    tests/infra/test_tree_sitter_generate_without_cli.sh
+tests/infra/fixtures/tree_sitter_stub_cli.sh    tests/infra/test_verify_semaphore_e2e.sh
 
 # Task 7139: the reify-audit binary-freshness guard library and the pre-done
 # hook wrapper that consumes it. NEITHER had a row here, so on the task role
@@ -1475,6 +1494,9 @@ tests/infra/copy_list_preflight_lib.sh    tests/infra/test_verify_sandbox_invent
 tests/infra/copy_list_preflight_lib.sh    tests/infra/test_copy_list_preflight.sh
 # Task 9318: the pinning suite's _copy_resolver derives the resolver's Part B/C copy set from that lib's derive_source_closure.
 tests/infra/copy_list_preflight_lib.sh    tests/infra/test_host_global_unit_pinning.sh
+# S18 λ (#9109): both hermetic members of the generate script derive its copy set from derive_source_closure.
+tests/infra/copy_list_preflight_lib.sh    tests/infra/test_verify_semaphore_e2e.sh
+tests/infra/copy_list_preflight_lib.sh    tests/infra/test_tree_sitter_generate_without_cli.sh
 # It holds every sandbox inventory path to the guard's full gate, so the guard and its manifest select it.
 scripts/verify-pipeline-guard.sh     tests/infra/test_verify_sandbox_inventory.sh
 scripts/verify-pipeline-paths.txt    tests/infra/test_verify_sandbox_inventory.sh
@@ -1539,3 +1561,26 @@ scripts/reify_verify/childproc.py        tests/infra/test_harness_layout.sh
 scripts/redeploy-jobserver-unit.sh            tests/infra/test_redeploy_jobserver_unit.sh
 scripts/setup-dev.sh                          tests/infra/test_redeploy_jobserver_unit.sh
 tests/infra/test_redeploy_jobserver_unit.py   tests/infra/test_redeploy_jobserver_unit.sh
+# Task 11729: docs these members read on the real checkout. The narrow merge gate's docs command runs mapped rows, so an edit to one of these docs selects its reader instead of forcing the full gate (docs/notes/narrow-merge-gate.md).
+docs/architecture-audit/jcodemunch-serve-activation.md    tests/infra/test_jcodemunch_index_units.sh
+docs/prds/reify-audit-p1-jcodemunch-substrate.md          tests/infra/test_jcodemunch_index_units.sh
+docs/releases/v0.2-alpha.md                               tests/infra/test_migration_note_v0_2.sh
+docs/releases/v0.3-alpha.md                               tests/infra/test_migration_note_v0_3.sh
+# Task 11729: the narrow merge gate's policy census and plan pin (docs/notes/narrow-merge-gate.md).
+dark-factory-orchestrator.yaml                    tests/infra/test_narrow_merge_gate_policy.sh
+scripts/verify-pipeline-guard.sh                  tests/infra/test_narrow_merge_gate_policy.sh
+scripts/verify-pipeline-paths.txt                 tests/infra/test_narrow_merge_gate_policy.sh
+scripts/verify-pipeline-infra-tests.txt           tests/infra/test_narrow_merge_gate_policy.sh
+tests/infra/test_narrow_merge_gate_policy.py      tests/infra/test_narrow_merge_gate_policy.sh
+tests/infra/test_narrow_merge_gate_policy.sh      tests/infra/test_narrow_merge_gate_policy.sh
+tests/infra/test_verify_narrow_merge_gate.py      tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/test_verify_narrow_merge_gate.sh      tests/infra/test_verify_narrow_merge_gate.sh
+# Task 11729: the shared infra-map parser both narrow-merge-gate members import, and the clone harness
+# test_verify_narrow_merge_gate.py runs in (scope_record_harness.py imports the other three).
+tests/infra/infra_test_map.py           tests/infra/test_narrow_merge_gate_policy.sh
+tests/infra/infra_test_map.py           tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/scope_record_harness.py     tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/verify_scenarios.py         tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/tree_under_test.py          tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/verify_ledger_env.py        tests/infra/test_verify_narrow_merge_gate.sh

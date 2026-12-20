@@ -43,7 +43,7 @@ fn shell_engine() -> reify_eval::Engine {
 /// satisfied.  Physical stress magnitudes are NOT asserted (v0.4 OQ-2).
 #[test]
 fn shell_gui_mesh_data_returns_one_entry_with_valid_fields() {
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(shell_source());
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(shell_source());
     let mut engine = shell_engine();
     let eval_result = engine.eval(&compiled);
 
@@ -224,7 +224,7 @@ fn shell_gui_mesh_data_returns_one_entry_with_valid_fields() {
 fn shell_gui_mesh_data_returns_empty_for_non_shell_fixture() {
     // Use any non-shell fixture; the cantilever is a tet-only solve.
     let source = include_str!("../../../../examples/fea_cantilever_smoke.ri");
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = shell_engine();
     engine.eval(&compiled);
     let views: Vec<reify_eval::ShellGuiMeshData> = engine.shell_gui_mesh_data();

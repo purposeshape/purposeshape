@@ -4635,6 +4635,7 @@ name = "reify-expr"
 version = "0.1.0"
 dependencies = [
  "reify-ast",
+ "reify-builtins",
  "reify-compiler",
  "reify-core",
  "reify-fdm",
@@ -4907,6 +4908,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "reify-meshing"
+version = "0.1.0"
+dependencies = [
+ "reify-ir",
+ "workspace-feature-union",
+]
+
+[[package]]
 name = "reify-runtime"
 version = "0.1.0"
 dependencies = [
@@ -4959,6 +4968,7 @@ version = "0.1.0"
 dependencies = [
  "reify-core",
  "reify-git-env",
+ "reify-test-support",
  "serde",
  "serde_json",
  "tempfile",

@@ -25,7 +25,7 @@
 //! ## Purity
 //!
 //! This module is pure Rust and does **not** call any geometry kernel.
-//! It operates solely on [`EvaluationGraph`] and [`reify_types::ValueMap`].
+//! It operates solely on [`EvaluationGraph`] and [`reify_ir::ValueMap`].
 
 use std::collections::HashSet;
 
@@ -71,7 +71,7 @@ pub enum ParameterClass {
 /// This is Stage A's *shape primitive* (PRD line 33). It produces a
 /// deterministic hash of the feature DAG structure — value cells, constraints,
 /// realizations, resolutions, guarded groups, connections, and auto-type
-/// substitution — **excluding** the runtime [`reify_types::ValueMap`].
+/// substitution — **excluding** the runtime [`reify_ir::ValueMap`].
 ///
 /// The runtime value map is precisely what the PRD means by "leaf parameter
 /// values": it lives in the engine's snapshot, not in the graph. Two graphs

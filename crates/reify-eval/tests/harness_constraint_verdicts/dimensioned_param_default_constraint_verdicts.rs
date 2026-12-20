@@ -42,7 +42,7 @@ use reify_eval::{CheckResult, ConstraintCheckEntry, Engine, SolverPosture};
 use reify_ir::{ResolutionProfile, Satisfaction};
 use reify_test_support::{
     assert_error_code_present, assert_no_error_diagnostics, collect_errors,
-    compile_source_with_stdlib, parse_and_compile_with_stdlib,
+    bootstrap_compile_source_with_stdlib, bootstrap_parse_and_compile_with_stdlib,
 };
 
 fn step_force_shape_source(magnitude_default: &str) -> String {
@@ -52,7 +52,7 @@ fn step_force_shape_source(magnitude_default: &str) -> String {
 }
 
 fn check_step_force_shape(magnitude_default: &str) -> (CheckResult, ConstraintCheckEntry) {
-    let compiled = parse_and_compile_with_stdlib(&step_force_shape_source(magnitude_default));
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&step_force_shape_source(magnitude_default));
     let mut engine = Engine::new(
         SolverPosture::Solve(ResolutionProfile::FRESH),
         Box::new(SimpleConstraintChecker),
@@ -112,7 +112,7 @@ fn negative_force_default_is_definitely_violated() {
 #[test]
 fn bare_literal_force_default_is_rejected_at_compile_time() {
     for bare_default in ["-10.0", "10.0"] {
-        let module = compile_source_with_stdlib(&step_force_shape_source(bare_default));
+        let module = bootstrap_compile_source_with_stdlib(&step_force_shape_source(bare_default));
         let errors = collect_errors(&module.diagnostics);
         assert!(
             errors.iter().any(|d| {
@@ -131,7 +131,7 @@ fn bare_literal_force_default_is_rejected_at_compile_time() {
 /// `dimensionless_ratio_gt_dimensioned_threshold_emits_dimension_mismatch`.
 #[test]
 fn dimensionless_param_against_length_threshold_is_rejected_at_compile_time() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "structure def EfficiencyShape {\n    param efficiency : Real = 0.85\n    constraint efficiency > 5mm\n}",
     );
     assert_error_code_present(

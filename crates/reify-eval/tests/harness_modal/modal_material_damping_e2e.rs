@@ -75,7 +75,7 @@ use reify_core::{DiagnosticCode, ValueCellId};
 use reify_eval::cache::NodeId;
 use reify_eval::compute_targets::register_compute_fns;
 use reify_ir::{Freshness, Value};
-use reify_test_support::{errors_only, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// The Rayleigh β the `_rayl` and `_both` arms declare, in seconds. Kept as a
 /// Rust constant so the expected ζ is COMPUTED from the emitted frequency rather
@@ -233,7 +233,7 @@ static PROBE_CELLS: OnceLock<HashMap<String, f64>> = OnceLock::new();
 /// retry and fail identically.
 fn eval_probe() -> impl Fn(&str) -> f64 {
     let cells = PROBE_CELLS.get_or_init(|| {
-        let compiled = parse_and_compile_with_stdlib(SOURCE);
+        let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
         assert!(
             errors_only(&compiled).is_empty(),
             "the MaterialDamping probe source must compile with no error-severity \
@@ -604,7 +604,7 @@ struct ProbeEval {
 /// exactly once, so a cache would add a keyed map and buy nothing. If a future
 /// leaf adds a second reader of one of these sources, memoize then.
 fn eval_diagnostics(struct_name: &str, source: &str) -> ProbeEval {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     // (i) The source must COMPILE with no error-severity diagnostics. This is a
     // deliberately EVAL-time rejection, not a check-time one — the compiler
     // cannot catch it, because `modal_analysis`'s param is `ElasticMaterial`.

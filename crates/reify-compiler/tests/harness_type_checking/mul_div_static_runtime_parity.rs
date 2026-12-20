@@ -47,7 +47,7 @@
 use reify_core::{DiagnosticCode, DimensionVector, Severity, Type};
 use reify_expr::{eval_expr, EvalContext};
 use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, Value, ValueMap};
-use reify_test_support::{compile_source, direction_val, errors_only};
+use reify_test_support::{bootstrap_compile_source, direction_val, errors_only};
 
 // ── Runtime driver (re-authored from β1, mul_div_runtime_truth_table.rs:49-55) ──
 
@@ -86,7 +86,7 @@ fn compiled_mul_div_result(op: BinOp, lt: &Type, rt: &Type) -> Option<Type> {
     );
     let row = format!("{op:?}({lt:?}, {rt:?})");
 
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     let template = module
         .templates
         .iter()
@@ -534,7 +534,7 @@ fn rejection_parity_batch() {
 /// accepts `ArithOperandKind` or `DimensionExponentOverflow` on any refusal;
 /// this pins the one code a kind mismatch must carry, without re-testing
 /// β2's full guard suite (`mul_div_operand_guard_tests.rs`, whose
-/// `compile_source` + filter-`Severity::Error` pattern this reuses; design
+/// `bootstrap_compile_source` + filter-`Severity::Error` pattern this reuses; design
 /// decision 4).
 #[test]
 fn none_partition_anchors_to_arith_operand_kind_diagnostic() {
@@ -544,7 +544,7 @@ structure def P {
     let v = a * a
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let flagged = module.diagnostics.iter().any(|d| {
         d.severity == Severity::Error && d.code == Some(DiagnosticCode::ArithOperandKind)
     });

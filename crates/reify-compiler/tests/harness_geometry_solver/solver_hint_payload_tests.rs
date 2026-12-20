@@ -7,10 +7,10 @@
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-/// Thin wrapper around `reify_test_support::compile_source_with_stdlib` for
+/// Thin wrapper around `reify_test_support::bootstrap_compile_source_with_stdlib` for
 /// readability at call sites in this file.
 fn compile_payload_module(source: &str) -> reify_compiler::CompiledModule {
-    reify_test_support::compile_source_with_stdlib(source)
+    reify_test_support::bootstrap_compile_source_with_stdlib(source)
 }
 
 // ── Test 1: positive discrete_set + standard_bolt_lengths ────────────────────

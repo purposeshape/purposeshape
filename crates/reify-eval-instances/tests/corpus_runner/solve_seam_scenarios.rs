@@ -3,8 +3,9 @@
 //!
 //! I1: with no kind at `solves` the solve answers that no kind is
 //! supplied, and its unknown and what reads it are blocked; with the solve
-//! crate's kind, the solve and its unknown answer "not built yet", naming
-//! leaf ε₂ (#11840), and what reads the unknown is blocked.
+//! crate's kind and no candidates listed, the solve and its real unknown
+//! answer "not built yet", naming the real search (leaf λ, #11848), and
+//! what reads the unknown is blocked.
 //!
 //! I6: the test solver, rebuilt on the public seam of section 5.1, answers
 //! every ready entry it answered before, as the entry expects. The entries
@@ -26,6 +27,7 @@ use crate::bookkeeping::{Built, Disputed, unbuilt_by_owner};
 use crate::corpus_tree::{self, LoadedEntry, Problem};
 use crate::needs::Need;
 use crate::ordered_answers::{assert_in_both_orders, assert_in_both_orders_on};
+use crate::planning_scenarios::planning;
 use crate::runs::runs_of;
 
 /// The words of the entries the test solver answers.
@@ -113,7 +115,7 @@ fn blocked() -> HostAnswer {
 
 fn not_built_yet() -> HostAnswer {
     HostAnswer::Failed(AnswerFailure::Solve(SolveFailure::NotBuiltYet {
-        kind: UnbuiltSolve::Solve,
+        kind: UnbuiltSolve::RealSearch,
     }))
 }
 
@@ -142,8 +144,15 @@ fn scenario_i1() {
     );
 }
 
+/// With the solve crate's kinds and no candidates listed, a real unknown
+/// answers "not built yet", naming the real search that would derive its
+/// candidates (leaf λ, #11848), and what reads it is blocked. The planning
+/// node at `solves` answers the groups (leaf δ, #11839), and the failure is
+/// its group's solve's, which the unknown shares. Until the reference was
+/// built (leaf ε₂, #11840) every solve answered "not built yet" for
+/// itself.
 #[test]
-fn solve_kind_answers_not_built_yet() {
+fn an_unlisted_real_unknown_answers_not_built_yet_naming_the_real_search() {
     let kinds = reify_eval_solve::with_solves(MemberKinds::built());
     assert_in_both_orders_on(
         solve_crate_host,
@@ -152,7 +161,7 @@ fn solve_kind_answers_not_built_yet() {
         &kinds,
         None,
         &[
-            ("Asm/solves", not_built_yet()),
+            ("Asm/solves", planning(&[&["Asm.x"]])),
             ("Asm.x", not_built_yet()),
             ("Asm/constraint[0]", blocked()),
         ],
@@ -164,12 +173,12 @@ fn solve_kind_answers_not_built_yet() {
         &kinds,
         None,
         &[
-            ("Asm/solves", not_built_yet()),
+            ("Asm/solves", planning(&[&["Asm/auto[a.len]"]])),
             ("Asm/auto[a.len]", not_built_yet()),
         ],
     );
     let HostAnswer::Failed(AnswerFailure::Solve(failure)) = not_built_yet() else {
         unreachable!("a solve's failure")
     };
-    assert_eq!(failure.task(), Some(11840), "leaf ε₂ builds the solve");
+    assert_eq!(failure.task(), Some(11848), "leaf λ builds the real search");
 }

@@ -87,8 +87,27 @@ export interface EditorProps {
 export function Editor(props: EditorProps) {
   let containerRef!: HTMLDivElement;
   let view: EditorView | undefined;
-  let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   let previousActiveFile: string | null = null;
+
+  // The backend source sync (updateSource) waiting out EDITOR_DEBOUNCE_MS: the
+  // file it is for, how to read that file's text when it goes out, and its timer.
+  // A tab switch flushes it (the engine keeps the outgoing file's source); closing
+  // the tab or unmounting drops it.
+  let pendingSourceSync:
+    | { path: string; readText: () => string; timer: ReturnType<typeof setTimeout> }
+    | undefined;
+  function dropSourceSync(): void {
+    if (pendingSourceSync) clearTimeout(pendingSourceSync.timer);
+    pendingSourceSync = undefined;
+  }
+  function flushSourceSync(): void {
+    if (!pendingSourceSync) return;
+    const { path, readText } = pendingSourceSync;
+    dropSourceSync();
+    updateSource(path, readText()).catch((err: unknown) =>
+      console.error('Failed to update source:', err),
+    );
+  }
   const fileStates = new Map<string, EditorState>();
   let extensions: Extension[];
   let unlistenDiagnostics: (() => void) | undefined;
@@ -343,15 +362,22 @@ export function Editor(props: EditorProps) {
     //   active file      → applyWorkspaceEdit (single CM dispatch, flows through
     //                       updateListener → markDirty + updateSource + didChange)
     //   open-inactive    → applyTextEditsToString + store + disk + LSP didChange
-    //                       + invalidate fileStates cache so tab-switch re-renders
+    //   (clean only)        + invalidate fileStates cache so tab-switch re-renders;
+    //                       the store text IS the disk text the server edited
     //   closed file      → read disk via bridgeOpenFile + applyTextEditsToString
     //                       + saveFile (no tab opened)
+    //
+    // A DIRTY open-inactive target refuses the whole rename, applying no part of
+    // it. The server holds only the active document, so it computed that tab's
+    // edits against the disk text, which its unsaved buffer no longer matches.
+    // The user is told which file to save first.
     const applyEditFn: ApplyEditFn = (cmView, edit, activeUri) => {
-      applyWorkspaceEditAcrossFiles(edit, activeUri, {
+      const outcome = applyWorkspaceEditAcrossFiles(edit, activeUri, {
         isOpen: (uri) => {
           const key = canonicalizeKey(uri);
           return props.store.state.openFiles.some((f) => f.path === key);
         },
+        hasUnsavedEdits: (uri) => props.store.state.dirtyFiles.includes(canonicalizeKey(uri)),
         applyActive: (uri, edits) => {
           // Route through the live CM view so the rename is a single undo-able
           // transaction and flows through the updateListener's dirty / sync path.
@@ -388,6 +414,14 @@ export function Editor(props: EditorProps) {
             );
         },
       });
+      if (outcome.kind === 'refused') {
+        const names = outcome.unsavedUris.map((uri) => canonicalizeKey(uri).split('/').pop() ?? uri);
+        const verb = names.length === 1 ? 'it has' : 'they have';
+        showTransientRenameMessage(
+          `Save ${names.join(', ')} before renaming: ${verb} unsaved changes`,
+          'rename-unsaved-message',
+        );
+      }
     };
 
     // Shared version-skew guard for position-based commands.
@@ -555,32 +589,39 @@ export function Editor(props: EditorProps) {
       keymap.of(foldKeymap),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
-          // Bail out for sync-external transactions — these originate from the
-          // in-file content-sync effect (auto-reload, handleReload) and must be
-          // invisible to the dirty-tracking + backend-sync pipeline. Without this
-          // bail, every auto-reload would: (1) immediately re-mark the file dirty
-          // after markClean, and (2) echo the just-pushed content back to the
-          // backend as a phantom user edit via updateSource.
-          const isSyncOrigin = update.transactions.some(
-            (t) => t.annotation(Transaction.userEvent)?.startsWith('sync.external'),
-          );
-          if (isSyncOrigin) return;
-
           const path = props.store.state.activeFile;
           if (path) {
-            props.store.markDirty(path);
-            clearTimeout(debounceTimer);
-            debounceTimer = setTimeout(() => {
-              updateSource(path, update.state.doc.toString()).catch((err: unknown) =>
-                console.error('Failed to update source:', err),
-              );
-            }, EDITOR_DEBOUNCE_MS);
-
-            // Debounced didChange: the live buffer while the view still shows this
-            // document (an auto-reload since the edit included), else this edit's text.
+            // The document's text, read when a debounced sync goes out: the live
+            // buffer while the view still shows this document (an auto-reload
+            // since the edit included), else this edit's text.
             const uri = pathToUri(path);
             const edited = update.state.doc;
-            session.change(uri, () => (isSameFile(currentUri, uri) ? update.view.state.doc : edited).toString());
+            const readText = () =>
+              (isSameFile(currentUri, uri) ? update.view.state.doc : edited).toString();
+
+            // Debounced didChange for EVERY change, a sync-external one included:
+            // the LSP server must hold the text on screen, so a reload must reach
+            // it like typing does.
+            session.change(uri, readText);
+
+            // Sync-external transactions originate from the in-file content-sync
+            // effect (auto-reload, handleReload) and must be invisible to the
+            // dirty-tracking + backend-sync pipeline. Without this bail, every
+            // auto-reload would: (1) immediately re-mark the file dirty after
+            // markClean, and (2) echo the just-pushed content back to the backend
+            // as a phantom user edit via updateSource.
+            const isSyncOrigin = update.transactions.some(
+              (t) => t.annotation(Transaction.userEvent)?.startsWith('sync.external'),
+            );
+            if (!isSyncOrigin) {
+              props.store.markDirty(path);
+              dropSourceSync();
+              pendingSourceSync = {
+                path,
+                readText,
+                timer: setTimeout(flushSourceSync, EDITOR_DEBOUNCE_MS),
+              };
+            }
           }
         }
         if (update.selectionSet) {
@@ -645,8 +686,20 @@ export function Editor(props: EditorProps) {
     const activeFile = props.store.state.activeFile;
     if (!view || !lspSession || activeFile === previousActiveFile) return;
 
-    // Cancel the previous file's pending backend sync (closing it drops its LSP change)
-    clearTimeout(debounceTimer);
+    // The outgoing file's pending backend sync: send it now if its tab is still
+    // open (the engine keeps that file's source, so its last edit must reach it),
+    // drop it if the tab was closed (the buffer was discarded). Runs before
+    // currentUri and the view change, so its readText still reads the outgoing
+    // view. (Closing the document on the LSP server below drops its pending
+    // didChange instead: the server forgets a closed document.)
+    if (
+      pendingSourceSync &&
+      props.store.state.openFiles.some((f) => f.path === pendingSourceSync!.path)
+    ) {
+      flushSourceSync();
+    } else {
+      dropSourceSync();
+    }
 
     // Discard previous-file CmDiagnostics from both channels.  Their from/to
     // offsets were computed against the old document; re-using them after the view
@@ -693,8 +746,10 @@ export function Editor(props: EditorProps) {
     // document replacement above.  Self-contained — no cross-effect ordering needed.
     applyMergedDiagnostics();
 
+    // Open with the text now on screen: a restored dirty buffer holds unsaved
+    // edits the store's newContent (the disk text) does not.
     lspSession.close(oldUri);
-    lspSession.open(newUri, newContent);
+    lspSession.open(newUri, view.state.doc.toString());
   });
 
   // Map compile diagnostics from the engine store into the CodeMirror lint layer,
@@ -781,7 +836,8 @@ export function Editor(props: EditorProps) {
     //
     // The dispatch is doubly-protected:
     // 1. Transaction.userEvent.of('sync.external') — the updateListener checks this
-    //    annotation and bails before calling markDirty + updateSource (anti-loop).
+    //    annotation and skips markDirty + updateSource (anti-loop); only the LSP
+    //    didChange goes out, so the server holds the reloaded text.
     //    User typing produces normal user-event transactions; the bail does NOT fire
     //    during typing, preserving the dirty-tracking pipeline for real edits.
     // 2. Transaction.addToHistory.of(false) — excludes the transaction from
@@ -833,7 +889,7 @@ export function Editor(props: EditorProps) {
   });
 
   onCleanup(() => {
-    clearTimeout(debounceTimer);
+    dropSourceSync();
     // Tear down any open F2 rename overlay (field/message) + its dismiss timer.
     clearRenameOverlay();
     // Mark diagnostics listener as cancelled so that if the listen

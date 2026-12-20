@@ -14,20 +14,19 @@
 //!   `crates/reify-constraints/tests/objective_seed_parking_triage.rs`.
 //! * Write-up: `docs/notes/objective-seed-parking-triage-2026-08-27.md`.
 //!
-//! **Citation convention.** Anchors lead with the **symbol**; the line range is only a
-//! parenthetical hint, point-in-time and valid at the HEAD above. That is the house
-//! convention (`docs/prds/v0_6/solution-set-completeness.md:5` — "Main moves fast —
+//! **Citation convention.** Anchors cite the **symbol**, never a line range. That is the
+//! house convention (`docs/prds/v0_6/solution-set-completeness.md` — "Main moves fast —
 //! cite-by-symbol; re-locate lines at implementation time"), and it matters here because
 //! this file is written to be read later, by the owners of `#5711`/`#6678`/`#6654`.
-//! Grep the symbol first; a range that no longer matches it is stale, not a finding.
+//! Grep the symbol.
 //!
 //! # What this probe adds over P1–P5
 //!
 //! P1–P5 build a [`reify_ir::ResolutionProblem`] directly. P7 goes through the real
-//! driver — `compile_source_with_stdlib` → `Engine::eval` — so it proves the parking is
+//! driver — `bootstrap_compile_source_with_stdlib` → `Engine::eval` — so it proves the parking is
 //! reachable from ordinary `.ri` source, not an artefact of a hand-built problem. It
-//! reuses the inline-`&str` harness at
-//! `crates/reify-eval/tests/solver_optimality_unproven.rs:79-131` verbatim rather than
+//! reuses the inline-`&str` harness of `solver_optimality_unproven.rs` (the shape of
+//! `multi_param_objective_emits_solver_optimality_unproven_warning`) verbatim rather than
 //! adding a checked-in `.ri` file under the prd-gate fixtures directory, which would
 //! couple it to the Rust gate (the planner derives coupling from every tracked
 //! `*.rs` naming a fixture, `scripts/reify_verify/scope.py::derive_fixture_coupling`)
@@ -51,7 +50,7 @@
 //! | shape | clamp wall inside the constraint region? | outcome |
 //! |---|---|---|
 //! | P1–P4, P7 (**production** shape) | no | parks at the seed, bit-exactly |
-//! | P6, historical (the shape of `optimize_with_feasible_initial_point`, `solver_integration.rs:498`) | yes (5mm–100mm) | real progress to the 5mm floor |
+//! | P6, historical (the shape of `optimize_with_feasible_initial_point`) | yes (5mm–100mm) | real progress to the 5mm floor |
 //!
 //! The P6 row is history, measured at the HEAD above. Its wall was an explicit
 //! `AutoParam.bounds` box, a configuration no `.ri` model can reach, and the probe
@@ -64,31 +63,28 @@
 //! The Money robustness floor and the centrality blend are ruled out **by construction**,
 //! and the two anchors are cited here rather than duplicated into a new fixture:
 //!
-//! * The floor is Money-gated — `objective_is_money`
-//!   (`crates/reify-constraints/src/solver.rs:820`) with its gate in
-//!   `solve_core_with_sd_tolerance` at `:1755-1760` — and
-//!   `crates/reify-constraints/tests/robustness_floor.rs:397`
-//!   (`non_money_objective_unchanged`) already pins that a non-Money objective is
-//!   untouched. Every probe here uses a `Length` objective.
+//! * The floor is Money-gated — `objective_is_money`, which gates
+//!   `robustness_floor_applies` (both in `reify-constraints`' `predicates.rs`) — and
+//!   `robustness_floor.rs`'s `non_money_objective_unchanged` already pins that a
+//!   non-Money objective is untouched. Every probe here uses a `Length` objective.
 //! * `build_centrality_objective` is synthesised only when `problem.objective.is_none()`
-//!   (`build_centrality_objective`'s call site in `solve_core_with_sd_tolerance`,
-//!   `solver.rs:1847`), so it cannot fire when the author wrote `minimize`/`maximize`.
+//!   (`build_centrality_objective`'s call site in `reify-constraints`' `solve_core`), so
+//!   it cannot fire when the author wrote `minimize`/`maximize`.
 
 use reify_constraints::DimensionalSolver;
 use reify_core::{DiagnosticCode, Severity, ValueCellId};
 use reify_eval::Engine;
 use reify_ir::Value;
-use reify_test_support::{MockConstraintChecker, compile_source_with_stdlib};
+use reify_test_support::{MockConstraintChecker, bootstrap_compile_source_with_stdlib};
 
 /// P7 source: the two-sided production shape, at the driver level.
 ///
 /// `minimize x` under `8mm <= x <= 40mm`. A correct `minimize` returns 8mm; the
-/// derived-box midpoint SEED is 24mm (`extract_initial_point` arm 3 — doc
-/// `crates/reify-constraints/src/solver.rs:402-419`, body `:420-440`; the line range is a
-/// point-in-time hint, the symbol is the durable cite).
+/// derived-box midpoint SEED is 24mm (`extract_initial_point` arm 3, in
+/// `reify-constraints`' `solver/derive.rs`).
 ///
 /// The two-sided form is used deliberately: a one-sided-only auto can trip the separate
-/// one-sided-auto path owned by `#6692`/`#6655`, which would confound the reading.
+/// one-sided-auto path introduced by #6692/#6655, which would confound the reading.
 const TWO_SIDED_SOURCE: &str = r#"
 structure SeedParking {
     param x: Length = auto
@@ -104,7 +100,7 @@ structure SeedParking {
 /// NOT the 8mm bound that `minimize x` points at — and no
 /// `DiagnosticCode::SolverOptimalityUnproven` is emitted, because that warning is gated
 /// on `BestFoundReason::IterationLimit` by the γ-gate in `Engine::eval`
-/// (`crates/reify-eval/src/engine_eval.rs:6120-6136`, the "γ (task #4804)" comment) and
+/// (`optimality_unproven_finding`, the "γ (task #4804)" gate in `engine_eval.rs`) and
 /// this solve converges within budget (measured by P5).
 ///
 /// MEASURED at HEAD `9c1bed42a7`: `SeedParking.x` = `2.40000000000000005e-2` m =
@@ -117,7 +113,7 @@ structure SeedParking {
 /// nothing at all to indicate the objective was never honoured.
 #[test]
 fn p7_ri_driver_minimize_parks_at_seed_silently() {
-    let compiled = compile_source_with_stdlib(TWO_SIDED_SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(TWO_SIDED_SOURCE);
 
     let compile_errors: Vec<_> = compiled
         .diagnostics

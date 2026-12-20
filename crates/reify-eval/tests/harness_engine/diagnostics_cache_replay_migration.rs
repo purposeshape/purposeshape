@@ -25,7 +25,7 @@
 //!      serve mode, never stored per-cell.
 //!
 //! Mirrors δ's `edit_param_cell_commit_migration.rs` harness idiom:
-//! `.ri` source constants + `parse_and_compile_with_stdlib` / `compile_source`
+//! `.ri` source constants + `bootstrap_parse_and_compile_with_stdlib` / `bootstrap_compile_source`
 //! + `make_simple_engine`, filtering `d.severity == Warning && d.code ==
 //! Some(DiagnosticCode::FieldOutOfBounds)`.
 #![allow(dead_code, unused_imports)]
@@ -34,8 +34,8 @@ use reify_core::{Diagnostic, DiagnosticCode, Severity, ValueCellId, VersionId};
 use reify_eval::Engine;
 use reify_ir::Value;
 use reify_test_support::{
-    compile_source, make_engine, make_simple_engine, parse_and_compile,
-    parse_and_compile_with_stdlib,
+    bootstrap_compile_source, bootstrap_make_engine, make_simple_engine, bootstrap_parse_and_compile,
+    bootstrap_parse_and_compile_with_stdlib,
 };
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -89,7 +89,7 @@ structure S {
 ///
 /// `@test_eval` is a globally-registered test-only annotation schema (one
 /// `AtMaterialization` arg named `value: Real`); it requires the non-stdlib
-/// `parse_and_compile` + `make_engine` helpers (NOT the `_with_stdlib`
+/// `bootstrap_parse_and_compile` + `bootstrap_make_engine` helpers (NOT the `_with_stdlib`
 /// variants). This is the representative "cold-only post-pass now runs on the
 /// warm/edit serve" parity signal (a natural non-PSD MassProperties instance
 /// is not producible via `.ri`, per the plan's registry-parity note).
@@ -149,7 +149,7 @@ fn count_field_oob_warnings(diagnostics: &[Diagnostic]) -> usize {
 /// GREEN after step-4 wires per-cell capture+store + clean-serve replay.
 #[test]
 fn field_oob_warning_resurfaces_on_repeated_reify_check() {
-    let compiled = parse_and_compile_with_stdlib(OOB_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(OOB_SRC);
     let mut engine = make_simple_engine();
 
     // Cold eval — baseline: exactly one OOB warning fires.
@@ -196,7 +196,7 @@ fn field_oob_warning_resurfaces_on_repeated_reify_check() {
 #[test]
 fn field_oob_warning_emitted_exactly_once_across_serve_modes() {
     // ── eval + eval_cached legs (unguarded, shared engine) ──
-    let compiled = parse_and_compile_with_stdlib(OOB_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(OOB_SRC);
     let mut engine = make_simple_engine();
 
     let eval_result = engine.eval(&compiled);
@@ -217,7 +217,7 @@ fn field_oob_warning_emitted_exactly_once_across_serve_modes() {
     );
 
     // ── edit_check leg (guarded, separate engine) ──
-    let guard_compiled = parse_and_compile_with_stdlib(OOB_GUARD_SRC);
+    let guard_compiled = bootstrap_parse_and_compile_with_stdlib(OOB_GUARD_SRC);
     let mut guard_engine = make_simple_engine();
 
     // Cold eval: cond=false → the guarded member is inactive, so no warning.
@@ -323,7 +323,7 @@ fn mass_properties_psd_registry_parity() {
     let mp_cell = ValueCellId::new("MpModel", "mp");
 
     // ── eval() baseline: intact MassProperties cell, zero PSD diagnostics ──
-    let compiled = parse_and_compile_with_stdlib(VALID_MASS_PROPS_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(VALID_MASS_PROPS_SRC);
     let mut engine = make_simple_engine();
     let cold = engine.eval(&compiled);
     assert!(
@@ -358,7 +358,7 @@ fn mass_properties_psd_registry_parity() {
     );
 
     // ── edit_check() parity (SEPARATE engine, prior eval() baseline) ──
-    let edit_compiled = parse_and_compile_with_stdlib(VALID_MASS_PROPS_SRC);
+    let edit_compiled = bootstrap_parse_and_compile_with_stdlib(VALID_MASS_PROPS_SRC);
     let mut edit_engine = make_simple_engine();
     let _ = edit_engine.eval(&edit_compiled); // establish the edit baseline
     let touched_id = ValueCellId::new("MpModel", "touched");
@@ -414,8 +414,8 @@ fn count_annotation_eval_failed(diagnostics: &[Diagnostic]) -> usize {
 /// `@test_eval(1.0 > 0.0)` yields a `Bool` against the schema's expected `Real`,
 /// so the materialization post-pass replaces `BadS.it` with `Value::Undef` and
 /// emits one `AnnotationEvalFailed`. `@test_eval` is a globally-registered
-/// test-only annotation schema requiring the non-stdlib `parse_and_compile` +
-/// `make_engine` helpers.
+/// test-only annotation schema requiring the non-stdlib `bootstrap_parse_and_compile` +
+/// `bootstrap_make_engine` helpers.
 ///
 /// RED on base: the annotation-args driver is eval-only, so `eval_cached()`
 /// swallows the diagnostic (count 0) and leaves `BadS.it` as its cached
@@ -426,8 +426,8 @@ fn count_annotation_eval_failed(diagnostics: &[Diagnostic]) -> usize {
 /// scope), so an edit_check leg would never go green under this plan.
 #[test]
 fn annotation_args_materialization_failure_surfaces_on_warm_serve() {
-    let compiled = parse_and_compile(ANNOTATION_ARGS_FAILURE_SRC);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(ANNOTATION_ARGS_FAILURE_SRC);
+    let mut engine = bootstrap_make_engine();
     let it_id = ValueCellId::new("BadS", "it");
 
     // ── cold eval() baseline: diagnostic emitted + cell Undef-replaced ──
@@ -484,7 +484,7 @@ fn annotation_args_materialization_failure_surfaces_on_warm_serve() {
 /// The warning must appear EXACTLY ONCE: not 0 (swallowed) and not 2 (doubled).
 #[test]
 fn field_oob_warning_appears_exactly_once_on_mixed_dirty_clean_serve() {
-    let compiled = parse_and_compile_with_stdlib(MIXED_SERVE_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(MIXED_SERVE_SRC);
     let mut engine = make_simple_engine();
 
     // Cold eval populates the cache and fires the OOB warning once (fresh leg).

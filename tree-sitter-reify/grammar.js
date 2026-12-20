@@ -2152,8 +2152,10 @@ module.exports = grammar({
     // Plain (brace-free) string literal — kept as an atomic token for the fast
     // path.  The char class is narrowed from /[^"\\]/ to /[^"\\{}]/ so that any
     // unescaped brace (`{` or `}`) makes this token fail and the parser falls
-    // through to `interpolated_string`.  Escaped braces (`\{`, `\}`) are still
-    // handled by the `seq('\\', /./)` arm, so `"a\{b\}"` still matches here.
+    // through to `interpolated_string`.  Escaped braces (`\{`, `\}`) still LEX
+    // inside this token via the `seq('\\', /./)` arm, but they are not escapes:
+    // lowering (`ts_parser::literals`) rejects them as invalid escapes per spec
+    // §2.4 (write `{{` / `}}` for a literal brace).
     // REGRESSION SAFETY: a grep of all .ri files and corpus fixtures found ZERO
     // string literals containing a bare brace, so the narrowing causes zero CST
     // churn for the existing corpus (PRD §4.8 fast-path premise).

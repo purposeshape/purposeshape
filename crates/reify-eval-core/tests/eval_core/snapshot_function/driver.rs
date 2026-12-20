@@ -8,12 +8,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use reify_eval_core::{
-    Answer, Budget, Builder, Core, DisplayRuns, Event, Kind, KindId, Path, Read, Request,
-    RequestError, RequestId, Snapshot, Store, Turn,
+    Answer, Budget, Builder, Core, DisplayRuns, Event, Fingerprint, Kind, KindId, Path, Read,
+    Request, RequestError, RequestId, Snapshot, Store, Turn,
 };
 
+use super::account::{Names, RequestName, SnapshotName};
 use super::family::{Asks, DemandId, EditId, Family, Made, SnapshotNo};
 use super::moves::{Alphabet, Ends, Move, On, RequestNo, Step, Which};
+use super::released;
 use crate::held_record::Reading;
 use crate::logged::{Logging, Runs, start_log};
 use crate::probe::Probe;
@@ -229,7 +231,7 @@ pub struct Opened {
 }
 
 /// A snapshot's index as the host accounts for it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Index {
     Never,
     Open,
@@ -248,6 +250,90 @@ impl Requested {
     fn is_live(&self) -> bool {
         self.handle.is_some() && !self.ended_by_core
     }
+
+    /// The request as an account holds it, one the host has not ended.
+    fn account(&self, names: &Names) -> RequestAccount {
+        if !self.is_live() {
+            return RequestAccount::EndedByTheCore;
+        }
+        let Live {
+            request: _,
+            on,
+            asks,
+            budget,
+            replaced,
+            told,
+            pending,
+        } = &self.live;
+        RequestAccount::Live {
+            on: names.snapshot(*on),
+            asks: *asks,
+            budget: *budget,
+            replaced: *replaced,
+            told: told.clone(),
+            pending: pending.clone(),
+        }
+    }
+}
+
+/// What a later verdict, or the moves offered next, read of a host's
+/// account, each snapshot and request named as `Names` names it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DriverAccount {
+    /// The inputs of each snapshot made, in the order of their names: they
+    /// bound the edits offered.
+    made: Vec<Inputs>,
+    /// Each snapshot the host holds a value of, and the snapshot an edit
+    /// made that value from, which a new index on it may inherit from
+    /// (`Executor::inheriting`).
+    held: BTreeMap<SnapshotName, Option<SnapshotName>>,
+    /// Each snapshot that has had an index, as the host accounts for it, an
+    /// open one the next call that prunes drops among them, and what that
+    /// index inherited from (P11 reads them all).
+    indexes: BTreeMap<SnapshotName, (Index, Option<SnapshotName>)>,
+    /// Each request the host has not ended, in the order opened.
+    requests: Vec<RequestAccount>,
+    /// Whether the session opened any request, which decides what is
+    /// offered.
+    opened_any: bool,
+    /// The session's first request, where it is live with a budget: the
+    /// only case in which P4 reads which request is the first.
+    first_with_a_budget: Option<RequestName>,
+    latest: SnapshotName,
+    known_idle: bool,
+    /// Whether the last step was a `Turn` or a `Wait`, where that decides
+    /// whether a `Turn` is offered: while the core is not known idle.
+    just_turned: bool,
+    sections_running: bool,
+    logs_runs: bool,
+    held_demands: Vec<(SnapshotName, Asks)>,
+    probing: bool,
+    /// The results of each kind counted that the `Trim` moves took, in the
+    /// order `kinds_counted` gives them: R1 and R2 read them among those
+    /// ever filed.
+    trimmed_away: Vec<u64>,
+    /// The paths an answer was told at on each snapshot, which P9 reads at
+    /// a session's end.
+    told_on: BTreeMap<SnapshotName, BTreeSet<Path>>,
+    /// The faults the `Fault` moves armed, and those the toy kernel's
+    /// switch is still armed for.
+    armed: u64,
+    faults_left: usize,
+    world: released::Account,
+}
+
+/// A request the host has not ended, as an account holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum RequestAccount {
+    Live {
+        on: SnapshotName,
+        asks: Asks,
+        budget: Option<u64>,
+        replaced: bool,
+        told: BTreeSet<ModelPath>,
+        pending: BTreeSet<ModelPath>,
+    },
+    EndedByTheCore,
 }
 
 /// What the host knows of the core's turns.
@@ -512,6 +598,110 @@ impl<'f> Driver<'f> {
         self.known_idle() && live.all(|live| self.answered_in_full(live.request))
     }
 
+    /// The fingerprint of the core's state (`Core::state_fingerprint`).
+    pub fn state_fingerprint(&self) -> Option<Fingerprint> {
+        self.core.state_fingerprint()
+    }
+
+    /// The snapshots the session made.
+    pub fn made(&self) -> &Made {
+        &self.made
+    }
+
+    /// What a later verdict, or the moves offered next, read of the
+    /// host's account, named by `names`. Left out: the family, which is the
+    /// walk's; the core, which its fingerprint describes; the core's ids of
+    /// the requests, which name the requests the account holds; and the
+    /// boxes the watch shows, which the work and run checks' accounts hold
+    /// where their rules read them.
+    pub fn account(&self, names: &Names) -> DriverAccount {
+        let Driver {
+            family: _,
+            core: _,
+            watch,
+            world,
+            made,
+            values,
+            sources,
+            indexes,
+            inherited,
+            requests,
+            numbered: _,
+            latest,
+            pace,
+            logs_runs,
+            held_demands,
+            probing,
+            trimmed_away,
+            told_on,
+            faults,
+            armed,
+        } = self;
+        let named = |snapshot: &SnapshotNo| names.snapshot(*snapshot);
+        let each_made = (0..made.count()).map(SnapshotNo);
+        let mut made: Vec<(SnapshotName, &Inputs)> = each_made
+            .map(|snapshot| (named(&snapshot), made.inputs(snapshot)))
+            .collect();
+        made.sort();
+        let held = values
+            .keys()
+            .map(|snapshot| (named(snapshot), sources.get(snapshot).map(named)));
+        let indexes = indexes.iter().map(|(snapshot, index)| {
+            let inherited_from = inherited.get(snapshot).map(named);
+            (named(snapshot), (*index, inherited_from))
+        });
+        let unended = requests
+            .iter()
+            .filter(|requested| requested.handle.is_some());
+        let first = requests.first().filter(|first| first.is_live());
+        let first_with_a_budget = first.filter(|first| first.live.budget.is_some());
+        let Pace {
+            known_idle,
+            just_turned,
+            sections_running,
+        } = *pace;
+        let held_demands = held_demands.iter();
+        let trimmed_away = kinds_counted().into_iter().map(|kind| trimmed_away.of(kind));
+        let told_on = told_on
+            .iter()
+            .map(|(snapshot, told)| (named(snapshot), told.clone()));
+        DriverAccount {
+            made: made.into_iter().map(|(_, inputs)| inputs.clone()).collect(),
+            held: held.collect(),
+            indexes: indexes.collect(),
+            requests: unended.map(|requested| requested.account(names)).collect(),
+            opened_any: !requests.is_empty(),
+            first_with_a_budget: first_with_a_budget.map(|first| names.request(first.live.request)),
+            latest: named(latest),
+            known_idle,
+            just_turned: just_turned && !known_idle,
+            sections_running,
+            logs_runs: *logs_runs,
+            held_demands: held_demands
+                .map(|held| (named(&held.on), held.asks))
+                .collect(),
+            probing: *probing,
+            trimmed_away: trimmed_away.collect(),
+            told_on: told_on.collect(),
+            armed: *armed,
+            faults_left: faults.left(),
+            world: released::Account::of(&world.record(), watch.home()),
+        }
+    }
+
+    /// Whether the kernel's thread may change what the host's account
+    /// holds before the next call: a thing let go is still to be released
+    /// there, or a fault is armed while a section may run and spend it.
+    pub fn kernel_thread_may_change_the_account(&self) -> bool {
+        let armed = self.faults.left() > 0 && self.sections_may_run();
+        armed || released::pending(&self.world.record())
+    }
+
+    /// The host's value of each snapshot it holds, in the order made.
+    pub fn values(&self) -> impl Iterator<Item = (SnapshotNo, &Snapshot)> {
+        self.values.iter().map(|(snapshot, value)| (*snapshot, value))
+    }
+
     /// Makes `step` and records what it showed.
     pub fn play(&mut self, step: Step) -> Played {
         let before = self.counts();
@@ -682,19 +872,20 @@ impl<'f> Driver<'f> {
     /// turns; every reading of the account comes after the next pruning
     /// call, so the account need not follow those.
     fn prune(&mut self) {
-        let unkept: Vec<SnapshotNo> = self
-            .indexes
-            .iter()
-            .filter(|(snapshot, index)| {
-                **index == Index::Open
-                    && !self.values.contains_key(snapshot)
-                    && !self.has_live_on(**snapshot)
-            })
-            .map(|(snapshot, _)| *snapshot)
-            .collect();
+        let indexed = self.indexes.keys().copied();
+        let unkept: Vec<SnapshotNo> = indexed.filter(|snapshot| self.unkept(*snapshot)).collect();
         for snapshot in unkept {
             self.indexes.insert(snapshot, Index::Dropped);
         }
+    }
+
+    /// Whether the next call that prunes drops `snapshot`'s index: it is
+    /// open, the host holds no value of the snapshot and no live request
+    /// is on it.
+    fn unkept(&self, snapshot: SnapshotNo) -> bool {
+        self.index(snapshot) == Index::Open
+            && !self.values.contains_key(&snapshot)
+            && !self.has_live_on(snapshot)
     }
 
     fn end(&mut self, request: RequestNo) {

@@ -824,10 +824,6 @@ name = "offset_curve_e2e"
 path = "tests/offset_curve_e2e.rs"
 
 [[test]]
-name = "only_run_on_final_inputs_gating"
-path = "tests/only_run_on_final_inputs_gating.rs"
-
-[[test]]
 name = "opaque_state_lifecycle"
 path = "tests/opaque_state_lifecycle.rs"
 

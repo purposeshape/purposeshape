@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # scripts/warm-lane-gc.sh — Task-side GC for the warm-lane CoW pool.
-# Reclaims divergent FREE lanes (reset via α seed primitive) and removes
+# Reclaims divergent FREE lanes (reset via the seed, scripts/seed-warm-lane.sh) and removes
 # orphan cold worktrees; respects inv.preserve (dirty/unlanded/live-consumer).
 #
-# Part of PRD docs/prds/warm-lane-pool-space-safety.md §8.4, §10 δ.
-# Consumer: dark-factory ε (invokes reclaim on the disk-pressure path).
+# Part of PRD docs/prds/warm-lane-pool-space-safety.md §8.4, §10 (GC trigger backstop).
+# Consumer: dark-factory's per-acquire reclaim (git_ops.py _run_warm_lane_gc_reclaim),
+# which invokes reclaim on the disk-pressure path.
 #
 # Usage:
 #   scripts/warm-lane-gc.sh reclaim \
@@ -24,7 +25,7 @@
 #       [...]
 #
 # Subcommands:
-#   reclaim   Scan worktrees-dir; reset reclaimable lanes via α seed primitive;
+#   reclaim   Scan worktrees-dir; reset reclaimable lanes via the seed (scripts/seed-warm-lane.sh);
 #             remove reclaimable orphan worktrees; preserve dirty/unlanded/live lanes.
 #
 # Options:
@@ -64,10 +65,10 @@
 #   --base-target SYMLINK  Symlink at <base>/target → <base>/target.gen.N.
 #                          Required unless --mount (or its env default) is given.
 #                          Resolved to its concrete .gen.N dir per lane,
-#                          immediately before each α reseed.
+#                          immediately before each reseed.
 #   --main-ref REF         Git ref for "main" branch (default: main).
 #   --lane-glob GLOB       Glob matching pool-lane entries (default: _lane-*,_spec-*).
-#                          Matched entries are reset via α, not removed.
+#                          Matched entries are reset via the seed, not removed.
 #   --protect-glob GLOB    Glob matching entries to never touch (default:
 #                          _merge-*,_mainprobe-*,_mainsweep-*,_solo-*,
 #                          _substrate-gate-*,_offline-deep,_iact-*). Matched
@@ -94,10 +95,10 @@
 #                          needs to compute or pass one. Default:
 #                          REIFY_WARM_LANE_GC_EXTRA_PROTECT_GLOB (any non-empty
 #                          value = on). Off by default.
-#   --seed-script PATH     Path to the α seed primitive (default: sibling seed-warm-lane.sh).
+#   --seed-script PATH     Path to the seed primitive (default: sibling seed-warm-lane.sh).
 #                          Overridable for hermetic testing.
 #   --disk-pressure        Fast-path: reclaim a lane by `rm -rf <lane>/target`
-#                          instead of invoking the α reflink-reseed clone — no
+#                          instead of the seed's reflink reseed from the base — no
 #                          transient 2×-space requirement. Valid because
 #                          acquire_lane always re-seeds from base (D10 §9.5).
 #                          Applies to every flock-free lane in Pass 1
@@ -201,8 +202,8 @@
 #     <lane>/target out from under a live build (esc-5334-6; earlier instance
 #     esc-5375-1). The check lives HERE, in the primitive, rather than in a
 #     wrapper, because there are TWO entry points and only one of them ever
-#     passed --extra-protect-glob: warm-lane-gc-sweep.sh (the δ systemd backstop)
-#     did; dark-factory's ε path (git_ops.py _run_warm_lane_gc_reclaim) invokes
+#     passed --extra-protect-glob: warm-lane-gc-sweep.sh (the periodic sweep, a systemd backstop)
+#     did; dark-factory's per-acquire reclaim (git_ops.py _run_warm_lane_gc_reclaim) invokes
 #     `warm-lane-gc.sh reclaim --mount <base>` and never has. Every caller now
 #     inherits the guard with no dark-factory change. It runs PER ENTRY, in
 #     _with_entry_gate, immediately before that entry's reset or remove and
@@ -220,7 +221,7 @@
 #                                                     processes / 11527 fd+cwd
 #                                                     symlinks
 #       * a 93-entry pool, Pass 1 + Pass 2 ... ~2-3 min of added wall clock
-#     measured 2026-07-28 on the live host. This lands on dark-factory's ε
+#     measured 2026-07-28 on the live host. This lands on dark-factory's per-acquire reclaim
 #     admission path (git_ops.py _run_warm_lane_gc_reclaim), which imposes NO
 #     timeout, against a reclaim pass that already runs 25-40 minutes.
 #     Accepted, because the alternatives are worse:
@@ -238,8 +239,8 @@
 #     pre-mark live entries was CONSIDERED and rejected: it costs one extra full
 #     scan and only breaks even once ≥2 entries are live at pass start, which a
 #     pool at rest never is.
-#   - α reuse: the base symlink is resolved to its concrete gen PER LANE, and
-#     flock -s is held on that gen during that lane's α call (D8 reader-refcount
+#   - Seed reuse: the base symlink is resolved to its concrete gen PER LANE, and
+#     flock -s is held on that gen during that lane's seed call (D8 reader-refcount
 #     seam; same contract as the acquire path). The gen's <gen>.lock is opened
 #     without creating it: refresh-warm-base.sh creates it with the gen and
 #     removes it last when it reaps the gen, so a missing lock means the gen is
@@ -672,7 +673,7 @@ _reseed_lane_pinned() (
 #     computed once, then consumed across a 25-40 minute entry-by-entry
 #     traversal, leaving any entry that goes live mid-pass unprotected.
 #   - Before EVERY act: both Pass-1 acts (_rm_lane_target under --disk-pressure,
-#     the α _reseed_lane otherwise) and Pass 2's `git worktree remove --force`,
+#     the reseed via _reseed_lane otherwise) and Pass 2's `git worktree remove --force`,
 #     the last gate before it, so no path can bypass it.
 #
 # Bias toward OVER-preserving: a genuinely FREE entry has no referencing process,
@@ -769,11 +770,11 @@ _preserve_if_unreclaimable() {
 # _rm_lane_target <lane> — Pass 1's act under --disk-pressure: delete target/
 # outright. Prints reset, or preserved when the rm fails.
 #
-# Disk-pressure fast-path (task 5167): no α reflink-reseed clone, so no transient
+# Disk-pressure fast-path (task 5167): no reflink reseed from the base, so no transient
 # 2×-space requirement (the clone briefly needs old+new to coexist; a straight
 # rm never does). Valid because acquire_lane ALWAYS re-seeds from base (D10
 # §9.5), so an empty/missing target/ is a legal lane state. No gen-lock needed
-# here: unlike α, this path never reads the base/gen tree. Still under the gate's
+# here: unlike the reseed, this path never reads the base/gen tree. Still under the gate's
 # lane lock, mirroring the manual 2026-07-10 remediation.
 _rm_lane_target() {
     local lane="$1" name="${1##*/}" rm_err
@@ -788,10 +789,10 @@ _rm_lane_target() {
 }
 
 # _reseed_lane <lane> — Pass 1's act outside --disk-pressure: re-seed target/
-# warm from the base gen (α). Prints reset, reset_cold or preserved.
+# warm from the base gen (the seed). Prints reset, reset_cold or preserved.
 _reseed_lane() {
     local lane="$1" name="${1##*/}"
-    # Invoke α while the gate holds the lane lock (LANE_LOCK_FD 8; the helper's
+    # Invoke the seed while the gate holds the lane lock (LANE_LOCK_FD 8; the helper's
     # subshell inherits it, the gate still owns the lock) AND a shared gen lock is
     # held on FD 9 (flock -s; D8 reader-refcount seam) — both via
     # _reseed_lane_pinned, which passes --assume-lane-lock-held: seed-warm-lane.sh
@@ -801,7 +802,7 @@ _reseed_lane() {
     # gc's held locks provide the inv.2 one-consumer exclusivity + the gen
     # reader-refcount. Seed VERIFIES the lane-lock hold (lane_lock_assert_held,
     # task 8624): a missing hold reaches gc as seed exit 70, which takes the
-    # reset_cold discard path below like any other non-zero α exit, with seed's
+    # reset_cold discard path below like any other non-zero seed exit, with seed's
     # LANE_LOCK_NOT_HELD: line forwarded through the [seed] warn loop.
     info "  resetting lane: $name"
     if _reseed_lane_pinned "$lane" 2>&1 | while IFS= read -r line; do warn "  [seed] $line"; done; then
@@ -810,7 +811,7 @@ _reseed_lane() {
     else
         # Also reached when no gen could be pinned, so no seed ran.
         #
-        # A non-zero α exit means the seed did NOT certify this lane, and its
+        # A non-zero seed exit means the seed did NOT certify this lane, and its
         # three fail-closed post-conditions all fire AFTER target/ has been
         # replaced with the CoW clone — so the abort lands ONTO the hazardous
         # state it just refused to certify. The seed deliberately leaves that
@@ -823,7 +824,7 @@ _reseed_lane() {
         # predicate: seed-warm-lane.sh runs under `set -euo pipefail` and writes
         # stdout exactly once, at its terminal echo, so `err …; return 1` yields
         # non-zero exit and empty stdout together. Observing that stdout is not
-        # open to us anyway — the α call's whole output is piped through the
+        # open to us anyway — the seed call's whole output is piped through the
         # [seed] warn loop above, to protect this function's one-token stdout and
         # this script's single-line stdout contract.
         warn "  reset did not certify $name; discarding any target/ it left behind"
@@ -832,7 +833,7 @@ _reseed_lane() {
 }
 
 # _discard_uncertified_target <lane> — the §9.5 inv.13 caller obligation after an
-# α seed that did not certify <lane>. Prints reset_cold, or preserved when the
+# seed that did not certify <lane>. Prints reset_cold, or preserved when the
 # discard itself fails.
 _discard_uncertified_target() {
     local lane="$1" name="${1##*/}" had_target=0 rm_err
@@ -934,7 +935,7 @@ _print_reclaim_summary() {
     # consumer (process reference)` warn on stderr names WHICH entries, so an
     # operator can find and clear the holder.
     local preserved_live_ref_count=0
-    # The reset= field's share left COLD rather than warm: lanes a REFUSING α seed
+    # The reset= field's share left COLD rather than warm: lanes a REFUSING seed
     # left with no usable target/ — whether it aborted fail-closed onto the
     # uncertified clone gc then discarded (§9.5 inv.13 caller obligation) or
     # refused before staging one at all, leaving nothing to discard — and lanes
@@ -1037,7 +1038,7 @@ _do_reclaim() {
     # ── Pass 1: reset reclaimable lanes ───────────────────────────────────────
     # --disk-pressure is decided ONCE, here, by choosing the (precheck, act)
     # pair: under pressure no skip-unchanged heuristic and an outright rm of
-    # target/; otherwise the skip-unchanged gate and the α reseed.
+    # target/; otherwise the skip-unchanged gate and the reseed.
     local lane_precheck=_skip_if_seed_unchanged lane_act=_reseed_lane
     if [ -n "$DISK_PRESSURE" ]; then
         lane_precheck=true

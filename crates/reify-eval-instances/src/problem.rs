@@ -9,13 +9,14 @@
 
 use std::hash::{Hash, Hasher};
 
-use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
+use reify_core::{AutoSite, DefinitionName, PathKey, PathName, Type};
 use reify_eval_core::{Hash128, InputKey, Step};
-use reify_eval_source::{Argument, BranchCondition, MemberTable, Sense, WrittenAuto};
+use reify_eval_source::{Argument, BranchCondition, DeclaredType, MemberTable, Sense, WrittenAuto};
 
 use crate::affect::ProblemRelation;
 use crate::constraint_name::UnknownName;
 use crate::content::{content_of, hash_arguments, hash_table};
+use crate::declarations::CollectionAt;
 use crate::guards::GuardTest;
 use crate::step_map;
 use crate::table_site::TableSite;
@@ -27,9 +28,32 @@ pub(crate) struct Problem {
     pub(crate) objectives: Vec<ProblemObjective>,
     pub(crate) outside: OutsideReads,
     pub(crate) children: Vec<ProblemChild>,
+    /// Each parameter given a call-form argument, in the order given: its
+    /// cell reads its unit's names at the instance's writer, which is where
+    /// a cause it gives is followed (`crate::cause_follow`).
+    pub(crate) read_at_writer: Vec<PathName>,
     /// What its unknowns and inputs can affect, for the arguments and braces
     /// its instance was given (PRD solve-on-the-core 5.3).
     pub(crate) relation: ProblemRelation,
+    /// Each of its own constraints listed under a guard, with the unknowns
+    /// that can affect its guards: what a solve reads before its first
+    /// trial to split a group by its absent links
+    /// ([`crate::before_trial::link_presence`]).
+    pub(crate) links: Vec<LinkGuards>,
+}
+
+/// A constraint of the problem's own listed under guards, and the unknowns
+/// of the problem that can affect any of those guards.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct LinkGuards {
+    /// The constraint's step below the instance.
+    pub(crate) at: Step,
+    /// Its guards, outermost first.
+    pub(crate) guards: Vec<GuardAt>,
+    /// The unknowns that can affect a guard of it, in the problem's order;
+    /// `None` where the second output records nothing of one of them, so
+    /// that whatever might affect it is not known.
+    pub(crate) affected_by: Option<Vec<UnknownName>>,
 }
 
 impl Problem {
@@ -99,6 +123,44 @@ pub(crate) struct ProblemUnknown {
     /// For a sub's placement written `at auto`, how that `auto` is written;
     /// `None` for every other unknown.
     pub(crate) placement: Option<PlacementAuto>,
+    /// What it is solved as, from its declared type.
+    pub(crate) sort: UnknownSort,
+}
+
+/// What an unknown is solved as, from its declared type (PRD
+/// solve-on-the-core 5.5): it says which search derives the candidates of a
+/// part none are listed for, and whether the best candidates differing in
+/// it is the default's to choose (leaf ζ, #11842).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UnknownSort {
+    /// A scalar of any dimension, `Real` included.
+    Real,
+    /// An integer, a boolean or an enumeration.
+    Discrete,
+    /// Anything else: text, a structure, a collection, a sub's placement,
+    /// and an `auto` whose receiving type is not recorded (a constructor
+    /// call's argument).
+    Other,
+}
+
+impl UnknownSort {
+    /// The sort of an unknown declared of type `ty`.
+    pub(crate) fn of(ty: &Type) -> Self {
+        match ty {
+            Type::Scalar { .. } => UnknownSort::Real,
+            Type::Int | Type::Bool | Type::Enum(_) => UnknownSort::Discrete,
+            _ => UnknownSort::Other,
+        }
+    }
+
+    /// The sort of an unknown declared as `declared`: a value's by its
+    /// type, anything else other.
+    pub(crate) fn declared(declared: &DeclaredType) -> Self {
+        match declared {
+            DeclaredType::Value(ty) => UnknownSort::of(ty),
+            _ => UnknownSort::Other,
+        }
+    }
 }
 
 /// How a placement's `auto` is written (PRD solve-on-the-core 5.3 item 4):
@@ -176,11 +238,12 @@ pub(crate) struct ProblemConstraint {
 /// What a constraint gives: one verdict, or, for a forall block, one
 /// verdict per element of what it ranges over, each a constraint at that
 /// element's step below the block.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum ConstraintShape {
     Verdict,
-    /// A forall block over a collection.
-    OverCollection,
+    /// A forall block over a collection: the one at these steps below the
+    /// instance or its writer, where a kind declares every step of it.
+    OverCollection(Option<CollectionAt>),
     /// A forall block over a range, a list or a set of values.
     OverValues,
 }

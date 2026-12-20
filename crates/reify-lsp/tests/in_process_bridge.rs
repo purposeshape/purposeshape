@@ -1147,8 +1147,8 @@ async fn log_message_is_never_called_while_the_state_write_lock_is_held() {
         .await
         .expect("a malformed cfg option must not fail initialize");
 
-    // Never opened, so DocumentStore::update returns false and the
-    // unknown-URI log site fires.
+    // Never opened, so DocumentStore::update refuses the URI and did_change
+    // sends its one unknown-URI WARNING.
     server
         .did_change(DidChangeTextDocumentParams {
             text_document: VersionedTextDocumentIdentifier {
@@ -1193,7 +1193,7 @@ async fn log_message_is_never_called_while_the_state_write_lock_is_held() {
          mutation: holding it across a log call re-queues every other did_open/did_change/did_close behind an arbitrary \
          sink implementation (in the GUI, one that re-enters the Tauri event bus). This is \
          the hazard task #6162 fixed by narrowing the lock scope and task #6329 pinned \
-         here — move the log call back below the `let known = {{ ... }};` block (for \
+         here — move the log call back after did_change's `state` write-lock block (for \
          initialize's cfg warning, below its `state` write-lock block). \
          Offending calls: {while_locked:?}"
     );

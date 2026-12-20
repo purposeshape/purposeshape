@@ -1298,6 +1298,7 @@ fn expected_kind_name(v: &Value) -> &'static str {
         Value::AffineMap { .. } => "AffineMap",
         Value::Selector(_) => "Selector",
         Value::Feature(_) => "Feature",
+        Value::Geometry(_) => "Geometry",
         Value::Undef => "Undef",
     }
 }
@@ -1413,6 +1414,10 @@ fn kind_name_is_pinned_for_every_variant() {
             .expect("Face + ByNormal is a well-formed leaf selector"),
         ),
         Value::Feature(FeatureId::realization("Foo", 3)),
+        Value::Geometry(
+            crate::value::GeometryDescription::operation("box", vec![Value::length(1.0); 3])
+                .expect("a well-formed box description"),
+        ),
         Value::Undef,
     ];
 
@@ -1431,9 +1436,30 @@ fn kind_name_is_pinned_for_every_variant() {
     }
     assert_eq!(
         seen.len(),
-        32,
+        33,
         "every Value variant needs exactly one representative above; \
          when you add a variant, add one here and bump this count"
+    );
+}
+
+#[test]
+fn try_infer_type_of_a_geometry_description_is_its_shape_or_selector_type() {
+    use crate::value::GeometryDescription;
+    let shape = GeometryDescription::operation("box", vec![Value::length(1.0); 3])
+        .expect("a well-formed box description");
+    let faces = GeometryDescription::selector_leaf(
+        SelectorKind::Face,
+        "faces",
+        vec![Value::Geometry(shape.clone())],
+    )
+    .expect("a Face leaf over a shape");
+    assert_eq!(
+        Value::Geometry(shape).try_infer_type(),
+        Some(reify_core::ty::Type::Geometry)
+    );
+    assert_eq!(
+        Value::Geometry(faces).try_infer_type(),
+        Some(reify_core::ty::Type::Selector(SelectorKind::Face))
     );
 }
 

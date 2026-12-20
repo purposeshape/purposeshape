@@ -13,7 +13,7 @@
 //! This file covers the orchestrator-level behaviors (multi-param iteration,
 //! halt-on-first-failure, declared-order semantics, per-param `free` flag)
 //! using the same `MockConstraintChecker` + `TopologyTemplateBuilder` helpers
-//! used by Phase B/C tests, plus `parse_and_compile` for registry fixtures
+//! used by Phase B/C tests, plus `bootstrap_parse_and_compile` for registry fixtures
 //! where real trait/structure lookups are needed (same pattern as Phase A tests).
 //!
 //! SchemaNode topology-trigger wiring (task 2388), LSP diagnostic surface
@@ -29,7 +29,7 @@ use reify_compiler::auto_type_param::{
 use reify_compiler::{CompiledModule, CompiledTrait, TopologyTemplate};
 use reify_core::{ConstraintNodeId, DiagnosticCode, Severity, SourceSpan};
 use reify_ir::{CompiledExpr, CompiledFunction, Satisfaction, Value};
-use reify_test_support::{MockConstraintChecker, TopologyTemplateBuilder, parse_and_compile};
+use reify_test_support::{MockConstraintChecker, TopologyTemplateBuilder, bootstrap_parse_and_compile};
 
 /// Build a Reify source with `trait Seal {}` and `count` structures
 /// `S00`..`S{count-1}` each declaring `: Seal`. Zero-padded to two digits
@@ -133,7 +133,7 @@ structure def ORingSeal : Seal {
     param diameter : Real = 10.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let template = TopologyTemplateBuilder::new("Bearing").build();
@@ -199,7 +199,7 @@ structure def AirCooled : Cooled {
     param flow_rate : Real = 5.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let template = TopologyTemplateBuilder::new("Coupling").build();
@@ -275,7 +275,7 @@ structure def AirCooled : Cooled {
 fn overflow_on_first_param_halts_and_does_not_enumerate_second_param() {
     // MAX+1 Seal structures → overflow on first param.
     let overflow_source = build_n_seal_structures(MAX_AUTO_TYPE_PARAM_CANDIDATES + 1);
-    let overflow_module = parse_and_compile(&overflow_source);
+    let overflow_module = bootstrap_parse_and_compile(&overflow_source);
     let (template_registry, trait_registry) = build_registries(&overflow_module);
 
     let template = TopologyTemplateBuilder::new("Coupling").build();
@@ -375,7 +375,7 @@ structure def AirCooled : Cooled {
     param flow_rate : Real = 5.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let template = TopologyTemplateBuilder::new("Coupling").build();
@@ -468,7 +468,7 @@ structure def AirCooled : Cooled {
     param flow_rate : Real = 5.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let template = TopologyTemplateBuilder::new("Coupling").build();
@@ -568,7 +568,7 @@ structure def ORingSeal : Seal {
     param diameter : Real = 10.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let template = TopologyTemplateBuilder::new("Coupling").build();
@@ -660,7 +660,7 @@ structure def ORingSeal : Seal {
     param diameter : Real = 10.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let template = TopologyTemplateBuilder::new("Coupling").build();
@@ -798,7 +798,7 @@ structure def ORingSeal2 : Polished {
     param diameter : Real = 8.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let template = TopologyTemplateBuilder::new("Coupling").build();
@@ -920,7 +920,7 @@ structure def ORingSeal : Seal {
     param diameter : Real = 10.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     // Parameterized template carries one top-level constraint (Coupling#0) so

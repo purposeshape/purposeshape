@@ -316,8 +316,8 @@ pub(crate) fn collect_decl_refs<'a>(
             }
             Declaration::Purpose(p) => {
                 // task 4639: reserve nested structure names in the entity
-                // namespace (spec §4.2.1). Compiled by the Purpose arm in
-                // phase_entities; a fn uses one under the same declared-above
+                // namespace (spec §4.2.1). Compiled by the unified pass in
+                // `pass_schedule`'s order; a fn uses one under the same declared-above
                 // rule as a top-level structure def
                 // (`DiagnosticCode::StructureDeclaredAfterFunction`).
                 for s in &p.structures {

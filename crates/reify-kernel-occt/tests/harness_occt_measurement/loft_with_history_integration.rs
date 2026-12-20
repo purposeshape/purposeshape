@@ -145,9 +145,9 @@ fn loft_with_history_reports_caps_and_lofted_face_records() {
 }
 
 /// Validation: loft_with_history rejects a 1-profile input. Mirrors the
-/// `loft_profiles` C++-level validation ("requires at least 2 profiles")
-/// surfaced as a Rust-layer GeometryError::OperationFailed before the
-/// FFI call.
+/// `make_loft_with_history` C++-level validation ("requires at least 2
+/// profiles") surfaced as a Rust-layer GeometryError::OperationFailed before
+/// the FFI call.
 #[test]
 fn loft_with_history_rejects_single_profile() {
     let mut kernel = OcctKernelHandle::spawn();
@@ -242,7 +242,8 @@ fn assert_frustum_volume(actual: f64, r1: f64, r2: f64, h: f64) {
     );
 }
 
-/// Plain `execute(Loft)` (the `loft_profiles` path) over two circle FACES.
+/// Plain `execute(Loft)` (the same `make_loft_with_history` builder, its
+/// records dropped) over two circle FACES.
 #[test]
 fn loft_of_face_profiles_realizes_a_frustum() {
     let mut kernel = OcctKernelHandle::spawn();

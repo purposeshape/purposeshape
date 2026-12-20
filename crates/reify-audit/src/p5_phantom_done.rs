@@ -2,9 +2,10 @@
 //!
 //! A task is "phantom-done" when `metadata.status == "done"` but its claimed
 //! provenance commit cannot be corroborated against runs.db / `git log main`.
-//! Slice-1 (T-1) ships the corroboration core only; T-4 will wire the CLI
-//! that loads `tasks.json` into [`crate::TaskMetadata`] and invokes [`check`]
-//! and [`check_pre_done`].
+//! The `reify-audit` binary (`src/bin/reify-audit.rs`) loads the task corpus
+//! into [`crate::TaskMetadata`] through [`crate::fused_memory_client`] and
+//! dispatches both entries: [`check`] for the sweep and [`check_pre_done`] for
+//! its `--pre-done` path.
 //!
 //! Reference: `docs/architecture-audit/f-infra-design.md` §10 (T-1) and §11
 //! (D-1 dependency row).
@@ -57,7 +58,7 @@ enum CheckMode {
 impl CheckMode {
     /// Whether [`check_task`] runs its passes on `meta` at all under this mode.
     fn audits(self, meta: &TaskMetadata) -> bool {
-        self == CheckMode::PreDone || meta.status == "done"
+        self == CheckMode::PreDone || meta.status.is_done()
     }
 }
 
@@ -135,8 +136,8 @@ pub fn check(ctx: &AuditContext) -> (Vec<Finding>, DbUse) {
 /// [`check_task`] skips its `status == "done"` gate in this mode: the hook fires
 /// before the status write, so the live row still reads "in-progress"/"review".
 ///
-/// Slice-1 ships the wrapper; T-4 will host the CLI subprocess that the
-/// hook actually invokes.
+/// The `reify-audit` binary's `--pre-done` path is the subprocess the hook
+/// actually invokes; it calls this wrapper.
 ///
 /// Alongside the findings it returns how it used the run's runs.db: one
 /// query, and only for a task with persisted merged provenance, so a
@@ -449,7 +450,7 @@ mod tests {
             "9001".to_string(),
             TaskMetadata {
                 task_id: "9001".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),

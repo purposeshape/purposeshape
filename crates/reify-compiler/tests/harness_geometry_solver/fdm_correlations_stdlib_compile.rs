@@ -19,7 +19,9 @@
 use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::{
+    bootstrap_compile_source_with_stdlib, get_let_expr_in_template, get_value_cell_in_template,
+};
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -89,15 +91,7 @@ fn compute_si_value(expr: &CompiledExpr) -> f64 {
 /// Assert that the named param cell on `template` carries a Real default with
 /// the expected value (1e-9 absolute tolerance for dimensionless).
 fn assert_real_default(template: &TopologyTemplate, member: &str, expected: f64) {
-    let cell = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("{} missing param '{}'", template.name, member));
-    let expr = cell
-        .default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("{}.{} missing default_expr", template.name, member));
+    let expr = get_let_expr_in_template(template, member);
 
     assert_eq!(
         expr.result_type,
@@ -124,11 +118,7 @@ fn assert_real_default(template: &TopologyTemplate, member: &str, expected: f64)
 /// Assert that the named param cell on `template` carries a Bool default with
 /// the expected boolean value.
 fn assert_bool_default(template: &TopologyTemplate, member: &str, expected: bool) {
-    let cell = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("{} missing param '{}'", template.name, member));
+    let cell = get_value_cell_in_template(template, member);
 
     assert_eq!(
         cell.cell_type,
@@ -139,10 +129,7 @@ fn assert_bool_default(template: &TopologyTemplate, member: &str, expected: bool
         cell.cell_type
     );
 
-    let expr = cell
-        .default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("{}.{} missing default_expr", template.name, member));
+    let expr = get_let_expr_in_template(template, member);
 
     match &expr.kind {
         CompiledExprKind::Literal(Value::Bool(b)) => assert_eq!(
@@ -160,11 +147,7 @@ fn assert_bool_default(template: &TopologyTemplate, member: &str, expected: bool
 /// Assert that the named param cell on `template` has the expected declared
 /// `cell_type`.
 fn assert_param_type(template: &TopologyTemplate, member: &str, expected: &Type) {
-    let cell = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("{} missing param '{}'", template.name, member));
+    let cell = get_value_cell_in_template(template, member);
     assert_eq!(
         &cell.cell_type, expected,
         "{}.{} cell_type should be {:?}, got {:?}",
@@ -178,11 +161,7 @@ fn assert_param_type(template: &TopologyTemplate, member: &str, expected: &Type)
 /// content is intentionally not pinned (fragile to rewording) — only that the
 /// slot exists with the right type and a ctor default.
 fn assert_provenance_ctor(template: &TopologyTemplate, member: &str) {
-    let cell = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("{} missing param '{}'", template.name, member));
+    let cell = get_value_cell_in_template(template, member);
 
     assert_eq!(
         cell.cell_type,
@@ -193,10 +172,7 @@ fn assert_provenance_ctor(template: &TopologyTemplate, member: &str) {
         cell.cell_type
     );
 
-    let expr = cell
-        .default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("{}.{} missing default_expr", template.name, member));
+    let expr = get_let_expr_in_template(template, member);
 
     match &expr.kind {
         CompiledExprKind::StructureInstanceCtor { type_name, .. } => assert_eq!(
@@ -354,7 +330,7 @@ structure def TestCoupon {
     )
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics

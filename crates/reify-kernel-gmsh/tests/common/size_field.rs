@@ -1,9 +1,9 @@
 //! The uniform [`BackgroundSizeField`] that this crate's gmsh-driving test
-//! binaries remesh under: `tests/mesh_size_option_hermeticity.rs` and
-//! `tests/mesher_poison_recovery.rs`.
+//! binaries remesh under: `tests/mesh_size_option_hermeticity.rs`,
+//! `tests/mesher_poison_recovery.rs` and `tests/every_vertex_is_referenced.rs`.
 //!
 //! It is an instrument rather than a fixture under test — what varies between
-//! the two consumers is what they measure while the field is held constant, so
+//! the consumers is what they measure while the field is held constant, so
 //! a second copy would be free to drift into sizing something other than what
 //! its consumer's assertions name. `tests/background_size_field_tests.rs`
 //! builds its own cube deliberately: there the mesh IS the subject, and

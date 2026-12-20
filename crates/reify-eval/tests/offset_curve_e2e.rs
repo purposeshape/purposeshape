@@ -29,7 +29,7 @@
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::ValueCellId;
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{errors_only, parse_and_compile_with_stdlib, scalar_si};
+use reify_test_support::{errors_only, bootstrap_parse_and_compile_with_stdlib, scalar_si};
 
 // ── Source fixtures ──────────────────────────────────────────────────────────
 //
@@ -99,7 +99,7 @@ fn lowers_to_offset_curve(compiled: &reify_compiler::CompiledModule) -> bool {
 /// `BuildResult`. Returns `None` when OCCT is unavailable so the caller skips its
 /// numeric assertions (mirrors `geometry_query_kernel_dispatch::compile_and_build_occt`).
 fn compile_and_build_occt(source: &str) -> Option<reify_eval::BuildResult> {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "offset_curve fixture should compile with no error-severity diagnostics, got:\n{:#?}",
@@ -161,7 +161,7 @@ fn offset_curve_three_overloads_compile_clean_and_lower() {
         ("directional (overload 3)", DIRECTIONAL_SOURCE),
         ("on-surface reference (overload 2)", ON_SURFACE_SOURCE),
     ] {
-        let compiled = parse_and_compile_with_stdlib(source);
+        let compiled = bootstrap_parse_and_compile_with_stdlib(source);
         assert!(
             errors_only(&compiled).is_empty(),
             "{label}: should compile with no error-severity diagnostics, got:\n{:#?}",

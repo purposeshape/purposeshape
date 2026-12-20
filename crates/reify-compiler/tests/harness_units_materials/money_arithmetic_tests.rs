@@ -13,7 +13,7 @@
 use crate::common::{UNIT_EPSILON, expect_binop, expect_scalar};
 use reify_core::{DimensionVector, Type};
 use reify_ir::BinOp;
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::{bootstrap_compile_source, errors_only};
 
 // ─── test 1: 25USD/1kg compound dimension via inline-decl path ───────────────
 
@@ -25,14 +25,14 @@ use reify_test_support::{compile_source, errors_only};
 /// Distinct from
 /// `money_units_tests.rs::stdlib_USD_per_kg_compound_resolves_to_money_per_mass`
 /// (which uses `compile_with_stdlib_helper`) — this test exercises the
-/// user-decl seed-into-registry path via `compile_source`, not the stdlib
+/// user-decl seed-into-registry path via `bootstrap_compile_source`, not the stdlib
 /// prelude.
 #[test]
 fn compound_money_per_mass_via_inline_user_unit_decl() {
     let source = "pub unit USD : Money\n\
                   type CostPerMass = Money / Mass\n\
                   structure def S { param p : CostPerMass = 25USD/1kg }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(errs.is_empty(), "unexpected errors: {:?}", errs);
 
@@ -96,7 +96,7 @@ fn compound_money_per_mass_via_inline_user_unit_decl() {
 fn money_per_mass_times_mass_cancels_to_money_at_compile_time() {
     let source = "pub unit USD : Money\n\
                   structure def S { param p : Money = (25USD/1kg) * 2kg }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(errs.is_empty(), "unexpected errors: {:?}", errs);
 
@@ -158,7 +158,7 @@ fn money_per_mass_times_mass_cancels_to_money_at_compile_time() {
 #[test]
 fn user_defined_gbp_registers_with_money_dim_and_factor_125() {
     let source = "pub unit USD : Money\nunit GBP : Money = 1.25USD";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(errs.is_empty(), "unexpected errors: {:?}", errs);
 
@@ -196,7 +196,7 @@ fn gbp_quantity_literal_resolves_via_user_factor() {
     let source = "pub unit USD : Money\n\
                   unit GBP : Money = 1.25USD\n\
                   structure def S { param x : Money = 5GBP }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(errs.is_empty(), "unexpected errors: {:?}", errs);
 
@@ -233,7 +233,7 @@ fn cross_currency_addition_compiles_with_money_dim() {
     let source = "pub unit USD : Money\n\
                   unit GBP : Money = 1.25USD\n\
                   structure def S { param p : Money = 5GBP + 5USD }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errs = errors_only(&module);
     assert!(errs.is_empty(), "unexpected errors: {:?}", errs);
 

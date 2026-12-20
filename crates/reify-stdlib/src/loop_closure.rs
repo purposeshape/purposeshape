@@ -44,13 +44,14 @@
 //! rotation — surfaced as `NewtonConfig` knobs in `crate::loop_closure_solver`).
 
 use reify_core::Diagnostic;
+use reify_ir::JointKind;
 use reify_ir::Value;
 use reify_ir::arg_acceptance::{
     ArgRejection, angle_spec, length_spec, read_arg, read_arg_or_bare,
 };
 
 use crate::eval_builtin;
-use crate::loop_closure_value::{JointKind, JointValue};
+use crate::loop_closure_value::JointValue;
 
 /// Fold a chain of joint Maps into a single composed Transform.
 ///

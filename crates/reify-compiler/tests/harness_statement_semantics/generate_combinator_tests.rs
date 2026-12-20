@@ -11,7 +11,10 @@
 
 use reify_core::{DiagnosticCode, Severity, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, Value};
-use reify_test_support::{compile_source, compile_source_with_stdlib};
+use reify_test_support::{
+    bootstrap_compile_source, bootstrap_compile_source_with_stdlib, get_let_expr_in,
+    get_value_cell_in_template,
+};
 
 /// Helper: fetch a structure template's let-cell `default_expr.result_type`.
 fn cell_result_type(
@@ -19,19 +22,7 @@ fn cell_result_type(
     structure: &str,
     cell: &str,
 ) -> Type {
-    let template = compiled
-        .templates
-        .iter()
-        .find(|t| t.name == structure)
-        .unwrap_or_else(|| panic!("{} template not found", structure));
-    let vc = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == cell)
-        .unwrap_or_else(|| panic!("value cell '{}' not found in {}", cell, structure));
-    vc.default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("cell '{}' has no default_expr", cell))
+    get_let_expr_in(compiled, structure, cell)
         .result_type
         .clone()
 }
@@ -85,7 +76,7 @@ fn generate_result_types_to_list_of_body_type() {
             let xs = generate(4, |i| i * 1mm)
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let errors = error_messages(&compiled);
     assert!(
@@ -118,7 +109,7 @@ fn generate_seeds_index_param_to_int() {
             let xs = generate(3, |i| i)
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let errors = error_messages(&compiled);
     assert!(
@@ -160,7 +151,7 @@ fn generate_dimensioned_count_emits_arg_type_mismatch() {
             let xs = generate(3mm, |i| i)
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let mismatches = arg_type_mismatch_messages(&compiled);
     assert!(
         !mismatches.is_empty(),
@@ -182,7 +173,7 @@ fn generate_real_count_emits_arg_type_mismatch() {
             let xs = generate(2.5, |i| i)
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     assert!(
         !arg_type_mismatch_messages(&compiled).is_empty(),
         "expected an ArgTypeMismatch for the Real count `2.5`, got none",
@@ -198,7 +189,7 @@ fn generate_int_count_emits_no_arg_type_mismatch() {
             let xs = generate(3, |i| i)
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let mismatches = arg_type_mismatch_messages(&compiled);
     assert!(
         mismatches.is_empty(),
@@ -239,7 +230,7 @@ fn user_defined_generate_is_not_shadowed_by_builtin() {
             let xs = generate(3, |i| i)
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let errors = error_messages(&compiled);
     assert!(
@@ -289,18 +280,6 @@ fn list_realizations<'a>(
     out
 }
 
-/// Fetch a value cell by member name.
-fn value_cell<'a>(
-    template: &'a reify_compiler::TopologyTemplate,
-    cell: &str,
-) -> &'a reify_compiler::ValueCellDecl {
-    template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == cell)
-        .unwrap_or_else(|| panic!("value cell '{cell}' not found in {}", template.name))
-}
-
 /// `generate(3, |i| cylinder(…))` lowers to THREE sibling realizations — one
 /// per index — each named `holes#k` and tagged with its `GeometryListBinding`,
 /// and the `holes` cell types as `List<Geometry>`.
@@ -316,7 +295,7 @@ fn generate_over_geometry_emits_one_realization_per_index() {
             let holes = generate(3, |i| cylinder(5mm, 20mm))
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let errors = error_messages(&compiled);
     assert!(
@@ -369,7 +348,7 @@ fn generate_over_geometry_emits_one_realization_per_index() {
     // The cell is a LIST of geometry — not a dimensionless scalar (today's lie)
     // and not a single Geometry.
     assert_eq!(
-        value_cell(t, "holes").cell_type,
+        get_value_cell_in_template(t, "holes").cell_type,
         Type::List(Box::new(Type::Geometry)),
     );
 }
@@ -384,7 +363,7 @@ fn geometry_list_literal_emits_one_realization_per_element() {
             let parts = [cylinder(5mm, 20mm), box(1mm, 1mm, 1mm)]
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let errors = error_messages(&compiled);
     assert!(
@@ -426,7 +405,7 @@ fn geometry_list_literal_emits_one_realization_per_element() {
     );
 
     assert_eq!(
-        value_cell(t, "parts").cell_type,
+        get_value_cell_in_template(t, "parts").cell_type,
         Type::List(Box::new(Type::Geometry)),
     );
 }
@@ -444,7 +423,7 @@ fn generate_with_non_literal_count_over_geometry_is_a_loud_error() {
             let holes = generate(n, |i| cylinder(5mm, 20mm))
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let matching = errors_with_code(&compiled, DiagnosticCode::GeometryListNonLiteralCount);
     assert!(
@@ -478,7 +457,7 @@ fn mixed_kind_geometry_list_literal_is_a_loud_error() {
             let bad = [cylinder(5mm, 20mm), 3]
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let matching = errors_with_code(&compiled, DiagnosticCode::GeometryListMixedElements);
     assert!(
@@ -521,15 +500,12 @@ fn geometry_list_count_constant_folds_to_a_literal_int() {
             let n = holes.count
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let errors = error_messages(&compiled);
     assert!(errors.is_empty(), "compile errors: {errors:?}");
 
-    let n_expr = value_cell(template(&compiled, "S"), "n")
-        .default_expr
-        .as_ref()
-        .expect("cell `n` must carry a default_expr");
+    let n_expr = get_let_expr_in(&compiled, "S", "n");
     assert!(
         matches!(n_expr.kind, CompiledExprKind::Literal(Value::Int(3))),
         "`holes.count` must be folded to the literal element count, not left as \
@@ -549,7 +525,7 @@ fn geometry_list_count_constant_folds_to_a_literal_int() {
     // Control — the ordinary, UN-folded `.count` path over a scalar list.
     // It agrees on the type and disagrees on the kind, which is precisely why
     // only the kind assertion above can witness the fold.
-    let unfolded = compile_source(
+    let unfolded = bootstrap_compile_source(
         r#"
         structure S {
             let xs = [1, 2, 3]
@@ -557,10 +533,7 @@ fn geometry_list_count_constant_folds_to_a_literal_int() {
         }
     "#,
     );
-    let unfolded_expr = value_cell(template(&unfolded, "S"), "n")
-        .default_expr
-        .as_ref()
-        .expect("cell `n` must carry a default_expr");
+    let unfolded_expr = get_let_expr_in(&unfolded, "S", "n");
     assert_eq!(
         unfolded_expr.result_type,
         Type::Int,
@@ -610,7 +583,7 @@ fn union_all_accepts_a_single_geometry_list_let() {
             let combined = union_all(holes)
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let errors = error_messages(&compiled);
     assert!(errors.is_empty(), "union_all over a geometry list: {errors:?}");
@@ -630,7 +603,7 @@ fn boolean_all_accepts_a_direct_geometry_list_literal() {
             let x = intersection_all([cylinder(5mm, 20mm), cylinder(6mm, 20mm)])
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let errors = error_messages(&compiled);
     assert!(errors.is_empty(), "boolean-all over a list literal: {errors:?}");
@@ -662,7 +635,7 @@ fn union_all_over_a_non_geometry_list_reports_the_element_kind() {
             let combined = union_all(xs)
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let errors = error_messages(&compiled);
     assert_eq!(
@@ -690,7 +663,7 @@ fn union_all_over_an_empty_geometry_list_reports_the_empty_fold() {
             let combined = union_all(holes)
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     assert!(
         !error_messages_with_code(&compiled, DiagnosticCode::GeometryListFoldEmpty).is_empty(),
@@ -716,7 +689,7 @@ fn union_all_over_an_empty_geometry_list_reports_the_empty_fold() {
 #[test]
 fn union_all_over_an_over_cap_inline_geometry_list_reports_the_cap() {
     // (i) generate form.
-    let generated = compile_source(
+    let generated = bootstrap_compile_source(
         r#"
         structure S {
             let u = union_all(generate(257, |i| box(1mm, 1mm, 1mm)))
@@ -742,7 +715,7 @@ fn union_all_over_an_over_cap_inline_geometry_list_reports_the_cap() {
     // would be unreadable). Same cap, same message — the cap binds the
     // realization blow-up, not the syntax that produced it.
     let elements = vec!["box(1mm, 1mm, 1mm)"; 257].join(", ");
-    let literal = compile_source(&format!(
+    let literal = bootstrap_compile_source(&format!(
         "structure S {{\n    let u = union_all([{elements}])\n}}"
     ));
     let literal_errors = error_messages(&literal);
@@ -755,7 +728,7 @@ fn union_all_over_an_over_cap_inline_geometry_list_reports_the_cap() {
 
     // Control: one element fewer compiles clean, so the assertions above are
     // pinning the cap rather than some unrelated failure of large fixtures.
-    let at_cap = compile_source(
+    let at_cap = bootstrap_compile_source(
         r#"
         structure S {
             let u = union_all(generate(256, |i| box(1mm, 1mm, 1mm)))
@@ -779,7 +752,7 @@ fn union_all_over_a_single_non_list_geometry_still_reports_arity() {
             let u = union_all(box(10mm, 10mm, 10mm))
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let errors = error_messages(&compiled);
     assert!(
@@ -807,7 +780,7 @@ fn union_all_over_a_single_non_list_geometry_still_reports_arity() {
 /// scope's registered types it does not, and the user gets a diagnostic instead.
 #[test]
 fn union_all_over_a_list_holding_a_selector_composition_is_not_folded_as_csg() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
         structure def S {
             let b = box(10mm, 10mm, 10mm)
@@ -836,7 +809,7 @@ fn union_all_over_a_list_holding_a_selector_composition_is_not_folded_as_csg() {
     // Control: same fixture with both elements real geometry folds normally, so
     // the zero above is the selector guard rather than an artefact of compiling
     // a list literal with stdlib loaded.
-    let control = compile_source_with_stdlib(
+    let control = bootstrap_compile_source_with_stdlib(
         r#"
         structure def S {
             let b = box(10mm, 10mm, 10mm)
@@ -869,7 +842,7 @@ fn union_all_over_a_one_element_geometry_list_compiles_clean() {
             let combined = union_all(holes)
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let errors = error_messages(&compiled);
     assert!(
@@ -908,7 +881,7 @@ fn a_rejected_geometry_list_let_does_not_cascade_into_its_fold() {
             let combined = union_all(holes)
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let errors = error_messages(&compiled);
     assert_eq!(
@@ -960,7 +933,7 @@ fn a_scalar_fold_still_speaks_beside_a_muted_rejected_lets_fold() {
             let loud = union_all(xs)
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -1004,6 +977,16 @@ fn a_scalar_fold_still_speaks_beside_a_muted_rejected_lets_fold() {
 
 // ─── task #5385 (review esc-5385-4 S5): shadowing must defeat the union_all
 //     EXPANSION too, not only the `.count` fold ───
+//
+// The shadowing tests below read each value cell's compiled `default_expr`. The
+// compiled tree is where a compile-time rewrite is unambiguously present or
+// absent, and the `ValueCellId`s it carries name the entity each identifier
+// resolved against — which is exactly the shadowing question.
+//
+// They match on this tree STRUCTURALLY rather than on its `Debug` rendering
+// (review esc-5385-6). A rendering probe puts a field name or a derived-`Debug`
+// spelling on the critical path of a NEGATIVE assertion, and a rename would make
+// those pass vacuously — the dangerous direction.
 
 /// Every `Boolean` op across EVERY realization of `structure`.
 ///
@@ -1018,26 +1001,6 @@ fn total_boolean_ops(compiled: &reify_compiler::CompiledModule, structure: &str)
         .flat_map(|r| r.operations.iter())
         .filter(|o| matches!(o, reify_compiler::CompiledGeometryOp::Boolean { .. }))
         .count()
-}
-
-/// A value cell's compiled `default_expr`. The compiled tree is where a
-/// compile-time rewrite is unambiguously present or absent, and the
-/// `ValueCellId`s it carries name the entity each identifier resolved against —
-/// which is exactly the shadowing question.
-///
-/// The shadowing tests below match on this tree STRUCTURALLY rather than on its
-/// `Debug` rendering (review esc-5385-6). A rendering probe puts a field name or
-/// a derived-`Debug` spelling on the critical path of a NEGATIVE assertion, and
-/// a rename would make those pass vacuously — the dangerous direction.
-fn default_expr<'a>(
-    compiled: &'a reify_compiler::CompiledModule,
-    structure: &str,
-    cell: &str,
-) -> &'a CompiledExpr {
-    value_cell(template(compiled, structure), cell)
-        .default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("cell '{cell}' has no default_expr"))
 }
 
 /// The bodies of a `Match` expression's arms, in source order.
@@ -1089,7 +1052,7 @@ fn sole_call_arg_cell<'a>(expr: &'a CompiledExpr, name: &str) -> &'a ValueCellId
 /// enforces it.
 #[test]
 fn lambda_param_shadowing_a_geometry_list_let_is_not_expanded_by_union_all() {
-    let compiled = compile_source(
+    let compiled = bootstrap_compile_source(
         r#"
         structure S {
             let holes = generate(3, |i| cylinder(5mm, 20mm))
@@ -1121,7 +1084,7 @@ fn lambda_param_shadowing_a_geometry_list_let_is_not_expanded_by_union_all() {
     // tree, not off its `Debug` rendering (review esc-5385-6):
     // `generate(2, |holes| union_all(holes))` compiles to
     // `FunctionCall(generate)[Literal, Lambda{ body: FunctionCall(union_all) }]`.
-    let combined = default_expr(&compiled, "S", "combined");
+    let combined = get_let_expr_in(&compiled, "S", "combined");
     let CompiledExprKind::FunctionCall { args, .. } = &combined.kind else {
         panic!("expected `combined` to compile to a generate() call; got {combined:#?}");
     };
@@ -1140,7 +1103,7 @@ fn lambda_param_shadowing_a_geometry_list_let_is_not_expanded_by_union_all() {
     );
 
     // Positive control: same fixture, non-shadowing binder name.
-    let unshadowed = compile_source(
+    let unshadowed = bootstrap_compile_source(
         r#"
         structure S {
             let holes = generate(3, |i| cylinder(5mm, 20mm))
@@ -1173,7 +1136,7 @@ fn lambda_param_shadowing_a_geometry_list_let_is_not_expanded_by_union_all() {
 /// `holes` a plausible thing to write in that position).
 #[test]
 fn a_geometry_list_mixed_into_a_multi_argument_fold_is_a_loud_error() {
-    let compiled = compile_source(
+    let compiled = bootstrap_compile_source(
         r#"
         structure S {
             let holes = generate(3, |i| cylinder(5mm, 20mm))
@@ -1197,7 +1160,7 @@ fn a_geometry_list_mixed_into_a_multi_argument_fold_is_a_loud_error() {
     // Positive control: an ordinary multi-argument fold over two scalar geometry
     // lets is unaffected — the new arm must not fire on anything the
     // single-argument form would have rejected as `NotAList`.
-    let ordinary = compile_source(
+    let ordinary = bootstrap_compile_source(
         r#"
         structure S {
             let a = box(1mm, 1mm, 1mm)
@@ -1228,7 +1191,7 @@ fn a_geometry_list_mixed_into_a_multi_argument_fold_is_a_loud_error() {
 /// diagnostic — one AST arm away from the seam this fold exists to close.
 #[test]
 fn self_qualified_geometry_list_count_folds_to_the_same_literal() {
-    let compiled = compile_source(
+    let compiled = bootstrap_compile_source(
         r#"
         structure S {
             let holes = generate(3, |i| cylinder(5mm, 20mm))
@@ -1243,7 +1206,7 @@ fn self_qualified_geometry_list_count_folds_to_the_same_literal() {
         error_messages(&compiled),
     );
     for member in ["n", "m"] {
-        let expr = default_expr(&compiled, "S", member);
+        let expr = get_let_expr_in(&compiled, "S", member);
         assert!(
             matches!(&expr.kind, CompiledExprKind::Literal(Value::Int(3))),
             "`{member}` must constant-fold to the list's length 3, not read the \
@@ -1281,7 +1244,7 @@ fn self_qualified_geometry_list_count_folds_to_the_same_literal() {
 /// quantifier leg becomes live and needs a real witness.
 #[test]
 fn quantifier_variable_shadowing_a_geometry_list_let_is_not_expanded_by_union_all() {
-    let compiled = compile_source(
+    let compiled = bootstrap_compile_source(
         r#"
         structure S {
             let holes = generate(3, |i| cylinder(5mm, 20mm))
@@ -1317,7 +1280,7 @@ fn quantifier_variable_shadowing_a_geometry_list_let_is_not_expanded_by_union_al
     // …and the predicate's `union_all` argument is the quantifier's OWN binder
     // cell, never the outer geometry-list cell. Read off the tree, not off its
     // `Debug` rendering (review esc-5385-6).
-    let shadowed_arg = quantified_union_all_arg(default_expr(&compiled, "S", "ok"));
+    let shadowed_arg = quantified_union_all_arg(get_let_expr_in(&compiled, "S", "ok"));
     assert!(
         shadowed_arg.entity.starts_with("$quant"),
         "the predicate's fold argument must resolve to the quantifier's own \
@@ -1333,7 +1296,7 @@ fn quantifier_variable_shadowing_a_geometry_list_let_is_not_expanded_by_union_al
     // The argument then IS `S.holes` — proving the assertion above tracks the
     // binder rather than holding vacuously — while the Boolean-op count stays
     // zero, which is the unreachability measurement described in the doc above.
-    let unshadowed = compile_source(
+    let unshadowed = bootstrap_compile_source(
         r#"
         structure S {
             let holes = generate(3, |i| cylinder(5mm, 20mm))
@@ -1342,7 +1305,7 @@ fn quantifier_variable_shadowing_a_geometry_list_let_is_not_expanded_by_union_al
         }
     "#,
     );
-    let control_arg = quantified_union_all_arg(default_expr(&unshadowed, "S", "ok"));
+    let control_arg = quantified_union_all_arg(get_let_expr_in(&unshadowed, "S", "ok"));
     assert_eq!(
         *control_arg,
         ValueCellId::new("S", "holes"),
@@ -1413,7 +1376,7 @@ fn quantified_union_all_arg(ok: &reify_ir::CompiledExpr) -> &ValueCellId {
 /// signal to invert it and let this test start witnessing the guard for real.
 #[test]
 fn match_arm_binder_shadowing_a_geometry_list_let_is_not_expanded_by_union_all() {
-    let compiled = compile_source(
+    let compiled = bootstrap_compile_source(
         r#"
         enum Mode { Fold { parts: Solid }, Plain }
         structure S {
@@ -1453,7 +1416,7 @@ fn match_arm_binder_shadowing_a_geometry_list_let_is_not_expanded_by_union_all()
     // The arm body's argument resolves to the arm's OWN payload binder
     // (`$matcharmN.S`), never to the outer `S.holes` list cell — read off the
     // compiled arm rather than its `Debug` rendering (review esc-5385-6).
-    let combined = default_expr(&compiled, "S", "combined");
+    let combined = get_let_expr_in(&compiled, "S", "combined");
     let bodies = match_arm_bodies(combined);
     let fold_body = bodies
         .iter()
@@ -1479,7 +1442,7 @@ fn match_arm_binder_shadowing_a_geometry_list_let_is_not_expanded_by_union_all()
     // is therefore irrelevant to this compile — and it produces the identical
     // diagnostics, which is the measurement proving task 3418 pre-empts the
     // fold and that the assertions above cannot be crediting the guard.
-    let unshadowed = compile_source(
+    let unshadowed = bootstrap_compile_source(
         r#"
         enum Mode { Fold { parts: Solid }, Plain }
         structure S {
@@ -1521,7 +1484,7 @@ fn match_arm_binder_shadowing_a_geometry_list_let_is_not_expanded_by_union_all()
 /// is pinning the guard, not an accident of the fixture.
 #[test]
 fn match_arm_binder_shadowing_a_geometry_list_let_does_not_inherit_its_count() {
-    let compiled = compile_source(
+    let compiled = bootstrap_compile_source(
         r#"
         enum Tally { Counted { xs: List<Int> }, Unknown }
         structure S {
@@ -1541,7 +1504,7 @@ fn match_arm_binder_shadowing_a_geometry_list_let_does_not_inherit_its_count() {
     // Structural, not `Debug`-rendered (review esc-5385-6): the fold, had it
     // fired, would have REPLACED this arm body with `Literal(Int(3))`, so the
     // arm bodies are the complete set of places it could appear.
-    let n = default_expr(&compiled, "S", "n");
+    let n = get_let_expr_in(&compiled, "S", "n");
     let bodies = match_arm_bodies(n);
     let count_call = bodies
         .iter()
@@ -1577,7 +1540,7 @@ fn match_arm_binder_shadowing_a_geometry_list_let_does_not_inherit_its_count() {
 
     // Positive control: same fixture, non-shadowing binder name — the fold is
     // legitimate there and DOES produce the literal.
-    let unshadowed = compile_source(
+    let unshadowed = bootstrap_compile_source(
         r#"
         enum Tally { Counted { xs: List<Int> }, Unknown }
         structure S {
@@ -1590,7 +1553,7 @@ fn match_arm_binder_shadowing_a_geometry_list_let_does_not_inherit_its_count() {
         }
     "#,
     );
-    let control_bodies = match_arm_bodies(default_expr(&unshadowed, "S", "n"));
+    let control_bodies = match_arm_bodies(get_let_expr_in(&unshadowed, "S", "n"));
     assert!(
         control_bodies
             .iter()

@@ -1,0 +1,679 @@
+//! Following an undetermined verdict's cause through the instances below a
+//! solve's owner, cell by cell, to where its gap starts (PRD
+//! solve-on-the-core 5.3, specification 1 "Cause"; leaf γ₂ #11837). It is
+//! a pure state machine, as a unit's rounds are (`adapter/rounds.rs`):
+//! [`Following::next`] gives the reads still missing, or the end, and
+//! [`Following::answer`] takes their answers in the order asked. The walk
+//! under a trial drives it through the trial, and [`crate::Host::gap`] by
+//! plain reads of the final answer, so both follow by one rule.
+//!
+//! A cause's refs are relative to the bindings of the node that read them
+//! (`crate::cause`), and the core resolves no other node's bindings, so the
+//! follower places each binding below the owner from what the instance
+//! layer declares (`crate::declarations`). A constraint's `instance` is its
+//! own instance, and so is a cell's, except a parameter given a call-form
+//! argument, whose unit's names are read at the writer, as its instance's
+//! problem lists. An instance's `writer` is its declarer (a collection's
+//! element's, the collection's); the owner's is outside it; a made or an
+//! opened instance has none. A forall block's constraint's `element` is its
+//! element of the collection the block ranges over, which the problem
+//! records. A node's `place` is the node itself. No other binding is
+//! placed.
+//!
+//! The rules. A parameter with no value, a literal `undef`, an operation
+//! with no value, an unknown its solve or the trial assigned nothing, and a
+//! made instance's parameter whose argument had no value start the gap at
+//! the node itself. A read of undefined things follows each: an undefined
+//! cell by its own cause; a read of nothing there starts at the first of
+//! its steps that is not there; a read of undetermined presence, one that
+//! failed, and one that gave a value start at the place read. A verdict
+//! that read a parameter back out of a value its cell made follows each
+//! value it is about that was made with arguments that had no value into
+//! the instances that cell made, to each such parameter. A binding that
+//! cannot be placed is a start, unresolved, at the node that read it,
+//! never dropped and never a first hop; a name of the owner's writer is a
+//! start outside the owner. Each place is followed once, so it ends; and an
+//! undetermined verdict never ends without a start: where nothing else is
+//! found, the gap starts at the verdict.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+
+use reify_core::PathName;
+use reify_eval_core::{Ref, Step};
+use reify_ir::Value;
+
+use crate::cause::{Cause, Undefined};
+use crate::cell_result::CellResult;
+use crate::constraint_name::{Located, PlaceName};
+use crate::core_seam::Read;
+use crate::declarations::{self, CollectionAt, MadeList};
+use crate::problem::{ConstraintShape, Problem};
+use crate::step_map;
+use crate::verdict::{Verdict, VerdictState};
+
+/// A read the follower asks for: of what, at the node below the owner
+/// [`Wanted::node`] gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Wanted {
+    at: Vec<Step>,
+    read: ReadAs,
+}
+
+/// What a [`Wanted`] read reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadAs {
+    /// A cell's result.
+    Cell,
+    /// An instance's problem.
+    Problem,
+    /// The list of what a node made.
+    MadeList,
+}
+
+impl Wanted {
+    /// The steps below the owner of the node to read.
+    pub(crate) fn node(&self) -> Vec<Step> {
+        match self.read {
+            ReadAs::Cell => self.at.clone(),
+            ReadAs::Problem => joined(&self.at, [&step_map::problem()]),
+            ReadAs::MadeList => joined(&self.at, [&step_map::made_list()]),
+        }
+    }
+
+    pub(crate) fn read(&self) -> ReadAs {
+        self.read
+    }
+}
+
+/// What a [`Wanted`] read gave.
+#[derive(Debug, Clone)]
+pub(crate) enum Got {
+    Cell(Arc<CellResult>),
+    Problem(Arc<Problem>),
+    MadeList(Arc<MadeList>),
+    Absent,
+    PresenceUndetermined,
+    /// It failed, or gave a value of another type.
+    Failed,
+}
+
+impl Got {
+    /// What `read` gave, a value as `value` makes it one.
+    pub(crate) fn of<T>(read: Read<T>, value: impl FnOnce(Arc<T>) -> Got) -> Got {
+        match read {
+            Read::Value(read) => value(read),
+            Read::Absent => Got::Absent,
+            Read::PresenceUndetermined(_) => Got::PresenceUndetermined,
+            Read::Failed => Got::Failed,
+        }
+    }
+}
+
+/// What the follower asks next, or how it ends.
+pub(crate) enum Next {
+    Read(Vec<Wanted>),
+    End(Followed),
+}
+
+/// Where a verdict's cause went: its first hop, what the verdict itself
+/// read that was undefined, and where its gap starts, each once, in the
+/// order found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Followed {
+    pub(crate) first_hop: Vec<PlaceName>,
+    pub(crate) starts: Vec<PlaceName>,
+}
+
+/// The following of one undetermined verdict.
+pub(crate) struct Following {
+    verdict: Vec<Step>,
+    ready: VecDeque<Task>,
+    asked: Vec<(Wanted, Waiting)>,
+    /// Each instance's problem read so far; none where the read gave none.
+    problems: HashMap<Vec<Step>, Option<Arc<Problem>>>,
+    followed: HashSet<Vec<Step>>,
+    first_hop: Vec<PlaceName>,
+    starts: Vec<PlaceName>,
+}
+
+/// What a node followed is: a verdict, a cell, or a parameter of an
+/// instance a node made, which was made with its argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Node {
+    Verdict,
+    Cell,
+    MadeParameter,
+}
+
+/// Why a place is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Via {
+    /// A cause read it undefined: whatever it gives, the gap goes there.
+    Cause,
+    /// A verdict that read a parameter back out of a made value is about
+    /// it: only a made value, or an undefined parameter, is followed.
+    About,
+}
+
+enum Task {
+    /// Why the node at `at` is undefined; `about` is a verdict's.
+    Explain {
+        at: Vec<Step>,
+        node: Node,
+        undefined: Undefined,
+        about: Vec<Ref>,
+    },
+    /// Each of `refs`, read by the node at `at`, placed and read.
+    Resolve {
+        at: Vec<Step>,
+        node: Node,
+        refs: Vec<Ref>,
+        via: Via,
+    },
+    /// The place at `at`, the first `base` steps of which are there, read;
+    /// a first hop where `hop` once it is found to be one.
+    Visit {
+        at: Vec<Step>,
+        node: Node,
+        base: usize,
+        via: Via,
+        hop: bool,
+    },
+}
+
+/// What an asked read is for.
+enum Waiting {
+    /// The problem of `instance`, then `then`.
+    Problem { instance: Vec<Step>, then: Task },
+    /// The place a `Visit` reads.
+    Visited {
+        at: Vec<Step>,
+        node: Node,
+        base: usize,
+        via: Via,
+        hop: bool,
+    },
+    /// The first `len` steps of `at`, a read of nothing there.
+    Prefix { at: Vec<Step>, len: usize },
+    /// What the cell at `at` made, whose value's `fields` had no value.
+    Made {
+        at: Vec<Step>,
+        fields: Vec<PathName>,
+    },
+}
+
+/// Where a binding is.
+enum Base {
+    Below(Vec<Step>),
+    Outside,
+    Unplaced,
+}
+
+impl Following {
+    /// The following of `verdict`, read at `at` below the owner; none where
+    /// it is not undetermined.
+    pub(crate) fn of(at: Vec<Step>, verdict: &Verdict) -> Option<Self> {
+        let VerdictState::Undetermined(undefined) = &verdict.state else {
+            return None;
+        };
+        let mut following = Self {
+            verdict: at.clone(),
+            ready: VecDeque::new(),
+            asked: Vec::new(),
+            problems: HashMap::new(),
+            followed: HashSet::from([at.clone()]),
+            first_hop: Vec::new(),
+            starts: Vec::new(),
+        };
+        following.ready.push_back(Task::Explain {
+            at,
+            node: Node::Verdict,
+            undefined: undefined.clone(),
+            about: verdict.about.clone(),
+        });
+        Some(following)
+    }
+
+    /// The following of the guard cell at `guard`, read undefined, of the
+    /// verdict of undetermined presence at `verdict`: the cell's cause is
+    /// followed as an undetermined verdict's is. A guard cell is no place a
+    /// relation lists, so it is no first hop and no start: the gap has no
+    /// first hop, and where nothing else is found it starts at the verdict.
+    pub(crate) fn of_guard(verdict: Vec<Step>, guard: Vec<Step>, undefined: &Undefined) -> Self {
+        let mut following = Self {
+            verdict: verdict.clone(),
+            ready: VecDeque::new(),
+            asked: Vec::new(),
+            problems: HashMap::new(),
+            followed: HashSet::from([verdict, guard.clone()]),
+            first_hop: Vec::new(),
+            starts: Vec::new(),
+        };
+        following.ready.push_back(Task::Explain {
+            at: guard,
+            node: Node::Cell,
+            undefined: undefined.clone(),
+            about: Vec::new(),
+        });
+        following
+    }
+
+    /// The reads still missing, or the end.
+    pub(crate) fn next(&mut self) -> Next {
+        while let Some(task) = self.ready.pop_front() {
+            self.run(task);
+        }
+        if !self.asked.is_empty() {
+            return Next::Read(
+                self.asked
+                    .iter()
+                    .map(|(wanted, _)| wanted.clone())
+                    .collect(),
+            );
+        }
+        if self.starts.is_empty() {
+            self.start(self.verdict.clone(), Located::Below, false);
+        }
+        Next::End(Followed {
+            first_hop: std::mem::take(&mut self.first_hop),
+            starts: std::mem::take(&mut self.starts),
+        })
+    }
+
+    /// The answers to the reads `next` gave, in its order.
+    ///
+    /// # Panics
+    ///
+    /// If there are not exactly as many answers as reads.
+    pub(crate) fn answer(&mut self, got: Vec<Got>) {
+        let asked = std::mem::take(&mut self.asked);
+        assert_eq!(asked.len(), got.len(), "one answer per read asked");
+        for ((_, waiting), got) in asked.into_iter().zip(got) {
+            self.resume(waiting, got);
+        }
+    }
+
+    fn ask(&mut self, at: Vec<Step>, read: ReadAs, waiting: Waiting) {
+        self.asked.push((Wanted { at, read }, waiting));
+    }
+
+    fn run(&mut self, task: Task) {
+        match task {
+            Task::Explain {
+                at,
+                node,
+                undefined,
+                about,
+            } => self.explain(at, node, &undefined, about),
+            Task::Resolve {
+                at,
+                node,
+                refs,
+                via,
+            } => self.resolve(at, node, refs, via),
+            Task::Visit {
+                at,
+                node,
+                base,
+                via,
+                hop,
+            } => {
+                if self.followed.insert(at.clone()) {
+                    let waiting = Waiting::Visited {
+                        at: at.clone(),
+                        node,
+                        base,
+                        via,
+                        hop,
+                    };
+                    self.ask(at, ReadAs::Cell, waiting);
+                }
+            }
+        }
+    }
+
+    fn resume(&mut self, waiting: Waiting, got: Got) {
+        match waiting {
+            Waiting::Problem { instance, then } => {
+                let problem = match got {
+                    Got::Problem(problem) => Some(problem),
+                    _ => None,
+                };
+                self.problems.insert(instance, problem);
+                self.ready.push_back(then);
+            }
+            Waiting::Visited {
+                at,
+                node,
+                base,
+                via,
+                hop,
+            } => self.visited(at, node, base, via, hop, got),
+            Waiting::Prefix { at, len } => match got {
+                Got::Absent => self.start(at[..len].to_vec(), Located::Below, false),
+                _ => self.missing(at, len),
+            },
+            Waiting::Made { at, fields } => {
+                let Got::MadeList(made) = got else { return };
+                for step in &made.0 {
+                    for field in &fields {
+                        self.ready.push_back(Task::Visit {
+                            at: joined(&at, [step, &step_map::member(field)]),
+                            node: Node::MadeParameter,
+                            base: at.len() + 1,
+                            via: Via::About,
+                            hop: false,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Why the node at `at` is undefined: a root cause starts its gap
+    /// there; a read follows what it read; a verdict that read a parameter
+    /// back out of a made value follows what it is about.
+    fn explain(&mut self, at: Vec<Step>, node: Node, undefined: &Undefined, about: Vec<Ref>) {
+        let verdict = node == Node::Verdict;
+        match undefined.cause() {
+            Cause::Read(refs) => self.ready.push_back(Task::Resolve {
+                at,
+                node,
+                refs: refs.clone(),
+                via: Via::Cause,
+            }),
+            Cause::ArgumentHadNoValue if verdict => self.ready.push_back(Task::Resolve {
+                at,
+                node,
+                refs: about,
+                via: Via::About,
+            }),
+            Cause::NoValueGiven
+            | Cause::LiteralUndef
+            | Cause::OperationHadNoValue
+            | Cause::ArgumentHadNoValue
+            | Cause::SolveFoundNothing
+            | Cause::NotAssignedInTrial => self.start(at, Located::Below, verdict),
+        }
+    }
+
+    /// Each of `refs`, read by the node at `at`, placed below the owner
+    /// and left to read, once the problem of the node's instance is read
+    /// where placing a binding needs it.
+    fn resolve(&mut self, at: Vec<Step>, node: Node, refs: Vec<Ref>, via: Via) {
+        let instance = instance_of(&at, node);
+        if needs_problem(&at, node) && !self.problems.contains_key(&instance) {
+            let then = Task::Resolve {
+                at,
+                node,
+                refs,
+                via,
+            };
+            let waiting = Waiting::Problem {
+                instance: instance.clone(),
+                then,
+            };
+            self.ask(instance, ReadAs::Problem, waiting);
+            return;
+        }
+        let problem = self.problems.get(&instance).cloned().flatten();
+        let first = node == Node::Verdict;
+        for read in refs {
+            match base(
+                &at,
+                node,
+                &instance,
+                problem.as_deref(),
+                read.binding_name(),
+            ) {
+                Base::Below(base) => {
+                    let place = joined(&base, read.steps());
+                    if first && via == Via::Cause {
+                        self.hop(PlaceName::new(place.clone(), Located::Below));
+                    }
+                    self.ready.push_back(Task::Visit {
+                        at: place,
+                        node: Node::Cell,
+                        base: base.len(),
+                        via,
+                        hop: first && via == Via::About,
+                    });
+                }
+                Base::Outside if via == Via::Cause => {
+                    self.start(read.steps().to_vec(), Located::Outside, first);
+                }
+                Base::Unplaced if via == Via::Cause => {
+                    self.start(at.clone(), Located::Unresolved, false);
+                }
+                Base::Outside | Base::Unplaced => {}
+            }
+        }
+    }
+
+    /// What the read of the place at `at` gave, read `via` as it was.
+    fn visited(&mut self, at: Vec<Step>, node: Node, base: usize, via: Via, hop: bool, got: Got) {
+        match (got, via) {
+            (Got::Cell(cell), _) if cell.undefined.is_some() => {
+                let undefined = cell.undefined.clone().expect("checked above");
+                self.ready.push_back(Task::Explain {
+                    at,
+                    node,
+                    undefined,
+                    about: Vec::new(),
+                });
+            }
+            (Got::Cell(cell), Via::About) => {
+                let fields = undefined_fields(&cell.value);
+                if cell.made_with.is_none() || fields.is_empty() {
+                    return;
+                }
+                if hop {
+                    self.hop(PlaceName::new(at.clone(), Located::Below));
+                }
+                self.ask(at.clone(), ReadAs::MadeList, Waiting::Made { at, fields });
+            }
+            (_, Via::About) => {}
+            (Got::Absent, Via::Cause) => self.missing(at, base),
+            (_, Via::Cause) => self.start(at, Located::Below, false),
+        }
+    }
+
+    /// A read of `at` found nothing there, and its first `there` steps are
+    /// there: the gap starts at the first of its steps that is not.
+    fn missing(&mut self, at: Vec<Step>, there: usize) {
+        let len = there + 1;
+        if len >= at.len() {
+            self.start(at, Located::Below, false);
+            return;
+        }
+        let prefix = at[..len].to_vec();
+        self.ask(prefix, ReadAs::Cell, Waiting::Prefix { at, len });
+    }
+
+    /// The gap starts at `place`; a first hop too where `hop`.
+    fn start(&mut self, steps: Vec<Step>, located: Located, hop: bool) {
+        let place = PlaceName::new(steps, located);
+        if hop {
+            self.hop(place.clone());
+        }
+        if !self.starts.contains(&place) {
+            self.starts.push(place);
+        }
+    }
+
+    fn hop(&mut self, place: PlaceName) {
+        if !self.first_hop.contains(&place) {
+            self.first_hop.push(place);
+        }
+    }
+}
+
+/// Where a ref is, placed below the owner by the binding placement causes
+/// are followed by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Placed {
+    Below(Vec<Step>),
+    /// A name of the owner's writer, outside the owner.
+    Outside,
+    /// A binding that cannot be placed.
+    Unplaced,
+}
+
+/// The node a failure is read at: a verdict's, or any other node's, read
+/// as a cell's is.
+fn node(verdict: bool) -> Node {
+    if verdict { Node::Verdict } else { Node::Cell }
+}
+
+/// The instance whose problem placing a ref read by the node at `at` (a
+/// verdict where `verdict`) needs, where it needs one.
+pub(crate) fn problem_for(at: &[Step], verdict: bool) -> Option<Vec<Step>> {
+    let node = node(verdict);
+    needs_problem(at, node).then(|| instance_of(at, node))
+}
+
+/// Where `read`, a ref the node at `at` (a verdict where `verdict`) read,
+/// is below the owner, the problem of the node's instance `problem` where
+/// [`problem_for`] names one: what a core failure's blocked-by is followed
+/// through.
+pub(crate) fn placed(at: &[Step], verdict: bool, problem: Option<&Problem>, read: &Ref) -> Placed {
+    let node = node(verdict);
+    match base(
+        at,
+        node,
+        &instance_of(at, node),
+        problem,
+        read.binding_name(),
+    ) {
+        Base::Below(base) => Placed::Below(joined(&base, read.steps())),
+        Base::Outside => Placed::Outside,
+        Base::Unplaced => Placed::Unplaced,
+    }
+}
+
+/// The instance whose bindings the node at `at` reads through: a forall
+/// block's constraint's is the block's instance, two steps up; every other
+/// node's is one step up.
+fn instance_of(at: &[Step], node: Node) -> Vec<Step> {
+    let up = if node == Node::Verdict && is_element_constraint(at) {
+        2
+    } else {
+        1
+    };
+    at[..at.len().saturating_sub(up)].to_vec()
+}
+
+fn is_element_constraint(at: &[Step]) -> bool {
+    match at {
+        [.., block, element] => {
+            step_map::element_of(element).is_some() && step_map::is_constraint(block)
+        }
+        _ => false,
+    }
+}
+
+/// Whether placing a binding of the node at `at` reads its instance's
+/// problem: a cell's `instance`, and a forall block's constraint's
+/// `element`.
+fn needs_problem(at: &[Step], node: Node) -> bool {
+    match node {
+        Node::Cell | Node::MadeParameter => true,
+        Node::Verdict => is_element_constraint(at),
+    }
+}
+
+/// Where the binding `name` of the node at `at` is, whose instance is
+/// `instance`, with the problem `problem`.
+fn base(at: &[Step], node: Node, instance: &[Step], problem: Option<&Problem>, name: &str) -> Base {
+    match name {
+        declarations::INSTANCE => match (node, problem) {
+            (Node::Verdict, _) => Base::Below(instance.to_vec()),
+            (Node::Cell | Node::MadeParameter, None) => Base::Unplaced,
+            (Node::Cell | Node::MadeParameter, Some(problem)) => {
+                if reads_at_writer(problem, at) {
+                    writer(instance)
+                } else {
+                    Base::Below(instance.to_vec())
+                }
+            }
+        },
+        declarations::WRITER => writer(instance),
+        declarations::ELEMENT => element(at, instance, problem),
+        declarations::PLACE => Base::Below(at.to_vec()),
+        _ => Base::Unplaced,
+    }
+}
+
+/// Whether the cell at `at` is a parameter `problem` lists as given a
+/// call-form argument, whose unit's names are read at the writer.
+fn reads_at_writer(problem: &Problem, at: &[Step]) -> bool {
+    at.last()
+        .and_then(step_map::member_name)
+        .is_some_and(|name| problem.read_at_writer.contains(&name))
+}
+
+/// The writer of the instance at `instance`: its declarer, a collection's
+/// element's the collection's declarer; outside the owner for the owner;
+/// none for a made or an opened instance.
+fn writer(instance: &[Step]) -> Base {
+    let Some((last, declarer)) = instance.split_last() else {
+        return Base::Outside;
+    };
+    if step_map::is_made_or_opened(last) {
+        return Base::Unplaced;
+    }
+    if step_map::element_of(last).is_none() {
+        return Base::Below(declarer.to_vec());
+    }
+    match declarer.split_last() {
+        Some((_, collection_declarer)) => Base::Below(collection_declarer.to_vec()),
+        None => Base::Unplaced,
+    }
+}
+
+/// The element the forall block's constraint at `at` is about: its step
+/// below the collection the block ranges over, as `problem`, of the block's
+/// instance `instance`, records it.
+fn element(at: &[Step], instance: &[Step], problem: Option<&Problem>) -> Base {
+    let (Some([block, element]), Some(problem)) = (at.get(instance.len()..), problem) else {
+        return Base::Unplaced;
+    };
+    let over = problem
+        .constraints
+        .iter()
+        .find(|constraint| constraint.at == *block)
+        .and_then(|constraint| match &constraint.shape {
+            ConstraintShape::OverCollection(over) => over.as_ref(),
+            ConstraintShape::Verdict | ConstraintShape::OverValues => None,
+        });
+    let collection = match over {
+        Some(CollectionAt::Instance(steps)) => joined(instance, steps),
+        Some(CollectionAt::Writer(steps)) => match writer(instance) {
+            Base::Below(writer) => joined(&writer, steps),
+            Base::Outside | Base::Unplaced => return Base::Unplaced,
+        },
+        None => return Base::Unplaced,
+    };
+    Base::Below(joined(&collection, [element]))
+}
+
+/// The fields of a structure value that have no value, each a parameter
+/// its instance was made with; none for any other value.
+fn undefined_fields(value: &Value) -> Vec<PathName> {
+    let Value::StructureInstance(data) = value else {
+        return Vec::new();
+    };
+    data.fields
+        .iter()
+        .filter(|(_, field)| field.is_undef())
+        .filter_map(|(name, _)| PathName::new(name).ok())
+        .collect()
+}
+
+fn joined<'a>(at: &'a [Step], then: impl IntoIterator<Item = &'a Step>) -> Vec<Step> {
+    at.iter().chain(then).cloned().collect()
+}
+
+#[cfg(test)]
+mod tests;

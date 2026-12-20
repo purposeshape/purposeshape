@@ -805,22 +805,22 @@ assert "PT-1-vacuity: tests/infra/test_reify_audit_ptodo.sh exists (the emitted 
     test -f "$REPO_ROOT/tests/infra/test_reify_audit_ptodo.sh"
 
 # ---------------------------------------------------------------------------
-# Scenario PT-DRIFT: the bash extension list in verify.sh's
-# select_cheap_ptodo_gate is a DERIVED COPY of reify-audit's swept-extension
-# set (crates/reify-audit/src/ptodo.rs::SWEPT_EXTENSIONS, the table
-# is_swept_ext looks paths up in). This scenario
+# Scenario PT-DRIFT: the extension list in
+# scripts/reify_verify/selection.py::PTODO_SWEPT_EXTENSIONS is a DERIVED COPY
+# of reify-audit's swept-extension set (crates/reify-audit/src/ptodo.rs::SWEPT_EXTENSIONS,
+# the table is_swept_ext looks paths up in). This scenario
 # re-derives the set from that table's SOURCE on every infra run and
 # asserts every derived member fires the gate (same derive-from-source idiom
-# as PG-DRIFT / PG-DRIFT-GUI above). This is ONE-DIRECTIONAL: it goes RED if
-# is_swept_ext gains an extension verify.sh's list lacks, but nothing here
-# asserts the reverse — verify.sh's list keeping an extension is_swept_ext
-# later drops. That reverse direction is over-selection only (one extra
-# ~3.4s leaf), never a coverage hole, so it is accepted rather than asserted.
+# as PG-DRIFT / PG-DRIFT-GUI above): it goes RED if is_swept_ext gains an
+# extension the copy lacks. The reverse direction (the copy keeping an
+# extension is_swept_ext drops) is asserted by
+# tests/infra/test_verify_selector_copies.py's
+# test_no_unswept_extension_selects_the_ptodo_gate.
 #
 # `docs/pt_probe.<ext>` is used because docs/* is a no-heavy-checks path arm
 # for EVERY extension (Scenario 1 above), which isolates the extension rule
 # from path classification: any gate leaf seen here can only come from
-# select_cheap_ptodo_gate's own extension test.
+# the PTODO selector's own extension test.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Scenario PT-DRIFT: every is_swept_ext-derived extension fires the cheap PTODO gate under docs/* ---"

@@ -141,51 +141,6 @@ async fn open_entry_under(initialization_options: Option<serde_json::Value>) -> 
     }
 }
 
-/// Initialize a server with `initialization_options` and the entry buffer
-/// open beside a written `parts.ri`, then send a `didChange` for `rig.ri`, a
-/// URI in the same directory that was never opened. The change's text is
-/// `ENTRY` with its module header renamed to `rig`, so a module-path
-/// mismatch is not in play. Return what the server recorded for `rig.ri`
-/// and everything it logged.
-async fn change_unopened_under(initialization_options: Option<serde_json::Value>) -> Session {
-    let session = start_session(initialization_options, PARTS, ENTRY).await;
-    let rig_uri = session.file_uri("rig.ri");
-    let rig_text = ENTRY.replacen("module main", "module rig", 1);
-    assert_ne!(
-        rig_text, ENTRY,
-        "precondition: ENTRY's module header is renamed"
-    );
-
-    session
-        .server()
-        .did_change(DidChangeTextDocumentParams {
-            text_document: VersionedTextDocumentIdentifier {
-                uri: rig_uri.clone(),
-                version: 1,
-            },
-            content_changes: vec![TextDocumentContentChangeEvent {
-                range: None,
-                range_length: None,
-                text: rig_text,
-            }],
-        })
-        .await;
-
-    let diagnostics = session
-        .server()
-        .state()
-        .read()
-        .await
-        .last_diagnostics_for(&rig_uri)
-        .expect("a didChange for an unopened URI still records what it published")
-        .to_vec();
-    let log_lines = session.sink.lines.lock().unwrap().clone();
-    Session {
-        diagnostics,
-        log_lines,
-    }
-}
-
 fn errors(session: &Session) -> Vec<&Diagnostic> {
     session
         .diagnostics
@@ -257,35 +212,6 @@ async fn a_malformed_cfg_option_warns_and_falls_back_to_the_host_default() {
         );
         assert_pulley_is_unknown(&session);
     }
-}
-
-/// Defect review:9326:76f8424fd8a5: a `didChange` for a URI the server does
-/// not hold must compile under the session cfg, as a stored document does,
-/// not under the host default.
-#[tokio::test]
-async fn a_did_change_for_an_unopened_uri_compiles_under_the_session_cfg() {
-    let session = change_unopened_under(Some(json!({"cfg": ["feature=pulleys"]}))).await;
-
-    let pulley_errors: Vec<_> = errors(&session)
-        .into_iter()
-        .filter(|d| d.message.contains("Pulley"))
-        .collect();
-    assert!(
-        pulley_errors.is_empty(),
-        "feature=pulleys makes the unopened document's import live, expected no Pulley \
-         error, got {pulley_errors:?}"
-    );
-}
-
-/// The control for the test above: under the host default the unopened
-/// document's gated import is inert, so the unknown-URI path really follows
-/// the import through the file route and an empty result there is not
-/// vacuous.
-#[tokio::test]
-async fn a_did_change_for_an_unopened_uri_leaves_a_gated_import_inert_under_the_host_default() {
-    let session = change_unopened_under(None).await;
-
-    assert_pulley_is_unknown(&session);
 }
 
 /// A `Pulley` with a computed member, so a hover can show its value.

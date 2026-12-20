@@ -5,7 +5,7 @@
 //!   kinematics (λ) → RBD (ο) → modal (π) → trajectory (ρ).
 //!
 //! Drives `examples/trajectory/printer_print_envelope.ri` through the full
-//! parse → `compile_source_with_stdlib` → `make_simple_engine` +
+//! parse → `bootstrap_compile_source_with_stdlib` → `make_simple_engine` +
 //! `register_compute_fns` → `Engine::eval` pipeline and asserts:
 //!
 //!   1. No Error-severity diagnostics after eval.
@@ -51,7 +51,7 @@ use reify_ir::{PersistentMap, StructureInstanceData, StructureTypeId, Value, Val
 use reify_test_support::ctor_conformance_debt::{
     PRINTER_PRINT_ENVELOPE_REL_KEY, is_migration_debt_diagnostic,
 };
-use reify_test_support::{compile_source_with_stdlib, make_simple_engine};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, make_simple_engine};
 
 // ── Path constants ────────────────────────────────────────────────────────────
 
@@ -199,12 +199,12 @@ fn printer_print_envelope_eval_e2e() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/trajectory/printer_print_envelope.ri should exist (authored by step-2)");
 
-    // `compile_source_with_stdlib`, NOT `parse_and_compile_with_stdlib`: the latter
+    // `bootstrap_compile_source_with_stdlib`, NOT `bootstrap_parse_and_compile_with_stdlib`: the latter
     // itself panics on any Error-severity diagnostic (helpers.rs), so it would fire
     // before the waiver-aware check below could run. δ (#5306) flipped
     // CTOR_FIELD_CONFORMANCE_SEVERITY to Error and this file carries two un-migrated
     // ctor sites.
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
 
     // ── (1) Compile-clean pre-condition ──────────────────────────────────────
     //

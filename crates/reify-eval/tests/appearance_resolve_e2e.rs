@@ -38,7 +38,7 @@ structure def TestBody {
 }
 "#;
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = reify_test_support::make_simple_engine();
     let eval_result = engine.eval(&compiled);
 
@@ -125,7 +125,7 @@ structure def LibAppearance {
     let abs   = ABS_Plastic()
 }
 "#;
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = reify_test_support::make_simple_engine();
     let eval_result = engine.eval(&compiled);
 
@@ -284,7 +284,7 @@ structure def PlainBody {
     param material : Material = Material(name: "plain", density: 7850kg/m^3, youngs_modulus: 200GPa)
 }
 "#;
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = reify_test_support::make_simple_engine();
     let eval_result = engine.eval(&compiled);
 

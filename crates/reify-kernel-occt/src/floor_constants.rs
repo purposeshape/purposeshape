@@ -2,13 +2,14 @@
 //!
 //! Each guarded quantity has a Rust-layer floor (`RUST_*`), checked first by
 //! the kernel's validators, and a C++ defense-in-depth floor (`CPP_*`),
-//! checked in `cpp/occt_wrapper.cpp` for any path that reaches the FFI
+//! checked in `cpp/shape_construction.cpp` and `cpp/sweep_ops.cpp` for any
+//! path that reaches the FFI
 //! directly. The order assert beside each pair states how the two layers
 //! relate, and so which layer's message a user sees.
 //!
 //! `build.rs` compiles this file through `#[path]` (evaluating the asserts a
 //! second time) and writes every `CPP_*` value, under its Rust name, into
-//! `$OUT_DIR/floor_constants.h`, which `occt_wrapper.cpp` includes;
+//! `$OUT_DIR/floor_constants.h`, which `cpp/occt_wrapper_internal.h` includes;
 //! `cargo:rerun-if-changed=src/floor_constants.rs` regenerates it whenever this
 //! file changes.
 
@@ -69,13 +70,12 @@ pub(crate) const CPP_LINE_WIRE_MIN_LENGTH_SQ: f64 = 1e-10;
 const _: () = assert!(RUST_LINE_WIRE_MIN_LENGTH_SQ < CPP_LINE_WIRE_MIN_LENGTH_SQ);
 
 /// Minimum squared magnitude of an axis/direction vector — primary Rust-layer
-/// floor, applied to the revolve axis (`validate_revolve_params`), the
-/// extrude_infinite direction, and the rotate, rotate_around, mirror and arc
-/// axes.
+/// floor, applied by `op_args::validate_axis` to every axis, direction and
+/// plane normal it validates.
 ///
 /// Bounded extrude and extrude_symmetric do NOT apply it: their Rust check is
 /// `validate_extrude_distance` (finite, non-zero) alone, so a tiny non-zero
-/// distance reaches the C++ floor in `make_prism` / `make_prism_with_history`.
+/// distance reaches the C++ floor in `make_prism_with_history`.
 ///
 /// Rejects sub-micrometer, physically meaningless axes: the minimum magnitude
 /// is its square root.

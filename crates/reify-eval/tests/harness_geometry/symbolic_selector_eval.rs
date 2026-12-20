@@ -23,7 +23,7 @@ use reify_eval::Engine;
 use reify_ir::value::LeafQuery;
 use reify_ir::{ExportFormat, GeometryHandleId, Value};
 use reify_test_support::{
-    MockGeometryKernel, assert_selector_leaf_targeting, compile_source_with_stdlib,
+    MockGeometryKernel, assert_selector_leaf_targeting, bootstrap_compile_source_with_stdlib,
 };
 
 /// Fixture: Widget with a body (box), a let-bound direction + tolerance, and a
@@ -55,7 +55,7 @@ const WIDGET_SRC: &str = r#"structure def Widget {
 /// selector-dispatch pass.
 #[test]
 fn top_eval_yields_symbolic_selector() {
-    let compiled = compile_source_with_stdlib(WIDGET_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(WIDGET_SRC);
 
     let compile_errors: Vec<_> = compiled
         .diagnostics
@@ -100,7 +100,7 @@ fn top_eval_yields_symbolic_selector() {
 /// **RED** until step-6 wires the selector-mint pass.
 #[test]
 fn eval_and_build_selectors_are_content_hash_equal() {
-    let compiled = compile_source_with_stdlib(WIDGET_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(WIDGET_SRC);
     let cell_id = ValueCellId::new("Widget", "top");
 
     // Path A: pure eval (no kernel) — symbolic selector.
@@ -165,7 +165,7 @@ fn eval_and_build_selectors_are_content_hash_equal() {
 /// **RED** until step-6 wires the selector-mint pass.
 #[test]
 fn eval_selector_content_hash_is_cross_run_stable() {
-    let compiled = compile_source_with_stdlib(WIDGET_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(WIDGET_SRC);
     let cell_id = ValueCellId::new("Widget", "top");
 
     // Run 1 — fresh Engine.

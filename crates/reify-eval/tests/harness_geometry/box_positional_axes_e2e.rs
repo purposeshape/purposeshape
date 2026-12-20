@@ -9,7 +9,7 @@
 
 use reify_core::Severity;
 use reify_ir::GeometryOp;
-use reify_test_support::{build_against_mock_kernel, parse_and_compile};
+use reify_test_support::{build_against_mock_kernel, bootstrap_parse_and_compile};
 
 const TOL: f64 = 1e-12;
 
@@ -17,7 +17,7 @@ const TOL: f64 = 1e-12;
 /// `Box` op that reached the kernel, after asserting the build had no errors.
 #[track_caller]
 fn built_box_extents(source: &str) -> Vec<(f64, f64, f64)> {
-    let (diagnostics, ops) = build_against_mock_kernel(parse_and_compile(source));
+    let (diagnostics, ops) = build_against_mock_kernel(bootstrap_parse_and_compile(source));
     let errors: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)

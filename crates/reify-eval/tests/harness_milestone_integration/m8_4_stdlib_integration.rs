@@ -17,7 +17,7 @@
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DiagnosticCode, DimensionVector, Severity, ValueCellId};
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{make_simple_engine, members_of, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, members_of, bootstrap_parse_and_compile_with_stdlib};
 
 // ── File paths (under the workspace examples/ dir) ───────────────────────────
 
@@ -199,7 +199,7 @@ fn assert_complex(
 /// `BuildResult`. Returns `None` when OCCT is unavailable (caller skips numeric
 /// assertions). Mirrors `compile_and_build_occt` in geometry_query_kernel_dispatch.rs.
 fn compile_and_build_occt(source: &str) -> Option<reify_eval::BuildResult> {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     {
         let errs: Vec<_> = compiled
             .diagnostics

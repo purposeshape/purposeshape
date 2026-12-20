@@ -4,7 +4,7 @@
 
 use reify_core::Type;
 use reify_core::{DiagnosticCode, Severity, ty::SelectorKind};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only, get_let_expr};
 
 // ── Test sources ─────────────────────────────────────────────────────────────
 
@@ -58,34 +58,13 @@ structure def DifferenceSameKind {
 }
 "#;
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-/// Locate the `default_expr` of the named value cell in the first template.
-fn cell_default_expr<'a>(
-    compiled: &'a reify_compiler::CompiledModule,
-    member: &str,
-) -> &'a reify_ir::CompiledExpr {
-    let template = compiled
-        .templates
-        .first()
-        .expect("expected at least one template");
-    template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("expected '{member}' value cell"))
-        .default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("expected '{member}' cell to have a default_expr"))
-}
-
 // ── (a) Mixed-kind: exactly one E_SELECTOR_KIND_MISMATCH per composition ─────
 
 /// `union(faces(b), edges(b))` must emit EXACTLY ONE `E_SELECTOR_KIND_MISMATCH`
 /// Error diagnostic whose message names BOTH kinds (Face and Edge). BT1.
 #[test]
 fn union_mixed_kind_emits_exactly_one_kind_mismatch_error() {
-    let compiled = compile_source_with_stdlib(SOURCE_UNION_MIXED);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_UNION_MIXED);
     let mismatches: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -128,7 +107,7 @@ fn union_mixed_kind_emits_exactly_one_kind_mismatch_error() {
 /// `intersect(faces(b), edges(b))` must emit EXACTLY ONE `E_SELECTOR_KIND_MISMATCH`.
 #[test]
 fn intersect_mixed_kind_emits_exactly_one_kind_mismatch_error() {
-    let compiled = compile_source_with_stdlib(SOURCE_INTERSECT_MIXED);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_INTERSECT_MIXED);
     let mismatches: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -153,7 +132,7 @@ fn intersect_mixed_kind_emits_exactly_one_kind_mismatch_error() {
 /// `difference(faces(b), edges(b))` must emit EXACTLY ONE `E_SELECTOR_KIND_MISMATCH`.
 #[test]
 fn difference_mixed_kind_emits_exactly_one_kind_mismatch_error() {
-    let compiled = compile_source_with_stdlib(SOURCE_DIFFERENCE_MIXED);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_DIFFERENCE_MIXED);
     let mismatches: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -181,14 +160,14 @@ fn difference_mixed_kind_emits_exactly_one_kind_mismatch_error() {
 /// and the `sel` binding's inferred type must be `Type::Selector(Face)`.
 #[test]
 fn union_same_kind_compiles_clean_with_face_selector_type() {
-    let compiled = compile_source_with_stdlib(SOURCE_UNION_SAME_KIND);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_UNION_SAME_KIND);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
         "union(faces, faces): must compile without errors; got: {errors:#?}"
     );
 
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -201,14 +180,14 @@ fn union_same_kind_compiles_clean_with_face_selector_type() {
 /// type must be `Type::Selector(Face)`.
 #[test]
 fn intersect_same_kind_compiles_clean_with_face_selector_type() {
-    let compiled = compile_source_with_stdlib(SOURCE_INTERSECT_SAME_KIND);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_INTERSECT_SAME_KIND);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
         "intersect(faces, faces): must compile without errors; got: {errors:#?}"
     );
 
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -221,14 +200,14 @@ fn intersect_same_kind_compiles_clean_with_face_selector_type() {
 /// and the result type must be `Type::Selector(Face)`.
 #[test]
 fn difference_same_kind_compiles_clean_with_face_selector_type() {
-    let compiled = compile_source_with_stdlib(SOURCE_DIFFERENCE_SAME_KIND);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_DIFFERENCE_SAME_KIND);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
         "difference(faces, faces_by_normal): must compile without errors; got: {errors:#?}"
     );
 
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -272,13 +251,13 @@ structure def SolidBodyNamed {
 /// `face(b, "top")` must compile without errors and infer `Type::Selector(Face)`.
 #[test]
 fn face_named_ctor_types_as_face_selector() {
-    let compiled = compile_source_with_stdlib(SOURCE_FACE_NAMED);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_FACE_NAMED);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
         "face(b, \"top\"): must compile without errors; got: {errors:#?}"
     );
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -290,13 +269,13 @@ fn face_named_ctor_types_as_face_selector() {
 /// `edge(b, "rim")` must compile without errors and infer `Type::Selector(Edge)`.
 #[test]
 fn edge_named_ctor_types_as_edge_selector() {
-    let compiled = compile_source_with_stdlib(SOURCE_EDGE_NAMED);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_EDGE_NAMED);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
         "edge(b, \"rim\"): must compile without errors; got: {errors:#?}"
     );
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Edge),
@@ -310,13 +289,13 @@ fn edge_named_ctor_types_as_edge_selector() {
 /// `body` stays as the RBD mechanism constructor → `StructureRef("Mechanism")`.
 #[test]
 fn solid_body_named_ctor_types_as_body_selector() {
-    let compiled = compile_source_with_stdlib(SOURCE_SOLID_BODY_NAMED);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_SOLID_BODY_NAMED);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
         "solid_body(b, \"core\"): must compile without errors; got: {errors:#?}"
     );
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Body),
@@ -333,7 +312,7 @@ fn solid_body_named_ctor_types_as_body_selector() {
 /// of downstream type errors on an already-diagnosed mismatch.
 #[test]
 fn union_mixed_kind_sel_still_types_as_selector_after_mismatch() {
-    let compiled = compile_source_with_stdlib(SOURCE_UNION_MIXED);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_UNION_MIXED);
     // Confirm the mismatch was emitted (guard against the diagnostic going missing).
     let mismatches: Vec<_> = compiled
         .diagnostics
@@ -346,7 +325,7 @@ fn union_mixed_kind_sel_still_types_as_selector_after_mismatch() {
         "prerequisite: expected 1 mismatch diagnostic"
     );
     // The cell must still have type Selector(Face) — the first-kind anti-cascade.
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -370,13 +349,13 @@ structure def UnionThree {
 /// without errors and type as `Type::Selector(Face)`.  Locks the variadic path.
 #[test]
 fn union_three_operands_same_kind_compiles_clean() {
-    let compiled = compile_source_with_stdlib(SOURCE_UNION_THREE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_UNION_THREE);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
         "union(3 face selectors): must compile without errors; got: {errors:#?}"
     );
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -401,13 +380,13 @@ structure def NestedComp {
 /// recursive selector-expr path in `is_selector_expr` and the type-ladder arm.
 #[test]
 fn nested_union_compiles_clean_with_face_selector_type() {
-    let compiled = compile_source_with_stdlib(SOURCE_NESTED_COMPOSITION);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_NESTED_COMPOSITION);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
         "union(union(faces,faces), faces): must compile without errors; got: {errors:#?}"
     );
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -433,14 +412,14 @@ structure def UnionSingle {
 /// as a deliberate breaking change.
 #[test]
 fn union_single_arg_no_compile_time_arity_error() {
-    let compiled = compile_source_with_stdlib(SOURCE_UNION_SINGLE_ARG);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_UNION_SINGLE_ARG);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
         "union(single arg): no compile-time arity error expected (arity is eval-side); \
          got: {errors:#?}"
     );
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -466,7 +445,7 @@ structure def DiffThree {
 
 #[test]
 fn difference_three_args_emits_compile_time_arity_error() {
-    let compiled = compile_source_with_stdlib(SOURCE_DIFFERENCE_THREE_ARGS);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_DIFFERENCE_THREE_ARGS);
     let mismatches: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -500,7 +479,7 @@ fn difference_three_args_emits_compile_time_arity_error() {
     );
 
     // Anti-cascade: the binding must still infer Selector(Face).
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -558,14 +537,14 @@ structure def ChainedAllIdent {
 /// must compile without errors and `u` must infer `Type::Selector(Face)`.
 #[test]
 fn union_all_ident_operands_compiles_clean_with_face_selector_type() {
-    let compiled = compile_source_with_stdlib(SOURCE_UNION_ALL_IDENT);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_UNION_ALL_IDENT);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
         "union(top, big) with ident selector operands: must compile without errors; got: {errors:#?}"
     );
 
-    let u_expr = cell_default_expr(&compiled, "u");
+    let u_expr = get_let_expr(&compiled, "u");
     assert_eq!(
         u_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -578,14 +557,14 @@ fn union_all_ident_operands_compiles_clean_with_face_selector_type() {
 /// must compile without errors and `u` must infer `Type::Selector(Face)`.
 #[test]
 fn difference_all_ident_operands_compiles_clean_with_face_selector_type() {
-    let compiled = compile_source_with_stdlib(SOURCE_DIFFERENCE_ALL_IDENT);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_DIFFERENCE_ALL_IDENT);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
         "difference(top, big) with ident selector operands: must compile without errors; got: {errors:#?}"
     );
 
-    let u_expr = cell_default_expr(&compiled, "u");
+    let u_expr = get_let_expr(&compiled, "u");
     assert_eq!(
         u_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -642,14 +621,14 @@ pub fn make_it() -> PerDeclGuardedBothSelectorLets {
 /// Locks transitive accumulator chaining.
 #[test]
 fn chained_all_ident_operands_compiles_clean_with_face_selector_type() {
-    let compiled = compile_source_with_stdlib(SOURCE_CHAINED_ALL_IDENT);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_CHAINED_ALL_IDENT);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
         "chained all-ident composition: must compile without errors; got: {errors:#?}"
     );
 
-    let u_expr = cell_default_expr(&compiled, "u");
+    let u_expr = get_let_expr(&compiled, "u");
     assert_eq!(
         u_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -657,7 +636,7 @@ fn chained_all_ident_operands_compiles_clean_with_face_selector_type() {
         u_expr.result_type
     );
 
-    let v_expr = cell_default_expr(&compiled, "v");
+    let v_expr = get_let_expr(&compiled, "v");
     assert_eq!(
         v_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -675,7 +654,7 @@ fn chained_all_ident_operands_compiles_clean_with_face_selector_type() {
 /// Locks the guards.rs all-ident classification path.
 #[test]
 fn guarded_block_union_all_ident_compiles_clean_with_face_selector_type() {
-    let compiled = compile_source_with_stdlib(SOURCE_GUARDED_BLOCK_UNION_ALL_IDENT);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_GUARDED_BLOCK_UNION_ALL_IDENT);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -712,7 +691,7 @@ fn guarded_block_union_all_ident_compiles_clean_with_face_selector_type() {
 /// geometry let.
 #[test]
 fn per_decl_guarded_both_selector_lets_union_compiles_clean() {
-    let compiled = compile_source_with_stdlib(SOURCE_PER_DECL_GUARDED_BOTH_SELECTOR_LETS);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_PER_DECL_GUARDED_BOTH_SELECTOR_LETS);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -721,7 +700,7 @@ fn per_decl_guarded_both_selector_lets_union_compiles_clean() {
     );
 
     // `u` is an unguarded let → in value_cells on the authoritative path.
-    let u_expr = cell_default_expr(&compiled, "u");
+    let u_expr = get_let_expr(&compiled, "u");
     assert_eq!(
         u_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -756,7 +735,7 @@ structure def UnionVertexFaceMixed {
 /// `selector_composition_result_type` covers the new Vertex kind.
 #[test]
 fn union_mixed_vertex_face_emits_exactly_one_kind_mismatch_error() {
-    let compiled = compile_source_with_stdlib(SOURCE_UNION_VERTEX_FACE_MIXED);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_UNION_VERTEX_FACE_MIXED);
     let mismatches: Vec<_> = compiled
         .diagnostics
         .iter()

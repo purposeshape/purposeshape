@@ -17,7 +17,7 @@
 
 use reify_core::{Severity, ValueCellId};
 use reify_ir::Value;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 fn shell_channels_source() -> &'static str {
     include_str!("../../../../examples/fea_shell_channels.ri")
@@ -47,7 +47,7 @@ fn extract_nested(val: &Value, outer_key: &str, inner_key: &str) -> Option<Value
 #[test]
 fn shell_channels_top_mid_bottom_are_non_undef_fields() {
     let source = shell_channels_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -103,7 +103,7 @@ fn shell_channels_top_mid_bottom_are_non_undef_fields() {
 #[test]
 fn shell_channels_mid_equals_stress() {
     let source = shell_channels_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);

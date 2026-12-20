@@ -8,14 +8,40 @@
 #
 # This script is idempotent — safe to run repeatedly.
 # Called by: orchestrator verification, hooks/project-checks.
-# Usage: tree-sitter-generate.sh [--force]
+# Usage: tree-sitter-generate.sh [--force | --check]
+#
+# --check exits 0 iff src/ is current (_stamp_is_current), 1 otherwise; it takes
+# no lock, writes nothing and needs no CLI.
+# Any other argument, or a second one, is refused with exit 2 before anything
+# runs, so a mistyped request for the read-only mode can never generate.
 
 set -euo pipefail
 
+_usage() {
+    echo "Usage: tree-sitter-generate.sh [--force | --check]" >&2
+}
+
 FORCE=false
-if [ "${1:-}" = "--force" ]; then
-    FORCE=true
+CHECK=false
+if [ "$#" -gt 1 ]; then
+    _usage
+    exit 2
 fi
+case "${1:-}" in
+    "") ;;
+    "--force") FORCE=true ;;
+    "--check")
+        CHECK=true
+        # --check answers 0 or exactly 1. A failure that aborts the script
+        # before the answer under set -e (a failing hasher at the GRAMMAR_HASH
+        # assignment, with the hasher's own status) maps to 1: fail-closed.
+        trap '_check_rc=$?; [ "$_check_rc" -eq 0 ] || exit 1' EXIT
+        ;;
+    *)
+        _usage
+        exit 2
+        ;;
+esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TS_DIR="$(cd "$SCRIPT_DIR/../tree-sitter-reify" && pwd)"
@@ -44,7 +70,7 @@ cd "$TS_DIR"
 GRAMMAR_HASH=$(compute_sha256 grammar.js | awk '{print $1}')
 STAMP_FILE="src/.grammar_hash.stamp"
 # Content manifest of the generated outputs (`#6992`).  A SIBLING of STAMP_FILE,
-# deliberately not a widening of it: three live consumers assert STAMP_FILE is
+# deliberately not a widening of it: live consumers assert STAMP_FILE is
 # exactly 64 hex chars equal to sha256(grammar.js).
 OUTPUTS_STAMP_FILE="src/.generated_outputs.stamp"
 # The generated outputs, in LC_ALL=C sort order — the order the manifest is
@@ -186,6 +212,21 @@ _write_stamps() {
     printf '%s\n' "$manifest" > "src/.tmp-$$-generated_outputs" || return 1
     mv -f "src/.tmp-$$-generated_outputs" "$OUTPUTS_STAMP_FILE" || return 1
 }
+
+# --check: answer currency with the one predicate and stop, before the CLI
+# guard and the lock, so it is read-only and CLI-free. A hasher failure never
+# reaches here: set -e aborts the script at the GRAMMAR_HASH assignment with
+# the hasher's non-zero status, and --check's EXIT trap (argument parse) maps
+# that to 1, so it reads as stale (fail-closed). Inside _stamp_is_current,
+# _hash_one failing returns 1, which is stale too.
+if [ "$CHECK" = true ]; then
+    if _stamp_is_current; then
+        echo "tree-sitter: up to date (grammar.js unchanged)"
+        exit 0
+    fi
+    echo "tree-sitter: src/ is stale; run scripts/tree-sitter-generate.sh" >&2
+    exit 1
+fi
 
 # Staleness check: skip generation if both stamps agree with the tree on disk.
 # --force bypasses this check entirely.

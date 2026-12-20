@@ -2309,7 +2309,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_atp_registries(&module);
 
     // Literal Bool(true): SimpleConstraintChecker evaluates to Satisfied for
@@ -2433,7 +2433,7 @@ structure def AirCooled : Cooled {
     param flow_rate : Real = 5.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_atp_registries(&module);
 
     let template = TopologyTemplateBuilder::new("Bearing").build();

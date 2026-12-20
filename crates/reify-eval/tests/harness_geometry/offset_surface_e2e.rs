@@ -26,7 +26,7 @@
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::ValueCellId;
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{errors_only, parse_and_compile_with_stdlib, scalar_si};
+use reify_test_support::{errors_only, bootstrap_parse_and_compile_with_stdlib, scalar_si};
 
 // ── Source fixture ────────────────────────────────────────────────────────────
 //
@@ -66,7 +66,7 @@ fn lowers_to_offset_surface(compiled: &reify_compiler::CompiledModule) -> bool {
 /// `BuildResult`. Returns `None` when OCCT is unavailable so the caller skips
 /// its numeric assertions (mirrors `nurbs_surface_e2e::compile_and_build_occt`).
 fn compile_and_build_occt(source: &str) -> Option<reify_eval::BuildResult> {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "offset_surface fixture should compile with no error-severity diagnostics, got:\n{:#?}",
@@ -127,7 +127,7 @@ fn assert_bbox_min_max(value: Option<&Value>, what: &str) -> ([f64; 3], [f64; 3]
 /// Runs unconditionally so a compile/lowering regression fails on every runner.
 #[test]
 fn offset_surface_compiles_clean_and_lowers_to_modify_offset_surface() {
-    let compiled = parse_and_compile_with_stdlib(OFFSET_SURFACE_BBOX_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(OFFSET_SURFACE_BBOX_SOURCE);
     assert!(
         errors_only(&compiled).is_empty(),
         "offset_surface should compile with no error-severity diagnostics, got:\n{:#?}",

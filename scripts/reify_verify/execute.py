@@ -17,13 +17,14 @@ environment:
   the background, its stdin /dev/null, and goes on; its join waits for the
   lane and fails as a rendered step does, naming the join.
 
-A step that defers its failure (Step.defers_failure, a test pass of a role
-that does not fail fast) does not end the run: the first such status is held
-and the steps that also defer still run, so every pass of the test region
-runs. The run ends with the held status before the next step that does not
-defer starts, so a held failure ends the run as any failure does, and the
-cleanup lets the slot go. Each failing step still prints its own FAILED
-line, and a held failure prints no `all checks passed`.
+A step that defers its failure (Step.defers_failure: a test pass or a
+node-lane step of a role that does not fail fast) does not end the run: its
+status is held and every later step still runs, so a red gui vitest step
+skips neither heavy pass and a red pass skips no later step. A step that does
+not defer still ends the run when it fails. Either way the run's status is
+its first failure's, held or not; a run that reaches its end returns its
+first held failure, and the cleanup lets the slot go. Each failing step still
+prints its own FAILED line, and a held failure prints no `all checks passed`.
 
 Only step.kind and the step's record route a step; no text of its render
 does.
@@ -321,11 +322,9 @@ def _run_plan(
         return 0
     held = 0
     for index, step in enumerate(plan.steps):
-        if held and not step.defers_failure:
-            return held
         status = _run_recorded_step(index, step, live, journal, tally, detect)
         if status and not step.defers_failure:
-            return status
+            return held or status
         held = held or status
     tally.attest()
     if held:
@@ -379,7 +378,7 @@ def _run_main_shell(step: Step, text: str, live: Live, env: Mapping[str, str]) -
 
 
 def _status(returncode: int, text: str) -> int:
-    """bash's status for a step's returncode, reported as FAILED when it is not 0."""
+    """The shell status of a step's returncode (stepproc.shell_status), reported as FAILED when it is not 0."""
     status = stepproc.shell_status(returncode)
     if status != 0:
         emit((f"verify.sh: FAILED (exit {status}): {text}",))

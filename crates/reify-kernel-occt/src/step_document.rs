@@ -13,6 +13,7 @@ use reify_ir::{
 
 use crate::ffi::ffi;
 use crate::ffi_fault::FfiFault;
+use crate::runtime_version::OcctRuntimeVersionError;
 
 /// Why a STEP file could not be read into a [`StepDocument`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +25,10 @@ pub enum StepReadError {
     /// The file parsed but could not be turned into a product tree. `detail`
     /// is for humans only.
     TransferFailed { path: PathBuf, detail: String },
+    /// The process's OCCT calls do not bind into the OCCT this crate was
+    /// compiled against (task #7440), so no file is read. A property of the
+    /// process, not of the file: every read in it fails the same way.
+    OcctRuntime(OcctRuntimeVersionError),
 }
 
 impl fmt::Display for StepReadError {
@@ -40,6 +45,7 @@ impl fmt::Display for StepReadError {
                 "STEP file {} could not be imported: {detail}",
                 path.display()
             ),
+            Self::OcctRuntime(error) => write!(f, "{error}"),
         }
     }
 }
@@ -116,6 +122,9 @@ impl StepDocument {
         // OCCT's messenger off stdout itself: a malformed file's parser error
         // would otherwise print there.
         crate::occt_messages::route_occt_messages_to_tracing();
+        // The once-per-process runtime OCCT check `OcctKernel::new` panics on.
+        // This entry is already fallible, so a bad verdict is an error here.
+        crate::runtime_version::compiled_occt_verdict().map_err(StepReadError::OcctRuntime)?;
         let Some(path_text) = path.to_str() else {
             return Err(StepReadError::Unreadable {
                 path: path.to_path_buf(),

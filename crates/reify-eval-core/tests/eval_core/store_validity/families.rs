@@ -3,7 +3,7 @@
 
 use reify_eval_core::{Binding, Declaration, Input, InputKey, Kind, Limit, Ref, Step};
 
-use super::family::{Family, Holds, Varied};
+use super::family::{Family, Holds, Kernel, Varied};
 use crate::probe;
 use crate::slow;
 use crate::toy;
@@ -100,6 +100,7 @@ pub fn a_constraint_over_a_call_s_child() -> Family {
         ],
         places: Vec::new(),
         holds: Holds::ASolve,
+        kernel: Kernel::Absent,
     }
 }
 
@@ -142,6 +143,7 @@ pub fn limits_on_a_call_and_its_child_under_a_trial() -> Family {
         never_asked: vec![inner("k"), inner("call"), inner("call").child(child_at(1))],
         places: Vec::new(),
         holds: Holds::ASolve,
+        kernel: Kernel::Absent,
     }
 }
 
@@ -171,6 +173,7 @@ pub fn a_call_with_too_many_children_under_a_trial() -> Family {
         ],
         places: Vec::new(),
         holds: Holds::ASolve,
+        kernel: Kernel::Absent,
     }
 }
 
@@ -210,6 +213,7 @@ pub fn a_solve_over_a_call_s_child_at_two_depths() -> Family {
         never_asked: vec![below(shallow, "k"), below(deep, "k"), below(deep, "c0")],
         places: vec![toy::below("root", shallow), toy::below("root", deep)],
         holds: Holds::ASolveAtEachOfTwoPlaces,
+        kernel: Kernel::Absent,
     }
 }
 
@@ -272,6 +276,7 @@ pub fn a_solve_over_a_call_s_grandchild_at_two_depths() -> Family {
         never_asked: vec![below(shallow, "k"), below(deep, "k"), below(deep, "c0")],
         places: vec![toy::below("root", shallow), toy::below("root", deep)],
         holds: Holds::ASolveAtEachOfTwoPlaces,
+        kernel: Kernel::Absent,
     }
 }
 
@@ -320,6 +325,7 @@ pub fn a_constraint_over_a_child_an_independent_call_declared() -> Family {
         never_asked: vec![toy::member("k"), toy::member("c0")],
         places: Vec::new(),
         holds: Holds::ASolveNeverFiled,
+        kernel: Kernel::Absent,
     }
 }
 
@@ -375,6 +381,7 @@ pub fn a_constraint_over_a_binding_passed_through_a_child_an_independent_call_de
         never_asked: vec![toy::member("k"), toy::member("c0")],
         places: Vec::new(),
         holds: Holds::ASolveNeverFiled,
+        kernel: Kernel::Absent,
     }
 }
 
@@ -463,6 +470,7 @@ pub fn sibling_instances_of_one_source() -> Family {
         ],
         places: vec![toy::member("a1"), toy::member("a2")],
         holds: Holds::ASolveAtEachOfTwoPlaces,
+        kernel: Kernel::Absent,
     }
 }
 
@@ -541,6 +549,7 @@ pub fn a_solve_over_plain_cells() -> Family {
         never_asked: vec![toy::member("t"), toy::member("c0"), toy::member("b")],
         places: Vec::new(),
         holds: Holds::ASolve,
+        kernel: Kernel::Absent,
     }
 }
 
@@ -577,6 +586,7 @@ pub fn a_member_over_a_cell_over_an_input() -> Family {
         never_asked: vec![toy::member("t"), toy::member("c1"), toy::member("m")],
         places: Vec::new(),
         holds: Holds::ASolve,
+        kernel: Kernel::Absent,
     }
 }
 
@@ -633,6 +643,7 @@ pub fn a_solve_under_a_scope_whose_run_declares_the_child_its_trials_read() -> F
         ],
         places: Vec::new(),
         holds: Holds::ASolve,
+        kernel: Kernel::Absent,
     }
 }
 
@@ -685,6 +696,7 @@ pub fn cells_behind_a_guard() -> Family {
         ],
         places: Vec::new(),
         holds: Holds::NoSolve,
+        kernel: Kernel::Absent,
     }
 }
 
@@ -748,6 +760,7 @@ pub fn roots_of_one_source_binding_k() -> Family {
         ],
         places: vec![toy::at("r1"), toy::at("r2")],
         holds: Holds::ASolveAtEachOfTwoPlaces,
+        kernel: Kernel::Absent,
     }
 }
 
@@ -844,6 +857,7 @@ pub fn slots_reading_their_arguments() -> Family {
         ],
         places: Vec::new(),
         holds: Holds::ASolve,
+        kernel: Kernel::Absent,
     }
 }
 
@@ -894,6 +908,7 @@ pub fn a_call_declaring_its_child_only_when_on() -> Family {
         never_asked: vec![toy::member("nothing")],
         places: Vec::new(),
         holds: Holds::NoSolve,
+        kernel: Kernel::Absent,
     }
 }
 
@@ -946,6 +961,7 @@ pub fn a_grandchild_under_a_call_declaring_its_child_only_when_on() -> Family {
         never_asked: vec![toy::member("nothing")],
         places: Vec::new(),
         holds: Holds::NoSolve,
+        kernel: Kernel::Absent,
     }
 }
 
@@ -1004,6 +1020,7 @@ pub fn an_opaque_view_opener_telling_whether_its_read_depended() -> Family {
         never_asked: vec![toy::member("probe"), toy::member("u")],
         places: Vec::new(),
         holds: Holds::NoSolve,
+        kernel: Kernel::Absent,
     }
 }
 
@@ -1060,6 +1077,7 @@ pub fn a_solve_over_its_unknown_through_a_cell_or_directly() -> Family {
         never_asked: vec![toy::member("u"), toy::member("c")],
         places: Vec::new(),
         holds: Holds::ASolve,
+        kernel: Kernel::Absent,
     }
 }
 
@@ -1089,5 +1107,6 @@ pub fn a_cell_over_a_slow_node() -> Family {
         never_asked: vec![toy::member("p")],
         places: Vec::new(),
         holds: Holds::NoSolve,
+        kernel: Kernel::Toy,
     }
 }

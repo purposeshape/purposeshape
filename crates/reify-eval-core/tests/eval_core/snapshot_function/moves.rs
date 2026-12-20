@@ -44,6 +44,47 @@ pub enum Move {
     Fault,
 }
 
+impl Move {
+    /// The move with each request it names numbered by `request` and each
+    /// held snapshot by `snapshot`.
+    pub fn renumbered(
+        self,
+        request: impl Fn(RequestNo) -> RequestNo,
+        snapshot: impl Fn(SnapshotNo) -> SnapshotNo,
+    ) -> Move {
+        match self {
+            Move::Open { on, demand, budget } => {
+                let on = match on {
+                    On::Held(held) => On::Held(snapshot(held)),
+                    On::Edited { from, edit } => On::Edited {
+                        from: snapshot(from),
+                        edit,
+                    },
+                };
+                Move::Open { on, demand, budget }
+            }
+            Move::End { request: ended } => Move::End {
+                request: request(ended),
+            },
+            Move::Replace {
+                request: replaced,
+                demand,
+            } => Move::Replace {
+                request: request(replaced),
+                demand,
+            },
+            Move::Forget { snapshot: held } => Move::Forget {
+                snapshot: snapshot(held),
+            },
+            Move::Edit { from, edit } => Move::Edit {
+                from: snapshot(from),
+                edit,
+            },
+            Move::Turn | Move::Wait | Move::Run | Move::Drain | Move::Trim | Move::Fault => self,
+        }
+    }
+}
+
 /// The snapshot an `Open` is on: one the host holds, or the one an edit of
 /// a held snapshot makes in the same move.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

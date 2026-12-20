@@ -12,7 +12,7 @@
 
 use reify_core::{Severity, Type};
 use reify_ir::{CompiledExprKind, Value};
-use reify_test_support::{compile_source, errors_only, warnings_only};
+use reify_test_support::{bootstrap_compile_source, errors_only, warnings_only};
 
 // ── step-1: characterization test for entity.rs dedup refactor ───────────────
 
@@ -49,7 +49,7 @@ fn deprecated_sub_resolves_members_and_emits_warning() {
             let d = b.(MechTrait::diameter)
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // (a) Deprecation warning must be emitted for `OldBolt`.
     let deprecation_warns: Vec<_> = warnings_only(&module)
@@ -161,7 +161,7 @@ fn collection_sub_bare_identifier_populates_member_types() {
             let gs = parts
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // No errors — the collection sub should compile cleanly.
     let errs = errors_only(&module);
@@ -252,7 +252,7 @@ fn qualified_access_ice_fallback_returns_undef_literal() {
     "#;
     // `Bolt` conforms to `MechTrait` but does not define `diameter`, so
     // `scope.resolve("diameter")` returns None → ICE fallback.
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // At least one conformance error should exist (missing required member).
     let errs = errors_only(&module);

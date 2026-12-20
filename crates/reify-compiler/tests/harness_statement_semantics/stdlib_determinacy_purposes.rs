@@ -154,11 +154,11 @@ structure Part {
     );
 }
 
-/// The minimal-prelude path (parse_and_compile / compile_source) does NOT
+/// The minimal-prelude path (bootstrap_parse_and_compile / bootstrap_compile_source) does NOT
 /// inject simulation_ready — pinning the merge boundary so the purpose is
 /// only available when the full stdlib is the prelude.
 ///
-/// Uses reify_test_support::parse_and_compile (compile with empty prelude).
+/// Uses reify_test_support::bootstrap_parse_and_compile (compile with empty prelude).
 #[test]
 fn minimal_prelude_does_not_inject_simulation_ready() {
     let source = r#"
@@ -166,7 +166,7 @@ structure Part {
     param width : Length = 80mm
 }
 "#;
-    // compile_source uses the empty-prelude path (no stdlib).
+    // bootstrap_compile_source uses the empty-prelude path (no stdlib).
     let parsed = reify_syntax::parse(source, ModulePath::single("test"));
     assert!(
         parsed.errors.is_empty(),

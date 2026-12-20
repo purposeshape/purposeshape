@@ -21,7 +21,7 @@ fn ports_names_resolve_only_through_the_files_std_imports() {
         .canonicalize()
         .expect("examples/stdlib/ports_prelude.ri should exist on disk");
 
-    let program = strict_compile::compile_entry_file(&example_path)
+    let program = strict_compile::bootstrap_compile_entry_file(&example_path)
         .expect("examples/stdlib/ports_prelude.ri should parse");
     let entry = program.entry();
     let errors: Vec<_> = entry
@@ -54,7 +54,7 @@ fn ports_names_resolve_only_through_the_files_std_imports() {
         .filter(|line| !line.starts_with("import std."))
         .map(|line| format!("{line}\n"))
         .collect();
-    let stripped = strict_compile::compile_entry_source(&example_path, &without_std_imports)
+    let stripped = strict_compile::bootstrap_compile_entry_source(&example_path, &without_std_imports)
         .expect("ports_prelude.ri without its std imports should still parse");
     let not_imported: Vec<&Diagnostic> = stripped
         .entry()

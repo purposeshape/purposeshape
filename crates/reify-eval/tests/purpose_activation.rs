@@ -31,7 +31,7 @@ use reify_core::{ContentHash, ModulePath, Severity, Type, ValueCellId, VersionId
 use reify_eval::Engine;
 use reify_ir::{CompiledExprKind, ObjectiveSense, ReflectiveQueryKind, Satisfaction};
 use reify_test_support::{
-    make_engine, make_simple_engine, mm, parse_and_compile, parse_and_compile_with_stdlib,
+    bootstrap_make_engine, make_simple_engine, mm, bootstrap_parse_and_compile, bootstrap_parse_and_compile_with_stdlib,
 };
 
 fn example_path() -> std::path::PathBuf {
@@ -102,8 +102,8 @@ fn constraint_count(engine: &Engine) -> usize {
 
 #[test]
 fn activate_sets_is_purpose_active_true() {
-    let compiled = parse_and_compile(SIMPLE_MFG_SRC);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(SIMPLE_MFG_SRC);
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     engine.activate_purpose("mfg_ready", "Bracket");
     assert!(
@@ -114,8 +114,8 @@ fn activate_sets_is_purpose_active_true() {
 
 #[test]
 fn deactivate_sets_is_purpose_active_false() {
-    let compiled = parse_and_compile(SIMPLE_MFG_SRC);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(SIMPLE_MFG_SRC);
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     engine.activate_purpose("mfg_ready", "Bracket");
     engine.deactivate_purpose("mfg_ready");
@@ -127,8 +127,8 @@ fn deactivate_sets_is_purpose_active_false() {
 
 #[test]
 fn activate_is_idempotent() {
-    let compiled = parse_and_compile(SIMPLE_MFG_SRC);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(SIMPLE_MFG_SRC);
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     engine.activate_purpose("mfg_ready", "Bracket");
     let count_first = constraint_count(&engine);
@@ -153,8 +153,8 @@ purpose mfg_ready(subject : Structure) {
     constraint 1 > 0
 }
 "#;
-    let compiled = parse_and_compile(source);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(source);
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     let before = constraint_count(&engine);
     engine.deactivate_purpose("mfg_ready"); // never activated
@@ -173,8 +173,8 @@ purpose mfg_ready(subject : Structure) {
 
 #[test]
 fn eval_preserves_active_purpose_state_across_re_eval() {
-    let compiled = parse_and_compile(SIMPLE_MFG_SRC);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(SIMPLE_MFG_SRC);
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     engine.activate_purpose("mfg_ready", "Bracket");
     assert!(
@@ -206,8 +206,8 @@ fn eval_preserves_active_purpose_state_across_re_eval() {
 /// `active_objectives()` empty after the second eval — this test catches that.
 #[test]
 fn eval_preserves_optimization_objective_across_re_eval() {
-    let compiled = parse_and_compile(MINIMIZE_SRC);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(MINIMIZE_SRC);
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     engine.activate_purpose("lightweight", "Bracket");
 
@@ -253,9 +253,9 @@ fn eval_preserves_optimization_objective_across_re_eval() {
 #[test]
 fn eval_drops_stale_binding_when_purpose_removed_from_module() {
     // Module A has the purpose.
-    let module_with_purpose = parse_and_compile(SIMPLE_MFG_SRC);
+    let module_with_purpose = bootstrap_parse_and_compile(SIMPLE_MFG_SRC);
     // Module B is the same structure with NO purpose declaration.
-    let module_without_purpose = parse_and_compile(
+    let module_without_purpose = bootstrap_parse_and_compile(
         r#"
 structure Bracket {
     param width : Length = 80mm
@@ -263,7 +263,7 @@ structure Bracket {
 "#,
     );
 
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     engine.eval(&module_with_purpose);
     engine.activate_purpose("mfg_ready", "Bracket");
     assert!(
@@ -306,8 +306,8 @@ structure Bracket {
 ///       `is_purpose_active` would return false).
 #[test]
 fn eval_cached_preserves_active_purpose_bindings_across_call() {
-    let compiled = parse_and_compile(SIMPLE_MFG_SRC);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(SIMPLE_MFG_SRC);
+    let mut engine = bootstrap_make_engine();
 
     // (1) Initial eval.
     engine.eval(&compiled);
@@ -362,8 +362,8 @@ purpose ok_basic(subject : Structure) {
     constraint 1 > 0
 }
 "#;
-    let compiled = parse_and_compile(source);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(source);
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     let before = constraint_count(&engine);
     engine.activate_purpose("ok_basic", "Bracket");
@@ -376,8 +376,8 @@ purpose ok_basic(subject : Structure) {
 
 #[test]
 fn multiple_constraint_injection() {
-    let compiled = parse_and_compile(MULTI_CONSTRAINT_SRC);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(MULTI_CONSTRAINT_SRC);
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     let before = constraint_count(&engine);
     engine.activate_purpose("mfg_ready", "Bracket");
@@ -402,8 +402,8 @@ purpose mfg_ready(subject : Structure) {
     constraint 5mm > 0mm
 }
 "#;
-    let compiled = parse_and_compile(source);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(source);
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     let before = constraint_count(&engine);
     engine.activate_purpose("mfg_ready", "Bracket");
@@ -417,8 +417,8 @@ purpose mfg_ready(subject : Structure) {
 
 #[test]
 fn injected_constraint_ids_have_purpose_prefix() {
-    let compiled = parse_and_compile(SIMPLE_MFG_SRC);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(SIMPLE_MFG_SRC);
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     engine.activate_purpose("mfg_ready", "Bracket");
     let snapshot = engine.snapshot().expect("snapshot after activate");
@@ -456,7 +456,7 @@ purpose check_params(subject : Widget) {
     constraint 1 > 0
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     assert_eq!(
         compiled.compiled_purposes.len(),
         1,
@@ -490,7 +490,7 @@ purpose check_params(subject : Widget) {
     constraint 1 > 0
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let query = &compiled.compiled_purposes[0].resolved_queries[0];
     assert_eq!(
         query.resolved_ids.len(),
@@ -523,7 +523,7 @@ purpose check_params(subject : Widget) {
     constraint 1 > 0
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     assert_eq!(
         compiled.compiled_purposes.len(),
         1,
@@ -550,8 +550,8 @@ purpose check_params(subject : Widget) {
 
 #[test]
 fn minimize_objective_injected() {
-    let compiled = parse_and_compile(MINIMIZE_SRC);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(MINIMIZE_SRC);
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     engine.activate_purpose("lightweight", "Bracket");
     let objectives = engine.active_objectives();
@@ -565,8 +565,8 @@ fn minimize_objective_injected() {
 
 #[test]
 fn minimize_objective_removed_on_deactivate() {
-    let compiled = parse_and_compile(MINIMIZE_SRC);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(MINIMIZE_SRC);
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     engine.activate_purpose("lightweight", "Bracket");
     engine.deactivate_purpose("lightweight");
@@ -578,8 +578,8 @@ fn minimize_objective_removed_on_deactivate() {
 
 #[test]
 fn maximize_objective_injected() {
-    let compiled = parse_and_compile(MAXIMIZE_SRC);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(MAXIMIZE_SRC);
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     engine.activate_purpose("strong", "Bracket");
     let objectives = engine.active_objectives();
@@ -593,8 +593,8 @@ fn maximize_objective_injected() {
 
 #[test]
 fn purpose_without_objective_keeps_active_objectives_empty() {
-    let compiled = parse_and_compile(SIMPLE_MFG_SRC);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(SIMPLE_MFG_SRC);
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     assert!(
         engine.active_objectives().is_empty(),
@@ -622,8 +622,8 @@ purpose strong(subject : Structure) {
     minimize 5mm * 2
 }
 "#;
-    let compiled = parse_and_compile(source);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(source);
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     engine.activate_purpose("lightweight", "Bracket");
     engine.activate_purpose("strong", "Bracket");
@@ -655,8 +655,8 @@ structure Bracket {
     constraint width > 0mm
 }
 "#;
-    let compiled = parse_and_compile(source);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(source);
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     let before = constraint_count(&engine);
     engine.activate_purpose("does_not_exist", "Bracket"); // silently ignored (lib.rs:423)
@@ -687,8 +687,8 @@ purpose mfg_ready(subject : Structure) {
     constraint 60mm > 0mm
 }
 "#;
-    let compiled = parse_and_compile(source);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(source);
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     engine.activate_purpose("mfg_ready", "Bracket");
     let count_after_first = constraint_count(&engine);
@@ -717,7 +717,7 @@ fn m10_purpose_activation_example_parses_and_compiles() {
         "parse errors: {:?}",
         parsed.errors
     );
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     let bracket = compiled
         .templates
         .iter()
@@ -757,8 +757,8 @@ fn m10_purpose_activation_example_parses_and_compiles() {
 fn m10_purpose_activation_example_constraints_satisfied() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/m10_purpose_activation.ri should exist");
-    let compiled = parse_and_compile_with_stdlib(&source);
-    // Use make_simple_engine() (rather than make_engine()) because this test needs a
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
+    // Use make_simple_engine() (rather than bootstrap_make_engine()) because this test needs a
     // real checker to evaluate structural constraints to Satisfied. make_engine() uses
     // MockConstraintChecker which returns Unchecked.
     let mut engine = make_simple_engine();
@@ -790,8 +790,8 @@ fn m10_purpose_activation_example_constraints_satisfied() {
 fn m10_purpose_activation_example_activate_minimize_purpose() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/m10_purpose_activation.ri should exist");
-    let compiled = parse_and_compile_with_stdlib(&source);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     let before = constraint_count(&engine);
     // lightweight has exactly 1 constraint + a minimize objective
@@ -824,8 +824,8 @@ fn m10_purpose_activation_example_activate_minimize_purpose() {
 fn m10_purpose_activation_example_activate_multi_constraint_purpose() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/m10_purpose_activation.ri should exist");
-    let compiled = parse_and_compile_with_stdlib(&source);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     let before = constraint_count(&engine);
     // mfg_ready has exactly 3 literal constraints
@@ -872,7 +872,7 @@ purpose weight_target(subject : Structure) {
     constraint subject.mass > 0
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     assert_eq!(compiled.compiled_purposes.len(), 1);
     let purpose = &compiled.compiled_purposes[0];
     assert_eq!(purpose.name, "weight_target");
@@ -898,7 +898,7 @@ purpose weight_target(subject : Structure) {
     );
 
     // Activate against Bracket — remap_entity fires inside activate_purpose.
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     engine.activate_purpose("weight_target", "Bracket");
 
@@ -967,8 +967,8 @@ purpose fits_within(part : Structure, envelope : Structure) {
 "#;
 
     // Precondition: compiles cleanly post-β (no task-2201 rejection).
-    // parse_and_compile panics on any error-severity diagnostic.
-    let compiled = parse_and_compile(source);
+    // bootstrap_parse_and_compile panics on any error-severity diagnostic.
+    let compiled = bootstrap_parse_and_compile(source);
     assert_eq!(
         compiled.compiled_purposes.len(),
         1,
@@ -980,7 +980,7 @@ purpose fits_within(part : Structure, envelope : Structure) {
         "precondition: fits_within must have exactly 2 params (part, envelope)"
     );
 
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     let before = constraint_count(&engine);
 
@@ -1035,8 +1035,8 @@ purpose always_ok() {
 "#;
 
     // Precondition: compiles cleanly to exactly one zero-param purpose.
-    // parse_and_compile panics on any error-severity diagnostic.
-    let compiled = parse_and_compile(source);
+    // bootstrap_parse_and_compile panics on any error-severity diagnostic.
+    let compiled = bootstrap_parse_and_compile(source);
     assert_eq!(
         compiled.compiled_purposes.len(),
         1,
@@ -1048,7 +1048,7 @@ purpose always_ok() {
         "precondition: always_ok must have zero params"
     );
 
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     let before = constraint_count(&engine);
 
@@ -1099,7 +1099,7 @@ purpose weight_target(subject : Structure) {
 }
 "#;
 
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     assert_eq!(compiled.compiled_purposes.len(), 1);
     let purpose = &compiled.compiled_purposes[0];
     assert_eq!(purpose.name, "weight_target");
@@ -1134,7 +1134,7 @@ purpose weight_target(subject : Structure) {
     // Activate against Bracket — the per-param remap loop in
     // `activate_purpose_constraints` (engine_purposes.rs:141-151) rewrites the
     // objective expression in lockstep with the constraint expressions.
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
     engine.activate_purpose("weight_target", "Bracket");
 
@@ -1210,7 +1210,7 @@ purpose manufacturing_ready(subject : Structure) {
     constraint forall p in subject.params: determined(p)
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     assert_eq!(
         compiled.compiled_purposes.len(),
         1,
@@ -1301,7 +1301,7 @@ purpose check(subject : Structure) {
     constraint forall p in subject.params: determined(p)
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     assert_eq!(
         compiled.compiled_purposes.len(),
         1,
@@ -1430,7 +1430,7 @@ purpose check(subject : Structure) {
     constraint forall p in subject.geometric_params: determined(p)
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     assert_eq!(
         compiled.compiled_purposes.len(),
         1,
@@ -1551,7 +1551,7 @@ purpose check(subject : Structure) {
     constraint forall p in subject.material_params: determined(p)
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     assert_eq!(
         compiled.compiled_purposes.len(),
         1,
@@ -1700,8 +1700,8 @@ purpose p1(subject : S) {
     constraint subject.k > 0.0
 }
 "#;
-    let compiled = parse_and_compile(source);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(source);
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
 
     let f1_cell = ValueCellId::new(FIELD_ENTITY_PREFIX, "f1");
@@ -1808,7 +1808,7 @@ purpose fits_within(part : Structure, envelope : Structure) {
     constraint part.length < envelope.length
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let mut engine = make_simple_engine();
     engine.eval(&compiled);
 
@@ -1897,7 +1897,7 @@ purpose fits_within(part : Structure, envelope : Structure) {
     constraint part.length < envelope.length
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let mut engine = make_simple_engine();
     engine.eval(&compiled);
     let before = constraint_count(&engine);
@@ -1946,7 +1946,7 @@ purpose fits_within(part : Structure, envelope : Structure) {
     constraint part.length < envelope.length
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let mut engine = make_simple_engine();
     engine.eval(&compiled);
     let before = constraint_count(&engine);
@@ -1998,7 +1998,7 @@ purpose fits_within(part : Structure, envelope : Structure) {
     constraint part.length < envelope.length
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let mut engine = make_simple_engine();
     engine.eval(&compiled);
     let before = constraint_count(&engine);
@@ -2053,7 +2053,7 @@ purpose pp(a : Structure, b : Structure) {
     constraint forall y in b.params: determined(y)
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     assert_eq!(compiled.compiled_purposes.len(), 1, "fixture must compile");
 
     let mut engine = make_simple_engine();
@@ -2137,8 +2137,8 @@ purpose pp(a : Structure, b : Structure) {
 #[test]
 fn activate_with_bindings_single_param_keeps_entity_prefix() {
     // SIMPLE_MFG_SRC: `purpose mfg_ready(subject : Structure) { constraint 1 > 0 }`
-    let compiled = parse_and_compile(SIMPLE_MFG_SRC);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(SIMPLE_MFG_SRC);
+    let mut engine = bootstrap_make_engine();
     engine.eval(&compiled);
 
     // Single-param: C6 parity path — entity, NOT digest.
@@ -2203,7 +2203,7 @@ purpose marg(subject : Structure) {
     constraint m > 0mm
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     assert!(
         compiled
             .diagnostics
@@ -2280,7 +2280,7 @@ purpose marg(subject : Structure) {
     constraint m > 0mm
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     assert!(
         compiled
             .diagnostics
@@ -2386,7 +2386,7 @@ purpose marg(subject : Structure) {
     constraint m > 0mm
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     assert!(
         compiled
             .diagnostics
@@ -2448,7 +2448,7 @@ purpose marg(subject : Structure) {
     constraint m > 0mm
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     assert!(
         compiled
             .diagnostics
@@ -2522,7 +2522,7 @@ purpose min_margin(subject : Structure) {
     minimize m
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     assert!(
         compiled
             .diagnostics
@@ -2592,7 +2592,7 @@ purpose analysis(subject : Structure) {
     constraint n > 0mm
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     assert!(
         compiled
             .diagnostics
@@ -2653,7 +2653,7 @@ purpose analysis(subject : Structure) {
 //   B5 — condition is undef (`= auto` param) → implication is Undef via Kleene
 //        (U⇒U=U) → classified as Indeterminate, NOT Violated.
 //
-// Both tests use `parse_and_compile` (which panics on any Error-severity
+// Both tests use `bootstrap_parse_and_compile` (which panics on any Error-severity
 // diagnostic), so they are RED today: the compile error from the current
 // GuardedGroup reject arm fires before the test body can run.
 
@@ -2663,7 +2663,7 @@ purpose analysis(subject : Structure) {
 /// (always true) and constrains `youngs_modulus > 0.0` (also true).
 /// `true implies true` = `true` → `Satisfaction::Satisfied`.
 ///
-/// RED: `parse_and_compile` panics because the guarded block emits a compile
+/// RED: `bootstrap_parse_and_compile` panics because the guarded block emits a compile
 /// error under the current implementation.
 #[test]
 fn guarded_where_arm_active_condition_is_satisfied() {
@@ -2679,8 +2679,8 @@ purpose sim_ready(subject : Structure) {
     }
 }
 "#;
-    // parse_and_compile panics on any Severity::Error — RED today.
-    let compiled = parse_and_compile(source);
+    // bootstrap_parse_and_compile panics on any Severity::Error — RED today.
+    let compiled = bootstrap_parse_and_compile(source);
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
     engine.activate_purpose("sim_ready", "Frame");
@@ -2714,7 +2714,7 @@ purpose sim_ready(subject : Structure) {
 /// Kleene table: U⇒F=U, U⇒U=U (only U⇒T=T is non-Undef for a Undef antecedent).
 /// The constraint classifier maps Undef → Indeterminate, never Violated.
 ///
-/// RED: `parse_and_compile` panics because the guarded block emits a compile
+/// RED: `bootstrap_parse_and_compile` panics because the guarded block emits a compile
 /// error under the current implementation.
 #[test]
 fn guarded_where_arm_undef_condition_is_indeterminate() {
@@ -2730,8 +2730,8 @@ purpose bounded(subject : Structure) {
     }
 }
 "#;
-    // parse_and_compile panics on any Severity::Error — RED today.
-    let compiled = parse_and_compile(source);
+    // bootstrap_parse_and_compile panics on any Severity::Error — RED today.
+    let compiled = bootstrap_parse_and_compile(source);
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
     engine.activate_purpose("bounded", "Frame");
@@ -2780,7 +2780,7 @@ purpose bounded(subject : Structure) {
     }
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
     engine.activate_purpose("bounded", "Frame");
@@ -2831,7 +2831,7 @@ purpose bounded(subject : Structure) {
     }
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
     engine.activate_purpose("bounded", "Frame");
@@ -2885,7 +2885,7 @@ purpose marg(subject : Structure) {
     }
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
     engine.activate_purpose("marg", "Widget");
@@ -2957,7 +2957,7 @@ purpose p(subject : Structure) {
     }
 }
 "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
     engine.activate_purpose("p", "Widget");

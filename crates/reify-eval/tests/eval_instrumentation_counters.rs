@@ -13,7 +13,7 @@ use reify_core::{DimensionVector, ModulePath, ValueCellId, VersionId};
 use reify_eval::Engine;
 use reify_ir::Value;
 use reify_test_support::mocks::MockConstraintChecker;
-use reify_test_support::parse_and_compile_with_stdlib;
+use reify_test_support::bootstrap_parse_and_compile_with_stdlib;
 
 // ─── param_override_type_kind counter ────────────────────────────────────────
 
@@ -21,7 +21,7 @@ use reify_test_support::parse_and_compile_with_stdlib;
 /// TypeKindMismatch override (Bool on a Scalar param).
 #[test]
 fn param_override_type_kind_rejection_counter_increments() {
-    let compiled = parse_and_compile_with_stdlib("structure S { param width: Length = 100mm }");
+    let compiled = bootstrap_parse_and_compile_with_stdlib("structure S { param width: Length = 100mm }");
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);
 
     // Warm the engine state; no override yet.
@@ -56,7 +56,7 @@ fn param_override_type_kind_rejection_counter_increments() {
 /// ScalarDimensionMismatch override (mass dimension on a length-typed param).
 #[test]
 fn param_override_dimension_rejection_counter_increments() {
-    let compiled = parse_and_compile_with_stdlib("structure S { param width: Length = 100mm }");
+    let compiled = bootstrap_parse_and_compile_with_stdlib("structure S { param width: Length = 100mm }");
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);
 
     // Warm the engine state; no override yet.

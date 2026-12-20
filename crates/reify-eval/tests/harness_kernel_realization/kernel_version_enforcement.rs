@@ -13,9 +13,9 @@ use reify_core::{DiagnosticCode, Severity};
 use reify_eval::Engine;
 
 /// Test A (mismatch): pinning `occt = "0.0.0-mismatch-test"` while the real
-/// adapter has `OCCT_KERNEL_VERSION = "7.9.3"` must produce exactly one
-/// `Severity::Error` / `DiagnosticCode::KernelVersionMismatch` diagnostic
-/// naming "occt".
+/// adapter has `OCCT_KERNEL_VERSION` (the OCCT version it compiled against)
+/// must produce exactly one `Severity::Error` /
+/// `DiagnosticCode::KernelVersionMismatch` diagnostic naming "occt".
 ///
 /// In stub builds (OCCT not linked) the kernel is absent from the registry
 /// so arm 3 cannot fire — asserts zero `KernelVersionMismatch` errors for
@@ -60,8 +60,8 @@ fn with_manifest_version_mismatch_produces_error() {
 /// `KernelVersionMismatch` diagnostics for "occt" in both build modes.
 ///
 /// References the adapter const directly so the assertion is self-consistent
-/// with no literal drift (the const value is 7.9.3 today but the test
-/// adapts automatically if the pin is bumped).
+/// with no literal drift (the const is the OCCT version the adapter compiled
+/// against, so the test adapts automatically when that changes).
 ///
 /// Match-path coverage (arm-3 correctly stays silent when version equals pin)
 /// only materializes when OCCT is linked (`OCCT_AVAILABLE = true`). In stub

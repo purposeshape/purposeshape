@@ -5,7 +5,8 @@
 //! `docs/prds/reify-audit-ptodo-detector.md` §8.2–§8.4.
 
 use crate::kind::{Kind, PtodoKind};
-use crate::task_rows::{TaskStatuses, is_terminal_status};
+use crate::task_rows::TaskStatuses;
+use crate::task_status::TaskStatus;
 use crate::{Finding, Severity, TaskMetadata};
 use std::collections::HashMap;
 
@@ -23,7 +24,8 @@ use std::collections::HashMap;
 ///   (a permanently-parked anchor: "parked, not promised")
 /// - absent → `unknown-id`
 ///
-/// Each kind's severity: the `ptodo` module doc's `## Severity`.
+/// Each kind's severity is `severity(kind)`: PTODO's one mapping, handed
+/// down by the parent `ptodo` module so this lane never reaches it.
 ///
 /// All findings are [`Pattern::PTodo`](crate::Pattern::PTodo) findings located at the marker's line
 /// (see [`Finding::at_line`]). Its caller is the parent's `check_with_stats`;
@@ -33,6 +35,7 @@ pub(crate) fn resolve_liveness(
     statuses: &TaskStatuses,
     corpus: &HashMap<String, TaskMetadata>,
     cited: &[(String, usize, Vec<u32>, String)],
+    severity: fn(PtodoKind) -> Severity,
 ) -> Vec<Finding> {
     let mut out = Vec::new();
 
@@ -40,14 +43,14 @@ pub(crate) fn resolve_liveness(
         // Resolve every cite once; remember each id's (status, dnc) pair.
         // `status` = None means the census does not hold the id.
         // `dnc`    = the corpus entry's do_not_complete (false when absent).
-        let mut resolved: Vec<(u32, Option<&str>, bool)> = Vec::with_capacity(ids.len());
+        let mut resolved: Vec<(u32, Option<&TaskStatus>, bool)> = Vec::with_capacity(ids.len());
         let mut any_live = false;
         for &id in ids {
             let key = id.to_string();
             let status = statuses.status(&key);
             let dnc = corpus.get(&key).is_some_and(|task| task.do_not_complete);
             // Genuinely-live: present AND non-terminal AND not a parked anchor.
-            if status.is_some_and(|s| !is_terminal_status(s)) && !dnc {
+            if status.is_some_and(|s| !s.is_terminal()) && !dnc {
                 any_live = true;
             }
             resolved.push((id, status, dnc));
@@ -60,11 +63,11 @@ pub(crate) fn resolve_liveness(
 
         for (id, status, dnc) in resolved {
             let finding = match status {
-                Some(s) if is_terminal_status(s) => {
+                Some(s) if s.is_terminal() => {
                     // Present and terminal → orphaned.
                     liveness_finding(
                         path,
-                        Severity::High,
+                        severity,
                         PtodoKind::Orphaned,
                         *line,
                         format!("#{id} status={s}: {text}"),
@@ -74,7 +77,7 @@ pub(crate) fn resolve_liveness(
                     // Present, non-terminal, but do_not_complete=true → parked-on-anchor.
                     liveness_finding(
                         path,
-                        Severity::Medium,
+                        severity,
                         PtodoKind::ParkedOnAnchor,
                         *line,
                         format!("#{id} status={s} (do_not_complete): {text}"),
@@ -103,7 +106,7 @@ pub(crate) fn resolve_liveness(
                 // Absent → unknown-id.
                 None => liveness_finding(
                     path,
-                    Severity::Medium,
+                    severity,
                     PtodoKind::UnknownId,
                     *line,
                     format!("#{id}: {text}"),
@@ -116,16 +119,14 @@ pub(crate) fn resolve_liveness(
     out
 }
 
-/// Build a PTODO liveness [`Finding`] of `kind` at `line` of `path`.
-///
-/// `severity` is the caller's, per kind (the `ptodo` module doc's
-/// `## Severity`).
+/// Build a PTODO liveness [`Finding`] of `kind` at `line` of `path`, at
+/// `severity(kind)`.
 fn liveness_finding(
     path: &str,
-    severity: Severity,
+    severity: fn(PtodoKind) -> Severity,
     kind: PtodoKind,
     line: usize,
     detail: String,
 ) -> Finding {
-    Finding::at_line(Kind::PTodo(kind), severity, path, line, None, detail)
+    Finding::at_line(Kind::PTodo(kind), severity(kind), path, line, None, detail)
 }

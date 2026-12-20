@@ -182,7 +182,7 @@ fn check_all_indeterminate_exits_success() {
 fn check_drivebelt_trait_bounds_resolves_stdlib_enums() {
     // Regression guard for task 2525: `examples/drivebelt_trait_bounds.ri` references
     // stdlib enums (`CorrosionClass.C5`, `BiocompatibilityClass.USP_Class_VI`) WITHOUT
-    // inline redeclarations. The CLI's `parse_and_compile` must use prelude-aware parsing
+    // inline redeclarations. The CLI's `bootstrap_parse_and_compile` must use prelude-aware parsing
     // so the parser disambiguates these as `EnumAccess` (not `MemberAccess`), letting
     // `compile_with_stdlib` resolve them against the stdlib `PreludeContext`.
     let (status, stdout, stderr) =

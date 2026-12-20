@@ -15,7 +15,7 @@ use reify_compiler::{
     find_template,
 };
 use reify_core::{Type, ValueCellId};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 // ── local helpers ─────────────────────────────────────────────────────────────
 
@@ -91,7 +91,7 @@ fn assert_auto_cell(member: &ValueCellDecl, entity: &str, name: &str, free: bool
 fn guarded_strict_auto_let_mints_auto_value_cell() {
     let source = "structure GA { param g : Real = 1.0  \
                   where g > 0.0 { let m : Length = auto  constraint self.m == 10mm } }";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert_no_errors(&module);
 
@@ -117,7 +117,7 @@ fn guarded_strict_auto_let_mints_auto_value_cell() {
 fn guarded_free_auto_let_mints_auto_free_cell() {
     let source = "structure GB { param g : Real = 1.0  \
                   where g > 0.0 { let m : Length = auto(free)  constraint self.m == 10mm } }";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert_no_errors(&module);
 
@@ -134,7 +134,7 @@ fn guarded_auto_let_in_else_branch_mints_auto_cell() {
     let source = "structure GC { param g : Real = 1.0  \
                   where g > 0.0 { let a : Length = auto  constraint self.a == 10mm } \
                   else { let b : Length = auto  constraint self.b == 20mm } }";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert_no_errors(&module);
 
@@ -152,7 +152,7 @@ fn nested_guarded_auto_let_mints_auto_cell() {
     let source = "structure GE { param g : Real = 1.0  param h : Real = 2.0  \
                   where g > 0.0 { where h > 0.0 { let m : Length = auto  \
                   constraint self.m == 10mm } } }";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert_no_errors(&module);
 
@@ -192,7 +192,7 @@ fn single_error_message(module: &CompiledModule) -> &str {
 #[test]
 fn untyped_guarded_auto_let_emits_missing_annotation_error() {
     let source = "structure GD { param g : Real = 1.0  where g > 0.0 { let m = auto } }";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let message = single_error_message(&module);
     assert!(
@@ -219,7 +219,7 @@ fn guarded_auto_let_with_keyed_annotation_errors_once() {
     let source = "structure def Vent { param area : Length = 1mm } \
                   structure GK { param g : Real = 1.0  \
                   where g > 0.0 { let y : Keyed<Vent> = auto } }";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let message = single_error_message(&module);
     assert!(

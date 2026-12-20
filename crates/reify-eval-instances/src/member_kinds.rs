@@ -21,7 +21,7 @@
 //! `solves` is no member: it is the kind of every instance's `/solves`, the
 //! solve its unknowns read their decisions from. It is empty in `built()`,
 //! so `/solves` answers no-kind-supplied naming the solve, whose kind the
-//! crate reify-eval-solve supplies (leaf ε₂, #11840, builds the solve) by
+//! crate reify-eval-solve supplies (its solve introduced by #11840) by
 //! `with_solves`; in tests, `with_test_solver` fills it with the test
 //! solver of decision D8.
 
@@ -90,7 +90,7 @@ impl MemberKinds {
 
     /// This table with its `solves` row filled by `kind`, the kind of
     /// every instance's solve, in place of any it had.
-    // G-allow: reify-eval-solve names its kind at `solves` with it (#11840), and the corpus runner loads with that table
+    // G-allow: reify-eval-solve names its kind at `solves` with it, and the corpus runner loads with that table
     pub fn with_solves(mut self, kind: KindId) -> Self {
         self.solves = Some(kind);
         self

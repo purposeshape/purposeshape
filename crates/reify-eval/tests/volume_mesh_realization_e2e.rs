@@ -139,7 +139,7 @@ fn call_edge_writes_volume_mesh_repr_and_gmsh_kernel_for_demanded_body() {
         return;
     }
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(include_str!(
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(include_str!(
         "fixtures/volume_mesh_box.ri"
     ));
 
@@ -200,7 +200,7 @@ fn call_edge_degrades_honestly_without_gmsh_kernel() {
         return;
     }
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(include_str!(
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(include_str!(
         "fixtures/volume_mesh_box.ri"
     ));
 
@@ -350,7 +350,7 @@ fn e2e_vm_probe_reads_back_tet_volume_mesh_from_demanded_body() {
         return;
     }
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(include_str!(
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(include_str!(
         "fixtures/volume_mesh_box.ri"
     ));
 
@@ -483,7 +483,7 @@ fn cache_served_volume_mesh_terminal_exports_the_body_the_cold_build_exported() 
         return;
     }
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(CACHED_VOLUME_MESH_BOX_SOURCE);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(CACHED_VOLUME_MESH_BOX_SOURCE);
 
     let mut engine = make_occt_engine();
     engine.register_volume_mesh_demand("test::vm-demand-probe");
@@ -582,7 +582,7 @@ fn tessellate_walk_draws_a_volume_mesh_demanded_body_as_its_box() {
     const BOX_EDGE_M: f64 = 0.010;
     const EXTENT_TOLERANCE_M: f64 = 1e-6;
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(CACHED_VOLUME_MESH_BOX_SOURCE);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(CACHED_VOLUME_MESH_BOX_SOURCE);
     let mut engine = make_occt_engine();
     engine.register_volume_mesh_demand("test::vm-demand-probe");
     assert!(

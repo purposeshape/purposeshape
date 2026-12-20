@@ -186,7 +186,7 @@ mod tests {
             "215".to_string(),
             TaskMetadata {
                 task_id: "215".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec!["crates/x/215_file.rs".to_string()],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -205,7 +205,7 @@ mod tests {
             "250".to_string(),
             TaskMetadata {
                 task_id: "250".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("found_on_main".to_string()),
@@ -251,7 +251,7 @@ mod tests {
             "2358_c".to_string(),
             TaskMetadata {
                 task_id: "2358_c".to_string(),
-                status: "pending".to_string(),
+                status: "pending".into(),
                 consumer_ref: Some("docs/feature-x.md".to_string()),
                 ..legacy_meta("2358_c")
             },
@@ -361,7 +361,7 @@ mod tests {
             "2657".to_string(),
             TaskMetadata {
                 task_id: "2657".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![hook_path.to_string()],
                 done_provenance: None,
                 // Benign title: no "stub"/"placeholder" → Medium not Low.
@@ -447,14 +447,14 @@ mod tests {
             }],
         );
         // Zero callers → true orphan.
-        jc.set_find_references("crates/reify-eval/src/selector_resolution.rs", "resolve_unique_by_attribute", vec![]);
+        jc.set_find_references("resolve_unique_by_attribute", vec![]);
 
         let mut task_metadata = HashMap::new();
         task_metadata.insert(
             "7301".to_string(),
             TaskMetadata {
                 task_id: "7301".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![],
                 // Commit required so P1's commit-resolution guard can form the range.
                 done_provenance: Some(DoneProvenance {
@@ -541,7 +541,7 @@ mod tests {
             "3242".to_string(),
             TaskMetadata {
                 task_id: "3242".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 // The actual May-09 3242 incident path from the task write-up.
                 files: vec!["crates/reify-shell-extract/src/pruning.rs".to_string()],
                 done_provenance: Some(DoneProvenance {

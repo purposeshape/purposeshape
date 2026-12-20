@@ -47,6 +47,37 @@ fn reify_gui_binary_does_not_link_conda_occt_7_9() {
     );
 }
 
+/// The interim OCCT split (task #7440); mirrors the reify-cli test of the
+/// same shape. `scripts/occt_closure.py` owns the rule and the pin, so this
+/// test restates neither version. It skips only when python3 cannot be
+/// spawned.
+#[test]
+fn reify_gui_binary_occt_closure_is_the_interim_split() {
+    let exe = reify_gui_exe();
+    let walker =
+        reify_test_support::workspace_root::workspace_root().join("scripts/occt_closure.py");
+    let output = match Command::new("python3")
+        .arg("-I")
+        .arg(&walker)
+        .args(["binary", &exe, "--linked", reify_kernel_occt::occt_soname()])
+        .output()
+    {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("python3 cannot be spawned ({e}); skipping");
+            return;
+        }
+    };
+    assert!(
+        output.status.success(),
+        "scripts/occt_closure.py rejects the OCCT closure of {exe} (exit {:?}):\n\
+         --- stdout ---\n{}\n--- stderr ---\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// The cargo-built `reify-gui` binary's path, as the `&str` the readelf/ldd helpers take.
 fn reify_gui_exe() -> String {
     reify_test_support::test_package::bin_exe("reify-gui")

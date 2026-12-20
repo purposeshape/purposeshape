@@ -15,7 +15,7 @@
 //!   - lib.rs          — duplicate entity definitions, duplicate unit declarations
 
 use reify_core::{Diagnostic, DiagnosticCode};
-use reify_test_support::{compile_source, compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source, bootstrap_compile_source_with_stdlib, errors_only};
 
 /// Assert that `errors` contains at least one diagnostic whose `code` is `code`
 /// and whose message contains every string in `msg_contains`.  That same
@@ -72,7 +72,7 @@ structure def S : Shaped {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -103,7 +103,7 @@ structure def S : Shaped {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -138,7 +138,7 @@ structure def Vehicle : HasEngine {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -172,7 +172,7 @@ structure def Host { param m : Material }
 structure def Top { sub h = Host(m: Plain()) }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     // The sub `=` ctor-conformance path emits at CTOR_FIELD_CONFORMANCE_SEVERITY.
     // Task 5302 α downgraded that knob to Warning and this line moved to
     // `warnings_only`; task 5306 δ flipped it back to Error, so it reverts.
@@ -209,7 +209,7 @@ structure def Top {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     // Sub `=` ctor conformance is knob-governed: task 5302 α downgraded it to
     // Warning, task 5306 δ flipped it back to Error.
     let errors = errors_only(&module);
@@ -247,7 +247,7 @@ structure def Top {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     // Sub `=` ctor conformance is knob-governed: task 5302 α downgraded it to
     // Warning, task 5306 δ flipped it back to Error.
     let errors = errors_only(&module);
@@ -281,7 +281,7 @@ trait BadAnnotation {
 structure def S : BadAnnotation { }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -310,7 +310,7 @@ structure def S : NonExistentTrait {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -361,7 +361,7 @@ structure def S : HasX + HasXInt {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -411,7 +411,7 @@ structure def S : TraitAlpha + TraitBeta {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -458,7 +458,7 @@ structure def S : ProvidesLength + ProvidesMass {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -501,7 +501,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -543,7 +543,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -585,7 +585,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -623,7 +623,7 @@ structure def Box<T: Rigid> { param width : Length = 10mm }
 structure def Assembly { sub part = Box<Bolt, Bolt>() }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -658,7 +658,7 @@ structure def Box<T: Rigid> { param width : Length = 10mm }
 structure def Assembly { sub part = Box() }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -694,7 +694,7 @@ structure def Box<T: Rigid> { param width : Length = 10mm }
 structure def Assembly { sub part = Box<Widget>() }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -732,7 +732,7 @@ structure S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -768,7 +768,7 @@ structure S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -805,7 +805,7 @@ structure S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -841,7 +841,7 @@ structure S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -893,7 +893,7 @@ structure def S : A {
 
     // Should not panic — the visited-set in collect_all_requirements prevents
     // infinite recursion. Behavior (errors or not) is implementation-defined.
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // Document: compilation completes without panic. Errors may or may not appear.
     // If no explicit cycle diagnostic is emitted, that's acceptable behavior.
@@ -922,7 +922,7 @@ fn trait_refinement_chain_too_deep_single_path() {
     src.push_str("structure def S : T130 { }\n");
 
     // Must not panic / stack-overflow
-    let module = compile_source(&src);
+    let module = bootstrap_compile_source(&src);
 
     let errors = errors_only(&module);
     let too_deep: Vec<_> = errors
@@ -988,7 +988,7 @@ fn trait_refinement_too_deep_diamond_no_duplicate_diagnostic() {
     src.push_str("structure def S : A128 + B128 { }\n");
 
     // Must not panic
-    let module = compile_source(&src);
+    let module = bootstrap_compile_source(&src);
 
     let errors = errors_only(&module);
     let too_deep_count = errors
@@ -1028,7 +1028,7 @@ structure def Widget {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -1064,7 +1064,7 @@ unit myunit : Length
 unit myunit : Length
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -1098,7 +1098,7 @@ fn duplicate_unit_declaration_shadows_stdlib() {
 unit mm : Length = 0.001
 "#;
 
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -1136,7 +1136,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -1175,7 +1175,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -1217,7 +1217,7 @@ structure def Widget {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -1261,7 +1261,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(

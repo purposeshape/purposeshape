@@ -3,6 +3,7 @@
 mod capability_accessors;
 mod handle;
 mod handle_step_export;
+mod history_op_builder_parity;
 mod history_transport_golden;
 mod input_validation;
 mod kernel_contract;

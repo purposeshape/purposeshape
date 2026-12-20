@@ -359,9 +359,8 @@ impl ReifyLanguageServer {
 
     /// Diagnose `document` on `eval_state`
     /// ([`crate::diagnostics::compute_document_diagnostics`]), then forward
-    /// `notice` (did_change's unknown-URI line, if any), the owed
-    /// poisoned-mutex notice and the log lines the pass returned, in that
-    /// order, yielding the diagnostics to publish.
+    /// the owed poisoned-mutex notice and the log lines the pass returned, in
+    /// that order, yielding the diagnostics to publish.
     ///
     /// The one spelling of what `did_open` and `did_change` both do after
     /// their first brief [`ServerState`] write-lock scope, which hands over
@@ -374,9 +373,9 @@ impl ReifyLanguageServer {
     /// `eval_state` guard is dropped before anything is forwarded for the
     /// same reason one rung down: a sink implementation is arbitrary code (in
     /// the GUI it re-enters the Tauri event bus) and must not be run under
-    /// any lock this server holds. So every log line here — the caller's
-    /// notice, the poisoned-mutex notice and the pipeline's own lines — is
-    /// sent with no lock held. See [`NotificationSink::log_message`].
+    /// any lock this server holds. So every log line here — the
+    /// poisoned-mutex notice and the pipeline's own lines — is sent with no
+    /// lock held. See [`NotificationSink::log_message`].
     ///
     /// This runs on the handler's own task, not through `blocking_work`:
     /// awaiting the pool here would let the next edit notification run first
@@ -385,7 +384,6 @@ impl ReifyLanguageServer {
         &self,
         eval_state: LockedEvalState<'_>,
         document: &DocumentState,
-        notice: Option<LogLine>,
     ) -> Vec<Diagnostic> {
         let LockedEvalState {
             mut guard,
@@ -393,9 +391,6 @@ impl ReifyLanguageServer {
         } = eval_state;
         let result = crate::diagnostics::compute_document_diagnostics(&mut guard, document);
         drop(guard);
-        if let Some(line) = notice {
-            self.sink.log_message(line);
-        }
         self.forward_poison_notice(poison_notice_owed);
         for line in result.log_messages {
             self.sink.log_message(line);
@@ -586,7 +581,7 @@ impl LanguageServer for ReifyLanguageServer {
         // Eval and the forwarding of its log lines run outside the RwLock,
         // holding only the eval_state Mutex — see `evaluate_and_forward_logs`,
         // which is the single spelling of this step for both handlers.
-        let diagnostics = self.evaluate_and_forward_logs(eval_state, &document, None);
+        let diagnostics = self.evaluate_and_forward_logs(eval_state, &document);
 
         // Brief write lock: capture diagnostics
         {
@@ -610,84 +605,44 @@ impl LanguageServer for ReifyLanguageServer {
             None => return,
         };
 
-        // Brief write lock: update a held document, or stamp an unopened
-        // URI's state with the session cfg without storing it, and take the
-        // eval state before the lock drops (see `LockedEvalState`). Neither
-        // parses nor compiles: the diagnostics pass below does that outside
-        // the lock. The lock guards ONLY the store — every log call below runs
-        // AFTER this guard drops (task #6162), enforced by
-        // `log_message_is_never_called_while_the_state_write_lock_is_held`
-        // in crates/reify-lsp/tests/in_process_bridge.rs.
+        // Brief write lock: update a held document and take the eval state
+        // before the lock drops (see `LockedEvalState`). Neither parses nor
+        // compiles: the diagnostics pass below does that outside the lock. The
+        // lock guards ONLY the store — the log call below runs AFTER this guard
+        // drops (task #6162), enforced by
+        // `log_message_is_never_called_while_the_state_write_lock_is_held` in
+        // crates/reify-lsp/tests/in_process_bridge.rs.
         //
-        // The hazard is now WORSE than when #6162 narrowed this scope: the
-        // call below is no longer a known-cheap `eprintln!` but a virtual
-        // dispatch into an arbitrary `NotificationSink` implementation —
-        // today `TauriNotificationSink`, which re-enters the GUI event bus.
-        // Holding this lock across it would queue every other
-        // did_open/did_change/did_close behind third-party code.
-        let (document, unknown_uri, eval_state) = {
+        // LSP sends didChange only for an open document, so an unopened URI is
+        // a client bug: one WARNING and nothing else — no evaluation, no
+        // publish, no per-URI state (finding:fk-2b981b2a7ddf, pinned by
+        // tests/lifecycle.rs `did_change_for_a_never_opened_uri_only_warns`).
+        // The URI is client-controlled and unbounded, hence `truncate_for_log`
+        // (see `LOG_STR_MAX_CHARS`). The block is the let-else scrutinee, not
+        // a named `Option`: a partially moved binding would keep the
+        // non-`Send` eval_state guard's slot live across the awaits below.
+        let Some((document, eval_state)) = ({
             let mut state = self.state.write().await;
-            let (document, unknown_uri) = match state.documents.update(&uri, text, version) {
-                Ok(stored) => (stored, false),
-                Err(text) => (
-                    Arc::new(state.documents.state_for(uri.clone(), text, version)),
-                    true,
-                ),
-            };
-            (document, unknown_uri, self.lock_eval_state())
-        };
-        let notice = unknown_uri.then(|| {
-            // The channel is a `window/logMessage` notification on the same
-            // stdout JSON-RPC stream the client must already drain to receive
-            // responses (task #6329). `ClientSink` hands it to a spawned
-            // task, so this call neither blocks this handler nor takes any
-            // process-global lock — the `eprintln!`/`pipe_write`/`io::Stderr`
-            // hazards #6162 contained are gone rather than merely bounded.
-            //
-            // Truncation is RETAINED, on a different justification: the URI
-            // is entirely client-controlled and unbounded, and reflecting
-            // 160 KiB of a client's own bug back at every client that DOES
-            // drain the channel is gratuitous amplification. See
-            // `LOG_STR_MAX_CHARS`.
-            //
-            // WHAT REMAINS: a client that never drains stdout accumulates
-            // queued notifications. That is a pre-existing property of the
-            // one `publishDiagnostics` per didChange already sent on this
-            // path, so the log line adds no NEW hazard class — hence no
-            // per-URI rate limiter, which would buy a budget the diagnostics
-            // path spends anyway at the cost of per-URI mutable state. Pinned
-            // end-to-end by cli_lsp_protocol.rs's
-            // `lsp_repeated_unknown_uri_didchange_logs_over_the_protocol_channel_without_wedging`.
-            // If volume ever does become a concern, the limiter belongs at
-            // the sink — one policy for all log sites — not bolted onto this
-            // call site.
-            //
-            // ONE DELIBERATE RESIDUAL: diagnostics/eval_guard.rs's
-            // `SkippedEval::report_to_log` still writes to stderr, out of
-            // scope for #6329. The hazard class above is absent there
-            // regardless: that site is throttled by `LAST_REPORTED_SKIP` to
-            // one line per distinct (content hash, offending cell), so
-            // client-controlled unbounded repetition cannot occur. Tracked by
-            // follow-up ticket tkt_0RTP61GCD8ZNWFYCPH9Q3AZYCR.
-            //
-            // Sent by `evaluate_and_forward_logs` once the eval_state guard
-            // has dropped too, ahead of the pass's own lines.
-            LogLine {
+            state
+                .documents
+                .update(&uri, text, version)
+                .map(|document| (document, self.lock_eval_state()))
+        }) else {
+            self.sink.log_message(LogLine {
                 typ: MessageType::WARNING,
                 message: format!(
                     "[reify-lsp] didChange for unknown URI: {}",
                     truncate_for_log(uri.as_str())
                 ),
-            }
-        });
+            });
+            return;
+        };
 
         // Eval and the forwarding of its log lines run outside the RwLock,
         // holding only the eval_state Mutex — see `evaluate_and_forward_logs`,
-        // which is the single spelling of this step for both handlers. A
-        // stored document shares its compile with the providers. An unopened
-        // URI compiles under the session cfg like a stored document, through
-        // `DocumentStore::state_for`, but is not stored.
-        let diagnostics = self.evaluate_and_forward_logs(eval_state, &document, notice);
+        // which is the single spelling of this step for both handlers. The
+        // stored document shares its compile with the providers.
+        let diagnostics = self.evaluate_and_forward_logs(eval_state, &document);
 
         // Brief write lock: capture diagnostics
         {

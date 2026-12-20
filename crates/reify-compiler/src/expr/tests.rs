@@ -133,17 +133,17 @@ fn compile_expr_recursion_cap_reports_once_for_wide_boundary_node() {
 }
 
 /// Verify the `unwrap_or_else` safety fallback in `resolve_collection_sub_to_list`:
-/// when `sub_component_types` has no entry for the sub name (as in a manually-constructed
+/// when the scope holds no sub record for the sub name (as in a manually-constructed
 /// CompilationScope used in unit tests), the field name is used as the StructureRef name.
 ///
 /// This path cannot be triggered by the full compilation pipeline (entity.rs always
-/// populates `sub_component_types` for every sub declaration), but it must not panic —
+/// records every sub declaration), but it must not panic —
 /// and this test documents and guards that contract.
 #[test]
-fn collection_sub_fallback_missing_sub_component_types_uses_field_name() {
+fn collection_sub_fallback_without_a_sub_record_uses_field_name() {
     let mut scope = CompilationScope::new("S");
     // Populate collection_sub_names so the name is recognised as a collection sub,
-    // but leave sub_component_types and sub_member_types empty.
+    // but record no sub facts for it.
     scope.collection_sub_names.insert("parts".to_string());
 
     let result = resolve_collection_sub_to_list(&scope, "parts");
@@ -176,17 +176,15 @@ fn collection_sub_fallback_missing_sub_component_types_uses_field_name() {
 ///
 /// Concretely: given `sub bolts : List<Bolt>`, the diagnostic for the still-
 /// unsupported collection-sub geometry access must say "compose geometry
-/// inside 'Bolt'" — not "inside 'bolts'".  The distinction is the
-/// `sub_realization_names ⊂ sub_component_types` invariant (task-3420):
-/// `sub_component_types` maps the instance name ("bolts") to the structure type
-/// name ("Bolt"), and the lookup in `try_emit_cross_sub_geometry` uses that
-/// mapping.  If the mapping were absent the fallback would silently produce
-/// "inside 'bolts'" (lower-case instance name), which is the bug this invariant
-/// exists to prevent.
+/// inside 'Bolt'" — not "inside 'bolts'".  The sub's record holds both the
+/// realization names and the structure type name ("Bolt") the instance name
+/// ("bolts") was declared as, and `try_emit_cross_sub_geometry` names the
+/// latter.  Naming the instance instead would produce "inside 'bolts'"
+/// (lower-case instance name), which is the bug this test exists to prevent.
 ///
 /// This is an end-to-end test using the full compile pipeline so it exercises
-/// the production code path through `entity.rs` (which populates both maps) and
-/// through `try_emit_cross_sub_geometry` (which consumes them).
+/// the production code path through `entity.rs` (which records the sub) and
+/// through `try_emit_cross_sub_geometry` (which reads the record).
 ///
 /// **Task 3441 note.**  The original test used `sub inner = Inner()` +
 /// `let copy = self.inner.body` to exercise the diagnostic path.  Task 3441
@@ -198,7 +196,7 @@ fn collection_sub_fallback_missing_sub_component_types_uses_field_name() {
 /// `try_emit_cross_sub_geometry`.
 #[test]
 fn cross_sub_geometry_diagnostic_names_child_structure_type() {
-    use reify_test_support::compile_source;
+    use reify_test_support::bootstrap_compile_source;
     use reify_core::Severity;
     // "Bolt" (capital-B structure type) vs "bolts" (lower-case instance name).
     // The diagnostic's "compose geometry inside '...'" phrase must use the former.
@@ -209,7 +207,7 @@ pub structure Rack {
     sub bolts : List<Bolt>
     let first = bolts[0].body
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -227,9 +225,7 @@ pub structure Rack {
     );
 
     // (b) The "compose geometry inside '...'" phrase must name 'Bolt' (capital-B
-    //     structure type name from sub_component_types), not 'bolts' (instance name).
-    //     This directly pins the behavior the sub_realization_names ⊂ sub_component_types
-    //     invariant exists to preserve.
+    //     structure type name from the sub's record), not 'bolts' (instance name).
     let msg = &geometry_diagnostic.unwrap().message;
     assert!(
         msg.contains("inside 'Bolt'"),
@@ -788,12 +784,12 @@ fn joint_ctor_calls_resolve_to_function_calls_returning_nominal_struct_types() {
 #[test]
 fn trait_static_call_unknown_trait_emits_unknown_fn_diagnostic() {
     use reify_core::Severity;
-    use reify_test_support::compile_source;
+    use reify_test_support::bootstrap_compile_source;
 
     // `C::make()` — trait `C` does not exist in this module.  The real dispatch
     // arm should emit an unknown-static-fn error, NOT "not yet supported".
     let source = "pub structure A { let s : Real = C::make() }";
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -834,12 +830,12 @@ fn trait_static_call_unknown_trait_emits_unknown_fn_diagnostic() {
 #[test]
 fn trait_method_call_poison_receiver_propagates_without_placeholder() {
     use reify_core::Severity;
-    use reify_test_support::compile_source;
+    use reify_test_support::bootstrap_compile_source;
 
     // `pin` is undeclared, so the receiver compiles to a poison `Type::Error`
     // value; the dispatch arm's anti-cascade arm propagates without a new error.
     let source2 = "pub structure A { let w = pin.(C::area)() }";
-    let compiled2 = compile_source(source2);
+    let compiled2 = bootstrap_compile_source(source2);
     let errors2: Vec<_> = compiled2
         .diagnostics
         .iter()
@@ -1623,7 +1619,7 @@ fn map_arm_kind_mismatch_error_nonempty() {
 /// kinds the guard above deliberately does NOT skip (see its doc comment:
 /// "correctly hard-erroring on them is this task's entire purpose, not a
 /// regression") — must actually reach the guard through the full
-/// `compile_source` pipeline (parse → resolve → `compile_binop`), not
+/// `bootstrap_compile_source` pipeline (parse → resolve → `compile_binop`), not
 /// just the unit-level `infer_mul_div_result` partition exercised in
 /// `operator_typing.rs`'s test module. Mirrors
 /// `undef_literal_compile_tests.rs`'s `get_let_expr`-based pattern for
@@ -1632,7 +1628,7 @@ fn map_arm_kind_mismatch_error_nonempty() {
 /// template is looked up by name rather than relying on "first template").
 #[test]
 fn struct_times_struct_emits_arith_operand_kind_and_poisons_result() {
-    use reify_test_support::{compile_source, get_let_expr_in};
+    use reify_test_support::{bootstrap_compile_source, get_let_expr_in};
 
     let source = r#"
 structure def Widget {
@@ -1644,7 +1640,7 @@ structure S {
     let a = w1 * w2
 }
 "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // Exactly one ArithOperandKind — the guard's poison-and-emit contract,
     // not just an absence/presence check.
@@ -1679,7 +1675,7 @@ structure S {
 /// complementing the hard-error test above: a concrete, runtime-SUPPORTED
 /// operand pairing — two dimensioned `Scalar` params of DIFFERENT
 /// dimensions (`Length` and `Time`) — must reach the guard through the
-/// full `compile_source` pipeline and emit ZERO `ArithOperandKind`, while
+/// full `bootstrap_compile_source` pipeline and emit ZERO `ArithOperandKind`, while
 /// the COMBINED dimension `infer_mul_div_result`'s Scalar⊗Scalar arm
 /// computes (pinned at the unit level by
 /// `infer_mul_div_result_scalar_times_scalar_multiplies_dimensions` in
@@ -1693,7 +1689,7 @@ structure S {
 #[test]
 fn scalar_times_scalar_of_different_dimensions_emits_no_arith_operand_kind_and_combines_dimension()
  {
-    use reify_test_support::{compile_source, get_let_expr_in};
+    use reify_test_support::{bootstrap_compile_source, get_let_expr_in};
 
     let source = r#"
 structure S {
@@ -1702,7 +1698,7 @@ structure S {
     let v = len * t
 }
 "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let arith_count = compiled
         .diagnostics
@@ -1734,7 +1730,7 @@ structure S {
 /// `Scalar<Q> * Scalar<Q>` inside a dimension-kinded generic fn body —
 /// `Type::ScalarParam("Q")` on both sides, before any call site
 /// substitutes a concrete dimension for `Q` — must NOT emit
-/// `ArithOperandKind` through the real `compile_source` pipeline. Mirrors
+/// `ArithOperandKind` through the real `bootstrap_compile_source` pipeline. Mirrors
 /// `comparison_operand_guard_tests.rs`'s
 /// `scalar_param_order_comparison_in_generic_fn_is_accepted` (the Cmp
 /// guard's sibling regression for the same `std.fields::threshold<D, Q:
@@ -1744,14 +1740,14 @@ structure S {
 /// level, never through the actual guard in `compile_binop`.
 #[test]
 fn scalar_param_times_scalar_param_in_generic_fn_emits_no_arith_operand_kind() {
-    use reify_test_support::compile_source;
+    use reify_test_support::bootstrap_compile_source;
 
     let source = r#"
 fn area<Q: Dimension>(x: Scalar<Q>) -> Scalar<Q> {
     x * x
 }
 "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let arith_count = compiled
         .diagnostics
@@ -1808,7 +1804,7 @@ fn area<Q: Dimension>(x: Scalar<Q>) -> Scalar<Q> {
 /// fall-through residual from one of the special arms).
 #[test]
 fn count_on_non_collection_int_receiver_types_to_int_with_no_diagnostics() {
-    use reify_test_support::{compile_source, get_let_expr};
+    use reify_test_support::{bootstrap_compile_source, get_let_expr};
 
     let source = r#"
 structure S {
@@ -1816,7 +1812,7 @@ structure S {
     let y = n.count
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
 
     assert!(
         m.diagnostics.is_empty(),
@@ -1854,7 +1850,7 @@ structure S {
 /// ordinary rlib `reify_test_support` links against are two separate
 /// compilations — a locally-declared `&CompiledModule` parameter would be
 /// a nominally different (if structurally identical) type from the
-/// `CompiledModule` returned by `reify_test_support::compile_source`, and
+/// `CompiledModule` returned by `reify_test_support::bootstrap_compile_source`, and
 /// the two would not type-check against each other. Passing
 /// `&m.diagnostics` sidesteps this entirely.
 #[track_caller]
@@ -1880,7 +1876,7 @@ fn the_one_error(diagnostics: &[Diagnostic]) -> &Diagnostic {
 /// drop the `.{member}` suffix.
 #[test]
 fn unsupported_member_on_plain_receiver_pins_exact_poison_message() {
-    use reify_test_support::{compile_source, get_let_expr};
+    use reify_test_support::{bootstrap_compile_source, get_let_expr};
 
     let source = r#"
 structure S {
@@ -1888,7 +1884,7 @@ structure S {
     let y = n.foo
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
     let err = the_one_error(&m.diagnostics);
     assert_eq!(
         err.message, "member access not yet supported: .foo",
@@ -1913,7 +1909,7 @@ structure S {
 /// file being reshaped.
 #[test]
 fn sum_on_non_collection_receiver_emits_aggregation_receiver_not_collection() {
-    use reify_test_support::{compile_source, get_let_expr};
+    use reify_test_support::{bootstrap_compile_source, get_let_expr};
 
     let source = r#"
 structure S {
@@ -1921,7 +1917,7 @@ structure S {
     let y = n.sum
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
     let err = the_one_error(&m.diagnostics);
     assert_eq!(
         err.code,
@@ -1945,7 +1941,7 @@ structure S {
 /// shared tail.
 #[test]
 fn unsupported_member_on_datum_receiver_falls_through_to_poison_tail() {
-    use reify_test_support::compile_source;
+    use reify_test_support::bootstrap_compile_source;
 
     let source = r#"
 structure S {
@@ -1953,7 +1949,7 @@ structure S {
     let y = a.foo
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
     let err = the_one_error(&m.diagnostics);
     assert_eq!(
         err.message, "member access not yet supported: .foo",
@@ -1988,7 +1984,7 @@ structure S {
 /// exactly the "nested expr" the fall-through comment anticipates.
 #[test]
 fn typeparam_receiver_via_non_valueref_expr_falls_through_to_poison_tail() {
-    use reify_test_support::compile_source;
+    use reify_test_support::bootstrap_compile_source;
 
     let source = r#"
 trait Seal {
@@ -2000,7 +1996,7 @@ structure def Bearing<T: Seal> {
     let y = seals[0].thickness
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
     let err = the_one_error(&m.diagnostics);
     assert_eq!(
         err.message, "member access not yet supported: .thickness",
@@ -2039,7 +2035,7 @@ structure def Bearing<T: Seal> {
 /// the receiver-agnostic `Type::Int` arm.
 #[test]
 fn enum_receiver_routes_to_tail_poison_and_count_arm() {
-    use reify_test_support::{compile_source, get_let_expr};
+    use reify_test_support::{bootstrap_compile_source, get_let_expr};
 
     let source = r#"
 enum Shape { Round, Square, Hex }
@@ -2050,7 +2046,7 @@ structure S {
     let z = s.count
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
     let err = the_one_error(&m.diagnostics);
     assert_eq!(
         err.message, "member access not yet supported: .foo",
@@ -2071,7 +2067,7 @@ structure S {
 /// the receiver-agnostic `Type::Int` arm.
 #[test]
 fn range_receiver_routes_to_tail_poison_and_count_arm() {
-    use reify_test_support::{compile_source, get_let_expr};
+    use reify_test_support::{bootstrap_compile_source, get_let_expr};
 
     let source = r#"
 structure S {
@@ -2080,7 +2076,7 @@ structure S {
     let z = r.count
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
     let err = the_one_error(&m.diagnostics);
     assert_eq!(
         err.message, "member access not yet supported: .foo",
@@ -2102,7 +2098,7 @@ structure S {
 /// receiver-agnostic `Type::Int` arm.
 #[test]
 fn transform_receiver_routes_to_tail_poison_and_count_arm() {
-    use reify_test_support::{compile_source, get_let_expr};
+    use reify_test_support::{bootstrap_compile_source, get_let_expr};
 
     let source = r#"
 structure S {
@@ -2111,7 +2107,7 @@ structure S {
     let z = t.count
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
     let err = the_one_error(&m.diagnostics);
     assert_eq!(
         err.message, "member access not yet supported: .foo",
@@ -2132,7 +2128,7 @@ structure S {
 /// stays the receiver-agnostic `Type::Int` arm.
 #[test]
 fn complex_receiver_routes_to_tail_poison_and_count_arm() {
-    use reify_test_support::{compile_source, get_let_expr};
+    use reify_test_support::{bootstrap_compile_source, get_let_expr};
 
     let source = r#"
 structure S {
@@ -2141,7 +2137,7 @@ structure S {
     let n = z.count
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
     let err = the_one_error(&m.diagnostics);
     assert_eq!(
         err.message, "member access not yet supported: .foo",
@@ -2162,7 +2158,7 @@ structure S {
 /// the receiver-agnostic `Type::Int` arm.
 #[test]
 fn set_receiver_routes_to_tail_poison_and_count_arm() {
-    use reify_test_support::{compile_source, get_let_expr};
+    use reify_test_support::{bootstrap_compile_source, get_let_expr};
 
     let source = r#"
 structure S {
@@ -2171,7 +2167,7 @@ structure S {
     let z = items.count
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
     let err = the_one_error(&m.diagnostics);
     assert_eq!(
         err.message, "member access not yet supported: .foo",
@@ -2194,7 +2190,7 @@ structure S {
 /// The Map-vs-List contrast to the happy-path List `.sum` test below.
 #[test]
 fn map_receiver_sum_is_aggregation_receiver_not_collection_count_is_int() {
-    use reify_test_support::{compile_source, get_let_expr};
+    use reify_test_support::{bootstrap_compile_source, get_let_expr};
 
     let source = r#"
 structure S {
@@ -2203,7 +2199,7 @@ structure S {
     let z = coll.count
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
     let err = the_one_error(&m.diagnostics);
     assert_eq!(
         err.code,
@@ -2225,7 +2221,7 @@ structure S {
 /// not just member-NAME-sensitive, from a non-Map/Map contrast.
 #[test]
 fn list_receiver_sum_resolves_to_element_type() {
-    use reify_test_support::{compile_source, get_let_expr};
+    use reify_test_support::{bootstrap_compile_source, get_let_expr};
 
     let source = r#"
 structure S {
@@ -2233,7 +2229,7 @@ structure S {
     let y = items.sum
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
     assert!(
         m.diagnostics.is_empty(),
         "expected zero diagnostics for `items.sum` on a List<Int> receiver, got: {:?}",
@@ -2263,14 +2259,14 @@ structure S {
 /// INV-SF-6 (task #5476).
 #[test]
 fn no_matching_overload_error_carries_no_matching_overload_code() {
-    use reify_test_support::compile_source;
+    use reify_test_support::bootstrap_compile_source;
 
     let source = r#"
 structure def Marker { }
 pub fn takes_marker(m: Marker) -> Real { 1.0 }
 structure def Probe { let x = takes_marker(5mm) }
 "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let err = the_one_error(&compiled.diagnostics);
 
     assert_eq!(
@@ -2301,7 +2297,7 @@ structure def Probe { let x = takes_marker(5mm) }
 /// one code. GREEN before #5476 and must stay GREEN after.
 #[test]
 fn selector_kind_mismatch_nomatch_keeps_its_own_code() {
-    use reify_test_support::compile_source_with_stdlib;
+    use reify_test_support::bootstrap_compile_source_with_stdlib;
 
     let source = r#"module test.selector_kind_nomatch
 pub fn takes_face(f: FaceSelector) -> Real { 1.0 }
@@ -2310,7 +2306,7 @@ structure def Probe {
     let x = takes_face(edges(b))
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let nomatch: Vec<_> = compiled
         .diagnostics
         .iter()

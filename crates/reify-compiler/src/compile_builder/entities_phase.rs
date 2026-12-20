@@ -1,10 +1,11 @@
 //! Phase-11, the unified source-order pass (PRD `stdlib-namespace.md` D-8):
 //! compiles `structure` / `occurrence` templates AND free-fn bodies (plus any
 //! param defaults `phase_fn_param_defaults` left pending) interleaved in
-//! declaration order, so each sees the authoritative output of everything
-//! declared above it. Also forwards `import` declarations into `ctx.imports`
-//! and runs the joint self-check; the remaining decl arms are passthroughs
-//! (already compiled in earlier phases).
+//! `pass_schedule`'s order — source order, except where a local entity must
+//! compile before the entity that reads it — so each sees the authoritative
+//! output of everything compiled before it. Also forwards `import`
+//! declarations into `ctx.imports` and runs the joint self-check; the
+//! remaining decl arms are passthroughs (already compiled in earlier phases).
 //!
 //! ## Import warning policy (task 2226)
 //!
@@ -18,7 +19,10 @@
 //! `ctx.pending_bound_checks` once all entities are compiled and the
 //! template registry is complete, `phase_sub_override_autos` that drains
 //! `ctx.pending_sub_override_autos` for forward-declared-child sub-override
-//! `auto` cells (task 3806, step 10), and `phase_connect_auto_params` that
+//! `auto` cells (task 3806, step 10; since `pass_schedule`, a child is
+//! forward-declared only when it shares a read cycle with its parent and is
+//! declared after it, or is not a local structure), and
+//! `phase_connect_auto_params` that
 //! drains `ctx.pending_connect_auto_params` for forward-declared connector-type
 //! connect-param `auto` cells (task 4903).
 //!
@@ -39,21 +43,23 @@ use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::defs_phase::build_constraint_def_registry;
 use crate::compile_builder::fields_phase::build_field_registry;
 use crate::compile_builder::functions_phase::{ResolutionTable, SourceOrderFnEnv};
+use crate::compile_builder::pass_schedule::{PassSchedule, PassStep};
 use crate::compile_builder::traits_phase::{build_trait_registry, trait_home_enum_names};
 use crate::conformance::ObligationProvenance;
 use crate::conformance::arg_conformance::{
-    check_fn_arg_conformance, check_param_default_conformance, check_trait_arg_conformance,
+    check_ctor_named_arg, check_fn_arg_conformance, check_param_default_conformance,
+    check_trait_arg_conformance,
 };
 use crate::conformance::joint_bound::check_expr_mechanism_joint_bound;
 use crate::conformance::walk_ctx::ConformanceRegistries;
 use crate::connect::PendingConnectAutoParam;
-use crate::entity::{
-    AutoResolutionRequest, PendingBoundCheck, PendingSubOverrideAuto, compile_entity,
-};
+use crate::diagnostics::same_diagnostic;
+use crate::entity::{AutoResolutionRequest, PendingSubOverrideAuto, compile_entity};
 use crate::entity_def_ref::EntityDefRef;
 use crate::expr::compile_expr;
 use crate::name_env;
 use crate::overload_resolution::{OverloadResolution, resolve_function_overload};
+use crate::pending_bound_check::PendingBoundCheck;
 use crate::rejected_param_defaults::RejectedParamDefaults;
 use crate::scope::CompilationScope;
 use crate::type_arg_bounds::{
@@ -76,11 +82,14 @@ use reify_core::overload::{type_carries_trait_object, type_carries_type_param};
 /// Run phase-11, the unified source-order pass, over `parsed.declarations`.
 ///
 /// Constructs phase-local registries (`trait_registry`, `field_registry`,
-/// `constraint_def_registry`) and dispatches each declaration, in source order,
-/// to its handler. Structure / Occurrence arms call `compile_entity` and push
-/// onto `ctx.templates`. The Function arm is the ONLY site that compiles a free
-/// fn's body (and its pending defaults), against the templates built so far,
-/// then swaps the real fn into the call table for later declarations. Import
+/// `constraint_def_registry`) and dispatches each step of the
+/// [`PassSchedule`] to its handler: every non-entity declaration in source
+/// order, each structure / occurrence after the local entities it reads
+/// outside its own read cycle (see `pass_schedule`). Entity steps call `compile_entity` and push onto
+/// `ctx.templates`, which is restored to declaration order after the loop.
+/// The Function arm is the ONLY site that compiles a free fn's body (and its
+/// pending defaults), against the templates built so far, then swaps the real
+/// fn into the call table for later declarations. Import
 /// arm appends to `ctx.imports` unconditionally; a "not resolved" warning is
 /// emitted only when the import path is absent from `prelude` (see import
 /// warning policy in the module-level doc). Joint arm runs the DOF self-check.
@@ -139,8 +148,8 @@ pub(crate) fn phase_entities(
 
     // task 5867: prelude templates keyed by name for SUB-TARGET resolution
     // (`types::resolve_sub_target_template`), which the `Sub` pre-passes in
-    // `entity.rs` consult to populate `sub_member_types` /
-    // `sub_realization_names` / `sub_structure_traits` / `sub_assoc_fn_keys`.
+    // `entity.rs` consult to record each sub's facts (`CompilationScope::record_sub`,
+    // `record_match_arm_cluster`).
     //
     // This one carries NO `EntityKind` filter, and must not: sub targets may be
     // occurrences — `sub o = STLOutput(…)` is a shipped shape (reify-cli's
@@ -238,32 +247,48 @@ pub(crate) fn phase_entities(
         &ctx.unit_registry,
     );
 
-    for decl in &parsed.declarations {
+    // The order the loop compiles in: entities after the local entities they
+    // read outside their own read cycle, every other declaration at its source
+    // position (`pass_schedule`). Only
+    // first definitions are scheduled.
+    let schedule = PassSchedule::build(&parsed.declarations, |name, span| {
+        ctx.is_first_entity_def(name, span)
+    });
+
+    for step in schedule.steps() {
+        let decl = match step {
+            PassStep::Entity(entity) => {
+                compile_entity_decl(
+                    entity.entity_ref(),
+                    entity.kind(),
+                    &ctx.resolution_enums,
+                    CallTable::with_pending(&resolution_functions, &pending),
+                    &trait_registry,
+                    &rctx,
+                    &field_registry,
+                    &constraint_def_registry,
+                    &ctx.unit_registry,
+                    &ambient_defaults,
+                    // task 4639: a purpose-nested structure resolves its
+                    // ambient defaults at its purpose (DD6 innermost-wins);
+                    // `None` is file scope.
+                    entity.purpose(),
+                    &mut ctx.pending_bound_checks,
+                    &mut ctx.pending_auto_resolutions,
+                    &mut ctx.pending_sub_override_autos,
+                    &mut ctx.pending_connect_auto_params,
+                    &mut ctx.diagnostics,
+                    &mut ctx.templates,
+                    &mut rejected_param_defaults,
+                    &prelude_registries,
+                );
+                continue;
+            }
+            PassStep::Declaration(decl) => decl,
+        };
         match decl {
-            reify_ast::Declaration::Structure(structure) => {
-                if ctx.is_first_entity_def(&structure.name, structure.span) {
-                    compile_entity_decl(
-                        EntityDefRef::from(structure),
-                        EntityKind::Structure,
-                        &ctx.resolution_enums,
-                        CallTable::with_pending(&resolution_functions, &pending),
-                        &trait_registry,
-                        &rctx,
-                        &field_registry,
-                        &constraint_def_registry,
-                        &ctx.unit_registry,
-                        &ambient_defaults,
-                        None, // file scope
-                        &mut ctx.pending_bound_checks,
-                        &mut ctx.pending_auto_resolutions,
-                        &mut ctx.pending_sub_override_autos,
-                        &mut ctx.pending_connect_auto_params,
-                        &mut ctx.diagnostics,
-                        &mut ctx.templates,
-                        &mut rejected_param_defaults,
-                        &prelude_registries,
-                    );
-                }
+            reify_ast::Declaration::Structure(_) => {
+                // Compiled by the `PassStep::Entity` arm, in `pass_schedule`'s order.
             }
             reify_ast::Declaration::Enum(_) => {
                 // Already collected by pre_pass::collect_decl_refs.
@@ -348,75 +373,15 @@ pub(crate) fn phase_entities(
             reify_ast::Declaration::Trait(_) => {
                 // Already compiled by traits_phase::phase_traits.
             }
-            reify_ast::Declaration::Occurrence(occurrence) => {
-                if ctx.is_first_entity_def(&occurrence.name, occurrence.span) {
-                    compile_entity_decl(
-                        EntityDefRef::from(occurrence),
-                        EntityKind::Occurrence,
-                        &ctx.resolution_enums,
-                        CallTable::with_pending(&resolution_functions, &pending),
-                        &trait_registry,
-                        &rctx,
-                        &field_registry,
-                        &constraint_def_registry,
-                        &ctx.unit_registry,
-                        &ambient_defaults,
-                        None, // file scope
-                        &mut ctx.pending_bound_checks,
-                        &mut ctx.pending_auto_resolutions,
-                        &mut ctx.pending_sub_override_autos,
-                        &mut ctx.pending_connect_auto_params,
-                        &mut ctx.diagnostics,
-                        &mut ctx.templates,
-                        &mut rejected_param_defaults,
-                        &prelude_registries,
-                    );
-                }
+            reify_ast::Declaration::Occurrence(_) => {
+                // Compiled by the `PassStep::Entity` arm, in `pass_schedule`'s order.
             }
             reify_ast::Declaration::Field(_) => {
                 // Already compiled by fields_phase::phase_fields.
             }
-            reify_ast::Declaration::Purpose(p) => {
-                // task 4639: compile structure definitions nested inside this
-                // purpose body as first-class entity templates. Pass
-                // `Some(p.name)` so `AmbientDefaults::synthesize_param_defaults`
-                // calls `AmbientDefaults::resolve(type_name, Some(purpose))`
-                // — the DD6 innermost-wins resolver picks the purpose-level
-                // ambient default over any file-level default (step-8).
-                //
-                // SINGLE-LEVEL ASSUMPTION: the grammar currently allows
-                // `structure_definition` only one level under `purpose_member`
-                // (purpose-within-purpose nesting is not in the grammar).  If
-                // deep nesting were ever added, `p.name` would only be the
-                // immediately-enclosing purpose, and a structure two levels
-                // deep would resolve at the wrong scope.  This arm is the
-                // invariant owner; keep it in sync with grammar.js if the
-                // nesting depth ever changes.
-                for s in &p.structures {
-                    if ctx.is_first_entity_def(&s.name, s.span) {
-                        compile_entity_decl(
-                            EntityDefRef::from(s),
-                            EntityKind::Structure,
-                            &ctx.resolution_enums,
-                            CallTable::with_pending(&resolution_functions, &pending),
-                            &trait_registry,
-                            &rctx,
-                            &field_registry,
-                            &constraint_def_registry,
-                            &ctx.unit_registry,
-                            &ambient_defaults,
-                            Some(p.name.as_str()), // innermost-wins: resolve at purpose scope
-                            &mut ctx.pending_bound_checks,
-                            &mut ctx.pending_auto_resolutions,
-                            &mut ctx.pending_sub_override_autos,
-                            &mut ctx.pending_connect_auto_params,
-                            &mut ctx.diagnostics,
-                            &mut ctx.templates,
-                            &mut rejected_param_defaults,
-                            &prelude_registries,
-                        );
-                    }
-                }
+            reify_ast::Declaration::Purpose(_) => {
+                // Its nested structures are `PassStep::Entity` steps, in
+                // `pass_schedule`'s order; the purpose itself yields no step.
             }
             reify_ast::Declaration::Constraint(_) => {
                 // Already compiled by defs_phase::phase_constraint_defs; annotation/pragma validation ran there too.
@@ -453,6 +418,14 @@ pub(crate) fn phase_entities(
             }
         }
     }
+
+    // `CompiledModule::templates` lists templates in declaration order,
+    // whatever order the schedule compiled them in; so does its tail of
+    // monomorphs, which `phase_auto_type_param_resolution` appends in the
+    // order of these requests.
+    schedule.restore_declaration_order(&mut ctx.templates);
+    schedule
+        .restore_declaration_order_by(&mut ctx.pending_auto_resolutions, |r| &r.owner_structure);
 
     // ── Unified-pass epilogue (task 5494) ──
     //
@@ -851,8 +824,8 @@ fn compile_joint_self_check(
 /// `ctx.trait_defs`, `ctx.fields`, and `ctx.constraint_defs` (via the
 /// phase-local registries) that would conflict with an exclusive borrow of
 /// the whole ctx. The first-def guard (`ctx.is_first_entity_def`) is
-/// evaluated at the call site in `phase_entities` before invoking this
-/// function.
+/// evaluated when `phase_entities` builds its `PassSchedule`, which schedules
+/// first definitions only.
 #[allow(clippy::too_many_arguments)]
 fn compile_entity_decl(
     entity_ref: EntityDefRef<'_>,
@@ -936,6 +909,11 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
     // Rebuild the trait registry (same composition as phase_entities).
     let trait_registry = build_trait_registry(&ctx.trait_defs, prelude);
 
+    // `(forall declaration span, index in ctx.diagnostics)` of each diagnostic
+    // kept from a `CtorNamedArg` check queued by a resolved `forall`'s
+    // per-element elaboration (the vector only grows here, so the indices stay
+    // valid). The window is the check's own `forall_decl`; see that field.
+    let mut ctor_named_arg_kept: Vec<(SourceSpan, usize)> = Vec::new();
     let pending_bound_checks = std::mem::take(&mut ctx.pending_bound_checks);
     for check in pending_bound_checks {
         match check {
@@ -1012,6 +990,41 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
                     },
                     &mut ctx.diagnostics,
                 );
+            }
+            PendingBoundCheck::CtorNamedArg {
+                target_name,
+                arg_name,
+                compiled_arg,
+                span,
+                forall_decl,
+            } => {
+                let mut emitted = Vec::new();
+                check_ctor_named_arg(
+                    &target_name,
+                    &arg_name,
+                    &compiled_arg,
+                    span,
+                    ConformanceRegistries {
+                        templates: &template_registry,
+                        traits: &trait_registry,
+                        enum_defs: ctx.resolution_enums.all_including_hidden(),
+                    },
+                    &mut emitted,
+                );
+                let Some(window) = forall_decl else {
+                    ctx.diagnostics.extend(emitted);
+                    continue;
+                };
+                for diag in emitted {
+                    let already_reported =
+                        ctor_named_arg_kept.iter().any(|&(kept_window, kept)| {
+                            kept_window == window && same_diagnostic(&ctx.diagnostics[kept], &diag)
+                        });
+                    if !already_reported {
+                        ctor_named_arg_kept.push((window, ctx.diagnostics.len()));
+                        ctx.diagnostics.push(diag);
+                    }
+                }
             }
         }
     }
@@ -1692,8 +1705,9 @@ fn check_expr_fn_calls(
 /// The user-facing rules are `docs/reify-language-spec.md` §4.9.
 ///
 /// This closes the gap left by `phase_pending_bound_checks`: that phase only
-/// queues `TraitArgConformance` checks for sub-component declarations (entity.rs
-/// sub-lowering path).  Value-cell `let c = Foo(...)` bindings lower to
+/// drains checks queued for sub-component declarations (`TraitArgConformance`,
+/// entity.rs sub-lowering path) and for `connect` connector blocks
+/// (`CtorNamedArg`, connect.rs).  Value-cell `let c = Foo(...)` bindings lower to
 /// `StructureInstanceCtor` expressions and were not checked.  By walking the
 /// compiled expression tree here we cover them with the same
 /// `check_trait_arg_conformance` logic that sub-components use.
@@ -1742,7 +1756,8 @@ fn check_expr_struct_ctor_args(
             //
             // SCOPE: only this expression-position path is exempt. `sub x = T(…)`
             // and `sub x : T { … }` go through `PendingBoundCheck::TraitArgConformance`,
-            // which DOES check bare trait params — compare
+            // and a `connect a -> b : T { … }` connector block through
+            // `PendingBoundCheck::CtorNamedArg`; both DO check bare trait params — compare
             // `sub_component_arg_for_trait_typed_param_rejects_non_conforming_struct`
             // (harness_traits/trait_typed_param_tests.rs) with
             // `boundary9_bare_trait_param_value_cell_is_exempt`. Authors see the

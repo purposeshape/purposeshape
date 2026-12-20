@@ -83,6 +83,7 @@ use crate::builtin_families::{
     TOLERANCING_MARKER_NAMES,
 };
 use crate::builtin_registry::registry_knows_name;
+use crate::dfm_signatures::DFM_PREDICATE_NAMES;
 use crate::flexure_signatures::FLEXURE_CTOR_FN_NAMES;
 use crate::joint_signatures::JOINT_TYPED_FN_NAMES;
 use crate::list_helpers::LIST_HELPER_NAMES;
@@ -235,7 +236,7 @@ pub(crate) const FIRST_ARG_TYPED_NAMES: &[&str] = &[
 ///   internal rule name supplied from `reify-eval/src/engine_constraints.rs:1750`;
 ///   none is dispatched by `eval_builtin`, and none appears as a callee in any
 ///   `.ri` source. (`fits_build_volume` IS `eval_dfm`'s only real arm and is
-///   manifested below.)
+///   typed by `DFM_PREDICATE_NAMES`, #11885.)
 /// * **The joint-KIND string `coupling`** (`reify-stdlib/src/joints.rs:420`,
 ///   a nested `match kind` inside `eval_joints`): the constructor spelling is
 ///   `couple`, which `JOINT_TYPED_FN_NAMES` already claims.
@@ -248,8 +249,9 @@ pub(crate) const FIRST_ARG_TYPED_NAMES: &[&str] = &[
 /// turns a forgotten removal from a silent stale claim into a RED test.
 /// #5476 discharged the 13 `prb_*` ctors into `FLEXURE_CTOR_FN_NAMES`,
 /// #8119 the two scalar trajectory intrinsics into
-/// `TRAJECTORY_SCALAR_INTRINSIC_NAMES`, and #10891 `RepresentationWithin` into
-/// its registry row, so the dated "Derivation
+/// `TRAJECTORY_SCALAR_INTRINSIC_NAMES`, #10891 `RepresentationWithin` into
+/// its registry row, and #11885 `fits_build_volume` into
+/// `DFM_PREDICATE_NAMES`, so the dated "Derivation
 /// (2026-08-29)" counts above record that measurement, not this slice's
 /// current length.
 ///
@@ -317,7 +319,6 @@ pub(crate) const EVAL_DEFERRED_BUILTIN_NAMES: &[&str] = &[
     "stackup_worst_case",
     "stackup_rss",
     "monte_carlo_stackup",
-    "fits_build_volume",
     "iso_it_tolerance",
     "gravity",
     "tensegrity_wires",
@@ -393,6 +394,7 @@ pub(crate) const BUILTIN_NAME_FAMILIES: &[(&str, &[&str])] = &[
     family_row!(ORIENTATION_DECOMPOSER_FN_NAMES),
     family_row!(FLEXURE_CTOR_FN_NAMES),
     family_row!(TRAJECTORY_SCALAR_INTRINSIC_NAMES),
+    family_row!(DFM_PREDICATE_NAMES),
     // Resolver-only families, promoted to slices by #5371.
     family_row!(DATUM_CONSTRUCTOR_NAMES),
     family_row!(SELECTOR_COMPOSITION_NAMES),
@@ -560,6 +562,7 @@ mod tests {
             "orient_to_euler",
             "prb_cantilever_beam",
             "peak_deviation_at",
+            "fits_build_volume",
             "midplane",
             "intersect",
             "flat_map",

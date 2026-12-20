@@ -86,18 +86,6 @@ def scratch(test):
     return os.path.realpath(tmp.name)
 
 
-HANG_GUARD = 60.0
-
-
-def wait_until(test, predicate, what):
-    """Poll until predicate holds; past HANG_GUARD fail naming what never happened (a hang guard, not a bound)."""
-    deadline = time.monotonic() + HANG_GUARD
-    while not predicate():
-        if time.monotonic() > deadline:
-            test.fail(f"{what}: not within the {HANG_GUARD:.0f}s hang guard")
-        time.sleep(0.02)
-
-
 def assert_one_line_naming(test, error, path):
     """A refusal a caller can print as one line, naming the path it is about."""
     message = str(error)
@@ -827,6 +815,13 @@ class OpenSession(SessionCase):
                 self.assertEqual(self.delays, [])
                 self.assertEqual([name for name in os.listdir(self.build) if name.startswith(".reify-sccache.")], [])
 
+    def test_a_session_that_fails_to_start_leaves_no_session_file(self):
+        """Three read-only shared starts, then a read-only local fallback: the open fails and cleans up."""
+        with self.assertRaises(canon_cache.CacheSessionError):
+            self.open("readonly,readonly,readonly,readonly")
+        self.assertEqual(len(self.servers()), 4)
+        self.assertEqual(sorted(name for name in os.listdir(self.build) if name.startswith(".reify-sccache.")), [])
+
     def test_a_build_directory_that_cannot_be_created_is_a_session_error(self):
         blocker = Path(self.tmp, "a-file")
         blocker.write_text("")
@@ -876,7 +871,7 @@ class CloseSession(SessionCase):
     def test_detached_server_on_the_socket_is_counted_and_stopped(self):
         session = self.open("die")
         Path(self.fake, "die-now").touch()
-        wait_until(self, lambda: not canon_cache.answers(self.socket), "the dying server released its socket")
+        cfx.wait_until(self, lambda: not canon_cache.answers(self.socket), "the dying server released its socket")
         os.unlink(self.socket)
         detached = subprocess.Popen(
             [self.sccache],
@@ -890,7 +885,7 @@ class CloseSession(SessionCase):
             stdin=subprocess.DEVNULL,
         )
         self.addCleanup(detached.kill)
-        wait_until(self, lambda: canon_cache.answers(self.socket), "the detached server answers on the socket")
+        cfx.wait_until(self, lambda: canon_cache.answers(self.socket), "the detached server answers on the socket")
         outcome = session.close()
         self.assertEqual(outcome.detached_server, 1)
         self.assertEqual((outcome.hits, outcome.misses, outcome.write_errors), (40, 9, 0))
@@ -925,11 +920,11 @@ class SessionWaits(SessionCase):
     """Three waits, three knobs: ready_wait for a start, stop_wait for each reap step, client_timeout per call."""
 
     def join_or_fail(self, thread, what, unstick):
-        thread.join(HANG_GUARD)
+        thread.join(cfx.HANG_GUARD)
         if thread.is_alive():
             unstick()
-            thread.join(HANG_GUARD)
-            self.fail(f"{what}: not within the {HANG_GUARD:.0f}s hang guard")
+            thread.join(cfx.HANG_GUARD)
+            self.fail(f"{what}: not within the {cfx.HANG_GUARD:.0f}s hang guard")
 
     def test_start_server_gives_up_on_a_silent_server_after_ready_wait(self):
         files = canon_cache.SessionFiles.in_build_dir(self.build, os.getpid())
@@ -954,7 +949,7 @@ class SessionWaits(SessionCase):
         child = subprocess.Popen([sys.executable, "-I", "-c", IGNORES_TERM, ready])
         self.addCleanup(child.wait)
         self.addCleanup(child.kill)
-        wait_until(self, lambda: os.path.exists(ready), "the TERM-ignoring child started")
+        cfx.wait_until(self, lambda: os.path.exists(ready), "the TERM-ignoring child started")
         reaper = threading.Thread(target=canon_cache.reap, args=(child, 0.1), daemon=True)
         reaper.start()
         self.join_or_fail(reaper, "reap", child.kill)
@@ -976,6 +971,15 @@ class SessionWaits(SessionCase):
         self.assertEqual(sorted(name for name in os.listdir(self.build) if name.startswith(".reify-sccache")), [])
 
 
+class SessionFilesNames(unittest.TestCase):
+    """The session files are named as the programs that write them name them."""
+
+    def test_the_socket_lock_is_named_as_sccache_names_it(self):
+        """sccache 0.21.0 keeps its bind lock at SCCACHE_SERVER_UDS plus ".lock" (server.rs bind_unix_listener)."""
+        files = canon_cache.SessionFiles.in_build_dir("/build", 4242)
+        self.assertEqual(files.socket_lock, files.socket + ".lock")
+
+
 class StaleSessionFiles(SessionCase):
     """Opening a session removes the session files no live supervisor owns, and nothing else."""
 
@@ -992,12 +996,18 @@ class StaleSessionFiles(SessionCase):
         return process.pid
 
     def leave(self, pid):
-        """The three files a supervisor with this pid leaves behind, with their (type, text) by path."""
+        """Every path a supervisor with this pid, and its sccache server, leaves behind.
+
+        The lock is named by sccache 0.21.0's own rule, the socket path plus ".lock".
+        """
         files = canon_cache.SessionFiles.in_build_dir(self.build, pid)
+        lock = files.socket + ".lock"
         os.mknod(files.socket, stat.S_IFSOCK | 0o600)
         Path(files.err).write_text(f"server {pid} said goodbye\n")
         Path(files.uncached_log).write_text(f"cc {pid}\n")
-        return files
+        Path(lock).write_text("")
+        os.chmod(lock, 0o600)
+        return [files.socket, files.err, files.uncached_log, lock]
 
     @staticmethod
     def kind_and_text(path):
@@ -1007,14 +1017,13 @@ class StaleSessionFiles(SessionCase):
     def test_a_dead_supervisors_session_files_are_removed_when_a_session_opens(self):
         left = self.leave(self.dead_pid())
         session = self.open("ok")
-        for path in (left.socket, left.err, left.uncached_log):
+        for path in left:
             self.assertFalse(os.path.lexists(path), path)
         self.assertEqual(session.backend, canon_cache.Backend.SHARED)
         self.assertTrue(canon_cache.answers(session.environment.server.socket))
 
     def test_a_live_supervisors_session_files_are_kept(self):
-        left = self.leave(self.live_pid())
-        paths = (left.socket, left.err, left.uncached_log)
+        paths = self.leave(self.live_pid())
         before = {path: self.kind_and_text(path) for path in paths}
         self.open("ok")
         self.assertEqual({path: self.kind_and_text(path) for path in paths}, before)
@@ -1026,8 +1035,7 @@ class StaleSessionFiles(SessionCase):
             pass
         else:
             self.skipTest("this user may signal pid 1, so it cannot stand for another user's supervisor")
-        left = self.leave(1)
-        paths = (left.socket, left.err, left.uncached_log)
+        paths = self.leave(1)
         before = {path: self.kind_and_text(path) for path in paths}
         self.open("ok")
         self.assertEqual([path for path in paths if not os.path.lexists(path)], [])
@@ -1048,6 +1056,8 @@ class StaleSessionFiles(SessionCase):
             ".reify-sccache.0.sock",
             f".reify-sccache.0{dead}.sock",
             f".reify-sccache.{dead}.sock.old",
+            f".reify-sccache.{dead}.sock.lock.old",
+            f".reify-sccache.{dead}.err.lock",
             f".reify-sccache.{dead}.log",
             f"x.reify-sccache.{dead}.sock",
             f".reify-canon-uncached.{dead}.err",

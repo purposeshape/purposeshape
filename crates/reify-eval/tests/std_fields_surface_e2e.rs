@@ -30,7 +30,7 @@ use reify_compiler::CompiledModule;
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DiagnosticCode, Severity, ValueCellId};
 use reify_ir::{ExportFormat, Satisfaction, Value};
-use reify_test_support::parse_and_compile_with_stdlib;
+use reify_test_support::bootstrap_parse_and_compile_with_stdlib;
 
 /// Absolute path to the integration fixture.
 fn example_path() -> std::path::PathBuf {
@@ -39,7 +39,7 @@ fn example_path() -> std::path::PathBuf {
 
 /// Read the fixture and compile it with the stdlib, returning the compiled module.
 ///
-/// `parse_and_compile_with_stdlib` asserts compile-clean internally, so any
+/// `bootstrap_parse_and_compile_with_stdlib` asserts compile-clean internally, so any
 /// error-severity diagnostic regression panics here before the module is used.
 ///
 /// Panics if the example file is absent (RED signal when step-2 is not yet done).
@@ -47,7 +47,7 @@ fn compile_surface_fixture() -> CompiledModule {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/fields/std_fields_surface.ri should exist (task η #4225 step-2)");
 
-    parse_and_compile_with_stdlib(&source)
+    bootstrap_parse_and_compile_with_stdlib(&source)
 }
 
 // ── (a) Compile-clean signal ─────────────────────────────────────────────────
@@ -140,9 +140,9 @@ structure def B3NonGridDemo {
     constraint v > 4.999
 }
 "#;
-    // parse_and_compile_with_stdlib asserts compile-clean internally; this inline
+    // bootstrap_parse_and_compile_with_stdlib asserts compile-clean internally; this inline
     // source compiles without errors — non-grid spacing is detected at eval time only.
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let checker = SimpleConstraintChecker;
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
@@ -174,9 +174,9 @@ structure def B4RbfDemo {
     constraint v > 4.999
 }
 "#;
-    // parse_and_compile_with_stdlib asserts compile-clean internally; this inline
+    // bootstrap_parse_and_compile_with_stdlib asserts compile-clean internally; this inline
     // source compiles without errors — RBF-unsupported is detected at eval time only.
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let checker = SimpleConstraintChecker;
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
@@ -208,8 +208,8 @@ structure def B4RbfDemo {
 fn std_fields_surface_b5_restrict_occt_gated() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/fields/std_fields_surface.ri should exist");
-    // parse_and_compile_with_stdlib asserts compile-clean internally.
-    let compiled = parse_and_compile_with_stdlib(&source);
+    // bootstrap_parse_and_compile_with_stdlib asserts compile-clean internally.
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     if !reify_kernel_occt::OCCT_AVAILABLE {
         eprintln!("skipping real-OCCT assertions: OCCT not available");

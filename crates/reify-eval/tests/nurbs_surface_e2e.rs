@@ -31,7 +31,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DiagnosticCode, ValueCellId};
 use reify_ir::{ExportFormat, Value};
 use reify_test_support::{
-    compile_source_with_stdlib, errors_only, parse_and_compile_with_stdlib, scalar_si,
+    bootstrap_compile_source_with_stdlib, errors_only, bootstrap_parse_and_compile_with_stdlib, scalar_si,
 };
 
 // ── Source fixtures ──────────────────────────────────────────────────────────
@@ -106,7 +106,7 @@ fn lowers_to_nurbs_surface(compiled: &reify_compiler::CompiledModule) -> bool {
 /// `BuildResult`. Returns `None` when OCCT is unavailable so the caller skips
 /// its numeric assertions (mirrors `offset_curve_e2e::compile_and_build_occt`).
 fn compile_and_build_occt(source: &str) -> Option<reify_eval::BuildResult> {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "nurbs_surface fixture should compile with no error-severity diagnostics, got:\n{:#?}",
@@ -164,7 +164,7 @@ fn assert_bbox_max(value: Option<&Value>, what: &str) -> [f64; 3] {
 /// Runs unconditionally so a compile/lowering regression fails on every runner.
 #[test]
 fn nurbs_surface_compiles_clean_and_lowers_to_surface_nurbs() {
-    let compiled = parse_and_compile_with_stdlib(NURBS_SURFACE_BBOX_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(NURBS_SURFACE_BBOX_SOURCE);
     assert!(
         errors_only(&compiled).is_empty(),
         "nurbs_surface should compile with no error-severity diagnostics, got:\n{:#?}",
@@ -186,7 +186,7 @@ fn nurbs_surface_compiles_clean_and_lowers_to_surface_nurbs() {
 /// every runner.
 #[test]
 fn nurbs_surface_as_extrude_profile_is_rejected() {
-    let compiled = compile_source_with_stdlib(EXTRUDE_PROFILE_SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(EXTRUDE_PROFILE_SOURCE);
     let n_profile_required = errors_only(&compiled)
         .into_iter()
         .filter(|d| d.code == Some(DiagnosticCode::GeometryProfileRequired))
@@ -269,7 +269,7 @@ fn nurbs_surface_bilinear_patch_bbox_e2e() {
 #[test]
 fn nurbs_surface_builds_under_registered_kernels() {
     strict_routing::assert_step_builds_under_registered_kernels(
-        &parse_and_compile_with_stdlib(NURBS_SURFACE_BBOX_SOURCE),
+        &bootstrap_parse_and_compile_with_stdlib(NURBS_SURFACE_BBOX_SOURCE),
         reify_ir::Operation::SurfaceNurbs,
     );
 }

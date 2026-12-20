@@ -4,7 +4,7 @@
 use reify_compiler::{TopologyTemplate, ValueCellDecl, ValueCellKind};
 use reify_ir::{AutoParam, CompiledExprKind, ResolutionProblem, Value, ValueMap};
 
-use crate::compile::parse_and_compile;
+use crate::compile::bootstrap_parse_and_compile;
 
 /// Compile `source` and return the [`ResolutionProblem`] stated by its
 /// template named `template`: its autos (in declaration order), its
@@ -22,7 +22,7 @@ use crate::compile::parse_and_compile;
 /// `dependent_cells`, so a let between autos and constraints would vanish).
 #[track_caller]
 pub fn compiled_resolution_problem(source: &str, template: &str) -> ResolutionProblem {
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     // let-else, not a closure: `#[track_caller]` does not reach a closure body.
     let Some(found) = module.templates.iter().find(|t| t.name == template) else {
         let names: Vec<&str> = module.templates.iter().map(|t| t.name.as_str()).collect();

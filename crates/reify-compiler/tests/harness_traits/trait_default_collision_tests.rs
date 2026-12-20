@@ -40,7 +40,7 @@
 //!     type_compat.rs:3–26) → NO "type mismatch for trait member" cascade;
 //!     a root-cause "unresolved type in conformance check" error MUST be present. GREEN.
 
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::{bootstrap_compile_source, errors_only};
 
 // ── (a) POSITIVE: incompatible scalar override of a defaulted param ──────────
 
@@ -56,7 +56,7 @@ structure def S : T {
     param x : Mass
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -91,7 +91,7 @@ structure def ScalarOverride : LocalRigid {
     param moi : MomentOfInertia
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -122,7 +122,7 @@ structure def S : T {
     param x : Length
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     assert!(
         !module
@@ -154,7 +154,7 @@ structure def TensorOverride : LocalRigid {
     param moi : Tensor<2,3,MomentOfInertia>
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     assert!(
         !module
@@ -190,7 +190,7 @@ structure def S : T {
     param x : UnknownType
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     // (a) Root-cause error must be present — wildcard silence is always paired with one.
@@ -252,7 +252,7 @@ structure def S : T {
     param y : Mass
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -283,7 +283,7 @@ structure def S : T {
     param y : Length
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     assert!(
         !module
@@ -325,7 +325,7 @@ structure def S : Child {
     param x : Mass = 10kg
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     assert!(
         !module
@@ -364,7 +364,7 @@ structure def S : T {
     param y : Mass
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     assert!(
         !module
@@ -396,7 +396,7 @@ structure def S : T {
     let x : Mass = 10kg
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -420,7 +420,7 @@ structure def S : T {
     let x : Length = 3mm
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     assert!(
         !module
@@ -463,7 +463,7 @@ structure def S : TraitA + TraitB {
     param y : Mass
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let mismatch_count = module
         .diagnostics
         .iter()
@@ -494,7 +494,7 @@ structure def S : TraitA + TraitB {
     param y : Length
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     assert!(
         !module

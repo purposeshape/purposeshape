@@ -24,7 +24,7 @@
 //! literal so a future cosmetic message tweak doesn't force a churn here
 //! while still pinning the meaningful prefix that distinguishes the site.
 
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::{bootstrap_compile_source, errors_only};
 
 /// `forall ... : connect` nested inside a guarded block — pinned by the
 /// `compile_guarded_block` arm in `guards.rs`. The diagnostic message there
@@ -40,7 +40,7 @@ structure S {
     }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let stub_errors: Vec<_> = errors

@@ -25,7 +25,7 @@ mod cli_fixture;
 use cli_fixture::write_empty_runs_db;
 use common::findings::{parse_findings_from_stderr, stderr_has_parseable_findings_array};
 use common::mcp_mock::{MockServer, spawn_mock_mcp};
-use task_json::{done_task_fixture, write_tasks_json};
+use task_json::{done_task_fixture, inert_task_fixture, write_tasks_json};
 
 /// The freshness gate refuses to query a stale or empty jcodemunch corpus.
 ///
@@ -56,8 +56,9 @@ mod freshness_gate {
     }
 
     /// The common scaffolding: a real one-commit git repo (so `live_head` is a
-    /// genuine sha), an empty tasks fixture, an empty runs.db, and a separate
-    /// tempdir standing in for `~/.code-index`.
+    /// genuine sha), an inert one-task tasks fixture (P1, P2 and P5 refuse an
+    /// empty corpus, and the corpus is not this suite's subject), an empty
+    /// runs.db, and a separate tempdir standing in for `~/.code-index`.
     struct Scenario {
         _tmp: tempfile::TempDir,
         repo: std::path::PathBuf,
@@ -77,7 +78,7 @@ mod freshness_gate {
 
         let live_head = init_git_repo_with_one_commit(&repo);
         let repo_id = expected_repo_id(&repo);
-        let tasks_file = write_tasks_json(tmp.path(), &[]);
+        let tasks_file = write_tasks_json(tmp.path(), &[inert_task_fixture("1")]);
         let runs_db = write_empty_runs_db(tmp.path());
 
         Scenario { _tmp: tmp, repo, index_dir, tasks_file, runs_db, live_head, repo_id }
@@ -870,7 +871,7 @@ mod freshness_gate {
     ///
     /// The responder's `None` is HTTP 200 carrying a top-level JSON-RPC
     /// `error` envelope, which `JcodemunchClient::call_tool` maps to
-    /// `LoadError::Protocol` — landing on precisely the `Err` arm under test.
+    /// `McpError::Protocol` — landing on precisely the `Err` arm under test.
     /// `initialize` and `notifications/initialized` are still answered
     /// normally, so `RealJCodemunchOps::new` SUCCEEDS and the construction
     /// fail-soft stays silent.

@@ -129,7 +129,7 @@ fn redispatched_optimized_body_node_has_nonempty_realization_inputs() {
         return;
     }
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(FDM_BOX_SOURCE);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(FDM_BOX_SOURCE);
 
     let mut engine = make_occt_engine();
     register_compute_fns(&mut engine);
@@ -192,7 +192,7 @@ fn redispatched_body_field_is_non_degraded_for_box_body() {
         return;
     }
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(FDM_BOX_SOURCE);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(FDM_BOX_SOURCE);
 
     let mut engine = make_occt_engine();
     register_compute_fns(&mut engine);
@@ -254,7 +254,7 @@ fn fdm_bracket_example_produces_non_degraded_heterogeneous_material_field() {
     let source = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read examples/fdm_bracket.ri: {e}"));
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(&source);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(&source);
 
     // (a) zero Error-severity diagnostics
     {

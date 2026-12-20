@@ -15,7 +15,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DiagnosticCode, ValueCellId};
 use reify_eval::Engine;
 use reify_ir::Value;
-use reify_test_support::{errors_only, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, bootstrap_parse_and_compile_with_stdlib};
 
 fn kernel_less_engine() -> Engine {
     Engine::new(
@@ -26,7 +26,7 @@ fn kernel_less_engine() -> Engine {
 }
 
 fn compile_clean(source: &str, label: &str) -> reify_compiler::CompiledModule {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let compile_errors = errors_only(&compiled);
     assert!(
         compile_errors.is_empty(),

@@ -1,7 +1,6 @@
 """journal — the task 7424 instrumentation ledger's per-run journal, kept through scripts/verify-ledger.py (PRD D10).
 
-verify.sh's _vl_* layer, ported exactly. open_journal activates a run only
-when its plan has a step, it inherited no REIFY_VERIFY_RUN_ID (a run that
+open_journal activates a run only when its plan has a step, it inherited no REIFY_VERIFY_RUN_ID (a run that
 did is nested), python3 is on PATH, the script is present and a ledger dir
 resolves: REIFY_VERIFY_LEDGER_DIR, else, unless the run sits beneath reify's
 infra harness, <main checkout>/data/verify-logs. Otherwise it returns a
@@ -117,7 +116,7 @@ class Journal:
         )
 
     def _append(self, event: str) -> None:
-        """Append one event line, spelled as bash's printf spells it."""
+        """Append one event line and its newline."""
         try:
             with open(self._directory / "journal.jsonl", "a", encoding="utf-8") as out:
                 out.write(event + "\n")
@@ -218,10 +217,10 @@ def _journal_dir(steps: Sequence[JournalStep], env: Mapping[str, str]) -> Path |
 
 
 def _run_id() -> str:
-    """bash's `${EPOCHSECONDS}-$$-${RANDOM}${RANDOM}`."""
+    """`<epoch seconds>-<pid>-<r1><r2>`, each r a random integer below SHELL_RANDOM."""
     return f"{int(time.time())}-{os.getpid()}-{random.randrange(SHELL_RANDOM)}{random.randrange(SHELL_RANDOM)}"
 
 
 def _epoch(at: float) -> str:
-    """bash's `${EPOCHREALTIME/,/.}`: seconds since the epoch, six decimals."""
+    """Seconds since the epoch, six decimals after a `.`."""
     return f"{at:.6f}"

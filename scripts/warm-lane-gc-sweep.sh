@@ -9,7 +9,8 @@
 # REIFY_WARM_LANE_GC_SWEEP_MODE.
 #
 # Driven by deploy/systemd/reify-warm-lane-gc.timer (periodic oneshot).
-# The on-demand dark-factory ε path (disk-guard check → reclaim → requeue on low disk)
+# The on-demand path, dark-factory's per-acquire reclaim (git_ops.py
+# _run_warm_lane_gc_reclaim: disk-guard check → reclaim → requeue on low disk),
 # is separate; this wrapper is the BACKGROUND sweep that keeps the pool lean.
 #
 # Fail-open: if the warm-lane worktrees dir (worktree_base / --mount) does not exist,
@@ -20,9 +21,9 @@
 # $WORKTREES/.reseed-trash/<lane>.<pid> dirs — trash that seed-warm-lane.sh's
 # rename-then-background-rm leaves behind when SIGKILL'd mid-reseed. An entry is
 # removed only when its encoded PID is dead AND no live process still references
-# it (cwd / open fd / mmap). This lives in the periodic δ sweep, not gc.sh's
-# per-acquire ε reclaim — see _reap_stale_trash below for the reason, which is
-# NOT "the /proc scan is too costly for ε": task 5572 moved the lane guard's own
+# it (cwd / open fd / mmap). This lives in the periodic sweep, not gc.sh's
+# per-acquire reclaim — see _reap_stale_trash below for the reason, which is
+# NOT "the /proc scan is too costly for the per-acquire reclaim": task 5572 moved the lane guard's own
 # per-entry scan onto exactly that path, cost measured and accepted.
 #
 # Live-consumer lane guard (task 5378 → MOVED INTO warm-lane-gc.sh by task 5572):
@@ -31,8 +32,8 @@
 # (and per orphan) immediately before that entry's reset/remove.
 #
 # Two reasons, both load-bearing:
-#   1. Two entry points, one operation. This δ wrapper was only ONE caller of
-#      gc.sh; dark-factory's ε reclaim (git_ops.py _run_warm_lane_gc_reclaim)
+#   1. Two entry points, one operation. This sweep wrapper was only ONE caller of
+#      gc.sh; dark-factory's per-acquire reclaim (git_ops.py _run_warm_lane_gc_reclaim)
 #      invokes `warm-lane-gc.sh reclaim --mount <base>` and has never passed
 #      --extra-protect-glob. A wrapper-side guard could therefore never cover the
 #      hot per-acquire path — which is precisely where esc-5334-6 (earlier
@@ -45,7 +46,7 @@
 # The complementary long-term fix — the verify CONSUMER holding ${LANE_DIR}.lock
 # across its whole run — is dark-factory wiring (cross-repo seam), filed separately.
 #
-# Part of PRD docs/prds/warm-lane-pool-space-safety.md §12 (δ GC trigger backstop).
+# Part of PRD docs/prds/warm-lane-pool-space-safety.md §12 (GC trigger backstop).
 #
 # Usage:
 #   scripts/warm-lane-gc-sweep.sh [--mount DIR] [--gc-script PATH]
@@ -70,16 +71,16 @@
 #                      once against --mount right before invoking gc.sh; at or
 #                      below this floor, --disk-pressure is appended to the
 #                      reclaim invocation, engaging the rm -rf <lane>/target
-#                      fast-path reset (task 5167) instead of the α
-#                      reflink-reseed clone, which stages a rename-to-trash
+#                      fast-path reset (task 5167) instead of the seed's
+#                      reflink reseed from the base, which stages a rename-to-trash
 #                      (frees 0 bytes) then a reflink clone whose metadata
 #                      write a near-full volume denies — the reset=N/removed=0
 #                      deadlock of the 2026-07-10 outage. Deliberately well
-#                      below the γ disk-guard's 50 GiB admission floor: that
+#                      below scripts/warm-lane-disk-guard.sh's 50 GiB admission floor: that
 #                      floor denies NEW work, this floor stops STAGING a
 #                      space-consuming reseed once free is critically low.
 #                      A df failure or unparseable measurement falls back to
-#                      plain reclaim (fail-to-α: --disk-pressure engages ONLY
+#                      plain reclaim (no --disk-pressure: it engages ONLY
 #                      on a positive low-water measurement) — or, in mode
 #                      trash-and-emergency, to no reclaim at all.
 #   -h, --help         Print this message and exit 0.
@@ -196,14 +197,14 @@ EOF
 # reaper generalizes the seed's single-lane, next-acquire-only sweep into a
 # pool-wide dead-PID sweep over the whole .reseed-trash/ dir.
 #
-# It lives in this periodic δ backstop (systemd timer + hand-run), NOT in
-# warm-lane-gc.sh's per-acquire ε reclaim hot path. The reason is JANITORIAL
+# It lives in this periodic sweep backstop (systemd timer + hand-run), NOT in
+# warm-lane-gc.sh's per-acquire reclaim hot path. The reason is JANITORIAL
 # SCOPE, not cost: task 5572 put the lane guard's own per-entry /proc scan
-# directly on the ε path (~1.9s per entry, measured — see the COST REVERSAL note
-# in warm-lane-gc.sh's header), so "too costly for ε" is no longer a reason for
+# directly on the per-acquire reclaim path (~1.9s per entry, measured — see the COST REVERSAL note
+# in warm-lane-gc.sh's header), so "too costly for the per-acquire reclaim" is no longer a reason for
 # anything. Trash reaping is pool-wide disk hygiene with no admission-time
-# correctness requirement: an ε caller gains nothing from it, and folding it in
-# would add a whole extra batch /proc scan per admission for zero ε benefit.
+# correctness requirement: a per-acquire caller gains nothing from it, and folding it in
+# would add a whole extra batch /proc scan per admission for zero per-acquire benefit.
 #
 # An entry is reaped ONLY when its encoded PID is dead AND no live process still
 # references the dir via cwd / open fd / mmap — defending against PID reuse and
@@ -361,8 +362,8 @@ fi
 _reap_stale_trash "$WORKTREES"
 
 # ── build reclaim args; measure disk pressure once, right before exec ─────────
-# γ disk-guard df idiom (scripts/warm-lane-disk-guard.sh): a single snapshot,
-# captured without tripping set -e. Fail-to-α: a df failure or unparseable
+# The disk-guard df idiom (scripts/warm-lane-disk-guard.sh): a single snapshot,
+# captured without tripping set -e. Falls back to plain reclaim: a df failure or unparseable
 # measurement leaves args as plain reclaim — --disk-pressure engages ONLY on
 # a positive low-water measurement, so a benign df misconfiguration in
 # steady state never silently cold-ifies every reclaimable lane on every

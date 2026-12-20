@@ -17,8 +17,8 @@ use reify_core::{Severity, ValueCellId};
 use reify_ir::value::LeafQuery;
 use reify_ir::{PersistentMap, Value};
 use reify_test_support::{
-    assert_selector_leaf, collect_errors, compile_source_with_stdlib, make_simple_engine,
-    parse_and_compile_with_stdlib,
+    assert_selector_leaf, collect_errors, bootstrap_compile_source_with_stdlib, make_simple_engine,
+    bootstrap_parse_and_compile_with_stdlib,
 };
 
 /// `PersistentMap<String, Value>::get` is keyed by `&String`; this lets the
@@ -47,7 +47,7 @@ structure def PinnedSupportFixture {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -92,7 +92,7 @@ structure def PinnedSupportAccess {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -127,7 +127,7 @@ structure def PinnedSupportExplicit {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -173,7 +173,7 @@ structure def SupportHolder {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),
@@ -207,7 +207,7 @@ structure def BadUsage {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
     // Ctor-site trait conformance (the `sub =` path) emits at the
     // CTOR_FIELD_CONFORMANCE_SEVERITY knob. Task 5302 α downgraded that knob to
     // Warning and this filter moved off `collect_errors` to match; task 5306 δ

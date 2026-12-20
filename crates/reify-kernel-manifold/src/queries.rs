@@ -51,6 +51,7 @@
 //! `QueryError::QueryFailed` path in the caller.
 
 use manifold3d::Manifold;
+use reify_core::vecmath::{cross3, dot3, norm3, sub3};
 use reify_ir::DEFAULT_GEO_EQUIV_SAMPLE_COUNT;
 
 // ---------------------------------------------------------------------------
@@ -570,12 +571,6 @@ fn sorted_intersection(a: &[usize], b: &[usize]) -> Vec<usize> {
 // Mass properties via signed-tetrahedron (divergence-theorem) integration
 // ---------------------------------------------------------------------------
 
-/// Dot product `a · b`.
-#[inline]
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
 /// Meshes whose absolute signed volume falls below this are treated as
 /// degenerate/empty (centroid/inertia then undefined). The unit cube has
 /// `V = 1`; any genuine solid is many orders of magnitude above this floor.
@@ -675,28 +670,6 @@ pub(crate) fn mass_properties(verts: &[[f64; 3]], tri_indices: &[u64]) -> Option
 // ---------------------------------------------------------------------------
 // Sub-element geometry helpers + OCCT-compatible JSON wire formatters
 // ---------------------------------------------------------------------------
-
-/// `a − b` for two 3-vectors.
-#[inline]
-fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-/// Cross product `a × b`.
-#[inline]
-fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-/// Euclidean length `‖a‖`.
-#[inline]
-fn norm3(a: [f64; 3]) -> f64 {
-    (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
-}
 
 /// Area of a triangle from its three corners: `½‖(v1−v0)×(v2−v0)‖`.
 ///

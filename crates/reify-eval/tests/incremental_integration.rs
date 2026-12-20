@@ -15,7 +15,7 @@
 use reify_compiler::CompiledModule;
 use reify_core::{SnapshotId, ValueCellId};
 use reify_ir::{Satisfaction, SnapshotProvenance, Value};
-use reify_test_support::{kg, make_simple_engine, mm, parse_and_compile_with_stdlib, scalar_si};
+use reify_test_support::{kg, make_simple_engine, mm, bootstrap_parse_and_compile_with_stdlib, scalar_si};
 
 /// Absolute path to the example file.
 fn example_path() -> std::path::PathBuf {
@@ -39,7 +39,7 @@ fn source() -> &'static str {
 /// Returns a `&'static CompiledModule` — no clone on each call.
 fn compiled() -> &'static CompiledModule {
     static C: std::sync::OnceLock<CompiledModule> = std::sync::OnceLock::new();
-    C.get_or_init(|| parse_and_compile_with_stdlib(source()))
+    C.get_or_init(|| bootstrap_parse_and_compile_with_stdlib(source()))
 }
 
 /// Cold-start eval of integration_full_v01.ri.

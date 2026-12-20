@@ -8,7 +8,7 @@
 //! "FDMSlice on a body emits a Toolpath":
 //!
 //!   * the stdlib `fdm_slice(body, process, options) -> Toolpath` surface
-//!     type-checks — `parse_and_compile_with_stdlib` panics on any compile error,
+//!     type-checks — `bootstrap_parse_and_compile_with_stdlib` panics on any compile error,
 //!     so reaching the engine at all proves the `-> Toolpath` surface resolved;
 //!   * the call lowers to a ComputeNode whose `target == "fdm::slice"` (the proven
 //!     `@optimized` dispatch path, not body inlining — mirrors the δ
@@ -33,10 +33,10 @@
 //! RED until step-20 populates `crates/reify-compiler/stdlib/fdm_slice.ri` with the
 //! `Toolpath` / `Bead` / `Layer` / `BeadRole` / `FDMSliceOptions` defs + the
 //! `fdm_slice` `@optimized("fdm::slice")` surface; until then `fdm_slice` is an
-//! unresolved name and `parse_and_compile_with_stdlib` panics on the compile error.
+//! unresolved name and `bootstrap_parse_and_compile_with_stdlib` panics on the compile error.
 
 use reify_core::{DiagnosticCode, DimensionVector, Severity, Type, ValueCellId};
-use reify_eval::compute_targets::fdm_slice::toolpath_to_value;
+use reify_eval::compute_targets::fdm_slice::{discover_default_slicer, toolpath_to_value};
 use reify_eval::compute_targets::register_compute_fns;
 use reify_ir::{ExportFormat, Value};
 use reify_test_support::stdlib_prelude;
@@ -64,13 +64,12 @@ fn make_occt_engine() -> reify_eval::Engine {
     reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)))
 }
 
-/// Is a real PrusaSlicer binary discoverable on `$PATH`? Uses the SAME discovery
-/// the trampoline uses (`discover_slicer` + `DEFAULT_SLICER_NAMES`), so this
-/// answers exactly "did the engine just run a real slicer or take the degraded
-/// path" for this process.
+/// Is a real PrusaSlicer binary discoverable on `$PATH`? Calls the trampoline's
+/// own discovery function (`discover_default_slicer`), so this answers exactly
+/// "did the engine just run a real slicer or take the degraded path" for this
+/// process.
 fn slicer_on_path() -> bool {
-    let path_var = std::env::var("PATH").unwrap_or_default();
-    reify_fdm::discover_slicer(&path_var, reify_fdm::DEFAULT_SLICER_NAMES).is_some()
+    discover_default_slicer().is_some()
 }
 
 /// Read a named field off a `StructureInstance` Value, asserting both the
@@ -112,7 +111,7 @@ fn toolpath_beads(tp: &Value) -> &[Value] {
 /// `BuildResult`'s, which fold in the compute-node `Completed { diagnostics }` via
 /// `build → check → eval` (so a degraded-slice Info diagnostic surfaces here).
 fn build_toolpath() -> (Value, Vec<reify_core::Diagnostic>) {
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(FDM_SLICE_SOURCE);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(FDM_SLICE_SOURCE);
 
     let mut engine = make_occt_engine();
     register_compute_fns(&mut engine);
@@ -245,11 +244,11 @@ fn real_slicer_build_is_deterministic_verify_and_lock() {
 // ── Declared-unit regime (task #6301) ───────────────────────────────────────
 
 /// Compile `src` with the stdlib and return its Error-severity diagnostics as
-/// `(code, message)` pairs. Uses `compile_source_with_stdlib` (which does NOT
+/// `(code, message)` pairs. Uses `bootstrap_compile_source_with_stdlib` (which does NOT
 /// assert the absence of compile errors) so the negative half below can inspect
 /// the errors rather than panicking on them.
 fn compile_errors(src: &str) -> Vec<(Option<DiagnosticCode>, String)> {
-    let module = reify_test_support::compile_source_with_stdlib(src);
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(src);
     reify_test_support::errors_only(&module)
         .into_iter()
         .map(|d| (d.code, d.message.clone()))
@@ -605,7 +604,7 @@ structure def TempSentinelProbe {
     let observed : Bool = Bead().nominal_temp_observed
 }
 "#;
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = reify_test_support::make_simple_engine();
     let result = engine.eval(&compiled);
     let eval_errors: Vec<_> = result

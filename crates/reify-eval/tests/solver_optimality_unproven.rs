@@ -37,7 +37,7 @@ use reify_ir::{
     BestFoundReason, ConstraintSolver, OptimalityStatus, RankedCandidate, RankedSolveResult,
     ResolutionProblem, SolveResult, Value,
 };
-use reify_test_support::{MockConstraintChecker, compile_source_with_stdlib};
+use reify_test_support::{MockConstraintChecker, bootstrap_compile_source_with_stdlib};
 use std::collections::HashMap;
 
 // ── S3 mock: an I2-violating solver that returns an empty Ranked result ────────
@@ -182,7 +182,7 @@ structure SmallMmObjective {
 /// signal) and that resolved param `a` satisfies the feasibility window (I1 guard).
 #[test]
 fn multi_param_objective_emits_solver_optimality_unproven_warning() {
-    let compiled = compile_source_with_stdlib(MULTI_PARAM_SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(MULTI_PARAM_SOURCE);
 
     // Fixture should compile without errors.
     let compile_errors: Vec<_> = compiled
@@ -263,7 +263,7 @@ fn example_file_solver_optimality_unproven_emits_warning() {
     const EXAMPLE_SRC: &str =
         include_str!("../../../examples/solver_optimality_unproven.ri");
 
-    let compiled = compile_source_with_stdlib(EXAMPLE_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(EXAMPLE_SRC);
 
     // Fixture should compile without errors.
     let compile_errors: Vec<_> = compiled
@@ -330,7 +330,7 @@ fn example_file_solver_optimality_unproven_emits_warning() {
 /// → iter_limited=false → BestFound{reason~"converged within iteration budget"} → no warning.
 #[test]
 fn small_mm_objective_does_not_emit_solver_optimality_unproven() {
-    let compiled = compile_source_with_stdlib(SMALL_MM_SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SMALL_MM_SOURCE);
 
     let compile_errors: Vec<_> = compiled
         .diagnostics
@@ -411,7 +411,7 @@ structure S {
 #[test]
 #[should_panic(expected = "RankedSolveResult::Ranked must carry >=1 candidate (I2) (engine seam)")]
 fn empty_ranked_candidates_trips_i2_assert_engine_seam() {
-    let compiled = compile_source_with_stdlib(S3_OBJECTIVE_SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(S3_OBJECTIVE_SOURCE);
     let mut engine = Engine::new(reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH), Box::new(MockConstraintChecker::new()), None)
         .with_solver(Box::new(EmptyRankedSolver));
     let _ = engine.eval(&compiled);
@@ -438,7 +438,7 @@ fn empty_ranked_candidates_trips_i2_assert_engine_seam() {
 #[test]
 #[should_panic(expected = "RankedSolveResult::Ranked must carry >=1 candidate (I2) (registry seam)")]
 fn empty_ranked_candidates_trips_i2_assert_registry_seam() {
-    let compiled = compile_source_with_stdlib(S3_OBJECTIVE_SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(S3_OBJECTIVE_SOURCE);
     // Wrap the I2-violating solver in a SolverRegistry so the registry's
     // solve_inner dispatches to EmptyRankedSolver and panics at registry.rs.
     let registry = reify_constraints::SolverRegistry::new(Box::new(EmptyRankedSolver));
@@ -513,7 +513,7 @@ impl ConstraintSolver for FixedCompletenessSolver {
 /// `Diagnostic` is not `PartialEq`, and sorting keeps the comparison about
 /// CONTENT rather than about an emission order no invariant pins.
 fn eval_under_completeness(completeness: reify_ir::Completeness) -> (Option<Value>, Vec<String>) {
-    let compiled = compile_source_with_stdlib(BT13_FREE_OBJECTIVE_SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(BT13_FREE_OBJECTIVE_SOURCE);
     let x_id = ValueCellId::new("BT13Free", "x");
 
     let mut values = HashMap::new();
@@ -612,7 +612,7 @@ fn engine_does_not_derive_unique_from_completeness_at_alpha() {
 /// `ranked_solve_result.rs` takes when it declines to substring-check wording.
 #[test]
 fn enumeration_budget_objective_emits_solver_optimality_unproven_warning() {
-    let compiled = compile_source_with_stdlib(S3_OBJECTIVE_SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(S3_OBJECTIVE_SOURCE);
     let mut engine = Engine::new(reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH), Box::new(MockConstraintChecker::new()), None)
         .with_solver(Box::new(EnumerationBudgetRankedSolver));
 

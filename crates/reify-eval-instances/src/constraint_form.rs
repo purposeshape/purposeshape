@@ -7,7 +7,9 @@
 use reify_core::PathStep;
 use reify_eval_source::{CollectionMember, CollectionRoot, ForallOver, Member, MemberKind, UnitId};
 
+use crate::declarations::CollectionAt;
 use crate::problem::ConstraintShape;
+use crate::step_map;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConstraintForm<'m> {
@@ -43,7 +45,20 @@ impl<'m> ConstraintForm<'m> {
         match self {
             Self::Verdict => ConstraintShape::Verdict,
             Self::OverValues(_) => ConstraintShape::OverValues,
-            Self::OverCollection(_) => ConstraintShape::OverCollection,
+            Self::OverCollection(over) => ConstraintShape::OverCollection(
+                over.and_then(|(root, steps)| collection_at(root, steps)),
+            ),
         }
     }
+}
+
+/// Where the collection a forall block reaches by `steps` from `root` is,
+/// below its instance or its writer; none where a step is one no kind
+/// declares.
+pub(crate) fn collection_at(root: CollectionRoot, steps: &[PathStep]) -> Option<CollectionAt> {
+    let steps = step_map::core_steps(steps).ok()?;
+    Some(match root {
+        CollectionRoot::Instance => CollectionAt::Instance(steps),
+        CollectionRoot::Writer => CollectionAt::Writer(steps),
+    })
 }

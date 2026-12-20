@@ -13,7 +13,7 @@
 
 use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_ir::{PersistentMap, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// `PersistentMap<String, Value>::get` is keyed by `&String`; this lets the
 /// scenarios index `StructureInstance.fields` with a string literal.
@@ -61,7 +61,7 @@ structure def StressReductionsFixture {
 
 /// Helper: compile and eval the fixture, returning the `Engine::eval` result.
 fn run_fixture() -> reify_eval::EvalResult {
-    let compiled = parse_and_compile_with_stdlib(UNIAXIAL_FIXTURE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(UNIAXIAL_FIXTURE);
     let mut engine = make_simple_engine();
     engine.eval(&compiled)
 }
@@ -466,10 +466,10 @@ structure def DimensionlessInvariantsFixture {
 "#;
 
 /// Compile + eval `source`, asserting the eval stage itself emitted no
-/// Error-severity diagnostics. (`parse_and_compile_with_stdlib` already asserts
+/// Error-severity diagnostics. (`bootstrap_parse_and_compile_with_stdlib` already asserts
 /// the compile stage is clean and panics otherwise.)
 fn eval_clean(source: &str) -> reify_eval::EvalResult {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 

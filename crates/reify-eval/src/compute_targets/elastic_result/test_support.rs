@@ -6,7 +6,7 @@ use reify_test_support::result_parity::key_set_parity;
 /// `build_elastic_result` has no undeclared-write registry entry, so none is
 /// admitted.
 pub(crate) fn assert_elastic_result_parity(result: &Value) {
-    let engine = reify_test_support::make_engine();
+    let engine = reify_test_support::bootstrap_make_engine();
     assert_eq!(
         key_set_parity(engine.structure_registry(), result, &[]),
         Ok(()),

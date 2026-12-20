@@ -9,8 +9,8 @@ use std::sync::Arc;
 use reify_ast::{AssignmentPath, Expr, KeyedSubMemberEntry, MemberDecl, SubDecl, WhereClause};
 use reify_compiler::CompiledSourceUnit;
 use reify_core::{
-    DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, ModuleName, PathName, SourceSpan,
-    Type, ValueCellId,
+    DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, ModuleName, PathName, Severity,
+    SourceSpan, Type, ValueCellId,
 };
 use reify_ir::{CellDependency, CompiledExpr, CompiledFunction, DeterminacyPredicateKind};
 
@@ -152,6 +152,13 @@ impl Units {
         })
     }
 
+    /// Appends `unit`, a unit the second output builds after the units its
+    /// members name (`crate::search_units`), and gives its id.
+    pub(crate) fn push(&mut self, unit: Unit) -> UnitId {
+        self.units.push(unit);
+        UnitId::at(self.units.len() - 1)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (UnitId, &Unit)> {
         self.units
             .iter()
@@ -200,6 +207,10 @@ pub struct Argument {
     /// rule F anchors them at the argument: a sub's argument written in the
     /// call's parentheses ([`crate::auto_anchors`]). Empty for every other.
     pub constructor_autos: Vec<ConstructorAuto>,
+    /// The declared type of the parameter that receives it, where the
+    /// instance's definition declares one: what an argument written `auto`
+    /// is solved as (the sort of its unknown, PRD solve-on-the-core 5.5).
+    pub parameter_type: Option<Type>,
 }
 
 /// Which scope an argument's names resolve in.
@@ -363,6 +374,27 @@ impl UnitScope<'_, '_> {
         self.push(compiled, reader, expr.span, sink)
     }
 
+    /// The unit of a constraint's verdict `expr`, for the constraint written
+    /// at `span`: the constraint's own expression, or the application of a
+    /// constraint definition whose predicate `expr` is. This is the one place
+    /// a verdict of an inline constraint or of an applied constraint
+    /// definition is compiled and judged. `None`, with the cause reported,
+    /// when the verdict is not a `Bool` ([`report_unless_bool`]).
+    pub(crate) fn verdict(
+        &self,
+        expr: &Expr,
+        span: SourceSpan,
+        reader: Reader,
+        diagnostics: &mut Vec<Diagnostic>,
+        sink: &mut UnitSink,
+    ) -> Option<UnitId> {
+        let mut reports = Vec::new();
+        let compiled = self.local.compile(expr, Some(&Type::Bool), &mut reports);
+        let is_bool = report_unless_bool(&compiled.expr.result_type, expr.span, span, &mut reports);
+        diagnostics.extend(reports);
+        is_bool.then(|| self.push(compiled, reader, span, sink))
+    }
+
     /// The unit of `compiled`, the expression at `span` already compiled in
     /// this scope, which is not compiled again.
     pub(crate) fn push(
@@ -407,12 +439,13 @@ impl UnitScope<'_, '_> {
 /// The unit of the member `decl`'s own expression, compiled in `scope`: a
 /// param's default, expected to be of the param's `declared_type`; a let's
 /// value, expected to be of its type when one is written; a constraint's
-/// verdict, which has a unit only when it is a `Bool`, and which in a
-/// purpose's body compiles a determinacy intrinsic as the `forall` it
-/// abbreviates ([`determinacy_intrinsic`]); an objective's expression, of any
-/// type. `compiled` is a let's value already compiled for its type, which is
-/// not compiled again. A member written in the braces of the sub `braces_of`
-/// is read as one. `None` for a form with no expression of its own, for a
+/// verdict, which has a unit only when it is a `Bool` (see
+/// [`UnitScope::verdict`]), and which in a purpose's body compiles a
+/// determinacy intrinsic as the `forall` it abbreviates
+/// ([`determinacy_intrinsic`]); an objective's expression, of any type.
+/// `compiled` is a let's value already compiled for its type, which is not
+/// compiled again. A member written in the braces of the sub `braces_of` is
+/// read as one. `None` for a form with no expression of its own, for a
 /// default or value written `auto`, which is no expression, for a constraint
 /// of another type, and for an intrinsic whose argument is no subject.
 pub(crate) fn own_unit(
@@ -424,73 +457,115 @@ pub(crate) fn own_unit(
     diagnostics: &mut Vec<Diagnostic>,
     sink: &mut UnitSink,
 ) -> Option<UnitId> {
-    let (expr, expected_type, reader, type_problem) = match decl {
+    if let MemberDecl::Constraint(constraint) = decl {
+        debug_assert!(
+            compiled.is_none(),
+            "a constraint's verdict is never pre-compiled: `verdict` compiles and judges it"
+        );
+        let expr = determinacy_intrinsic::constraint_expression(
+            &constraint.expr,
+            scope.local.names,
+            diagnostics,
+        )?;
+        return scope.verdict(
+            &expr,
+            expr.span,
+            Reader::Constraint.written_in(braces_of),
+            diagnostics,
+            sink,
+        );
+    }
+    let (expr, expected_type, reader) = match decl {
         MemberDecl::Param(param) => (
             Cow::Borrowed(param.default.as_ref().filter(|default| !is_auto(default))?),
             declared_type,
             Reader::Member(param.name.clone()),
-            None,
         ),
         MemberDecl::Let(binding) if !is_auto(&binding.value) => (
             Cow::Borrowed(&binding.value),
             declared_type,
             Reader::Member(binding.name.clone()),
-            None,
         ),
-        MemberDecl::Constraint(constraint) => (
-            determinacy_intrinsic::constraint_expression(
-                &constraint.expr,
-                scope.local.names,
-                diagnostics,
-            )?,
-            Some(&Type::Bool),
-            Reader::Constraint,
-            Some(constraint_type_problem),
-        ),
-        MemberDecl::Minimize(objective) => (
-            Cow::Borrowed(&objective.expr),
-            None,
-            Reader::Objective,
-            None,
-        ),
-        MemberDecl::Maximize(objective) => (
-            Cow::Borrowed(&objective.expr),
-            None,
-            Reader::Objective,
-            None,
-        ),
+        MemberDecl::Minimize(objective) => {
+            (Cow::Borrowed(&objective.expr), None, Reader::Objective)
+        }
+        MemberDecl::Maximize(objective) => {
+            (Cow::Borrowed(&objective.expr), None, Reader::Objective)
+        }
         _ => return None,
     };
     let reader = reader.written_in(braces_of);
     let compiled =
         compiled.unwrap_or_else(|| scope.local.compile(&expr, expected_type, diagnostics));
-    if let Some(type_problem) = type_problem
-        && let Err(problem) = type_problem(&compiled.expr.result_type, expr.span)
-    {
-        diagnostics.extend(problem);
-        return None;
-    }
     Some(scope.push(compiled, reader, expr.span, sink))
 }
 
-/// Why a constraint whose expression, written at `span`, is of type `ty` has
-/// no unit: it is not a `Bool`. The poison `Error` gives no report, since the
-/// expression compiler reported its cause.
-pub(crate) fn constraint_type_problem(
+/// The codes the expression compiler reports a call with, labelled at the
+/// call, when it typed the call by guess, as its first argument:
+/// reify-compiler's expr.rs, `TERMINAL FIRST-ARG FALLBACK`.
+const GUESSED_TYPE_CODES: [DiagnosticCode; 2] = [
+    DiagnosticCode::UnresolvedFunction,
+    DiagnosticCode::BuiltinArgShapeUnrecognized,
+];
+
+/// Whether a constraint's verdict, of type `ty`, is a `Bool`; when it is not,
+/// reports why, in `reports`, which holds what compiling the verdict
+/// reported. The verdict's expression is written at `root`, and the
+/// constraint at `span` (see [`UnitScope::verdict`]).
+///
+/// - The poison `Error` adds no report: the expression compiler reported its
+///   cause.
+/// - A verdict that is itself a call the expression compiler typed by guess
+///   has that guess's report at `root` ([`GUESSED_TYPE_CODES`]). The report
+///   is raised to an error, and is labelled first at `span` when no label is
+///   there already, since a definition's predicate may be written in another
+///   file, whose text a report does not name. It is the verdict's report.
+/// - Any other type is `ConstraintExpressionNotBool`, labelled at `span`. A
+///   guessed call nested in the verdict, under an operator or in an `if`,
+///   leaves its report as it is.
+fn report_unless_bool(
     ty: &Type,
+    root: SourceSpan,
     span: SourceSpan,
-) -> Result<(), Option<Diagnostic>> {
-    match ty {
-        Type::Bool => Ok(()),
-        Type::Error => Err(None),
-        other => Err(Some(
+    reports: &mut Vec<Diagnostic>,
+) -> bool {
+    let other = match ty {
+        Type::Bool => return true,
+        Type::Error => return false,
+        other => other,
+    };
+    let mut guessed = false;
+    for report in reports
+        .iter_mut()
+        .filter(|report| is_guess_at(report, root))
+    {
+        report.severity = Severity::Error;
+        if !report.labels.iter().any(|label| label.span == span) {
+            report
+                .labels
+                .insert(0, DiagnosticLabel::new(span, "in this constraint"));
+        }
+        guessed = true;
+    }
+    if !guessed {
+        reports.push(
             Diagnostic::error(format!(
                 "a constraint must be a `Bool`, but this expression is a `{other}`"
             ))
             .with_code(DiagnosticCode::ConstraintExpressionNotBool)
             .with_label(DiagnosticLabel::new(span, "not a `Bool`")),
-        )),
+        );
     }
+    false
+}
+
+/// Whether `report` is the expression compiler's report of a call written at
+/// `root` that it typed by guess.
+fn is_guess_at(report: &Diagnostic, root: SourceSpan) -> bool {
+    report
+        .code
+        .is_some_and(|code| GUESSED_TYPE_CODES.contains(&code))
+        && report.labels.iter().any(|label| label.span == root)
 }
 
 /// What a single sub, or one entry of a keyed sub, writes for the instance
@@ -620,6 +695,7 @@ pub(crate) fn instance_arguments<'t>(
             unit,
             unknown,
             constructor_autos: Vec::new(),
+            parameter_type: parameter_type(parameter).cloned(),
         });
     }
     arguments
@@ -666,6 +742,7 @@ pub(crate) fn call_arguments<'t>(
             unit,
             unknown,
             constructor_autos: Vec::new(),
+            parameter_type: parameter_type(parameter).cloned(),
         });
     }
     arguments

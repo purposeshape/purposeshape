@@ -8,7 +8,7 @@
 //!          (compose(f_double, g_plus1)(3.0) = 2*(3+1) = 8.0)
 //!
 //! Model: `fn_field_example_smoke.rs` — same
-//! `parse_and_compile_with_stdlib` → `Engine::eval` + `Engine::check` →
+//! `bootstrap_parse_and_compile_with_stdlib` → `Engine::eval` + `Engine::check` →
 //! `Satisfaction::Satisfied` pattern.
 //!
 //! The test is RED before step-2's compose `.ri` fn lands: `compose(f, g)` has
@@ -21,7 +21,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::Severity;
 use reify_ir::Satisfaction;
 use reify_test_support::{
-    collect_errors, compile_source_with_stdlib, errors_only, parse_and_compile_with_stdlib,
+    collect_errors, bootstrap_compile_source_with_stdlib, errors_only, bootstrap_parse_and_compile_with_stdlib,
 };
 
 /// Absolute path to the fixture.
@@ -38,7 +38,7 @@ fn compile_compose_fixture() -> CompiledModule {
     let source =
         std::fs::read_to_string(example_path()).expect("examples/fields/compose.ri should exist");
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     assert!(
         errors_only(&compiled).is_empty(),
@@ -137,7 +137,7 @@ structure def BadCompose {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors = collect_errors(&compiled.diagnostics);
 
     assert!(

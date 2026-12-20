@@ -10,7 +10,7 @@
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::Severity;
 use reify_ir::Satisfaction;
-use reify_test_support::parse_and_compile_with_stdlib;
+use reify_test_support::bootstrap_parse_and_compile_with_stdlib;
 
 fn example_path() -> std::path::PathBuf {
     reify_test_support::examples_corpus::examples_dir().join("stdlib/fields.ri")
@@ -26,7 +26,7 @@ fn example_fields_sample_evaluates_to_300_k() {
     let source =
         std::fs::read_to_string(example_path()).expect("examples/stdlib/fields.ri should exist");
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
 

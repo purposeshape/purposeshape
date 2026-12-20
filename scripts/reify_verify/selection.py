@@ -1,13 +1,21 @@
 """selection — the per-artifact infra tests a task-tier run selects from what changed (PRD D5, D14).
 
-select_infra runs bash's selectors in bash's order and returns the
-Selection and the selection stage's stderr lines. Each selector appends a
-test glob at most once (bash's whole-token dedup).
+select_infra runs the selectors in a fixed order and returns the Selection
+and the selection stage's stderr lines. Each selector appends a test glob at
+most once: a glob equal, as a whole token, to one already selected is not
+added again.
 
 The whole-tree gates share one trigger, any staged change at all
 (select_staged_whole_tree_gate; landing-contract §3 R3,
 docs/legibility/landing-contract.md), so STAGED_WHOLE_TREE_LEAVES is the one
 place a new gate is added.
+
+A --narrow-merge-gate run (task 11729; docs/notes/narrow-merge-gate.md) selects
+as a staged run does, keyed on its branch delta (_selects_as_staged, one
+predicate for both), and a delta holding a .rs path also runs every
+Rust-comment reader (reads_rust_comments): RUST_COMMENT_LEAVES, selected here,
+and RUST_COMMENT_STATIC_CHECKS, which build.py plans. Those two tuples are the
+one place a further Rust-comment reader is added.
 
 The consolidatable-crate set is read from its one owner, harness-layout-lib.sh.
 A test unit a branch grows in one of those crates, or a change to one's
@@ -51,6 +59,32 @@ PDOCCOVER_LEAF = "tests/infra/test_reify_audit_pdoccover.sh"
 CITED_TEST_PATH_LEAF = "tests/infra/test_cited_test_paths_resolve.sh"
 CANONICAL_CONFIG_PATH_LEAF = "tests/infra/test_orchestrator_config_canonical_path.sh"
 STAGED_WHOLE_TREE_LEAVES = (CITED_TEST_PATH_LEAF, CANONICAL_CONFIG_PATH_LEAF)
+PLINECITE_LEAF = "tests/infra/test_reify_audit_plinecite.sh"
+# The checks that read Rust comments, so a comment-only .rs change can red them; a narrow merge gate
+# runs every one for a delta holding a .rs path (reads_rust_comments). Beyond PTODO and PLINECITE, the
+# ratchet members here scan Rust text that keeps some comment content (a `/* */` body, an escape or
+# allow comment, a `//` line inside an attribute run); the census is docs/notes/narrow-merge-gate.md.
+# RUST_COMMENT_LEAVES are selective infra leaves, selected here. RUST_COMMENT_STATIC_CHECKS are static
+# infra scripts build.py plans from its TEST_INFRA_CHECKS and LINT_INFRA_CHECKS; build.py refuses, at
+# import, a member it does not plan.
+RUST_COMMENT_LEAVES = (
+    PTODO_LEAF,
+    PLINECITE_LEAF,
+    "tests/infra/test_analysis_stratum_ratchet.sh",
+    "tests/infra/test_compiler_namespace_ratchet.sh",
+    "tests/infra/test_debug_server_gating_boundary.sh",
+    "tests/infra/test_heavy_filter_atoms.sh",
+    "tests/infra/test_infra_adoption_ratchet.sh",
+    "tests/infra/test_no_new_wallclock_rust_deadlines.sh",
+    "tests/infra/test_no_prebuilt_reify_bin_spawn.sh",
+    "tests/infra/test_type_walker_adoption_ratchet.sh",
+)
+RUST_COMMENT_STATIC_CHECKS = (
+    "scripts/check-nan-safe-ordering.sh",
+    "scripts/check-compute-trampoline-registration.sh",
+    "scripts/check_event_inventory.sh",
+    "tests/sync_comments_test.sh",
+)
 LOCK_CHARTER_LEAF = "tests/infra/test_lock_charter_guard.sh"
 ADDED_PATH_DIFF_ARGS = ("--name-only", "--no-renames", "--diff-filter=A", "-z")
 
@@ -65,6 +99,7 @@ PDOCCOVER_INPUTS = (
     "crates/reify-compiler/src/*.rs",
     "crates/reify-compiler/stdlib/*.ri",
     "crates/reify-stdlib/src/*.rs",
+    "crates/reify-builtins/src/*.rs",
     "crates/reify-audit/pdoccover-baseline.txt",
 )
 TEST_UNIT_GLOB = "crates/*/tests/*.rs"
@@ -99,12 +134,13 @@ class Selection:
 def select_infra(
     decision: ScopeDecision, repo_root: Path, env: Mapping[str, str]
 ) -> tuple[Selection, tuple[str, ...]]:
-    globs, map_warnings = _mapped_globs(decision.changed_paths, repo_root)
+    globs, map_warnings = mapped_globs(decision.changed_paths, repo_root)
     harness, harness_warnings = _harness_layout_triggers(decision, repo_root, env)
     lock_charter, lock_charter_warnings = _lock_charter(decision, repo_root, env)
     candidates = (
         *harness,
         *_ptodo(decision),
+        *(RUST_COMMENT_LEAVES if reads_rust_comments(decision) else ()),
         *_branch_ratchet(decision, repo_root, env, PDIAG_LEAF, _pdiag_input_path, "--diff-filter=AM"),
         *_branch_ratchet(decision, repo_root, env, PDOCCOVER_LEAF, _pdoccover_input_path),
         *_staged_whole_tree_gates(decision),
@@ -113,15 +149,25 @@ def select_infra(
     for glob in candidates:
         if glob not in globs:
             globs.append(glob)
-    leaves = tuple(SelectedLeaf(glob, _leaf_env(glob, decision.mode), _leaf_wall(glob)) for glob in globs)
+    leaves = tuple(SelectedLeaf(glob, _leaf_env(glob, decision), _leaf_wall(glob)) for glob in globs)
     return Selection(leaves), (*map_warnings, *harness_warnings, *lock_charter_warnings)
 
 
-def _leaf_env(glob: str, mode: Scope) -> tuple[tuple[str, str], ...]:
-    """selected_infra_leaf_env: the staged ptodo leaf requires its ratchet."""
-    if glob == PTODO_LEAF and mode is Scope.STAGED:
+def _leaf_env(glob: str, decision: ScopeDecision) -> tuple[tuple[str, str], ...]:
+    """selected_infra_leaf_env: the staged (or narrow) ptodo leaf requires its ratchet."""
+    if glob == PTODO_LEAF and _selects_as_staged(decision):
         return (("REIFY_PTODO_RATCHET_REQUIRED", "1"),)
     return ()
+
+
+def _selects_as_staged(decision: ScopeDecision) -> bool:
+    """A staged run, or a narrow merge gate, whose branch delta stands in for the index."""
+    return decision.mode is Scope.STAGED or decision.narrow_merge_gate
+
+
+def reads_rust_comments(decision: ScopeDecision) -> bool:
+    """A narrow merge gate whose delta holds a .rs path runs every Rust-comment reader."""
+    return decision.narrow_merge_gate and any(path.lower().endswith(".rs") for path in decision.changed_paths)
 
 
 def _leaf_wall(glob: str) -> str:
@@ -129,12 +175,11 @@ def _leaf_wall(glob: str) -> str:
     return next((wall for member, wall in LONG_LEAF_WALLS.items() if fnmatchcase(member, glob)), INFRA_LEAF_WALL)
 
 
-def _mapped_globs(changed_paths: tuple[str, ...], repo_root: Path) -> tuple[list[str], tuple[str, ...]]:
+def mapped_globs(changed_paths: tuple[str, ...], repo_root: Path) -> tuple[list[str], tuple[str, ...]]:
     """select_infra_tests: each map row, in file order, whose artifact is a changed path.
 
-    A map that is not a regular file selects nothing, as bash's `[ -f ] ||
-    return 0`. One that cannot be read also selects nothing, with a warning
-    where bash leaves grep's error.
+    A map that is not a regular file selects nothing. One that cannot be read
+    also selects nothing, with a warning.
     """
     if not changed_paths or not INFRA_MAP.is_file(repo_root):
         return [], ()
@@ -151,7 +196,7 @@ def _mapped_globs(changed_paths: tuple[str, ...], repo_root: Path) -> tuple[list
 
 
 def _map_rows(text: str) -> list[tuple[str, str]]:
-    """Non-blank, non-comment lines as (first field, rest), as bash's `read -r _artifact _glob`."""
+    """Non-blank, non-comment lines as (first field, rest), split at the first run of spaces or tabs."""
     rows = []
     for line in text.split("\n"):
         if _MAP_SKIPPED.fullmatch(line):
@@ -204,8 +249,8 @@ def _test_unit_crate(status: str, path: str) -> str | None:
 
 
 def _ptodo(decision: ScopeDecision) -> tuple[str, ...]:
-    """select_cheap_ptodo_gate: a staged path with a swept extension, case-folded."""
-    if decision.mode is Scope.STAGED and any(
+    """select_cheap_ptodo_gate: a staged (or narrow) path with a swept extension, case-folded."""
+    if _selects_as_staged(decision) and any(
         path.lower().endswith(PTODO_SWEPT_EXTENSIONS) for path in decision.changed_paths
     ):
         return (PTODO_LEAF,)
@@ -259,8 +304,8 @@ def _pdoccover_input_path(path: str) -> bool:
 
 
 def _staged_whole_tree_gates(decision: ScopeDecision) -> tuple[str, ...]:
-    """select_staged_whole_tree_gate: any staged change selects every whole-tree gate."""
-    if decision.mode is Scope.STAGED and decision.changed_paths:
+    """select_staged_whole_tree_gate: any staged (or narrow) change selects every whole-tree gate."""
+    if _selects_as_staged(decision) and decision.changed_paths:
         return STAGED_WHOLE_TREE_LEAVES
     return ()
 

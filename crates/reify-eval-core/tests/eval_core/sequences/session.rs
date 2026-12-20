@@ -47,6 +47,7 @@ use super::edited_trials;
 use super::expected::{Expect, Expected, Out};
 use super::flag_shapes;
 use super::inherited_shapes::{self, Side, changed_keys, places_reached};
+use super::kernel_census;
 use super::limit_shapes;
 use super::mismatch::{Mismatch, SeenRederived};
 use super::nested_shapes;
@@ -534,29 +535,17 @@ impl<'m> Session<'m> {
         released::after_the_event(at, self.world.record(), at_rest)
     }
 
-    /// Checks that the toy kernel holds a box for each stored result of
-    /// the toy shape kinds, in either mode, and no other: every generated
-    /// shape result holds one box of its own, and every generated kind
-    /// reads a shape only to measure it in a section, so after a drain the
-    /// two counts are equal.
+    /// Checks that the boxes alive in the session's world are exactly the
+    /// boxes the store's toy-shape values hold, in either mode: every
+    /// generated kind reads a shape only to measure it in a section, so
+    /// after a drain no box is held but by a stored result. A stored
+    /// failure or absent outcome holds no box (contract 5.5).
     fn kernel_census(&self, at: usize) -> Result<(), Mismatch> {
-        let mut stored = 0;
-        let _ = self.core.selected_store(|result| {
-            if [toy::Shape::ID, toy::NondetShape::ID].contains(&result.kind()) {
-                stored += 1;
-            }
-            false
-        });
-        let live = self.world.live_boxes();
-        if u64::try_from(live).expect("a count of boxes fits a u64") == stored {
-            Ok(())
-        } else {
-            Err(Mismatch::Kernel {
-                event: at,
-                live,
-                stored,
-            })
-        }
+        kernel_census::census(
+            at,
+            &kernel_census::boxes_stored(&self.core),
+            &kernel_census::boxes_live(&self.world),
+        )
     }
 
     /// After the fresh checks, whose cores are gone: drops every snapshot

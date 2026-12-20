@@ -17,7 +17,7 @@ use reify_eval::{Engine, SolverPosture};
 use reify_ir::{ExportFormat, GeometryHandleId, GeometryOp};
 use reify_kernel_occt::{OcctKernelHandle, ToleranceAndPcurveCensus};
 use reify_test_support::kernel_doubles::ObservingKernel;
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 /// The boss sits on the plate's top face whether `box` is centred or
 /// corner-anchored, because the two are equally thick.
@@ -64,7 +64,7 @@ fn census(kernel: &OcctKernelHandle, handle: GeometryHandleId) -> ToleranceAndPc
 /// Build `SOURCE` through the real realization path, reading every boolean's
 /// operands as it returns.
 fn build_observing_boolean_operands() -> Observed {
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
     let compile_errors = errors_only(&compiled);
     assert!(
         compile_errors.is_empty(),

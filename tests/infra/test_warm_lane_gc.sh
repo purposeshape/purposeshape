@@ -246,17 +246,27 @@ make_task_lane() {
     touch "$worktrees/$name/target/DIVERGENT_MARKER"
 }
 
-# _seed_stub_body — printed to stdout; redirect into a seed-script stub file.
-# The stub for any block whose seed should succeed and thin: it logs its argv to
-# $SEED_LOG and removes the lane's divergent marker (simulates the α
-# reflink-reseed's thinning effect). gc calls the seed as
-# `<seed> <gen> <lane_dir> --fresh-checkout …`, so "$2" is the lane dir — the
-# positional contract every *_seed_stub_body emitter in this file shares.
-_seed_stub_body() {
+# _seed_stub_prologue — printed to stdout: the head every seed stub that logs
+# its argv starts with. gc calls the seed as
+# `<seed> <gen> <lane_dir> --fresh-checkout …`, so "$2" is the lane dir: the
+# seed's positional contract, stated once here. Each *_seed_stub_body emitter
+# prints this prologue, then its own body. A stub that logs a different line
+# (_gen_probe_seed_stub_body) keeps its own head.
+_seed_stub_prologue() {
     cat << 'STUB_EOF'
 #!/usr/bin/env bash
 echo "$*" >> "$SEED_LOG"
 LANE_DIR="$2"
+STUB_EOF
+}
+
+# _seed_stub_body — printed to stdout; redirect into a seed-script stub file.
+# The stub for any block whose seed should succeed and thin: it logs its argv to
+# $SEED_LOG and removes the lane's divergent marker (simulates the reflink
+# reseed's thinning effect).
+_seed_stub_body() {
+    _seed_stub_prologue
+    cat << 'STUB_EOF'
 rm -rf "$LANE_DIR/target/DIVERGENT_MARKER" 2>/dev/null || true
 exit 0
 STUB_EOF
@@ -277,10 +287,8 @@ STUB_EOF
 #   - the poll for READY2 is causal ordering (technique R), not a wall-clock
 #     sleep: the stub returns only once the cwd provably exists.
 _toctou_trigger_seed_stub_body() {
+    _seed_stub_prologue
     cat << 'STUB_EOF'
-#!/usr/bin/env bash
-echo "$*" >> "$SEED_LOG"
-LANE_DIR="$2"
 rm -rf "$LANE_DIR/target/DIVERGENT_MARKER" 2>/dev/null || true
 if [ "${LANE_DIR##*/}" = "_lane-1" ]; then
     ( cd "$TOCTOU_LANE2/target" && touch "$TOCTOU_READY2" && exec sleep 300 ) \
@@ -303,10 +311,8 @@ STUB_EOF
 # a reflink-capable filesystem. No chmod here; S3's _discard_fail_seed_stub_body
 # adds that.
 _post_clone_abort_seed_stub_body() {
+    _seed_stub_prologue
     cat << 'STUB_EOF'
-#!/usr/bin/env bash
-echo "$*" >> "$SEED_LOG"
-LANE_DIR="$2"
 mkdir -p "$LANE_DIR/target"
 touch "$LANE_DIR/target/HAZARD"
 exit 1
@@ -317,10 +323,8 @@ STUB_EOF
 # stub file (Block S4). Removes <lane>/target and exits 1: a refusal that left
 # nothing behind to discard.
 _empty_refusal_seed_stub_body() {
+    _seed_stub_prologue
     cat << 'STUB_EOF'
-#!/usr/bin/env bash
-echo "$*" >> "$SEED_LOG"
-LANE_DIR="$2"
 rm -rf "$LANE_DIR/target"
 exit 1
 STUB_EOF
@@ -360,10 +364,8 @@ STUB_EOF
 #     BEFORE any assertion can abort the suite — `trap cleanup EXIT`'s `rm -rf`
 #     over _TMPDIRS cannot remove a non-writable lane dir either.
 _discard_fail_seed_stub_body() {
+    _seed_stub_prologue
     cat << 'STUB_EOF'
-#!/usr/bin/env bash
-echo "$*" >> "$SEED_LOG"
-LANE_DIR="$2"
 if [ -n "${HAZARD_LANE:-}" ] && [ "$(basename "$LANE_DIR")" != "$HAZARD_LANE" ]; then
     # Control lane: ordinary successful α reseed (thins the divergent marker).
     rm -rf "$LANE_DIR/target/DIVERGENT_MARKER" 2>/dev/null || true
@@ -2543,12 +2545,13 @@ assert "T2e: reset_cold=0 — the lane was left warm, not discarded cold" \
 # that does not exist.
 # Up-front validation still passes: readlink -f tolerates a missing last
 # component. The lane ends cold-but-safe, the same accounting as S4.
-T3_REPO="$T_ROOT/t3-repo"
-T3_WORKTREES="$T_ROOT/t3-worktrees"
-T3_BASE="$T_ROOT/t3-base"
-mkdir -p "$T3_WORKTREES" "$T3_BASE"
-make_repo "$T3_REPO"
-ln -sfn "$T3_BASE/target.gen.1" "$T3_BASE/target"
+make_gc_fixture "$T_ROOT/t3"
+T3_REPO="$T_ROOT/t3/repo"
+T3_WORKTREES="$T_ROOT/t3/worktrees"
+T3_BASE="$T_ROOT/t3/base"
+# The deviation: no gen and no lock, so base/target dangles.
+rm -rf "$T3_BASE/target.gen.1"
+rm -f "$T3_BASE/target.gen.1.lock"
 
 git -C "$T3_REPO" worktree add -q "$T3_WORKTREES/_lane-1"
 mkdir -p "$T3_WORKTREES/_lane-1/target"
@@ -2588,14 +2591,14 @@ assert "T3f: no reader lock file was created for a gen that does not exist" \
 # would not do: a read-only open of a directory succeeds. FD 9 is leaked by a
 # per-command redirect, not an `exec 9>`, which would make this file an offender
 # candidate for test_flock_detached_fork_guard.sh.
-T4_REPO="$T_ROOT/t4-repo"
-T4_WORKTREES="$T_ROOT/t4-worktrees"
-T4_BASE="$T_ROOT/t4-base"
+make_gc_fixture "$T_ROOT/t4"
+T4_REPO="$T_ROOT/t4/repo"
+T4_WORKTREES="$T_ROOT/t4/worktrees"
+T4_BASE="$T_ROOT/t4/base"
 T4_LEAKED_FD9="$T_ROOT/t4-leaked-fd9"
-mkdir -p "$T4_WORKTREES" "$T4_BASE/target.gen.1"
+# The deviation: the gen's lock is a self-referencing symlink.
+rm -f "$T4_BASE/target.gen.1.lock"
 ln -s target.gen.1.lock "$T4_BASE/target.gen.1.lock"
-make_repo "$T4_REPO"
-ln -sfn "$T4_BASE/target.gen.1" "$T4_BASE/target"
 
 git -C "$T4_REPO" worktree add -q "$T4_WORKTREES/_lane-1"
 mkdir -p "$T4_WORKTREES/_lane-1/target"
@@ -2627,12 +2630,12 @@ assert "T4d: the lane is reset cold (reset=1 removed=0 preserved=0, reset_cold=1
 # lock would re-create the lock of a gen refresh had just reaped, leaving an
 # orphan sidecar behind. So a gen with no lock is not pinnable: the seed is not
 # run, the lane is left cold-but-safe, and the lock file is still absent after.
-T5_REPO="$T_ROOT/t5-repo"
-T5_WORKTREES="$T_ROOT/t5-worktrees"
-T5_BASE="$T_ROOT/t5-base"
-mkdir -p "$T5_WORKTREES" "$T5_BASE/target.gen.1"
-make_repo "$T5_REPO"
-ln -sfn "$T5_BASE/target.gen.1" "$T5_BASE/target"
+make_gc_fixture "$T_ROOT/t5"
+T5_REPO="$T_ROOT/t5/repo"
+T5_WORKTREES="$T_ROOT/t5/worktrees"
+T5_BASE="$T_ROOT/t5/base"
+# The deviation: the gen has no reader lock.
+rm -f "$T5_BASE/target.gen.1.lock"
 
 git -C "$T5_REPO" worktree add -q "$T5_WORKTREES/_lane-1"
 mkdir -p "$T5_WORKTREES/_lane-1/target"
@@ -2857,7 +2860,7 @@ W_TMP="$(mktemp -d /tmp/test-gc-w-XXXXXX)"
 _TMPDIRS+=("$W_TMP")
 
 # _every_outcome_seed_stub_body — printed to stdout; redirect into a
-# --seed-script stub file. Same "$2 = lane dir" positional contract as the other
+# --seed-script stub file. It starts with _seed_stub_prologue, like the other
 # stub emitters. Dispatches on the lane's basename:
 #   _lane-ok            certifies (thins the divergent marker, exit 0);
 #   _lane-refuse-target refuses after staging a target/ (S1's shape);
@@ -2865,10 +2868,8 @@ _TMPDIRS+=("$W_TMP")
 #   _lane-refuse-empty  refuses leaving no target/ (S4's shape);
 #   any other lane      exit 0.
 _every_outcome_seed_stub_body() {
+    _seed_stub_prologue
     cat << 'STUB_EOF'
-#!/usr/bin/env bash
-echo "$*" >> "$SEED_LOG"
-LANE_DIR="$2"
 case "${LANE_DIR##*/}" in
     _lane-ok)
         rm -rf "$LANE_DIR/target/DIVERGENT_MARKER" 2>/dev/null || true

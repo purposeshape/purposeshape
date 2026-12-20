@@ -7,8 +7,10 @@ use reify_core::{
 use reify_ir::{CompiledExpr, CompiledFunction, StructuralReason, Value};
 
 use crate::expr::{compile_expr, extract_auto_free};
+use crate::pending_bound_check::PendingBoundCheck;
 use crate::port_path::{Endpoint, EndpointTarget};
 use crate::scope::CompilationScope;
+use crate::scope::sub_facts::SubFacts;
 use crate::trait_bounds::trait_satisfies;
 use crate::types::{
     CompiledConnection, CompiledConstraint, CompiledPort, CompiledTrait, GuardState,
@@ -166,6 +168,11 @@ pub(crate) struct ConnectAccumulator<'a> {
     /// connector type is forward-declared. Drained by the post-pass
     /// `phase_connect_auto_params` (task 4903).
     pub(crate) pending_connect_auto_params: &'a mut Vec<PendingConnectAutoParam>,
+    /// Sink for the deferred constructor check of each non-`auto` connector
+    /// block entry: one `PendingBoundCheck::CtorNamedArg` per entry, drained by
+    /// the post-pass `phase_pending_bound_checks` against the complete template
+    /// registry, so a forward-declared connector type is checked too.
+    pub(crate) pending_bound_checks: &'a mut Vec<PendingBoundCheck>,
 }
 
 /// Read-only context for compiling connections.
@@ -188,6 +195,10 @@ pub(crate) struct ConnectInput<'a> {
     pub(crate) params: &'a [(String, reify_ast::Expr)],
     pub(crate) port_mappings: &'a [(String, String)],
     pub(crate) span: SourceSpan,
+    /// The enclosing `forall` declaration's span when this connection is one
+    /// element of a resolved `forall` elaboration, else `None`. Carried onto
+    /// each queued `PendingBoundCheck::CtorNamedArg` as its dedup window.
+    pub(crate) forall_decl: Option<SourceSpan>,
 }
 
 /// Resolve a connect endpoint to the DECLARED direction of the port it names.
@@ -198,23 +209,21 @@ pub(crate) struct ConnectInput<'a> {
 ///   undefined-port check in `report_undefined_endpoints`.
 /// * `NamedMember` / `ElementMember` with one member — a port on a sub
 ///   (`sub.p`) or on one element of a collection or keyed sub (`vents[0].inlet`,
-///   `vents["intake"].inlet`, the `forall` element). Read from
-///   `scope.sub_port_directions`, which the entity Sub pre-pass populated from
-///   the sub's resolved child template and keys on the SUB name: every element
-///   shares the sub's child template.
+///   `vents["intake"].inlet`, the `forall` element). Read from the sub's
+///   record (`SubFacts::port_direction`), which the entity Sub pre-pass filled
+///   from the sub's resolved child template and keys on the SUB name: every
+///   element shares the sub's child template.
 /// * `Element`, which names no port, and any deeper member path — `None`.
 ///
 /// `None` means "this compile cannot see the port's declaration", NOT "the
 /// direction is Bidi". Callers must decline to check on `None`. Three cases
 /// resolve to `None` today and are left as silent passes deliberately:
-///   * A child structure declared LATER in the module is not yet in
-///     `compiled_templates` when the parent compiles, so the Sub pre-pass never
-///     recorded its ports. Closing this needs a deferred post-pass over the
-///     fully-populated registry, which would either duplicate the direction
-///     match across two phases or move the check to a point where the
-///     `connect_compat_*` literal is already baked and hashed. Deferred to
-///     #7374; `compile_connect_dotted_child_declared_later_unchecked` pins
-///     today's behaviour so the order-dependence cannot change unobserved.
+///   * A sub whose child was not compiled when the parent was, so the Sub
+///     pre-pass never recorded its ports: a target that is not a template, or
+///     one that shares a read cycle with the parent and is declared after it.
+///     Any other child declared later is compiled first
+///     (`compile_builder/pass_schedule.rs`), and
+///     `compile_connect_dotted_child_declared_later_is_checked` pins that.
 ///   * A dotted endpoint naming a NON-port member (measured: `connect e1.w ->
 ///     e2.w` where `w` is a param) compiles clean today. Diagnosing it is a
 ///     separate question about what a connect endpoint may legally denote, and
@@ -226,7 +235,7 @@ pub(crate) struct ConnectInput<'a> {
 ///     same sub NAME, so the pre-pass folds the arms to their intersection and
 ///     drops the contested port rather than answering with whichever arm
 ///     happened to compile last — see `cluster_port_directions` in
-///     `entity.rs`. Arms that AGREE resolve normally and are checked.
+///     `scope/sub_facts.rs`. Arms that AGREE resolve normally and are checked.
 fn endpoint_direction(
     ctx: &ConnectContext,
     endpoint: &Endpoint,
@@ -238,7 +247,7 @@ fn endpoint_direction(
             let [port] = members.as_slice() else {
                 return None;
             };
-            ctx.scope.sub_port_directions.get(sub)?.get(port).copied()
+            ctx.scope.sub_facts(sub)?.port_direction(port)
         }
         EndpointTarget::Element => None,
     }
@@ -251,9 +260,9 @@ fn endpoint_direction(
 /// * A member hung off a root that is not declared (see `names_declared_root`):
 ///   `ghost.outlet`, `ghost[0].outlet`, or `s.end` where `s` is a `let`.
 /// * A member below a declared sub or a sub's element that the sub's resolved
-///   child does not declare (#7880). A sub with no `sub_declared_member_names`
-///   entry is NOT a finding — per that map's absence contract its child is not
-///   resolvable here, so the endpoint is left unchecked. A member of an own
+///   child does not declare (#7880). A sub with no declared member names
+///   (`SubFacts::declared_member_names` is `None`) is NOT a finding — its child
+///   is not resolvable here, so the endpoint is left unchecked. A member of an own
 ///   port (`p.d`) is left unchecked too.
 fn names_undefined_port(ctx: &ConnectContext, endpoint: &Endpoint) -> bool {
     match endpoint.target() {
@@ -271,13 +280,12 @@ fn names_undefined_port(ctx: &ConnectContext, endpoint: &Endpoint) -> bool {
 /// Whether `root` is declared on this entity: any sub, or, when
 /// `may_be_own_port`, one of the entity's own ports.
 ///
-/// Reads the entity pre-pass sets (`sub_component_types`, `port_names`), which
+/// Reads what the entity pre-pass records (sub records, `port_names`), which
 /// cover the whole entity before any connect compiles, so a sub whose child is
-/// declared later in the module (#7374), a trait-typed sub and a match-arm
-/// cluster are all declared, whatever their resolution.
+/// unresolved here, a trait-typed sub and a match-arm cluster are all
+/// declared, whatever their resolution.
 fn names_declared_root(ctx: &ConnectContext, root: &str, may_be_own_port: bool) -> bool {
-    ctx.scope.sub_component_types.contains_key(root)
-        || (may_be_own_port && ctx.scope.port_names.contains(root))
+    ctx.scope.sub_facts(root).is_some() || (may_be_own_port && ctx.scope.port_names.contains(root))
 }
 
 /// Whether `sub`'s resolved child declares no member named by a one-member
@@ -287,8 +295,8 @@ fn names_undeclared_member(ctx: &ConnectContext, sub: &str, members: &[String]) 
         return false;
     };
     ctx.scope
-        .sub_declared_member_names
-        .get(sub)
+        .sub_facts(sub)
+        .and_then(SubFacts::declared_member_names)
         .is_some_and(|declared| !declared.contains(member))
 }
 
@@ -414,9 +422,11 @@ fn denotes_one_occurrence(
 ///   that does not exist;
 /// * a bare collection name, which `chain_hops` has already refused — checked
 ///   again here so this function never infers for one on its own;
-/// * a `sub_port_directions` MISS — per that map's absence contract "not
-///   resolvable at this point in the compile", covering a typo and a child
-///   declared later in the module (#7374), where the silent pass is deliberate.
+/// * a sub with no port facts (`SubFacts::port_directions` is `None`) — "not
+///   resolvable at this point in the compile", covering a typo and a target
+///   that shares a read cycle with the structure and is declared after it
+///   (`compile_builder/pass_schedule.rs`), where
+///   the silent pass is deliberate.
 ///
 /// Usability is TIERED, not a union: a port declared in `needed` wins
 /// outright, and only when the sub declares none does a `bidi` port — which
@@ -446,7 +456,7 @@ fn resolve_chain_endpoint(
         Some(ChainElementSub::Indexed(sub)) if names_many_occurrences(ctx, sub) => sub,
         _ => return Some(elem.clone()),
     };
-    let Some(child_ports) = ctx.scope.sub_port_directions.get(sub) else {
+    let Some(child_ports) = ctx.scope.sub_facts(sub).and_then(SubFacts::port_directions) else {
         return Some(elem.clone());
     };
     let declared_in = |wanted: reify_core::PortDirection| -> Vec<&str> {
@@ -813,16 +823,27 @@ pub(crate) fn compile_connection(
         // Filter out `auto`/`auto(free)` params — those become scoped Auto cells
         // in the parent's value_cells (loop below); the Undef literal they would
         // otherwise compile to must not be the arg-map source of truth.
-        let compiled_args: Vec<(String, CompiledExpr)> = params
-            .iter()
-            .filter(|(_, expr)| extract_auto_free(expr).is_none())
-            .map(|(name, expr)| {
-                (
-                    name.clone(),
-                    compile_expr(expr, ctx.scope, ctx.enum_defs, ctx.functions, diagnostics),
-                )
-            })
-            .collect();
+        //
+        // Each remaining entry is a named constructor argument of `conn_type`:
+        // queue its deferred name-then-type check in the same pass, anchored at
+        // the entry's value (task 8125). An `auto` entry is name-checked by its
+        // own `connect` diagnostic below, so it is never queued here.
+        let mut compiled_args: Vec<(String, CompiledExpr)> = Vec::new();
+        for (name, expr) in params {
+            if extract_auto_free(expr).is_some() {
+                continue;
+            }
+            let compiled = compile_expr(expr, ctx.scope, ctx.enum_defs, ctx.functions, diagnostics);
+            acc.pending_bound_checks
+                .push(PendingBoundCheck::CtorNamedArg {
+                    target_name: conn_type.to_string(),
+                    arg_name: name.clone(),
+                    compiled_arg: compiled.clone(),
+                    span: expr.span,
+                    forall_decl: input.forall_decl,
+                });
+            compiled_args.push((name.clone(), compiled));
+        }
 
         // Connect-param auto bindings (task 3810/ε step-6):
         // For each `(name, expr)` in `params` where the value is `auto`/`auto(free)`,

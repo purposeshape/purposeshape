@@ -31,7 +31,7 @@
 
 use reify_core::{Type, ValueCellId};
 use reify_ir::Value;
-use reify_test_support::{collect_errors, compile_source_with_stdlib, make_simple_engine};
+use reify_test_support::{collect_errors, bootstrap_compile_source_with_stdlib, make_simple_engine};
 
 /// The structure declared by the fixture; also the `ValueCellId` entity name.
 const ENTITY: &str = "JacobianColumnMembers";
@@ -104,7 +104,7 @@ fn assert_vec3_close(actual: &Value, expected: [f64; 3], label: &str) {
 #[test]
 fn jacobian_column_members_compile_and_evaluate() {
     let source = fixture_source();
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
 
     // (1) Compiles clean. Pre-task this failed with
     // "structure 'Twist' has no member 'angular'" / "... 'linear'".

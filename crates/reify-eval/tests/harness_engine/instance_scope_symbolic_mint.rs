@@ -15,7 +15,7 @@ use reify_eval::{
     CancellationHandle, ComputeFn, ComputeOutcome, Engine, EvalResult, RealizationReadHandle,
 };
 use reify_ir::{OpaqueState, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Trampoline returning a fixed sentinel (777) that can never be confused with
 /// the `.ri` body literal (42).
@@ -38,7 +38,7 @@ fn const777_fn(
 /// Compile `source` with the stdlib and `eval` it with `target` bound to the
 /// 777 trampoline.
 fn eval_with_const777(source: &str, target: &'static str) -> EvalResult {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     engine.register_compute_fn(target, const777_fn as ComputeFn);
     engine.eval(&compiled)
@@ -256,7 +256,7 @@ fn phase15_scratch_overlay_carries_the_minted_selector_into_a_nested_sub_arg() {
             sub mid = Mid6()
         }
     "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let result = make_simple_engine().eval(&compiled);
 
     let committed = cell(&result, "Top6.mid", "s");
@@ -393,23 +393,23 @@ fn phase1_scratch_let_mints_so_a_param_default_reading_a_selector_let_reuses() {
 }
 
 /// `source` with `template_param` set to `edited`, evaluated two ways on
-/// engines from `make_engine`: WARM (`eval`, then `edit_param`) and COLD
+/// engines from `bootstrap_make_engine`: WARM (`eval`, then `edit_param`) and COLD
 /// (`set_param_and_invalidate`, then `eval`). Returns the warm engine's
 /// pre-edit eval, its `edit_param` result, and the cold eval.
 fn warm_edit_and_cold_eval(
-    make_engine: fn() -> Engine,
+    bootstrap_make_engine: fn() -> Engine,
     source: &str,
     template_param: &ValueCellId,
     edited: Value,
 ) -> (EvalResult, EvalResult, EvalResult) {
-    let compiled = parse_and_compile_with_stdlib(source);
-    let mut warm = make_engine();
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
+    let mut warm = bootstrap_make_engine();
     let before = warm.eval(&compiled);
     let after_edit = warm
         .edit_param(template_param.clone(), edited.clone())
         .unwrap_or_else(|e| panic!("edit_param({template_param}) must succeed after eval: {e:?}"));
 
-    let mut cold = make_engine();
+    let mut cold = bootstrap_make_engine();
     cold.set_param_and_invalidate(template_param, edited);
     let cold = cold.eval(&compiled);
     (before, after_edit, cold)
@@ -609,9 +609,9 @@ fn edit_source_growing_a_collection_mints_every_slot_like_a_cold_eval() {
         grown_source, BOLT_RACK,
         "premise: the source edit must change the count default"
     );
-    let grown = parse_and_compile_with_stdlib(&grown_source);
+    let grown = bootstrap_parse_and_compile_with_stdlib(&grown_source);
     let mut warm = make_simple_engine();
-    let before = warm.eval(&parse_and_compile_with_stdlib(BOLT_RACK));
+    let before = warm.eval(&bootstrap_parse_and_compile_with_stdlib(BOLT_RACK));
     let after_edit = warm
         .edit_source(&grown)
         .unwrap_or_else(|e| panic!("edit_source must succeed after eval: {e:?}"));
@@ -648,9 +648,9 @@ fn edit_source_changing_a_template_default_mints_an_override_free_instance_like_
         edited_source, source,
         "premise: the source edit must change the len default"
     );
-    let edited = parse_and_compile_with_stdlib(&edited_source);
+    let edited = bootstrap_parse_and_compile_with_stdlib(&edited_source);
     let mut warm = make_simple_engine();
-    let before = warm.eval(&parse_and_compile_with_stdlib(source));
+    let before = warm.eval(&bootstrap_parse_and_compile_with_stdlib(source));
     let after_edit = warm
         .edit_source(&edited)
         .unwrap_or_else(|e| panic!("edit_source must succeed after eval: {e:?}"));
@@ -687,9 +687,9 @@ fn edit_source_adding_a_selector_over_a_new_geometry_let_settles_the_instance_li
         edited_source, source,
         "premise: the source edit must add the geometry and selector lets"
     );
-    let edited = parse_and_compile_with_stdlib(&edited_source);
+    let edited = bootstrap_parse_and_compile_with_stdlib(&edited_source);
     let mut warm = make_simple_engine();
-    warm.eval(&parse_and_compile_with_stdlib(source));
+    warm.eval(&bootstrap_parse_and_compile_with_stdlib(source));
     let after_edit = warm
         .edit_source(&edited)
         .unwrap_or_else(|e| panic!("edit_source must succeed after eval: {e:?}"));
@@ -745,9 +745,9 @@ fn edit_source_changing_a_template_default_carries_the_instance_mint_into_outer_
         edited_source, source,
         "premise: the source edit must change the len default"
     );
-    let edited = parse_and_compile_with_stdlib(&edited_source);
+    let edited = bootstrap_parse_and_compile_with_stdlib(&edited_source);
     let mut warm = make_simple_engine();
-    let before = warm.eval(&parse_and_compile_with_stdlib(source));
+    let before = warm.eval(&bootstrap_parse_and_compile_with_stdlib(source));
     let after_edit = warm
         .edit_source(&edited)
         .unwrap_or_else(|e| panic!("edit_source must succeed after eval: {e:?}"));
@@ -836,9 +836,9 @@ fn edit_source_growing_a_collection_mints_cells_declared_before_their_reads_like
         grown_source, DECL_ORDER_RACK,
         "premise: the source edit must change the count default"
     );
-    let grown = parse_and_compile_with_stdlib(&grown_source);
+    let grown = bootstrap_parse_and_compile_with_stdlib(&grown_source);
     let mut warm = make_simple_engine();
-    let before = warm.eval(&parse_and_compile_with_stdlib(DECL_ORDER_RACK));
+    let before = warm.eval(&bootstrap_parse_and_compile_with_stdlib(DECL_ORDER_RACK));
     let after_edit = warm
         .edit_source(&grown)
         .unwrap_or_else(|e| panic!("edit_source must succeed after eval: {e:?}"));
@@ -899,7 +899,7 @@ fn edit_param_growing_a_collection_mints_a_body_over_a_guarded_geometry_let_like
 /// Which of the two links the edit mints from is left to a follow-up.
 #[test]
 fn edit_param_over_a_solid_param_with_a_guarded_same_name_override_does_not_panic() {
-    let compiled = parse_and_compile_with_stdlib(
+    let compiled = bootstrap_parse_and_compile_with_stdlib(
         r#"
         structure T {
             param size : Length = 10mm
@@ -1009,9 +1009,9 @@ fn edit_source_resolution_reseed_mints_an_override_free_instance_like_a_cold_eva
         edited_source, source,
         "premise: the source edit must change the constraint"
     );
-    let edited = parse_and_compile_with_stdlib(&edited_source);
+    let edited = bootstrap_parse_and_compile_with_stdlib(&edited_source);
     let mut warm = solver_engine();
-    let before = warm.eval(&parse_and_compile_with_stdlib(source));
+    let before = warm.eval(&bootstrap_parse_and_compile_with_stdlib(source));
     let after_edit = warm
         .edit_source(&edited)
         .unwrap_or_else(|e| panic!("edit_source must succeed after eval: {e:?}"));

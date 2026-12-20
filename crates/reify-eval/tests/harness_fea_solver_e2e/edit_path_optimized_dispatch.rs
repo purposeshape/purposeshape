@@ -78,7 +78,7 @@ use crate::fea_design_loop_support::fea_loop_engine;
 use reify_core::{Severity, ValueCellId};
 use reify_eval::{CancellationHandle, ComputeFn, ComputeOutcome, Engine, RealizationReadHandle};
 use reify_ir::{OpaqueState, Value};
-use reify_test_support::{collect_errors, compile_source_with_stdlib, mm, scalar_si};
+use reify_test_support::{collect_errors, bootstrap_compile_source_with_stdlib, mm, scalar_si};
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Edit-path coverage (task #5025) — see the module doc's "Edit-path coverage"
@@ -169,7 +169,7 @@ fn compile_edit_path_sources() -> (
     reify_compiler::CompiledModule,
     reify_compiler::CompiledModule,
 ) {
-    let before = compile_source_with_stdlib(&edit_path_source(""));
+    let before = bootstrap_compile_source_with_stdlib(&edit_path_source(""));
     let before_errors = collect_errors(&before.diagnostics);
     assert!(
         before_errors.is_empty(),
@@ -177,7 +177,7 @@ fn compile_edit_path_sources() -> (
         before_errors
     );
 
-    let after = compile_source_with_stdlib(&edit_path_source(EDIT_PATH_THICKNESS_TAIL));
+    let after = bootstrap_compile_source_with_stdlib(&edit_path_source(EDIT_PATH_THICKNESS_TAIL));
     let after_errors = collect_errors(&after.diagnostics);
     assert!(
         after_errors.is_empty(),

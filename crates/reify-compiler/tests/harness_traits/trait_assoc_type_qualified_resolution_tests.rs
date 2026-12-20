@@ -12,7 +12,7 @@
 
 use reify_core::{DiagnosticCode, Type};
 use reify_test_support::examples_corpus::examples_dir;
-use reify_test_support::{compile_source, compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source, bootstrap_compile_source_with_stdlib, errors_only};
 
 // ─── Step-3 RED: bare-unique qualified access ─────────────────────────────────
 
@@ -35,7 +35,7 @@ structure def UseBeam {
     param m : Beam::Material
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -101,7 +101,7 @@ structure def UseBeam {
     param m : Beam::Material
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     // Achievability premise: Beam compiles clean — two same-name *required* assoc
@@ -163,7 +163,7 @@ structure def UseBeam {
     param m2 : Beam::(HasSkin::Material)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -230,7 +230,7 @@ structure def UseBeam {
     param m : Beam::Bogus
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -262,7 +262,7 @@ structure def UseBeam {
     param m : Beam::(HasSkin::Material)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -304,7 +304,7 @@ structure def UseBeam {
     param m : Beam::(HasOther::Material)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -337,7 +337,7 @@ structure def UseT<T> {
     param m : T::Material
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     // After δ: no rejection diagnostic — type-param base is legitimately symbolic.
@@ -390,7 +390,7 @@ fn example_file_qualified_assoc_compiles_and_resolves() {
     let source = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
 
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -455,7 +455,7 @@ structure def UseBeam {
     param m : Beam::Material
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     // Producer root cause: Beam fails to bind the required associated type. This

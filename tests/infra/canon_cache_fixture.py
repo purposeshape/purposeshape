@@ -46,9 +46,11 @@ from verify_events_lib import read_events  # noqa: E402
 #   mute           binds and reads each command line but never answers; holds
 #                  every connection open, and exits once a client that sent
 #                  `stop` hangs up
-# Otherwise it is a client: --show-stats prints the server's stats in sccache
-# 0.14's JSON shape, --stop-server stops the server and waits for it to go, and
-# finding no listener is logged as `autostart`.
+# Every binding server keeps <SCCACHE_SERVER_UDS>.lock, as the pinned sccache
+# 0.21.0 does; exit and silent never bind, so they leave none.
+# Otherwise it is a client: --show-stats prints the server's stats in sccache's
+# stats JSON shape (the same in 0.14 and 0.21.0), --stop-server stops the server
+# and waits for it to go, and finding no listener is logged as `autostart`.
 FAKE_SCCACHE = r"""#!/usr/bin/python3 -I
 import fcntl
 import json
@@ -140,8 +142,12 @@ def serve():
         sys.stderr.write(READ_ONLY)
         sys.stderr.flush()
     path = os.environ["SCCACHE_SERVER_UDS"]
+    lock = os.open(path + ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    os.fchmod(lock, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
     listener = socket.socket(socket.AF_UNIX)
     listener.bind(path)
+    os.close(lock)
     listener.listen(8)
     if behaviour == "mute":
         held = []
@@ -234,6 +240,18 @@ def process_gone(pid):
             return stat.read().rsplit(")", 1)[1].split()[0] == "X"
     except (FileNotFoundError, ProcessLookupError):
         return True
+
+
+HANG_GUARD = 60.0
+
+
+def wait_until(test, predicate, what):
+    """Poll until predicate holds; past HANG_GUARD fail naming what never happened (a hang guard, not a bound)."""
+    deadline = time.monotonic() + HANG_GUARD
+    while not predicate():
+        if time.monotonic() > deadline:
+            test.fail(f"{what}: not within the {HANG_GUARD:.0f}s hang guard")
+        time.sleep(0.02)
 
 
 # Opens a shared session on the fake sccache (argv: scripts dir, fake dir, build

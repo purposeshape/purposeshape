@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn op_env_eval_carries_the_symbolic_selector_ctor_below_a_list_literal() {
-        let module = reify_test_support::compile_source(
+        let module = reify_test_support::bootstrap_compile_source(
             r#"structure W {
     let body = box(2mm, 2mm, 2mm)
     let s = [faces(body)]
@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn op_env_eval_carries_the_user_functions() {
-        let module = reify_test_support::compile_source(
+        let module = reify_test_support::bootstrap_compile_source(
             r#"fn twice(x: Length) -> Length { x * 2 }
 
 structure W {
@@ -192,7 +192,7 @@ structure W {
 
     #[test]
     fn op_env_eval_asks_the_attached_realized_world() {
-        let module = reify_test_support::compile_source(
+        let module = reify_test_support::bootstrap_compile_source(
             r#"structure W {
     let body = cylinder(2mm, 5mm)
     let a = body.axis
@@ -220,7 +220,7 @@ structure W {
 
     #[test]
     fn op_env_eval_records_why_a_datum_without_a_world_is_undef() {
-        let module = reify_test_support::compile_source(
+        let module = reify_test_support::bootstrap_compile_source(
             r#"structure W {
     let body = cylinder(2mm, 5mm)
     let a = body.axis

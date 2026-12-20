@@ -85,7 +85,7 @@ use reify_ir::GeometryError;
 /// message it lands in flows on into logs and the GUI, where an unbounded
 /// tail is a cost paid by every reader.
 ///
-/// `pub` (like [`crate::mesh_size_scope`]'s defaults, and for the same
+/// `pub` (like [`crate::option_scope`]'s defaults, and for the same
 /// reason) so this crate's `tests/` binaries — separate compilation units —
 /// can assert against the cap rather than re-declaring a literal that could
 /// drift away from the value this module actually applies.
@@ -156,11 +156,11 @@ pub fn annotated(err: GeometryError, lines: &[String]) -> GeometryError {
 /// drops — which forces the stop to land *before* the lock is released.
 ///
 /// The witness is [`crate::init::GmshGuard`], not the weaker
-/// `&MutexGuard<'_, ()>` that [`crate::mesh_size_scope::MeshSizeScope`]
+/// `&MutexGuard<'_, ()>` that [`crate::option_scope::OptionScope`]
 /// still takes. `GmshGuard`'s own doc calls that weak form "exactly the
 /// witness this type was introduced to stop handing out, so the one site that
-/// still needs it names it", and names `MeshSizeScope` as that one site — so
-/// reaching for `GmshGuard::size_scope_witness` here would falsify it. The
+/// still needs it names it", and names `OptionScope` as that one site — so
+/// reaching for `GmshGuard::option_scope_witness` here would falsify it. The
 /// strong witness is the honest one anyway: a `GmshGuard` proves libgmsh was
 /// alive when the lock was taken, and a capture is a read of a buffer that
 /// lives inside the library.
@@ -171,13 +171,16 @@ pub fn annotated(err: GeometryError, lines: &[String]) -> GeometryError {
 /// live `LogCapture`s under one lock hold would not nest: the inner one's
 /// `drop` stops the outer one's capture and drains the buffer out from under
 /// it, leaving the outer `annotate` with nothing. Arm at most one per lock
-/// hold. Each of the crate's four meshers keeps to that by arming exactly one
+/// hold. Each of the crate's meshers keeps to that by arming exactly one
 /// per entry point:
 /// [`crate::kernel_real::GmshKernel::mesh_to_volume`],
 /// `refine_volume::refine_volume_with_size_field`,
-/// `mesh_boundary::mesh_surface_to_volume_with_attribution` and
-/// `mesh_profile_2d::mesh_plane_2d`. None of their seams spans the one call
-/// that recycles libgmsh, which annotates its own failure instead.
+/// `mesh_boundary::mesh_surface_to_volume_with_attribution`,
+/// `mesh_profile_2d::mesh_plane_2d` and
+/// [`crate::run_mesh::run_mesh_topological`]. The one call that recycles
+/// libgmsh annotates its own failure; only `run_mesh_topological`'s seam spans
+/// it, and that caller passes the failure on unannotated, so its captured
+/// lines land once.
 pub struct LogCapture<'g>(std::marker::PhantomData<&'g crate::init::GmshGuard>);
 
 impl<'g> LogCapture<'g> {
@@ -208,7 +211,7 @@ impl<'g> LogCapture<'g> {
 
 impl Drop for LogCapture<'_> {
     fn drop(&mut self) {
-        // Best-effort, like `MeshSizeScope::drop`: a failure here cannot
+        // Best-effort, like `OptionScope::drop`: a failure here cannot
         // be reported from `drop` and must not mask the real result.
         let _ = crate::ffi::logger_stop();
     }

@@ -15,7 +15,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::{Diagnostic, ModulePath, Severity, ValueCellId};
 use reify_ir::{Satisfaction, Value};
 use reify_test_support::{
-    check_source_with_stdlib as check_source, make_simple_engine, parse_and_compile_with_stdlib,
+    bootstrap_check_source_with_stdlib as bootstrap_check_source, make_simple_engine, bootstrap_parse_and_compile_with_stdlib,
 };
 
 /// Absolute path to the example file.
@@ -40,7 +40,7 @@ fn source() -> &'static str {
 /// Returns a `&'static CompiledModule` — no clone on each call.
 fn compiled() -> &'static CompiledModule {
     static C: std::sync::OnceLock<CompiledModule> = std::sync::OnceLock::new();
-    C.get_or_init(|| parse_and_compile_with_stdlib(source()))
+    C.get_or_init(|| bootstrap_parse_and_compile_with_stdlib(source()))
 }
 
 /// Eval the canonical source with SimpleConstraintChecker, caching the result.
@@ -1096,7 +1096,7 @@ fn violated_constraint_detected() {
         "replace target drifted — 'constraint height < 2000mm' not found; update the test"
     );
 
-    let check_result = check_source(&violating);
+    let check_result = bootstrap_check_source(&violating);
 
     // Total count still >=40 (no short-circuit on violation)
     assert!(

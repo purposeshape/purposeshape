@@ -42,7 +42,7 @@ pub const CTOR_CONFORMANCE_CODES: &[DiagnosticCode] = &[
 /// Filtering to this set is what keeps a probe's "exactly N diagnostics" count
 /// from being polluted by an unrelated diagnostic — an incidental `W_*`
 /// warning, a downstream note. A module compiled through
-/// `compile_source_with_stdlib` carries the diagnostics of the probe source AND
+/// `bootstrap_compile_source_with_stdlib` carries the diagnostics of the probe source AND
 /// of the whole stdlib prelude, so without the narrowing a future stdlib
 /// diagnostic flips unrelated pins red.
 ///
@@ -76,7 +76,7 @@ pub const CTOR_DIAGNOSTIC_ARG_PREFIX: &str = "argument '";
 /// Matches the QUOTED label (`argument 'beta'`), NEVER a bare
 /// `contains(param)`. Two independent reasons, both load-bearing:
 ///
-///   - a module compiled through `compile_source_with_stdlib` carries the whole
+///   - a module compiled through `bootstrap_compile_source_with_stdlib` carries the whole
 ///     stdlib prelude's diagnostics too, so an unquoted match also catches any
 ///     prelude message that merely contains the word;
 ///   - the bare form matches the substring inside ordinary English words —

@@ -35,7 +35,8 @@ use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
 use reify_test_support::{
-    collect_value_ref_members, compile_source_with_stdlib, ctor_diagnostic_names_arg, errors_only,
+    collect_value_ref_members, bootstrap_compile_source_with_stdlib, ctor_diagnostic_names_arg, errors_only,
+    get_let_expr_in, get_let_expr_in_template, get_value_cell_in_template,
     is_ctor_conformance_code,
 };
 
@@ -103,20 +104,6 @@ fn param_cells(template: &TopologyTemplate) -> Vec<&ValueCellDecl> {
         .iter()
         .filter(|vc| matches!(vc.kind, ValueCellKind::Param))
         .collect()
-}
-
-/// Look up the named param cell on `template` and return its `default_expr`.
-/// Panics with a clear message if the cell or its default is missing.
-#[allow(dead_code)]
-fn require_default<'a>(template: &'a TopologyTemplate, member: &str) -> &'a CompiledExpr {
-    let cell = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("{}.{} missing", template.name, member));
-    cell.default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("{}.{} missing default_expr", template.name, member))
 }
 
 /// The two `RayleighDamping` params task #6093 retyped, in declaration order.
@@ -386,7 +373,7 @@ fn rayleigh_damping_param_shape() {
 /// which gates at ANY severity.
 #[test]
 fn corpus_rayleigh_ctor_args_lower_to_dimensioned_literals() {
-    let module = compile_source_with_stdlib(include_str!(
+    let module = bootstrap_compile_source_with_stdlib(include_str!(
         "../../../../examples/modal/transient_step_response.ri"
     ));
     let errors = errors_only(&module);
@@ -397,17 +384,7 @@ fn corpus_rayleigh_ctor_args_lower_to_dimensioned_literals() {
         errors
     );
 
-    let template = module
-        .templates
-        .iter()
-        .find(|t| t.name == "CantileverStepResponse")
-        .expect("CantileverStepResponse template should be compiled");
-    let opts_expr = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == "opts")
-        .and_then(|vc| vc.default_expr.as_ref())
-        .expect("the `opts` let cell should carry its ModalOptions ctor");
+    let opts_expr = get_let_expr_in(&module, "CantileverStepResponse", "opts");
     let CompiledExprKind::StructureInstanceCtor { ordered_args, .. } = &opts_expr.kind else {
         panic!("`opts` should lower to a StructureInstanceCtor, got {:?}", opts_expr.kind);
     };
@@ -495,7 +472,7 @@ structure DampingFieldReadProbe {
     let alpha_plus_freq = damping.alpha + 1.0Hz
 }
 "#;
-    let module = compile_source_with_stdlib(dimensioned);
+    let module = bootstrap_compile_source_with_stdlib(dimensioned);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -516,7 +493,7 @@ structure DampingFieldBareProbe {
     let beta_plus_bare = damping.beta + 1.0
 }
 "#;
-    let bare_module = compile_source_with_stdlib(bare);
+    let bare_module = bootstrap_compile_source_with_stdlib(bare);
     let bare_errors = errors_only(&bare_module);
     // Filtered on `DiagnosticCode` IDENTITY, not on the message prose:
     // `DimensionMismatch` is minted with Add/Sub-specific semantics
@@ -557,7 +534,7 @@ structure DampingFieldBareProbe {
 /// that misdirects at RayleighDamping.
 #[test]
 fn bare_real_rayleigh_ctor_arg_emits_arg_type_mismatch() {
-    let bare = compile_source_with_stdlib(
+    let bare = bootstrap_compile_source_with_stdlib(
         r#"
 structure BareCtorArgProbe {
     let damping = RayleighDamping(alpha: 0.0, beta: 0.0003)
@@ -592,7 +569,7 @@ structure BareCtorArgProbe {
     // The migrated corpus form is the silent one — otherwise
     // `examples_smoke::no_example_emits_ctor_field_conformance_diagnostics`
     // (which gates at ANY severity) would be red on the whole modal corpus.
-    let migrated = compile_source_with_stdlib(
+    let migrated = bootstrap_compile_source_with_stdlib(
         r#"
 structure MigratedCtorArgProbe {
     let damping = RayleighDamping(alpha: 0.0Hz, beta: 0.0003s)
@@ -633,7 +610,7 @@ structure MigratedCtorArgProbe {
 /// Judged through [`judges_rayleigh_ctor_arg`], for the reasons recorded there.
 #[test]
 fn swapped_rayleigh_ctor_unit_dimensions_emit_arg_type_mismatch() {
-    let swapped = compile_source_with_stdlib(
+    let swapped = bootstrap_compile_source_with_stdlib(
         r#"
 structure SwappedCtorArgProbe {
     let damping = RayleighDamping(alpha: 0.0003s, beta: 0.0Hz)
@@ -1028,7 +1005,7 @@ fn modal_options_param_defaults_match_spec() {
     let template = find_structure("ModalOptions");
 
     // n_modes = 10
-    let n_modes_default = require_default(template, "n_modes");
+    let n_modes_default = get_let_expr_in_template(template, "n_modes");
     match &n_modes_default.kind {
         CompiledExprKind::Literal(Value::Int(v)) => {
             assert_eq!(*v, 10, "n_modes default should be 10, got: {}", v)
@@ -1040,7 +1017,7 @@ fn modal_options_param_defaults_match_spec() {
     }
 
     // shift_frequency = 0Hz (strict equality on the SI magnitude AND dimension)
-    let shift_default = require_default(template, "shift_frequency");
+    let shift_default = get_let_expr_in_template(template, "shift_frequency");
     match &shift_default.kind {
         CompiledExprKind::Literal(Value::Scalar {
             si_value,
@@ -1064,7 +1041,7 @@ fn modal_options_param_defaults_match_spec() {
 
     // tol = 0.000000001 (= 1e-9 in decimal; strict-equality discipline per
     // solver_buckling.ri:62-64 decimal-encoding note)
-    let tol_default = require_default(template, "tol");
+    let tol_default = get_let_expr_in_template(template, "tol");
     match &tol_default.kind {
         CompiledExprKind::Literal(Value::Real(v)) => assert_eq!(
             *v, 0.000000001,
@@ -1078,7 +1055,7 @@ fn modal_options_param_defaults_match_spec() {
     }
 
     // max_iters = 200 (NOT 1000 — PRD §4.3 specifies 200 for modal)
-    let max_iters_default = require_default(template, "max_iters");
+    let max_iters_default = get_let_expr_in_template(template, "max_iters");
     match &max_iters_default.kind {
         CompiledExprKind::Literal(Value::Int(v)) => {
             assert_eq!(*v, 200, "max_iters default should be 200, got: {}", v)
@@ -1092,11 +1069,7 @@ fn modal_options_param_defaults_match_spec() {
     // boundary_conditions / damping / reference_direction are required at
     // construction — no canonical default (plan design-decision-5).
     for member in ["boundary_conditions", "damping", "reference_direction"] {
-        let cell = template
-            .value_cells
-            .iter()
-            .find(|vc| vc.id.member == member)
-            .unwrap_or_else(|| panic!("ModalOptions.{} missing", member));
+        let cell = get_value_cell_in_template(template, member);
         assert!(
             cell.default_expr.is_none(),
             "ModalOptions.{} should have NO default_expr (required at \
@@ -1214,7 +1187,7 @@ fn modal_options_constrains_positivity_invariants() {
 /// Compile one structure holding a FULL `ModalOptions` ctor whose shift arg is
 /// `shift_arg` (label and value, e.g. `"shift_frequency: 100Hz"`).
 fn compile_modal_options_with_shift(shift_arg: &str) -> CompiledModule {
-    compile_source_with_stdlib(&format!(
+    bootstrap_compile_source_with_stdlib(&format!(
         r#"
 structure ShiftFrequencyCtorProbe {{
     let beam = box(1000mm, 100mm, 100mm)
@@ -1574,7 +1547,7 @@ fn harmonic_force_struct_has_correct_param_shape() {
         );
     }
     // phase = 0deg — must have a default that is a zero Angle literal
-    let phase_default = require_default(template, "phase");
+    let phase_default = get_let_expr_in_template(template, "phase");
     match &phase_default.kind {
         CompiledExprKind::Literal(Value::Scalar {
             si_value,
@@ -2176,7 +2149,7 @@ fn modal_options_element_order_resolves_to_shared_stdlib_enum() {
 
     // ── (b) ModalOptions.element_order default == Literal(Value::Enum{ElementOrder, P1}) ──
     let modal_options = find_structure("ModalOptions");
-    let element_order_default = require_default(modal_options, "element_order");
+    let element_order_default = get_let_expr_in_template(modal_options, "element_order");
     match &element_order_default.kind {
         CompiledExprKind::Literal(Value::Enum {
             type_name, variant, ..
@@ -2312,7 +2285,7 @@ structure PartBoundarySmoke {
     let forcing = ForcingTimeHistory(part: Part(), sources: [step])
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -2430,7 +2403,7 @@ structure PartLeniencySmoke {
     let forcing = ForcingTimeHistory(part: "beam", sources: [step])
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     // StructureRef ctor conformance (task 4584) is emitted at
     // CTOR_FIELD_CONFORMANCE_SEVERITY: task 5302 α downgraded that knob to Warning,
     // task 5306 δ flipped it back to Error. Code and count were unchanged by both.
@@ -2470,7 +2443,7 @@ structure PartDefaultSmoke {
     param part : Part = "x"
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     // StructureRef param-default conformance (task 4584) is emitted at
     // CTOR_FIELD_CONFORMANCE_SEVERITY: task 5302 α downgraded that knob to Warning,
     // task 5306 δ flipped it back to Error. Code and count were unchanged by both.
@@ -2515,7 +2488,7 @@ structure PartDefaultValid {
     param part : Part = Part()
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -2544,7 +2517,7 @@ structure ScalarParamDefaults {
     param enabled : Bool = true
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -2591,7 +2564,7 @@ structure StepForceSelectorSmoke {
     )
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -2628,7 +2601,7 @@ structure StepForceRealAtSmoke {
     )
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     // Selector ctor conformance (task 4598) is knob-governed: 5302 α downgraded it
     // Error→Warning, 5306 δ flipped it back.
     let errs = errors_only(&module);
@@ -2670,7 +2643,7 @@ structure StepForceStringAtSmoke {
     )
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     // Selector ctor conformance (task 4598) is knob-governed: 5302 α downgraded it
     // Error→Warning, 5306 δ flipped it back.
     let errs = errors_only(&module);
@@ -2712,7 +2685,7 @@ structure StepForceIntAtSmoke {
     )
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     // Selector ctor conformance (task 4598) is knob-governed: 5302 α downgraded it
     // Error→Warning, 5306 δ flipped it back.
     let errs = errors_only(&module);
@@ -2755,7 +2728,7 @@ structure StepForceValueRefAtSmoke {
     )
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     // Selector ctor conformance (task 4598) is knob-governed: 5302 α downgraded it
     // Error→Warning, 5306 δ flipped it back.
     let errs = errors_only(&module);
@@ -2862,7 +2835,7 @@ fn material_damping_structure_shape() {
     // Asserted structurally (a `StructureInstanceCtor` naming `NoDamping`)
     // rather than by rendering, and with zero supplied args since `NoDamping`
     // is a zero-field marker.
-    let extra_default = require_default(template, "extra");
+    let extra_default = get_let_expr_in_template(template, "extra");
     match &extra_default.kind {
         CompiledExprKind::StructureInstanceCtor {
             type_name,
