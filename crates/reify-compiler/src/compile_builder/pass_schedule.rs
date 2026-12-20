@@ -17,7 +17,12 @@
 //!   deliberate SUPERSET of the templates `compile_entity` looks up: an extra
 //!   read only adds a constraint or merges a read cycle, which keeps source
 //!   order, while a missed one would compile an entity before a template it
-//!   reads that a source-order compile showed it.
+//!   reads that a source-order compile showed it. One shape the superset
+//!   leaves unreached: every entity reads the names of the file's ambient
+//!   defaults, so a local entity a file default names is read back by every
+//!   entity it reads, and it forms one read cycle with its whole read closure.
+//!   A forward sub inside it stays forward-declared, as in a source-order
+//!   compile.
 //! * **Order.** Entities compile in the earliest order by declaration rank in
 //!   which every entity compiles after each local entity it reads, unless the
 //!   two share a read cycle; a read cycle keeps source order. So every local
@@ -29,11 +34,18 @@
 //!   before one declared above it only when it does not read that entity.
 //! * **Every other declaration keeps its source position**, so a fn body still
 //!   compiles where it is declared (PRD stdlib-namespace D-8) and
-//!   `fn_decl_index` stays aligned. One residual: a fn declared between an
-//!   entity and a later entity it reads compiles after the later one (so
-//!   treats it as declared above), and the later one sees the fn's signature
-//!   stub, so omitting a template-dependent default of that fn draws
-//!   `FnDefaultNotYetAvailable`.
+//!   `fn_decl_index` stays aligned. The residual: an entity's slot emits the
+//!   compile order up to and including that entity, and the order takes the
+//!   lowest-ranked READY entity first. So ANY entity the schedule emits
+//!   before a fn's slot compiles before that fn, even one declared below it.
+//!   That is not only an entity a pulled target reads: an entity ranked
+//!   between a forward subber and its later target is emitted at the
+//!   subber's slot when it is ready, though nothing reads it. Such an entity
+//!   sees the fn's signature stub, so omitting a template-dependent default
+//!   of that fn draws `FnDefaultNotYetAvailable`, and the fn's body sees its
+//!   template, so constructing it draws no `StructureDeclaredAfterFunction`.
+//!   For a fn, "declared below" thus means "no template compiled before the
+//!   fn's slot" (tests (27) and (28) pin both shapes).
 //! * **Purpose-nested structures are scheduled like top-level ones**, ranked
 //!   at their position inside the purpose and compiled at their purpose's
 //!   ambient-default scope; a purpose yields no step of its own.

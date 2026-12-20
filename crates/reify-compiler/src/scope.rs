@@ -283,8 +283,13 @@ pub struct CompilationScope<'u> {
     /// * entity scopes (`compile_entity`) and free-fn bodies
     ///   (`SourceOrderFnEnv::compile_function_decl`) get the prelude ctor view
     ///   (`name_env::prelude_ctor_view`) overlaid by the module's templates
-    ///   declared above them, of every kind, occurrences included
-    ///   (`name_env::overlay_local_templates`);
+    ///   compiled before them, of every kind, occurrences included
+    ///   (`name_env::overlay_local_templates`). The unified pass's compile
+    ///   order (`compile_builder/pass_schedule.rs`) decides which those are.
+    ///   A fn body sees the templates declared above it plus any declared
+    ///   below that the schedule emits before its slot. An entity sees at
+    ///   least every local template it reads outside its own read cycle, and
+    ///   the members of that cycle declared above it;
     /// * the free-fn param-default probe (`phase_fn_param_defaults`) and the
     ///   ambient-default `<file>` scope (`collect_ambient_defaults`) get the
     ///   prelude ctor view alone;
@@ -308,8 +313,11 @@ pub struct CompilationScope<'u> {
     ///
     /// * the unified source-order pass
     ///   (`SourceOrderFnEnv::compile_function_decl`) sets the module's
-    ///   `structure def`s declared BELOW the fn — occurrences deliberately
-    ///   excluded. This is where the error reaches the user;
+    ///   `structure def`s with no template compiled before the fn's slot —
+    ///   occurrences deliberately excluded. Those are the ones declared below
+    ///   the fn, except any the schedule emits earlier (the residual in
+    ///   `compile_builder/pass_schedule.rs`'s module doc). This is where the
+    ///   error reaches the user;
     /// * the early-default probe (`phase_fn_param_defaults`) sets EVERY local
     ///   ctor-view name ([`crate::compile_builder::ctx::CompilationCtx::local_entity_names`]),
     ///   because its ctor view holds no local template. It discards those
