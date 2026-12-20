@@ -108,7 +108,7 @@ fn codec_error(error: bincode::ErrorKind) -> FrameError {
 }
 
 /// `value` as one whole frame: its length prefix, then its payload.
-pub fn encode_frame<T: Serialize>(value: &T) -> Result<Vec<u8>, FrameError> {
+fn encode_frame<T: Serialize>(value: &T) -> Result<Vec<u8>, FrameError> {
     let len = codec()
         .serialized_size(value)
         .map_err(|error| codec_error(*error))?;
@@ -163,7 +163,7 @@ fn read_full(reader: &mut impl Read, buf: &mut [u8]) -> Result<usize, FrameError
 /// Reads one frame's payload. A stream that ends before the frame's first
 /// byte is [`FrameError::EndOfStream`]; one that ends inside it is
 /// [`FrameError::Truncated`].
-pub fn read_payload(reader: &mut impl Read) -> Result<Vec<u8>, FrameError> {
+fn read_payload(reader: &mut impl Read) -> Result<Vec<u8>, FrameError> {
     let mut prefix = [0; PREFIX_BYTES];
     match read_full(reader, &mut prefix)? {
         0 => return Err(FrameError::EndOfStream),

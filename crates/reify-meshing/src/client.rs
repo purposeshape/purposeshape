@@ -48,6 +48,7 @@ const DROP_GRACE: Duration = Duration::from_secs(5);
 /// else the one beside `current_exe`. Either must be an executable regular
 /// file; a named worker that is not is reported, never replaced by the
 /// sibling.
+// G-allow: the engine's worker discovery; its caller, the program-owned pool, lands in δ₃ #12320
 pub fn discover_worker(
     variable: Option<&OsStr>,
     current_exe: &Path,
@@ -70,6 +71,7 @@ pub fn discover_worker(
 
 /// [`discover_worker`] over this process's `REIFY_MESH_WORKER` and its own
 /// binary.
+// G-allow: the engine's worker discovery; its caller, the program-owned pool, lands in δ₃ #12320
 pub fn discover_worker_from_env() -> Result<PathBuf, StartError> {
     let variable = std::env::var_os(WORKER_ENV);
     let current_exe = std::env::current_exe().map_err(|error| StartError::NotFound {
