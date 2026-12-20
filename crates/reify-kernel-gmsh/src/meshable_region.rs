@@ -164,8 +164,10 @@ pub(crate) fn read_back_tet_mesh(
     })
 }
 
-/// Every node of gmsh's model, in node-tag order, with the map from each
-/// node tag to its 0-based index there.
+/// Every node of gmsh's model, each once and in node-tag order, with the map
+/// from each node tag to its 0-based index there. Once each because
+/// [`ffi::get_nodes_all`] reads each node once, so `tag_to_idx` holds one
+/// entry per vertex.
 pub(crate) struct NodeReadback {
     pub(crate) vertices: Vec<f32>,
     pub(crate) tag_to_idx: HashMap<u64, u32>,

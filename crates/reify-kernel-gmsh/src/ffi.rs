@@ -719,49 +719,16 @@ pub fn add_elements(
     )
 }
 
-/// Read all nodes from the current model into owned `(node_tags, coords)`
-/// vectors. Coords are flat `[x0,y0,z0, x1,y1,z1, ...]`.
+/// Read every node of the current model exactly once, as owned
+/// `(node_tags, coords)` vectors. Coords are flat `[x0,y0,z0, x1,y1,z1, ...]`.
 ///
-/// Equivalent to `gmshModelMeshGetNodes(-1, -1, includeBoundary=1,
-/// returnParametricCoord=0, ...)`. The gmsh-allocated buffers are copied
-/// into owned `Vec<u64>` / `Vec<f64>` and freed via `gmshFree` before
-/// return — callers see safe Rust ownership only.
+/// gmsh classifies each node on exactly one entity, so this is
+/// [`get_nodes_at_entity`] over every entity (`dim = tag = -1`). It must stay
+/// at `includeBoundary=0`: over all entities `includeBoundary=1` returns a
+/// node once per entity whose closure holds it (a box corner 8 times), which
+/// left orphan duplicate vertices in every mesher's output (#12559).
 pub fn get_nodes_all() -> Result<(Vec<u64>, Vec<f64>), GeometryError> {
-    let mut node_tags_ptr: *mut usize = ptr::null_mut();
-    let mut node_tags_n: usize = 0;
-    let mut coord_ptr: *mut f64 = ptr::null_mut();
-    let mut coord_n: usize = 0;
-    let mut param_ptr: *mut f64 = ptr::null_mut();
-    let mut param_n: usize = 0;
-    let mut ierr: c_int = 0;
-    unsafe {
-        gmshModelMeshGetNodes(
-            &mut node_tags_ptr,
-            &mut node_tags_n,
-            &mut coord_ptr,
-            &mut coord_n,
-            &mut param_ptr,
-            &mut param_n,
-            -1,
-            -1,
-            1,
-            0,
-            &mut ierr,
-        );
-    }
-    // SAFETY: each pointer is either null or was just populated by the
-    // gmshModelMeshGetNodes call above, owning at least `*_n` contiguous,
-    // initialised elements — take_gmsh_buf's precondition.
-    let node_tags: Vec<u64> = unsafe { take_gmsh_buf(node_tags_ptr as *mut u64, node_tags_n) };
-    let coords: Vec<f64> = unsafe { take_gmsh_buf(coord_ptr, coord_n) };
-    // paramCoord was requested with returnParametricCoord=0 above, so its
-    // contents are never read — free-only, via free_gmsh_buf, rather than
-    // paying take_gmsh_buf's copy for a buffer we immediately discard.
-    // SAFETY: param_ptr is either null or was just populated by the
-    // gmshModelMeshGetNodes call above.
-    unsafe { free_gmsh_buf(param_ptr) };
-    check_ierr("gmshModelMeshGetNodes", ierr)?;
-    Ok((node_tags, coords))
+    get_nodes_at_entity(-1, -1)
 }
 
 /// Classify surfaces from the discrete mesh: build curve / surface
@@ -1030,6 +997,9 @@ pub fn mesh_set_recombine(dim: i32, tag: i32, angle: f64) -> Result<(), Geometry
 /// those inherited from lower-dimension boundary entities. For 0D entities
 /// (dim=0), this is exactly one node (the corner mesh node).
 ///
+/// A negative `dim` or `tag` selects every entity (gmsh's convention), which
+/// is how [`get_nodes_all`] reads the whole model.
+///
 /// Returns `(node_tags, coords)` where `coords` is flat `[x0,y0,z0, …]`.
 /// Ownership is transferred from gmsh-allocated buffers to `Vec`; the raw
 /// buffers are freed via `gmshFree` before return.
@@ -1067,7 +1037,7 @@ pub fn get_nodes_at_entity(dim: i32, tag: i32) -> Result<(Vec<u64>, Vec<f64>), G
     // SAFETY: param_ptr is either null or was just populated by the
     // gmshModelMeshGetNodes call above.
     unsafe { free_gmsh_buf(param_ptr) };
-    check_ierr("gmshModelMeshGetNodes(entity)", ierr)?;
+    check_ierr("gmshModelMeshGetNodes", ierr)?;
     Ok((node_tags, coords))
 }
 
@@ -1120,7 +1090,7 @@ pub fn logger_stop() -> Result<(), GeometryError> {
 /// allocates both the outer array of `log_n` pointers and every string it
 /// points at, so both levels are freed here (the outer array via
 /// [`take_gmsh_buf`], each string via `gmshFree`) before `check_ierr`,
-/// mirroring the free-before-check ordering in [`get_nodes_all`] and
+/// mirroring the free-before-check ordering in [`get_nodes_at_entity`] and
 /// [`get_elements_by_type`] (this avoids leaking the buffers on the `ierr
 /// != 0` path, since `check_ierr` returns early via `?`).
 pub fn logger_get() -> Result<Vec<String>, GeometryError> {
