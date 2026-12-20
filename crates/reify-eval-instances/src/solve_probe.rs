@@ -360,7 +360,8 @@ impl Kind for GapProbeKind {
 
     async fn run(cx: &Cx) -> Produced<GapProbeAnswer> {
         match gap_probed(cx).await {
-            Ok(answer) => core_seam::value(answer),
+            Ok(Ok(answer)) => core_seam::value(answer),
+            Ok(Err(own)) => core_seam::solve_failed(Self::ID, &own),
             Err(failed) => core_seam::blocked_by(failed.at().clone()),
         }
     }
@@ -383,8 +384,19 @@ impl Kind for GapProbeKind {
     }
 }
 
-async fn gap_probed(cx: &Cx) -> Result<GapProbeAnswer, ReadFailed> {
+/// The gap probe's answer; a solve's own failure, "not built yet", where
+/// its instance has an unknown named `fails…`, so a test can have an inner
+/// solve that fails as its own.
+async fn gap_probed(cx: &Cx) -> Result<Result<GapProbeAnswer, SolveFailure>, ReadFailed> {
     let problem = before_trial::problem(cx).await?;
+    if problem
+        .unknowns()
+        .any(|unknown| member_name(&unknown).starts_with("fails"))
+    {
+        return Ok(Err(SolveFailure::NotBuiltYet {
+            kind: UnbuiltSolve::DiscreteSearch,
+        }));
+    }
     before_trial::given(cx, &problem).await?;
     let mut own = Vec::new();
     for unknown in problem.unknowns() {
@@ -401,7 +413,7 @@ async fn gap_probed(cx: &Cx) -> Result<GapProbeAnswer, ReadFailed> {
             trials.push(gap_trial(cx, &problem, unknown, candidate).await);
         }
     }
-    Ok(GapProbeAnswer {
+    Ok(Ok(GapProbeAnswer {
         trials,
         decisions: ProbeDecisions(
             decided
@@ -409,7 +421,7 @@ async fn gap_probed(cx: &Cx) -> Result<GapProbeAnswer, ReadFailed> {
                 .map(|unknown| (unknown.step(), decision_for(&member_name(unknown))))
                 .collect(),
         ),
-    })
+    }))
 }
 
 /// The candidates the gap probe tries for an unknown named `name`: those
@@ -466,9 +478,10 @@ fn gap_verdict(walked: &Walked, verdict: &VerdictSeen) -> GapVerdict {
             .map(|place| (place.typed(), walked.part_can_affect(place)))
             .collect()
     };
-    let (first_hop, starts) = match &verdict.gap {
-        Some(gap) => (asked(gap.first_hop()), asked(gap.starts())),
-        None => (Vec::new(), Vec::new()),
+    let (first_hop, starts) = match (&verdict.gap, &verdict.seen) {
+        (Some(gap), _) => (asked(gap.first_hop()), asked(gap.starts())),
+        (None, Seen::Failed(failed)) => (Vec::new(), asked(failed.starts())),
+        (None, _) => (Vec::new(), Vec::new()),
     };
     GapVerdict {
         constraint: verdict.constraint.typed(),
