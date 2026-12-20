@@ -40,6 +40,7 @@ mod dev;
 mod diagnostic_line;
 mod geometry_routing;
 mod help;
+mod mesh_properties;
 mod module_capabilities;
 mod sigpipe;
 use diagnostic_line::PARSE_ERROR_LABEL;
