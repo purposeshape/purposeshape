@@ -532,6 +532,65 @@ fn two_histories_that_give_the_same_last_answer_have_one_fingerprint() {
     assert_eq!(described(&once), described(&twice));
 }
 
+/// Two hosts of one fingerprint, each ending the request it still holds
+/// (`request_once`, `request_twice`) and run to rest: their fingerprints
+/// stay equal, and each raised `bookkeeping_steps` by the same amount
+/// (contract 2.4).
+fn assert_the_same_end_counts_alike(
+    mut once: Host,
+    request_once: Request,
+    mut twice: Host,
+    request_twice: Request,
+) {
+    assert_eq!(described(&once), described(&twice));
+    let before = [&once, &twice].map(|host| host.core.counters().bookkeeping_steps());
+    once.core.end(request_once);
+    once.run();
+    twice.core.end(request_twice);
+    twice.run();
+    let after = [&once, &twice].map(|host| host.core.counters().bookkeeping_steps());
+    assert_eq!(
+        described(&once),
+        described(&twice),
+        "the fingerprints after the end"
+    );
+    let rose = [after[0] - before[0], after[1] - before[1]];
+    assert_eq!(
+        rose[0], rose[1],
+        "one fingerprint, the same end: bookkeeping steps rose by {} in one history and by {} in the other",
+        rose[0], rose[1]
+    );
+}
+
+/// The histories of `two_histories_that_give_the_same_last_answer_have_one_fingerprint`
+/// hold contract 2.4's "raise each counter by the same amount" for `bookkeeping_steps`.
+#[test]
+fn two_histories_that_give_the_same_last_answer_count_alike_at_the_next_end() {
+    let mut once = Host::debug();
+    let x_once = once.answered(&[&x()]);
+    let mut twice = Host::debug();
+    let x_twice = twice.answered(&[&x()]);
+    let again = twice.answered(&[&x()]);
+    twice.core.end(again);
+    twice.run();
+    assert_the_same_end_counts_alike(once, x_once, twice, x_twice);
+}
+
+/// The histories of `two_histories_that_owe_a_request_the_final_answer_at_a_pending_path_have_one_fingerprint`
+/// hold contract 2.4's "raise each counter by the same amount" for `bookkeeping_steps`.
+#[test]
+fn two_histories_that_owe_a_request_the_final_answer_at_a_pending_path_count_alike_at_the_next_end()
+{
+    let mut once = Host::with_kind::<Spent>(a_node_failing_outside_the_inputs());
+    let owed_once = owed(&mut once);
+    let mut twice = Host::with_kind::<Spent>(a_node_failing_outside_the_inputs());
+    let owed_twice = owed(&mut twice);
+    let second = owed(&mut twice);
+    twice.core.end(second);
+    twice.run();
+    assert_the_same_end_counts_alike(once, owed_once, twice, owed_twice);
+}
+
 /// `top { x = cell[a], z = cell[b] }`, a = 1, b = 10, and u = `u`, which
 /// nothing reads.
 fn two_cells_apart(u: i64) -> Vec<(InputKey, Input)> {
