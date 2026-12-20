@@ -127,3 +127,43 @@ fn report_with_an_unknown_or_missing_format_is_a_usage_error() {
         );
     }
 }
+
+#[test]
+fn diagnostic_counts_total_the_diagnostic_lines_plain_eval_prints() {
+    let (out, doc) = report(&[]);
+    let ctx = context(&out);
+    let plain = run(&[OsStr::new("eval"), fixture().as_os_str()]);
+    let printed = String::from_utf8_lossy(&plain.stderr)
+        .lines()
+        .filter(|l| {
+            ["error: ", "warning: ", "info: "]
+                .iter()
+                .any(|p| l.starts_with(p))
+        })
+        .count() as u64;
+    assert!(
+        printed > 0,
+        "the fixture's plain eval prints diagnostics;\n{ctx}"
+    );
+
+    let counts = doc["diagnostic_counts"]
+        .as_object()
+        .unwrap_or_else(|| panic!("`diagnostic_counts` must be an object;\n{ctx}"));
+    let severities: Vec<&str> = counts.keys().map(String::as_str).collect();
+    assert_eq!(severities, ["Error", "Info", "Warning"], "{ctx}");
+    let count = |n: &Json| {
+        n.as_u64()
+            .unwrap_or_else(|| panic!("count {n} is not a u64"))
+    };
+    let total: u64 = counts
+        .values()
+        .map(|sev| {
+            let by_code = sev["by_code"].as_object().expect("by_code is an object");
+            count(&sev["uncoded"]) + by_code.values().map(count).sum::<u64>()
+        })
+        .sum();
+    assert_eq!(
+        total, printed,
+        "diagnostic_counts must total plain eval's `severity: message` lines;\n{ctx}"
+    );
+}

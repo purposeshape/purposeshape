@@ -36,3 +36,52 @@ impl DesignReport {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use reify_core::{Diagnostic, DiagnosticCode};
+    use serde_json::json;
+
+    use super::DiagnosticCounts;
+
+    #[test]
+    fn diagnostic_counts_group_each_severity_by_wire_code_with_uncoded_apart() {
+        let diagnostics = [
+            Diagnostic::warning("w1").with_code(DiagnosticCode::UnresolvedTrait),
+            Diagnostic::warning("w2").with_code(DiagnosticCode::UnresolvedTrait),
+            Diagnostic::warning("w3").with_code(DiagnosticCode::TraitNotImplemented),
+            Diagnostic::warning("w4"),
+            Diagnostic::error("e1").with_code(DiagnosticCode::MissingRequiredMember),
+            Diagnostic::info("i1"),
+        ];
+        let counts = DiagnosticCounts::of(&diagnostics).to_json();
+        assert_eq!(
+            counts,
+            json!({
+                "Error": {"by_code": {"MissingRequiredMember": 1}, "uncoded": 0},
+                "Warning": {
+                    "by_code": {"TraitNotImplemented": 1, "UnresolvedTrait": 2},
+                    "uncoded": 1
+                },
+                "Info": {"by_code": {}, "uncoded": 1},
+            })
+        );
+        // First seen `UnresolvedTrait`, yet the keys render sorted.
+        let keys: Vec<&str> = counts["Warning"]["by_code"]
+            .as_object()
+            .expect("by_code is an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["TraitNotImplemented", "UnresolvedTrait"]);
+    }
+
+    #[test]
+    fn diagnostic_counts_of_no_diagnostics_keep_all_three_severities_at_zero() {
+        let zero = json!({"by_code": {}, "uncoded": 0});
+        assert_eq!(
+            DiagnosticCounts::of(&[]).to_json(),
+            json!({"Error": zero, "Warning": zero, "Info": zero})
+        );
+    }
+}
