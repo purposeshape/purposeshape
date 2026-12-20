@@ -31,6 +31,7 @@ extern crate reify_kernel_openvdb as _;
 
 mod args;
 mod artifact_triangles;
+mod body_census;
 mod cache;
 mod check_verdict;
 mod cmd;

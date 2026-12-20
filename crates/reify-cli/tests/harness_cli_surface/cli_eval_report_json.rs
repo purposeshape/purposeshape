@@ -262,3 +262,122 @@ fn constraint_table_carries_realized_verdicts() {
         .unwrap_or_else(|| panic!("no `Printer#constraint[2]` entry;\n{ctx}"));
     assert_eq!(base_volume["status"], "satisfied", "{ctx}");
 }
+
+/// The one body whose `instance` is `instance`.
+fn body<'a>(doc: &'a Json, instance: &str) -> &'a Json {
+    doc["bodies"]
+        .as_array()
+        .and_then(|bodies| bodies.iter().find(|b| b["instance"] == instance))
+        .unwrap_or_else(|| panic!("no body of instance `{instance}` in {doc:#}"))
+}
+
+/// A body's bbox corner as `[x, y, z]` metres.
+fn corner(body: &Json, which: &str) -> [f64; 3] {
+    let corner = &body["bbox"][which];
+    [0, 1, 2].map(|axis| {
+        corner[axis]
+            .as_f64()
+            .unwrap_or_else(|| panic!("bbox {which}[{axis}] is not a number in {body}"))
+    })
+}
+
+#[test]
+fn census_attributes_imported_templates_to_their_module() {
+    let (out, doc) = report(&[]);
+    let ctx = context(&out);
+    let rows: Vec<(String, String, u64, u64)> = doc["census"]
+        .as_array()
+        .unwrap_or_else(|| panic!("`census` must be an array;\n{ctx}"))
+        .iter()
+        .map(|row| {
+            (
+                row["module"].as_str().unwrap_or("<null>").to_owned(),
+                row["template"].as_str().unwrap_or("<null>").to_owned(),
+                row["instances"].as_u64().unwrap_or(u64::MAX),
+                row["bodies"].as_u64().unwrap_or(u64::MAX),
+            )
+        })
+        .collect();
+    let expected = [
+        ("frames", "Gantry", 1, 1),
+        ("frames", "Rail", 2, 2),
+        ("main", "Printer", 1, 1),
+    ]
+    .map(|(m, t, i, b)| (m.to_owned(), t.to_owned(), i, b));
+    assert_eq!(rows, expected, "{ctx}");
+}
+
+#[test]
+fn bodies_carry_world_frame_bboxes_and_a_density_derived_mass() {
+    let (out, doc) = report(&[]);
+    let ctx = context(&out);
+    for body in doc["bodies"].as_array().expect("`bodies` is an array") {
+        assert!(
+            body["bbox"].is_object(),
+            "every body has a bbox: {body};\n{ctx}"
+        );
+    }
+
+    let left = body(&doc, "Printer.frame.left");
+    let right = body(&doc, "Printer.frame.right");
+    for rail in [left, right] {
+        let (min, max) = (corner(rail, "min"), corner(rail, "max"));
+        let extents = [0, 1, 2].map(|axis| max[axis] - min[axis]);
+        for (axis, expected) in [0.1, 0.01, 0.01].into_iter().enumerate() {
+            assert!(
+                (extents[axis] - expected).abs() <= 1e-5,
+                "rail extent {extents:?} != 0.1 x 0.01 x 0.01 m: {rail};\n{ctx}"
+            );
+        }
+    }
+    // `right` is placed 50 mm along +Y of `left`, in the world frame.
+    let offset = corner(right, "min")[1] - corner(left, "min")[1];
+    assert!(
+        (offset - 0.05).abs() <= 1e-5,
+        "right rail must sit 0.05 m along +Y of the left one, got {offset};\n{ctx}"
+    );
+
+    let printer = body(&doc, "Printer");
+    let volume = printer["volume"].as_f64().expect("the base has a volume");
+    let mass = printer["mass"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("Printer's body must carry a mass;\n{ctx}"));
+    assert!(
+        (mass - volume * 7850.0).abs() <= 1e-9 * mass,
+        "mass {mass} != volume {volume} x 7850;\n{ctx}"
+    );
+}
+
+#[test]
+fn the_report_is_deterministic_and_every_section_is_sorted() {
+    let (first, doc) = report(&[]);
+    let (second, _) = report(&[]);
+    assert_eq!(
+        String::from_utf8_lossy(&first.stdout),
+        String::from_utf8_lossy(&second.stdout),
+        "two runs must print byte-identical reports"
+    );
+    let ctx = context(&first);
+
+    fn assert_sorted<T: Ord + std::fmt::Debug + Clone>(what: &str, items: Vec<T>, ctx: &str) {
+        let mut sorted = items.clone();
+        sorted.sort();
+        assert_eq!(items, sorted, "`{what}` must be sorted;\n{ctx}");
+    }
+    let paths: Vec<String> = doc["bodies"]
+        .as_array()
+        .expect("`bodies` is an array")
+        .iter()
+        .map(|b| b["path"].as_str().expect("a body path").to_owned())
+        .collect();
+    assert!(!paths.is_empty(), "the fixture surfaces bodies;\n{ctx}");
+    assert_sorted("bodies", paths, &ctx);
+    let census: Vec<(String, String)> = doc["census"]
+        .as_array()
+        .expect("`census` is an array")
+        .iter()
+        .map(|row| (row["module"].to_string(), row["template"].to_string()))
+        .collect();
+    assert_sorted("census", census, &ctx);
+    assert_sorted("undef_cells", undef_cell_names(&doc), &ctx);
+}
