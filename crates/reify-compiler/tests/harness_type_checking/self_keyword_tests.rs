@@ -1035,7 +1035,7 @@ fn collection_sub_fallback_unknown_target_uses_type_name() {
     sub bolts : List<Blot>
     let x = self.bolts
 }"#;
-    let (refs, ty) = s_x_lowering(&compile_source(source));
+    let (refs, ty) = s_x_lowering(&bootstrap_compile_source(source));
 
     // (a) cell ID : S.__list_bolts  (coarse fallback — no Blot template)
     let expected_id = ValueCellId::new("S", "__list_bolts");
@@ -1055,8 +1055,10 @@ fn collection_sub_forward_ref_lowers_like_backward_ref() {
     const S: &str = "structure S {\n    sub bolts : List<Bolt>\n    let x = self.bolts\n}\n";
     const BOLT: &str = "structure Bolt {\n    param diameter : Length = 10mm\n}\n";
 
-    let (forward_refs, forward_ty) = s_x_lowering(&parse_and_compile(&format!("{S}{BOLT}")));
-    let (backward_refs, backward_ty) = s_x_lowering(&parse_and_compile(&format!("{BOLT}{S}")));
+    let (forward_refs, forward_ty) =
+        s_x_lowering(&bootstrap_parse_and_compile(&format!("{S}{BOLT}")));
+    let (backward_refs, backward_ty) =
+        s_x_lowering(&bootstrap_parse_and_compile(&format!("{BOLT}{S}")));
 
     assert_eq!(
         forward_ty, backward_ty,

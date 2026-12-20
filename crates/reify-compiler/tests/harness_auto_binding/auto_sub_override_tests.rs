@@ -189,7 +189,7 @@ fn parent_before_child_fixture_leaves_the_child_forward_declared() {
     let parent_first = format!("structure A {{ sub b : Bearing\n {probe} }}  {BEARING_READING_A}");
     let child_first = format!("{BEARING_READING_A}  structure A {{ sub b : Bearing\n {probe} }}");
     let names_nope = |source: &str| {
-        errors_only(&compile_source_with_stdlib(source))
+        errors_only(&bootstrap_compile_source_with_stdlib(source))
             .iter()
             .any(|d| d.message.contains("nope"))
     };
@@ -372,7 +372,7 @@ fn sub_override_auto_duplicate_deferred_path_emits_exactly_one_cell() {
         "structure A {{ sub b : Bearing {{\n    bore = auto\n    bore = auto\n}} }}  \
          {BEARING_READING_A}"
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     assert!(
         errors_only(&module).is_empty(),
@@ -418,7 +418,7 @@ fn sub_override_auto_forward_declared_child_genuinely_missing_member_errors() {
     // Parent before child; `nope` is not a param of Bearing.
     let source =
         format!("structure A {{ sub b : Bearing {{ nope = auto }} }}  {BEARING_READING_A}");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     assert_eq!(
@@ -494,7 +494,7 @@ fn sub_override_auto_duplicate_deferred_path_emits_warning() {
         "structure A {{ sub b : Bearing {{\n    bore = auto\n    bore = auto\n}} }}  \
          {BEARING_READING_A}"
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     // No errors — duplicate is handled gracefully.
     assert!(
@@ -558,7 +558,7 @@ fn sub_override_auto_duplicate_absent_member_deferred_path_emits_single_error() 
         "structure A {{ sub b : Bearing {{\n    nope = auto\n    nope = auto\n}} }}  \
          {BEARING_READING_A}"
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     assert_eq!(

@@ -771,7 +771,7 @@ structure def Pipeline {
     const TRAIT: &str = "trait FluidPort { param diameter : Length }\n";
 
     let endpoints = |source: String, order: &str| -> Vec<(String, String)> {
-        let module = compile_source(&source);
+        let module = bootstrap_compile_source(&source);
         assert_no_error_diagnostics(&module.diagnostics, order);
         module
             .templates

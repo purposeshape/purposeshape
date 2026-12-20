@@ -54,7 +54,9 @@ use reify_constraints::{DimensionalSolver, SimpleConstraintChecker};
 use reify_core::{DiagnosticCode, Severity, ValueCellId};
 use reify_eval::Engine;
 use reify_ir::{DeterminacyState, Value};
-use reify_test_support::{compile_source_with_stdlib, parse_and_compile_with_stdlib, scalar_si};
+use reify_test_support::{
+    bootstrap_compile_source_with_stdlib, bootstrap_parse_and_compile_with_stdlib, scalar_si,
+};
 
 // ── Shared fixtures ───────────────────────────────────────────────────────────
 
@@ -444,7 +446,7 @@ fn sub_override_auto_strict_forward_declared_child_resolves_determined() {
 {BEARING_5MM_READING_A}
 "
     );
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(
@@ -528,7 +530,7 @@ fn sub_override_auto_forward_declared_dimensional_constraint_type_agnostic() {
 {BEARING_5MM_READING_A}
 "
     );
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(
@@ -600,7 +602,7 @@ structure A {
 }
 structure Bearing { param bore : Length = 10mm }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(
@@ -638,7 +640,7 @@ fn sub_override_auto_read_cycle_nonexistent_member_emits_indeterminate_warning()
 {BEARING_5MM_READING_A}
 "
     );
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(

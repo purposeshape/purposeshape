@@ -829,7 +829,7 @@ structure def Leaf {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_eq!(
         undefined_port_errors(&module.diagnostics),
         vec![E1_TYPO_UNDEFINED]
@@ -928,7 +928,7 @@ structure def Asm {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_no_diagnostic(&module.diagnostics, Severity::Error, "undefined port");
 }
 
@@ -958,7 +958,7 @@ structure def SlowLeaf {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_eq!(
         undefined_port_errors(&module.diagnostics),
         vec!["undefined port 's.typo' in connect statement"]

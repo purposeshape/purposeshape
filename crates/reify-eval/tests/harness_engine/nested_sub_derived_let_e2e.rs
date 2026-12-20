@@ -163,7 +163,7 @@ structure def Kid {
     let off = w * 2.0
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 

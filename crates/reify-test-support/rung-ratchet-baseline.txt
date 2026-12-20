@@ -104,6 +104,7 @@ crates/reify-compiler/tests/harness_geometry_solver/surface_finish_stdlib_compil
 crates/reify-compiler/tests/harness_langcore/assignment_path_tests.rs
 crates/reify-compiler/tests/harness_langcore/enum_ctor_param_binding_tests.rs
 crates/reify-compiler/tests/harness_langcore/field_type_name_set_resolution_tests.rs
+crates/reify-compiler/tests/harness_langcore/forward_declared_sub_member_typing_tests.rs
 crates/reify-compiler/tests/harness_langcore/let_annotation_type_mismatch_tests.rs
 crates/reify-compiler/tests/harness_langcore/let_scope_tests.rs
 crates/reify-compiler/tests/harness_langcore/let_type_disambiguation_tests.rs
