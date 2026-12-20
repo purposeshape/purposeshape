@@ -35,7 +35,10 @@
 //! A route's lines that git does not return are not "no added lines": each
 //! (task, path) git left unanswered is named in one Low run-level
 //! [`Kind::Unexamined`] record ([`crate::model::git_unexamined`]), so zero
-//! findings for them are never read as a clean result.
+//! findings for them are never read as a clean result. Two refusals are git
+//! answering in the negative, and read as no lines: route 3's `task/N` branch
+//! does not exist (a task never started, or a reaped branch), and route 2's
+//! file is one main no longer tracks.
 //!
 //! ## Suppressions
 //!
@@ -55,6 +58,7 @@ use crate::model::{GitUnanswered, git_unexamined};
 use crate::{
     AuditContext, EvidenceRef, Finding, GitError, GitOps, Severity, TaskMetadata, pattern_flag,
 };
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 /// Returns `Some(label)` if the line matches any canonical stub-pattern family,
@@ -262,7 +266,12 @@ enum AddedLineSource<'a> {
     /// last-resort content scan of the file on main.
     MainlineScan,
     /// (3) No provenance commit: the live `task/N` branch's diff against main.
-    LiveBranch(String),
+    /// `missing` is whether that branch does not exist, asked at most once
+    /// per task and only after a diff git refused.
+    LiveBranch {
+        branch: String,
+        missing: OnceCell<bool>,
+    },
 }
 
 impl<'a> AddedLineSource<'a> {
@@ -278,17 +287,43 @@ impl<'a> AddedLineSource<'a> {
                 Self::MergeCommit(commit)
             }
             Some(_) => Self::MainlineScan,
-            None => Self::LiveBranch(format!("task/{}", meta.task_id)),
+            None => Self::LiveBranch {
+                branch: format!("task/{}", meta.task_id),
+                missing: OnceCell::new(),
+            },
         }
     }
 
     /// The route's lines for `path`, or the error of a git that did not
     /// return them: the caller reports that path as unexamined.
-    fn added_lines(&self, git: &dyn GitOps, path: &str) -> Result<Vec<(usize, String)>, GitError> {
+    ///
+    /// A refusal git explains with a negative answer is no lines instead: a
+    /// mainline scan of a file main no longer tracks (the rule
+    /// [`MainlineCopy::read`] applies), and a diff against a `task/N` branch
+    /// that does not exist ([`MainlineRef::lacks`]).
+    fn added_lines(
+        &self,
+        git: &dyn GitOps,
+        mainline: &MainlineRef,
+        path: &str,
+    ) -> Result<Vec<(usize, String)>, GitError> {
         match self {
             Self::MergeCommit(commit) => git.diff_added_lines_in_commit(commit, path),
-            Self::MainlineScan => git.file_lines_on(MAINLINE, path),
-            Self::LiveBranch(branch) => git.diff_added_lines(MAINLINE, branch, path),
+            Self::MainlineScan => match git.file_lines_on(MAINLINE, path) {
+                Err(_) if git.path_tracked_on(MAINLINE, path) == Ok(false) => Ok(Vec::new()),
+                read => read,
+            },
+            Self::LiveBranch { branch, missing } => {
+                if missing.get() == Some(&true) {
+                    return Ok(Vec::new());
+                }
+                match git.diff_added_lines(MAINLINE, branch, path) {
+                    Err(_) if *missing.get_or_init(|| mainline.lacks(git, branch)) => {
+                        Ok(Vec::new())
+                    }
+                    diff => diff,
+                }
+            }
         }
     }
 
@@ -296,6 +331,31 @@ impl<'a> AddedLineSource<'a> {
     /// diff, whose lines main may since have removed.
     fn can_be_stale(&self) -> bool {
         matches!(self, Self::MergeCommit(_))
+    }
+}
+
+/// Whether git resolves [`MAINLINE`] at all, asked at most once per `check`
+/// call: what tells a branch git does not know apart from a git that answers
+/// nothing.
+struct MainlineRef(OnceCell<bool>);
+
+impl MainlineRef {
+    fn new() -> Self {
+        Self(OnceCell::new())
+    }
+
+    /// `true` only when git resolves [`MAINLINE`] but not `branch`, so
+    /// `branch` does not exist. `git merge-base --is-ancestor X X` succeeds
+    /// for any `X` that names a commit and fails for a name git cannot
+    /// resolve to one, so asking it of both refs tells the two refusals
+    /// apart; a git that answers neither leaves the branch's diff unanswered.
+    /// [`GitOps`] has no ref-existence question of its own, so a branch whose
+    /// commit git cannot read is read as missing too.
+    fn lacks(&self, git: &dyn GitOps, branch: &str) -> bool {
+        git.is_ancestor(branch, branch).is_err()
+            && *self
+                .0
+                .get_or_init(|| git.is_ancestor(MAINLINE, MAINLINE).is_ok())
     }
 }
 
@@ -406,6 +466,7 @@ pub fn check(ctx: &AuditContext) -> Vec<Finding> {
     let mut raw: Vec<RawEntry> = Vec::new();
     let mut unanswered: Vec<GitUnanswered> = Vec::new();
     let mut mainline = MainlineLines::new(ctx.git());
+    let mainline_ref = MainlineRef::new();
 
     for meta in ctx.task_metadata().values() {
         // Optional single-task narrowing (mirrors p5_phantom_done::check_with_target).
@@ -431,7 +492,7 @@ pub fn check(ctx: &AuditContext) -> Vec<Finding> {
 
             // A stale match is dropped before the Phase-2 dedup, so it can
             // never win introducer attribution over a live re-introduction.
-            let added = match source.added_lines(ctx.git(), path) {
+            let added = match source.added_lines(ctx.git(), &mainline_ref, path) {
                 Ok(added) => added,
                 Err(error) => {
                     unanswered.push(GitUnanswered {
