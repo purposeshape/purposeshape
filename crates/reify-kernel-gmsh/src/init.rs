@@ -7,9 +7,10 @@
 //! would race on this state. [`GMSH_LOCK`] is the single static `Mutex<()>`
 //! behind every gmsh library call; [`lock`] is how this crate acquires it.
 //!
-//! [`ensure_initialized`] OnceLock-guards the `gmshInitialize` call so
+//! [`try_ensure_initialized`] OnceLock-guards the `gmshInitialize` call so
 //! repeated `mesh_to_volume` invocations pay a one-cached-cell branch
-//! instead of the FFI roundtrip on every call. Mirrors
+//! instead of the FFI roundtrip on every call; [`ensure_initialized`] is its
+//! panicking wrapper. Mirrors
 //! `crates/reify-kernel-openvdb/src/init.rs:22-37`.
 //!
 //! Because the library's lifetime is this module's business, so is putting it
@@ -60,13 +61,13 @@ const GMSH_DEAD_MESSAGE: &str = "libgmsh is finalized and could not be \
 /// that: it finalizes libgmsh, which no thread inside the library survives. A
 /// `&MutexGuard<'_, ()>` parameter would have been satisfied by a guard
 /// borrowed from any `Mutex<()>` the caller cared to declare.
-/// [`crate::mesh_size_scope::MeshSizeScope::entered`] is that same idiom
+/// [`crate::option_scope::OptionScope::entered`] is that same idiom
 /// one notch weaker — proportionate there, where a violation writes the size
 /// options at the wrong moment, and not here, where it tears the library down.
 pub struct GmshGuard(MutexGuard<'static, ()>);
 
 impl GmshGuard {
-    /// The weaker witness [`crate::mesh_size_scope::MeshSizeScope::entered`]
+    /// The weaker witness [`crate::option_scope::OptionScope::entered`]
     /// still asks for — as does `refine_volume`'s background-field guard, on
     /// the same reasoning — and the only way to obtain one from a
     /// [`GmshGuard`].
@@ -75,7 +76,7 @@ impl GmshGuard {
     /// `&MutexGuard<'_, ()>` is exactly the witness this type was introduced to
     /// stop handing out, so the one site that still needs it names it, and no
     /// caller outside this crate can reach one at all.
-    pub(crate) fn size_scope_witness(&self) -> &MutexGuard<'static, ()> {
+    pub(crate) fn option_scope_witness(&self) -> &MutexGuard<'static, ()> {
         &self.0
     }
 }
@@ -102,19 +103,46 @@ pub fn lock() -> Result<GmshGuard, GeometryError> {
     Ok(guard)
 }
 
-/// `OnceLock`-guarded `gmshInitialize`. Idempotent: the first caller pays
-/// the FFI cost; subsequent callers hit the cached `()` and return
-/// immediately.
+/// The outcome of this process's one `gmshInitialize`, failure included.
 ///
-/// Panics on initialisation failure rather than threading a `Result` up
-/// every call site — `gmshInitialize` is documented to fail only on
-/// resource exhaustion, which is a process-fatal condition the upper-layer
+/// Caching a failure is deliberate: `gmshInitialize` is documented to fail
+/// only on resource exhaustion, and a meshing worker whose gmsh cannot start
+/// answers that it is unavailable and exits, so a fresh process retries,
+/// not this one.
+static INIT: OnceLock<Result<(), GeometryError>> = OnceLock::new();
+
+/// `OnceLock`-guarded `gmshInitialize`, then `General.Terminal = 0`, the
+/// crate's resting value for it (`crate::option_scope`), so that gmsh's
+/// option table right after initialisation is the one every option scope
+/// restores. Idempotent: the first caller pays the FFI cost; every later
+/// caller gets a copy of the cached outcome.
+pub fn try_ensure_initialized() -> Result<(), GeometryError> {
+    INIT.get_or_init(|| {
+        ffi::initialize()?;
+        ffi::option_set_number("General.Terminal", 0.0)
+    })
+    .clone()
+}
+
+/// [`try_ensure_initialized`] for the callers that do not thread its
+/// `Result`.
+///
+/// Panics on initialisation failure: `gmshInitialize` is documented to fail
+/// only on resource exhaustion, a process-fatal condition those callers'
 /// engine cannot meaningfully recover from.
 pub fn ensure_initialized() {
-    static INIT: OnceLock<()> = OnceLock::new();
-    INIT.get_or_init(|| {
-        ffi::initialize().expect("gmshInitialize failed during ensure_initialized");
-    });
+    try_ensure_initialized()
+        .unwrap_or_else(|e| panic!("gmshInitialize failed during ensure_initialized: {e}"));
+}
+
+/// Whether this process has attempted gmsh's initialisation yet, whatever its
+/// outcome: true after a failed `gmshInitialize` too, so it answers "did this
+/// process ever touch libgmsh", never "is gmsh up". Reading it has no side
+/// effect, so callers outside this crate may ask (a test that a process never
+/// touched gmsh, for instance).
+// G-allow: W5's probe that the reify process never initialises gmsh; its reader lands in δ₃ #12320
+pub fn init_attempted_in_this_process() -> bool {
+    INIT.get().is_some()
 }
 
 /// `ffi::mesh_generate(dim)`, plus the cleanup that makes its failure local.
@@ -153,7 +181,7 @@ pub fn ensure_initialized() {
 /// hold the same property the flag already buys, at the cost of killing a
 /// `reify-gui` session — this crate is linked into one — over a library fault
 /// the user could otherwise have saved their model through. The
-/// [`crate::mesh_size_scope::MeshSizeScope`] drop that runs on the way
+/// [`crate::option_scope::OptionScope`] drop that runs on the way
 /// out is harmless either way: measured on libgmsh 4.15.2, an FFI call after
 /// `gmshFinalize` returns `ierr=1` ("Gmsh has not been initialized") and does
 /// nothing.
@@ -181,14 +209,16 @@ pub fn ensure_initialized() {
 /// [`crate::log_capture::annotated`]'s pass-through path. The read is on the
 /// failure path only — the success path returns before reaching it.
 ///
-/// None of this function's four callers is in that position. Each of
+/// None of this function's callers is in that position. Each of
 /// [`crate::kernel_real::GmshKernel::mesh_to_volume`],
 /// `refine_volume::refine_volume_with_size_field`,
 /// `mesh_boundary::mesh_surface_to_volume_with_attribution` and
 /// `mesh_profile_2d::mesh_plane_2d` arms one
 /// [`crate::log_capture::LogCapture`] right after its own
-/// `"General.Terminal"` write. So every failure reaching this wrapper is
-/// annotated here, once, and none of those callers' seams spans this call.
+/// `"General.Terminal"` write, and none of those seams spans this call.
+/// [`crate::run_mesh::run_mesh_topological`]'s capture does span its calls
+/// here, so it passes their errors on without annotating them. Either way,
+/// every failure reaching this wrapper is annotated here, once.
 pub(crate) fn mesh_generate_with_recovery(
     _guard: &GmshGuard,
     dim: i32,
@@ -225,7 +255,7 @@ pub(crate) fn mesh_generate_with_recovery(
     // this the next caller's leading `ffi::clear()` prints "Info: Clearing
     // all models and views..." to stdout before it re-silences the library.
     // Restoring the silence gmsh had on entry is the same "leave nothing
-    // behind" discipline `mesh_size_scope` applies to the size options.
+    // behind" discipline `option_scope` applies to the size options.
     // Best-effort: a failure here must not mask the real result.
     let _ = ffi::option_set_number("General.Terminal", 0.0);
 

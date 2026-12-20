@@ -147,6 +147,34 @@ pub(crate) fn read_back_tet_mesh(
     entry_point: &str,
     element_order: ElementOrderTag,
 ) -> Result<TetReadback, GeometryError> {
+    let nodes = read_back_nodes(entry_point)?;
+    let elem_node_tags = tet_readback::read_tet_connectivity(entry_point, element_order)?;
+    let tet_indices = remap_connectivity(entry_point, &elem_node_tags, &nodes.tag_to_idx)?;
+    Ok(TetReadback {
+        mesh: VolumeMesh {
+            vertices: nodes.vertices,
+            connectivity: VolumeConnectivity::Tet {
+                indices: tet_indices,
+                order: element_order,
+            },
+            normals: None,
+            boundary: None,
+        },
+        tag_to_idx: nodes.tag_to_idx,
+    })
+}
+
+/// Every node of gmsh's model, in node-tag order, with the map from each
+/// node tag to its 0-based index there.
+pub(crate) struct NodeReadback {
+    pub(crate) vertices: Vec<f32>,
+    pub(crate) tag_to_idx: HashMap<u64, u32>,
+}
+
+/// The node half of [`read_back_tet_mesh`], shared with the topological
+/// sequence (`crate::run_mesh`), which reads its tets through the typed
+/// readback instead.
+pub(crate) fn read_back_nodes(entry_point: &str) -> Result<NodeReadback, GeometryError> {
     let (node_tags, coord_buf) = ffi::get_nodes_all()?;
     // Defend the chunks_exact zip below: if gmsh ever returns mismatched
     // buffers, surfacing the real readback-stride mismatch beats a
@@ -161,7 +189,6 @@ pub(crate) fn read_back_tet_mesh(
             node_tags.len() * 3,
         )));
     }
-    let elem_node_tags = tet_readback::read_tet_connectivity(entry_point, element_order)?;
 
     // Build (gmsh_tag → 0-based local idx) by sorting node tags and
     // assigning indices in tag order. Vertices are emitted in the same
@@ -191,28 +218,28 @@ pub(crate) fn read_back_tet_mesh(
         tag_to_idx.insert(*tag, idx_u32);
         vertices.extend(xyz.iter().map(|&v| v as f32));
     }
-
-    // Remap connectivity from gmsh tags to 0-based local indices.
-    let mut tet_indices: Vec<u32> = Vec::with_capacity(elem_node_tags.len());
-    for &tag in &elem_node_tags {
-        let idx = *tag_to_idx.get(&tag).ok_or_else(|| {
-            GeometryError::OperationFailed(format!(
-                "{entry_point}: gmsh element references unknown node tag {tag} \
-                 (mesh corruption?)"
-            ))
-        })?;
-        tet_indices.push(idx);
-    }
-    Ok(TetReadback {
-        mesh: VolumeMesh {
-            vertices,
-            connectivity: VolumeConnectivity::Tet {
-                indices: tet_indices,
-                order: element_order,
-            },
-            normals: None,
-            boundary: None,
-        },
+    Ok(NodeReadback {
+        vertices,
         tag_to_idx,
     })
+}
+
+/// Remaps connectivity from gmsh node tags to [`read_back_nodes`]' 0-based
+/// indices.
+pub(crate) fn remap_connectivity(
+    entry_point: &str,
+    elem_node_tags: &[u64],
+    tag_to_idx: &HashMap<u64, u32>,
+) -> Result<Vec<u32>, GeometryError> {
+    elem_node_tags
+        .iter()
+        .map(|&tag| {
+            tag_to_idx.get(&tag).copied().ok_or_else(|| {
+                GeometryError::OperationFailed(format!(
+                    "{entry_point}: gmsh element references unknown node tag {tag} \
+                     (mesh corruption?)"
+                ))
+            })
+        })
+        .collect()
 }

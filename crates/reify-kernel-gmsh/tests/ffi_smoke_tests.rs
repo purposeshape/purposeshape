@@ -12,12 +12,12 @@ use reify_ir::{ElementOrderTag, VolumeConnectivity, VolumeMesh};
 use reify_kernel_gmsh::BackgroundSizeField;
 use reify_kernel_gmsh::ffi;
 use reify_kernel_gmsh::init;
-use reify_kernel_gmsh::mesh_size_scope::{GMSH_MESH_SIZE_MAX_DEFAULT, MeshSizeScope};
+use reify_kernel_gmsh::option_scope::{GMSH_MESH_SIZE_MAX_DEFAULT, OptionScope};
 
 /// RAII reset of the process-global gmsh diagnostics state this file's
 /// logger and census tests perturb: `Mesh.ElementOrder`, `General.Terminal`,
 /// and the logger-capture buffer. Mirrors
-/// `reify_kernel_gmsh::mesh_size_scope::MeshSizeScope`'s shape —
+/// `reify_kernel_gmsh::option_scope::OptionScope`'s shape —
 /// [`Self::armed`] borrows the live `GMSH_LOCK` guard so `drop`'s restore
 /// FFI writes land on every exit path (assertion failure or panic included)
 /// while the lock is still held, not just the success path a trailing
@@ -541,8 +541,8 @@ fn option_get_number_round_trips_a_written_value_and_errors_on_an_unknown_name()
     // the write below and the explicit restore. Reuses the production guard
     // rather than a test-local copy, so the default this test leaves behind
     // cannot drift from the one production writes.
-    let _size_scope = MeshSizeScope::entered(&_guard)
-        .expect("MeshSizeScope::entered must establish gmsh's size defaults");
+    let _size_scope = OptionScope::entered(&_guard)
+        .expect("OptionScope::entered must establish gmsh's size defaults");
 
     // A value no production path writes, so a table left dirty by a sibling
     // cannot make the round-trip pass by accident.

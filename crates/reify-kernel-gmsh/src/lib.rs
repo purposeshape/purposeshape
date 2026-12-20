@@ -23,6 +23,15 @@
 //! against libgmsh and exposes [`GmshKernel`], backed by hand-rolled
 //! `unsafe extern "C"` bindings in [`ffi`].
 //!
+//! # The topological sequence
+//!
+//! [`run_mesh`] holds [`run_mesh_topological`], the meshing worker's one gmsh
+//! entry point: a `TessellatedBody` in, a tet mesh and the ordinal
+//! `MeshIdentity` of its boundary out (`docs/prds/v0_6/meshing-service.md`
+//! §5 C4–C5). [`option_scope`] is the one guard over every gmsh option this
+//! crate writes, which every entry point here enters, so a long-lived
+//! process carries no option from one request to the next.
+//!
 //! # Design templates
 //!
 //! `crates/reify-kernel-occt/build.rs` — native-dependency discovery via
@@ -30,7 +39,6 @@
 
 pub mod auto_size;
 pub mod background_size_field;
-pub mod cache_key;
 pub mod fill_metrics;
 #[cfg(feature = "mesh-morph")]
 pub mod mesh_boundary;
@@ -38,10 +46,13 @@ pub mod mesh_profile_2d;
 pub mod mesh_volume;
 pub mod options;
 pub mod refine_volume;
-pub mod volume_mesh_options;
 pub mod register;
 pub mod repair;
 pub mod through_thickness;
+
+// gmsh's element-type codes and node counts, the crate's one table of them.
+// A leaf, so `ffi` reads it without a module cycle.
+pub(crate) mod element_codes;
 
 // Real FFI bridge to libgmsh.
 pub mod ffi;
@@ -53,15 +64,15 @@ pub mod ffi;
 // cannot reach `pub(crate)` symbols.
 pub mod init;
 
-// The shared mesh-size option-table discipline (it writes through
+// The shared gmsh option-table discipline, one scope for every writer (it writes through
 // `crate::ffi`). Deliberately NOT re-exported at the crate root: each constant keeps exactly
 // one public path, so a citation cannot drift between two spellings of the
 // same value.
-pub mod mesh_size_scope;
+pub mod option_scope;
 
 // The shared gmsh message-capture discipline (it drives `crate::ffi`'s logger
 // family).
-// `pub` for the same reason as `init` and `mesh_size_scope`: the `tests/`
+// `pub` for the same reason as `init` and `option_scope`: the `tests/`
 // binaries are separate compilation units and cannot reach `pub(crate)`.
 // Deliberately NOT re-exported at the crate root, so the cap constant keeps
 // exactly one public path and a citation cannot drift between spellings.
@@ -76,17 +87,25 @@ pub(crate) mod tet_readback;
 // `mesh_boundary`).
 pub(crate) mod meshable_region;
 
+// The topological sequence's discrete model and ordinal map (C4 steps 2 and
+// 4) — sits below `run_mesh` and above `ffi`.
+pub(crate) mod discrete_model;
+
 // Real kernel (FFI-backed).
 pub mod kernel_real;
 
+// The topological meshing sequence (C4) the meshing worker calls: a
+// `TessellatedBody` in, a tet mesh and its ordinal `MeshIdentity` out.
+pub mod run_mesh;
+
 pub use kernel_real::GmshKernel;
+pub use run_mesh::{GmshMeshError, MeshDiagnostics, SizeSpec, run_mesh_topological};
 /// The `classify_surfaces` angles `mesh_to_volume` actually uses. Re-exported
 /// (single definition, in `meshable_region`) so the B-rep census guard in
 /// `tests/classify_feature_angle.rs` pins the production values rather than a
 /// copied literal that could drift away from them (#6200).
 pub use meshable_region::{CLASSIFY_CURVE_ANGLE, CLASSIFY_FEATURE_ANGLE};
 
-pub use cache_key::volume_mesh_cache_key;
 // MeshSurfaceToVolumeReport is the return type of the orchestrator, so the
 // type and its sole constructor are reachable from the same import path.
 //
@@ -109,7 +128,6 @@ pub use mesh_boundary::EntityAttribution;
 #[cfg(feature = "mesh-morph")]
 pub use mesh_boundary::{BoundaryAttributedReport, mesh_surface_to_volume_with_attribution};
 pub use options::MeshingOptions;
-pub use volume_mesh_options::VolumeMeshOptions;
 // Task 2999: a-posteriori volume mesh refinement driven by per-element size
 // hints (PRD docs/prds/v0_4/a-posteriori-error-estimation.md task #2).
 pub use refine_volume::refine_volume_with_size_field;

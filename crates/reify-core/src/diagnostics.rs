@@ -6296,6 +6296,21 @@ pub enum DiagnosticCode {
     /// Origin: `reify_ast::ParseErrorKind::UnattributedFault` (task #8742). A CST fault no
     /// lowering error touched, reported by the module-level backstop.
     UnattributedParseFault,
+    /// Origin: `reify_meshing::MeshError::BudgetExceeded`, answered by
+    /// `reify_kernel_gmsh::run_mesh_topological`'s element-budget check
+    /// (docs/prds/fea-on-the-core.md P18; PRD prose `E_MESH_BUDGET_EXCEEDED`).
+    ///
+    /// Emitted when a mesh request's estimated tetrahedron count, taken from
+    /// the generated surface mesh before the volume is generated, exceeds the
+    /// host's element budget. The request is refused at once, with no
+    /// regeneration. The stored failure that carries this code is made by the
+    /// gmsh-pool leaf (#12320).
+    ///
+    /// Canonical message: ``"the mesh would hold an estimated <estimated>
+    /// tetrahedra, over the budget of <budget>"``.
+    ///
+    /// Severity: Error.
+    MeshBudgetExceeded,
 }
 
 impl DiagnosticCode {
@@ -6851,6 +6866,7 @@ impl DiagnosticCode {
         ),
         (DiagnosticCode::ModulePathMismatch, "E_MODULE_PATH_MISMATCH"),
         (DiagnosticCode::ModuleDeclMissing, "W_MODULE_DECL_MISSING"),
+        (DiagnosticCode::MeshBudgetExceeded, "E_MESH_BUDGET_EXCEEDED"),
     ];
 
     /// This code's primary mnemonic (its first [`Self::MNEMONICS`] row), or
