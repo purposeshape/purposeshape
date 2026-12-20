@@ -35,6 +35,7 @@ mod cache;
 mod check_verdict;
 mod cmd;
 mod constraint_report;
+mod design_report;
 mod dev;
 mod diagnostic_line;
 mod geometry_routing;
