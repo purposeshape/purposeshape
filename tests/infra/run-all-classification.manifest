@@ -289,6 +289,8 @@ test_run_all_pool.sh pool
 test_run_all_pool_lock_host_global.sh pool
 test_run_all_skip_closures.sh pool
 test_run_all_spawn_order.sh pool
+# pool: temp fixtures run serially (subset branch, unclassified members) or under private pool locks; no real CPU burn, no cgroups.
+test_run_all_subset.sh pool
 test_run_all_test_preamble_lib.sh pool
 test_run_all_tiering.sh pool
 test_run_all_timing.sh pool

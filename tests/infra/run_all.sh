@@ -706,7 +706,7 @@ _ra_emit_sanitized() {
 # application site -- so they cannot drift by construction rather than by
 # inspection; that this collector and _ra_emit_sanitized share it is pinned by
 # test_slot_timeout_marker.sh A6e, and the resulting
-# behaviour by H3 (slot family) and test_run_all.sh's T30e (clock family). The
+# behaviour by H3 (slot family) and test_run_all_subset.sh's T30e (clock family). The
 # collector's own grep anchors are a SEPARATE contract from the sanitizer and
 # are deliberately untouched.
 #

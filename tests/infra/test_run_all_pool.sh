@@ -1012,7 +1012,7 @@ echo "--- Test 22: H2 Phase-1 single-writer progress heartbeat ---"
 # Marker-safety token, assembled at runtime (mirrors
 # test_run_all_clock_marker_sanitize.sh's CP idiom) so THIS file's own
 # stdout (this comment / the assert description strings below) is never
-# itself a leak source when the real pool re-emits test_run_all.sh's output.
+# itself a leak source when the real pool re-emits this file's output.
 T22_CP='@@REIFY_CLOCK_'
 
 # -- Slow-pool fixture: REIFY_RUN_ALL_PROGRESS_SECS=1, one `pool` member
