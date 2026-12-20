@@ -17,7 +17,7 @@ use reify_eval_core::{
     InputKey, Kind, KindId, Outcome, Path, Previous, Produced, ReadAnswers, Snapshot,
 };
 
-use crate::toy::{self, Contented, Got};
+use crate::toy::{self, Contented, Got, Part, Solution};
 use crate::warm::{self, Drift, drift};
 
 /// Reads the i64 at "x": absent, or a failure, is answered as
@@ -541,10 +541,16 @@ fn store_of(core: &Core) -> (u64, usize) {
 /// What a core from `builder` tells member s at offset -4 and then -3,
 /// with the false claims told; and the core.
 fn warm_solve_sequence(builder: Builder) -> (Core, Vec<Told>) {
+    warm_solve_at_offsets(builder, -4, -3)
+}
+
+/// What a core from `builder` tells member s at offset `first` and then
+/// `then`, with the false claims told; and the core.
+fn warm_solve_at_offsets(builder: Builder, first: i64, then: i64) -> (Core, Vec<Told>) {
     let mut core = builder.build();
     let s = toy::member("s");
-    let s1 = core.snapshot(warm_solve_over_offset(-4));
-    let s2 = toy::edited(&s1, [toy::named("offset", -3_i64)]);
+    let s1 = core.snapshot(warm_solve_over_offset(first));
+    let s2 = toy::edited(&s1, [toy::named("offset", then)]);
     let told = [s1, s2]
         .iter()
         .map(|snapshot| told(&mut core, snapshot, &[&s]))
@@ -585,5 +591,133 @@ fn a_rerun_asking_what_its_first_run_was_not_answered_is_counted_not_judged() {
     assert_eq!(
         core.counters().body_runs(warm::WarmSolve::ID),
         plain.counters().body_runs(warm::WarmSolve::ID)
+    );
+}
+
+/// Unlike the test before it, the cold re-run's first trial is its run's
+/// first trial: at offset -3 the solve tells 3, the problem's first
+/// candidate, and at -2 the warm run tries last time's 3 first and returns
+/// it again. The cold re-run, given nothing, tries the problem's first
+/// candidate, the same 3, so its run's answers answer it, and the re-run
+/// reaches the kind: an equal solution is judged within, and nothing is
+/// told.
+#[test]
+fn a_warm_solution_returned_again_equal_to_its_cold_one_is_judged_and_not_reported() {
+    let (core, told) = warm_solve_at_offsets(every_result_given_again(warm::with_warm()), -3, -2);
+    assert_eq!(
+        told,
+        [
+            (vec![Got::solution(3)], vec![]),
+            (vec![Got::solution(3)], vec![]),
+        ],
+        "3 holds at offset -3; at -2 the warm run tries last time's 3 first, which holds"
+    );
+    let counters = core.counters();
+    assert_eq!(counters.tolerance_reruns(), 1, "S2's run returned 3 again");
+    assert_eq!(
+        counters.tolerance_reruns_not_judged(),
+        0,
+        "the cold re-run tries 3 first, as its run did, and finds 3"
+    );
+}
+
+/// A carrier for the toy `WarmSolve`'s statement of its tolerance, which
+/// the core can ask only of an equal solution when the kind is `WarmSolve`
+/// itself. Reads the i64 at "x". Given a value from last time, it returns
+/// that very result again, whatever x is. Otherwise x gives the solution of
+/// one int, x, claimed deterministic; absent is its answer, and a failure
+/// makes it blocked by the ref. Its `within_tolerance` is `WarmSolve`'s.
+struct JudgedAsWarmSolve;
+
+impl Kind for JudgedAsWarmSolve {
+    type Out = Solution;
+    const ID: KindId = KindId("test.tolerance.judged_as_warm_solve");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Solution> {
+        let x = toy::read_int(cx, "x").await;
+        if let Some(Previous {
+            outcome: Outcome::Value(last),
+            ..
+        }) = cx.previous::<Solution, ()>()
+        {
+            return Produced::NotDeterministic(Outcome::Value(last));
+        }
+        Produced::Deterministic(match x {
+            Ok(Some(x)) => Outcome::of(Solution(vec![Part::Int(x)])),
+            Ok(None) => Outcome::Absent,
+            Err(failure) => Outcome::Failure(failure),
+        })
+    }
+
+    fn content(out: &Solution) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+
+    fn within_tolerance(
+        again: &Solution,
+        cold: &Outcome<Solution>,
+        read: &ReadAnswers<'_>,
+    ) -> Option<bool> {
+        <warm::WarmSolve as Kind>::within_tolerance(again, cold, read)
+    }
+}
+
+/// The toy `WarmSolve` states its tolerance only as equality (choice d of
+/// esc-11889-4). Through the core, `WarmSolve` reaches its kind only with
+/// an equal cold solution, so its other arms are reached through
+/// `JudgedAsWarmSolve`, which carries its statement: an unequal cold
+/// solution cannot be judged, and a cold absent is beyond it.
+#[test]
+fn the_toy_warm_solve_states_its_tolerance_only_as_equality() {
+    let builder = Builder::new().kind::<JudgedAsWarmSolve>();
+    let mut core = every_result_given_again(builder.expect("a fresh builder has no kinds")).build();
+    let s = toy::at("s");
+    let s1 = core.snapshot([
+        toy::root(
+            "s",
+            Declaration::new(JudgedAsWarmSolve::ID).bind("x", toy::input("x")),
+        ),
+        toy::named("x", 3_i64),
+    ]);
+    assert_eq!(
+        told(&mut core, &s1, &[&s]),
+        (vec![Got::solution(3)], vec![]),
+        "S1 is cold"
+    );
+
+    let s2 = toy::edited(&s1, [toy::named("x", 4_i64)]);
+    assert_eq!(
+        told(&mut core, &s2, &[&s]),
+        (vec![Got::solution(3)], vec![]),
+        "S2 returns 3 again; WarmSolve cannot say of the cold 4"
+    );
+    let counters = core.counters();
+    assert_eq!(counters.tolerance_reruns(), 1, "S2's run is re-run cold");
+    assert_eq!(
+        counters.tolerance_reruns_not_judged(),
+        1,
+        "an unequal cold solution is not judged"
+    );
+
+    let s3 = s2.edit([(InputKey::named("x"), None)]);
+    assert_eq!(
+        told(&mut core, &s3, &[&s]),
+        (
+            vec![Got::solution(3)],
+            vec![(s, JudgedAsWarmSolve::ID, ClaimFailure::BeyondTolerance)]
+        ),
+        "S3 returns 3 again; the cold re-run is absent, which is beyond it"
+    );
+    let counters = core.counters();
+    assert_eq!(counters.tolerance_reruns(), 2, "S3's run is re-run cold");
+    assert_eq!(
+        counters.tolerance_reruns_not_judged(),
+        1,
+        "S3's re-run is judged"
     );
 }
