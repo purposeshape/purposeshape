@@ -6,7 +6,12 @@
 
 use reify_compiler::CompiledModule;
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::check_faithful::{FaithfulCheck, check_source_as};
+
+/// Check `source` as `reify check` would, as the file `forall_block_over_set.ri`.
+fn faithful(source: &str) -> FaithfulCheck {
+    check_source_as("forall_block_over_set", source)
+}
 
 const PLATE: &str = r#"
 structure def Plate {
@@ -64,7 +69,7 @@ fn assert_states_no_rule_and_no_list(report: &Diagnostic) {
 }
 
 /// A control must compile with no Error at all, or an empty code-filtered
-/// report list would pass vacuously (`compile_source_with_stdlib` panics only on
+/// report list would pass vacuously (`FaithfulCheck::entry` panics only on
 /// parse errors).
 fn assert_compiles_without_error(module: &CompiledModule) {
     let errors = reify_test_support::errors_only(module);
@@ -98,8 +103,9 @@ structure def Root {
     forall p in set{Plate(t: 1mm), Plate(t: 2mm)} : constraint p.area > 100mm^2
 }
 "#;
-    let module = compile_source_with_stdlib(source);
-    let report = the_one_report(&module);
+    let check = faithful(source);
+    let module = check.entry();
+    let report = the_one_report(module);
 
     for needle in ["`forall p`", "`Root`", "constraint forall p in"] {
         assert!(
@@ -121,7 +127,7 @@ structure def Root {
         report.labels
     );
 
-    let labels = forall_labels(&module, "Root");
+    let labels = forall_labels(module, "Root");
     assert!(
         labels.iter().all(|label| !label.starts_with("forall@p")),
         "Root must carry no per-element constraint for the block, got {labels:?}"
@@ -135,8 +141,9 @@ fn block_over_a_let_bound_set_is_reported_naming_the_block() {
          let s = set{{Plate(t: 1mm), Plate(t: 2mm)}}\n    \
          forall p in s : constraint p.area > 100mm^2\n}}\n"
     );
-    let module = compile_source_with_stdlib(&source);
-    let report = the_one_report(&module);
+    let check = faithful(&source);
+    let module = check.entry();
+    let report = the_one_report(module);
 
     for needle in ["`forall p`", "`Root`"] {
         assert!(
@@ -163,9 +170,10 @@ structure def Root {
     forall p in set{1mm, 2mm} : constraint MinThick(x: p)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
-    let report = the_one_report(&module);
-    let errors = reify_test_support::errors_only(&module);
+    let check = faithful(source);
+    let module = check.entry();
+    let report = the_one_report(module);
+    let errors = reify_test_support::errors_only(module);
     assert_eq!(
         errors.len(),
         1,
@@ -217,8 +225,9 @@ structure def Duct {
     forall p in set{1, 2} : connect a.inlet -> hub
 }
 "#;
-    let module = compile_source_with_stdlib(source);
-    let report = the_one_report(&module);
+    let check = faithful(source);
+    let module = check.entry();
+    let report = the_one_report(module);
 
     for needle in ["`forall p`", "`Duct`"] {
         assert!(
@@ -239,15 +248,16 @@ structure def Duct {
 fn block_over_a_list_is_evaluated_and_not_reported() {
     let source =
         plate_root("forall p in [Plate(t: 1mm), Plate(t: 2mm)] : constraint p.area > 100mm^2");
-    let module = compile_source_with_stdlib(&source);
-    assert_compiles_without_error(&module);
+    let check = faithful(&source);
+    let module = check.entry();
+    assert_compiles_without_error(module);
 
     assert!(
-        over_set_reports(&module).is_empty(),
+        over_set_reports(module).is_empty(),
         "a block over a list must not get the over-set report: {:?}",
         module.diagnostics
     );
-    let labels = forall_labels(&module, "Root");
+    let labels = forall_labels(module, "Root");
     for expected in ["forall@p[0]", "forall@p[1]"] {
         assert!(
             labels.contains(&expected),
@@ -260,11 +270,12 @@ fn block_over_a_list_is_evaluated_and_not_reported() {
 fn expression_form_over_a_set_is_not_reported() {
     let source =
         plate_root("constraint forall p in set{Plate(t: 1mm), Plate(t: 2mm)} : p.area > 100mm^2");
-    let module = compile_source_with_stdlib(&source);
-    assert_compiles_without_error(&module);
+    let check = faithful(&source);
+    let module = check.entry();
+    assert_compiles_without_error(module);
 
     assert!(
-        over_set_reports(&module).is_empty(),
+        over_set_reports(module).is_empty(),
         "the expression form over a set must not get the over-set report: {:?}",
         module.diagnostics
     );
