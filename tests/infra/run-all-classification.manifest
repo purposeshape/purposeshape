@@ -279,6 +279,8 @@ test_run_all_flaky.sh pool
 # pool: temp fixtures with a private REIFY_LANE_X_FLOCK_LOCK and private pool locks; no real CPU burn, no cgroups.
 test_run_all_host_infra.sh pool
 test_run_all_ledger_paths.sh pool
+# pool: SIGTERM reaches only the suite's own fixture run_all.sh processes; private pool locks, no real CPU burn, no cgroups.
+test_run_all_markers.sh pool
 test_run_all_member_lifetime.sh pool
 test_run_all_member_tmpdir.sh pool
 test_run_all_phase_log.sh pool
