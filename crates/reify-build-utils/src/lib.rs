@@ -496,6 +496,94 @@ pub fn read_soname_version(lib_dir: &Path, lib_name: &str) -> Option<String> {
     target_name.strip_prefix(&prefix).map(|s| s.to_string())
 }
 
+/// Why [`occt_compiled_version`] could not vouch for the OCCT headers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OcctHeaderVersionError {
+    /// `Standard_Version.hxx` is absent or unreadable.
+    HeaderUnreadable { path: PathBuf },
+    /// The header holds no `#define OCC_VERSION_COMPLETE "<v>"` line.
+    MacroMissing { path: PathBuf },
+    /// The header's version and the linked SONAME differ at major.minor.
+    SonameDisagrees {
+        header_path: PathBuf,
+        header_version: String,
+        linked_soname: String,
+    },
+}
+
+impl std::fmt::Display for OcctHeaderVersionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::HeaderUnreadable { path } => {
+                write!(
+                    f,
+                    "OCCT version header {} is missing or unreadable",
+                    path.display()
+                )
+            }
+            Self::MacroMissing { path } => write!(
+                f,
+                "OCCT version header {} defines no OCC_VERSION_COMPLETE",
+                path.display()
+            ),
+            Self::SonameDisagrees {
+                header_path,
+                header_version,
+                linked_soname,
+            } => write!(
+                f,
+                "OCCT headers and library disagree at major.minor: {} says {header_version}, \
+                 but the linked SONAME is {linked_soname}",
+                header_path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for OcctHeaderVersionError {}
+
+/// The OCC_VERSION_COMPLETE of `<include_dir>/Standard_Version.hxx`, checked
+/// against `linked_soname` at major.minor. `reify-kernel-occt/build.rs` stamps
+/// the kernel with it: the wrapper's compile-time version must be the linked
+/// library's at major.minor, or the runtime binding check means nothing.
+pub fn occt_compiled_version(
+    include_dir: &Path,
+    linked_soname: &str,
+) -> Result<String, OcctHeaderVersionError> {
+    let path = include_dir.join("Standard_Version.hxx");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|_| OcctHeaderVersionError::HeaderUnreadable { path: path.clone() })?;
+    let version = text
+        .lines()
+        .find_map(occt_version_complete_define)
+        .ok_or_else(|| OcctHeaderVersionError::MacroMissing { path: path.clone() })?;
+    if major_minor(&version) != major_minor(linked_soname) {
+        return Err(OcctHeaderVersionError::SonameDisagrees {
+            header_path: path,
+            header_version: version,
+            linked_soname: linked_soname.to_string(),
+        });
+    }
+    Ok(version)
+}
+
+/// `"<v>"` from a `#define OCC_VERSION_COMPLETE "<v>"` line, any whitespace
+/// run between the tokens.
+fn occt_version_complete_define(line: &str) -> Option<String> {
+    let mut tokens = line.split_whitespace();
+    if tokens.next()? != "#define" || tokens.next()? != "OCC_VERSION_COMPLETE" {
+        return None;
+    }
+    let quoted = tokens.next()?;
+    let version = quoted.strip_prefix('"')?.strip_suffix('"')?;
+    Some(version.to_string())
+}
+
+/// The first two dot segments, check-manifold-deps.sh's `occt_majmin`.
+fn major_minor(version: &str) -> Vec<&str> {
+    version.split('.').take(2).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -601,10 +689,8 @@ mod tests {
     #[test]
     fn occt_compiled_version_without_macro_names_path_and_macro() {
         let guard = tempdir();
-        let header = write_version_header(
-            guard.path(),
-            "#define OCC_VERSION_STRING        \"7.8\"\n",
-        );
+        let header =
+            write_version_header(guard.path(), "#define OCC_VERSION_STRING        \"7.8\"\n");
         let err = occt_compiled_version(guard.path(), "7.8").unwrap_err();
         let shown = err.to_string();
         assert!(
