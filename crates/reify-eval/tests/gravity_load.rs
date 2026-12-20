@@ -13,7 +13,7 @@ use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_ir::{PersistentMap, Value};
 use reify_test_support::values::direction_val;
 use reify_test_support::{
-    collect_errors, compile_source_with_stdlib, make_simple_engine, parse_and_compile_with_stdlib,
+    collect_errors, bootstrap_compile_source_with_stdlib, make_simple_engine, bootstrap_parse_and_compile_with_stdlib,
 };
 
 fn field<'a>(m: &'a PersistentMap<String, Value>, k: &str) -> Option<&'a Value> {
@@ -39,7 +39,7 @@ structure def GravityFixture {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -113,7 +113,7 @@ structure def GravityMagOverride {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -174,7 +174,7 @@ structure def GravityDirOverride {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -211,7 +211,7 @@ structure def GravityMagAccess {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -263,7 +263,7 @@ structure def GravityDirAccess {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -295,7 +295,7 @@ structure def LoadHolder {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),
@@ -326,7 +326,7 @@ structure def Usage {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),
@@ -359,7 +359,7 @@ structure def BadUsage {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
     // Ctor-site trait conformance (the `sub =` path) emits at the
     // CTOR_FIELD_CONFORMANCE_SEVERITY knob. Task 5302 α downgraded that knob to
     // Warning and this filter moved off `collect_errors` to match; task 5306 δ

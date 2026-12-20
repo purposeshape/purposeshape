@@ -26,7 +26,7 @@
 
 use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_ir::{StructureInstanceData, Value};
-use reify_test_support::{assert_dimensioned, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{assert_dimensioned, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── Path constants ────────────────────────────────────────────────────────────
 //
@@ -160,7 +160,7 @@ fn gui_large_assembly_fixture_materials_are_dimensioned() {
     let source = std::fs::read_to_string(gui_large_assembly_fixture())
         .expect("gui/test/fixtures/large_assembly.ri should exist");
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert_compile_clean(&compiled, "gui/test/fixtures/large_assembly.ri");
 
     // The zero-Error assertion is a COMPILE-clean pre-condition only (same as
@@ -249,7 +249,7 @@ fn tots_optimal_ptp_example_trajectory_limits_are_dimensioned() {
     let source = std::fs::read_to_string(tots_optimal_ptp_example())
         .expect("examples/trajectory/tots_optimal_ptp.ri should exist");
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert_compile_clean(&compiled, "examples/trajectory/tots_optimal_ptp.ri");
 
     let mut engine = make_simple_engine();

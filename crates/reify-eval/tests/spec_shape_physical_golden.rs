@@ -25,7 +25,7 @@
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::ValueCellId;
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{errors_only, parse_and_compile_with_stdlib, scalar_si};
+use reify_test_support::{errors_only, bootstrap_parse_and_compile_with_stdlib, scalar_si};
 
 /// The committed terminal-observable fixture (pre-1): `Bracket : Physical` with
 /// `param geometry = box(10mm, 20mm, 30mm)` and `param material =
@@ -110,7 +110,7 @@ fn material_density_si(result: &reify_eval::BuildResult) -> f64 {
 /// `<geometry handle>` placeholder (never a raw session kernel handle).
 #[test]
 fn spec_shape_physical_build_golden() {
-    let compiled = parse_and_compile_with_stdlib(SPEC_SHAPE_PHYSICAL);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SPEC_SHAPE_PHYSICAL);
     assert!(
         errors_only(&compiled).is_empty(),
         "fixture should compile with no error-severity diagnostics, got:\n{:#?}",

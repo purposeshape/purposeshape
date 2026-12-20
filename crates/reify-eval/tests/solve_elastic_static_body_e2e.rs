@@ -309,7 +309,7 @@ fn build_realized(
     label: &str,
     register: impl FnOnce(&mut reify_eval::Engine),
 ) -> (reify_eval::Engine, reify_eval::BuildResult) {
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_occt_engine();
     register(&mut engine);
@@ -379,7 +379,7 @@ fn body_solve_runs_on_realized_volume_mesh() {
         return;
     }
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(include_str!(
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(include_str!(
         "fixtures/fea_body_cantilever.ri"
     ));
 
@@ -1151,7 +1151,7 @@ fn build_multi_case_and_count_realizations(
 ) -> (usize, reify_eval::BuildResult) {
     use reify_ir::ExportFormat;
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_occt_engine();
     register_multi_case_trampolines(&mut engine);
@@ -1554,7 +1554,7 @@ fn scalar_dims_solve_still_yields_synthetic_854_grid() {
     use reify_core::{Severity, ValueCellId};
     use reify_ir::Value;
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(include_str!(
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(include_str!(
         "../../../examples/fea_cantilever_smoke.ri"
     ));
 
@@ -2258,7 +2258,7 @@ fn body_adaptive_solve_runs_the_gmsh_realized_localized_lane() {
         return;
     }
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(include_str!(
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(include_str!(
         "fixtures/fea_body_cantilever_adaptive.ri"
     ));
 

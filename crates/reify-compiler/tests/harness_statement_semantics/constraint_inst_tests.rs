@@ -7,7 +7,7 @@
 
 use reify_core::*;
 use reify_ir::*;
-use reify_test_support::{compile_source, compile_template};
+use reify_test_support::{bootstrap_compile_source, bootstrap_compile_template};
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -71,7 +71,7 @@ structure S {
     constraint MinWall(wall: thickness)
 }
 "#;
-    let (tmpl, diags) = compile_template(source, "S");
+    let (tmpl, diags) = bootstrap_compile_template(source, "S");
 
     let errors = error_diags(&diags);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
@@ -127,7 +127,7 @@ structure S {
     constraint Bounded(x: w, lo: 1mm, hi: 10mm)
 }
 "#;
-    let (tmpl, diags) = compile_template(source, "S");
+    let (tmpl, diags) = bootstrap_compile_template(source, "S");
 
     let errors = error_diags(&diags);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
@@ -195,7 +195,7 @@ structure S {
     constraint Ratio(a: width, b: height)
 }
 "#;
-    let (tmpl, diags) = compile_template(source, "S");
+    let (tmpl, diags) = bootstrap_compile_template(source, "S");
 
     let errors = error_diags(&diags);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
@@ -241,7 +241,7 @@ structure S {
     constraint UnknownDef(x: t)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = error_diags(&module.diagnostics);
     assert!(
         !errors.is_empty(),
@@ -273,7 +273,7 @@ structure S {
     constraint TwoParam(a: x)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = error_diags(&module.diagnostics);
     assert!(
         !errors.is_empty(),
@@ -303,7 +303,7 @@ structure S {
     constraint OneParam(a: x, b: 5)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = error_diags(&module.diagnostics);
     assert!(
         !errors.is_empty(),
@@ -334,7 +334,7 @@ structure S {
     constraint MinWall(wall: t) where mode
 }
 "#;
-    let (tmpl, diags) = compile_template(source, "S");
+    let (tmpl, diags) = bootstrap_compile_template(source, "S");
 
     let errors = error_diags(&diags);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
@@ -382,7 +382,7 @@ structure S {
     constraint MinWall(wall: thickness)
 }
 "#;
-    let (tmpl, diags) = compile_template(source, "S");
+    let (tmpl, diags) = bootstrap_compile_template(source, "S");
 
     let errors = error_diags(&diags);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
@@ -419,7 +419,7 @@ structure S {
     constraint Bounded(x: w, lo: 1mm, hi: 10mm)
 }
 "#;
-    let (tmpl, diags) = compile_template(source, "S");
+    let (tmpl, diags) = bootstrap_compile_template(source, "S");
 
     let errors = error_diags(&diags);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
@@ -497,7 +497,7 @@ structure S {
     constraint Gated(x: width, threshold: limit)
 }
 "#;
-    let (tmpl, diags) = compile_template(source, "S");
+    let (tmpl, diags) = bootstrap_compile_template(source, "S");
 
     let errors = error_diags(&diags);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
@@ -614,7 +614,7 @@ structure S {
     constraint QualityBound(grade: quality, x: size)
 }
 "#;
-    let (tmpl, diags) = compile_template(source, "S");
+    let (tmpl, diags) = bootstrap_compile_template(source, "S");
 
     let errors = error_diags(&diags);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
@@ -713,7 +713,7 @@ structure S {
     constraint MinWall(wall: wall_b)
 }
 "#;
-    let (tmpl, diags) = compile_template(source, "S");
+    let (tmpl, diags) = bootstrap_compile_template(source, "S");
 
     let errors = error_diags(&diags);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
@@ -783,7 +783,7 @@ structure S {
     constraint X(a: thickness)
 }
 "#;
-    let (tmpl, diags) = compile_template(source, "S");
+    let (tmpl, diags) = bootstrap_compile_template(source, "S");
 
     let errors = error_diags(&diags);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);

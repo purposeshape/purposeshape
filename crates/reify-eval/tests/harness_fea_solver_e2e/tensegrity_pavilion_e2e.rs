@@ -48,7 +48,7 @@ use reify_eval::deps::DependencyTrace;
 use reify_eval::{CancellationHandle, ComputeFn, ComputeOutcome, DispatchError, RealizationReadHandle};
 use reify_ir::{DeterminacyState, Freshness, OpaqueState, PersistentMap, StructureInstanceData,
                StructureTypeId, Value};
-use reify_test_support::{collect_errors, compile_source_with_stdlib, make_simple_engine, point3};
+use reify_test_support::{collect_errors, bootstrap_compile_source_with_stdlib, make_simple_engine, point3};
 
 // ── pavilion source ───────────────────────────────────────────────────────────
 
@@ -149,7 +149,7 @@ fn prism_form_find_inputs(sigma: f64) -> Vec<Value> {
 /// non-empty (combined D over lines + surfaces) and `converged == true`.
 #[test]
 fn pavilion_form_find_e2e_combined_dispatch_and_convergence() {
-    let compiled = compile_source_with_stdlib(pavilion_source());
+    let compiled = bootstrap_compile_source_with_stdlib(pavilion_source());
 
     // No Error diagnostics from the compile pipeline.
     let compile_errors = collect_errors(&compiled.diagnostics);
@@ -264,7 +264,7 @@ fn pavilion_form_find_e2e_combined_dispatch_and_convergence() {
 /// asserts the producer emits the correct kind tag).
 #[test]
 fn pavilion_surfaces_emit_membrane_kind_facets() {
-    let compiled = compile_source_with_stdlib(pavilion_source());
+    let compiled = bootstrap_compile_source_with_stdlib(pavilion_source());
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     let eval_result = engine.eval(&compiled);
@@ -348,7 +348,7 @@ fn pavilion_counting_wrapper(
 fn pavilion_form_find_second_eval_hits_cache_perturbed_sigma_redispatches() {
     PAVILION_DISPATCH_COUNT.store(0, Ordering::SeqCst);
 
-    let compiled = compile_source_with_stdlib(pavilion_source());
+    let compiled = bootstrap_compile_source_with_stdlib(pavilion_source());
     let mut engine = make_simple_engine();
     engine.register_compute_fn(
         "solver::form_find_free",
@@ -419,7 +419,7 @@ structure def PerturbedPavilion {
     let form  = form_find_free(prism, gids, seeds, ref_g, sigmas)
 }
 "#;
-    let compiled_perturbed = compile_source_with_stdlib(PERTURBED_SOURCE);
+    let compiled_perturbed = bootstrap_compile_source_with_stdlib(PERTURBED_SOURCE);
     let errors_p = collect_errors(&compiled_perturbed.diagnostics);
     assert!(
         errors_p.is_empty(),
@@ -494,7 +494,7 @@ fn pavilion_form_find_free_cancellation_leaves_vc_pending() {
     }
 
     // Pavilion source must compile (RED if file is missing).
-    let compiled = compile_source_with_stdlib(pavilion_source());
+    let compiled = bootstrap_compile_source_with_stdlib(pavilion_source());
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),
@@ -761,7 +761,7 @@ fn pavilion_form_find_free_pre_cancelled_returns_after_one_poll() {
 /// RED until step-6 adds `membrane_load(...)` to `examples/tensegrity_pavilion.ri`.
 #[test]
 fn pavilion_membrane_load_e2e_all_fields_populated() {
-    let compiled = compile_source_with_stdlib(pavilion_source());
+    let compiled = bootstrap_compile_source_with_stdlib(pavilion_source());
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),

@@ -4,7 +4,7 @@
 
 use reify_core::{KernelId, Severity};
 use reify_test_support::{
-    compile_source, compile_source_with_stdlib, errors_only, steel_elastic_source, warnings_only,
+    bootstrap_compile_source, bootstrap_compile_source_with_stdlib, errors_only, steel_elastic_source, warnings_only,
 };
 
 /// Helper: filter warnings whose message contains the given substring.
@@ -29,7 +29,7 @@ fn module_pragmas_stored_on_compiled_module() {
     // (so `0.0` parses as `(0, 0)`), `#version(1)` parses as `(1, 0)` which is
     // too-new and would raise an error.
     let module =
-        compile_source("#precision(value=64)\n#version(0.1)\nstructure S { param x : Real }");
+        bootstrap_compile_source("#precision(value=64)\n#version(0.1)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -80,7 +80,7 @@ fn module_pragmas_stored_on_compiled_module() {
 /// With #no_prelude and no stdlib-specific names, compilation should succeed.
 #[test]
 fn no_prelude_simple_structure_compiles_clean() {
-    let module = compile_source_with_stdlib("#no_prelude\nstructure S { param x : Real = 1.0 }");
+    let module = bootstrap_compile_source_with_stdlib("#no_prelude\nstructure S { param x : Real = 1.0 }");
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -94,7 +94,7 @@ fn no_prelude_simple_structure_compiles_clean() {
 /// so suppressing the prelude must cause an "unknown unit" error.
 #[test]
 fn no_prelude_suppresses_stdlib_units() {
-    let module = compile_source_with_stdlib("#no_prelude\nstructure S { param x : Length = 10km }");
+    let module = bootstrap_compile_source_with_stdlib("#no_prelude\nstructure S { param x : Length = 10km }");
     let errs = errors_only(&module);
     assert!(
         !errs.is_empty(),
@@ -105,7 +105,7 @@ fn no_prelude_suppresses_stdlib_units() {
 /// Without #no_prelude, stdlib-only units like `km` should resolve cleanly.
 #[test]
 fn without_no_prelude_stdlib_units_resolve() {
-    let module = compile_source_with_stdlib("structure S { param x : Length = 10km }");
+    let module = bootstrap_compile_source_with_stdlib("structure S { param x : Length = 10km }");
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -124,13 +124,13 @@ fn without_no_prelude_stdlib_units_resolve() {
 /// Unique coverage vs `compile_with_prelude_makes_traits_visible` in
 /// stdlib_loader_tests.rs: that test exercises the lower-level
 /// `compile_with_prelude()` API directly. This test would catch a regression
-/// where `compile_source_with_stdlib` stops merging the prelude (e.g. a bug in
+/// where `bootstrap_compile_source_with_stdlib` stops merging the prelude (e.g. a bug in
 /// the stdlib entrypoint) even though the lower-level `compile_with_prelude`
 /// still works correctly — the actual scenario that real user code hits.
 #[test]
 fn without_no_prelude_stdlib_traits_resolve() {
     let source = steel_elastic_source();
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     // (a) No compile errors — Elastic trait resolved from prelude.
     let errs = errors_only(&module);
@@ -159,7 +159,7 @@ fn without_no_prelude_stdlib_traits_resolve() {
 /// Unknown module-level pragma `#optimize` should emit an "unknown pragma" warning.
 #[test]
 fn unknown_module_pragma_emits_warning() {
-    let module = compile_source("#optimize\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#optimize\nstructure S { param x : Real }");
     let warns = pragma_warnings(&module, "unknown pragma");
     assert!(
         !warns.is_empty(),
@@ -176,7 +176,7 @@ fn unknown_module_pragma_emits_warning() {
 /// Known module-level pragma `#precision` should NOT emit an unknown-pragma warning.
 #[test]
 fn known_module_pragma_no_warning() {
-    let module = compile_source("#precision(value=64)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#precision(value=64)\nstructure S { param x : Real }");
     let warns = pragma_warnings(&module, "unknown pragma");
     assert!(
         warns.is_empty(),
@@ -195,7 +195,7 @@ fn known_module_pragma_no_warning() {
 /// GREENed by adding "deterministic" to `MODULE_ONLY_PRAGMAS` (step-6).
 #[test]
 fn deterministic_module_pragma_no_unknown_warning() {
-    let module = compile_source("#deterministic\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#deterministic\nstructure S { param x : Real }");
     let warns = pragma_warnings(&module, "unknown pragma");
     assert!(
         warns.is_empty(),
@@ -211,7 +211,7 @@ fn deterministic_module_pragma_no_unknown_warning() {
 /// exist on `CompiledModule` yet. GREENed by step-8.
 #[test]
 fn deterministic_pragma_sets_module_flag() {
-    let module = compile_source("#deterministic\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#deterministic\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -227,7 +227,7 @@ fn deterministic_pragma_sets_module_flag() {
 /// Mirrors `version_pragma_absent_keeps_declared_version_none`.
 #[test]
 fn deterministic_pragma_absent_keeps_module_flag_false() {
-    let module = compile_source("structure S { param x : Real }");
+    let module = bootstrap_compile_source("structure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -244,7 +244,7 @@ fn deterministic_pragma_absent_keeps_module_flag_false() {
 /// `multiple_module_level_precision_pragmas_first_wins`.
 #[test]
 fn multiple_deterministic_pragmas_first_wins() {
-    let module = compile_source("#deterministic\n#deterministic\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#deterministic\n#deterministic\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -278,7 +278,7 @@ fn multiple_deterministic_pragmas_first_wins() {
 /// Block-level pragma on a trait body is propagated to CompiledTrait.pragmas.
 #[test]
 fn trait_pragma_propagated_to_compiled_trait() {
-    let module = compile_source("trait T { #precision(bits=32) param x : Real }");
+    let module = bootstrap_compile_source("trait T { #precision(bits=32) param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -318,7 +318,7 @@ fn purpose_pragma_propagated_to_compiled_purpose() {
             constraint 1 > 0
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -353,7 +353,7 @@ fn purpose_pragma_propagated_to_compiled_purpose() {
 /// Block-level pragma on a structure body is propagated to TopologyTemplate.pragmas.
 #[test]
 fn structure_pragma_propagated_to_topology_template() {
-    let module = compile_source(r#"structure S { #solver(backend="ipopt") param x : Real }"#);
+    let module = bootstrap_compile_source(r#"structure S { #solver(backend="ipopt") param x : Real }"#);
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -385,7 +385,7 @@ fn structure_pragma_propagated_to_topology_template() {
 /// Unknown pragma `#turbo` inside a structure body should emit a warning.
 #[test]
 fn unknown_structure_pragma_emits_warning() {
-    let module = compile_source(r#"structure S { #turbo param x : Real }"#);
+    let module = bootstrap_compile_source(r#"structure S { #turbo param x : Real }"#);
     let warns = pragma_warnings(&module, "unknown pragma");
     assert!(
         !warns.is_empty(),
@@ -402,7 +402,7 @@ fn unknown_structure_pragma_emits_warning() {
 /// Unknown pragma `#fast` inside a trait body should emit a warning.
 #[test]
 fn unknown_trait_pragma_emits_warning() {
-    let module = compile_source(r#"trait T { #fast param x : Real }"#);
+    let module = bootstrap_compile_source(r#"trait T { #fast param x : Real }"#);
     let warns = pragma_warnings(&module, "unknown pragma");
     assert!(
         !warns.is_empty(),
@@ -419,7 +419,7 @@ fn unknown_trait_pragma_emits_warning() {
 /// Unknown pragma `#accel` inside a purpose body should emit a warning.
 #[test]
 fn unknown_purpose_pragma_emits_warning() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
         structure S { param x : Real = 0.0 }
         purpose p(s : Structure) {
@@ -444,7 +444,7 @@ fn unknown_purpose_pragma_emits_warning() {
 /// Known block pragma `#precision` on a structure should NOT emit an unknown-pragma warning.
 #[test]
 fn known_block_pragma_precision_no_warning_on_structure() {
-    let module = compile_source(r#"structure S { #precision(bits=64) param x : Real }"#);
+    let module = bootstrap_compile_source(r#"structure S { #precision(bits=64) param x : Real }"#);
     let warns = pragma_warnings(&module, "unknown pragma");
     assert!(
         warns.is_empty(),
@@ -456,7 +456,7 @@ fn known_block_pragma_precision_no_warning_on_structure() {
 /// Known block pragma `#solver` on a trait should NOT emit an unknown-pragma warning.
 #[test]
 fn known_block_pragma_solver_no_warning_on_trait() {
-    let module = compile_source(r#"trait T { #solver(backend="ipopt") param x : Real }"#);
+    let module = bootstrap_compile_source(r#"trait T { #solver(backend="ipopt") param x : Real }"#);
     let warns = pragma_warnings(&module, "unknown pragma");
     assert!(
         warns.is_empty(),
@@ -478,7 +478,7 @@ fn known_block_pragma_solver_no_warning_on_trait() {
 /// neither less nor more.
 #[test]
 fn no_prelude_on_structure_emits_module_only_warning() {
-    let module = compile_source(r#"structure S { #no_prelude param x : Real }"#);
+    let module = bootstrap_compile_source(r#"structure S { #no_prelude param x : Real }"#);
     let warns = pragma_warnings(&module, "no_prelude");
     assert!(
         !warns.is_empty(),
@@ -502,7 +502,7 @@ fn no_prelude_on_structure_emits_module_only_warning() {
 /// Known block pragma `#kernel` on a purpose should NOT emit an unknown-pragma warning.
 #[test]
 fn known_block_pragma_kernel_no_warning_on_purpose() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
         structure S { param x : Real = 0.0 }
         purpose p(s : Structure) {
@@ -689,7 +689,7 @@ structure S { param x : Real }"#,
 /// No implementation change needed — this guards existing behavior.
 #[test]
 fn occurrence_pragma_propagated_to_topology_template() {
-    let module = compile_source(r#"occurrence def O { #solver(backend="ipopt") param x : Real }"#);
+    let module = bootstrap_compile_source(r#"occurrence def O { #solver(backend="ipopt") param x : Real }"#);
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -733,7 +733,7 @@ fn occurrence_pragma_propagated_to_topology_template() {
 /// no_prelude_suppresses_stdlib_units) with a storage assertion. Guards ctx.rs:161.
 #[test]
 fn no_prelude_is_stored_on_compiled_module_pragmas() {
-    let module = compile_source_with_stdlib("#no_prelude\nstructure S { param x : Real = 1.0 }");
+    let module = bootstrap_compile_source_with_stdlib("#no_prelude\nstructure S { param x : Real = 1.0 }");
     assert!(
         module.pragmas.iter().any(|p| p.name == "no_prelude"),
         "expected #no_prelude in module.pragmas, got: {:?}",
@@ -746,7 +746,7 @@ fn no_prelude_is_stored_on_compiled_module_pragmas() {
 /// Without any `#precision` pragma, `module.default_tolerance` is `None`.
 #[test]
 fn default_tolerance_none_when_no_precision_pragma() {
-    let module = compile_source("structure S { param x : Real }");
+    let module = bootstrap_compile_source("structure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -762,7 +762,7 @@ fn default_tolerance_none_when_no_precision_pragma() {
 /// `#precision(0.001m)` at module level sets `default_tolerance = Some(0.001)`.
 #[test]
 fn precision_pragma_with_metres_quantity_sets_default_tolerance() {
-    let module = compile_source("#precision(0.001m)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#precision(0.001m)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -778,7 +778,7 @@ fn precision_pragma_with_metres_quantity_sets_default_tolerance() {
 /// `#precision(1mm)` converts to 0.001 metres on `default_tolerance`.
 #[test]
 fn precision_pragma_with_mm_unit_converts_to_metres() {
-    let module = compile_source("#precision(1mm)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#precision(1mm)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -794,7 +794,7 @@ fn precision_pragma_with_mm_unit_converts_to_metres() {
 /// `#precision(2cm)` converts to 0.02 metres on `default_tolerance`.
 #[test]
 fn precision_pragma_with_cm_unit_converts_to_metres() {
-    let module = compile_source("#precision(2cm)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#precision(2cm)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -812,7 +812,7 @@ fn precision_pragma_with_cm_unit_converts_to_metres() {
 #[test]
 fn multiple_module_level_precision_pragmas_first_wins() {
     let module =
-        compile_source("#precision(0.001m)\n#precision(0.002m)\nstructure S { param x : Real }");
+        bootstrap_compile_source("#precision(0.001m)\n#precision(0.002m)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -854,7 +854,7 @@ fn multiple_module_level_precision_pragmas_first_wins() {
 #[test]
 fn malformed_then_valid_precision_pragmas_recover() {
     let module =
-        compile_source("#precision(0.001s)\n#precision(0.001m)\nstructure S { param x : Real }");
+        bootstrap_compile_source("#precision(0.001s)\n#precision(0.001m)\nstructure S { param x : Real }");
 
     // (a) The well-formed second pragma must be stored.
     assert_eq!(
@@ -907,7 +907,7 @@ fn malformed_then_valid_precision_pragmas_recover() {
 /// for unrecognised pragma NAMES, not unrecognised arg shapes).
 #[test]
 fn precision_pragma_with_non_length_unit_warns_and_does_not_set_tolerance() {
-    let module = compile_source("#precision(0.001s)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#precision(0.001s)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -942,7 +942,7 @@ fn precision_pragma_with_non_length_unit_warns_and_does_not_set_tolerance() {
 /// use a Length literal instead. Does not set `default_tolerance`.
 #[test]
 fn precision_pragma_with_legacy_float64_ident_emits_info() {
-    let module = compile_source("#precision(float64)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#precision(float64)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -977,7 +977,7 @@ fn precision_pragma_with_legacy_float64_ident_emits_info() {
 /// None.
 #[test]
 fn precision_pragma_with_bare_number_warns_to_use_length_literal() {
-    let module = compile_source("#precision(0.001)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#precision(0.001)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -1008,7 +1008,7 @@ fn precision_pragma_with_bare_number_warns_to_use_length_literal() {
 /// checks `errors_only` (so adding a warning is safe).
 #[test]
 fn precision_pragma_with_keyvalue_arg_warns_unrecognised_form() {
-    let module = compile_source("#precision(value=64)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#precision(value=64)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -1050,7 +1050,7 @@ fn deferred_v02_warnings(module: &reify_compiler::CompiledModule) -> Vec<&reify_
 /// unset, and produces no errors.
 #[test]
 fn block_level_precision_pragma_emits_deferred_warning() {
-    let module = compile_source("structure S { #precision(0.001m) param x : Real }");
+    let module = bootstrap_compile_source("structure S { #precision(0.001m) param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -1075,7 +1075,7 @@ fn block_level_precision_pragma_emits_deferred_warning() {
 /// Same deferred-warning behaviour for trait-level `#precision`.
 #[test]
 fn trait_level_precision_pragma_emits_deferred_warning() {
-    let module = compile_source("trait T { #precision(0.001m) param x : Real }");
+    let module = bootstrap_compile_source("trait T { #precision(0.001m) param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -1107,7 +1107,7 @@ fn purpose_level_precision_pragma_emits_deferred_warning() {
             constraint 1 > 0
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -1139,7 +1139,7 @@ fn constraint_def_level_precision_pragma_emits_deferred_warning() {
     let source = r#"
         constraint def C { #precision(0.001m) param x : Real }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -1168,7 +1168,7 @@ fn constraint_def_level_precision_pragma_emits_deferred_warning() {
 /// Distinct match arm from the bare-Number / KeyValue / float64-Ident cases.
 #[test]
 fn precision_pragma_with_zero_args_warns_and_does_not_set_tolerance() {
-    let module = compile_source("#precision()\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#precision()\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -1200,7 +1200,7 @@ fn precision_pragma_with_zero_args_warns_and_does_not_set_tolerance() {
 /// single-Quantity arm above it.
 #[test]
 fn precision_pragma_with_multiple_args_warns_and_does_not_set_tolerance() {
-    let module = compile_source("#precision(0.001m, 0.002m)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#precision(0.001m, 0.002m)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -1236,7 +1236,7 @@ fn precision_pragma_with_multiple_args_warns_and_does_not_set_tolerance() {
 /// downstream tests.
 #[test]
 fn precision_pragma_with_in_unit_converts_to_metres() {
-    let module = compile_source("#precision(1in)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#precision(1in)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -1254,7 +1254,7 @@ fn precision_pragma_with_in_unit_converts_to_metres() {
 /// default_tolerance stays None.
 #[test]
 fn precision_pragma_with_bare_string_warns_and_does_not_set_tolerance() {
-    let module = compile_source("#precision(\"0.001m\")\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#precision(\"0.001m\")\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -1285,7 +1285,7 @@ fn precision_pragma_with_bare_string_warns_and_does_not_set_tolerance() {
 /// default_tolerance stays None.
 #[test]
 fn precision_pragma_with_bare_bool_warns_and_does_not_set_tolerance() {
-    let module = compile_source("#precision(true)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#precision(true)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -1319,7 +1319,7 @@ fn precision_pragma_with_bare_bool_warns_and_does_not_set_tolerance() {
 /// (which emits an Info diagnostic with different text).
 #[test]
 fn precision_pragma_with_non_float64_ident_warns_and_does_not_set_tolerance() {
-    let module = compile_source("#precision(somename)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#precision(somename)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -1352,7 +1352,7 @@ fn precision_pragma_with_non_float64_ident_warns_and_does_not_set_tolerance() {
 /// its built-in default.
 #[test]
 fn precision_pragma_with_zero_tolerance_warns_and_does_not_set_tolerance() {
-    let module = compile_source("#precision(0m)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#precision(0m)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -1379,7 +1379,7 @@ fn precision_pragma_with_zero_tolerance_warns_and_does_not_set_tolerance() {
 /// falls back to its built-in default.
 #[test]
 fn precision_pragma_above_cap_warns_and_does_not_set_tolerance() {
-    let module = compile_source("#precision(1000m)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#precision(1000m)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -1406,7 +1406,7 @@ fn precision_pragma_above_cap_warns_and_does_not_set_tolerance() {
 ///
 /// The grammar's `\d+(\.\d+)?` regex only produces non-negative finite f64
 /// values from source, so these branches cannot be reached via
-/// `compile_source`. The test constructs a `ParsedModule` directly (injection)
+/// `bootstrap_compile_source`. The test constructs a `ParsedModule` directly (injection)
 /// with `value: -0.001` / `value: f64::NAN` / `value: f64::INFINITY` /
 /// `value: f64::NEG_INFINITY` to exercise the full not-finite domain.
 ///
@@ -1476,7 +1476,7 @@ fn precision_pragma_with_negative_or_nan_quantity_emits_error_via_injection() {
 
     // ── regression guard: zero and above-cap still produce WARNINGS ───────────
     {
-        let zero_module = compile_source("#precision(0m)\nstructure S { param x : Real }");
+        let zero_module = bootstrap_compile_source("#precision(0m)\nstructure S { param x : Real }");
         assert!(
             errors_only(&zero_module).is_empty(),
             "regression: #precision(0m) must still produce a warning (not an error), \
@@ -1494,7 +1494,7 @@ fn precision_pragma_with_negative_or_nan_quantity_emits_error_via_injection() {
         );
     }
     {
-        let cap_module = compile_source("#precision(1000m)\nstructure S { param x : Real }");
+        let cap_module = bootstrap_compile_source("#precision(1000m)\nstructure S { param x : Real }");
         assert!(
             errors_only(&cap_module).is_empty(),
             "regression: #precision(1000m) must still produce a warning (not an error), \
@@ -1517,7 +1517,7 @@ fn precision_pragma_with_negative_or_nan_quantity_emits_error_via_injection() {
 /// inclusive on the upper end).
 #[test]
 fn precision_pragma_at_upper_cap_is_accepted() {
-    let module = compile_source("#precision(1m)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#precision(1m)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -1535,7 +1535,7 @@ fn precision_pragma_at_upper_cap_is_accepted() {
 /// Without any `#version` pragma, `module.declared_version` is `None`.
 #[test]
 fn version_pragma_absent_keeps_declared_version_none() {
-    let module = compile_source("structure S { param x : Real }");
+    let module = bootstrap_compile_source("structure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -1552,7 +1552,7 @@ fn version_pragma_absent_keeps_declared_version_none() {
 /// `declared_version = Some((0, 1))` and emits no errors or warnings about version.
 #[test]
 fn version_pragma_with_number_form_zero_one_sets_declared_version() {
-    let module = compile_source("#version(0.1)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#version(0.1)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -1580,7 +1580,7 @@ fn version_pragma_with_number_form_zero_one_sets_declared_version() {
 /// `declared_version = Some((0, 1))` and emits no errors or warnings about version.
 #[test]
 fn version_pragma_with_string_form_zero_one_sets_declared_version() {
-    let module = compile_source("#version(\"0.1\")\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#version(\"0.1\")\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -1609,7 +1609,7 @@ fn version_pragma_with_string_form_zero_one_sets_declared_version() {
 /// up to 0.1", and stores `Some((0, 2))` (storage = declared, per design).
 #[test]
 fn version_pragma_too_new_number_form_emits_error_with_supported_wording() {
-    let module = compile_source("#version(0.2)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#version(0.2)\nstructure S { param x : Real }");
     let errors: Vec<_> = errors_only(&module);
     let version_errors: Vec<_> = errors
         .iter()
@@ -1636,7 +1636,7 @@ fn version_pragma_too_new_number_form_emits_error_with_supported_wording() {
 /// reflects the user-declared (1, 0).
 #[test]
 fn version_pragma_too_new_string_form_emits_error_with_supported_wording() {
-    let module = compile_source("#version(\"1.0\")\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#version(\"1.0\")\nstructure S { param x : Real }");
     let errors: Vec<_> = errors_only(&module);
     let version_errors: Vec<_> = errors
         .iter()
@@ -1664,7 +1664,7 @@ fn version_pragma_too_new_string_form_emits_error_with_supported_wording() {
 /// and "treating as 0.1". `declared_version` reflects the user-declared tuple.
 #[test]
 fn version_pragma_too_old_emits_warning_predates_stable() {
-    let module = compile_source("#version(0.0)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#version(0.0)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors for #version(0.0): {:?}",
@@ -1700,7 +1700,7 @@ fn version_pragma_too_old_emits_warning_predates_stable() {
 /// `multiple_module_level_precision_pragmas_first_wins` test above.
 #[test]
 fn multiple_version_pragmas_emit_error_at_most_one() {
-    let module = compile_source("#version(0.1)\n#version(0.1)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#version(0.1)\n#version(0.1)\nstructure S { param x : Real }");
 
     let at_most_errs: Vec<_> = errors_only(&module)
         .into_iter()
@@ -1742,7 +1742,7 @@ fn multiple_version_pragmas_emit_error_at_most_one() {
 /// duplicate ("at most one #version declaration per module" error).
 #[test]
 fn malformed_then_valid_version_pragmas_recover() {
-    let module = compile_source("#version(\"foo\")\n#version(1.2)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#version(\"foo\")\n#version(1.2)\nstructure S { param x : Real }");
 
     // (a) The well-formed second pragma's tuple must be stored.
     assert_eq!(
@@ -1839,7 +1839,7 @@ fn version_pragma_malformed_args_emit_warning_and_leave_declared_version_none() 
     ];
 
     for (source, label) in cases {
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
 
         assert!(
             errors_only(&module).is_empty(),
@@ -1880,7 +1880,7 @@ fn version_pragma_malformed_args_emit_warning_and_leave_declared_version_none() 
 /// Without any `#solver` pragma, `module.solver_pragma` is `None`.
 #[test]
 fn solver_pragma_absent_keeps_solver_pragma_none() {
-    let module = compile_source("structure S { param x : Real }");
+    let module = bootstrap_compile_source("structure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -1898,7 +1898,7 @@ fn solver_pragma_absent_keeps_solver_pragma_none() {
 /// emits no errors, and emits no warnings about expected/ignored/unknown forms.
 #[test]
 fn solver_pragma_with_bare_ident_sets_name_and_empty_options() {
-    let module = compile_source("#solver(libslvs)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#solver(libslvs)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -1939,7 +1939,7 @@ fn solver_pragma_with_bare_ident_sets_name_and_empty_options() {
 /// mode → "fast", strict → true, threads → 4.
 #[test]
 fn solver_pragma_with_keyvalue_args_populates_options() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"#solver(argmin, threads=4, mode="fast", strict=true)
 structure S { param x : Real }"#,
     );
@@ -2010,7 +2010,7 @@ fn solver_pragma_malformed_args_emit_warning_and_leave_solver_pragma_none() {
     ];
 
     for (source, label) in cases {
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
 
         assert!(
             errors_only(&module).is_empty(),
@@ -2050,7 +2050,7 @@ fn solver_pragma_malformed_args_emit_warning_and_leave_solver_pragma_none() {
 #[test]
 fn multiple_module_level_solver_pragmas_first_wins() {
     let module =
-        compile_source("#solver(libslvs)\n#solver(argmin)\nstructure S { param x : Real }");
+        bootstrap_compile_source("#solver(libslvs)\n#solver(argmin)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -2091,7 +2091,7 @@ fn multiple_module_level_solver_pragmas_first_wins() {
 /// duplicate ("subsequent #solver pragma ignored; first one wins").
 #[test]
 fn malformed_then_valid_solver_pragmas_recover() {
-    let module = compile_source("#solver(42)\n#solver(libslvs)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#solver(42)\n#solver(libslvs)\nstructure S { param x : Real }");
 
     // (a) The well-formed second pragma must be stored.
     let solver_pragma = module
@@ -2167,7 +2167,7 @@ fn deferred_v02_solver_warnings(
 /// unset, and produces no errors.
 #[test]
 fn block_level_solver_pragma_on_structure_emits_deferred_warning() {
-    let module = compile_source(r#"structure S { #solver(libslvs) param x : Real }"#);
+    let module = bootstrap_compile_source(r#"structure S { #solver(libslvs) param x : Real }"#);
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -2192,7 +2192,7 @@ fn block_level_solver_pragma_on_structure_emits_deferred_warning() {
 /// Same deferred-warning behaviour for trait-level `#solver`.
 #[test]
 fn block_level_solver_pragma_on_trait_emits_deferred_warning() {
-    let module = compile_source(r#"trait T { #solver(libslvs) param x : Real }"#);
+    let module = bootstrap_compile_source(r#"trait T { #solver(libslvs) param x : Real }"#);
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -2224,7 +2224,7 @@ fn block_level_solver_pragma_on_purpose_emits_deferred_warning() {
             constraint 1 > 0
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -2255,7 +2255,7 @@ fn block_level_solver_pragma_on_purpose_emits_deferred_warning() {
 /// reserved for unknown pragma NAMES, e.g. `#turbo`, not unknown args).
 #[test]
 fn solver_pragma_unknown_backend_warns_but_stores_name() {
-    let module = compile_source("#solver(turbocharger)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#solver(turbocharger)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -2300,7 +2300,7 @@ fn block_level_solver_pragma_on_constraint_def_emits_deferred_warning() {
     let source = r#"
         constraint def C { #solver(libslvs) param x : Real }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -2328,7 +2328,7 @@ fn block_level_solver_pragma_on_constraint_def_emits_deferred_warning() {
 /// pin for the field default after prereq-1.
 #[test]
 fn kernel_pragma_absent_keeps_kernel_pragma_none() {
-    let module = compile_source("structure S { param x : Real }");
+    let module = bootstrap_compile_source("structure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -2347,7 +2347,7 @@ fn kernel_pragma_absent_keeps_kernel_pragma_none() {
 /// `solver_pragma_with_bare_ident_sets_name_and_empty_options`.
 #[test]
 fn kernel_pragma_with_occt_sets_kernel_pragma() {
-    let module = compile_source("#kernel(occt)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#kernel(occt)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -2390,7 +2390,7 @@ fn kernel_pragma_accepts_exactly_the_kernel_id_pragma_targets() {
     for k in KernelId::ALL {
         let name = k.as_registry_name();
         let source = format!("#kernel({name})\nstructure S {{ param x : Real }}");
-        let module = compile_source(&source);
+        let module = bootstrap_compile_source(&source);
 
         if k.is_pragma_target() {
             assert!(
@@ -2444,7 +2444,7 @@ fn kernel_pragma_accepts_exactly_the_kernel_id_pragma_targets() {
 /// diagnostic with the literal v0.2 wording; an unknown ident stores nothing.
 #[test]
 fn kernel_pragma_with_unknown_ident_emits_unknown_kernel_error() {
-    let module = compile_source("#kernel(brep_xyz)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#kernel(brep_xyz)\nstructure S { param x : Real }");
 
     let kernel_errors: Vec<_> = errors_only(&module)
         .into_iter()
@@ -2475,7 +2475,7 @@ fn kernel_pragma_with_unknown_ident_emits_unknown_kernel_error() {
 /// byte-for-byte as for any other unknown ident.
 #[test]
 fn kernel_pragma_gmsh_is_rejected_with_the_byte_identical_unknown_kernel_error() {
-    let module = compile_source("#kernel(gmsh)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#kernel(gmsh)\nstructure S { param x : Real }");
 
     let errors = errors_only(&module);
     assert_eq!(
@@ -2501,7 +2501,7 @@ fn kernel_pragma_gmsh_is_rejected_with_the_byte_identical_unknown_kernel_error()
 /// but PRD §4 explicitly requires zero-args to be a warning, not an error.
 #[test]
 fn kernel_pragma_with_zero_args_warns_and_leaves_none() {
-    let module = compile_source("#kernel\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#kernel\nstructure S { param x : Real }");
 
     assert!(
         errors_only(&module).is_empty(),
@@ -2571,7 +2571,7 @@ fn kernel_pragma_malformed_args_emit_warning_and_leave_kernel_pragma_none() {
     ];
 
     for (source, label) in cases {
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
 
         assert!(
             errors_only(&module).is_empty(),
@@ -2608,7 +2608,7 @@ fn kernel_pragma_malformed_args_emit_warning_and_leave_kernel_pragma_none() {
 /// `multiple_module_level_solver_pragmas_first_wins`.
 #[test]
 fn multiple_module_level_kernel_pragmas_first_wins() {
-    let module = compile_source("#kernel(occt)\n#kernel(occt)\nstructure S { param x : Real }");
+    let module = bootstrap_compile_source("#kernel(occt)\n#kernel(occt)\nstructure S { param x : Real }");
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -2664,7 +2664,7 @@ fn malformed_first_kernel_blocks_valid_second_first_wins_consumes_slot() {
     ];
 
     for (source, label) in cases {
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
 
         assert!(
             errors_only(&module).is_empty(),
@@ -2742,7 +2742,7 @@ fn deferred_v02_kernel_warnings(
 /// invariant alongside the other three block-level tests below.
 #[test]
 fn block_level_kernel_pragma_on_structure_emits_deferred_warning() {
-    let module = compile_source(r#"structure S { #kernel(occt) param x : Real }"#);
+    let module = bootstrap_compile_source(r#"structure S { #kernel(occt) param x : Real }"#);
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -2767,7 +2767,7 @@ fn block_level_kernel_pragma_on_structure_emits_deferred_warning() {
 /// Same deferred-warning behaviour for trait-level `#kernel`.
 #[test]
 fn block_level_kernel_pragma_on_trait_emits_deferred_warning() {
-    let module = compile_source(r#"trait T { #kernel(occt) param x : Real }"#);
+    let module = bootstrap_compile_source(r#"trait T { #kernel(occt) param x : Real }"#);
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -2799,7 +2799,7 @@ fn block_level_kernel_pragma_on_purpose_emits_deferred_warning() {
             constraint 1 > 0
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -2827,7 +2827,7 @@ fn block_level_kernel_pragma_on_constraint_def_emits_deferred_warning() {
     let source = r#"
         constraint def C { #kernel(occt) param x : Real }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "unexpected errors: {:?}",
@@ -2878,7 +2878,7 @@ structure S { param x : Real }"#,
     ];
 
     for (source, label) in cases {
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
 
         // No error mentions "#cfg", "unknown pragma", or "E_CFG_MALFORMED".
         let cfg_errors: Vec<_> = errors_only(&module)
@@ -2944,7 +2944,7 @@ structure S { param x : Real }"#,
     ];
 
     for (source, label) in cases {
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
 
         // Exactly one error whose message contains "E_CFG_MALFORMED" and "#cfg".
         let cfg_errors: Vec<_> = errors_only(&module)
@@ -2975,7 +2975,7 @@ structure S { param x : Real }"#,
 #[test]
 fn cfg_pragma_block_level_warns_module_only() {
     let source = "structure S { #cfg(linux) param x : Real }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // Exactly one warning containing "only valid at module level" and "#cfg".
     let module_only_warns: Vec<_> = warnings_only(&module)
@@ -3024,7 +3024,7 @@ fn cfg_pragma_multi_occurrence_per_occurrence_error() {
     // Two malformed pragmas → two errors.
     {
         let source = "#cfg(42)\n#cfg(\"linux\")\nstructure S { param x : Real }";
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
         let cfg_errors: Vec<_> = errors_only(&module)
             .into_iter()
             .filter(|d| d.message.contains("E_CFG_MALFORMED"))
@@ -3041,7 +3041,7 @@ fn cfg_pragma_multi_occurrence_per_occurrence_error() {
     // One well-formed + one malformed → exactly 1 error (only the malformed one).
     {
         let source = "#cfg(linux)\n#cfg(42)\nstructure S { param x : Real }";
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
         let cfg_errors: Vec<_> = errors_only(&module)
             .into_iter()
             .filter(|d| d.message.contains("E_CFG_MALFORMED"))

@@ -15,7 +15,7 @@
 use reify_core::{DiagnosticCode, DimensionVector, Severity, ValueCellId};
 use reify_ir::{PersistentMap, UnitVec3, Value};
 use reify_test_support::{
-    collect_errors, compile_source_with_stdlib, make_simple_engine, parse_and_compile_with_stdlib,
+    collect_errors, bootstrap_compile_source_with_stdlib, make_simple_engine, bootstrap_parse_and_compile_with_stdlib,
 };
 
 /// `PersistentMap<String, Value>::get` is keyed by `&String`; this lets the
@@ -43,7 +43,7 @@ structure def PressureLoadFixture {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -106,7 +106,7 @@ structure def PressureLoadAccess {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -134,7 +134,7 @@ structure def FixedPressure {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -168,7 +168,7 @@ structure def StringPressure {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
     let errors = collect_errors(&compiled.diagnostics);
     let [error] = errors.as_slice() else {
         panic!("expected exactly one Error, got {errors:?}");
@@ -194,7 +194,7 @@ structure def DottedPressure {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(errors.is_empty(), "got errors: {errors:?}");
 }
@@ -211,7 +211,7 @@ structure def PressureLoadMag {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -247,7 +247,7 @@ structure def LoadHolder {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),
@@ -281,7 +281,7 @@ structure def BadUsage {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
     // Ctor-site trait conformance (the `sub =` path) emits at the
     // CTOR_FIELD_CONFORMANCE_SEVERITY knob. Task 5302 α downgraded that knob to
     // Warning and this filter moved off `collect_errors` to match; task 5306 δ

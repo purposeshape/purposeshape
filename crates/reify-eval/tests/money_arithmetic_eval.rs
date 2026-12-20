@@ -14,7 +14,7 @@
 
 use reify_core::{DimensionVector, ValueCellId};
 use reify_ir::Value;
-use reify_test_support::eval_source;
+use reify_test_support::bootstrap_eval_source;
 
 // ─── test 1: runtime `(25USD/1kg) * 2kg → 50.0 USD` ──────────────────────────
 
@@ -26,7 +26,7 @@ use reify_test_support::eval_source;
 fn money_per_mass_times_mass_evaluates_to_50_usd() {
     let source = "pub unit USD : Money\n\
                   structure S { param p : Money = (25USD/1kg) * 2kg }";
-    let result = eval_source(source);
+    let result = bootstrap_eval_source(source);
     let id = ValueCellId::new("S", "p");
     let val = result
         .values
@@ -63,7 +63,7 @@ fn cross_currency_addition_evaluates_to_1125_usd() {
     let source = "pub unit USD : Money\n\
                   unit GBP : Money = 1.25USD\n\
                   structure S { param p : Money = 5GBP + 5USD }";
-    let result = eval_source(source);
+    let result = bootstrap_eval_source(source);
     let id = ValueCellId::new("S", "p");
     let val = result
         .values

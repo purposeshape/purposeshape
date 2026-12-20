@@ -10,7 +10,7 @@
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DimensionVector, Severity, Type};
 use reify_ir::{ExportFormat, GeometryOp, Value};
-use reify_test_support::{FailingMockGeometryKernel, MockGeometryKernel, compile_source};
+use reify_test_support::{FailingMockGeometryKernel, MockGeometryKernel, bootstrap_compile_source};
 
 /// Inner has `body = box(...)`; Outer has `sub inner = Inner()` and
 /// `placed = translate(self.inner.body, 10mm, 0mm, 0mm)`.
@@ -29,7 +29,7 @@ pub structure Outer {
     sub inner = Inner()
     let placed = translate(self.inner.body, 10mm, 0mm, 0mm)
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // (c) No Error-severity diagnostics at compile time.
     let compile_errors: Vec<_> = compiled
@@ -156,7 +156,7 @@ pub structure Outer {
     sub inner = Inner()
     let placed = translate(self.inner.body, 10mm, 0mm, 0mm)
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // (a) No compile-time Error diagnostics.
     let compile_errors: Vec<_> = compiled
@@ -275,7 +275,7 @@ pub structure C {
     sub b = B()
     let combined = union(self.a.body, self.b.body)
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // (c) No compile-time Error diagnostics.
     let compile_errors: Vec<_> = compiled
@@ -380,7 +380,7 @@ pub structure Assy {
     sub stage_left = Stage()
     let mirrored = mirror(self.stage_left.body, point3(0mm, 0mm, 0mm), dir(1, 0, 0))
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // (c) No compile-time Error diagnostics.
     let compile_errors: Vec<_> = compiled
@@ -480,7 +480,7 @@ pub structure Outer {
     sub inner = Inner()
     let composed = translate(rotate(self.inner.body, dir(0, 0, 1), 90deg), 10mm, 0mm, 0mm)
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // (a) No compile-time Error diagnostics.
     let compile_errors: Vec<_> = compiled
@@ -646,7 +646,7 @@ pub structure Outer {
     let placed_a = translate(self.a.body, 10mm, 0mm, 0mm)
     let placed_b = translate(self.b.body, 0mm, 10mm, 0mm)
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -798,7 +798,7 @@ fn cross_sub_forward_declared_sub_trips_assert_dag_complete_in_debug() {
     // `named_steps`. But post-γ, the STATIC dependency graph now sees the
     // Outer→Inner realization edge regardless of seeding order, and the
     // debug-only assert_dag_complete gate panics on the reversed exec_order.
-    let compiled = compile_source(FORWARD_DECLARED_SUB_SOURCE);
+    let compiled = bootstrap_compile_source(FORWARD_DECLARED_SUB_SOURCE);
     // Compile-side passes — the working-path lowering does not check
     // declaration order.
     let compile_errors: Vec<_> = compiled
@@ -838,7 +838,7 @@ fn cross_sub_forward_declared_sub_yields_unresolvable_geom_ref_error() {
     // Inner has not been realised yet, so `module_named_steps` does not
     // contain Inner's "body" entry to seed `inner.body` into Outer's
     // `named_steps`.
-    let compiled = compile_source(FORWARD_DECLARED_SUB_SOURCE);
+    let compiled = bootstrap_compile_source(FORWARD_DECLARED_SUB_SOURCE);
     // Compile-side passes — the working-path lowering does not check
     // declaration order.
     let compile_errors: Vec<_> = compiled
@@ -905,7 +905,7 @@ pub structure Outer {
     sub inner = Inner(size: 70mm)
     let body = translate(self.inner.body, 200mm, 0mm, 0mm)
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // (a) No compile-time Error diagnostics.
     let compile_errors: Vec<_> = compiled
@@ -1069,7 +1069,7 @@ pub structure Outer {
     sub inner = Inner(h: 50mm)
     let body = translate(self.inner.body, 200mm, 0mm, 0mm)
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // (a) No compile-time Error diagnostics.
     let compile_errors: Vec<_> = compiled
@@ -1232,7 +1232,7 @@ pub structure Outer {
     let placed_a = translate(self.a.body, 0mm, 0mm, 0mm)
     let placed_b = translate(self.b.body, 0mm, 0mm, 0mm)
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // (a) No compile-time Error diagnostics.
     let compile_errors: Vec<_> = compiled
@@ -1391,7 +1391,7 @@ pub structure Outer {
     sub inner = Inner(size: 70mm)
     let placed = translate(self.inner.body, 200mm, 0mm, 0mm)
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // (a) No compile-time Error diagnostics.
     let compile_errors: Vec<_> = compiled
@@ -1527,7 +1527,7 @@ pub structure Outer {
     sub inner = Inner(size: 70mm)
     let placed = translate(self.inner.body, 200mm, 0mm, 0mm)
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // Compile errors are expected to be absent (the source is valid).
     let compile_errors: Vec<_> = compiled
@@ -1623,7 +1623,7 @@ pub structure Outer {
     sub mid = Mid(size: 20mm)
     let placed = translate(self.mid.body, 100mm, 0mm, 0mm)
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // Compile-time errors are NOT expected; the source is valid Reify.
     let compile_errors: Vec<_> = compiled
@@ -1700,7 +1700,7 @@ pub structure Outer {
     sub inner = Inner()
     let body = self.inner.body
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // (a) No compile-time Error diagnostics.
     let compile_errors: Vec<_> = compiled
@@ -1856,7 +1856,7 @@ pub structure Outer {
     let copy = self.inner.body
     let placed = translate(copy, 10mm, 0mm, 0mm)
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // (a) No compile-time Error diagnostics.
     let compile_errors: Vec<_> = compiled
@@ -1988,7 +1988,7 @@ pub structure Outer {
     sub inner = Inner()
     let body = self.inner.body
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // (a) No compile-time Error diagnostics.
     let compile_errors: Vec<_> = compiled

@@ -22,7 +22,7 @@
 use std::collections::BTreeSet;
 
 use reify_core::Severity;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 use crate::arity_gate_probe::{ArityRejection, arity_rejections};
 use crate::chunk_io::{all_chunks, chunk_label, report};
@@ -219,7 +219,7 @@ fn every_written_location_of_a_rejected_form_is_reported() {
 
 #[test]
 fn a_correct_form_whose_fillers_draw_a_type_error_is_not_an_arity_violation() {
-    let control = compile_source_with_stdlib(
+    let control = bootstrap_compile_source_with_stdlib(
         "module call_arity_gate_control\n\
          \n\
          structure def FillerControl {\n\

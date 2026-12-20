@@ -27,7 +27,7 @@
 //! - `let q = w / 2.0` with `param w : Vector3<Force>` → no errors (runtime-legal scale)
 
 use reify_core::{DiagnosticCode, Severity};
-use reify_test_support::{assert_no_error_diagnostics, compile_source};
+use reify_test_support::{assert_no_error_diagnostics, bootstrap_compile_source};
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -42,7 +42,7 @@ structure def P {{
 }}
 "#
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     module
         .diagnostics
         .into_iter()
@@ -60,7 +60,7 @@ structure def P {{
 }}
 "#
     );
-    compile_source(&source).diagnostics
+    bootstrap_compile_source(&source).diagnostics
 }
 
 // ── Error-path tests (RED until step-6) ──────────────────────────────────────
@@ -171,7 +171,7 @@ fn type_param_operand_no_spurious_arith_operand_kind() {
     let src = r#"
 fn scale<T>(x: T) -> T { x * 2 }
 "#;
-    let module = compile_source(src);
+    let module = bootstrap_compile_source(src);
     let errors: Vec<_> = module
         .diagnostics
         .into_iter()
@@ -218,7 +218,7 @@ structure def Coupling<P: DrivingJoint + HasMotion> : HasMotion {
     let doubled = value * 2.0
 }
 "#;
-    let module = compile_source(src);
+    let module = bootstrap_compile_source(src);
     let errors: Vec<_> = module
         .diagnostics
         .into_iter()
@@ -276,6 +276,6 @@ structure def Q {
     let q = w / 2.0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_no_error_diagnostics(&module.diagnostics, "`w / 2.0` should compile cleanly");
 }

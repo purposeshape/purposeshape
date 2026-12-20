@@ -5,7 +5,7 @@
 
 use reify_core::ty::SelectorKind;
 use reify_core::{Diagnostic, DiagnosticCode, Severity, Type};
-use reify_test_support::{compile_source_with_stdlib, errors_only, get_let_expr_in};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only, get_let_expr_in};
 
 const EDGE_CLASS_SELECTORS: &[&str] = &[
     "top_edges",
@@ -40,7 +40,7 @@ fn both_arities_compile_clean_and_are_typed_edge_selectors() {
             "let tol = 2deg".to_string(),
             format!("let s2 = {name}(b, tol)"),
         ];
-        let module = compile_source_with_stdlib(&box_source(&lines));
+        let module = bootstrap_compile_source_with_stdlib(&box_source(&lines));
         let errors = errors_of(&module);
         assert!(
             errors.is_empty(),
@@ -60,7 +60,7 @@ fn both_arities_compile_clean_and_are_typed_edge_selectors() {
 fn a_length_at_the_tol_slot_is_one_angle_mismatch() {
     for name in EDGE_CLASS_SELECTORS {
         let line = format!("let bad = {name}(b, 5mm)");
-        let errors = errors_of(&compile_source_with_stdlib(&box_source(
+        let errors = errors_of(&bootstrap_compile_source_with_stdlib(&box_source(
             std::slice::from_ref(&line),
         )));
         assert_eq!(

@@ -2,7 +2,7 @@
 //! (`docs/prds/v0_3/rigid-body-dynamics.md` §5 / task RBD-η, Phase 4).
 //!
 //! Drives `examples/dynamics/pendulum_idyn.ri` through the full
-//! parse → `parse_and_compile_with_stdlib` → `Engine::build` pipeline and
+//! parse → `bootstrap_parse_and_compile_with_stdlib` → `Engine::build` pipeline and
 //! asserts the actuator torque holding a static single pendulum is
 //! `m·g·L·sin(30°) = 1·9.81·0.1·0.5 = 0.4905 N·m` within 1 µN·m.
 //!
@@ -25,7 +25,7 @@ use std::path::PathBuf;
 
 use reify_ir::{ExportFormat, Value};
 use reify_test_support::examples_corpus;
-use reify_test_support::{MockGeometryKernel, errors_only, parse_and_compile_with_stdlib};
+use reify_test_support::{MockGeometryKernel, errors_only, bootstrap_parse_and_compile_with_stdlib};
 
 /// Path to the pendulum inverse-dynamics example fixture.
 fn example_path() -> PathBuf {
@@ -68,7 +68,7 @@ fn pendulum_idyn_static_gravity_torque_is_0_4905() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/dynamics/pendulum_idyn.ri should exist (authored by step-12)");
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "pendulum_idyn.ri should compile with no error-severity diagnostics, got:\n{:#?}",

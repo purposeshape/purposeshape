@@ -7,7 +7,7 @@ use reify_compiler::{CompiledGuardedGroup, GuardArm, GuardedGroupCell};
 use reify_core::*;
 use reify_ir::{CompiledExpr, CompiledExprKind, Value, ValueMap};
 use reify_test_support::{
-    assert_no_diagnostics, compile_first_template, try_get_value_cell_in_template,
+    assert_no_diagnostics, bootstrap_compile_first_template, try_get_value_cell_in_template,
 };
 
 /// Characterization test: `Chain` inside a `where {}` block is silently ignored
@@ -30,7 +30,7 @@ structure def S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     assert_no_diagnostics(
         &diagnostics,
@@ -97,7 +97,7 @@ structure S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     // No error diagnostics expected
     let errors: Vec<_> = diagnostics
@@ -153,7 +153,7 @@ structure S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     // No error diagnostics
     let errors: Vec<_> = diagnostics
@@ -231,7 +231,7 @@ structure S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -333,7 +333,7 @@ structure S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     assert_no_diagnostics(&diagnostics, "group nested in an else branch");
 
     let outer = template
@@ -367,7 +367,7 @@ structure S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -416,7 +416,7 @@ structure S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -500,7 +500,7 @@ structure S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -556,7 +556,7 @@ structure S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -616,7 +616,7 @@ structure S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -667,7 +667,7 @@ structure S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -719,7 +719,7 @@ structure S {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     // Should contain a diagnostic about unguarded reference
     let guard_errors: Vec<_> = diagnostics
@@ -750,7 +750,7 @@ structure S {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     // No reference safety errors
     let guard_errors: Vec<_> = diagnostics
@@ -786,8 +786,8 @@ structure S {
 }
 "#;
 
-    let (template_a, diag_a) = compile_first_template(source_a);
-    let (template_b, diag_b) = compile_first_template(source_b);
+    let (template_a, diag_a) = bootstrap_compile_first_template(source_a);
+    let (template_b, diag_b) = bootstrap_compile_first_template(source_b);
 
     // No errors
     assert!(diag_a.iter().all(|d| d.severity != Severity::Error));
@@ -822,8 +822,8 @@ structure S {
 }
 "#;
 
-    let (template_a, diag_a) = compile_first_template(source_a);
-    let (template_b, diag_b) = compile_first_template(source_b);
+    let (template_a, diag_a) = bootstrap_compile_first_template(source_a);
+    let (template_b, diag_b) = bootstrap_compile_first_template(source_b);
 
     assert!(diag_a.iter().all(|d| d.severity != Severity::Error));
     assert!(diag_b.iter().all(|d| d.severity != Severity::Error));
@@ -853,7 +853,7 @@ structure S {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     // Should contain a diagnostic about cross-guard or differently-guarded reference
     let guard_warnings: Vec<_> = diagnostics
@@ -887,7 +887,7 @@ structure S {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -923,7 +923,7 @@ structure S {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -959,7 +959,7 @@ structure S {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -1003,7 +1003,7 @@ structure S {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     // Assert no Error-severity diagnostics at all — `ConstraintInst` inside a
     // `where {}` block is silently dropped, so the full absence of errors is the
@@ -1035,7 +1035,7 @@ structure def S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     assert_no_diagnostics(
         &diagnostics,
@@ -1072,7 +1072,7 @@ structure def S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     assert_no_diagnostics(
         &diagnostics,
@@ -1148,7 +1148,7 @@ structure def S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     assert_no_diagnostics(
         &diagnostics,
@@ -1185,7 +1185,7 @@ structure S {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     // Should contain a diagnostic about unguarded reference to guarded cell
     let guard_warnings: Vec<_> = diagnostics
@@ -1223,7 +1223,7 @@ structure S {
 }
 "#;
 
-    let (_, diagnostics_a) = compile_first_template(source_a);
+    let (_, diagnostics_a) = bootstrap_compile_first_template(source_a);
     let guard_warnings_a: Vec<_> = diagnostics_a
         .iter()
         .filter(|d| {
@@ -1251,7 +1251,7 @@ structure S {
 }
 "#;
 
-    let (_, diagnostics_b) = compile_first_template(source_b);
+    let (_, diagnostics_b) = bootstrap_compile_first_template(source_b);
     let guard_warnings_b: Vec<_> = diagnostics_b
         .iter()
         .filter(|d| {
@@ -1286,7 +1286,7 @@ structure S {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
     let cross_guard_warnings: Vec<_> = diagnostics
         .iter()
         .filter(|d| {

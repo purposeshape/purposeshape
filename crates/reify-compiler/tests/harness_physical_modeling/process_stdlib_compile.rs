@@ -15,7 +15,7 @@
 use reify_compiler::{CompiledTrait, EntityKind, RequirementKind, stdlib_loader};
 use reify_core::{DimensionVector, Severity, Type};
 use reify_ir::EnumDef;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -395,7 +395,7 @@ structure def MilledPart : Subtracting {
 "#;
     // Note: `subject` is intentionally omitted from MinWallCheck.
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -442,7 +442,7 @@ structure def MinWallCheck : DFMRule {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // (a-1) Zero error-severity diagnostics.
     let errors: Vec<_> = compiled
@@ -556,7 +556,7 @@ fn example_process_ri_compiles_clean() {
     let source =
         std::fs::read_to_string(&example_path).expect("failed to read examples/stdlib/process.ri");
 
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
 
     let example_errors: Vec<_> = compiled
         .diagnostics
@@ -608,7 +608,7 @@ fn example_process_ri_compiles_clean() {
 /// β conformance lock — part (a): a complete Subtracting conformer compiles clean
 /// and its `min_feature_size` value cell is readable with the correct type.
 ///
-/// Uses `compile_source_with_stdlib` at the same altitude as
+/// Uses `bootstrap_compile_source_with_stdlib` at the same altitude as
 /// `example_process_ri_compiles_clean`. Numeric evaluation of capability
 /// members is exercised downstream by γ/δ via `reify check`/`eval` on examples.
 #[test]
@@ -625,7 +625,7 @@ structure def MilledBracket : Subtracting {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // (a-1) Zero error-severity diagnostics.
     let errors: Vec<_> = compiled
@@ -689,7 +689,7 @@ structure def IncompleteMilled : Subtracting {
 "#;
     // Note: `min_feature_size` is intentionally omitted.
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -722,7 +722,7 @@ structure def IncompleteMilled : Subtracting {
 /// let-binding — the test confirms this type-checks with zero Error diagnostics.
 ///
 /// Compile-only (no kernel/eval) because `MilledBracket.tool_access` is a Solid
-/// and `check_source_with_stdlib` uses a no-kernel engine — the runtime
+/// and `bootstrap_check_source_with_stdlib` uses a no-kernel engine — the runtime
 /// OK→VIOLATED flip for `feature >= proc.min_feature_size` is left to δ.
 ///
 /// RED: `FeatureManufacturable` does not exist yet → "unknown constraint def" error.
@@ -746,7 +746,7 @@ structure def CheckedPart {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -804,7 +804,7 @@ structure def SmallPart {{
         FDMPRINTER_ALL_PARAMS_SOURCE
     );
 
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -838,7 +838,7 @@ structure def FdmPrinter : Adding {
 "#;
     // Note: `max_overhang_angle` is intentionally omitted.
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -866,7 +866,7 @@ structure def FdmPrinter : Adding {
 /// Type::Scalar{ANGLE} (the cell γ reads).
 #[test]
 fn adding_conformer_with_all_params_compiles_clean_and_exposes_max_overhang_angle() {
-    let compiled = compile_source_with_stdlib(FDMPRINTER_ALL_PARAMS_SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(FDMPRINTER_ALL_PARAMS_SOURCE);
 
     // (a-1) Zero error-severity diagnostics.
     let errors: Vec<_> = compiled
@@ -977,7 +977,7 @@ structure def SmallPart {{
         FDMPRINTER_ALL_PARAMS_SOURCE
     );
 
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
 
     let errors: Vec<_> = compiled
         .diagnostics

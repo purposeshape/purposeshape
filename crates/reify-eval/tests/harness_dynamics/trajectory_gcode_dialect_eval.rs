@@ -13,7 +13,7 @@
 use reify_core::{Severity, ValueCellId};
 use reify_ir::Value;
 use reify_test_support::{
-    compile_source_with_stdlib, make_simple_engine, parse_and_compile_with_stdlib,
+    bootstrap_compile_source_with_stdlib, make_simple_engine, bootstrap_parse_and_compile_with_stdlib,
 };
 
 // ─── step-51: MarlinDialect ───────────────────────────────────────────────────
@@ -31,7 +31,7 @@ structure def MarlinDialectFixture {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -69,7 +69,7 @@ structure def KlipperDialectFixture {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -120,7 +120,7 @@ structure def DialectHolder {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -195,7 +195,7 @@ structure def BadDialectHolder {
     sub bad = ChooseDialectStrict(d: NotADialect())
 }
 "#;
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
     // Ctor-site trait conformance (the `sub =` path) emits at the
     // CTOR_FIELD_CONFORMANCE_SEVERITY knob. Task 5302 α downgraded that knob to
     // Warning and this filter moved off `collect_errors` to match; task 5306 δ

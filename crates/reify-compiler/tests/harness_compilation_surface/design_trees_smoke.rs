@@ -33,7 +33,7 @@ fn every_design_tree_file_compiles_strict() {
 
     let mut failures: Vec<String> = Vec::new();
     for path in &paths {
-        let errors: Vec<String> = match strict_compile::compile_entry_file(path) {
+        let errors: Vec<String> = match strict_compile::bootstrap_compile_entry_file(path) {
             Err(parse_errors) => parse_errors,
             Ok(program) => program
                 .entry()

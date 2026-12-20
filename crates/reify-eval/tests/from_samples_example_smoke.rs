@@ -12,7 +12,7 @@
 //!        (added in step-7 after the diagnostic variant lands in step-8)
 //!
 //! Model: `fn_field_example_smoke.rs` — same
-//! `parse_and_compile_with_stdlib` → `Engine::eval` + `Engine::check` →
+//! `bootstrap_parse_and_compile_with_stdlib` → `Engine::eval` + `Engine::check` →
 //! `Satisfaction::Satisfied` pattern.
 //!
 //! The B2 test is RED before step-4's eval_from_samples arm lands: from_samples
@@ -23,7 +23,7 @@ use reify_compiler::CompiledModule;
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DiagnosticCode, Severity};
 use reify_ir::Satisfaction;
-use reify_test_support::{errors_only, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, bootstrap_parse_and_compile_with_stdlib};
 
 /// Absolute path to the fixture.
 fn example_path() -> std::path::PathBuf {
@@ -36,7 +36,7 @@ fn compile_from_samples_fixture() -> CompiledModule {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/fields/from_samples.ri should exist");
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     assert!(
         errors_only(&compiled).is_empty(),
@@ -112,7 +112,7 @@ structure def BadGridDemo {
     constraint v > 4.999
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "source should compile clean; got: {:?}",
@@ -146,7 +146,7 @@ structure def RbfMethodDemo {
     constraint v > 4.999
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "source should compile clean; got: {:?}",

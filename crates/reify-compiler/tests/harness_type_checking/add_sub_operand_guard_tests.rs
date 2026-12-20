@@ -3,7 +3,7 @@
 //! compiler-type-hygiene follow-up 5163, reusing `E_ArithOperandKind`).
 //!
 //! Mirrors `mul_div_operand_guard_tests.rs`'s structure: a helper compiles a
-//! `structure def` body via `reify_test_support::compile_source` and filters
+//! `structure def` body via `reify_test_support::bootstrap_compile_source` and filters
 //! `Severity::Error` diagnostics by `DiagnosticCode::ArithOperandKind`.
 //!
 //! The fixture constructs a DIMENSIONED `Complex` in source: `param len :
@@ -51,7 +51,7 @@
 //!   stays zero-diagnostic.
 
 use reify_core::{DiagnosticCode, DimensionVector, Severity, Type};
-use reify_test_support::{compile_source, get_let_expr_in};
+use reify_test_support::{bootstrap_compile_source, get_let_expr_in};
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -67,7 +67,7 @@ structure def P {{
 }}
 "#
     );
-    compile_source(&source)
+    bootstrap_compile_source(&source)
 }
 
 /// Same harness, returning only `Severity::Error` diagnostics.
@@ -413,7 +413,7 @@ structure def P {{
 }}
 "#
     );
-    compile_source(&source)
+    bootstrap_compile_source(&source)
 }
 
 /// `z + zk` (`Complex<Length> + Complex<Mass>`, mismatched dimensions) must

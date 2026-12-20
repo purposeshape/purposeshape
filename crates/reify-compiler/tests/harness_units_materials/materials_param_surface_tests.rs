@@ -1,16 +1,16 @@
 //! Tests for PRD §6 parameter-surface additions to stdlib/materials_mechanical.ri.
 //!
 //! Split by mechanism:
-//! - `compile_source_with_stdlib` → conformance (no Severity::Error) for
+//! - `bootstrap_compile_source_with_stdlib` → conformance (no Severity::Error) for
 //!   TemperatureDependent (§6.1) and optional-param omissions (§6.2).
-//! - `check_source_with_stdlib`   → constraint Satisfied/Violated for the
+//! - `bootstrap_check_source_with_stdlib`   → constraint Satisfied/Violated for the
 //!   Elastic poissons_ratio constraint (§6.2).
 
 use reify_compiler::{CompiledModule, DefaultKind};
 use reify_core::{DiagnosticCode, DimensionVector, ModulePath, Severity, Type};
 use reify_eval::CheckResult;
 use reify_ir::Satisfaction;
-use reify_test_support::{check_source_with_stdlib, compile_source_with_stdlib};
+use reify_test_support::{bootstrap_check_source_with_stdlib, bootstrap_compile_source_with_stdlib};
 use std::path::PathBuf;
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -50,7 +50,7 @@ fn temperature_dependent_omits_reference_temperature_is_clean() {
             let marker = 1
         }
     "#;
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -75,7 +75,7 @@ fn temperature_dependent_supplies_350k_is_clean() {
             param reference_temperature : Temperature = 350.0K
         }
     "#;
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -164,7 +164,7 @@ fn elastic_poissons_ratio_high_is_violated() {
             param shear_modulus  : Pressure = 77GPa
         }
     "#;
-    let result: CheckResult = check_source_with_stdlib(src);
+    let result: CheckResult = bootstrap_check_source_with_stdlib(src);
     let has_violated = result
         .constraint_results
         .iter()
@@ -205,7 +205,7 @@ fn elastic_poissons_ratio_negative_is_violated() {
             param shear_modulus  : Pressure = 40GPa
         }
     "#;
-    let result: CheckResult = check_source_with_stdlib(src);
+    let result: CheckResult = bootstrap_check_source_with_stdlib(src);
     let has_violated = result
         .constraint_results
         .iter()
@@ -244,7 +244,7 @@ fn elastic_poissons_ratio_valid_is_clean() {
             param shear_modulus  : Pressure = 77GPa
         }
     "#;
-    let result: CheckResult = check_source_with_stdlib(src);
+    let result: CheckResult = bootstrap_check_source_with_stdlib(src);
     let violated: Vec<_> = result
         .constraint_results
         .iter()
@@ -283,7 +283,7 @@ fn elastic_omits_shear_modulus_is_clean() {
             param poissons_ratio : Real = 0.3
         }
     "#;
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -310,7 +310,7 @@ fn strong_omits_compressive_strength_is_clean() {
             param ultimate_tensile_strength : Pressure = 400MPa
         }
     "#;
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -335,7 +335,7 @@ fn ductile_omits_reduction_of_area_is_clean() {
             param elongation_at_break : Real = 0.2
         }
     "#;
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -363,7 +363,7 @@ fn ductile_old_elongation_name_is_missing_required_member() {
             param elongation : Real = 0.2
         }
     "#;
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -399,7 +399,7 @@ fn strong_ultimate_tensile_strength_valid_is_clean() {
             param ultimate_tensile_strength  : Pressure = 400MPa
         }
     "#;
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -426,7 +426,7 @@ fn strong_ultimate_tensile_strength_below_yield_is_violated() {
             param ultimate_tensile_strength  : Pressure = 250MPa
         }
     "#;
-    let result: CheckResult = check_source_with_stdlib(src);
+    let result: CheckResult = bootstrap_check_source_with_stdlib(src);
     let has_violated = result
         .constraint_results
         .iter()
@@ -465,7 +465,7 @@ fn strong_old_uts_name_is_missing_required_member() {
             param uts            : Real = 400.0
         }
     "#;
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -501,7 +501,7 @@ fn fatigue_rated_no_fatigue_params_is_clean() {
             param name    : String = "steel"
         }
     "#;
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -528,7 +528,7 @@ fn fatigue_rated_subset_fatigue_limit_only_is_clean() {
             param fatigue_limit : Pressure = 300MPa
         }
     "#;
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -646,7 +646,7 @@ fn impact_resistant_no_impact_params_is_clean() {
             param name : String = "steel"
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -673,7 +673,7 @@ fn impact_resistant_both_impact_params_is_clean() {
             param izod_impact : Energy = 60J
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()

@@ -33,7 +33,7 @@ use std::collections::HashMap;
 
 use reify_eval::relate_solve::{RelateScope, collect_relate_scope, realize_operand_datums, solve_relate_scope};
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
 
@@ -132,7 +132,7 @@ fn relate_solve_chain_writes_solved_frame_origin_into_joint() {
 
     // 1. Compile the §1 bolt-plate, collect + realize + solve.
     let source = bolt_plate_source();
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let bp_template = module
         .templates
@@ -291,7 +291,7 @@ structure BoltPlateWithJoint {
 
     use reify_core::ValueCellId;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     assert!(
         compiled.diagnostics.iter().all(|d| d.severity != reify_core::Severity::Error),
         "source must compile without errors; got: {:#?}",
@@ -364,7 +364,7 @@ structure PureMechanism {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     assert!(
         compiled.diagnostics.iter().all(|d| d.severity != reify_core::Severity::Error),
         "source must compile without errors; got: {:#?}",

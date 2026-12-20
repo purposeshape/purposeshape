@@ -18,7 +18,7 @@
 //!
 //!   1. [`perforated_plate_compiles_and_evals_clean`] — loads the fixture,
 //!      compiles it (no error diagnostics) and evaluates its value cells via the
-//!      reify-test-support harness (`compile_source_named` / `make_engine` /
+//!      reify-test-support harness (`bootstrap_compile_source_named` / `bootstrap_make_engine` /
 //!      `assert_no_eval_errors`). Needs no OCCT; this is also the RED trigger
 //!      before the fixture exists (`fs::read_to_string` fails).
 //!   2. [`perforated_plate_builds_to_step_occt`] — the composed workload realized
@@ -53,7 +53,7 @@ use std::fs;
 use reify_core::Severity;
 use reify_ir::{ExportFormat, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
-use reify_test_support::{assert_no_eval_errors, compile_source_named, make_engine};
+use reify_test_support::{assert_no_eval_errors, bootstrap_compile_source_named, bootstrap_make_engine};
 
 /// Absolute path to the shipped perforated-plate fixture.
 fn fixture_path() -> std::path::PathBuf {
@@ -173,14 +173,14 @@ fn hole_grid(kernel: &mut OcctKernel, base: f64, count: usize) -> GeometryHandle
 #[test]
 fn perforated_plate_compiles_and_evals_clean() {
     let source = load_fixture();
-    let compiled = compile_source_named(&source, "perforated_plate");
+    let compiled = bootstrap_compile_source_named(&source, "perforated_plate");
     let errs = error_msgs(&compiled.diagnostics);
     assert!(
         errs.is_empty(),
         "perforated_plate.ri should compile with no errors, got: {errs:?}"
     );
 
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let result = engine.eval(&compiled);
     assert_no_eval_errors(&result);
     assert!(
@@ -203,7 +203,7 @@ fn perforated_plate_builds_to_step_occt() {
     }
 
     let source = load_fixture();
-    let compiled = compile_source_named(&source, "perforated_plate");
+    let compiled = bootstrap_compile_source_named(&source, "perforated_plate");
     let compile_errs = error_msgs(&compiled.diagnostics);
     assert!(
         compile_errs.is_empty(),

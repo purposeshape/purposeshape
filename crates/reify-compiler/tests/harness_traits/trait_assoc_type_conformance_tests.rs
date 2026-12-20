@@ -1,6 +1,7 @@
 //! Integration tests for task 3972 (trait associated types): the
 //! producer-end signal driven through the FULL compile pipeline via
-//! `reify_test_support::compile_source` (grammar + lowering landed by 3971).
+//! `reify_test_support::check_faithful::check_source_as`, which compiles each
+//! source exactly as `reify check` does (grammar + lowering landed by 3971).
 //!
 //! Step-7 (RED): the unbound required-assoc-type test fails until step-8 wires
 //! the AssocType satisfaction arm in checker.rs (today the inert arm does
@@ -11,7 +12,12 @@
 //! `TopologyTemplate.assoc_types` (today entity.rs stores an empty Vec).
 
 use reify_core::{DiagnosticCode, Type};
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::check_faithful::{FaithfulCheck, check_source_as};
+
+/// Check `source` as `reify check` would, as the file `trait_assoc_type_conformance.ri`.
+fn faithful(source: &str) -> FaithfulCheck {
+    check_source_as("trait_assoc_type_conformance", source)
+}
 
 /// A trait with a bodyless required associated type `type Material` plus a
 /// structure that declares conformance but provides NO `type Material = ...`
@@ -31,8 +37,8 @@ structure def Beam : HasMaterial {
     param w : Length = 1mm
 }
 "#;
-    let module = compile_source(source);
-    let errors = errors_only(&module);
+    let check = faithful(source);
+    let errors = check.errors();
 
     let not_bound: Vec<_> = errors
         .iter()
@@ -43,7 +49,7 @@ structure def Beam : HasMaterial {
         1,
         "expected exactly one TraitAssocTypeNotBound error for the unbound \
          associated type 'Material'; all diagnostics: {:?}",
-        module.diagnostics
+        check.diagnostics
     );
     let msg = &not_bound[0].message;
     assert!(
@@ -76,8 +82,13 @@ structure def Bar : HasMaterial {
     param w : Length = 1mm
 }
 "#;
-    let module = compile_source(source);
-    let errors = errors_only(&module);
+    let check = faithful(source);
+    let errors = check.errors();
+    assert!(
+        errors.is_empty(),
+        "a default-provided assoc type should compile with zero errors: {:?}",
+        check.diagnostics
+    );
 
     let not_bound: Vec<_> = errors
         .iter()
@@ -87,7 +98,7 @@ structure def Bar : HasMaterial {
         not_bound.is_empty(),
         "default-provided assoc type should satisfy the requirement with no \
          TraitAssocTypeNotBound error; all diagnostics: {:?}",
-        module.diagnostics
+        check.diagnostics
     );
 }
 
@@ -110,15 +121,16 @@ structure def Beam : HasMaterial {
     param w : Length = 1mm
 }
 "#;
-    let module = compile_source(source);
-    let errors = errors_only(&module);
+    let check = faithful(source);
+    let errors = check.errors();
     assert!(
         errors.is_empty(),
         "override should compile cleanly; diagnostics: {:?}",
-        module.diagnostics
+        check.diagnostics
     );
 
-    let template = module
+    let template = check
+        .entry()
         .templates
         .iter()
         .find(|t| t.name == "Beam")
@@ -166,15 +178,16 @@ structure def Bar : HasMaterial {
     param w : Length = 1mm
 }
 "#;
-    let module = compile_source(source);
-    let errors = errors_only(&module);
+    let check = faithful(source);
+    let errors = check.errors();
     assert!(
         errors.is_empty(),
         "inherited default should compile cleanly; diagnostics: {:?}",
-        module.diagnostics
+        check.diagnostics
     );
 
-    let template = module
+    let template = check
+        .entry()
         .templates
         .iter()
         .find(|t| t.name == "Bar")
@@ -224,8 +237,8 @@ structure def Beam : HasMaterial {
     param w : Length = 1mm
 }
 "#;
-    let module = compile_source(source);
-    let errors = errors_only(&module);
+    let check = faithful(source);
+    let errors = check.errors();
 
     // The binding to the undeclared type "Typo" must produce at least one error.
     // Acceptable codes: UnresolvedType for the bad annotation, or
@@ -236,7 +249,7 @@ structure def Beam : HasMaterial {
         "binding to undeclared type 'Typo' must produce at least one diagnostic; \
          got none — silent compilation is a UX regression; \
          all diagnostics: {:?}",
-        module.diagnostics
+        check.diagnostics
     );
 
     // Specifically we expect an UnresolvedType diagnostic for the bad annotation.
@@ -249,6 +262,6 @@ structure def Beam : HasMaterial {
         1,
         "expected exactly one UnresolvedType diagnostic for the undeclared \
          binding target 'Typo'; all diagnostics: {:?}",
-        module.diagnostics
+        check.diagnostics
     );
 }

@@ -11,14 +11,14 @@ use reify_core::{Diagnostic, ValueCellId};
 use reify_eval::Engine;
 use reify_ir::UndefCause;
 use reify_test_support::{
-    MockConstraintChecker, MockConstraintSolver, collect_errors, compile_source_with_stdlib,
+    MockConstraintChecker, MockConstraintSolver, collect_errors, bootstrap_compile_source_with_stdlib,
 };
 
 // ── Helper: load and compile the Layer-1 fixture ─────────────────────────────
 
 fn layer1_module() -> reify_compiler::CompiledModule {
     let src = include_str!("../fixtures/undef_causes_layer1.ri");
-    let m = compile_source_with_stdlib(src);
+    let m = bootstrap_compile_source_with_stdlib(src);
     let errors = collect_errors(&m.diagnostics);
     assert!(
         errors.is_empty(),
@@ -29,7 +29,7 @@ fn layer1_module() -> reify_compiler::CompiledModule {
 
 fn solve_failed_module() -> reify_compiler::CompiledModule {
     let src = include_str!("../fixtures/undef_cause_solve_failed.ri");
-    let m = compile_source_with_stdlib(src);
+    let m = bootstrap_compile_source_with_stdlib(src);
     let errors = collect_errors(&m.diagnostics);
     assert!(
         errors.is_empty(),

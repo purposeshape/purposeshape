@@ -32,7 +32,7 @@
 
 use reify_compiler::{BooleanOp, CompiledGeometryOp, GeomRef};
 use reify_core::Severity;
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -52,7 +52,7 @@ fn has_deferred_keyword(msg: &str) -> bool {
 /// Use for tests that exercise the `resolve_boolean_arg` →
 /// `try_emit_cross_sub_geometry` routing path (task-3512).
 fn assert_specific_cross_sub_diagnostic(source: &str, sub: &str, member: &str) {
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -108,7 +108,7 @@ fn assert_specific_cross_sub_diagnostic(source: &str, sub: &str, member: &str) {
 /// Use for negative tests that verify the generic fallback fires for shapes outside
 /// the task-3512 routing block scope.
 fn assert_generic_fallback_no_cross_sub(source: &str, arg_n: usize, sub: &str, member: &str) {
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -339,7 +339,7 @@ pub structure Outer {
     param base : Solid = box(20mm, 20mm, 20mm)
     let combined = union(self.inner.body, base)
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // (a) No Error diagnostics — the working path lowers silently.
     let errors: Vec<_> = compiled

@@ -14,7 +14,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::{RealizationNodeId, Severity, ValueCellId};
 use reify_eval::cache::NodeId;
 use reify_eval::{BuildScheduler, Engine, TessellateResult};
-use reify_test_support::{MockGeometryKernel, compile_source, mm};
+use reify_test_support::{MockGeometryKernel, bootstrap_compile_source, mm};
 
 /// A realization, named by its structure and its `let` binding.
 type Body = (&'static str, &'static str);
@@ -187,7 +187,7 @@ fn warm_engine(compiled: &CompiledModule, fixture: &Fixture) -> Engine {
 
 #[test]
 fn a_producer_only_edit_re_realizes_its_sibling_sub_consumer() {
-    let compiled = compile_source(SIBLING_SUB.src);
+    let compiled = bootstrap_compile_source(SIBLING_SUB.src);
     let mut engine = warm_engine(&compiled, &SIBLING_SUB);
     let (b, f, c) = (
         rid(&compiled, SIBLING_B),
@@ -221,7 +221,7 @@ fn a_producer_only_edit_re_realizes_its_sibling_sub_consumer() {
 
 #[test]
 fn a_consumer_only_edit_still_resolves_its_unchanged_sibling_producer() {
-    let compiled = compile_source(SIBLING_SUB.src);
+    let compiled = bootstrap_compile_source(SIBLING_SUB.src);
     let mut engine = warm_engine(&compiled, &SIBLING_SUB);
     let (f, c) = (rid(&compiled, SIBLING_F), rid(&compiled, SIBLING_C));
 
@@ -251,7 +251,7 @@ fn a_consumer_only_edit_still_resolves_its_unchanged_sibling_producer() {
 
 #[test]
 fn a_sub_consumer_hidden_across_a_producer_edit_re_realizes_when_shown() {
-    let compiled = compile_source(SIBLING_SUB.src);
+    let compiled = bootstrap_compile_source(SIBLING_SUB.src);
     let mut engine = warm_engine(&compiled, &SIBLING_SUB);
     let f = rid(&compiled, SIBLING_F);
 
@@ -286,7 +286,7 @@ fn a_sub_consumer_hidden_across_a_producer_edit_re_realizes_when_shown() {
 
 #[test]
 fn an_unrelated_edit_leaves_an_ambiguous_cross_sub_consumer_resolvable() {
-    let compiled = compile_source(AMBIGUOUS_SUB.src);
+    let compiled = bootstrap_compile_source(AMBIGUOUS_SUB.src);
     let mut engine = warm_engine(&compiled, &AMBIGUOUS_SUB);
     let (placed, c) = (rid(&compiled, ASSY_PLACED), rid(&compiled, ASSY_C));
 
@@ -315,7 +315,7 @@ fn an_unrelated_edit_leaves_an_ambiguous_cross_sub_consumer_resolvable() {
 
 #[test]
 fn a_consumer_only_edit_resolves_its_ambiguous_cross_sub_producer() {
-    let compiled = compile_source(AMBIGUOUS_SUB.src);
+    let compiled = bootstrap_compile_source(AMBIGUOUS_SUB.src);
     let mut engine = warm_engine(&compiled, &AMBIGUOUS_SUB);
     let (placed, c) = (rid(&compiled, ASSY_PLACED), rid(&compiled, ASSY_C));
 

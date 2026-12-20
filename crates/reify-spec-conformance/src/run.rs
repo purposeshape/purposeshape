@@ -37,20 +37,62 @@ pub struct CaseResult {
 impl CaseResult {
     /// The human-readable detail of the verdict.
     pub fn detail(&self) -> String {
-        match &self.verdict {
-            Verdict::Pass => String::new(),
-            Verdict::Fail(ms) => ms
-                .iter()
-                .map(|m| m.fingerprint_at(&self.fixture))
-                .collect::<Vec<_>>()
-                .join("; "),
-            Verdict::Unprovable(reason) | Verdict::Waived(reason) => reason.clone(),
-            Verdict::Baselined(owners) => {
-                let cites: Vec<String> = owners.iter().map(|o| format!("#{o}")).collect();
-                format!("baselined divergence owned by {}", cites.join(", "))
-            }
+        detail_of(&self.fixture, &self.verdict)
+    }
+}
+
+/// The human-readable detail of `verdict` on the fixture at repo-relative
+/// `fixture`: a FAIL lists its mismatch fingerprints.
+pub fn detail_of(fixture: &str, verdict: &Verdict) -> String {
+    match verdict {
+        Verdict::Pass => String::new(),
+        Verdict::Fail(ms) => ms
+            .iter()
+            .map(|m| m.fingerprint_at(fixture))
+            .collect::<Vec<_>>()
+            .join("; "),
+        Verdict::Unprovable(reason) | Verdict::Waived(reason) => reason.clone(),
+        Verdict::Baselined(owners) => {
+            let cites: Vec<String> = owners.iter().map(|o| format!("#{o}")).collect();
+            format!("baselined divergence owned by {}", cites.join(", "))
         }
     }
+}
+
+/// The verdict a non-empty set of `mismatches` on the fixture at `fixture`
+/// earns against `baseline`, and every fingerprint it fired (before the
+/// baseline is applied): FAIL listing the unbaselined mismatches, or — when
+/// every fingerprint is a row — BASELINED naming the rows' owners. The judge
+/// run and the parity gate both apply the baseline through this one function.
+pub(crate) fn apply_baseline(
+    fixture: &str,
+    mismatches: Vec<Mismatch>,
+    baseline: &BaselineFile,
+) -> (Verdict, Vec<String>) {
+    let fingerprints: Vec<String> = mismatches
+        .iter()
+        .map(|m| m.fingerprint_at(fixture))
+        .collect();
+    let row_for = |fp: &str| baseline.rows.iter().find(|r| r.fingerprint == fp);
+    let unbaselined: Vec<Mismatch> = mismatches
+        .into_iter()
+        .zip(&fingerprints)
+        .filter(|(_, fp)| row_for(fp).is_none())
+        .map(|(m, _)| m)
+        .collect();
+    let verdict = if unbaselined.is_empty() {
+        let mut owners: Vec<u32> = fingerprints
+            .iter()
+            .filter_map(|fp| row_for(fp))
+            .map(|r| r.owner)
+            .collect();
+        owners.sort_unstable();
+        owners.dedup();
+        Verdict::Baselined(owners)
+    } else {
+        Verdict::Fail(unbaselined)
+    };
+    (verdict, fingerprints)
 }
 
 /// Run one fixture.
@@ -89,27 +131,7 @@ fn decide(
     };
     match judge(fixture, &observation) {
         Verdict::Fail(mismatches) => {
-            let fingerprints: Vec<String> =
-                mismatches.iter().map(|m| m.fingerprint(fixture)).collect();
-            let row_for = |fp: &str| baseline.rows.iter().find(|r| r.fingerprint == fp);
-            let unbaselined: Vec<Mismatch> = mismatches
-                .into_iter()
-                .zip(&fingerprints)
-                .filter(|(_, fp)| row_for(fp).is_none())
-                .map(|(m, _)| m)
-                .collect();
-            let verdict = if unbaselined.is_empty() {
-                let mut owners: Vec<u32> = fingerprints
-                    .iter()
-                    .filter_map(|fp| row_for(fp))
-                    .map(|r| r.owner)
-                    .collect();
-                owners.sort_unstable();
-                owners.dedup();
-                Verdict::Baselined(owners)
-            } else {
-                Verdict::Fail(unbaselined)
-            };
+            let (verdict, fingerprints) = apply_baseline(&fixture.path, mismatches, baseline);
             (verdict, Some(fingerprints))
         }
         Verdict::Pass => (Verdict::Pass, Some(Vec::new())),

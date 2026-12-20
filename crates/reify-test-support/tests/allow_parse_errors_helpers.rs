@@ -1,5 +1,5 @@
-//! Contract tests for [`reify_test_support::compile_source_allow_parse_errors`]
-//! and [`reify_test_support::compile_source_with_stdlib_allow_parse_errors`]
+//! Contract tests for [`reify_test_support::bootstrap_compile_source_allow_parse_errors`]
+//! and [`reify_test_support::bootstrap_compile_source_with_stdlib_allow_parse_errors`]
 //! (task #7063).
 //!
 //! The contract: each helper reports exactly what the production compile path
@@ -9,6 +9,8 @@
 //!
 //! The survivor is identified by its label SPAN, never by its message text: the
 //! wording is reify-compiler's, and the span is the structured key.
+
+// bootstrap-rung:allow — contract tests of the bootstrap_*_allow_parse_errors rungs themselves
 
 use reify_ast::ParsedModule;
 use reify_compiler::CompiledModule;
@@ -70,8 +72,8 @@ fn assert_each_parse_error_reported_once(
 #[test]
 fn compile_source_allow_parse_errors_reports_each_parse_error_once() {
     assert_each_parse_error_reported_once(
-        "compile_source_allow_parse_errors",
-        reify_test_support::compile_source_allow_parse_errors,
+        "bootstrap_compile_source_allow_parse_errors",
+        reify_test_support::bootstrap_compile_source_allow_parse_errors,
         parse_plain,
     );
 }
@@ -79,8 +81,8 @@ fn compile_source_allow_parse_errors_reports_each_parse_error_once() {
 #[test]
 fn compile_source_with_stdlib_allow_parse_errors_reports_each_parse_error_once() {
     assert_each_parse_error_reported_once(
-        "compile_source_with_stdlib_allow_parse_errors",
-        reify_test_support::compile_source_with_stdlib_allow_parse_errors,
+        "bootstrap_compile_source_with_stdlib_allow_parse_errors",
+        reify_test_support::bootstrap_compile_source_with_stdlib_allow_parse_errors,
         parse_stdlib,
     );
 }

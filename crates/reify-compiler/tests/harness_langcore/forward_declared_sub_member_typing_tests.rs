@@ -29,7 +29,7 @@ fn scalar_length() -> Type {
 
 /// Compile `source` against the stdlib prelude (panics on parse errors only).
 fn compile(source: &str) -> CompiledModule {
-    reify_test_support::compile_source_with_stdlib(source)
+    reify_test_support::bootstrap_compile_source_with_stdlib(source)
 }
 
 /// Fetch the named template, panicking with every compiled template's name.

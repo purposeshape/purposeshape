@@ -18,7 +18,7 @@
 use reify_core::Type;
 use reify_core::diagnostics::DiagnosticCode;
 use reify_ir::CompiledExprKind;
-use reify_test_support::{compile_source_with_stdlib, errors_only, get_let_expr};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only, get_let_expr};
 
 /// A user fn `takes_faces(g: List<Geometry>)` called with a `Selector(Face)`
 /// argument (`faces_by_normal(...)`). After step-8 this compiles cleanly and the
@@ -37,7 +37,7 @@ structure def ParamCoerceFaceArg {
 /// (a) The coerced call compiles WITHOUT any error-severity diagnostic.
 #[test]
 fn param_binding_face_selector_arg_compiles_without_errors() {
-    let compiled = compile_source_with_stdlib(SOURCE_FACE_SELECTOR_ARG);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_FACE_SELECTOR_ARG);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -51,7 +51,7 @@ fn param_binding_face_selector_arg_compiles_without_errors() {
 /// `faces_by_normal` FunctionCall typed `Selector(Face)`.
 #[test]
 fn param_binding_face_selector_arg_is_wrapped_in_resolve_selector() {
-    let compiled = compile_source_with_stdlib(SOURCE_FACE_SELECTOR_ARG);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_FACE_SELECTOR_ARG);
     let n_expr = get_let_expr(&compiled, "n");
 
     let CompiledExprKind::UserFunctionCall { args, .. } = &n_expr.kind else {
@@ -100,7 +100,7 @@ structure def ParamCoerceWrongKind {
 
 #[test]
 fn param_binding_selector_arg_to_non_geometry_list_param_still_errors() {
-    let compiled = compile_source_with_stdlib(SOURCE_WRONG_KIND_PARAM);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_WRONG_KIND_PARAM);
     let errors = errors_only(&compiled);
     assert!(
         errors
@@ -132,7 +132,7 @@ structure def KindMismatchParam {
 /// `is_selector_kind_mismatch_nomatch` classifier which makes it GREEN.
 #[test]
 fn param_binding_wrong_kind_selector_tagged_with_selector_kind_mismatch() {
-    let compiled = compile_source_with_stdlib(SOURCE_WRONG_SELECTOR_KIND);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_WRONG_SELECTOR_KIND);
     let errors = errors_only(&compiled);
 
     // (a) exactly ONE error
@@ -188,7 +188,7 @@ fn param_binding_wrong_kind_selector_tagged_with_selector_kind_mismatch() {
 /// `docs/prds/v0_6/placeholder-type-eradication-ratchet.md` §3.3 / INV-SF-6.
 #[test]
 fn param_binding_selector_to_list_real_no_match_is_not_selector_kind_mismatch() {
-    let compiled = compile_source_with_stdlib(SOURCE_WRONG_KIND_PARAM);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_WRONG_KIND_PARAM);
     let errors = errors_only(&compiled);
 
     // Find the no-matching-overload error

@@ -32,7 +32,7 @@
 use std::collections::HashSet;
 
 use reify_core::diagnostics::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 use crate::chunk_io::{
     UNITS_CHUNK_PATH, chunk_label, read_chunk, read_chunk_file, repo_root, report,
@@ -108,7 +108,7 @@ fn check_surface(label: &str, body: &str) -> SurfaceCheck {
              construction error"
         ),
     }
-    check_bijection(label, body, &errors_only(&compile_source_with_stdlib(body)))
+    check_bijection(label, body, &errors_only(&bootstrap_compile_source_with_stdlib(body)))
 }
 
 /// Holds `errors`, the Errors compiling `body` produced, to the per-line

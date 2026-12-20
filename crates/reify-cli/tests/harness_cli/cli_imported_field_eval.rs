@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 
 use reify_compiler::CompiledFieldSource;
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 /// Read the shipped example from disk, compile it, and assert structural invariants.
 ///
@@ -46,7 +46,7 @@ fn openvdb_stress_example_compiles_and_has_expected_shape() {
     let source = std::fs::read_to_string(&example_path)
         .unwrap_or_else(|e| panic!("failed to read {}: {}", example_path, e));
 
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
 
     // Zero Severity::Error diagnostics (no FieldImportedV02, no parse/compile errors).
     let errors = errors_only(&compiled);

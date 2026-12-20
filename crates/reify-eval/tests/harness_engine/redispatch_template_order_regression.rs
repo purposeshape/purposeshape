@@ -491,7 +491,7 @@ fn build_with_probe_capturing_module(
     reify_compiler::CompiledModule,
     Vec<reify_core::Diagnostic>,
 ) {
-    let compiled = reify_test_support::parse_and_compile(source);
+    let compiled = reify_test_support::bootstrap_parse_and_compile(source);
     let mut engine = reify_eval::Engine::new(
         reify_eval::SolverPosture::SolverFree,
         Box::new(reify_constraints::SimpleConstraintChecker),

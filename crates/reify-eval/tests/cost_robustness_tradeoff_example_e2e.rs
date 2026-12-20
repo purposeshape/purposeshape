@@ -41,7 +41,7 @@ use reify_constraints::DimensionalSolver;
 use reify_core::{DiagnosticCode, ValueCellId};
 use reify_eval::Engine;
 use reify_test_support::{
-    MockConstraintChecker, collect_errors, compile_source_with_stdlib, scalar_si,
+    MockConstraintChecker, collect_errors, bootstrap_compile_source_with_stdlib, scalar_si,
 };
 
 /// Path to the shipped example, resolved relative to this crate's manifest directory
@@ -107,7 +107,7 @@ structure PlainMoneyScope {
 /// blanket suppression, or the fixture failing to qualify at all).
 #[test]
 fn tradeoff_scope_suppresses_floor_diagnostic_sibling_does_not() {
-    let compiled = compile_source_with_stdlib(tradeoff_vs_plain_source());
+    let compiled = bootstrap_compile_source_with_stdlib(tradeoff_vs_plain_source());
 
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
@@ -206,7 +206,7 @@ fn example_lambda_sweep_cost_optimum_blend_centre() {
     });
 
     // ── compile ────────────────────────────────────────────────────────────────
-    let compiled = compile_source_with_stdlib(&src);
+    let compiled = bootstrap_compile_source_with_stdlib(&src);
     let compile_errors = collect_errors(&compiled.diagnostics);
     assert!(
         compile_errors.is_empty(),

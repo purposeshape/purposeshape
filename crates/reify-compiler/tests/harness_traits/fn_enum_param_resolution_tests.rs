@@ -12,7 +12,7 @@
 //! generic-enum param (`Result<T, E>`) lowers to `Type::Applied`.
 
 use reify_core::{Severity, Type};
-use reify_test_support::{compile_source, compile_source_with_stdlib};
+use reify_test_support::{bootstrap_compile_source, bootstrap_compile_source_with_stdlib};
 
 // ── (a) generic-enum param (Result<T, E>) lowers to Type::Applied ───────────
 
@@ -36,7 +36,7 @@ fn generic_enum_param_resolves_to_applied() {
     let source = r#"
 fn probe<T, E>(r: Result<T, E>) -> Bool { true }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -88,7 +88,7 @@ enum Color { RGB { r: Real } }
 
 fn t(o: Option<Color>) -> Bool { true }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics

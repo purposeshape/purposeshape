@@ -5,7 +5,7 @@
 //! Each test verifies that declarations of different types can appear in any order
 //! relative to their cross-type dependencies.
 
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::{bootstrap_compile_source, errors_only};
 
 // ── Step 1: Characterization test with ALL declaration types ─────────────
 
@@ -49,7 +49,7 @@ fn all_declaration_types_order_independent() {
         }
     "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -120,7 +120,7 @@ fn function_before_enum_match_compiles() {
         enum Direction { In, Out, Bidi }
     "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -190,7 +190,7 @@ fn field_before_function_compiles() {
         fn scale(x: Real) -> Real { x + x }
     "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),

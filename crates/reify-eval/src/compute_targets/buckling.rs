@@ -1723,7 +1723,7 @@ mod tests {
         let cache = super::buckling_result_from_value(&make_minimal_buckling_result())
             .expect("buckling_result_from_value must return Some for a valid BucklingResult");
         let rehydrated = super::value_from_buckling_result(&cache);
-        let engine = reify_test_support::make_engine();
+        let engine = reify_test_support::bootstrap_make_engine();
         let registry = engine.structure_registry();
         let undeclared_writes = [super::BUCKLING_RESULT_BASE_NODE_POSITIONS_UNDECLARED_WRITE];
         assert_eq!(

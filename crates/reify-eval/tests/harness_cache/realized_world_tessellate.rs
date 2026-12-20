@@ -23,7 +23,7 @@ use reify_core::{RealizationNodeId, ValueCellId};
 use reify_eval::cache::NodeId;
 use reify_eval::{BuildScheduler, Engine, MeshSurface, TessellateResult};
 use reify_ir::Value;
-use reify_test_support::{errors_only, mm, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, mm, bootstrap_parse_and_compile_with_stdlib};
 
 const ENTITY: &str = "P";
 
@@ -90,7 +90,7 @@ const INLINE_PLANE_MIRROR: &str = "structure P {
 /// A real-OCCT engine under the unified schedule over `source`, which must
 /// compile cleanly, or `None` (after one skip line) when OCCT is absent.
 fn occt_engine(source: &str, what: &str) -> Option<(CompiledModule, Engine)> {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "{what} must compile cleanly, got {:#?}",

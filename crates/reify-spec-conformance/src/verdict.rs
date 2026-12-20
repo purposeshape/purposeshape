@@ -63,6 +63,35 @@ closed_enum! {
         UnexpectedDiagnostic => "unexpected-diagnostic",
         MissingDiagnostic => "missing-diagnostic",
         WrongPhase => "wrong-phase",
+        // The library rung and the trusted binary disagree on a diagnostic
+        // (`crate::parity`), never a judge-run mismatch.
+        ParityDivergence => "parity-divergence",
+    }
+}
+
+/// What a fingerprint's consumers read of it: the fixture it names (the text
+/// before `@`, or all of it with no `@`) and its kind (the text between `@`
+/// and the next `:`; `None` when no [`MismatchKind`] spells it). The one
+/// parser of a fingerprint's text, beside its one producer
+/// ([`Mismatch::fingerprint_at`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FingerprintHead<'a> {
+    pub fixture: &'a str,
+    pub kind: Option<MismatchKind>,
+}
+
+impl<'a> FingerprintHead<'a> {
+    pub fn parse(fingerprint: &'a str) -> FingerprintHead<'a> {
+        match fingerprint.split_once('@') {
+            Some((fixture, rest)) => FingerprintHead {
+                fixture,
+                kind: MismatchKind::parse(rest.split(':').next().unwrap_or(rest)),
+            },
+            None => FingerprintHead {
+                fixture: fingerprint,
+                kind: None,
+            },
+        }
     }
 }
 
@@ -422,11 +451,55 @@ mod tests {
             (MismatchKind::UnexpectedDiagnostic, "unexpected-diagnostic"),
             (MismatchKind::MissingDiagnostic, "missing-diagnostic"),
             (MismatchKind::WrongPhase, "wrong-phase"),
+            (MismatchKind::ParityDivergence, "parity-divergence"),
         ] {
             assert_eq!(kind.as_str(), text);
             assert_eq!(MismatchKind::parse(text), Some(kind));
         }
-        assert_eq!(MismatchKind::ALL.len(), 4);
+        assert_eq!(MismatchKind::ALL.len(), 5);
+    }
+
+    #[test]
+    fn a_fingerprint_head_is_the_fixture_before_the_at_and_the_kind_after_it() {
+        for (fp, fixture, kind) in [
+            (
+                "f.ri@silent-accept:check",
+                "f.ri",
+                Some(MismatchKind::SilentAccept),
+            ),
+            (
+                "f.ri@silent-accept",
+                "f.ri",
+                Some(MismatchKind::SilentAccept),
+            ),
+            (
+                "d/f.ri@parity-divergence:ERROR:E_FALLBACK_TYPE:check",
+                "d/f.ri",
+                Some(MismatchKind::ParityDivergence),
+            ),
+            ("f.ri@no-such-kind:check", "f.ri", None),
+            ("no-at-sign", "no-at-sign", None),
+        ] {
+            assert_eq!(
+                FingerprintHead::parse(fp),
+                FingerprintHead { fixture, kind },
+                "{fp}"
+            );
+        }
+        // It reads back what the producer writes.
+        let m = Mismatch {
+            kind: MismatchKind::WrongPhase,
+            diagnostic: Some((Severity::Error, Some(DiagnosticCode::FallbackType))),
+            phase: Some(Phase::Check),
+        };
+        let fp = m.fingerprint_at("d/f.ri");
+        assert_eq!(
+            FingerprintHead::parse(&fp),
+            FingerprintHead {
+                fixture: "d/f.ri",
+                kind: Some(MismatchKind::WrongPhase)
+            }
+        );
     }
 
     #[test]

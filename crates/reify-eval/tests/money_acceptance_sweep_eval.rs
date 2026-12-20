@@ -2,7 +2,7 @@
 
 use reify_core::{DimensionVector, Rational, ValueCellId};
 use reify_ir::Value;
-use reify_test_support::eval_source;
+use reify_test_support::bootstrap_eval_source;
 
 /// Fetch the cell at `entity.member` from `result`, assert it is a
 /// `Value::Scalar`, and return its `DimensionVector`. Panics with a
@@ -49,7 +49,7 @@ fn eval_length_times_mass_does_not_set_money_slot() {
     let source = "pub unit USD : Money\n\
                   type LengthMass = Length * Mass\n\
                   structure S { param p : LengthMass = 2m * 3kg }";
-    let result = eval_source(source);
+    let result = bootstrap_eval_source(source);
     let id = ValueCellId::new("S", "p");
     let val = result
         .values
@@ -83,7 +83,7 @@ fn eval_length_times_mass_does_not_set_money_slot() {
 fn eval_usd_literal_runtime_dimension_has_only_slot_nine_set() {
     let source = "pub unit USD : Money\n\
                   structure S { param p : Money = 25USD }";
-    let result = eval_source(source);
+    let result = bootstrap_eval_source(source);
     let id = ValueCellId::new("S", "p");
     let val = result
         .values
@@ -112,7 +112,7 @@ fn eval_usd_literal_runtime_dimension_has_only_slot_nine_set() {
 ///   - Money·Torque slot 9 (Money) = +1, slot 7 (Angle) = −1
 ///   - Money·Energy slot 9 (Money) = +1, slot 7 (Angle) = 0
 ///
-/// All four params are evaluated in a single `eval_source` call over one S
+/// All four params are evaluated in a single `bootstrap_eval_source` call over one S
 /// structure to eliminate the duplicated source-string and eval-call boilerplate.
 #[test]
 fn eval_torque_and_energy_remain_distinct_at_runtime_with_and_without_money_factor() {
@@ -129,7 +129,7 @@ fn eval_torque_and_energy_remain_distinct_at_runtime_with_and_without_money_fact
             param cost_energy  : MoneyEnergy  = 1USD * (((1kg * 1m) / (1s * 1s)) * 1m)
         }
     "#;
-    let result = eval_source(source);
+    let result = bootstrap_eval_source(source);
 
     let t_dim = extract_scalar_dimension(&result, "S", "torque");
     let e_dim = extract_scalar_dimension(&result, "S", "energy");

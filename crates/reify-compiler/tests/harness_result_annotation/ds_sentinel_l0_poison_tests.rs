@@ -25,7 +25,7 @@
 
 use reify_compiler::find_template;
 use reify_core::{DiagnosticCode, Type};
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::{bootstrap_compile_source, errors_only};
 
 /// entity.rs Tier-1 top-level structure param position (site :1014): an unresolved
 /// NAME `Bogus` in a structure param type annotation must make the compiled
@@ -35,7 +35,7 @@ use reify_test_support::{compile_source, errors_only};
 /// which currently falls back to `Type::dimensionless_scalar()` — genuinely RED pre-fix.
 #[test]
 fn structure_param_unresolved_name_cell_type_is_error() {
-    let module = compile_source("structure S { param p : Bogus }");
+    let module = bootstrap_compile_source("structure S { param p : Bogus }");
     let tmpl = find_template(&module.templates, "S")
         .expect("template S should be compiled despite the unresolved type");
     let cell = tmpl
@@ -73,7 +73,7 @@ trait MockPort {
     param x : Real
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -117,7 +117,7 @@ fn sub_invalid_type_arg_resolves_to_error() {
 structure def Foo<T> { param x : Real = 1.0 }
 structure def Asm { sub b = Foo<5>() }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let tmpl = find_template(&module.templates, "Asm")
         .expect("template Asm should compile despite the invalid type arg");
     let sub_b = tmpl

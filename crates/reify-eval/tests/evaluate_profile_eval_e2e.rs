@@ -36,7 +36,7 @@ use std::sync::OnceLock;
 use reify_compiler::CompiledModule;
 use reify_core::ValueCellId;
 use reify_ir::Value;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── Inline source ──────────────────────────────────────────────────────────────
 
@@ -78,7 +78,7 @@ structure def EvaluateProfileE2E {
 /// Parse + compile the snippet under the stdlib prelude, caching the result.
 fn compiled() -> &'static CompiledModule {
     static C: OnceLock<CompiledModule> = OnceLock::new();
-    C.get_or_init(|| parse_and_compile_with_stdlib(SNIPPET))
+    C.get_or_init(|| bootstrap_parse_and_compile_with_stdlib(SNIPPET))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

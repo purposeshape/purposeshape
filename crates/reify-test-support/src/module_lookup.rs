@@ -67,7 +67,7 @@ pub fn get_value_cell_in<'a>(
 /// Retrieve a value cell declaration by name from a template you already hold.
 ///
 /// Reach for this when you hold a `&TopologyTemplate` directly — e.g. from
-/// [`compile_first_template`] or [`compile_template`], both of which return an *owned*
+/// [`bootstrap_compile_first_template`] or [`bootstrap_compile_template`], both of which return an *owned*
 /// `TopologyTemplate` and consume the compiled module in the process, so they cannot feed
 /// [`get_value_cell_in`] (which takes a `&CompiledModule` plus a template name).
 /// [`get_let_expr_in_template`] is the expr-only sibling: it yields the cell's
@@ -85,8 +85,8 @@ pub fn get_value_cell_in<'a>(
 /// - `"ambiguous cell name '{cell_name}' in template '{template.name}'"` if the member is
 ///   ambiguous (raised by [`try_get_value_cell_in_template`]).
 ///
-/// [`compile_first_template`]: crate::compile_first_template
-/// [`compile_template`]: crate::compile_template
+/// [`bootstrap_compile_first_template`]: crate::bootstrap_compile_first_template
+/// [`bootstrap_compile_template`]: crate::bootstrap_compile_template
 #[track_caller]
 pub fn get_value_cell_in_template<'a>(
     template: &'a TopologyTemplate,
@@ -218,7 +218,7 @@ fn require_default_expr<'a>(
 /// defaultless cell (e.g. an `auto` param) panics; see # Panics.
 ///
 /// Reach for this when you're already holding a `&TopologyTemplate` directly — e.g. from
-/// [`compile_first_template`] or [`compile_template`], both of which return an *owned*
+/// [`bootstrap_compile_first_template`] or [`bootstrap_compile_template`], both of which return an *owned*
 /// `TopologyTemplate` and consume the compiled module in the process, so they cannot feed
 /// [`get_let_expr_in`]/[`get_let_expr`] (which both take `&CompiledModule`).
 ///
@@ -232,8 +232,8 @@ fn require_default_expr<'a>(
 ///   ambiguous (raised by [`try_get_value_cell_in_template`]).
 /// - `"value cell '{cell_name}' in '{template.name}' has no default expr"` if `default_expr` is `None`.
 ///
-/// [`compile_first_template`]: crate::compile_first_template
-/// [`compile_template`]: crate::compile_template
+/// [`bootstrap_compile_first_template`]: crate::bootstrap_compile_first_template
+/// [`bootstrap_compile_template`]: crate::bootstrap_compile_template
 #[track_caller]
 pub fn get_let_expr_in_template<'a>(
     template: &'a TopologyTemplate,
@@ -366,7 +366,7 @@ pub fn get_function_in<'a>(
 #[cfg(test)]
 mod tests {
     use crate::compile::{
-        compile_first_template, compile_source, compile_source_named, compile_template,
+        bootstrap_compile_first_template, bootstrap_compile_source, bootstrap_compile_source_named, bootstrap_compile_template,
     };
     use crate::diagnostics::assert_no_diagnostics;
     use crate::panic_capture::panic_message_of;
@@ -407,7 +407,7 @@ mod tests {
     /// Resolves `Beta.w` and asserts `kind`, `cell_type`, and the default expr literal.
     #[test]
     fn test_get_value_cell_in_returns_cell_from_named_template() {
-        let module = compile_source(ALPHA_BETA_W);
+        let module = bootstrap_compile_source(ALPHA_BETA_W);
         let cell = super::get_value_cell_in(&module, "Beta", "w");
         assert_eq!(
             cell.kind,
@@ -436,7 +436,7 @@ mod tests {
     #[should_panic(expected = "no template named")]
     fn test_get_value_cell_in_panics_on_missing_template() {
         let source = r#"structure S { let v = 1.0 }"#;
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
         super::get_value_cell_in(&module, "DoesNotExist", "v");
     }
 
@@ -446,7 +446,7 @@ mod tests {
     #[should_panic(expected = "no value cell named")]
     fn test_get_value_cell_in_panics_on_missing_cell() {
         let source = r#"structure S { let x = 1.0 }"#;
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
         super::get_value_cell_in(&module, "S", "y");
     }
 
@@ -477,7 +477,7 @@ mod tests {
     /// first-template selection is observable in the literal.
     #[test]
     fn test_get_value_cell_uses_first_template() {
-        let module = compile_source(ALPHA_BETA_W);
+        let module = bootstrap_compile_source(ALPHA_BETA_W);
         let cell = super::get_value_cell(&module, "w");
         assert_eq!(
             cell.kind,
@@ -503,7 +503,7 @@ mod tests {
             structure Alpha { let a = 1.5 }
             structure Beta  { let b = 2.7 }
         "#;
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
         super::get_value_cell(&module, "b");
     }
 
@@ -520,12 +520,12 @@ mod tests {
 
     /// Resolves a cell from a template the caller holds DIRECTLY, with no
     /// module in scope — the case `get_value_cell_in` cannot serve, because
-    /// `compile_first_template` consumes the module it compiled. Asserts the
+    /// `bootstrap_compile_first_template` consumes the module it compiled. Asserts the
     /// full declaration comes back (kind, cell_type and default expr), not
     /// just the expr `get_let_expr_in_template` would yield.
     #[test]
     fn test_get_value_cell_in_template_returns_cell_from_held_template() {
-        let (template, _) = compile_first_template(r#"structure Alpha { let v = 1.5 }"#);
+        let (template, _) = bootstrap_compile_first_template(r#"structure Alpha { let v = 1.5 }"#);
         let cell = super::get_value_cell_in_template(&template, "v");
         assert_eq!(
             cell.kind,
@@ -607,7 +607,7 @@ mod tests {
     /// The tolerant variant yields the declaration for a present member.
     #[test]
     fn test_try_get_value_cell_in_template_returns_some_for_present_member() {
-        let (template, _) = compile_first_template(r#"structure Alpha { let v = 1.5 }"#);
+        let (template, _) = bootstrap_compile_first_template(r#"structure Alpha { let v = 1.5 }"#);
         let cell = super::try_get_value_cell_in_template(&template, "v")
             .expect("Alpha declares 'v', so the tolerant lookup must yield it");
         assert_eq!(
@@ -622,7 +622,7 @@ mod tests {
     /// ABSENT (as `guard_compilation.rs` does for guarded params).
     #[test]
     fn test_try_get_value_cell_in_template_returns_none_for_absent_member() {
-        let (template, _) = compile_first_template(r#"structure Alpha { let v = 1.5 }"#);
+        let (template, _) = bootstrap_compile_first_template(r#"structure Alpha { let v = 1.5 }"#);
         assert!(
             super::try_get_value_cell_in_template(&template, "nope").is_none(),
             "expected None for a member 'Alpha' does not declare"
@@ -699,7 +699,7 @@ mod tests {
                 let area = 2mm
             }
         "#;
-        let (template, diags) = compile_template(source, "Manifold");
+        let (template, diags) = bootstrap_compile_template(source, "Manifold");
         assert_no_diagnostics(&diags, "Vent/Manifold fixture");
 
         let colliding_ids: Vec<ValueCellId> = template
@@ -746,7 +746,7 @@ mod tests {
     /// `1.0` would work here too; `1` would not.
     #[test]
     fn test_get_let_expr_in_template_finds_cell() {
-        let (template, _) = compile_first_template(r#"structure Alpha { let v = 1.5 }"#);
+        let (template, _) = bootstrap_compile_first_template(r#"structure Alpha { let v = 1.5 }"#);
         let expr = super::get_let_expr_in_template(&template, "v");
         assert_eq!(
             expr.result_type,
@@ -775,7 +775,7 @@ mod tests {
                 sub w : Vent { area = auto }
             }
         "#;
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
         assert_no_diagnostics(&module.diagnostics, "two-subs Vent/Manifold fixture");
 
         let message = panic_message_of(|| {
@@ -801,7 +801,7 @@ mod tests {
     /// Resolves `Beta.w` across multiple templates and asserts `result_type` and the literal.
     #[test]
     fn test_get_let_expr_in_finds_named_template() {
-        let module = compile_source(ALPHA_BETA_W);
+        let module = bootstrap_compile_source(ALPHA_BETA_W);
         let expr = super::get_let_expr_in(&module, "Beta", "w");
         assert_eq!(
             expr.result_type,
@@ -821,7 +821,7 @@ mod tests {
     #[should_panic(expected = "no template named")]
     fn test_get_let_expr_in_panics_on_missing_template() {
         let source = r#"structure S { let v = 1.0 }"#;
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
         super::get_let_expr_in(&module, "DoesNotExist", "v");
     }
 
@@ -833,7 +833,7 @@ mod tests {
     #[should_panic(expected = "no value cell named")]
     fn test_get_let_expr_in_panics_on_missing_cell() {
         let source = r#"structure S { let x = 1.0 }"#;
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
         super::get_let_expr_in(&module, "S", "y");
     }
 
@@ -854,7 +854,7 @@ mod tests {
         use reify_compiler::ValueCellKind;
 
         let source = "structure S {\n  param pi: Real = 1.5\n  let x = pi\n}";
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
         // Precondition: 'pi' really is a param cell carrying a default_expr,
         // not a let — otherwise this test would pass for the wrong reason.
         let cell = module
@@ -890,7 +890,7 @@ mod tests {
             structure Alpha { let a = 1.5 }
             structure Beta  { let b = 2.7 }
         "#;
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
         // Alpha is first — cell `a` should be found.
         let expr = super::get_let_expr(&module, "a");
         assert_eq!(expr.result_type, reify_core::Type::dimensionless_scalar());
@@ -906,7 +906,7 @@ mod tests {
             structure Alpha { let a = 1.5 }
             structure Beta  { let b = 2.7 }
         "#;
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
         // `b` is in Beta (second template), not Alpha (first) — must panic.
         super::get_let_expr(&module, "b");
     }
@@ -931,7 +931,7 @@ mod tests {
     #[test]
     fn test_get_let_expr_resolves_defaulted_param_cell() {
         let source = "structure S {\n  param pi: Real = 1.5\n  let x = pi\n}";
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
         let expr = super::get_let_expr(&module, "pi");
         assert_real_literal(expr, 1.5);
     }
@@ -945,7 +945,7 @@ mod tests {
     /// function regardless of name is observable.
     #[test]
     fn test_get_function_in_returns_named_function() {
-        let module = compile_source_named(DOUBLE_TRIPLE_FNS, "fn_lookup");
+        let module = bootstrap_compile_source_named(DOUBLE_TRIPLE_FNS, "fn_lookup");
         let f = super::get_function_in(&module, "triple");
         assert_eq!(f.name, "triple");
         assert_eq!(
@@ -956,7 +956,7 @@ mod tests {
 
     #[test]
     fn test_get_function_in_missing_panic_names_module_and_lists_functions() {
-        let module = compile_source_named(DOUBLE_TRIPLE_FNS, "fn_lookup");
+        let module = bootstrap_compile_source_named(DOUBLE_TRIPLE_FNS, "fn_lookup");
         let message = panic_message_of(|| {
             super::get_function_in(&module, "quadruple");
         });
@@ -978,7 +978,7 @@ mod tests {
     #[test]
     fn test_get_function_in_panics_on_overloaded_name() {
         let source = "fn convert(x: Real) -> Real { x }\nfn convert(x: Int) -> Int { x }";
-        let module = compile_source_named(source, "fn_lookup");
+        let module = bootstrap_compile_source_named(source, "fn_lookup");
         assert_no_diagnostics(&module.diagnostics, "overloaded convert fixture");
         let message = panic_message_of(|| {
             super::get_function_in(&module, "convert");

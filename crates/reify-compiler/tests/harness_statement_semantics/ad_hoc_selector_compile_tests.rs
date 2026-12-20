@@ -1,7 +1,7 @@
 //! Compiler behavior for ad-hoc selector (@) expressions.
 
 use reify_core::*;
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 #[test]
 fn compile_ad_hoc_selector_on_undefined_name_emits_error() {
@@ -12,7 +12,7 @@ structure S {
     let x = port @ face("top")
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -47,7 +47,7 @@ structure S {
     let resolved = p @ face("top")
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -72,7 +72,7 @@ structure S {
     let resolved = p @ point(10mm, 20mm, 0mm)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -97,7 +97,7 @@ structure S {
     let e = p @ edge("left")
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -121,7 +121,7 @@ structure S {
     let r = p @ bogus("arg")
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -158,7 +158,7 @@ structure def S {{
 }}
 "#
     );
-    compile_source(&source)
+    bootstrap_compile_source(&source)
 }
 
 fn error_diagnostics(module: &reify_compiler::CompiledModule) -> Vec<&Diagnostic> {
@@ -309,7 +309,7 @@ structure S {
     let r = p @ face("top")
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -345,7 +345,7 @@ structure def S {
     constraint forall p in parts: p.p @ face("mount") != p.p @ face("side")
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -369,7 +369,7 @@ structure S {
     let r = p @ face(42)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -403,7 +403,7 @@ structure S {
     let r = p @ face("a", "b")
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -446,7 +446,7 @@ structure S {
     let e = p @ edge(width * 2)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()

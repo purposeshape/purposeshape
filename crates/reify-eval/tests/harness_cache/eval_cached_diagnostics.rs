@@ -1399,7 +1399,7 @@ structure def DuplicateSolid {
     let m2 = body(m1, "a", j_b)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(DUPLICATE_SOLID_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(DUPLICATE_SOLID_SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval_cached(&compiled, VersionId(1));
 

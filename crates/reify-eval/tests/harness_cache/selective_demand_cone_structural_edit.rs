@@ -18,7 +18,7 @@ use reify_core::{RealizationNodeId, ValueCellId};
 use reify_eval::cache::NodeId;
 use reify_eval::{BuildScheduler, Engine};
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{compile_source, MockGeometryKernel};
+use reify_test_support::{bootstrap_compile_source, MockGeometryKernel};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // step-1 RED: after a structural-mutation grow, the selective cone is preserved.
@@ -47,7 +47,7 @@ use reify_test_support::{compile_source, MockGeometryKernel};
 #[test]
 fn selective_cone_preserved_across_collection_grow() {
     let e = "GrowMultiBody";
-    let compiled = compile_source(differential::SELECTIVE_DEMAND_GROW_SRC);
+    let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_GROW_SRC);
 
     let body_a = NodeId::Realization(RealizationNodeId::new(e, 0));
     // body_b's exclusive cell (sc = w * 4): feeds ONLY the hidden realization.
@@ -146,7 +146,7 @@ fn selective_cone_preserved_across_collection_grow() {
 #[test]
 fn cold_parity_all_visible_selective_matches_full_scope_across_structural_grow() {
     for scheduler in [BuildScheduler::UnifiedDag, BuildScheduler::LegacyMultiPass] {
-        let compiled = compile_source(differential::SELECTIVE_DEMAND_GROW_SRC);
+        let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_GROW_SRC);
         let e = "GrowMultiBody";
         let n = ValueCellId::new(e, "n");
         let sa = ValueCellId::new(e, "sa");
@@ -220,7 +220,7 @@ fn cold_parity_all_visible_selective_matches_full_scope_across_structural_grow()
 #[test]
 fn cold_build_restores_full_scope_after_selective_structural_grow() {
     for scheduler in [BuildScheduler::UnifiedDag, BuildScheduler::LegacyMultiPass] {
-        let compiled = compile_source(differential::SELECTIVE_DEMAND_GROW_SRC);
+        let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_GROW_SRC);
         let e = "GrowMultiBody";
         let body_a = NodeId::Realization(RealizationNodeId::new(e, 0));
         let body_b = NodeId::Realization(RealizationNodeId::new(e, 1));

@@ -9,7 +9,7 @@ use reify_core::{DiagnosticCode, DimensionVector, Severity, ValueCellId};
 use reify_ir::{StructureInstanceData, StructureTypeId, Value};
 use reify_stdlib::dynamics::mass_props::MassProperties;
 use reify_stdlib::{dynamics_diagnose, eval_builtin};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Inline copy of `examples/dynamics/pendulum_idyn.ri` (a 1 kg point mass
 /// 100 mm below a revolute joint, held at θ = −30°).
@@ -113,7 +113,7 @@ fn mass_properties_reader_rejects_a_wrong_dimension_field() {
 
 /// `(m, snap, forces)` of the inline pendulum.
 fn pendulum_cells() -> (Value, Value, Value) {
-    let compiled = parse_and_compile_with_stdlib(PENDULUM_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(PENDULUM_SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
     let cell = |name: &str| {

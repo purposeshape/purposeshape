@@ -23,7 +23,7 @@
 //! `Diagnostic::warning(...)` per occurrence.  All assertions below pass.
 
 use reify_core::DiagnosticCode;
-use reify_test_support::{compile_source_with_stdlib, errors_only, warnings_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only, warnings_only};
 
 // ── Fixture ────────────────────────────────────────────────────────────────────
 
@@ -46,7 +46,7 @@ fn source_with_sub_body(body: &str) -> String {
 #[test]
 fn subbody_minimize_emits_one_warning() {
     let source = source_with_sub_body("minimize a");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     // No errors — compilation proceeds despite the dropped objective.
     assert!(
@@ -92,7 +92,7 @@ fn subbody_minimize_emits_one_warning() {
 #[test]
 fn subbody_maximize_emits_one_warning() {
     let source = source_with_sub_body("maximize a");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     assert!(
         errors_only(&module).is_empty(),
@@ -139,7 +139,7 @@ fn subbody_maximize_emits_one_warning() {
 fn subbody_param_override_no_warning() {
     // Specialization body with a concrete param override — no objective.
     let source = source_with_sub_body("a = 2mm");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let warnings = warnings_only(&module);
     let matching: Vec<_> = warnings
@@ -157,7 +157,7 @@ fn subbody_param_override_no_warning() {
 fn bare_sub_instantiation_no_warning() {
     // Bare instantiation form (`sub x = T()`) — no body.
     let source = format!("{T_PREAMBLE}  structure A {{ sub x = T() }}");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let warnings = warnings_only(&module);
     let matching: Vec<_> = warnings
@@ -178,7 +178,7 @@ fn bare_sub_instantiation_no_warning() {
 #[test]
 fn subbody_minimize_and_maximize_emit_two_warnings() {
     let source = source_with_sub_body("minimize a  maximize a");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     assert!(
         errors_only(&module).is_empty(),

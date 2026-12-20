@@ -3,7 +3,7 @@
 //!
 //! WHY THIS FILE EXISTS
 //!
-//! `reify_test_support::compile_source_with_stdlib` returns a `CompiledModule`
+//! `reify_test_support::bootstrap_compile_source_with_stdlib` returns a `CompiledModule`
 //! whose `.functions` is USER-SOURCE-ONLY by construction: the compile pipeline
 //! pushes only this module's own AST fns into `ctx.functions`
 //! (compile_builder/functions_phase.rs:79-92), and routes prelude fns to a
@@ -137,7 +137,7 @@ fn val_5mm() -> Value {
 #[test]
 fn prelude_backed_table_executes_stdlib_ri_bodies() {
     let module =
-        reify_test_support::compile_source_with_stdlib("structure S { let v = through(5mm) }");
+        reify_test_support::bootstrap_compile_source_with_stdlib("structure S { let v = through(5mm) }");
     let expr = reify_test_support::get_let_expr(&module, "v");
     let values = ValueMap::new();
 
@@ -194,7 +194,7 @@ struct CensusRow {
 /// so the census measures the SAME call sites the guards evaluate.
 ///
 /// The `source` is what the census tests below actually compile, via
-/// `compile_source_with_stdlib` — so a row that drifts from its guard still
+/// `bootstrap_compile_source_with_stdlib` — so a row that drifts from its guard still
 /// measures a real, self-consistent call site, and `matched_family` stays a
 /// measurement of THAT source. The `guard` name is a provenance pointer for the
 /// reader, not a mechanically enforced invariant.
@@ -376,7 +376,7 @@ fn stdlib_placeholders_are_live_candidates_under_the_prelude_backed_table() {
         ..
     } in CENSUS
     {
-        let module = reify_test_support::compile_source_with_stdlib(source);
+        let module = reify_test_support::bootstrap_compile_source_with_stdlib(source);
         let expr = reify_test_support::get_let_expr(&module, "v");
         let (name, args) = as_call(expr);
         let prelude_backed = reify_test_support::prelude_backed_functions(&module);
@@ -506,7 +506,7 @@ fn census_pins_which_overload_the_matcher_selects() {
     let mut observed_misresolved: Vec<&str> = Vec::new();
 
     for row in CENSUS {
-        let module = reify_test_support::compile_source_with_stdlib(row.source);
+        let module = reify_test_support::bootstrap_compile_source_with_stdlib(row.source);
         let expr = reify_test_support::get_let_expr(&module, "v");
         let (name, args) = as_call(expr);
         let prelude_backed = reify_test_support::prelude_backed_functions(&module);

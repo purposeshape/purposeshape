@@ -12,7 +12,7 @@
 //! fixture's cause.
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity, VersionId};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 const FIXTURE: &str = include_str!("../../../../tests/prd-gate/fixtures/s6_mechanism_errors.ri");
 
@@ -53,7 +53,7 @@ fn assert_both_mechanism_errors_coded(path: &str, diagnostics: &[Diagnostic]) {
 
 #[test]
 fn eval_codes_world_parented_closure_and_keeps_duplicate_solid() {
-    let compiled = parse_and_compile_with_stdlib(FIXTURE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(FIXTURE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -62,7 +62,7 @@ fn eval_codes_world_parented_closure_and_keeps_duplicate_solid() {
 
 #[test]
 fn eval_cached_codes_world_parented_closure_and_keeps_duplicate_solid() {
-    let compiled = parse_and_compile_with_stdlib(FIXTURE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(FIXTURE);
     let mut engine = make_simple_engine();
     let result = engine.eval_cached(&compiled, VersionId(1));
 

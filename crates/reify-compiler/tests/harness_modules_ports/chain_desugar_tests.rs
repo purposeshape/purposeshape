@@ -13,7 +13,7 @@
 
 use reify_core::*;
 use reify_test_support::{
-    assert_no_diagnostic, assert_no_error_diagnostics, compile_source, errors_only,
+    assert_no_diagnostic, assert_no_error_diagnostics, bootstrap_compile_source, errors_only,
 };
 
 /// The spec §6.2 worked shape: three single-in/single-out occurrences chained
@@ -39,7 +39,7 @@ structure def Pipeline {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_no_error_diagnostics(&module.diagnostics, "chain desugaring");
 
     let pipeline = module
@@ -93,7 +93,7 @@ structure def Pipeline {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert_eq!(
         errors.len(),
@@ -144,7 +144,7 @@ structure def Pipeline {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert_eq!(
         errors.len(),
@@ -202,7 +202,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_no_error_diagnostics(&module.diagnostics, "chain desugaring");
 
     let s = module
@@ -245,7 +245,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_no_error_diagnostics(&module.diagnostics, "chain desugaring");
 
     let s = module
@@ -282,7 +282,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_no_error_diagnostics(&module.diagnostics, "chain desugaring");
 
     let s = module
@@ -317,7 +317,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert_eq!(
         errors.len(),
@@ -414,7 +414,7 @@ structure def S {
 /// no connection at all — emitting the hop is what manufactures the phantom
 /// endpoint.
 fn assert_chain_over_an_unindexed_collection_is_refused(source: &str) {
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert_eq!(
         errors.len(),
@@ -479,7 +479,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let codes: Vec<Option<DiagnosticCode>> = errors_only(&module).iter().map(|d| d.code).collect();
     assert_eq!(
         codes,
@@ -518,7 +518,7 @@ structure def Pipeline {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let messages: Vec<&str> = errors_only(&module)
         .iter()
         .map(|d| d.message.as_str())
@@ -574,7 +574,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_no_error_diagnostics(&module.diagnostics, "chain desugaring");
 
     let s = module
@@ -617,7 +617,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.iter().any(|d| d.message.contains("'a'")),
@@ -650,7 +650,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_no_error_diagnostics(&module.diagnostics, "chain desugaring");
 
     let s = module
@@ -690,7 +690,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert_eq!(
         errors.len(),
@@ -726,7 +726,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     let messages: Vec<&str> = errors
         .iter()
@@ -771,7 +771,7 @@ structure def Pipeline {
     const TRAIT: &str = "trait FluidPort { param diameter : Length }\n";
 
     let endpoints = |source: String, order: &str| -> Vec<(String, String)> {
-        let module = compile_source(&source);
+        let module = bootstrap_compile_source(&source);
         assert_no_error_diagnostics(&module.diagnostics, order);
         module
             .templates

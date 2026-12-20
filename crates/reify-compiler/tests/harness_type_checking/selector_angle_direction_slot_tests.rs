@@ -5,7 +5,7 @@
 //! at-point `normal(surface, at)` is typed a `Direction` (B4).
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity, Type};
-use reify_test_support::{compile_source_with_stdlib, errors_only, get_let_expr_in};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only, get_let_expr_in};
 
 /// The user-visible fix hint, hard-coded on purpose: this file is the DRIFT
 /// PIN, so reading `DIRECTION_MIGRATION_HINT` here would make it a tautology.
@@ -40,7 +40,7 @@ const NORMAL_LINES: &[&str] = &[
 ];
 
 fn errors_of(lines: &[&str]) -> Vec<Diagnostic> {
-    let module = compile_source_with_stdlib(&box_source(lines));
+    let module = bootstrap_compile_source_with_stdlib(&box_source(lines));
     errors_only(&module).into_iter().cloned().collect()
 }
 
@@ -179,7 +179,7 @@ fn the_arity_three_relation_angle_over_axes_checks_clean() {
                   angle(a.shank_axis, b.shank_axis, 90deg)\n    \
                   }\n\
                   }\n";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -189,7 +189,7 @@ fn the_arity_three_relation_angle_over_axes_checks_clean() {
 
 #[test]
 fn normal_at_a_point_is_typed_a_direction() {
-    let module = compile_source_with_stdlib(&box_source(NORMAL_LINES));
+    let module = bootstrap_compile_source_with_stdlib(&box_source(NORMAL_LINES));
     let errors = errors_only(&module);
     assert!(errors.is_empty(), "the normal query must check clean, got {errors:?}");
     assert_eq!(

@@ -11,7 +11,7 @@ use reify_compiler::{CompiledModule, SubComponentDecl, find_template};
 use reify_config::Manifest;
 use reify_core::{DiagnosticCode, ModulePath, Severity, Type};
 use reify_test_support::{
-    check_source_with_stdlib, collect_errors, compile_source_with_stdlib, errors_only,
+    bootstrap_check_source_with_stdlib, collect_errors, bootstrap_compile_source_with_stdlib, errors_only,
 };
 
 /// The sub-component named `sub` inside the compiled `owner` template.
@@ -44,7 +44,7 @@ fn single_auto_use_site_produces_monomorph() {
         structure def Assembly { sub b = Bearing<auto: Seal>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // Zero error diagnostics.
     let errors: Vec<_> = compiled
@@ -133,7 +133,7 @@ fn identical_instantiations_dedupe_distinct_do_not() {
         }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // Zero error diagnostics.
     let errors: Vec<_> = compiled
@@ -258,8 +258,8 @@ fn mono_name_deterministic_across_compiles() {
         structure def Assembly { sub b = Bearing<auto: Seal>() }
     "#;
 
-    let compiled1 = compile_source_with_stdlib(source);
-    let compiled2 = compile_source_with_stdlib(source);
+    let compiled1 = bootstrap_compile_source_with_stdlib(source);
+    let compiled2 = bootstrap_compile_source_with_stdlib(source);
 
     let names1: std::collections::BTreeSet<&str> = compiled1
         .templates
@@ -300,7 +300,7 @@ fn multi_param_monomorph_uses_position_order() {
         structure def Asm { sub p = Pair<auto: A, auto: B>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -351,7 +351,7 @@ fn monomorph_body_exprs_have_no_typeparam_result_type() {
         structure def Assembly { sub b = Bearing<auto: Seal>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -458,7 +458,7 @@ fn resolved_subcomponent_has_no_typeparam_cell() {
         structure def Assembly { sub b = Bearing<auto: Seal>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // Zero error diagnostics.
     let errors: Vec<_> = compiled
@@ -599,7 +599,7 @@ fn monomorph_sub_component_type_args_are_substituted() {
         structure def Assembly { sub o = Outer<auto: Seal>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -668,7 +668,7 @@ fn no_auto_module_produces_zero_monomorphs() {
         structure def Assembly { sub b = Bearing() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // No template name should contain '$' (the monomorph name separator).
     let monomorphs: Vec<&str> = compiled
@@ -715,7 +715,7 @@ fn non_constructible_candidate_emits_diagnostic_and_leaves_no_default() {
         }
     "#;
 
-    let compiled = reify_test_support::compile_source_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(source);
 
     // ── Assertion 1: exactly ONE Error diagnostic, code = AutoTypeParamCandidateNotConstructible ──
     let not_constructible_errors: Vec<_> = compiled
@@ -799,7 +799,7 @@ fn non_constructible_two_use_sites_emits_one_diagnostic() {
         }
     "#;
 
-    let compiled = reify_test_support::compile_source_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(source);
 
     // Both use-sites resolve to Bearing$RequiredSeal — ONE monomorph, ONE diagnostic.
     let not_constructible_errors: Vec<_> = compiled
@@ -1071,7 +1071,7 @@ fn mixed_explicit_and_auto_type_args_synthesize_full_monomorph() {
         structure def WidgetAssembly { sub w = Widget<SealA, auto: Gasket>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // (1) The seeded monomorph IS synthesized, with BOTH slots substituted —
     // slot_t from the seeded explicit arg, slot_u from the resolver.
@@ -1214,7 +1214,7 @@ fn mixed_explicit_and_auto_type_args_phantom_param_synthesize_full_monomorph() {
         structure def WidgetAssembly { sub w = Widget<SealA, auto: Gasket>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let monomorph = compiled
         .templates
@@ -1267,17 +1267,17 @@ fn mixed_explicit_and_auto_type_args_phantom_param_synthesize_full_monomorph() {
 }
 
 /// The assertion steps 1-4 were missing, and the one that would have caught
-/// the regression before review round 2: `compile_source_with_stdlib` alone
+/// the regression before review round 2: `bootstrap_compile_source_with_stdlib` alone
 /// cannot see the shape-C defect, because the leaked `Type::TypeParam` sits on
 /// the GENERIC `Widget` template — always present in `compiled.templates` and
 /// harmless until a sub points at it — while
 /// `assert_value_cell_types_representable` runs over the HYDRATED GRAPH, not
-/// over `compiled.templates`. Only `check_source_with_stdlib` (compile +
+/// over `compiled.templates`. Only `bootstrap_check_source_with_stdlib` (compile +
 /// evaluate) can distinguish "sound compile, sound eval" from "sound compile,
 /// panics at hydration".
 ///
 /// RED against HEAD: both the non-phantom and phantom sources panic inside
-/// `check_source_with_stdlib` at `engine_eval.rs:210`
+/// `bootstrap_check_source_with_stdlib` at `engine_eval.rs:210`
 /// (`unrepresentable cell_type ... TypeParam(...) post-compilation`), because
 /// step-4's guard skips synthesis and leaves `sub w` on the generic `Widget`
 /// template. GREEN once step-6 seeds `sigma` so a correct monomorph is
@@ -1305,7 +1305,7 @@ fn mixed_explicit_and_auto_type_args_evaluate_without_typeparam_leak() {
         ("non-phantom", non_phantom_source),
         ("phantom", phantom_source),
     ] {
-        let result = check_source_with_stdlib(source);
+        let result = bootstrap_check_source_with_stdlib(source);
         let errors: Vec<_> = result
             .diagnostics
             .iter()
@@ -1331,7 +1331,7 @@ fn mixed_explicit_and_auto_type_args_evaluate_without_typeparam_leak() {
 /// `if let Some(Type::StructureRef(name)) = ...` pattern does not match.
 /// `T` is therefore never added to `sigma`, coverage stays partial, and
 /// synthesis is (still, correctly) skipped — but that skip is currently
-/// SILENT: zero diagnostics, and `check_source_with_stdlib` panics at
+/// SILENT: zero diagnostics, and `bootstrap_check_source_with_stdlib` panics at
 /// hydration once something instantiates `Outer` concretely.
 ///
 /// This is a PRE-EXISTING gap on main, not a #6854 regression: nothing
@@ -1356,7 +1356,7 @@ fn unseedable_explicit_type_arg_emits_diagnostic_rather_than_silent_leak() {
         structure def Top { sub o = Outer<SealA>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // (1) Exactly one Error diagnostic, naming the unbound type parameter
     // ('T'), the target ('Widget'), and the owner sub-component ('w') —
@@ -1445,7 +1445,7 @@ fn explicit_applied_type_arg_is_seeded_by_head_only_known_limitation() {
         structure def WidgetAssembly { sub w = Widget<Box<SealA>, auto: Gasket>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // (1) Accepted: zero Error diagnostics.
     let errors = errors_only(&compiled);
@@ -1493,7 +1493,7 @@ fn explicit_applied_type_arg_is_seeded_by_head_only_known_limitation() {
     );
 
     // (4) Eval-level: a compile-only test cannot see a hydration panic (#6854).
-    let result = check_source_with_stdlib(source);
+    let result = bootstrap_check_source_with_stdlib(source);
     let eval_errors = collect_errors(&result.diagnostics);
     assert!(
         eval_errors.is_empty(),
@@ -1544,7 +1544,7 @@ fn explicit_type_arg_naming_no_structure_is_not_seeded_and_is_diagnosed() {
         let source = format!(
             "{prelude}\n{widget_def}\nstructure def WidgetAssembly {{ sub w = {use_site} }}"
         );
-        let compiled = compile_source_with_stdlib(&source);
+        let compiled = bootstrap_compile_source_with_stdlib(&source);
 
         // (1) No monomorph is minted for the unresolvable name.
         assert!(
@@ -1611,7 +1611,7 @@ fn explicit_type_arg_naming_local_occurrence_seeds_like_a_resolved_candidate() {
     let monomorph_of = |use_site: &str| {
         let source =
             format!("{definitions}\nstructure def WidgetAssembly {{ sub w = {use_site} }}");
-        let compiled = compile_source_with_stdlib(&source);
+        let compiled = bootstrap_compile_source_with_stdlib(&source);
         let errors = errors_only(&compiled);
         assert!(
             errors.is_empty(),
@@ -1651,7 +1651,7 @@ fn undefined_type_arg_beside_a_failing_auto_clause_is_not_reported_known_limitat
         structure def WidgetAssembly { sub w = Widget<Nonexistent, auto: Gasket>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors = errors_only(&compiled);
     assert_eq!(
@@ -1783,7 +1783,7 @@ fn omitted_defaulted_type_arg_seeds_from_default_and_synthesizes_monomorph() {
         structure def WidgetAssembly { sub w = Widget<auto: Gasket>() }
     "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // (1) No errors at all — this program was valid before #6854 and must stay valid.
     let errors: Vec<_> = compiled
@@ -1862,7 +1862,7 @@ fn omitted_defaulted_type_arg_seeds_from_default_and_synthesizes_monomorph() {
 
     // (4) Eval-level: the program hydrates cleanly (no Type::TypeParam reaches
     // `assert_value_cell_types_representable`).
-    let result = check_source_with_stdlib(source);
+    let result = bootstrap_check_source_with_stdlib(source);
     let eval_errors: Vec<_> = result
         .diagnostics
         .iter()

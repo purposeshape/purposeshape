@@ -6,7 +6,7 @@
 //!
 //! Lives in `reify-compiler` (not `reify-mcp`, where `geometry.md` itself
 //! lives) because `reify-mcp` does not depend on `reify-compiler` and so
-//! cannot invoke `compile_source_with_stdlib` — the same cross-crate
+//! cannot invoke `bootstrap_compile_source_with_stdlib` — the same cross-crate
 //! placement sibling task 5347 used for its stdlib-chunk smoke test.
 //!
 //! # Coverage is derived from the chunk
@@ -91,7 +91,7 @@
 //! If the section is ever tabulated, widen `documented_signature_arities` in the
 //! same commit — and re-check that the trap prose still reads as prose.
 
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 use crate::callable_registries::{phantom_name_panic, registry_family};
 use crate::chunk_cite_gate::{assert_cited_paths_resolve, cited_source_paths};
@@ -648,7 +648,7 @@ fn bogus_query_name_feeding_a_comparison_is_an_error() {
     constraint gap > 1mm
 }"#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&compiled);
 
     // Assert the diagnostic IDENTITY, not mere presence. A bare

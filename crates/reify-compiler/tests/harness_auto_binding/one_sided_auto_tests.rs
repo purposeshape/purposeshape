@@ -7,11 +7,11 @@
 //! The pass fires only on a positive proof and stays silent on every shape
 //! whose population is not static — those fall to the runtime arm.
 //!
-//! Driven through the public seam only: `compile_source{,_with_stdlib}` and
+//! Driven through the public seam only: `bootstrap_compile_source{,_with_stdlib}` and
 //! `CompiledModule.diagnostics`.
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
-use reify_test_support::{compile_source, compile_source_with_stdlib};
+use reify_test_support::{bootstrap_compile_source, bootstrap_compile_source_with_stdlib};
 
 const NOT_DETERMINED: &str = "not uniquely determined";
 
@@ -90,7 +90,7 @@ fn assert_silent(case: &str, diagnostics: &[Diagnostic]) {
 
 #[test]
 fn b4_one_sided_fixture_is_refused_at_compile_time() {
-    let compiled = compile_source_with_stdlib(ONE_SIDED);
+    let compiled = bootstrap_compile_source_with_stdlib(ONE_SIDED);
     assert_fires(
         "B4 driver_parity_one_sided_auto.ri",
         &compiled.diagnostics,
@@ -101,7 +101,7 @@ fn b4_one_sided_fixture_is_refused_at_compile_time() {
 
 #[test]
 fn b5_two_sided_fixture_compiles_clean() {
-    let compiled = compile_source_with_stdlib(TWO_SIDED);
+    let compiled = bootstrap_compile_source_with_stdlib(TWO_SIDED);
     assert!(
         non_unique(&compiled.diagnostics).is_empty(),
         "B5 driver_parity_two_sided_auto.ri: two-sided bounds must not draw the refusal; \
@@ -112,7 +112,7 @@ fn b5_two_sided_fixture_compiles_clean() {
 
 #[test]
 fn f2_one_sided_auto_free_fixture_compiles_clean() {
-    let compiled = compile_source_with_stdlib(ONE_SIDED_FREE);
+    let compiled = bootstrap_compile_source_with_stdlib(ONE_SIDED_FREE);
     assert!(
         non_unique(&compiled.diagnostics).is_empty(),
         "F2 driver_parity_one_sided_auto_free.ri: auto(free) is never refused; \
@@ -335,7 +335,7 @@ const SILENT: &[(&str, &str)] = &[
 #[test]
 fn one_sided_strict_autos_are_refused() {
     for (name, source, clause, solve_scope) in FIRES {
-        let compiled = compile_source(source);
+        let compiled = bootstrap_compile_source(source);
         assert_fires(name, &compiled.diagnostics, clause, solve_scope);
     }
 }
@@ -343,7 +343,7 @@ fn one_sided_strict_autos_are_refused() {
 #[test]
 fn shapes_without_a_static_one_sided_proof_stay_silent() {
     for (name, source) in SILENT {
-        let compiled = compile_source(source);
+        let compiled = bootstrap_compile_source(source);
         assert_silent(name, &compiled.diagnostics);
     }
 }
@@ -356,7 +356,7 @@ fn shapes_without_a_static_one_sided_proof_stay_silent() {
 /// pass must abstain on `G$GasketSeal` as it does on `G`.
 #[test]
 fn an_objective_bearing_container_naming_a_generic_shields_its_monomorph() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         "trait Seal {}
         structure def GasketSeal : Seal { param d : Real = 2.0 }
         structure def G<S: Seal> {
@@ -393,7 +393,7 @@ fn an_objective_bearing_container_naming_a_generic_shields_its_monomorph() {
 /// objective down to `T`, and `T` is refused.
 #[test]
 fn an_imported_sub_of_an_objective_bearing_template_does_not_shield_others() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         "structure T {
             param x : Length = auto
             constraint x >= 8mm
