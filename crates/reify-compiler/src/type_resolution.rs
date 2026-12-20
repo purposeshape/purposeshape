@@ -2500,32 +2500,29 @@ fn resolve_entity_name_with_shadowing(
     // anything else `resolve_type_with_aliases` resolves (a builtin such as
     // `Int`, `Length` or `Orientation`) takes no type arguments, so the written
     // ones are one coded arity error, not silently dropped. A parametric alias
-    // and an unknown name fall through: each caller's own parametric-alias and
-    // unresolved handling still runs. In the `resolve_type_expr` caller a
-    // parametric alias reaching here is instantiated by that caller's
-    // parametric-alias arm, since step 3 below hides its entry. That includes
-    // one whose body the alias DFS resolved whole because the body names no
-    // parameter (`type Gq<T> = List<Length>`). The alias-body caller
-    // (`resolve_type_alias_expr_with_subst`) binds an applied parametric alias
-    // in its own arm before calling this helper, so none reaches here from it.
+    // falls through to step 3, while an unknown applied name returns `None`
+    // here, leaving each caller's own unresolved handling to report it. In the
+    // `resolve_type_expr` caller a parametric alias reaching here is
+    // instantiated by that caller's parametric-alias arm, since step 3 below
+    // hides its entry. That includes one whose body the alias DFS resolved
+    // whole because the body names no parameter (`type Gq<T> = List<Length>`).
+    // The alias-body caller (`resolve_type_alias_expr_with_subst`) binds an
+    // applied parametric alias in its own arm before calling this helper, so
+    // none reaches here from it.
     //
     // The one alias lookup serves this step and step 3.
     let alias = rctx.aliases.lookup(name);
-    // Step 3a's simple-name lookup that finds nothing is remembered for step 3
-    // below, so an unknown applied name is looked up once. A lookup that finds
-    // a type returns from this step, so only the "found nothing" outcome ever
-    // reaches step 3. That lookup runs only when `name` has no alias entry, so
-    // step 3 would repeat it with the same context and get the same `None`.
-    let mut simple_name_lookup_found_nothing = false;
     if !type_args.is_empty() {
         let kind = if rctx.type_params.contains(name) {
             Some(TypeCtorKind::TypeParam)
         } else if let Some(entry) = alias {
             entry.type_params.is_empty().then_some(TypeCtorKind::Alias)
+        } else if resolve_type_with_aliases(name, rctx).is_some() {
+            Some(TypeCtorKind::Builtin)
         } else {
-            let is_builtin = resolve_type_with_aliases(name, rctx).is_some();
-            simple_name_lookup_found_nothing = !is_builtin;
-            is_builtin.then_some(TypeCtorKind::Builtin)
+            // Unknown in every namespace: step 3 would repeat this lookup in the
+            // same context, and the bare-enum fallback skips an applied name.
+            return None;
         };
         if let Some(kind) = kind {
             let ctor = TypeCtor { kind, name };
@@ -2547,15 +2544,11 @@ fn resolve_entity_name_with_shadowing(
     // the alias-body caller an applied parametric alias was already bound by
     // that caller's own arm, and a bare one falls through to `None`, just as a
     // bare alias whose body names its parameter does.
-    let simple = if simple_name_lookup_found_nothing {
-        None
-    } else {
-        match alias {
-            Some(entry) if !entry.type_params.is_empty() => {
-                resolve_type_with_aliases(name, &rctx.with_aliases(&NO_ALIASES))
-            }
-            _ => resolve_type_with_aliases(name, rctx),
+    let simple = match alias {
+        Some(entry) if !entry.type_params.is_empty() => {
+            resolve_type_with_aliases(name, &rctx.with_aliases(&NO_ALIASES))
         }
+        _ => resolve_type_with_aliases(name, rctx),
     };
     if let Some(ty) = simple {
         if matches!(ty, Type::StructureRef(_)) && names_shadowing_enum(name, type_args, rctx) {

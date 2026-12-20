@@ -511,25 +511,25 @@ fn parametric_alias_with_a_parameter_free_body_is_not_a_builtin() {
 // reports it unresolved, from an annotation, an alias body and a fn signature.
 #[test]
 fn unknown_name_given_args_is_unresolved_not_an_arity_error() {
-    // (source, message, the poisoned `(template, member)` cell, if any)
-    let cases: [(&str, &str, Option<(&str, &str)>); 3] = [
+    // (source, message, whether the value cell `S.x` is poisoned)
+    let cases: [(&str, &str, bool); 3] = [
         (
             "structure def S { param x : Nope<Int> }\n",
             "unresolved type: Nope<Int>",
-            Some(("S", "x")),
+            true,
         ),
         (
             "type W<T> = Nope<T>\nstructure def S { param x : W<Int> }\n",
             "unresolved type: W<Int>",
-            Some(("S", "x")),
+            true,
         ),
         (
             "fn f(h: Nope<Int>) -> Real = 1.0\n",
             "unresolved type: Nope<Int>",
-            None,
+            false,
         ),
     ];
-    for (source, message, cell) in cases {
+    for (source, message, poisons_cell) in cases {
         let module = compile_source(source);
         let errs = errors(&module);
         assert_eq!(
@@ -556,12 +556,8 @@ fn unknown_name_given_args_is_unresolved_not_an_arity_error() {
                 .map(|d| &d.message)
                 .collect::<Vec<_>>()
         );
-        if let Some((template, member)) = cell {
-            assert_eq!(
-                cell_type(&module, template, member),
-                &Type::Error,
-                "`{source}`"
-            );
+        if poisons_cell {
+            assert_eq!(cell_type(&module, "S", "x"), &Type::Error, "`{source}`");
         }
     }
 }
