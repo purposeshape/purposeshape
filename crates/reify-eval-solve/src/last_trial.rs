@@ -50,3 +50,80 @@ pub(crate) async fn run(
     }
     judged
 }
+
+#[cfg(test)]
+mod tests {
+    use reify_core::PathStep;
+    use reify_eval_instances::{Decision, Reason, SolveFailure, StoppedBy};
+    use reify_ir::Value;
+
+    use super::{checked, fully_decided};
+    use crate::acceptance::Judgement;
+    use crate::answers::ShowsNothing;
+    use crate::closeness::Closeness;
+
+    fn decided(value: i64) -> Decision {
+        Decision::decided(Value::Int(value))
+    }
+
+    fn disagrees() -> Decision {
+        Decision::NotDecided(Reason::NoneFound {
+            stopped_by: StoppedBy::LastTrialDisagrees,
+            tie: Vec::new(),
+        })
+    }
+
+    fn not_unique() -> Decision {
+        Decision::NotDecided(Reason::NotUnique {
+            shown: Box::new([Value::Int(1), Value::Int(2)]),
+        })
+    }
+
+    #[test]
+    fn only_a_part_all_of_whose_unknowns_are_decided_is_judged() {
+        let decisions = vec![("a", decided(1)), ("b", not_unique()), ("c", decided(3))];
+        assert!(fully_decided(&["a", "c"], &decisions));
+        assert!(!fully_decided(&["a", "b"], &decisions));
+    }
+
+    #[test]
+    fn a_fit_agrees_and_changes_nothing() {
+        let mut decisions = vec![("a", decided(1)), ("b", decided(2))];
+        checked(
+            &mut decisions,
+            &[vec!["a"], vec!["b"]],
+            &[(0, Judgement::Fits(Closeness::missing(&[]))), (1, Judgement::Fits(Closeness::missing(&[0.5])))],
+        );
+        assert_eq!(decisions, vec![("a", decided(1)), ("b", decided(2))]);
+    }
+
+    /// A last trial that does not accept a part's decisions is a defect the
+    /// solve answers loudly: "none found", stopped by the disagreement, for
+    /// that part's unknowns alone.
+    #[test]
+    fn any_other_judgement_disagrees_and_gives_that_part_none_found() {
+        for judgement in [
+            Judgement::TurnedDown {
+                by: Vec::new(),
+                inner: None,
+            },
+            Judgement::Blocked(vec![PathStep::Constraint(0)]),
+            Judgement::ShowsNothing(ShowsNothing::Failure(SolveFailure::Blocked {
+                by: Vec::new(),
+            })),
+            Judgement::Cycle,
+        ] {
+            let mut decisions = vec![("a", decided(1)), ("b", decided(2)), ("c", decided(3))];
+            checked(
+                &mut decisions,
+                &[vec!["a", "c"], vec!["b"]],
+                &[(0, judgement.clone()), (1, Judgement::Fits(Closeness::missing(&[])))],
+            );
+            assert_eq!(
+                decisions,
+                vec![("a", disagrees()), ("b", decided(2)), ("c", disagrees())],
+                "{judgement:?}"
+            );
+        }
+    }
+}

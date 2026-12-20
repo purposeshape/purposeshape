@@ -309,3 +309,48 @@ fn a_counting_constraint_failing_for_a_cause_the_part_cannot_affect_blocks_the_s
     );
     assert_eq!(answered, vec![blocked_by(vec![member("blank")])]);
 }
+
+// The last trial and C4 (plan step-19 of #11840).
+
+const NESTED: &str = "structure def Beam { param len : Length   let k : Length = auto   \
+    constraint k == 100mm - len / 2 }\n\
+    structure def Asm { let u : Length = auto   constraint u >= 10mm   \
+    sub a : Beam { len = u }   constraint self.a.k <= 95mm }\n";
+
+/// C4: the inner solve, with no candidates for `k`, answers its own
+/// failure under every outer trial; each trial shows nothing, so `u`
+/// answers that failure, not "no value fits".
+#[test]
+fn an_inner_solve_s_own_failure_under_every_trial_is_the_outer_answer() {
+    let answered = answers(
+        NESTED,
+        "Asm",
+        &[("Asm.u", mms(&[10.0, 20.0]))],
+        &["Asm/solves.u"],
+    );
+    assert_eq!(answered, vec![not_built_yet(UnbuiltSolve::RealSearch)]);
+}
+
+/// With the inner `k` listed too, each outer trial runs the inner solve,
+/// and the last trial agrees with the accepting one.
+#[test]
+fn nested_solves_decide_and_the_last_trial_agrees() {
+    let answered = answers(
+        NESTED,
+        "Asm",
+        &[
+            ("Asm.u", mms(&[8.0, 20.0])),
+            ("Asm.a.k", mms(&[90.0, 95.0])),
+        ],
+        &["Asm/solves.u", "Asm.a/solves.k", "Asm.u", "Asm.a.k"],
+    );
+    assert_eq!(
+        answered,
+        vec![
+            decided(mm(20.0)),
+            decided(mm(90.0)),
+            HostAnswer::Value(mm(20.0)),
+            HostAnswer::Value(mm(90.0)),
+        ]
+    );
+}
