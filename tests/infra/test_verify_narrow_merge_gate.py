@@ -30,21 +30,26 @@ Cases:
   (d) C2 regression: merge role, --scope branch, no switch, is widened by
       role_forces_all;
   (e) the switch with any scope but an explicit branch exits 64 naming it;
-  (f) a narrow run with no merge base fails wide (C5) to the full gate.
+  (f) a narrow run with no merge base fails wide (C5) to the full gate;
+  (g) a narrow run with MERGE_HEAD present fails wide (C5) to the full gate:
+      the merge-in-progress check comes before the narrow exception;
+  (h) a narrow run whose changed paths cannot be read fails wide (C5) to
+      the full gate, not to a narrow plan over no paths.
 
 run_all.sh discovers `test_*.sh` only; the gate runs this file through its
 thin wrapper tests/infra/test_verify_narrow_merge_gate.sh.
 """
 
 import json
-import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
-from scope_record_harness import InClone, discard_clone  # noqa: E402
+from infra_test_map import INFRA_MAP, map_rows  # noqa: E402
+from scope_record_harness import FailingGit, InClone, discard_clone  # noqa: E402
 from verify_scenarios import shared_env  # noqa: E402
 
 SWITCH = "--narrow-merge-gate"
@@ -53,7 +58,6 @@ JSON_PLAN = "--print-plan=json"
 MERGE = {"DF_VERIFY_ROLE": "merge"}
 EX_USAGE = 64
 
-INFRA_MAP = "scripts/verify-pipeline-infra-tests.txt"
 CITED_TEST_PATH_LEAF = "tests/infra/test_cited_test_paths_resolve.sh"
 CANONICAL_CONFIG_PATH_LEAF = "tests/infra/test_orchestrator_config_canonical_path.sh"
 PTODO_LEAF = "tests/infra/test_reify_audit_ptodo.sh"
@@ -101,24 +105,13 @@ FORBIDDEN_TEXTS = (
     "tests/infra/run_all.sh",
 )
 FAMILIES = ("run_rust", "run_gui", "run_occt_gate", "gui_path_signal")
-
-_MAP_SKIPPED = re.compile(r"\s*(#.*)?")
-
+# Phases only the full gate plans: a narrow run that fails wide (C5) holds them.
+FULL_GATE_PHASES = ("clippy", "debug_nextest")
+# The branch diff verify reads its changed paths from, failing as git would.
+UNREADABLE_BRANCH_DIFF = FailingGit("branch primary", "--name-only --diff-filter=ACMRD", "--cached")
 
 def tearDownModule():
     discard_clone()
-
-
-def map_rows(text):
-    """(artifact, glob) for every active row: both fields non-empty, comments and blanks skipped."""
-    rows = []
-    for line in text.splitlines():
-        if _MAP_SKIPPED.fullmatch(line):
-            continue
-        fields = line.split(None, 1)
-        if len(fields) == 2:
-            rows.append((fields[0], fields[1].strip()))
-    return rows
 
 
 class NarrowMergeGate(InClone):
@@ -184,7 +177,7 @@ class NarrowMergeGate(InClone):
         return self.clone.git("ls-files", "--", *pathspecs).splitlines()
 
     def infra_rows(self):
-        return map_rows((self.clone.root / INFRA_MAP).read_text(encoding="utf-8"))
+        return map_rows(self.clone.root)
 
     def test_a_docs_delta_plans_only_selective_infra(self):
         keyed = {artifact for artifact, _ in self.infra_rows()}
@@ -255,13 +248,30 @@ class NarrowMergeGate(InClone):
                 self.assertIn("--scope branch", outcome.stderr)
                 self.assertNotIn("unknown argument", outcome.stderr)
 
+    def assert_full_gate(self, label, scope, steps, expected):
+        self.assertEqual((scope["mode"], scope["widened"]), expected, label)
+        self.assertEqual(scope["narrow_merge_gate"], 0, f"{label}: the run is no longer narrow")
+        phases = {step["phase"] for step in steps}
+        for phase in FULL_GATE_PHASES:
+            self.assertIn(phase, phases, f"{label}: a narrow run that fails wide is the full gate")
+
     def test_f_no_merge_base_fails_wide_to_the_full_gate(self):
         self.clone.git("branch", "-D", "main")
         scope, steps = self.plan(NARROW_DOCS_COMMAND)
-        self.assertEqual((scope["mode"], scope["widened"]), ("all", "no_merge_base"))
-        phases = {step["phase"] for step in steps}
-        self.assertIn("clippy", phases, "a narrow run with no merge base is the full gate")
-        self.assertIn("debug_nextest", phases, "a narrow run with no merge base is the full gate")
+        self.assert_full_gate("no merge base", scope, steps, ("all", "no_merge_base"))
+
+    def test_g_merge_in_progress_fails_wide_to_the_full_gate(self):
+        self.commit_delta(RUST_CHANGE, RUST_COMMENT)
+        self.clone.merge_head().write_text(self.clone.git("rev-parse", "HEAD") + "\n", encoding="utf-8")
+        scope, steps = self.plan(NARROW_DOCS_COMMAND)
+        self.assert_full_gate("MERGE_HEAD present", scope, steps, ("all", "merge_in_progress"))
+
+    def test_h_unread_changed_paths_fail_wide_to_the_full_gate(self):
+        self.commit_delta(RUST_CHANGE, RUST_COMMENT)
+        with tempfile.TemporaryDirectory() as scratch:
+            farm = UNREADABLE_BRANCH_DIFF.env(Path(scratch))
+            scope, steps = self.plan(NARROW_DOCS_COMMAND, {**MERGE, "PATH": farm["PATH"]})
+        self.assert_full_gate("changed paths unread", scope, steps, ("branch", "changed_paths_unread"))
 
 
 if __name__ == "__main__":

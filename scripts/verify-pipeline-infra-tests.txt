@@ -1559,3 +1559,12 @@ tests/infra/test_narrow_merge_gate_policy.py      tests/infra/test_narrow_merge_
 tests/infra/test_narrow_merge_gate_policy.sh      tests/infra/test_narrow_merge_gate_policy.sh
 tests/infra/test_verify_narrow_merge_gate.py      tests/infra/test_verify_narrow_merge_gate.sh
 tests/infra/test_verify_narrow_merge_gate.sh      tests/infra/test_verify_narrow_merge_gate.sh
+# Task 11729: the shared infra-map parser both narrow-merge-gate members import, and the clone harness
+# test_verify_narrow_merge_gate.py runs in (scope_record_harness.py imports the other three).
+tests/infra/infra_test_map.py           tests/infra/test_narrow_merge_gate_policy.sh
+tests/infra/infra_test_map.py           tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/scope_record_harness.py     tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/verify_scenarios.py         tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/tree_under_test.py          tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/verify_ledger_env.py        tests/infra/test_verify_narrow_merge_gate.sh

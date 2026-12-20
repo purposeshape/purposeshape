@@ -39,6 +39,7 @@ import ast
 import os
 import re
 import subprocess
+import sys
 import unittest
 from collections import defaultdict
 from fnmatch import fnmatchcase
@@ -47,10 +48,12 @@ from pathlib import Path
 
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from infra_test_map import INFRA_MAP, map_rows  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ORCHESTRATOR_YAML = REPO_ROOT / "dark-factory-orchestrator.yaml"
 GUARD = "scripts/verify-pipeline-guard.sh"
-INFRA_MAP = "scripts/verify-pipeline-infra-tests.txt"
 THIS_MEMBER = ("tests/infra/test_narrow_merge_gate_policy.py", "tests/infra/test_narrow_merge_gate_policy.sh")
 
 READER_TREES = ("tests/", "scripts/", "hooks/", "crates/", "gui/")
@@ -312,18 +315,6 @@ def guard_forced(paths) -> set[str]:
     return forced
 
 
-def map_rows() -> list[tuple[str, str]]:
-    """Active rows of the infra map: both fields non-empty, comments and blank lines skipped."""
-    rows = []
-    for line in (REPO_ROOT / INFRA_MAP).read_text(encoding="utf-8").splitlines():
-        if re.fullmatch(r"\s*(#.*)?", line):
-            continue
-        fields = line.split(None, 1)
-        if len(fields) == 2:
-            rows.append((fields[0], fields[1].strip()))
-    return rows
-
-
 def is_comment_line(site: str, text: str) -> bool:
     name = site.rsplit("/", 1)[-1]
     extension = os.path.splitext(name)[1]
@@ -486,7 +477,7 @@ class NarrowMergeGatePolicy(unittest.TestCase):
     def test_b_every_docs_read_is_forced_or_covered(self):
         sites = self.read_sites()
         forced = self.forced(sites)
-        rows = map_rows()
+        rows = map_rows(REPO_ROOT)
         failures = []
         for path in sorted(sites):
             if path in forced:
