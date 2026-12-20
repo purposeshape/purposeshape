@@ -2,19 +2,23 @@
 //! before it answers, a solve runs one trial supposing every present
 //! unknown of its group with exactly the content its cell will hold, so
 //! that the final state finds its work (contract section 6). Each part all
-//! of whose unknowns are decided is judged by acceptance under it.
+//! of whose unknowns are decided is judged by acceptance under it, and must
+//! fit: a part it does not accept is a defect of the solve, answered
+//! loudly as "none found", stopped by the disagreement ([`checked`]), and
+//! never a check to relax.
 
 use reify_eval_core::Cx;
 use reify_eval_instances::before_trial::{OwnProblem, OwnUnknown};
-use reify_eval_instances::{Decision, Supposed, UnknownName};
+use reify_eval_instances::{Decision, Reason, StoppedBy, Supposed, UnknownName};
 
 use crate::acceptance::{self, Judgement};
 use crate::trials;
 
 /// The last trial of a group whose present unknowns, in its order, are
-/// `present`, each decided as `decided` says, judged for each part of
-/// `parts` all of whose unknowns are decided: each such part's index and
-/// its judgement.
+/// `present`, each supposed with what `decided` says (an unknown of
+/// undetermined presence with its reason), judged for each part of `parts`
+/// all of whose unknowns are decided: each such part's index and its
+/// judgement.
 pub(crate) async fn run(
     cx: &Cx,
     problem: &OwnProblem,
@@ -36,10 +40,7 @@ pub(crate) async fn run(
     let trial = trials::open(cx, problem, pairs);
     let mut judged = Vec::new();
     for (at, part) in parts.iter().enumerate() {
-        let all_decided = part
-            .iter()
-            .all(|unknown| matches!(decision_of(unknown), Decision::Decided(_)));
-        if !all_decided {
+        if !fully_decided(part, decided) {
             continue;
         }
         let own: Vec<OwnUnknown<'_>> = part
@@ -49,6 +50,39 @@ pub(crate) async fn run(
         judged.push((at, acceptance::judge(&trial, problem, &own).await));
     }
     judged
+}
+
+/// Whether every unknown of `part` is decided, as `decided` says.
+pub(crate) fn fully_decided<U: PartialEq>(part: &[U], decided: &[(U, Decision)]) -> bool {
+    part.iter().all(|unknown| {
+        decided
+            .iter()
+            .any(|(named, decision)| named == unknown && matches!(decision, Decision::Decided(_)))
+    })
+}
+
+/// `decided` once the last trial's judgements `judged` (each a part's
+/// index in `parts`) are checked: a fit agrees and changes nothing; any
+/// other judgement disagrees, and each unknown of that part answers "none
+/// found", stopped by the disagreement.
+pub(crate) fn checked<U: PartialEq>(
+    decided: &mut [(U, Decision)],
+    parts: &[Vec<U>],
+    judged: &[(usize, Judgement)],
+) {
+    for (at, judgement) in judged {
+        if matches!(judgement, Judgement::Fits(_)) {
+            continue;
+        }
+        for (unknown, decision) in decided.iter_mut() {
+            if parts[*at].contains(unknown) {
+                *decision = Decision::NotDecided(Reason::NoneFound {
+                    stopped_by: StoppedBy::LastTrialDisagrees,
+                    tie: Vec::new(),
+                });
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -92,7 +126,10 @@ mod tests {
         checked(
             &mut decisions,
             &[vec!["a"], vec!["b"]],
-            &[(0, Judgement::Fits(Closeness::missing(&[]))), (1, Judgement::Fits(Closeness::missing(&[0.5])))],
+            &[
+                (0, Judgement::Fits(Closeness::missing(&[]))),
+                (1, Judgement::Fits(Closeness::missing(&[0.5]))),
+            ],
         );
         assert_eq!(decisions, vec![("a", decided(1)), ("b", decided(2))]);
     }
@@ -117,7 +154,10 @@ mod tests {
             checked(
                 &mut decisions,
                 &[vec!["a", "c"], vec!["b"]],
-                &[(0, judgement.clone()), (1, Judgement::Fits(Closeness::missing(&[])))],
+                &[
+                    (0, judgement.clone()),
+                    (1, Judgement::Fits(Closeness::missing(&[]))),
+                ],
             );
             assert_eq!(
                 decisions,

@@ -184,7 +184,8 @@ async fn solved<S: Search>(cx: &Cx) -> Result<SolveResult, Produced<SolveResult>
     );
 
     if !parts.is_empty() {
-        last_trial::run(cx, &problem, &present, &decided, &parts).await;
+        let judged = last_trial::run(cx, &problem, &present, &decided, &parts).await;
+        last_trial::checked(&mut decided, &parts, &judged);
     }
     Ok(SolveResult {
         decisions: present

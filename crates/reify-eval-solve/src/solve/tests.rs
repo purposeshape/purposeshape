@@ -312,7 +312,7 @@ fn a_counting_constraint_failing_for_a_cause_the_part_cannot_affect_blocks_the_s
 
 // The last trial and C4 (plan step-19 of #11840).
 
-const NESTED: &str = "structure def Beam { param len : Length   let k : Length = auto   \
+const NESTED: &str = "structure def Beam { param len : Length   pub let k : Length = auto   \
     constraint k == 100mm - len / 2 }\n\
     structure def Asm { let u : Length = auto   constraint u >= 10mm   \
     sub a : Beam { len = u }   constraint self.a.k <= 95mm }\n";
