@@ -89,7 +89,6 @@ fn a_mesh_worker_ends_when_reify_exits_without_running_destructors() {
         .stderr(Stdio::inherit())
         .spawn()
         .expect("re-exec this test binary as the helper");
-    let helper_pid = libc::pid_t::try_from(helper.id()).expect("a pid fits pid_t");
     let mut output = String::new();
     helper
         .stdout
@@ -107,9 +106,14 @@ fn a_mesh_worker_ends_when_reify_exits_without_running_destructors() {
         .collect();
     assert_eq!(workers.len(), 2, "the helper started two workers: {output}");
 
-    // Reap every child: the helper, and each worker once it is orphaned to
-    // this subreaper. A worker's status is asserted as it is reaped.
-    let mut helper_code = None;
+    // The helper first, then each worker once it is orphaned to this
+    // subreaper; a worker's status is asserted as it is reaped.
+    let helper_status = helper.wait().expect("reap the helper");
+    assert_eq!(
+        helper_status.code(),
+        Some(HELPER_EXIT_CODE),
+        "the helper did not end through std::process::exit ({helper_status}):\n{output}"
+    );
     let mut reaped = Vec::new();
     loop {
         let mut status = 0;
@@ -123,13 +127,9 @@ fn a_mesh_worker_ends_when_reify_exits_without_running_destructors() {
                 _ => panic!("waitpid failed: {error}"),
             }
         }
-        if pid == helper_pid {
-            helper_code = Some(exit_code(status));
-            continue;
-        }
         assert!(
             workers.contains(&pid),
-            "reaped {pid}, which is neither the helper nor one of its workers {workers:?}"
+            "reaped {pid}, which is not one of the helper's workers {workers:?}"
         );
         assert_eq!(
             exit_code(status),
@@ -139,11 +139,6 @@ fn a_mesh_worker_ends_when_reify_exits_without_running_destructors() {
         reaped.push(pid);
     }
 
-    assert_eq!(
-        helper_code,
-        Some(Ok(HELPER_EXIT_CODE)),
-        "the helper did not end through std::process::exit:\n{output}"
-    );
     reaped.sort_unstable();
     let mut expected = workers;
     expected.sort_unstable();

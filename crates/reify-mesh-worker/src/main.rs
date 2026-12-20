@@ -2,6 +2,12 @@
 //! time for the engine, so a crash or hang inside gmsh costs a worker, never
 //! reify (PRD `docs/prds/fea-on-the-core.md` 5.2, the meshing plan's C9).
 //!
+//! It refuses to run without its life pipe on
+//! [`protocol::LIFE_PIPE_FD`], and ends itself with
+//! [`protocol::LIFE_PIPE_EXIT_CODE`] when that pipe reads end-of-file, which
+//! is when its client drops it or the client's process ends by any route.
+//! That is its one way out: the end of the request stream only parks it.
+//!
 //! It speaks [`reify_meshing::protocol`] on stdin and stdout: a handshake,
 //! then one reply per request. Its stdout is moved to a private descriptor
 //! first, so anything else that prints to stdout (gmsh, a dependency) lands
@@ -17,7 +23,7 @@ use reify_kernel_gmsh::register::GMSH_KERNEL_VERSION;
 use reify_kernel_gmsh::{GmshMeshError, SizeSpec, init, run_mesh_topological};
 use reify_meshing::protocol::{
     self, FrameError, GMSH_UNAVAILABLE_EXIT_CODE, HandshakeAnswer, HandshakeReply, Hello,
-    LIFE_PIPE_FD, PROTOCOL_VERSION, Reply, Request,
+    LIFE_PIPE_EXIT_CODE, LIFE_PIPE_FD, NO_LIFE_PIPE_EXIT_CODE, PROTOCOL_VERSION, Reply, Request,
 };
 use reify_meshing::wire::{MeshErrorWire, MeshReportWire};
 use reify_meshing::{MeshError, MeshReport, MeshRequest, SizePolicy};
@@ -30,6 +36,14 @@ struct Exit {
 }
 
 fn main() {
+    if !life_pipe_is_open() {
+        eprintln!(
+            "reify-mesh-worker: descriptor {LIFE_PIPE_FD}, the life pipe, is not open; a \
+             worker nothing would end refuses to serve (start it through reify)"
+        );
+        std::process::exit(NO_LIFE_PIPE_EXIT_CODE);
+    }
+    watch_the_life_pipe();
     let mut replies = match protocol_stream() {
         Ok(replies) => replies,
         Err(error) => {
@@ -40,6 +54,39 @@ fn main() {
     let exit = serve(&mut io::stdin().lock(), &mut replies);
     eprintln!("reify-mesh-worker: {}", exit.reason);
     std::process::exit(exit.code);
+}
+
+/// Whether [`LIFE_PIPE_FD`] is an open descriptor.
+fn life_pipe_is_open() -> bool {
+    // SAFETY: F_GETFD only reads the descriptor's flags.
+    unsafe { libc::fcntl(LIFE_PIPE_FD, libc::F_GETFD) != -1 }
+}
+
+/// Starts the thread that ends the process, with no destructors and no gmsh
+/// teardown, when the life pipe reads end-of-file or fails: whatever the
+/// main thread is doing, a long generate or a parked hang included.
+fn watch_the_life_pipe() {
+    std::thread::spawn(|| {
+        let mut byte = [0_u8; 1];
+        loop {
+            // SAFETY: reads into a one-byte buffer this thread owns.
+            let read = unsafe { libc::read(LIFE_PIPE_FD, byte.as_mut_ptr().cast(), 1) };
+            let interrupted =
+                read == -1 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
+            if read <= 0 && !interrupted {
+                // SAFETY: _exit ends the process at once; nothing after it runs.
+                unsafe { libc::_exit(LIFE_PIPE_EXIT_CODE) };
+            }
+        }
+    });
+}
+
+/// Waits for the life pipe to end the process: the client has stopped
+/// talking to this worker, and its end is the client's to signal.
+fn park_until_the_life_pipe_ends() -> ! {
+    loop {
+        std::thread::park();
+    }
 }
 
 /// Moves the reply stream off descriptor 1 onto a private close-on-exec
@@ -59,12 +106,13 @@ fn protocol_stream() -> io::Result<File> {
     }
 }
 
-/// The handshake, then one reply per request, until the request stream ends
-/// or gmsh becomes unavailable.
+/// The handshake, then one reply per request, until gmsh becomes
+/// unavailable or a request cannot be read. When the client stops talking
+/// (the request stream ends, or a reply cannot be written) the worker parks
+/// until its life pipe ends it.
 fn serve(requests: &mut impl Read, replies: &mut impl Write) -> Exit {
-    match protocol::read_frame::<Hello>(requests) {
-        Ok(_) => {}
-        Err(error) => return stream_failed(error),
+    if let Err(error) = protocol::read_frame::<Hello>(requests) {
+        return request_failed(error);
     }
     let handshake = match initialise_gmsh() {
         Ok(()) => HandshakeAnswer::Ready {
@@ -81,8 +129,8 @@ fn serve(requests: &mut impl Read, replies: &mut impl Write) -> Exit {
         protocol_version: PROTOCOL_VERSION,
         answer: handshake,
     };
-    if let Err(error) = protocol::write_frame(replies, &reply) {
-        return stream_failed(error);
+    if protocol::write_frame(replies, &reply).is_err() {
+        park_until_the_life_pipe_ends();
     }
     if let Some(reason) = unavailable {
         return Exit {
@@ -93,12 +141,12 @@ fn serve(requests: &mut impl Read, replies: &mut impl Write) -> Exit {
     loop {
         let reply = match protocol::read_frame::<Request>(requests) {
             Ok(request) => answer(request),
-            Err(error) => return stream_failed(error),
+            Err(error) => return request_failed(error),
         };
         match reply {
             Ok(reply) => {
-                if let Err(error) = protocol::write_frame(replies, &reply) {
-                    return stream_failed(error);
+                if protocol::write_frame(replies, &reply).is_err() {
+                    park_until_the_life_pipe_ends();
                 }
             }
             Err(exit) => return exit,
@@ -106,16 +154,15 @@ fn serve(requests: &mut impl Read, replies: &mut impl Write) -> Exit {
     }
 }
 
-/// The request stream ended, or a frame could not be read or written.
-fn stream_failed(error: FrameError) -> Exit {
+/// A request could not be read. The stream's end, clean or inside a frame,
+/// is the client going quiet, so the worker parks; anything else is a
+/// broken protocol, and the worker exits.
+fn request_failed(error: FrameError) -> Exit {
     match error {
-        FrameError::EndOfStream => Exit {
-            code: 0,
-            reason: "the request stream ended".to_string(),
-        },
+        FrameError::EndOfStream | FrameError::Truncated { .. } => park_until_the_life_pipe_ends(),
         other => Exit {
             code: protocol::BAD_FRAME_EXIT_CODE,
-            reason: format!("the protocol stream failed: {other}"),
+            reason: format!("a request could not be read: {other}"),
         },
     }
 }

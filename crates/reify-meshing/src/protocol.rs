@@ -43,8 +43,8 @@ pub const NO_LIFE_PIPE_EXIT_CODE: i32 = 88;
 /// A worker whose gmsh became unavailable during a request; it exits rather
 /// than answer, so its client starts a fresh worker.
 pub const GMSH_UNAVAILABLE_EXIT_CODE: i32 = 89;
-/// A worker whose protocol stream failed: a frame it could not read or
-/// write, other than the request stream's clean end.
+/// A worker that read a request it could not decode, or could not set up its
+/// protocol stream.
 pub const BAD_FRAME_EXIT_CODE: i32 = 90;
 
 /// Bytes in a frame's length prefix.

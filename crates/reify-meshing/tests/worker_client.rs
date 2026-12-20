@@ -316,3 +316,33 @@ fn at_most_n_workers_run_and_each_answers_as_alone() {
         );
     }
 }
+
+#[test]
+fn a_worker_started_without_its_life_pipe_refuses_to_serve() {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    use reify_meshing::protocol::{LIFE_PIPE_FD, NO_LIFE_PIPE_EXIT_CODE};
+
+    let program = common::worker_program();
+    let mut command = Command::new(&program);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: close is async-signal-safe. Descriptor 3 may be one this test
+    // process inherited (a jobserver pipe); the worker must not see it.
+    unsafe {
+        command.pre_exec(|| {
+            libc::close(LIFE_PIPE_FD);
+            Ok(())
+        });
+    }
+    let output = command.output().expect("run the worker");
+    assert_eq!(output.status.code(), Some(NO_LIFE_PIPE_EXIT_CODE));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!("descriptor {LIFE_PIPE_FD}")),
+        "the refusal names the life pipe's descriptor: {stderr}"
+    );
+}
