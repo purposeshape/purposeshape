@@ -87,7 +87,7 @@ Content readers no narrow set runs are forced: `docs/reify-language-spec.md`,
 `docs/prds/kernel-seam-contracts.md` and the capability manifests. Docs read
 only by an infra test take a map row instead.
 
-(ii) Whole-tree `.rs` readers in `tests/infra` and `scripts`:
+(ii) Whole-tree `.rs` readers, in `tests/infra`, `scripts` and cargo tests:
 
 | Reader | Disposition |
 |---|---|
@@ -104,6 +104,8 @@ only by an infra test take a map row instead.
 | PDSSENTINEL's live-tree test | Scans raw lines, so its whole scope is forced: reify-compiler `src/{entity,functions,traits,expr,poison,member_access}.rs` and `src/conformance/*`. |
 | reify-test-support tracing hygiene | Skips `//` lines. |
 | reify-test-support temp-dir hygiene | Accepted residual, below. |
+| reify-cli `corpus_has_zero_bare_scalar` (`harness_cli/corpus_no_bare_scalar.rs`) | Accepted residual, below: its predicate skips only lines that start with `//` and strips a trailing `//` comment, so a `/* */` body line in any `.rs` under `crates/` or `gui/src-tauri/` reads as code. |
+| reify-geometry INV-GEO-5 wrapper lint (`kernel_wrappers_forward_every_capability.rs`) | Accepted residual, below: it counts `/// INV-GEO-5 masked:` doc lines across `crates/` and holds the count equal to `MASKED_ACCESSOR_CEILING` (0). No file carries the marker today, so section D has no carrier to force; the marker joins section D's `ESCAPE_MARKER_GATES` once one does. |
 
 ## The command sets
 
@@ -135,9 +137,7 @@ ahead of each slot, so the comment readers above run on every comments merge.
 Clippy compiles the touched crates, which catches a doc comment that breaks
 the build: a `///` that documents nothing, an inner doc comment out of place,
 `unused_doc_comments` under `-D warnings`, and a `#[doc = include_str!]`
-whose target is gone. Task 11729's execution proof saw a dangling `///` at
-a module's end red `cargo clippy -p reify-core` with "expected item after doc
-comment" (rustc 1.96.0).
+whose target is gone.
 dark-factory's global form vouches for `.rs` only, so a `.py` comment change
 takes the full gate.
 
@@ -162,6 +162,13 @@ sanctioned exception is this switch: `docs/prds/verify-scope-contract.md` §C2.
 - reify-test-support's temp-dir hygiene sweep reads regular `//` comments by
   design, so commented-out temp-dir code in any `.rs` can red it. It can be
   neither forced nor run by a narrow set.
+- Two cargo tests read comment text in any `.rs`, and neither can be forced
+  file by file or run by a narrow set. reify-cli's
+  `corpus_has_zero_bare_scalar` reads `/* */` comment bodies under `crates/`
+  and `gui/src-tauri/`, so a block-comment line such as
+  ` * returns -> Scalar` can red it. reify-geometry's INV-GEO-5 wrapper lint
+  counts `/// INV-GEO-5 masked:` doc lines across `crates/` against a
+  ceiling of 0, so adding one to a delegating kernel wrapper reds it.
 - A whole-tree reader outside both censuses.
 
 ## Backstops

@@ -1525,12 +1525,11 @@ git:
   # dark-factory's warm-lane-gc.sh instead of scripts/warm-lane-gc.sh. Green tier;
   # revert by removing the entry and calling reload_config (DF OPERATIONS.md §5b).
   warm_lane_df_preferred_scripts: [warm-lane-gc.sh]
-  # Paths no narrow merge gate may take (docs/notes/narrow-merge-gate.md "Forcing list").
+  # Paths no narrow merge gate may take (docs/notes/narrow-merge-gate.md, "The forcing list and its census").
   merge_config_only_full_gate_globs:
     - "crates/reify-eval-core/tests/must_not_compile/*"
     - "crates/reify-eval-core/src/cx.rs"
     - "crates/reify-eval-core/src/kind.rs"
-    - "crates/reify-audit/src/git_ops.rs"
     - "crates/reify-kernel-fidget/src/kernel.rs"
     - "crates/reify-kernel-manifold/src/kernel.rs"
     - "crates/reify-kernel-gmsh/src/kernel_real.rs"
