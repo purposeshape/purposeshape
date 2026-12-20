@@ -20,7 +20,15 @@ use reify_spec_conformance::observe::{Observation, ObservedDiagnostic, Runner, R
 use reify_test_support::check_faithful::{self, FaithfulPhase};
 
 /// The fast-tier `check` runner: `reify check`'s front end on the fixture
-/// file at its own path, through `check_faithful::check_file`.
+/// file at its own path, through `check_faithful::check_file_source`.
+///
+/// It observes parsing and compiling only, so its verdicts are front-end
+/// verdicts. A `phase: eval` fixture is UNPROVABLE naming #6773. A
+/// `mode: accept` PASS means "`reify check`'s front end accepts it", not
+/// "`reify check` accepts it": the binary goes on to evaluate the program,
+/// and an eval-phase Error it would raise there is not observed here. The
+/// eval half of an accept verdict is owned by the shared engine
+/// constructor, DCI alpha #6773.
 #[allow(dead_code)]
 struct FaithfulRunner {
     repo_root: PathBuf,
