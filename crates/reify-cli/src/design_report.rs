@@ -148,11 +148,12 @@ fn code_wire_name(code: DiagnosticCode) -> String {
 
 #[cfg(test)]
 mod tests {
-    use reify_core::{Diagnostic, DiagnosticCode, SourceSpan, ValueCellId};
-    use reify_ir::UndefCause;
+    use reify_core::{ConstraintNodeId, Diagnostic, DiagnosticCode, SourceSpan, ValueCellId};
+    use reify_eval::ConstraintCheckEntry;
+    use reify_ir::{IndeterminateReason, Satisfaction, TransientReason, UndefCause};
     use serde_json::json;
 
-    use super::{DiagnosticCounts, undef_cause_json};
+    use super::{DiagnosticCounts, constraint_json, sort_constraints, undef_cause_json};
 
     #[test]
     fn diagnostic_counts_group_each_severity_by_wire_code_with_uncoded_apart() {
@@ -243,6 +244,82 @@ mod tests {
         assert_eq!(
             projected["text"],
             crate::constraint_report::format_undef_cause(&cause)
+        );
+    }
+
+    #[test]
+    fn constraint_entries_project_id_label_status_and_reason() {
+        let satisfied = ConstraintCheckEntry::new(
+            ConstraintNodeId::new("Printer", 2),
+            Some("fits".to_string()),
+            Satisfaction::Satisfied,
+            None,
+        );
+        assert_eq!(
+            constraint_json(&satisfied),
+            json!({
+                "id": "Printer#constraint[2]",
+                "label": "fits",
+                "status": "satisfied",
+                "reason": null,
+                "reason_class": null,
+            })
+        );
+
+        let violated = ConstraintCheckEntry::new(
+            ConstraintNodeId::new("Printer", 0),
+            None,
+            Satisfaction::Violated,
+            None,
+        );
+        assert_eq!(
+            constraint_json(&violated),
+            json!({
+                "id": "Printer#constraint[0]",
+                "label": null,
+                "status": "violated",
+                "reason": null,
+                "reason_class": null,
+            })
+        );
+
+        let reason = IndeterminateReason::Transient(TransientReason::UndefInputs {
+            cells: vec![ValueCellId::new("Printer", "gap")],
+        });
+        let indeterminate = ConstraintCheckEntry::new(
+            ConstraintNodeId::new("Printer", 1),
+            None,
+            Satisfaction::Indeterminate,
+            Some(reason.clone()),
+        );
+        assert_eq!(
+            constraint_json(&indeterminate),
+            json!({
+                "id": "Printer#constraint[1]",
+                "label": null,
+                "status": "indeterminate",
+                "reason": reason.to_string(),
+                "reason_class": "transient",
+            })
+        );
+    }
+
+    #[test]
+    fn constraints_sort_by_entity_then_numeric_index() {
+        let entry = |entity: &str, index: u32| {
+            ConstraintCheckEntry::new(
+                ConstraintNodeId::new(entity, index),
+                None,
+                Satisfaction::Satisfied,
+                None,
+            )
+        };
+        let mut entries = vec![entry("B", 0), entry("A", 10), entry("A", 2)];
+        sort_constraints(&mut entries);
+        let ids: Vec<String> = entries.iter().map(|e| e.id.to_string()).collect();
+        assert_eq!(
+            ids,
+            ["A#constraint[2]", "A#constraint[10]", "B#constraint[0]"]
         );
     }
 }

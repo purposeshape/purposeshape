@@ -226,3 +226,39 @@ fn explain_undef_widens_the_undef_cells_to_the_unbound_inputs() {
         "--explain-undef must list the unbound input `Printer.clearance`;\n{ctx}"
     );
 }
+
+#[test]
+fn constraint_table_carries_realized_verdicts() {
+    let (out, doc) = report(&[]);
+    let ctx = context(&out);
+    let constraints = doc["constraints"]
+        .as_array()
+        .unwrap_or_else(|| panic!("`constraints` must be an array;\n{ctx}"));
+    let with_status = |status: &str| -> Vec<&Json> {
+        constraints
+            .iter()
+            .filter(|c| c["status"] == status)
+            .collect()
+    };
+
+    // `base_width < 150mm` is the fixture's only violated constraint.
+    let violated = with_status("violated");
+    assert_eq!(violated.len(), 1, "exactly one violated entry;\n{ctx}");
+    assert_eq!(violated[0]["id"], "Printer#constraint[0]", "{ctx}");
+
+    // `gap > 0mm` reads the undef `Printer.gap`.
+    assert!(
+        with_status("indeterminate").iter().any(|c| c["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("Printer.gap"))),
+        "an indeterminate entry's reason must name `Printer.gap`;\n{ctx}"
+    );
+
+    // `base_volume > 100000mm^3` reads a geometry query, which only the realized
+    // values resolve.
+    let base_volume = constraints
+        .iter()
+        .find(|c| c["id"] == "Printer#constraint[2]")
+        .unwrap_or_else(|| panic!("no `Printer#constraint[2]` entry;\n{ctx}"));
+    assert_eq!(base_volume["status"], "satisfied", "{ctx}");
+}
