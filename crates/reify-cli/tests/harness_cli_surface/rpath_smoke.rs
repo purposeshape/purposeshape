@@ -70,6 +70,50 @@ fn reify_binary_does_not_link_conda_occt_7_9() {
     );
 }
 
+/// The interim OCCT split (task #7440): the binary's resolved NEEDED closure
+/// maps exactly two OCCT copies, the system one this build links
+/// (`reify_kernel_occt::occt_soname()`, at major.minor) and libgmsh's, at the
+/// exact pin `scripts/occt_closure.py` owns. That walker is the one place the
+/// rule and the pin live, so this test restates neither version. It skips
+/// only when python3 cannot be spawned.
+#[test]
+fn reify_binary_occt_closure_is_the_interim_split() {
+    let exe = reify_exe();
+    let Some((ok, report)) = occt_closure_walk(&repo_root(), &exe) else {
+        return;
+    };
+    assert!(
+        ok,
+        "scripts/occt_closure.py rejects the OCCT closure of {exe}:\n{report}"
+    );
+}
+
+/// Run `python3 -I scripts/occt_closure.py binary <exe> --linked <soname>`.
+/// Returns whether it exited 0 and its stdout/stderr, or `None` (skip) when
+/// python3 cannot be spawned.
+fn occt_closure_walk(root: &std::path::Path, exe: &str) -> Option<(bool, String)> {
+    let walker = root.join("scripts/occt_closure.py");
+    let output = match Command::new("python3")
+        .arg("-I")
+        .arg(&walker)
+        .args(["binary", exe, "--linked", reify_kernel_occt::occt_soname()])
+        .output()
+    {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("python3 cannot be spawned ({e}); skipping");
+            return None;
+        }
+    };
+    let report = format!(
+        "exit {:?}\n--- stdout ---\n{}\n--- stderr ---\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Some((output.status.success(), report))
+}
+
 /// Run `readelf -d <path>` and return its stdout. Returns `None` (skip)
 /// when readelf is unavailable or fails — matching the existing skip
 /// pattern in `crates/reify-kernel-gmsh/tests/rpath_smoke.rs`.
