@@ -181,7 +181,11 @@ impl Counters {
 /// The one tally of `Counters::bookkeeping_steps`. Each reader of the
 /// core's bookkeeping holds a clone of it and counts each step where it
 /// takes it, so no caller has to remember to count what it asked for. It
-/// is shared through an atomic, so a core stays `Send`.
+/// is shared through an atomic, so a core stays `Send`. The steps taken in
+/// telling a note of progress (`progress::tell`) or a partial result
+/// (`display::publish`) that a resource's thread sent are counted too, and
+/// land in whichever of `turn`, `wait` or `drain` takes the report in, so
+/// which call counts them turns on the thread's timing (contract 2.4).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Bookkeeping(Arc<AtomicU64>);
 
