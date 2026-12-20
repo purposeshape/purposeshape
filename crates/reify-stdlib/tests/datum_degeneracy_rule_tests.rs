@@ -5,9 +5,12 @@
 //! their operands when the sine of the angle between them is at or below
 //! `reify_core::vecmath::PARALLEL_SINE_TOLERANCE`. The rule is dimensionless:
 //! a 1 µm triangle and a 1 km triangle of the same shape get the same verdict.
+//! `plane_through` is judged at the triangle's smallest angle, so its verdict
+//! does not depend on argument order.
 //!
 //! The inputs sit either side of the ruled tolerance 1e-9 (1e-6 rad is
-//! accepted, 1e-10 rad refused). Changing that constant moves only F2/F3 and P2/P3.
+//! accepted, 1e-10 rad refused). Changing that constant moves only F2/F3,
+//! P2/P3 and P4.
 
 use reify_core::{DiagnosticCode, DimensionVector, Severity};
 use reify_ir::{UnitVec3, Value};
@@ -160,4 +163,41 @@ fn p3_plane_through_a_one_nanometre_sag_over_two_metres_is_degenerate() {
         &plane_through([2.0, 1e-9, 0.0]),
         "collinear",
     );
+}
+
+/// `plane_through`'s three cyclic argument orders for the points `a`, `b`, `c`.
+/// A cyclic permutation keeps the normal's orientation, so every order should
+/// get the same verdict and the same normal.
+fn cyclic_orders(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [Vec<Value>; 3] {
+    let p = |v: [f64; 3]| point_m(v[0], v[1], v[2]);
+    [
+        vec![p(a), p(b), p(c)],
+        vec![p(b), p(c), p(a)],
+        vec![p(c), p(a), p(b)],
+    ]
+}
+
+/// Collinearity belongs to the point set, so the verdict must not depend on
+/// which point is passed first. P2's points are a plane in every order, and
+/// a 1.5 nm sag over 2 m is collinear in every order: the sine is 7.5e-10 at
+/// the two small angles and 1.5e-9 at the near-straight one.
+#[test]
+fn p4_plane_through_verdict_does_not_depend_on_argument_order() {
+    for args in cyclic_orders([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 1e-6, 0.0]) {
+        let result = assert_accepted("plane_through", &args);
+        assert_normal_is_plus_z(&result);
+    }
+    for args in cyclic_orders([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 1.5e-9, 0.0]) {
+        assert_degenerate("plane_through", &args, "collinear");
+    }
+}
+
+/// Two points 1 pm apart and a third 1 m away all lie within 1e-12 m of one
+/// line, and the normal would be set by the 1 pm offset alone. The angle at
+/// the first point is a right angle, so judging only that vertex accepts it.
+#[test]
+fn p5_plane_through_a_needle_is_degenerate_in_every_order() {
+    for args in cyclic_orders([0.0, 0.0, 0.0], [1e-12, 0.0, 0.0], [0.0, 1.0, 0.0]) {
+        assert_degenerate("plane_through", &args, "collinear");
+    }
 }

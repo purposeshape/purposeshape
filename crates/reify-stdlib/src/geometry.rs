@@ -1704,10 +1704,10 @@ fn classify_axis_through_args(args: &[Value]) -> Result<UnitVec3, DatumFault> {
     )
 }
 
-/// Decode `plane_through(a, b, c)`'s three points and derive the plane normal
-/// `(b - a) × (c - a)`; collinear points are the `Degenerate` fault. See
-/// [`classify_midplane_args`] for the shared-classifier and guard-order
-/// rationale.
+/// Decode `plane_through(a, b, c)`'s three points and derive the plane normal,
+/// oriented as `(b - a) × (c - a)`; collinear points are the `Degenerate`
+/// fault. See [`classify_midplane_args`] for the shared-classifier and
+/// guard-order rationale.
 fn classify_plane_through_args(args: &[Value]) -> Result<UnitVec3, DatumFault> {
     if args.len() != 3 {
         return Err(DatumFault::Shape);
@@ -1715,9 +1715,30 @@ fn classify_plane_through_args(args: &[Value]) -> Result<UnitVec3, DatumFault> {
     let a = classify_datum_point("a", &args[0])?;
     let b = classify_datum_point("b", &args[1])?;
     let c = classify_datum_point("c", &args[2])?;
-    let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let (u, v) = smallest_angle_edges(a, b, c);
     derived_cross_direction(u, v, "a, b and c are collinear")
+}
+
+/// The two edges of triangle `a b c` that meet at its smallest angle (the
+/// vertex opposite its shortest edge), in cyclic order. Every cyclic pair
+/// has the cross product `(b - a) × (c - a)`, so the normal's orientation is
+/// unchanged.
+///
+/// The smallest angle has the smallest sine of the three, so the parallel
+/// rule judges the point set rather than the argument order: a cyclic
+/// permutation gets the same verdict, and a needle (two near-coincident
+/// points) is refused, because its normal is set by their tiny offset.
+fn smallest_angle_edges(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    let opposite_a = vecmath::norm3(vecmath::sub3(c, b));
+    let opposite_b = vecmath::norm3(vecmath::sub3(a, c));
+    let opposite_c = vecmath::norm3(vecmath::sub3(b, a));
+    if opposite_a <= opposite_b && opposite_a <= opposite_c {
+        (vecmath::sub3(b, a), vecmath::sub3(c, a))
+    } else if opposite_b <= opposite_c {
+        (vecmath::sub3(c, b), vecmath::sub3(a, b))
+    } else {
+        (vecmath::sub3(a, c), vecmath::sub3(b, c))
+    }
 }
 
 /// Decode the arity-2 `offset(p, delta)`. See [`classify_midplane_args`] for the
