@@ -591,7 +591,7 @@ fn export_step_declares_si_radians_for_wireframe_curve_parameters() {
 ///
 /// Asserts the declared STEP schema reaches the OCCT writer and is
 /// observable in the written FILE_SCHEMA. The assertions use the actual
-/// OCCT EXPRESS schema identifiers (verified against linked OCCT 7.9.3):
+/// OCCT EXPRESS schema identifiers (verified against the linked OCCT, 7.8.1):
 /// AP203 → `CONFIG_CONTROL_DESIGN`, AP214 → `AUTOMOTIVE_DESIGN`,
 /// AP242 → a name containing `AP242`. The literal token "AP203" is never
 /// written by OCCT, so we assert the EXPRESS schema name instead.
@@ -657,7 +657,7 @@ fn export_with_options_selects_step_schema() {
         "AP203 and AP214 exports must differ in their FILE_SCHEMA"
     );
 
-    // (d) AP242 → schema name contains "AP242". OCCT 7.9.3 supports
+    // (d) AP242 → schema name contains "AP242". The linked OCCT supports
     // AP242DIS, so the happy path succeeds with no fallback warning.
     let mut buf_242 = Vec::new();
     let w_242 = handle
@@ -678,7 +678,7 @@ fn export_with_options_selects_step_schema() {
     );
     assert!(
         w_242.is_empty(),
-        "OCCT 7.9.3 supports AP242DIS — AP242 happy path raises no warning"
+        "the linked OCCT supports AP242DIS — AP242 happy path raises no warning"
     );
 }
 

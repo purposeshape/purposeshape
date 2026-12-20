@@ -116,8 +116,8 @@ The loader searches `LD_LIBRARY_PATH` before `DT_RUNPATH` and before
 with `ls` on 2026-10-15). So `/opt/reify-deps/lib` is on no default loader
 path, and only RUNPATH or `LD_LIBRARY_PATH` can reach it.
 
-Why a reify binary loads both OCCT 7.8 (directly) and 7.9 (via gmsh) is
-covered in CLAUDE.md → "Native deps".
+Why a reify binary loads both OCCT 7.8 (directly) and 7.9 (via gmsh), and
+the guards on that split, is in `docs/notes/occt-dual-load.md`.
 
 ## Consumers
 
