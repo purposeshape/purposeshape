@@ -53,6 +53,9 @@ pub mod pattern_flag;
 /// A task's status, parsed once at load, and the classifications the
 /// detectors read from it.
 pub mod task_status;
+/// Crate-internal: the one truncation rule for a list named in a one-line
+/// diagnostic or finding detail.
+pub(crate) mod capped_list;
 /// The run's status-source handle and the scaffolding the status lanes share.
 pub mod task_rows;
 /// The source-shape recognisers (cfg gates, test regions, G-allow markers,

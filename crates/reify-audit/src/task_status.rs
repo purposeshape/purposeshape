@@ -13,8 +13,9 @@
 //! once per source through [`unknown_status_diagnostic`], so an unrecognised
 //! spelling is loud rather than silently classified.
 //!
-//! A leaf: it imports nothing from the crate.
+//! Downward-only: its one crate import is the [`crate::capped_list`] leaf.
 
+use crate::capped_list::join_capped;
 use serde::{Deserialize, Serialize};
 
 /// A task's status. See the module doc.
@@ -114,8 +115,9 @@ impl std::fmt::Display for TaskStatus {
 /// `(task id, status)` pairs, or `None` when every status is known.
 ///
 /// `label` names the source (the task corpus, or the status census). The line
-/// names the count and each offending id with its raw value, a missing status
-/// shown as missing, ordered by id so the line is stable.
+/// states the full count and names the offending ids, ordered by id so the
+/// line is stable and under [`crate::capped_list`]'s cap, each with its raw
+/// value, a missing status shown as missing.
 pub fn unknown_status_diagnostic<'a, I>(label: &str, rows: I) -> Option<String>
 where
     I: IntoIterator<Item = (&'a str, &'a TaskStatus)>,
@@ -131,20 +133,48 @@ where
         return None;
     }
     unknown.sort_unstable();
-    let named: Vec<String> = unknown
-        .iter()
-        .map(|(id, raw)| {
-            if raw.is_empty() {
-                format!("#{id} (missing)")
-            } else {
-                format!("#{id} {raw:?}")
-            }
-        })
-        .collect();
+    let named = join_capped(unknown.iter().map(|(id, raw)| {
+        if raw.is_empty() {
+            format!("#{id} (missing)")
+        } else {
+            format!("#{id} {raw:?}")
+        }
+    }));
     Some(format!(
         "reify-audit: {label}: {} task(s) carry an unrecognised status, read as \
-         neither done, terminal nor in flight: {}",
+         neither done, terminal nor in flight: {named}",
         unknown.len(),
-        named.join(", ")
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capped_list::NAMED_AT_MOST;
+
+    /// Past the cap the line still states the full count, names the first
+    /// ids in id order, and counts the rest.
+    #[test]
+    fn the_unknown_status_diagnostic_names_at_most_the_cap() {
+        let total = NAMED_AT_MOST + 2;
+        let rows: Vec<(String, TaskStatus)> = (0..total)
+            .rev()
+            .map(|i| (format!("{}", 100 + i), TaskStatus::parse("in_progress")))
+            .collect();
+        let line = unknown_status_diagnostic(
+            "task corpus",
+            rows.iter().map(|(id, status)| (id.as_str(), status)),
+        )
+        .expect("unknown statuses are reported");
+        assert!(
+            line.contains(&format!("{total} task(s)")),
+            "the full count; got {line:?}"
+        );
+        assert!(line.contains("#100 ") && line.contains(&format!("#{} ", 100 + NAMED_AT_MOST - 1)));
+        assert!(
+            !line.contains(&format!("#{} ", 100 + NAMED_AT_MOST)),
+            "an id past the cap is counted, not named; got {line:?}"
+        );
+        assert!(line.ends_with("and 2 more"), "got {line:?}");
+    }
 }

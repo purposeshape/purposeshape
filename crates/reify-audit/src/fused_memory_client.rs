@@ -45,6 +45,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::capped_list::join_capped;
 use crate::mcp_session::{McpError, McpHttpSession, SessionId};
 use crate::task_rows::{StatusSource, TaskStatuses};
 use crate::task_status::TaskStatus;
@@ -363,18 +364,25 @@ fn collect_tasks_recursive(node: &Value, out: &mut Vec<TaskMetadata>, report: &m
 /// task keeps that field's empty value, which every detector reads exactly as
 /// it reads an absent field, so the defect is reported rather than silent.
 ///
-/// A missing or unrecognised `status` is deliberately not here: it decodes to
-/// [`TaskStatus::Unknown`], which the run's unknown-status diagnostic reports.
+/// A missing, non-string or unrecognised `status` is deliberately not here: it
+/// decodes to [`TaskStatus::Unknown`] carrying what the wire held, which the
+/// run's unknown-status diagnostic reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FieldDefect {
     /// `metadata.done_provenance` is present and non-null but is not a
     /// provenance record; the task carries `None`. `error` is serde's message.
     DoneProvenance { error: String },
+    /// `metadata.files` is present and non-null but is not an array; the task
+    /// carries no files. `found` is the JSON type the wire held.
+    FilesNotArray { found: &'static str },
     /// `count` entries of `metadata.files` were not strings and were dropped.
     FilesDropped { count: usize },
     /// A done task with neither an integer `metadata.done_at` nor a parseable
     /// `updatedAt`; the task carries `done_at: None`.
     DoneAtUnusable,
+    /// The top-level `dependencies` is present and non-null but is not an
+    /// array; the task carries none. `found` is the JSON type the wire held.
+    DependenciesNotArray { found: &'static str },
     /// `count` top-level `dependencies` entries were neither a number nor a
     /// string and were dropped.
     DependenciesDropped { count: usize },
@@ -390,11 +398,17 @@ impl std::fmt::Display for FieldDefect {
                     error.replace('\n', " ")
                 )
             }
+            FieldDefect::FilesNotArray { found } => {
+                write!(f, "files: {found}, not an array, read as no files")
+            }
             FieldDefect::FilesDropped { count } => {
                 write!(f, "files: {count} non-string entry(ies) dropped")
             }
             FieldDefect::DoneAtUnusable => {
                 f.write_str("done_at: a done task with no usable done_at or updatedAt")
+            }
+            FieldDefect::DependenciesNotArray { found } => {
+                write!(f, "dependencies: {found}, not an array, read as none")
             }
             FieldDefect::DependenciesDropped { count } => {
                 write!(f, "dependencies: {count} non-id entry(ies) dropped")
@@ -432,7 +446,8 @@ impl DecodeReport {
         }
     }
 
-    /// The one stderr line naming every defective row and its fields, and
+    /// The one stderr line counting the defective rows and naming them with
+    /// their fields, in decode order under [`crate::capped_list`]'s cap, and
     /// the count of rows dropped for no usable id; `None` for a clean read.
     /// One line, as `jcodemunch_client`'s dropped-rows diagnostic is, because
     /// a per-row print is a stderr storm.
@@ -443,18 +458,13 @@ impl DecodeReport {
         }
         let mut parts = Vec::new();
         if !self.rows.is_empty() {
-            let named: Vec<String> = self
-                .rows
-                .iter()
-                .map(|row| {
-                    let fields: Vec<String> = row.defects.iter().map(ToString::to_string).collect();
-                    format!("#{} [{}]", row.task_id, fields.join("; "))
-                })
-                .collect();
+            let named = join_capped(self.rows.iter().map(|row| {
+                let fields: Vec<String> = row.defects.iter().map(ToString::to_string).collect();
+                format!("#{} [{}]", row.task_id, fields.join("; "))
+            }));
             parts.push(format!(
-                "{} task row(s) decoded with a field the detectors will read as absent: {}",
+                "{} task row(s) decoded with a field the detectors will read as absent: {named}",
                 self.rows.len(),
-                named.join(", ")
             ));
         }
         if self.dropped_no_id > 0 {
@@ -474,8 +484,8 @@ impl DecodeReport {
 /// could not carry.
 ///
 /// An absent field reads as its empty value (`title` `""`, `files` empty,
-/// every `Option` field `None`), and a missing or unrecognised `status` as
-/// [`TaskStatus::Unknown`]. A field that is present but malformed is given
+/// every `Option` field `None`), and a missing, non-string or unrecognised
+/// `status` as [`TaskStatus::Unknown`] ([`status_from_wire`]). A field that is present but malformed is given
 /// that same empty value, so one bad field never costs the row, and is named
 /// in the returned [`FieldDefect`]s, so it is never silent either.
 ///
@@ -493,22 +503,25 @@ fn task_metadata_from_wire(v: &Value) -> Option<(TaskMetadata, Vec<FieldDefect>)
         .and_then(|t| t.as_str())
         .unwrap_or("")
         .to_string();
-    // A missing or non-string status is `Unknown("")`, reported by the run's
-    // unknown-status diagnostic.
-    let status = TaskStatus::from(v.get("status").and_then(|s| s.as_str()).unwrap_or(""));
+    let status = status_from_wire(v.get("status"));
     let metadata = v.get("metadata").cloned().unwrap_or(Value::Null);
 
-    let (files, files_dropped) = metadata
-        .get("files")
-        .and_then(Value::as_array)
-        .map_or_else(Default::default, |entries| {
-            keep_entries(entries, |x| x.as_str().map(String::from))
-        });
-    if files_dropped > 0 {
-        defects.push(FieldDefect::FilesDropped {
-            count: files_dropped,
-        });
-    }
+    let files = match present(metadata.get("files")) {
+        None => Vec::new(),
+        Some(Value::Array(entries)) => {
+            let (files, dropped) = keep_entries(entries, |x| x.as_str().map(String::from));
+            if dropped > 0 {
+                defects.push(FieldDefect::FilesDropped { count: dropped });
+            }
+            files
+        }
+        Some(other) => {
+            defects.push(FieldDefect::FilesNotArray {
+                found: json_type(other),
+            });
+            Vec::new()
+        }
+    };
 
     let done_provenance = match metadata.get("done_provenance").filter(|v| !v.is_null()) {
         None => None,
@@ -540,12 +553,22 @@ fn task_metadata_from_wire(v: &Value) -> Option<(TaskMetadata, Vec<FieldDefect>)
         None
     };
 
-    let (dependencies, dependencies_dropped) = dependency_ids(v);
-    if dependencies_dropped > 0 {
-        defects.push(FieldDefect::DependenciesDropped {
-            count: dependencies_dropped,
-        });
-    }
+    let dependencies = match present(v.get("dependencies")) {
+        None => Vec::new(),
+        Some(Value::Array(entries)) => {
+            let (ids, dropped) = dependency_ids(entries);
+            if dropped > 0 {
+                defects.push(FieldDefect::DependenciesDropped { count: dropped });
+            }
+            ids
+        }
+        Some(other) => {
+            defects.push(FieldDefect::DependenciesNotArray {
+                found: json_type(other),
+            });
+            Vec::new()
+        }
+    };
 
     let task = TaskMetadata {
         task_id,
@@ -581,19 +604,45 @@ fn keep_entries(
     (kept, dropped)
 }
 
-/// The record's top-level `dependencies` as id strings, with the count of
+/// The `dependencies` array's entries as id strings, with the count of
 /// entries dropped. A number or string entry is kept; any other entry is
-/// dropped and counted. Absent or non-array → empty, nothing dropped.
-fn dependency_ids(task: &Value) -> (Vec<String>, usize) {
-    task.get("dependencies")
-        .and_then(Value::as_array)
-        .map_or_else(Default::default, |deps| {
-            keep_entries(deps, |d| match d {
-                Value::Number(n) => Some(n.to_string()),
-                Value::String(s) => Some(s.clone()),
-                _ => None,
-            })
-        })
+/// dropped and counted.
+fn dependency_ids(entries: &[Value]) -> (Vec<String>, usize) {
+    keep_entries(entries, |d| match d {
+        Value::Number(n) => Some(n.to_string()),
+        Value::String(s) => Some(s.clone()),
+        _ => None,
+    })
+}
+
+/// `field` when the wire carries it: an absent field and a JSON `null` both
+/// read as absent, which is not a defect.
+fn present(field: Option<&Value>) -> Option<&Value> {
+    field.filter(|v| !v.is_null())
+}
+
+/// The JSON type of `value`, as a [`FieldDefect`] names what the wire held.
+fn json_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
+}
+
+/// The task's status as the wire carries it. A string is parsed; an absent or
+/// `null` status is `Unknown("")`, which the unknown-status diagnostic shows
+/// as missing; any other value is `Unknown` holding its JSON text, so that
+/// diagnostic shows what the wire held rather than calling it missing.
+fn status_from_wire(field: Option<&Value>) -> TaskStatus {
+    match present(field) {
+        None => TaskStatus::Unknown(String::new()),
+        Some(Value::String(raw)) => TaskStatus::from(raw.as_str()),
+        Some(other) => TaskStatus::Unknown(other.to_string()),
+    }
 }
 
 /// Python `bool()` over a JSON value, absent read as `None`: the reading
@@ -1316,6 +1365,105 @@ mod tests {
             defects_of(&report, "45"),
             [FieldDefect::DependenciesDropped { count: 2 }]
         );
+    }
+
+    /// A `files` or `dependencies` field that is present but not an array
+    /// reads as empty, and the report names it with the JSON type the wire
+    /// held; a `null` one is absent, not a defect.
+    #[test]
+    fn decode_report_names_a_files_or_dependencies_field_that_is_not_an_array() {
+        let (tasks, report) = decode(json!([
+            {"id": 61, "status": "pending", "metadata": {"files": "a.rs"}},
+            {"id": 62, "status": "pending", "dependencies": {"id": 7}},
+            {"id": 63, "status": "pending", "dependencies": null, "metadata": {"files": null}}
+        ]));
+        assert!(
+            tasks
+                .iter()
+                .all(|t| t.files.is_empty() && t.dependencies.is_empty())
+        );
+        assert_eq!(
+            defects_of(&report, "61"),
+            [FieldDefect::FilesNotArray { found: "a string" }]
+        );
+        assert_eq!(
+            defects_of(&report, "62"),
+            [FieldDefect::DependenciesNotArray { found: "an object" }]
+        );
+        assert!(defects_of(&report, "63").is_empty(), "null is absent");
+        let line = report.diagnostic().expect("a non-array field is reported");
+        assert!(
+            line.contains("#61 [files: a string, not an array")
+                && line.contains("#62 [dependencies: an object, not an array"),
+            "names each row, field and wire type; got {line:?}"
+        );
+    }
+
+    /// A status that is present but not a string keeps its JSON text in
+    /// `Unknown`, so the unknown-status diagnostic shows what the wire held;
+    /// only an absent or `null` status reads as missing.
+    #[test]
+    fn a_non_string_status_keeps_its_json_text() {
+        let (tasks, _) = decode(json!([
+            {"id": 64, "status": 7},
+            {"id": 65, "status": {"name": "done"}},
+            {"id": 66, "status": null},
+            {"id": 67}
+        ]));
+        let status_of = |id: &str| {
+            tasks
+                .iter()
+                .find(|t| t.task_id == id)
+                .map(|t| t.status.clone())
+                .expect("the row is kept")
+        };
+        assert_eq!(status_of("64"), TaskStatus::Unknown("7".to_string()));
+        assert_eq!(
+            status_of("65"),
+            TaskStatus::Unknown(r#"{"name":"done"}"#.to_string())
+        );
+        assert_eq!(status_of("66"), TaskStatus::Unknown(String::new()));
+        assert_eq!(status_of("67"), TaskStatus::Unknown(String::new()));
+
+        let line = crate::task_status::unknown_status_diagnostic(
+            "task corpus",
+            tasks.iter().map(|t| (t.task_id.as_str(), &t.status)),
+        )
+        .expect("four unknown statuses are reported");
+        assert!(
+            line.contains("#64 \"7\"") && !line.contains("#64 (missing)"),
+            "a numeric status is shown, not called missing; got {line:?}"
+        );
+        assert!(
+            line.contains("#66 (missing)") && line.contains("#67 (missing)"),
+            "a null or absent status is missing; got {line:?}"
+        );
+    }
+
+    /// Past the cap the decode report still counts every defective row, names
+    /// the first ones in decode order, and counts the rest.
+    #[test]
+    fn decode_report_diagnostic_names_at_most_the_cap() {
+        use crate::capped_list::NAMED_AT_MOST;
+
+        let total = NAMED_AT_MOST + 5;
+        let rows: Vec<Value> = (0..total)
+            .map(|i| json!({"id": 1000 + i, "status": "pending", "metadata": {"files": [7]}}))
+            .collect();
+        let (_, report) = decode(Value::Array(rows));
+        let line = report.diagnostic().expect("defective rows are reported");
+        assert!(
+            line.contains(&format!("{total} task row(s)")),
+            "the full count; got {line:?}"
+        );
+        assert!(
+            line.contains("#1000 [") && line.contains(&format!("#{} [", 1000 + NAMED_AT_MOST - 1))
+        );
+        assert!(
+            !line.contains(&format!("#{} [", 1000 + NAMED_AT_MOST)),
+            "a row past the cap is counted, not named; got {line:?}"
+        );
+        assert!(line.contains("and 5 more"), "got {line:?}");
     }
 
     /// (d) A row with no usable id (absent, or a bool) is dropped while its

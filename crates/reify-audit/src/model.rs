@@ -1,5 +1,6 @@
 //! The audit data model: what a detector is handed ([`AuditContext`], [`TaskMetadata`]) and what it emits ([`Finding`] with its [`Severity`], [`Pattern`] and [`EvidenceRef`]s).
 
+use crate::capped_list::join_capped;
 use crate::git_ops::{GitError, GitOps};
 use crate::kind::{Kind, Layout, Locus, Pattern};
 use crate::jcodemunch_ops::JCodemunchOps;
@@ -428,19 +429,16 @@ pub(crate) struct GitUnanswered {
     pub(crate) error: GitError,
 }
 
-/// At most this many items are named in a [`git_unexamined`] detail; the
-/// count it states is always the full one. A sweep can leave many items
-/// unanswered, and `RealGitOps` has already breadcrumbed each failed call.
-const GIT_UNEXAMINED_NAMED: usize = 20;
-
 /// The one record for a detector run in which git left some of its questions
 /// unanswered, so the items in `unanswered` were not examined: `None` when
 /// there are none. `pattern` is the detector's, `token` its `--pattern` flag.
 ///
 /// Low (exit-neutral) and about the whole run, as [`corpus_unexamined`] is.
-/// The detail names the items (task and item, sorted), quotes the first
-/// error, and is worded so that zero findings for those items cannot be read
-/// as a clean result.
+/// The detail states the full count, names the items (task and item, sorted)
+/// under [`crate::capped_list`]'s cap, quotes the first sorted item's error,
+/// and is worded so that zero findings for those items cannot be read as a
+/// clean result. A sweep can leave many items unanswered, and `RealGitOps`
+/// has already breadcrumbed each failed call.
 pub(crate) fn git_unexamined(
     pattern: Pattern,
     token: &str,
@@ -449,14 +447,6 @@ pub(crate) fn git_unexamined(
     let mut sorted: Vec<&GitUnanswered> = unanswered.iter().collect();
     sorted.sort_by(|a, b| (&a.task_id, &a.item).cmp(&(&b.task_id, &b.item)));
     let first = sorted.first()?;
-    let mut named: Vec<String> = sorted
-        .iter()
-        .take(GIT_UNEXAMINED_NAMED)
-        .map(|u| format!("#{} {}", u.task_id, u.item))
-        .collect();
-    if sorted.len() > GIT_UNEXAMINED_NAMED {
-        named.push(format!("and {} more", sorted.len() - GIT_UNEXAMINED_NAMED));
-    }
     Some(Finding::run_level(
         Kind::Unexamined { pattern },
         Severity::Low,
@@ -466,7 +456,7 @@ pub(crate) fn git_unexamined(
              clean result — re-run once git answers",
             count = sorted.len(),
             error = first.error,
-            items = named.join(", "),
+            items = join_capped(sorted.iter().map(|u| format!("#{} {}", u.task_id, u.item))),
         ),
     ))
 }
@@ -1597,5 +1587,65 @@ mod tests {
         assert!(!task.has_old_core_release);
         assert!(!task.has_deferred_watch);
         assert!(!task.trigger_met);
+    }
+
+    /// Past the cap, the git-unexamined record still states the full count,
+    /// names exactly the first [`NAMED_AT_MOST`] items in sorted order, counts
+    /// the rest, and quotes the first sorted item's error, not the first
+    /// recorded one.
+    #[test]
+    fn git_unexamined_names_the_first_sorted_items_and_counts_the_rest() {
+        use super::{GitUnanswered, Severity, Subject, git_unexamined};
+        use crate::capped_list::NAMED_AT_MOST;
+        use crate::git_ops::GitError;
+        use crate::kind::{Kind, Pattern};
+
+        let total = NAMED_AT_MOST + 1;
+        // Task ids 10..=30, recorded in reverse so the input is unsorted, each
+        // with its own error text.
+        let unanswered: Vec<GitUnanswered> = (0..total)
+            .rev()
+            .map(|i| GitUnanswered {
+                task_id: (10 + i).to_string(),
+                item: format!("crates/x/f{i}.rs"),
+                error: GitError {
+                    command: "diff".to_string(),
+                    stderr: format!("error of #{}", 10 + i),
+                },
+            })
+            .collect();
+
+        let finding = git_unexamined(Pattern::P2ConsumerStub, "P2", &unanswered)
+            .expect("unanswered items leave a record");
+        assert_eq!(
+            finding.kind(),
+            Kind::Unexamined {
+                pattern: Pattern::P2ConsumerStub
+            }
+        );
+        assert_eq!(finding.severity(), Severity::Low);
+        assert_eq!(finding.subject(), &Subject::Run);
+
+        let detail = finding.detail();
+        assert!(
+            detail.contains(&format!("left {total} item(s) unexamined")),
+            "the count is the full one; got {detail:?}"
+        );
+        assert!(
+            detail.contains("(first: git diff failed: error of #10)"),
+            "the quoted error is the first SORTED item's; got {detail:?}"
+        );
+        let named: Vec<String> = (0..NAMED_AT_MOST)
+            .map(|i| format!("#{} crates/x/f{i}.rs", 10 + i))
+            .collect();
+        assert!(
+            detail.contains(&format!("{}, and 1 more;", named.join(", "))),
+            "the first {NAMED_AT_MOST} sorted items, then the tail; got {detail:?}"
+        );
+        let last = total - 1;
+        assert!(
+            !detail.contains(&format!("#{} ", 10 + last)),
+            "the item past the cap is counted, not named; got {detail:?}"
+        );
     }
 }
