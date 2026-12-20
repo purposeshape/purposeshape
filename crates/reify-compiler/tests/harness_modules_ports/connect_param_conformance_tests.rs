@@ -394,6 +394,130 @@ fn forall_connector_block_reports_each_distinct_diagnostic_once() {
     );
 }
 
+/// The per-element dedup is scoped to ONE `forall` declaration: distinct
+/// `connect` statements, and distinct `forall` declarations, that repeat the
+/// same bad entry each report it.
+#[test]
+fn distinct_connect_statements_with_the_same_bad_entry_each_report() {
+    // (a) Two plain `connect` statements.
+    let plain_source = format!(
+        "{TRAIT_T}{BOLT}structure def S {{
+    port a : out T {{ param d : Length = 5mm }}
+    port b : in T {{ param d : Length = 5mm }}
+    port c : out T {{ param d : Length = 5mm }}
+    port e : in T {{ param d : Length = 5mm }}
+    connect a -> b : Bolt {{ length = 5kg }}
+    connect c -> e : Bolt {{ length = 5kg }}
+}}
+"
+    );
+    let plain = compile_source(&plain_source);
+    let mismatches = ctor_conformance_diags_with_code(&plain, DiagnosticCode::ArgTypeMismatch);
+    let mut label_starts: Vec<u32> = mismatches
+        .iter()
+        .map(|d| {
+            d.labels
+                .first()
+                .unwrap_or_else(|| panic!("diagnostic must carry a label: {d:?}"))
+                .span
+                .start
+        })
+        .collect();
+    label_starts.sort_unstable();
+    let expected: Vec<u32> = plain_source
+        .match_indices("5kg")
+        .map(|(at, _)| u32::try_from(at).expect("fixture offset fits in u32"))
+        .collect();
+    assert_eq!(
+        label_starts, expected,
+        "each connect statement must report its own entry: {mismatches:#?}"
+    );
+
+    // (b) Two `forall` declarations over the same collection.
+    let forall = compile_source(&format!(
+        "{TRAIT_T}{BOLT}structure def Vent {{
+    port inlet : out T {{ param d : Length = 5mm }}
+}}
+structure def S {{
+    sub vents : List<Vent>
+    constraint vents.count == 2
+    port sink : in T {{ param d : Length = 5mm }}
+    port drain : in T {{ param d : Length = 5mm }}
+    forall v in vents: connect v.inlet -> sink : Bolt {{ length = 5kg }}
+    forall w in vents: connect w.inlet -> drain : Bolt {{ length = 5kg }}
+}}
+"
+    ));
+    assert_eq!(
+        forall_connectors(&forall).len(),
+        4,
+        "precondition: each forall must elaborate one connector per element"
+    );
+    let mismatches = ctor_conformance_diags_with_code(&forall, DiagnosticCode::ArgTypeMismatch);
+    assert_eq!(
+        mismatches.len(),
+        2,
+        "each forall declaration must report its entry once: {mismatches:#?}"
+    );
+}
+
+/// A `forall` over a deferred-count collection never reaches the per-element
+/// connector path: its body is captured for runtime re-elaboration. Its
+/// connector-block entries are still checked, once, at capture.
+#[test]
+fn deferred_count_forall_connector_block_is_checked() {
+    let module = compile_source(&format!(
+        "{TRAIT_T}{BOLT}structure def Vent {{
+    port inlet : out T {{ param d : Length = 5mm }}
+}}
+structure def S {{
+    sub vents : List<Vent>
+    param n : Int
+    constraint vents.count == n
+    port sink : in T {{ param d : Length = 5mm }}
+    forall v in vents: connect v.inlet -> sink : Bolt {{ grde = 10.9, length = 5kg }}
+}}
+"
+    ));
+    let s = module
+        .templates
+        .iter()
+        .find(|t| t.name == "S")
+        .expect("expected template S");
+    assert_eq!(
+        s.forall_templates.len(),
+        1,
+        "precondition: the forall must be captured as a deferred-count template"
+    );
+    assert!(
+        forall_connectors(&module).is_empty(),
+        "precondition: a deferred-count forall elaborates no connector at compile time"
+    );
+
+    let all = ctor_conformance_diags(&module);
+    assert_eq!(
+        all.len(),
+        2,
+        "expected one diagnostic per bad entry, got: {all:#?}"
+    );
+    let unknown = ctor_conformance_diags_with_code(&module, DiagnosticCode::CtorUnknownField);
+    assert_eq!(unknown.len(), 1, "{all:#?}");
+    assert_eq!(unknown[0].severity, Severity::Error, "{:?}", unknown[0]);
+    assert!(
+        ctor_diagnostic_names_arg(&unknown[0].message, "grde"),
+        "{:?}",
+        unknown[0]
+    );
+    let mismatch = ctor_conformance_diags_with_code(&module, DiagnosticCode::ArgTypeMismatch);
+    assert_eq!(mismatch.len(), 1, "{all:#?}");
+    assert_eq!(mismatch[0].severity, Severity::Error, "{:?}", mismatch[0]);
+    assert!(
+        ctor_diagnostic_names_arg(&mismatch[0].message, "length"),
+        "{:?}",
+        mismatch[0]
+    );
+}
+
 /// `structure def Machine` connecting a carriage to a rail through a stdlib
 /// `Prismatic` block whose entries are `axis` plus `probe` (task 8125's
 /// reproduction, corrected for `radial_stiffness` now being a real field).

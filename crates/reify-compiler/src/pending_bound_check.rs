@@ -12,22 +12,22 @@ use reify_ir::{CompiledExpr, TypeParam};
 /// A deferred bound check to be executed after all structures are compiled.
 /// This ensures forward references are resolved correctly.
 ///
-/// Two distinct paths produce pending bound checks:
-/// - **SubComponent**: a `sub x = Foo<Bar>()` instantiation where type_params
-///   are not yet known (resolved from the template registry in the post-pass).
-/// - **TraitConformance**: a `structure def X : Trait<Arg>` declaration where
-///   type_params are already known from the compiled trait definition.
+/// Producers queue into `CompilationCtx::pending_bound_checks` while compiling
+/// declarations; `phase_pending_bound_checks` drains the queue once every
+/// template is in the registry. Each variant documents its own producer.
 pub(crate) enum PendingBoundCheck {
-    /// Deferred check for a sub-component instantiation of a generic structure.
-    /// The type_params are resolved from the template registry during the
-    /// post-compilation pass, since the target structure may not yet be compiled.
+    /// Deferred check for a sub-component instantiation of a generic structure,
+    /// `sub x = Foo<Bar>()`. The type_params are resolved from the template
+    /// registry during the post-compilation pass, since the target structure may
+    /// not yet be compiled.
     SubComponent {
         type_args: Vec<Type>,
         target_name: String,
         span: SourceSpan,
     },
-    /// Deferred check for trait conformance with type arguments.
-    /// The type_params are known at construction time from the compiled trait.
+    /// Deferred check for trait conformance with type arguments,
+    /// `structure def X : Trait<Arg>`. The type_params are known at
+    /// construction time from the compiled trait.
     TraitConformance {
         type_params: Vec<TypeParam>,
         type_args: Vec<Type>,
@@ -69,7 +69,9 @@ pub(crate) enum PendingBoundCheck {
     /// Deferred full per-argument constructor check, field NAME then field
     /// TYPE (`conformance::arg_conformance::check_ctor_named_arg`), for a
     /// construction surface whose argument names nothing else validates:
-    /// today the `connect` connector block, `connect a -> b : T { field = v }`.
+    /// today the `connect` connector block, `connect a -> b : T { field = v }`,
+    /// queued by `connect::compile_connection` and, for a `forall` over a
+    /// deferred-count collection, by `forall_elaborate`'s capture.
     /// The sub `= T(...)` form still queues `TraitArgConformance`; its
     /// unknown-name gap is #6946.
     CtorNamedArg {
@@ -77,5 +79,18 @@ pub(crate) enum PendingBoundCheck {
         arg_name: String,
         compiled_arg: CompiledExpr,
         span: SourceSpan,
+        /// The span of the `forall` declaration whose per-element elaboration
+        /// queued this check, or `None` when the check is queued once (a
+        /// plain `connect`, or the deferred-count capture).
+        ///
+        /// This is the drain's dedup window. A resolved `forall` queues one
+        /// copy per element, outside its `ForallDiagnosticSink`, so the drain
+        /// keeps a diagnostic only if no check sharing the same `Some` span
+        /// already reported an equal one: task 7195's invariant, one `forall`
+        /// declaration reports each distinct diagnostic once, over the same
+        /// one-declaration window the sink uses. A `None` check is never
+        /// merged, so distinct statements always report, whatever their
+        /// diagnostics' labels say.
+        forall_decl: Option<SourceSpan>,
     },
 }

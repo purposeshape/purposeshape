@@ -195,6 +195,10 @@ pub(crate) struct ConnectInput<'a> {
     pub(crate) params: &'a [(String, reify_ast::Expr)],
     pub(crate) port_mappings: &'a [(String, String)],
     pub(crate) span: SourceSpan,
+    /// The enclosing `forall` declaration's span when this connection is one
+    /// element of a resolved `forall` elaboration, else `None`. Carried onto
+    /// each queued `PendingBoundCheck::CtorNamedArg` as its dedup window.
+    pub(crate) forall_decl: Option<SourceSpan>,
 }
 
 /// Resolve a connect endpoint to the DECLARED direction of the port it names.
@@ -836,6 +840,7 @@ pub(crate) fn compile_connection(
                     arg_name: name.clone(),
                     compiled_arg: compiled.clone(),
                     span: expr.span,
+                    forall_decl: input.forall_decl,
                 });
             compiled_args.push((name.clone(), compiled));
         }

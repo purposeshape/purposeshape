@@ -937,14 +937,11 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
     // Rebuild the trait registry (same composition as phase_entities).
     let trait_registry = build_trait_registry(&ctx.trait_defs, prelude);
 
-    // Indices in `ctx.diagnostics` of the diagnostics kept from `CtorNamedArg`
-    // checks in this drain (the vector only grows here, so they stay valid).
-    // A `forall` connect queues one check per element with the same entry
-    // spans, outside its `ForallDiagnosticSink`; merging through the sink's own
-    // equality restores task 7195's invariant that one `forall` declaration
-    // reports each distinct diagnostic once. Distinct `connect` statements
-    // carry distinct spans, so only those per-element copies ever collapse.
-    let mut ctor_named_arg_kept: Vec<usize> = Vec::new();
+    // `(forall declaration span, index in ctx.diagnostics)` of each diagnostic
+    // kept from a `CtorNamedArg` check queued by a resolved `forall`'s
+    // per-element elaboration (the vector only grows here, so the indices stay
+    // valid). The window is the check's own `forall_decl`; see that field.
+    let mut ctor_named_arg_kept: Vec<(SourceSpan, usize)> = Vec::new();
     let pending_bound_checks = std::mem::take(&mut ctx.pending_bound_checks);
     for check in pending_bound_checks {
         match check {
@@ -1027,6 +1024,7 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
                 arg_name,
                 compiled_arg,
                 span,
+                forall_decl,
             } => {
                 let mut emitted = Vec::new();
                 check_ctor_named_arg(
@@ -1041,12 +1039,17 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
                     },
                     &mut emitted,
                 );
+                let Some(window) = forall_decl else {
+                    ctx.diagnostics.extend(emitted);
+                    continue;
+                };
                 for diag in emitted {
-                    let already_reported = ctor_named_arg_kept
-                        .iter()
-                        .any(|&kept| same_diagnostic(&ctx.diagnostics[kept], &diag));
+                    let already_reported =
+                        ctor_named_arg_kept.iter().any(|&(kept_window, kept)| {
+                            kept_window == window && same_diagnostic(&ctx.diagnostics[kept], &diag)
+                        });
                     if !already_reported {
-                        ctor_named_arg_kept.push(ctx.diagnostics.len());
+                        ctor_named_arg_kept.push((window, ctx.diagnostics.len()));
                         ctx.diagnostics.push(diag);
                     }
                 }

@@ -84,7 +84,7 @@ use crate::connect::{
 };
 use crate::diagnostics::same_diagnostic;
 use crate::entity::expand_constraint_inst;
-use crate::expr::compile_expr;
+use crate::expr::{compile_expr, extract_auto_free};
 use crate::guards::compile_per_decl_constraint_guard;
 use crate::pending_bound_check::PendingBoundCheck;
 use crate::port_path::{Endpoint, PortPath};
@@ -760,6 +760,7 @@ pub(crate) fn elaborate_forall_connect(
                         cd,
                         sub_name,
                         count_cell,
+                        pending_bound_checks,
                         diagnostics,
                     ));
                 }
@@ -825,6 +826,9 @@ pub(crate) fn elaborate_forall_connect(
                             // forall site and the element index travels in the
                             // synthetic compatibility constraint label.
                             span: decl.span,
+                            // Every element queues the same connector-block
+                            // checks; the drain merges them per declaration.
+                            forall_decl: Some(decl.span),
                         },
                         element_diagnostics,
                         &mut acc,
@@ -911,6 +915,7 @@ pub(crate) fn elaborate_forall_connect(
                                 params: &[],
                                 port_mappings: &[],
                                 span: decl.span,
+                                forall_decl: Some(decl.span),
                             },
                             element_diagnostics,
                             &mut acc,
@@ -928,12 +933,19 @@ pub(crate) fn elaborate_forall_connect(
 /// refuse the connect, as they refuse it in `compile_connection`. What the
 /// capture keeps from `compile_connection`, and what it drops, is listed on
 /// `CompiledForallBody::Connect`.
+///
+/// Each non-`auto` connector-block entry is queued for the same deferred
+/// constructor check `compile_connection` queues
+/// (`PendingBoundCheck::CtorNamedArg`), once, against the compile-time
+/// placeholder element: the runtime drops these params, but a misspelled or
+/// wrong-dimension entry is still the author's error (spec §4.9).
 fn capture_deferred_connect(
     ctx: &ConnectContext,
     decl: &reify_ast::ForallConnectDecl,
     cd: &reify_ast::ConnectDecl,
     sub_name: String,
     count_cell: ValueCellId,
+    pending_bound_checks: &mut Vec<PendingBoundCheck>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<CompiledForallTemplate> {
     // Parse each endpoint as written, before any substitution, so the bound
@@ -1022,21 +1034,31 @@ fn capture_deferred_connect(
     };
     let mut bindings: HashMap<String, reify_ast::Expr> = HashMap::new();
     bindings.insert(decl.variable.clone(), placeholder);
-    let params_substituted: Vec<(String, CompiledExpr)> = cd
-        .params
-        .iter()
-        .map(|(n, e)| {
-            let substituted = substitute_expr(e, &bindings);
-            let compiled = compile_expr(
-                &substituted,
-                ctx.scope,
-                ctx.enum_defs,
-                ctx.functions,
-                diagnostics,
-            );
-            (n.clone(), compiled)
-        })
-        .collect();
+    let mut params_substituted: Vec<(String, CompiledExpr)> = Vec::new();
+    for (n, e) in &cd.params {
+        let substituted = substitute_expr(e, &bindings);
+        let compiled = compile_expr(
+            &substituted,
+            ctx.scope,
+            ctx.enum_defs,
+            ctx.functions,
+            diagnostics,
+        );
+        // An `auto` entry is no ctor argument and is never queued, as in
+        // `compile_connection`.
+        if let Some(conn_type) = cd.connector_type.as_deref()
+            && extract_auto_free(e).is_none()
+        {
+            pending_bound_checks.push(PendingBoundCheck::CtorNamedArg {
+                target_name: conn_type.to_string(),
+                arg_name: n.clone(),
+                compiled_arg: compiled.clone(),
+                span: e.span,
+                forall_decl: None,
+            });
+        }
+        params_substituted.push((n.clone(), compiled));
+    }
 
     Some(CompiledForallTemplate {
         variable: decl.variable.clone(),
