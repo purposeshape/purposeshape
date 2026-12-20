@@ -26,7 +26,7 @@ use std::sync::Arc;
 use reify_core::{PathName, PathStep};
 use reify_eval_core::{Cx, Ref, Step};
 
-use crate::affect::{Input, ProblemRelation, Reach};
+use crate::affect::{Input, InputAffects, ProblemRelation, Reach};
 use crate::cause::Class;
 use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
 use crate::core_seam::{self, Fate, Read};
@@ -116,7 +116,12 @@ impl OwnProblem {
     /// The inputs given to the group of `unknowns` (decision D6;
     /// specification Part 5 point 11, per group): each input of the
     /// relation that reaches a constraint, or an instance below, that an
-    /// unknown of the group reaches; in the relation's order.
+    /// unknown of the group reaches; and each name of the braces' writer
+    /// that a braces constraint counting for no unknown of the problem
+    /// reads, since whether an unknown reaches that name through the
+    /// writer's cells is the writer's, which the problem cannot tell, and
+    /// where the source cannot tell, it counts (specification 1,
+    /// "Counts"); in the relation's order.
     // G-allow: reify-eval-solve's before_first_trial reads what a group is given by it (ε₂ #11840)
     pub fn inputs_given_to(&self, unknowns: &[UnknownName]) -> Vec<Input> {
         let reaches: Vec<&Reach> = unknowns
@@ -137,11 +142,23 @@ impl OwnProblem {
                     })
             })
         };
+        let counted_by_none = |constraint: &ConstraintName| {
+            !self
+                .0
+                .relation
+                .unknowns
+                .iter()
+                .any(|unknown| unknown.reach.constraints.contains(constraint))
+        };
+        let read_by_a_constraint_of_no_unknown = |given: &&InputAffects| {
+            matches!(given.input, Input::Writer(_))
+                && given.reach.constraints.iter().any(counted_by_none)
+        };
         self.0
             .relation
             .inputs
             .iter()
-            .filter(|given| shares(&given.reach))
+            .filter(|given| shares(&given.reach) || read_by_a_constraint_of_no_unknown(given))
             .map(|given| given.input.clone())
             .collect()
     }
@@ -659,6 +676,32 @@ mod tests {
             own.inputs_given_to(&y),
             [Input::Parameter(name("note")), Input::Writer(name("s"))]
         );
+    }
+
+    /// A name of the braces' writer that a braces constraint counting for
+    /// no unknown of the problem reads is given to every group: whether an
+    /// unknown reaches it through the writer's own cells is the writer's,
+    /// which the problem cannot tell, and where the source cannot tell, it
+    /// counts (specification 1, "Counts"; solve-braces/writer-flange-read-
+    /// by-braces-constraint-is-cycle).
+    #[test]
+    fn a_writer_name_a_braces_constraint_of_no_unknown_reads_is_given_to_every_group() {
+        let definitions = compiled(
+            "structure def Flange { param d : Length   constraint d >= 5mm }\n\
+             structure def Motor { param shaft_d : Length = auto   constraint shaft_d >= 4mm   \
+             constraint shaft_d <= 4mm   param mount : Flange   let w : Length = auto   \
+             constraint w == 1mm }\n\
+             structure def Rig { let f = Flange(d: self.m.shaft_d)   \
+             sub m : Motor { mount = f   constraint f.d >= 5mm } }\n",
+        );
+        let own = written_problem(&definitions, "Motor", "Rig", "m");
+        for member in ["shaft_d", "w"] {
+            let group = [unknown_named(&own, member)];
+            assert!(
+                own.inputs_given_to(&group).contains(&Input::Writer(name("f"))),
+                "{member}'s group is given `f`"
+            );
+        }
     }
 
     /// A link whose guard no unknown of the group can affect is read
