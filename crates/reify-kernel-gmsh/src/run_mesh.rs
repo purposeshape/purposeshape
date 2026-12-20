@@ -11,19 +11,19 @@
 //! live in [`crate::discrete_model`].
 
 use std::collections::{BTreeMap, HashMap};
-use std::f64::consts::PI;
+use std::f64::consts::{PI, SQRT_2};
 use std::fmt;
 use std::marker::PhantomData;
 
 use reify_ir::{
-    ElementOrderTag, GeometryError, IdentityBuildError, MeshIdentity, MeshStage, TessellatedBody,
-    VolumeConnectivity, VolumeMesh,
+    ElementOrderTag, GeometryError, IdentityBuildError, Mesh, MeshIdentity, MeshStage,
+    TessellatedBody, VolumeConnectivity, VolumeMesh,
 };
 
 use crate::auto_size::{AutoSizeConfig, auto_mesh_size_from_features};
 use crate::discrete_model::{self, OrdinalMap};
 use crate::ffi;
-use crate::fill_metrics::{TetFillReport, tet_fill_report};
+use crate::fill_metrics::{TetFillReport, enclosed_volume_of_surface, tet_fill_report};
 use crate::init::{self, GmshGuard};
 use crate::log_capture::LogCapture;
 use crate::meshable_region;
@@ -115,7 +115,7 @@ pub fn run_mesh_topological(
     body: &TessellatedBody,
     size: SizeSpec,
     order: ElementOrderTag,
-    _budget: u64,
+    budget: u64,
 ) -> Result<(VolumeMesh, MeshIdentity, MeshDiagnostics), GmshMeshError> {
     check_input(body)?;
     let h = resolve_size(body, size)?;
@@ -153,7 +153,13 @@ pub fn run_mesh_topological(
     // The recovery wrapper annotates its own failures; annotating them again
     // would repeat the captured lines.
     init::mesh_generate_with_recovery(&guard, 2).map_err(|e| unannotated(MeshStage::Surface, e))?;
-    let estimated_tets = 0;
+    let estimated_tets = estimate_tets(body).map_err(at(MeshStage::Surface))?;
+    if estimated_tets > budget {
+        return Err(GmshMeshError::BudgetExceeded {
+            estimated: estimated_tets,
+            budget,
+        });
+    }
     ffi::option_set_number("Mesh.ElementOrder", f64::from(order.polynomial_degree()))
         .map_err(at(MeshStage::Volume))?;
     init::mesh_generate_with_recovery(&guard, 3).map_err(|e| unannotated(MeshStage::Volume, e))?;
@@ -221,6 +227,79 @@ fn resolve_size(body: &TessellatedBody, size: SizeSpec) -> Result<f64, GmshMeshE
         Ok(h)
     } else {
         Err(GmshMeshError::InvalidSize { h })
+    }
+}
+
+/// The element budget's estimate (C10), read from the surface `generate(2)`
+/// just made: the count of regular tetrahedra of edge `h_surf` that fill
+/// `V`, `ceil(V / (h_surf³ / (6·√2)))`, where `V` is the volume the surface
+/// encloses and `h_surf` its mean triangle edge length. The real surface's
+/// edge length carries any local refinement a nominal `h` would miss.
+///
+/// An estimate, not a bound: gmsh's tetrahedra are neither regular nor all
+/// of that edge. `V` falls back to the body mesh's enclosed volume when the
+/// generated surface's cannot be computed, and the estimate is 0 (the
+/// budget cannot bind) when neither can.
+fn estimate_tets(body: &TessellatedBody) -> Result<u64, GeometryError> {
+    let (_, triangle_nodes) = ffi::get_elements_by_type(discrete_model::TRIANGLE_ELEMENT)?;
+    let (node_tags, coords) = ffi::get_nodes_all()?;
+    let index_of: HashMap<u64, u32> = node_tags
+        .iter()
+        .enumerate()
+        .map(|(index, &tag)| (tag, index as u32))
+        .collect();
+    let indices = triangle_nodes
+        .iter()
+        .map(|tag| {
+            index_of.get(tag).copied().ok_or_else(|| {
+                GeometryError::OperationFailed(format!(
+                    "{ENTRY_POINT}: a surface triangle references unknown node tag {tag}"
+                ))
+            })
+        })
+        .collect::<Result<Vec<u32>, _>>()?;
+    let surface = Mesh {
+        vertices: coords.iter().map(|&c| c as f32).collect(),
+        indices,
+        normals: None,
+    };
+    Ok(regular_tet_estimate(&surface, &body.mesh))
+}
+
+fn regular_tet_estimate(surface: &Mesh, fallback: &Mesh) -> u64 {
+    let volume = enclosed_volume_of_surface(surface)
+        .or_else(|| enclosed_volume_of_surface(fallback))
+        .map_or(0.0, f64::abs);
+    let edge = mean_edge_length(surface);
+    if !(volume > 0.0 && edge > 0.0) {
+        return 0;
+    }
+    let regular_tet = edge.powi(3) / (6.0 * SQRT_2);
+    // `as` saturates a float beyond u64::MAX.
+    (volume / regular_tet).ceil() as u64
+}
+
+/// The mean length of `mesh`'s triangle edges, each triangle's three counted
+/// once; 0 for a mesh with no triangle.
+fn mean_edge_length(mesh: &Mesh) -> f64 {
+    let point = |node: u32| {
+        let start = node as usize * 3;
+        let p = &mesh.vertices[start..start + 3];
+        [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]
+    };
+    let mut total = 0.0;
+    let mut count = 0usize;
+    for triangle in mesh.indices.chunks_exact(3) {
+        for k in 0..3 {
+            let (a, b) = (point(triangle[k]), point(triangle[(k + 1) % 3]));
+            total += ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+            count += 1;
+        }
+    }
+    if count == 0 {
+        0.0
+    } else {
+        total / count as f64
     }
 }
 
