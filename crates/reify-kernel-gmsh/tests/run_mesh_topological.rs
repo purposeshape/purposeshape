@@ -11,10 +11,14 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, MutexGuard};
 
-use reify_ir::{ElementOrderTag, EntityRef, MeshStage, TessellatedBody, VolumeMesh};
+use reify_ir::{
+    ElementOrderTag, EntityRef, IdentityBuildError, MeshStage, TessellatedBody, VolumeMesh,
+};
 use reify_kernel_gmsh::auto_size::{AutoSizeConfig, auto_mesh_size_from_features};
 use reify_kernel_gmsh::option_scope::{GMSH_SIZE_OPTION_DEFAULTS, SEQUENCE_OPTION_RESTING_VALUES};
-use reify_kernel_gmsh::run_mesh::run_mesh_topological_omitting_volume;
+use reify_kernel_gmsh::run_mesh::{
+    run_mesh_topological_merging_surfaces, run_mesh_topological_omitting_volume,
+};
 use reify_kernel_gmsh::{GmshMeshError, SizeSpec, ffi, init, run_mesh_topological};
 use reify_test_support::mesh_fixtures::tessellated_box_body;
 
@@ -239,11 +243,19 @@ fn a_body_over_the_budget_answers_budget_exceeded() {
 
 /// Runs one request through each exit of the sequence on the unit box, in a
 /// fixed order, checks each outcome, and calls `after_each` with its label
-/// once the request has returned. Exits: success at P2 then at P1 (the P1
-/// result is 4-node tets though the P2 request ran first), the budget
-/// refusal, the no-volume `EmptyResult`, `InvalidSize` for 0, -1 and NaN, and
-/// `TopologyInvalid` for a body whose last face's triangles name a face
-/// ordinal no edge lists.
+/// once the request has returned.
+///
+/// These exits enter the option scope and the model guard, so they are what
+/// the guards are tested against: success at P2 then at P1 (the P1 result is
+/// 4-node tets though the P2 request ran first), the budget refusal, the
+/// no-volume `EmptyResult`, and the `TopologyInvalid` the ordinal map answers
+/// after the model is built (the merged-surfaces hook).
+///
+/// The last two are refused before the lock, so they never enter either
+/// guard and test neither; they run only to show that a refusal before gmsh
+/// leaves nothing behind either: `InvalidSize` for 0, -1 and NaN, and
+/// `TopologyInvalid(Input(..))` for a body whose last face's triangles name a
+/// face ordinal no edge lists.
 fn run_every_exit(mut after_each: impl FnMut(&str)) {
     let body = tessellated_box_body(1.0, 1.0, 1.0);
     let uniform = SizeSpec::Uniform { h: 0.25 };
@@ -273,6 +285,18 @@ fn run_every_exit(mut after_each: impl FnMut(&str)) {
     );
     after_each("empty result");
 
+    let merged =
+        run_mesh_topological_merging_surfaces(&body, uniform, ElementOrderTag::P1, u64::MAX);
+    assert!(
+        matches!(
+            &merged,
+            Err(GmshMeshError::TopologyInvalid(IdentityBuildError::SurfaceSpansFaces { faces }))
+                if faces.len() > 1
+        ),
+        "{merged:?}"
+    );
+    after_each("surface spanning faces, inside the guards");
+
     for h in [0.0, -1.0, f64::NAN] {
         let refused = run_mesh_topological(
             &body,
@@ -284,7 +308,7 @@ fn run_every_exit(mut after_each: impl FnMut(&str)) {
             matches!(refused, Err(GmshMeshError::InvalidSize { h: got }) if got.to_bits() == h.to_bits()),
             "h = {h}: {refused:?}"
         );
-        after_each("invalid size");
+        after_each("invalid size, refused before the lock");
     }
 
     let mut relabelled = body.clone();
@@ -295,10 +319,13 @@ fn run_every_exit(mut after_each: impl FnMut(&str)) {
     }
     let invalid = run_mesh_topological(&relabelled, uniform, ElementOrderTag::P1, u64::MAX);
     assert!(
-        matches!(invalid, Err(GmshMeshError::TopologyInvalid(_))),
+        matches!(
+            invalid,
+            Err(GmshMeshError::TopologyInvalid(IdentityBuildError::Input(_)))
+        ),
         "{invalid:?}"
     );
-    after_each("topology invalid");
+    after_each("input topology invalid, refused before the lock");
 }
 
 /// Every scoped option's value, in table order.

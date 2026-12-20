@@ -18,9 +18,11 @@ build = "build.rs"
 # `reify-mesh-morph` here would form a Cargo cycle through
 # `reify-mesh-morph` → `reify-eval` → `reify-solver-elastic` → this crate.
 mesh-morph = []
-# Test-only: compiles `run_mesh::run_mesh_topological_omitting_volume`, the
-# hook that drives the topological sequence's `EmptyResult` exit. Enabled
-# only by the self dev-dependency below; production never enables it.
+# Test-only: compiles run_mesh's hooks, `run_mesh_topological_omitting_volume`
+# (the topological sequence's `EmptyResult` exit) and
+# `run_mesh_topological_merging_surfaces` (a `TopologyInvalid` raised inside
+# its guards, after the model is built). Enabled only by the self
+# dev-dependency below; production never enables it.
 test-hooks = []
 
 [dependencies]

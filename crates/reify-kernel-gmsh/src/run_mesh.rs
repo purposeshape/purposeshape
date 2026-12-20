@@ -21,7 +21,7 @@ use reify_ir::{
 };
 
 use crate::auto_size::{AutoSizeConfig, auto_mesh_size_from_features};
-use crate::discrete_model::{self, OrdinalMap};
+use crate::discrete_model::{self, ClassifiedModel, OrdinalMap};
 use crate::element_codes;
 use crate::ffi;
 use crate::fill_metrics::{TetFillReport, enclosed_volume_of_surface, tet_fill_report};
@@ -137,6 +137,23 @@ pub fn run_mesh_topological_omitting_volume(
     run_sequence(body, size, order, budget, Hook::OmitVolume)
 }
 
+/// [`run_mesh_topological`] with every classified surface's triangles merged
+/// into the first before the ordinal map reads them, as a classification
+/// that joined faces would. The map then answers
+/// `TopologyInvalid(SurfaceSpansFaces)` inside the option scope and the
+/// model guard, after the model is built: a failure exit no input check can
+/// reach. Test-only, like [`run_mesh_topological_omitting_volume`].
+#[cfg(feature = "test-hooks")]
+// G-allow: test-hooks probe (feature = "test-hooks"); called only by integration tests, absent from production builds
+pub fn run_mesh_topological_merging_surfaces(
+    body: &TessellatedBody,
+    size: SizeSpec,
+    order: ElementOrderTag,
+    budget: u64,
+) -> Result<(VolumeMesh, MeshIdentity, MeshDiagnostics), GmshMeshError> {
+    run_sequence(body, size, order, budget, Hook::MergeSurfaces)
+}
+
 /// A test-only variation of the sequence; production runs `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Hook {
@@ -144,6 +161,9 @@ enum Hook {
     /// Builds no volume, neither the input's nor the replacement.
     #[cfg(feature = "test-hooks")]
     OmitVolume,
+    /// Merges every classified surface's triangles into the first.
+    #[cfg(feature = "test-hooks")]
+    MergeSurfaces,
 }
 
 impl Hook {
@@ -152,7 +172,28 @@ impl Hook {
             Self::None => false,
             #[cfg(feature = "test-hooks")]
             Self::OmitVolume => true,
+            #[cfg(feature = "test-hooks")]
+            Self::MergeSurfaces => false,
         }
+    }
+
+    /// The classified model the ordinal map reads: gmsh's own, or under
+    /// `MergeSurfaces`, the first surface given every surface's triangles.
+    fn classified(self, model: ClassifiedModel) -> ClassifiedModel {
+        #[cfg(feature = "test-hooks")]
+        if self == Self::MergeSurfaces {
+            let mut model = model;
+            let every_triangle = model
+                .surfaces
+                .iter()
+                .flat_map(|surface| surface.triangle_tags.iter().copied())
+                .collect();
+            if let Some(first) = model.surfaces.first_mut() {
+                first.triangle_tags = every_triangle;
+            }
+            return model;
+        }
+        model
     }
 }
 
@@ -197,8 +238,9 @@ fn run_sequence(
     if !hook.omits_volume() {
         add_volume_if_none_survived().map_err(at(MeshStage::Geometry))?;
     }
-    let classified =
-        discrete_model::read_classified_model(&guard).map_err(at(MeshStage::Geometry))?;
+    let classified = hook.classified(
+        discrete_model::read_classified_model(&guard).map_err(at(MeshStage::Geometry))?,
+    );
     let map = discrete_model::map_ordinals(&classified, &body.topology)?;
 
     // The recovery wrapper annotates its own failures; annotating them again
