@@ -4927,6 +4927,7 @@ dependencies = [
  "reify-ir",
  "reify-test-support",
  "serde",
+ "tempfile",
  "workspace-feature-union",
 ]
 
