@@ -1645,7 +1645,7 @@ main_tip_sweep_enabled: false
 
 # Narrow merge gate (dark_factory:11763): reify's adoption record is docs/notes/narrow-merge-gate.md.
 narrow_merge_gate:
-  enabled: false
+  enabled: true
   docs_paths: ["*.md", "docs/**/*.md"]
   global_commands:
     docs:
