@@ -577,9 +577,12 @@ fn k7_models() -> Vec<K7Model> {
 /// no body of a kind of the instance crate that answering the unknowns
 /// ran: the final state finds what the trials left, so only a kind no
 /// trial ran (the summary's) runs. As a control, the verdicts did run
-/// while solving. In these models each part's accepting trial already
-/// supposes what the final state holds for every node a counting verdict
-/// reads, so the scenario holds by that trial as well as by the last one.
+/// while solving, and each unknown is decided: one the solve left
+/// undecided answers an undefined value, under which the final state's
+/// verdicts differ from every trial's. In these models each part's
+/// accepting trial already supposes what the final state holds for every
+/// node a counting verdict reads, so the scenario holds by that trial as
+/// well as by the last one.
 #[test]
 fn scenario_k7() {
     for K7Model {
@@ -603,8 +606,8 @@ fn scenario_k7() {
         for unknown in &unknowns {
             let answer = host.answer(&loaded, &path(unknown));
             assert!(
-                matches!(&answer, Ok(HostAnswer::Value(_))),
-                "`{unknown}` has a value: {answer:?}"
+                matches!(&answer, Ok(HostAnswer::Value(value)) if !value.is_undef()),
+                "`{unknown}` is decided, a defined value: {answer:?}"
             );
         }
         let solving = host.body_runs().since(&start);
