@@ -7,10 +7,10 @@
 
 use reify_eval_core::{
     Budget, Builder, Core, Cx, Declaration, Event, Fingerprint, Hash128, Input, InputKey, Kind,
-    KindId, Outcome, OutsideFailure, Path, Produced, Ref, Request, Snapshot, Store, Turn,
+    KindId, Outcome, OutsideFailure, Path, Previous, Produced, Ref, Request, Snapshot, Store, Turn,
 };
 
-use crate::toy::{self, Contented, ToyKernel, Watch};
+use crate::toy::{self, Contented, GateKeeper, ToyKernel, Watch};
 use crate::warm;
 
 /// `top { x = cell[a], y = cell[x, b] }`, a = `a`, b = 10.
@@ -87,7 +87,22 @@ impl Host {
 
     fn on(builder: Builder, inputs: Vec<(InputKey, Input)>) -> Self {
         let watch = Watch::default();
-        let mut core = toy::ungated(builder.on_store(Store::default()), &watch);
+        let core = toy::ungated(builder.on_store(Store::default()), &watch);
+        Self::holding(core, watch, inputs)
+    }
+
+    /// As `with_kind`, its toy kernel holding each section that passes
+    /// the gate until the keeper lets it through.
+    fn gated_with_kind<K: Kind>(inputs: Vec<(InputKey, Input)>) -> (Self, GateKeeper) {
+        let builder = toy::with_every_kind().kind::<K>();
+        let builder = builder.expect("the kind's id is its own").debug_mode();
+        let watch = Watch::default();
+        let (core, keeper) = toy::gated(builder.on_store(Store::default()), &watch);
+        (Self::holding(core, watch, inputs), keeper)
+    }
+
+    /// A host of `core` holding the snapshot of `inputs` it makes.
+    fn holding(mut core: Core, watch: Watch, inputs: Vec<(InputKey, Input)>) -> Self {
         let first = core.snapshot(inputs);
         Self {
             core,
@@ -689,4 +704,128 @@ fn which_stored_results_share_a_value_s_allocation_is_in_the_fingerprint() {
     let (shared, apart) = (passed_through(false), passed_through(true));
     assert_ne!(described(&shared), described(&apart));
     assert_eq!(shared.core.store_size() + 1, apart.core.store_size());
+}
+
+/// Reads the i64 bound at "n", a constant, which names no place, so that
+/// its run notes nothing of what changed since last time (`cx.changed`);
+/// under 2 it answers n. From 2 up it takes a section on the toy kernel,
+/// held at the gate where the kernel is gated, and only once the section's
+/// product is in asks what it was handed from last time: it answers ten
+/// times n, plus last time's answer where it was handed one.
+struct Handed;
+
+impl Kind for Handed {
+    type Out = i64;
+    const ID: KindId = KindId("fingerprint.handed");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let n = match toy::read_int(cx, "n").await {
+            Ok(Some(n)) => n,
+            other => return toy::produced_int(other),
+        };
+        if n < 2 {
+            return Produced::Deterministic(Outcome::of(n));
+        }
+        let n = cx
+            .exclusive(move |kernel: &mut ToyKernel, _| {
+                kernel.pass_gate();
+                n
+            })
+            .await;
+        let last = match cx.previous::<i64, ()>() {
+            Some(Previous {
+                outcome: Outcome::Value(last),
+                ..
+            }) => *last,
+            _ => 0,
+        };
+        Produced::Deterministic(Outcome::of(10 * n + last))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// `top { p = handed[n] }`, the constant n = `n`.
+fn handing(n: i64) -> Vec<(InputKey, Input)> {
+    let p = Declaration::new(Handed::ID).bind("n", toy::constant(n));
+    toy::root_scope("top", toy::members([("p", p)])).into()
+}
+
+/// On `handing(1)` and a second snapshot with n = 2: the scope answered
+/// on the second; then, in the order `answered_first` says, [p] answered
+/// on the first, its request ended, and a request for [p] on the second
+/// given a turn, which starts p's run there and leaves it on its section,
+/// held at the gate. That run was handed p's answer on the first where
+/// that came first, and nothing where it came after. Both histories file
+/// the same answers in the same order, reach them in the same order, end
+/// with 1 the last answer at p and with the request on the second the one
+/// live.
+fn handed_on_the_second(answered_first: bool) -> (Host, GateKeeper, Request) {
+    let (mut host, keeper) = Host::gated_with_kind::<Handed>(handing(1));
+    let second = host.core.snapshot(handing(2));
+    let p = toy::below("top", &["p"]);
+    let top = toy::at("top");
+    let scope = host
+        .core
+        .evaluate(&second, toy::demand([&top]), Budget::unlimited());
+    host.run();
+    host.core.end(scope);
+    let answer_on_the_first = |host: &mut Host| {
+        let request = host.open(&[&p], Budget::unlimited());
+        host.core.turn();
+        host.core.end(request);
+        host.core.turn();
+        host.core.take_events();
+        let last = host.core.last_final(&p).map(|last| last.downcast::<i64>());
+        assert_eq!(last, Some(Outcome::of(1)));
+    };
+    let start_on_the_second = |host: &mut Host| {
+        let request = host
+            .core
+            .evaluate(&second, toy::demand([&p]), Budget::unlimited());
+        assert_eq!(host.core.turn(), Turn::SectionsRunning(1));
+        host.core.take_events();
+        request
+    };
+    let on_the_second = if answered_first {
+        answer_on_the_first(&mut host);
+        start_on_the_second(&mut host)
+    } else {
+        let request = start_on_the_second(&mut host);
+        answer_on_the_first(&mut host);
+        request
+    };
+    keeper.entered();
+    host.edited.push(second);
+    (host, keeper, on_the_second)
+}
+
+/// What a run was handed from last time decides what a body that asks for
+/// it after it started does. No walk shows it: no toy kind of a walk asks
+/// (`cx.previous`, `cx.changed`) or returns what it was given, and each
+/// session of a walk is judged against the walk's reference meaning
+/// (`merging::played`), which a kind that answers from what it was handed
+/// would fail. Here the two runs of p on the second snapshot differ in
+/// what they were handed alone, and each answers from it once its section
+/// is let through.
+#[test]
+fn what_a_run_was_handed_from_last_time_is_in_the_fingerprint() {
+    let (mut handed, handed_keeper, _handed) = handed_on_the_second(true);
+    let (mut cold, cold_keeper, _cold) = handed_on_the_second(false);
+    assert_ne!(described(&handed), described(&cold));
+    let p = toy::below("top", &["p"]);
+    let mut answered = Vec::new();
+    for (host, keeper) in [(&mut handed, &handed_keeper), (&mut cold, &cold_keeper)] {
+        keeper.open();
+        host.run();
+        answered.push(host.core.last_final(&p).map(|last| last.downcast::<i64>()));
+    }
+    assert_eq!(answered, [Some(Outcome::of(21)), Some(Outcome::of(20))]);
 }
