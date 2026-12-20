@@ -11,7 +11,8 @@ use reify_ir::{DeterminacyState, ErrorRef, Satisfaction, Value};
 use tower_lsp::lsp_types::{DiagnosticSeverity, Range, Url};
 
 use crate::analysis::{CompiledDocument, DocumentInput, EngineMode, analyse};
-use crate::diagnostics::{EvalState, compute_diagnostics_with_state, freshness_diagnostics};
+use crate::diagnostics::freshness::freshness_diagnostics;
+use crate::diagnostics::{EvalState, compute_diagnostics_with_state};
 use crate::lsp_diagnostic::LspDiagnosticCode;
 use crate::test_fixtures::test_uri;
 
@@ -136,8 +137,8 @@ const FRESHNESS_SRC: &str = "structure G {
     }
 }";
 
-/// Drives the private `freshness_diagnostics` directly, as its siblings in
-/// `diagnostics/tests.rs` do: no public route puts a cell in Failed or
+/// Drives `freshness::freshness_diagnostics` directly, as its own tests in
+/// `diagnostics/freshness.rs` do: no public route puts a cell in Failed or
 /// Pending. `Engine::eval` records no cache entry for a guarded `let`, so
 /// the states are seeded through the test-instrumentation cache seam.
 #[test]

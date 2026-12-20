@@ -2,16 +2,19 @@ use std::collections::HashMap;
 
 use reify_compiler::cfg::CfgSet;
 use reify_core::{ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, VersionId};
-use reify_ir::{Freshness, Satisfaction};
+use reify_ir::Satisfaction;
 use tower_lsp::lsp_types::{self, Url};
 
 use crate::analysis::{Analysis, CompiledDocument, EngineMode};
 use crate::convert;
 use crate::document::DocumentState;
-use crate::lsp_diagnostic::{LspDiagnosticCode, lsp_diagnostic};
+use crate::lsp_diagnostic::lsp_diagnostic;
 
 /// The `fea-not-evaluated` constraint hint the pipeline appends to its diagnostics.
 mod fea_hint;
+
+/// The Pending/Failed freshness diagnostics stage.
+mod freshness;
 
 /// The eval/check-pass containment guard: the LSP's reporting of
 /// [`reify_eval::first_unrepresentable_cell`]'s eval-readiness answer.
@@ -320,7 +323,7 @@ pub fn compute_document_diagnostics(
         &check_result,
         source,
     ));
-    diagnostics.extend(freshness_diagnostics(
+    diagnostics.extend(freshness::freshness_diagnostics(
         &state.engine,
         &document,
         &check_result.values,
@@ -586,7 +589,7 @@ fn check_diagnostics(
 /// that take the `content_unchanged` warm path of [`eval_stage`].
 ///
 /// Matched by CODE, not by message substring, per this crate's
-/// [`LspDiagnosticCode`] precedent: a copy-edit to the engine's
+/// [`LspDiagnosticCode`](crate::lsp_diagnostic::LspDiagnosticCode) precedent: a copy-edit to the engine's
 /// wording must never silently re-open the leak. Its presence on the engine
 /// side is locked by
 /// `crates/reify-eval/tests/harness_engine/eval_cached_guarded_groups.rs`.
@@ -651,77 +654,6 @@ fn violation_diagnostics(
                 range,
                 msg,
             ));
-        }
-    }
-    diagnostics
-}
-
-/// Freshness diagnostics for Pending and Failed cells (arch §7.1, §9.2).
-///
-/// Final → no emission (success state, no diagnostic by definition).
-/// Intermediate → no emission (transient progress; arch §7.2 "naturally quiets";
-///   not actionable in an editor — LSP diagnostics are for states users can act on).
-/// Pending → WARNING with code [`LspDiagnosticCode::ComputationPending`] (upstream dependency failed).
-///   The message includes the chain-root cell name when known, e.g.
-///   "computation pending: upstream dependency failed (because Bracket.volume failed)".
-///   Falls back to the static string when pending_cause is None (bulk mark_pending
-///   paths that intentionally omit a cause; see cache.rs:482-513).
-/// Failed → ERROR with code [`LspDiagnosticCode::ComputationFailed`] (this cell's computation broke).
-///
-/// A `where`/`else` member is walked while `guard_values` selects its arm.
-///
-/// Constraint violations are intentionally NOT emitted here — they route through
-/// `Satisfaction::Violated` (arch §9.3), not `Freshness::Failed`. The separation
-/// regression test `constraint_violation_does_not_produce_computation_failed` pins this.
-fn freshness_diagnostics(
-    engine: &reify_eval::Engine,
-    document: &CompiledDocument,
-    guard_values: &reify_ir::ValueMap,
-    source: &str,
-) -> Vec<lsp_types::Diagnostic> {
-    // Iterate the compiled templates Vec directly (not a HashMap) so diagnostic
-    // ordering is deterministic — same compile-defined cell order on every call.
-    // Using a HashMap would yield entries in unstable order, causing flapping in
-    // snapshot tests and non-deterministic output for the user.
-    let mut diagnostics = Vec::new();
-    for (template_index, template) in document.module().templates.iter().enumerate() {
-        for vc in template.active_value_cells(guard_values) {
-            match engine.freshness(&reify_eval::cache::NodeId::Value(vc.id.clone())) {
-                Freshness::Failed { error } => {
-                    let range = document.template_span_range(source, template_index, vc.span);
-                    diagnostics.push(lsp_diagnostic(
-                        lsp_types::DiagnosticSeverity::ERROR,
-                        Some(LspDiagnosticCode::ComputationFailed),
-                        range,
-                        format!("computation failed: {}", error.message()),
-                    ));
-                }
-                Freshness::Pending { .. } => {
-                    let range = document.template_span_range(source, template_index, vc.span);
-                    // O(1) HashMap lookup on NodeCache::pending_cause. When the
-                    // cause is present we embed it in the message so the user sees
-                    // which upstream cell failed. Falls back to the historic static
-                    // string when None (bulk mark_pending path, cache.rs:482-513).
-                    let cause =
-                        engine.pending_cause(&reify_eval::cache::NodeId::Value(vc.id.clone()));
-                    let message = match cause {
-                        Some(node) => format!(
-                            "computation pending: upstream dependency failed (because {} failed)",
-                            node
-                        ),
-                        None => "computation pending: upstream dependency failed".to_string(),
-                    };
-                    diagnostics.push(lsp_diagnostic(
-                        lsp_types::DiagnosticSeverity::WARNING,
-                        Some(LspDiagnosticCode::ComputationPending),
-                        range,
-                        message,
-                    ));
-                }
-                Freshness::Final | Freshness::Intermediate { .. } => {
-                    // No diagnostic — Final is success, Intermediate is transient (arch §7.2).
-                }
-            }
         }
     }
     diagnostics
