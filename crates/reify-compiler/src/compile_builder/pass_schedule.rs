@@ -1,43 +1,56 @@
 //! The order the unified pass (`entities_phase::phase_entities`) compiles
 //! declarations in.
 //!
-//! A structure's local sub targets compile BEFORE it. `compile_entity`'s Sub
-//! pre-pass fills a sub's member maps (types, realization names, port
-//! directions, declared member names, assoc-fn keys, match-arm clusters) only
-//! from an already-compiled child template; a target compiled later leaves the
-//! sub "forward-declared", and a read of one of its members took the optimistic
-//! cross-sub-geometry path: a value read lowered as a geometry realization,
-//! silently (tasks 5903 / 6960).
+//! A structure's local sub targets, like every local entity it reads, compile
+//! BEFORE it. `compile_entity`'s Sub pre-pass fills a sub's member maps (types,
+//! realization names, port directions, declared member names, assoc-fn keys,
+//! match-arm clusters) only from an already-compiled child template; a target
+//! compiled later leaves the sub "forward-declared", and a read of one of its
+//! members took the optimistic cross-sub-geometry path: a value read lowered as
+//! a geometry realization, silently (tasks 5903 / 6960).
 //!
+//! * **Reads.** An entity reads every local entity whose name it writes, in
+//!   any member body and any role (a sub target, a constructor call, a type
+//!   annotation or type argument), directly, through a local declaration it
+//!   names (a fn, a type alias, a trait, …), or through an ambient default in
+//!   its scope (an injected default compiles at the entity's scope). This is a
+//!   deliberate SUPERSET of the templates `compile_entity` looks up: an extra
+//!   read only adds a constraint or merges a read cycle, which keeps source
+//!   order, while a missed one would compile an entity before a template it
+//!   reads that a source-order compile showed it.
 //! * **Order.** Entities compile in the earliest order by declaration rank in
-//!   which every local sub target compiles before the entity that subs it,
-//!   unless the two share a sub cycle; a sub cycle keeps source order. So a
-//!   sub is left forward-declared only when its target shares a sub cycle with
-//!   it and is declared after it, as in a source-order compile, or the target
-//!   is not a local entity. With no forward reference the order is source
-//!   order. An entity compiles after one declared below it only while it waits
-//!   for a sub target, and is then absent from that entity's constructor view
-//!   (`name_env::overlay_local_templates`), as a later-declared entity is in a
-//!   source-order compile.
+//!   which every entity compiles after each local entity it reads, unless the
+//!   two share a read cycle; a read cycle keeps source order. So every local
+//!   template an entity reads that a source-order compile showed it is
+//!   compiled before it, and a sub is left forward-declared only when its
+//!   target shares a read cycle with it and is declared after it, as in a
+//!   source-order compile, or the target is not a local entity. With no
+//!   forward reference the order is source order. An entity can compile
+//!   before one declared above it only when it does not read that entity.
 //! * **Every other declaration keeps its source position**, so a fn body still
 //!   compiles where it is declared (PRD stdlib-namespace D-8) and
-//!   `fn_decl_index` stays aligned. One residual: a fn declared between the
-//!   entity that subs a later target and that target compiles after the
-//!   target (so treats it as declared above), and the target sees the fn's
-//!   signature stub, so omitting a template-dependent default of that fn draws
+//!   `fn_decl_index` stays aligned. One residual: a fn declared between an
+//!   entity and a later entity it reads compiles after the later one (so
+//!   treats it as declared above), and the later one sees the fn's signature
+//!   stub, so omitting a template-dependent default of that fn draws
 //!   `FnDefaultNotYetAvailable`.
 //! * **Purpose-nested structures are scheduled like top-level ones**, ranked
 //!   at their position inside the purpose and compiled at their purpose's
 //!   ambient-default scope; a purpose yields no step of its own.
 //! * **`CompiledModule::templates` keeps declaration order**:
-//!   [`PassSchedule::restore_declaration_order`] undoes the compile order.
+//!   [`PassSchedule::restore_declaration_order`] undoes the compile order, and
+//!   [`PassSchedule::restore_declaration_order_by`] does so for the `auto:`
+//!   use sites whose monomorphs are appended after the pass.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use reify_ast::{Declaration, MemberDecl, OccurrenceDef, StructureDef, walk_all_member_bodies};
+use reify_ast::{Declaration, OccurrenceDef, StructureDef};
 use reify_core::SourceSpan;
 
 use crate::entity_def_ref::EntityDefRef;
+use crate::import_headers::{
+    names_written_by, names_written_by_default, names_written_by_structure,
+};
 use crate::types::{EntityKind, TopologyTemplate};
 
 /// One step of the unified pass.
@@ -127,10 +140,17 @@ impl<'a> ScheduledEntity<'a> {
         }
     }
 
-    fn members(&self) -> &'a [MemberDecl] {
-        match self.def {
-            EntityDef::Structure(s) => &s.members,
-            EntityDef::Occurrence(o) => &o.members,
+    /// The names this entity writes, `decl` being the declaration that
+    /// defines it; a purpose-nested structure also writes its purpose's
+    /// ambient defaults.
+    fn names_written(&self, decl: &Declaration) -> Vec<String> {
+        match (decl, self.def) {
+            (Declaration::Purpose(p), EntityDef::Structure(s)) => {
+                let mut names = names_written_by_structure(s);
+                names.extend(p.defaults.iter().flat_map(names_written_by_default));
+                names
+            }
+            _ => names_written_by(decl),
         }
     }
 }
@@ -152,12 +172,28 @@ impl<'a> PassSchedule<'a> {
         // The first-defined local entities, top-level and purpose-nested, in
         // source order: index = rank.
         let mut entities: Vec<ScheduledEntity<'a>> = Vec::new();
+        // The names each of `entities` writes.
+        let mut entity_names: Vec<Vec<String>> = Vec::new();
         // The source-order slots: an entity's index, or a
         // passthrough declaration.
         let mut slots: Vec<Slot<'a>> = Vec::with_capacity(declarations.len());
         // Every template the pass compiles, by name, in declaration order.
         let mut declaration_rank: HashMap<&'a str, usize> = HashMap::new();
+        // The names written by each named local declaration that is not an
+        // entity, by its name: what an entity naming it reads through it.
+        let mut written_through: HashMap<&'a str, Vec<String>> = HashMap::new();
+        // The names the file's ambient defaults write; every entity reads them.
+        let mut file_default_names: Vec<String> = Vec::new();
         for decl in declarations {
+            if let Some(name) = non_entity_name(decl) {
+                written_through
+                    .entry(name)
+                    .or_default()
+                    .extend(names_written_by(decl));
+            }
+            if let Declaration::Default(_) = decl {
+                file_default_names.extend(names_written_by(decl));
+            }
             if matches!(
                 decl,
                 Declaration::Structure(_) | Declaration::Occurrence(_) | Declaration::Purpose(_)
@@ -170,6 +206,7 @@ impl<'a> PassSchedule<'a> {
                         let next = declaration_rank.len();
                         declaration_rank.entry(e.name()).or_insert(next);
                         slots.push(Slot::Entity(entities.len()));
+                        entity_names.push(e.names_written(decl));
                         entities.push(e);
                     }
                 }
@@ -184,12 +221,15 @@ impl<'a> PassSchedule<'a> {
             .rev()
             .map(|(i, e)| (e.name(), i))
             .collect();
-        let sub_targets: Vec<Vec<usize>> = entities
+        let reads: Vec<Vec<usize>> = entity_names
             .iter()
-            .map(|e| local_sub_targets(e.members(), &entity_index))
+            .map(|names| {
+                let written = names.iter().chain(&file_default_names);
+                local_reads(written.map(String::as_str), &entity_index, &written_through)
+            })
             .collect();
 
-        let order = compile_order(&sub_targets);
+        let order = compile_order(&reads);
         let mut position = vec![0; entities.len()];
         for (pos, &e) in order.iter().enumerate() {
             position[e] = pos;
@@ -223,35 +263,76 @@ impl<'a> PassSchedule<'a> {
     /// Sort `templates`, built in this schedule's compile order, back into
     /// declaration order. A template the schedule does not know sorts last.
     pub(crate) fn restore_declaration_order(&self, templates: &mut [TopologyTemplate]) {
-        templates.sort_by_key(|t| {
+        self.restore_declaration_order_by(templates, |t| &t.name);
+    }
+
+    /// Stably sort `items`, built in this schedule's compile order, into the
+    /// declaration order of the template each belongs to (`template_of`).
+    /// An item of a template the schedule does not know sorts last.
+    pub(crate) fn restore_declaration_order_by<T>(
+        &self,
+        items: &mut [T],
+        template_of: impl Fn(&T) -> &str,
+    ) {
+        items.sort_by_key(|item| {
             self.declaration_rank
-                .get(t.name.as_str())
+                .get(template_of(item))
                 .copied()
                 .unwrap_or(usize::MAX)
         });
     }
 }
 
-/// The local entities `members` names as sub targets, in member order, over
-/// every member body the AST nests. A sub's target is the name the Sub
-/// pre-pass resolves a template for, [`reify_ast::SubDecl::element_structure_name`].
-fn local_sub_targets(members: &[MemberDecl], entity_index: &HashMap<&str, usize>) -> Vec<usize> {
-    let mut targets = Vec::new();
-    walk_all_member_bodies(members, &mut |member| {
-        if let MemberDecl::Sub(sub) = member {
-            targets.extend(entity_index.get(sub.element_structure_name()).copied());
+/// The name a declaration that is not a structure or occurrence binds at file
+/// scope, through which an entity naming it reads the names it writes.
+fn non_entity_name(decl: &Declaration) -> Option<&str> {
+    match decl {
+        Declaration::Enum(d) => Some(&d.name),
+        Declaration::Function(d) => Some(&d.name),
+        Declaration::Trait(d) => Some(&d.name),
+        Declaration::Field(d) => Some(&d.name),
+        Declaration::Purpose(d) => Some(&d.name),
+        Declaration::Constraint(d) => Some(&d.name),
+        Declaration::Unit(d) => Some(&d.name),
+        Declaration::TypeAlias(d) => Some(&d.name),
+        Declaration::Joint(d) => Some(&d.name),
+        // An entity is read itself, never through.
+        Declaration::Structure(_) | Declaration::Occurrence(_) => None,
+        // No name: a default is read by every entity in its scope instead.
+        Declaration::Import(_) | Declaration::Default(_) | Declaration::Module(_) => None,
+    }
+}
+
+/// The local entities a body writing `names` reads (see the module doc's
+/// Reads bullet): each entity named, plus, transitively, each entity named by
+/// a non-entity declaration named. An entity is not read through.
+fn local_reads<'n>(
+    names: impl Iterator<Item = &'n str>,
+    entity_index: &HashMap<&str, usize>,
+    written_through: &'n HashMap<&str, Vec<String>>,
+) -> Vec<usize> {
+    let mut reads = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut pending: Vec<&str> = names.collect();
+    while let Some(name) = pending.pop() {
+        if !seen.insert(name) {
+            continue;
         }
-    });
-    targets
+        reads.extend(entity_index.get(name).copied());
+        if let Some(through) = written_through.get(name) {
+            pending.extend(through.iter().map(String::as_str));
+        }
+    }
+    reads
 }
 
 /// The order the entities compile in, as a permutation of their ranks: the
-/// earliest by rank in which each entity compiles after its sub targets
-/// outside its own sub cycle, and each sub cycle's members compile in rank
+/// earliest by rank in which each entity compiles after the entities it reads
+/// outside its own read cycle, and each read cycle's members compile in rank
 /// order.
-fn compile_order(sub_targets: &[Vec<usize>]) -> Vec<usize> {
-    let n = sub_targets.len();
-    let sccs = crate::scc::strongly_connected_components(sub_targets);
+fn compile_order(reads: &[Vec<usize>]) -> Vec<usize> {
+    let n = reads.len();
+    let sccs = crate::scc::strongly_connected_components(reads);
     let mut component = vec![0; n];
     for (c, scc) in sccs.iter().enumerate() {
         for &e in scc {
@@ -260,7 +341,7 @@ fn compile_order(sub_targets: &[Vec<usize>]) -> Vec<usize> {
     }
 
     // `waits_on[e]`: the entities that must compile before `e`.
-    let mut waits_on: Vec<Vec<usize>> = sub_targets
+    let mut waits_on: Vec<Vec<usize>> = reads
         .iter()
         .enumerate()
         .map(|(e, targets)| {
@@ -305,7 +386,7 @@ fn compile_order(sub_targets: &[Vec<usize>]) -> Vec<usize> {
     assert!(
         order.len() == n && unscheduled.is_empty(),
         "invariant broken: compile-order constraints are acyclic (cross-cycle \
-         sub targets follow the SCC condensation, in-cycle waits follow rank), \
+         reads follow the SCC condensation, in-cycle waits follow rank), \
          yet entities {unscheduled:?} were never scheduled",
     );
     order

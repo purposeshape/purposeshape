@@ -786,7 +786,7 @@ impl<'u> CompilationScope<'u> {
     /// The predicate holds when `sub_name` has a sub record and either
     /// [`SubFacts::has_realization`] holds for `member` or the record
     /// [`SubFacts::is_forward_declared`] (the child was not compiled before
-    /// the parent: its target shares a sub cycle with the parent and is
+    /// the parent: its target shares a read cycle with the parent and is
     /// declared after it, or is not a local structure, see
     /// `compile_builder/pass_schedule.rs`; see the forward-declared optimism
     /// rationale in `try_resolve_cross_sub_geometry_value_ref` and

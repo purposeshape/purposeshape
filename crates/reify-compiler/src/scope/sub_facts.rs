@@ -32,7 +32,7 @@ pub type SubClusterEntry = (GuardedDeclGroup, Vec<ArmMemberMap>);
 /// * no record — the name is not a sub of this structure;
 /// * a record whose [`Self::is_forward_declared`] holds — the sub's child
 ///   structure is not resolvable at this point in the compile (a target that
-///   shares a sub cycle with this structure and is declared after it — see
+///   shares a read cycle with this structure and is declared after it — see
 ///   `compile_builder/pass_schedule.rs` — or one that is not a local structure
 ///   and names no template). Only its structure name is known;
 /// * [`Self::port_directions`] / [`Self::declared_member_names`] `None` — no

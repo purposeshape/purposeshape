@@ -2475,7 +2475,7 @@ pub(crate) fn compile_entity(
                 // Absent-member validation (task 4694, step-6): mirrors the three-case
                 // lookup used by the auto path below (the sub record's member types):
                 //   Case 1 — forward-declared child (None; a target sharing a
-                //     sub cycle with this structure and declared after it, or
+                //     read cycle with this structure and declared after it, or
                 //     not a local structure, see `compile_builder/pass_schedule.rs`):
                 //     inject optimistically.
                 //     Typo diagnostics for forward-declared non-auto overrides are
@@ -4848,7 +4848,7 @@ pub(crate) struct AutoClause {
 
 /// A deferred sub-instance-override `auto` / `auto(free)` registration raised
 /// when the **child structure is forward-declared** (parent compiled before
-/// child — only when the child shares a sub cycle with the parent and is
+/// child — only when the child shares a read cycle with the parent and is
 /// declared after it, or is not a local structure; see
 /// `compile_builder/pass_schedule.rs`).
 ///

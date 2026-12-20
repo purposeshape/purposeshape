@@ -219,7 +219,7 @@ pub(crate) fn try_emit_cross_sub_geometry(
 /// scope was built), the sub's record is forward-declared: it has no member
 /// types and no realization names. Under the unified pass's order
 /// (`compile_builder/pass_schedule.rs`) that happens only when the target
-/// shares a sub cycle with the parent and is declared after it, or is not a
+/// shares a read cycle with the parent and is declared after it, or is not a
 /// local structure.
 ///
 /// The two cases are handled differently to avoid a panic in eval:

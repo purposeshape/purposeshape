@@ -28,6 +28,9 @@ use reify_core::{ContentHash, Diagnostic, DiagnosticIdentity, ModulePath, Severi
 
 pub use fixit::std_import_fixits;
 pub use name_uses::{NameRole, NameUse};
+pub(crate) use name_uses::{
+    names_written_by, names_written_by_default, names_written_by_structure,
+};
 pub use placement::PlacementDefect;
 
 use crate::cfg::CfgSet;

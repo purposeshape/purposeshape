@@ -1,8 +1,8 @@
 //! Phase-11, the unified source-order pass (PRD `stdlib-namespace.md` D-8):
 //! compiles `structure` / `occurrence` templates AND free-fn bodies (plus any
 //! param defaults `phase_fn_param_defaults` left pending) interleaved in
-//! `pass_schedule`'s order — source order, except where a sub target must
-//! compile before the entity that subs it — so each sees the authoritative
+//! `pass_schedule`'s order — source order, except where a local entity must
+//! compile before the entity that reads it — so each sees the authoritative
 //! output of everything compiled before it. Also forwards `import`
 //! declarations into `ctx.imports` and runs the joint self-check; the
 //! remaining decl arms are passthroughs (already compiled in earlier phases).
@@ -20,7 +20,7 @@
 //! template registry is complete, `phase_sub_override_autos` that drains
 //! `ctx.pending_sub_override_autos` for forward-declared-child sub-override
 //! `auto` cells (task 3806, step 10; since `pass_schedule`, a child is
-//! forward-declared only when it shares a sub cycle with its parent and is
+//! forward-declared only when it shares a read cycle with its parent and is
 //! declared after it, or is not a local structure), and
 //! `phase_connect_auto_params` that
 //! drains `ctx.pending_connect_auto_params` for forward-declared connector-type
@@ -84,8 +84,8 @@ use reify_core::overload::{type_carries_trait_object, type_carries_type_param};
 /// Constructs phase-local registries (`trait_registry`, `field_registry`,
 /// `constraint_def_registry`) and dispatches each step of the
 /// [`PassSchedule`] to its handler: every non-entity declaration in source
-/// order, each structure / occurrence after its local sub targets outside
-/// its own sub cycle (see `pass_schedule`). Entity steps call `compile_entity` and push onto
+/// order, each structure / occurrence after the local entities it reads
+/// outside its own read cycle (see `pass_schedule`). Entity steps call `compile_entity` and push onto
 /// `ctx.templates`, which is restored to declaration order after the loop.
 /// The Function arm is the ONLY site that compiles a free fn's body (and its
 /// pending defaults), against the templates built so far, then swaps the real
@@ -247,8 +247,8 @@ pub(crate) fn phase_entities(
         &ctx.unit_registry,
     );
 
-    // The order the loop compiles in: entities after their local sub targets
-    // outside their own sub cycle, every other declaration at its source
+    // The order the loop compiles in: entities after the local entities they
+    // read outside their own read cycle, every other declaration at its source
     // position (`pass_schedule`). Only
     // first definitions are scheduled.
     let schedule = PassSchedule::build(&parsed.declarations, |name, span| {
@@ -420,8 +420,12 @@ pub(crate) fn phase_entities(
     }
 
     // `CompiledModule::templates` lists templates in declaration order,
-    // whatever order the schedule compiled them in.
+    // whatever order the schedule compiled them in; so does its tail of
+    // monomorphs, which `phase_auto_type_param_resolution` appends in the
+    // order of these requests.
     schedule.restore_declaration_order(&mut ctx.templates);
+    schedule
+        .restore_declaration_order_by(&mut ctx.pending_auto_resolutions, |r| &r.owner_structure);
 
     // ── Unified-pass epilogue (task 5494) ──
     //
