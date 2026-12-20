@@ -45,7 +45,10 @@
 //!   of that fn draws `FnDefaultNotYetAvailable`, and the fn's body sees its
 //!   template, so constructing it draws no `StructureDeclaredAfterFunction`.
 //!   For a fn, "declared below" thus means "no template compiled before the
-//!   fn's slot" (tests (27) and (28) pin both shapes).
+//!   fn's slot"
+//!   (`an_unrelated_entity_emitted_at_a_forward_subbers_slot_precedes_a_fn_declared_above_it`
+//!   and `an_entity_emitted_at_a_forward_subbers_slot_precedes_a_fn_declared_above_it`
+//!   in this module's tests pin both shapes).
 //! * **Purpose-nested structures are scheduled like top-level ones**, ranked
 //!   at their position inside the purpose and compiled at their purpose's
 //!   ambient-default scope; a purpose yields no step of its own.
