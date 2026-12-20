@@ -1140,7 +1140,7 @@ fn resolve_intersect_empty_when_disjoint() {
 
 /// The gated capabilities of `sv`, one per gated leaf in left-most order.
 fn gated_capabilities(sv: &SelectorValue) -> Vec<reify_ir::QueryCapability> {
-    super::region_gated_leaves(sv)
+    crate::realized_world::region_gated_leaves(sv)
         .into_iter()
         .map(|l| l.capability)
         .collect()
@@ -1148,7 +1148,7 @@ fn gated_capabilities(sv: &SelectorValue) -> Vec<reify_ir::QueryCapability> {
 
 /// The gate diagnostic names of `sv`, one per gated leaf in left-most order.
 fn gated_names(sv: &SelectorValue) -> Vec<String> {
-    super::region_gated_leaves(sv)
+    crate::realized_world::region_gated_leaves(sv)
         .into_iter()
         .map(|l| l.display_name())
         .collect()
@@ -1386,7 +1386,7 @@ fn gated_leaves_omit_a_named_leaf_ungated() {
     // preserved.
     let sv = body_sv(SelectorKind::Face, LeafQuery::Named("top".into()));
     assert!(
-        super::region_gated_leaves(&sv).is_empty(),
+        crate::realized_world::region_gated_leaves(&sv).is_empty(),
         "Named leaf must not be gated (PRD §7)"
     );
 }

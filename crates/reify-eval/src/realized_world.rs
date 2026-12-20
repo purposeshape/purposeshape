@@ -20,7 +20,8 @@ use reify_core::{ContentHash, Diagnostic, DiagnosticCode, SourceSpan};
 use reify_expr::{RealizedAnswer, RealizedQueries};
 use reify_ir::datum_projection::FeatureDatumMember;
 use reify_ir::realized_query::{RealizedQueryKind, SelectorCoercion};
-use reify_ir::value::{GeometryHandleRef, SelectorNode};
+use reify_core::ty::SelectorKind;
+use reify_ir::value::{GeometryHandleRef, LeafQuery, SelectorNode, SelectorValue};
 use reify_ir::{
     GeometryHandleId, GeometryKernel, KernelHandle, ReprKind, TopologyAttributeTable, UndefCause,
     Value,
@@ -454,7 +455,7 @@ pub(crate) fn is_realized_determined(value: &Value) -> bool {
         Value::GeometryHandle { kernel_handle, .. } => kernel_handle.is_some(),
         Value::Selector(sv) => {
             let mut realized = true;
-            for_each_leaf_target(&sv.node, &mut |target| {
+            for_each_leaf_target(sv, &mut |target| {
                 realized &= target.kernel_handle.is_some();
             });
             realized
@@ -472,27 +473,79 @@ pub(crate) fn is_realized_determined(value: &Value) -> bool {
 fn collect_kernel_handles(value: &Value, out: &mut Vec<Option<GeometryHandleId>>) {
     match value {
         Value::GeometryHandle { kernel_handle, .. } => out.push(*kernel_handle),
-        Value::Selector(sv) => for_each_leaf_target(&sv.node, &mut |target| {
+        Value::Selector(sv) => for_each_leaf_target(sv, &mut |target| {
             out.push(target.kernel_handle);
         }),
         _ => for_each_child(value, &mut |child| collect_kernel_handles(child, out)),
     }
 }
 
-fn for_each_leaf_target(node: &SelectorNode, visit: &mut dyn FnMut(&GeometryHandleRef)) {
+fn for_each_leaf_target(sv: &SelectorValue, visit: &mut dyn FnMut(&GeometryHandleRef)) {
+    for_each_leaf(sv.kind, &sv.node, &mut |_, target, _| visit(target));
+}
+
+/// Visit every leaf of `node` left-most first (all `Union`/`Intersect`
+/// children; a `Difference`'s `a` before its `b`), passing the kind of the
+/// leaf's own selector node (`kind` for a bare leaf), its target and its query.
+fn for_each_leaf<'a>(
+    kind: SelectorKind,
+    node: &'a SelectorNode,
+    visit: &mut dyn FnMut(SelectorKind, &'a GeometryHandleRef, &'a LeafQuery),
+) {
     match node {
-        SelectorNode::Leaf { target, .. } => visit(target),
+        SelectorNode::Leaf { target, query } => visit(kind, target, query),
         SelectorNode::Union(children) | SelectorNode::Intersect(children) => {
             for child in children {
-                for_each_leaf_target(&child.node, visit);
+                for_each_leaf(child.kind, &child.node, visit);
             }
         }
         SelectorNode::Difference(a, b) => {
-            for_each_leaf_target(&a.node, visit);
-            for_each_leaf_target(&b.node, visit);
+            for_each_leaf(a.kind, &a.node, visit);
+            for_each_leaf(b.kind, &b.node, visit);
         }
     }
 }
+
+/// One gated leaf of a selector: everything the fail-closed repr gate needs,
+/// taken from that ONE leaf so the capability class, the diagnostic name and
+/// the target whose repr is checked can never disagree (#12409).
+pub(crate) struct GatedLeaf<'a> {
+    /// The capability the leaf needs from its target's repr.
+    pub(crate) capability: reify_ir::QueryCapability,
+    /// The body the leaf queries; its realized repr is what the gate checks.
+    pub(crate) target: &'a GeometryHandleRef,
+    /// The kind of the leaf's own selector node, for [`Self::display_name`].
+    kind: SelectorKind,
+    /// The leaf's query, for [`Self::display_name`].
+    query: &'a LeafQuery,
+}
+
+impl GatedLeaf<'_> {
+    /// A representative `.ri`-style helper name for the gate diagnostic.
+    /// Built on demand, so a leaf the gate never consults allocates nothing.
+    pub(crate) fn display_name(&self) -> String {
+        crate::selector_resolve::leaf_display_name(self.kind, self.query)
+    }
+}
+
+/// Every gated leaf of `sv` in left-most order (all `Union`/`Intersect`
+/// children; a `Difference`'s `a` before its `b`), one [`GatedLeaf`] per leaf
+/// whose capability class is `Some`. `Named` leaves are un-gated and omitted.
+pub(crate) fn region_gated_leaves(sv: &SelectorValue) -> Vec<GatedLeaf<'_>> {
+    let mut out = Vec::new();
+    for_each_leaf(sv.kind, &sv.node, &mut |kind, target, query| {
+        if let Some(capability) = crate::selector_resolve::region_query_capability(query) {
+            out.push(GatedLeaf {
+                capability,
+                target,
+                kind,
+                query,
+            });
+        }
+    });
+    out
+}
+
 
 /// Visit the data values `value` directly holds. A lambda's body and captures
 /// are code, not data, and are not visited.
@@ -809,7 +862,7 @@ pub(crate) fn resolve_selector_value_to_list(
     // whose target repr is unknown (absent from realized_reprs) is skipped
     // (fail-open per leaf: preserves today's behavior for symbolic/unrealized
     // handles). `first_leaf_target` above is only the sub-handle parent identity.
-    for leaf in crate::selector_resolve::region_gated_leaves(sv) {
+    for leaf in region_gated_leaves(sv) {
         if let Some(&repr) = realized_reprs.get(&leaf.target.realization_ref)
             && route_capability(leaf.capability, repr, &leaf.display_name(), diagnostics)
                 == CapabilityRoute::Unsupported

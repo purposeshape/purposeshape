@@ -539,7 +539,7 @@ pub fn resolve_against_face_normals(
 ///
 /// The match is EXHAUSTIVE (no `_` wildcard) so a future `LeafQuery` variant is a
 /// compile error.
-fn region_query_capability(query: &LeafQuery) -> Option<reify_ir::QueryCapability> {
+pub(crate) fn region_query_capability(query: &LeafQuery) -> Option<reify_ir::QueryCapability> {
     use reify_ir::QueryCapability;
 
     match query {
@@ -567,68 +567,13 @@ fn region_query_capability(query: &LeafQuery) -> Option<reify_ir::QueryCapabilit
     }
 }
 
-/// One gated leaf of a selector: everything the fail-closed repr gate needs,
-/// taken from that ONE leaf so the capability class, the diagnostic name and
-/// the target whose repr is checked can never disagree (#12409).
-pub(crate) struct GatedLeaf<'a> {
-    /// The capability the leaf needs from its target's repr.
-    pub(crate) capability: reify_ir::QueryCapability,
-    /// The body the leaf queries; its realized repr is what the gate checks.
-    pub(crate) target: &'a GeometryHandleRef,
-    /// The kind of the leaf's own selector node, for [`Self::display_name`].
-    kind: SelectorKind,
-    /// The leaf's query, for [`Self::display_name`].
-    query: &'a LeafQuery,
-}
-
-impl GatedLeaf<'_> {
-    /// A representative `.ri`-style helper name for the gate diagnostic.
-    /// Built on demand, so a leaf the gate never consults allocates nothing.
-    pub(crate) fn display_name(&self) -> String {
-        leaf_display_name(self.kind, self.query)
-    }
-}
-
-/// Every gated leaf of `sv` in left-most order (all `Union`/`Intersect`
-/// children; a `Difference`'s `a` before its `b`), one [`GatedLeaf`] per leaf
-/// whose capability class is `Some`. `Named` leaves are un-gated and omitted.
-pub(crate) fn region_gated_leaves(sv: &SelectorValue) -> Vec<GatedLeaf<'_>> {
-    fn walk<'a>(kind: SelectorKind, node: &'a SelectorNode, out: &mut Vec<GatedLeaf<'a>>) {
-        match node {
-            SelectorNode::Leaf { target, query } => {
-                if let Some(capability) = region_query_capability(query) {
-                    out.push(GatedLeaf {
-                        capability,
-                        target,
-                        kind,
-                        query,
-                    });
-                }
-            }
-            SelectorNode::Union(children) | SelectorNode::Intersect(children) => {
-                for c in children {
-                    walk(c.kind, &c.node, out);
-                }
-            }
-            SelectorNode::Difference(a, b) => {
-                walk(a.kind, &a.node, out);
-                walk(b.kind, &b.node, out);
-            }
-        }
-    }
-
-    let mut out = Vec::new();
-    walk(sv.kind, &sv.node, &mut out);
-    out
-}
-
 /// A representative `.ri`-style helper name for one leaf, for gate diagnostic
 /// messages (task #4812, P0β).
 ///
 /// The name is user-visible diagnostic content: it tells the user which leaf
 /// the repr gate refused, and the selector_resolve and realized_world gate
 /// tests pin it.
-fn leaf_display_name(kind: SelectorKind, query: &LeafQuery) -> String {
+pub(crate) fn leaf_display_name(kind: SelectorKind, query: &LeafQuery) -> String {
     let kind_str = match kind {
         SelectorKind::Face => "faces",
         SelectorKind::Edge => "edges",
