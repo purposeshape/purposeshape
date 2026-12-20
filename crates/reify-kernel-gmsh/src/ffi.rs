@@ -1037,7 +1037,12 @@ pub fn get_nodes_at_entity(dim: i32, tag: i32) -> Result<(Vec<u64>, Vec<f64>), G
     // SAFETY: param_ptr is either null or was just populated by the
     // gmshModelMeshGetNodes call above.
     unsafe { free_gmsh_buf(param_ptr) };
-    check_ierr("gmshModelMeshGetNodes", ierr)?;
+    // The label carries the arguments so a failure names its entity: the
+    // whole-model read (get_nodes_all) shows as dim=-1, tag=-1.
+    check_ierr(
+        &format!("gmshModelMeshGetNodes(dim={dim}, tag={tag})"),
+        ierr,
+    )?;
     Ok((node_tags, coords))
 }
 
