@@ -32,7 +32,7 @@ use crate::constraint_name::{GuardName, UnknownName};
 use crate::core_seam::{self, Fate, Read};
 use crate::declarations;
 use crate::guards::{self, GuardReading};
-use crate::problem::{GuardAt, PlacementAuto, Problem, ProblemUnknown};
+use crate::problem::{GuardAt, PlacementAuto, Problem, ProblemUnknown, UnknownSort};
 use crate::solve_failure::SolveFailure;
 use crate::step_map;
 
@@ -146,6 +146,13 @@ impl<'p> OwnUnknown<'p> {
     // G-allow: leaf φ reads a placement's free mark and parameters (reify-eval-solve, #11860)
     pub fn placement(&self) -> Option<&'p PlacementAuto> {
         self.unknown.placement.as_ref()
+    }
+
+    /// What it is solved as, from its declared type: a sub's argument
+    /// `auto` by the parameter that receives it, a placement other.
+    // G-allow: reify-eval-solve's answers say by it which search derives a part's candidates and when the default would choose (ε₂ #11840)
+    pub fn sort(&self) -> UnknownSort {
+        self.unknown.sort
     }
 
     /// What it can affect: the constraints that count for it, own and one
@@ -393,7 +400,11 @@ mod tests {
             .map(|unknown| (unknown.step(), unknown.sort()))
             .collect();
         let steps: Vec<&Step> = sorts.iter().map(|(step, _)| step).collect();
-        assert_eq!(steps[..6], names.iter().collect::<Vec<_>>()[..], "{sorts:?}");
+        assert_eq!(
+            steps[..6],
+            names.iter().collect::<Vec<_>>()[..],
+            "{sorts:?}"
+        );
         let sorts: Vec<UnknownSort> = sorts.into_iter().map(|(_, sort)| sort).collect();
         assert_eq!(
             sorts,
