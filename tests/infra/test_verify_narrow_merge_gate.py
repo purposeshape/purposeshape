@@ -110,6 +110,7 @@ FULL_GATE_PHASES = ("clippy", "debug_nextest")
 # The branch diff verify reads its changed paths from, failing as git would.
 UNREADABLE_BRANCH_DIFF = FailingGit("branch primary", "--name-only --diff-filter=ACMRD", "--cached")
 
+
 def tearDownModule():
     discard_clone()
 
