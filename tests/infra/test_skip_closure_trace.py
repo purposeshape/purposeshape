@@ -22,6 +22,7 @@ from pathlib import Path
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
 from skip_closure_trace import Read, parse_reads, strace_usable, uncovered  # noqa: E402
+from skip_closures_guard import tracked_dirs  # noqa: E402
 from tree_under_test import scratch_git  # noqa: E402
 
 TOOL = INFRA_DIR / "skip_closure_trace.py"
@@ -40,7 +41,7 @@ GIT_DIRS = ("/repo/.git", "/store/.git")
 
 
 def parse(*lines, tracked=TRACKED, git_dirs=GIT_DIRS):
-    return parse_reads(list(lines), TOP, tracked, git_dirs)
+    return parse_reads(list(lines), TOP, tracked, tracked_dirs(tracked), git_dirs)
 
 
 class Parser(unittest.TestCase):
@@ -101,6 +102,51 @@ class Parser(unittest.TestCase):
         )
         self.assertEqual(reads, [Read("git-store", "index"), Read("git-store", "objects")])
 
+    def test_repo_discovery_reads_are_git_discovery(self):
+        # What `git rev-parse --show-toplevel` does in a linked worktree (measured): stat the
+        # git dirs and their path components, read HEAD, commondir and config, and probe that
+        # objects/ and refs/ exist.
+        reads = parse(
+            '4242 newfstatat(AT_FDCWD</repo>, "/store/.git", {st_mode=S_IFDIR|0775, st_size=4096, ...}, AT_SYMLINK_NOFOLLOW) = 0',
+            '4242 newfstatat(AT_FDCWD</repo>, "/store/.git/worktrees", {st_mode=S_IFDIR|0775, st_size=4096, ...}, AT_SYMLINK_NOFOLLOW) = 0',
+            '4242 openat(AT_FDCWD</repo>, "/repo/.git/HEAD", O_RDONLY) = 3</repo/.git/HEAD>',
+            '4242 newfstatat(AT_FDCWD</repo>, "/repo/.git/commondir", {st_mode=S_IFREG|0664, st_size=6, ...}, AT_SYMLINK_NOFOLLOW) = 0',
+            '4242 openat(AT_FDCWD</repo>, "/repo/.git/commondir", O_RDONLY) = 3</repo/.git/commondir>',
+            '4242 openat(AT_FDCWD</repo>, "/repo/.git/gitdir", O_RDONLY) = 3</repo/.git/gitdir>',
+            '4242 access("/store/.git/config", R_OK) = 0',
+            '4242 openat(AT_FDCWD</repo>, "/repo/.git/config.worktree", O_RDONLY) = 3</repo/.git/config.worktree>',
+            '4242 access("/store/.git/objects", X_OK) = 0',
+            '4242 access("/store/.git/refs", X_OK) = 0',
+        )
+        self.assertEqual(
+            reads,
+            [
+                Read("git-discovery", p)
+                for p in (".", "HEAD", "commondir", "config", "config.worktree", "gitdir", "objects", "refs", "worktrees")
+            ],
+        )
+
+    def test_ref_object_and_log_content_reads_stay_git_store(self):
+        reads = parse(
+            '4242 openat(AT_FDCWD</repo>, "/store/.git/refs/heads/main", O_RDONLY) = 3</store/.git/refs/heads/main>',
+            '4242 openat(AT_FDCWD</repo>, "/store/.git/packed-refs", O_RDONLY) = 3</store/.git/packed-refs>',
+            '4242 openat(AT_FDCWD</repo>, "/store/.git/logs/HEAD", O_RDONLY) = 3</store/.git/logs/HEAD>',
+            '4242 openat(AT_FDCWD</repo>, "/store/.git/objects/info/alternates", O_RDONLY) = -1 ENOENT (No such file or directory)',
+        )
+        self.assertEqual(
+            reads,
+            [Read("git-store", "logs"), Read("git-store", "objects"), Read("git-store", "packed-refs"), Read("git-store", "refs")],
+        )
+
+    def test_listing_refs_or_objects_is_git_store(self):
+        # Opening refs/ or objects/ lists it (for-each-ref, count-objects): content, not an
+        # existence probe.
+        reads = parse(
+            '4242 openat(AT_FDCWD</repo>, "/store/.git/refs", O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_DIRECTORY) = 3</store/.git/refs>',
+            '4242 openat(AT_FDCWD</repo>, "/store/.git/objects", O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_DIRECTORY) = 3</store/.git/objects>',
+        )
+        self.assertEqual(reads, [Read("git-store", "objects"), Read("git-store", "refs")])
+
     def test_unfinished_and_resumed_lines(self):
         reads = parse(
             '4242 openat(AT_FDCWD</repo/scripts>, "lib.sh", O_RDONLY <unfinished ...>',
@@ -120,6 +166,10 @@ class Coverage(unittest.TestCase):
         ]
         closure = ("scripts", "data/*.txt", "docs/fixture.md")
         self.assertEqual(uncovered(reads, closure), [Read("dir", "docs"), Read("git-store", "index")])
+
+    def test_git_discovery_is_never_uncovered(self):
+        reads = [Read("git-discovery", "HEAD"), Read("git-discovery", "refs"), Read("git-store", "refs")]
+        self.assertEqual(uncovered(reads, ()), [Read("git-store", "refs")])
 
 
 def fixture_repo(root: Path, files: dict) -> Path:
@@ -144,12 +194,13 @@ class LiveTrace(unittest.TestCase):
             {
                 "test_out.sh": '#!/usr/bin/env bash\nd=data\ncat "$d/hidden.txt" >/dev/null\nexit 0\n',
                 "test_in.sh": "#!/usr/bin/env bash\ncat alpha.txt >/dev/null\nexit 0\n",
+                "test_git.sh": "#!/usr/bin/env bash\ngit rev-parse --show-toplevel >/dev/null\nexit 0\n",
                 "alpha.txt": "a\n",
                 "data/hidden.txt": "h\n",
             },
         )
         self.manifest = self.root / "_closures.manifest"
-        self.manifest.write_text("test_out.sh\ntest_in.sh\n")
+        self.manifest.write_text("test_out.sh\ntest_in.sh\ntest_git.sh\n")
 
     def trace(self, *args):
         return subprocess.run(
@@ -175,6 +226,13 @@ class LiveTrace(unittest.TestCase):
         lines = result.stdout.splitlines()
         self.assertIn("uncovered file data/hidden.txt", lines)
         self.assertIn("covered file test_out.sh", lines)
+
+    def test_git_repo_discovery_alone_exits_0(self):
+        result = self.trace("--all", "test_git.sh")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertIn("ignored git-discovery HEAD", lines)
+        self.assertFalse([line for line in lines if line.startswith("uncovered")], result.stdout)
 
     def test_missing_member_exits_2(self):
         result = self.trace("test_absent.sh")
