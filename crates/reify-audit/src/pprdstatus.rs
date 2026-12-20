@@ -57,6 +57,7 @@
 
 use crate::cite_grammar::canonical_cite_occurrences;
 use crate::kind::{Kind, PprdStatusKind};
+use crate::task_status::TaskStatus;
 use crate::{AuditContext, Finding, Severity, TaskMetadata, TrackedFiles};
 use std::collections::{BTreeMap, HashMap};
 
@@ -202,32 +203,45 @@ enum StatusClass {
     Cancelled,
 }
 
-/// The module's one status classifier, for a task's status and for the word
-/// a cite's parenthetical asserts alike: the task statuses, plus the prose
-/// spellings `active` and `canceled`.
-const STATUS_WORDS: &[(&str, StatusClass)] = &[
-    ("pending", StatusClass::Live),
-    ("in-progress", StatusClass::Live),
-    ("blocked", StatusClass::Live),
-    ("deferred", StatusClass::Live),
-    ("review", StatusClass::Live),
+/// The words a cite's parenthetical ([`asserted_status`]) may use that are
+/// not task statuses: `active`, and the US spelling `canceled`. Every task
+/// status spelling is a status word too, owned by [`TaskStatus::parse`] and
+/// classed by [`task_class`]; [`status_word_class`] reads both.
+const PROSE_ONLY_STATUS_WORDS: &[(&str, StatusClass)] = &[
     ("active", StatusClass::Live),
-    ("done", StatusClass::Done),
-    ("cancelled", StatusClass::Cancelled),
     ("canceled", StatusClass::Cancelled),
 ];
 
-/// The class of an exact status word; `None` for a word [`STATUS_WORDS`]
-/// lacks.
-fn status_class(word: &str) -> Option<StatusClass> {
-    STATUS_WORDS
-        .iter()
-        .find(|(known, _)| *known == word)
-        .map(|&(_, class)| class)
+/// The class of a lowercase status `word` in prose: a task status spelling
+/// classed as a task's own status is, else a [`PROSE_ONLY_STATUS_WORDS`]
+/// entry; `None` for any other word.
+fn status_word_class(word: &str) -> Option<StatusClass> {
+    task_class(&TaskStatus::parse(word)).or_else(|| {
+        PROSE_ONLY_STATUS_WORDS
+            .iter()
+            .find(|(prose, _)| *prose == word)
+            .map(|&(_, class)| class)
+    })
 }
 
-/// One PRD's decomposition leaves, split by status class. An empty or
-/// unknown status counts as live, so it keeps the PRD silent.
+/// The class of a task's status; `None` for an unrecognised one
+/// ([`TaskStatus::Unknown`]), which the run's unknown-status diagnostic
+/// reports.
+fn task_class(status: &TaskStatus) -> Option<StatusClass> {
+    match status {
+        TaskStatus::Pending
+        | TaskStatus::InProgress
+        | TaskStatus::Review
+        | TaskStatus::Blocked
+        | TaskStatus::Deferred => Some(StatusClass::Live),
+        TaskStatus::Done => Some(StatusClass::Done),
+        TaskStatus::Cancelled => Some(StatusClass::Cancelled),
+        TaskStatus::Unknown(_) => None,
+    }
+}
+
+/// One PRD's decomposition leaves, split by status class. A missing or
+/// unrecognised status counts as live, so it keeps the PRD silent.
 #[derive(Debug, Default)]
 struct LeafTally {
     done: Vec<String>,
@@ -237,10 +251,13 @@ struct LeafTally {
 
 impl LeafTally {
     fn add(&mut self, task: &TaskMetadata) {
-        match status_class(&task.status) {
+        match task_class(&task.status) {
             Some(StatusClass::Done) => self.done.push(task.task_id.clone()),
             Some(StatusClass::Cancelled) => self.cancelled.push(task.task_id.clone()),
-            Some(StatusClass::Live) | None => self.live += 1,
+            Some(StatusClass::Live) => self.live += 1,
+            // Unrecognised: live, so the PRD stays silent rather than read
+            // stale on a status no one can classify.
+            None => self.live += 1,
         }
     }
 
@@ -329,8 +346,8 @@ fn stale_status_finding(path: &str, tally: &LeafTally, header: &StatusHeader) ->
 }
 
 /// The status a parenthetical asserts: its first token (a run of ASCII
-/// letters and `-`, after any markup) when that token is a status word or a
-/// `<word>-` compound such as `pending-high`.
+/// letters and `-`, after any markup) when that token is a status word
+/// ([`status_word_class`]) or a `<word>-` compound such as `pending-high`.
 fn asserted_status(paren_body: &str) -> Option<(&str, StatusClass)> {
     let body =
         paren_body.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '`' | '*' | '_'));
@@ -339,10 +356,13 @@ fn asserted_status(paren_body: &str) -> Option<(&str, StatusClass)> {
         .unwrap_or(body.len());
     let token = &body[..end];
     let lower = token.to_ascii_lowercase();
-    STATUS_WORDS
-        .iter()
-        .find(|(word, _)| lower == *word || lower.starts_with(&format!("{word}-")))
-        .map(|&(_, class)| (token, class))
+    // The word is the whole token, or the part before one of its dashes.
+    lower
+        .match_indices('-')
+        .map(|(dash, _)| &lower[..dash])
+        .chain(std::iter::once(lower.as_str()))
+        .find_map(status_word_class)
+        .map(|class| (token, class))
 }
 
 /// An as-of assertion is the sanctioned snapshot form, so it is not drift: an
@@ -394,8 +414,12 @@ fn cite_contradiction<'a>(
         return None;
     }
     let (asserted, asserted_class) = asserted_status(body)?;
-    let real = tasks.get(&id.to_string())?.status.as_str();
-    (status_class(real)? != asserted_class).then_some(Contradiction { asserted, real })
+    let real = &tasks.get(&id.to_string())?.status;
+    // An unrecognised task status contradicts nothing: it cannot be classed.
+    (task_class(real)? != asserted_class).then_some(Contradiction {
+        asserted,
+        real: real.as_str(),
+    })
 }
 
 /// Lane 2 over one non-terminal PRD, deduplicated and sorted on (line, id).
@@ -708,6 +732,40 @@ Status: completion-residual contract for
     fn first_label_in_the_window_wins() {
         let text = "# Two labels\n\nStatus: active\n\n\nStatus: SHIPPED\n";
         assert_eq!(read_status_header(text), live("active", 3));
+    }
+
+    /// Every task status spelling is a prose status word classed as a task's
+    /// own status is; `active` and `canceled` are the prose-only words; a
+    /// `<word>-` compound is classed by its word, and nothing else is a word.
+    #[test]
+    fn prose_status_words_are_the_task_statuses_plus_the_prose_only_spellings() {
+        for status in [
+            TaskStatus::Pending,
+            TaskStatus::InProgress,
+            TaskStatus::Review,
+            TaskStatus::Blocked,
+            TaskStatus::Deferred,
+            TaskStatus::Done,
+            TaskStatus::Cancelled,
+        ] {
+            assert_eq!(
+                asserted_status(status.as_str()).map(|(_, class)| class),
+                task_class(&status),
+                "{status}"
+            );
+        }
+        for (body, token, class) in [
+            ("active", "active", StatusClass::Live),
+            ("Canceled", "Canceled", StatusClass::Cancelled),
+            ("pending-high", "pending-high", StatusClass::Live),
+            ("in-progress-again", "in-progress-again", StatusClass::Live),
+            ("**done**, merged", "done", StatusClass::Done),
+        ] {
+            assert_eq!(asserted_status(body), Some((token, class)), "{body}");
+        }
+        for body in ["landed", "in", "pendingx", "-done", ""] {
+            assert_eq!(asserted_status(body), None, "{body:?}");
+        }
     }
 
     #[test]

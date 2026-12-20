@@ -402,6 +402,43 @@ mod ptodo_inverse {
             );
         }
 
+        // A history question git does not answer is not "never existed": the
+        // lane reports the task and path it could not examine, as one Low
+        // run-level record, and no task-cites-deleted-path finding.
+        #[test]
+        fn unanswered_history_question_is_an_unexamined_record() {
+            let statuses = &[("48", "pending")];
+            let tasks = [task_with_files("48", "pending", &["crates/unknown.rs"])];
+
+            let mut git = MockGitOps::new();
+            git.fail(reify_audit::GitMethod::LastCommitForPath);
+            let tracked = &["crates/existing.rs"];
+
+            let findings = inverse(statuses, tasks, git, tracked);
+
+            assert_eq!(
+                findings.len(),
+                1,
+                "an unanswered history question must leave exactly one record; got {findings:?}"
+            );
+            let f = &findings[0];
+            assert_eq!(
+                f.kind(),
+                Kind::Unexamined {
+                    pattern: Pattern::PTodo
+                }
+            );
+            assert_eq!(f.severity(), Severity::Low);
+            assert_eq!(f.subject(), &Subject::Run);
+            for needle in ["#48", "crates/unknown.rs", "injected failure"] {
+                assert!(
+                    f.detail().contains(needle),
+                    "the detail must name {needle:?}; got {:?}",
+                    f.detail()
+                );
+            }
+        }
+
         // Path present as an exact match in the tracked set → no finding.
         #[test]
         fn exact_tracked_file_no_finding() {

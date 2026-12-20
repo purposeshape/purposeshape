@@ -19,7 +19,7 @@ mod p2_suppression {
     fn meta(task_id: &str, status: &str, files: &[&str]) -> TaskMetadata {
         TaskMetadata {
             task_id: task_id.to_string(),
-            status: status.to_string(),
+            status: status.into(),
             files: files.iter().map(|f| f.to_string()).collect(),
             done_provenance: None,
             title: "Wire foo into bar".to_string(),

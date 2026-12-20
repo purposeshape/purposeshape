@@ -3,18 +3,19 @@
 //! which; this module names the outcomes and renders the reason that both the
 //! run's stderr breadcrumb and its run-level unexamined findings carry.
 
-use crate::jcodemunch_client::{LoadError, RealJCodemunchOps};
+use crate::jcodemunch_client::RealJCodemunchOps;
+use crate::mcp_session::McpError;
 use crate::{JCodemunchOps, NoopJCodemunchOps};
 
 /// Why a run that needs jcodemunch binds the inert stub instead of a live
 /// session. Every arm is involuntary: `--no-jcodemunch` is [`Seam::OptedOut`].
 pub enum SeamUnavailable {
     /// The endpoint never answered: connection refused or reset, timeout.
-    Unreachable { url: String, error: LoadError },
+    Unreachable { url: String, error: McpError },
     /// The endpoint answered, but not as a live MCP seam: a non-2xx status, a
     /// body broken off mid-reply, or a body that is not an MCP
     /// `InitializeResult`.
-    HandshakeRefused { url: String, error: LoadError },
+    HandshakeRefused { url: String, error: McpError },
     /// The handshake succeeded but the §4.3 gate refused the index; `refusal`
     /// is its rendered message, carrying its `E_JC_INDEX_` marker when the
     /// index itself was judged.
@@ -24,11 +25,11 @@ pub enum SeamUnavailable {
 impl SeamUnavailable {
     /// Classify a failed handshake against `url` by whether the endpoint
     /// answered at all.
-    pub fn from_handshake(url: &str, error: LoadError) -> Self {
+    pub fn from_handshake(url: &str, error: McpError) -> Self {
         let url = url.to_string();
         match error {
-            LoadError::Http(_) => Self::Unreachable { url, error },
-            LoadError::Status(_) | LoadError::Body(_) | LoadError::Protocol(_) => {
+            McpError::Http(_) => Self::Unreachable { url, error },
+            McpError::Status(_) | McpError::Body(_) | McpError::Protocol(_) => {
                 Self::HandshakeRefused { url, error }
             }
         }
@@ -89,19 +90,19 @@ mod tests {
         let url = "http://127.0.0.1:8917/mcp";
         let cases = [
             (
-                LoadError::Http("POST: Connection refused".into()),
+                McpError::Http("POST: Connection refused".into()),
                 "jcodemunch unreachable at",
             ),
             (
-                LoadError::Status("POST: status code 404".into()),
+                McpError::Status("POST: status code 404".into()),
                 "jcodemunch handshake refused at",
             ),
             (
-                LoadError::Body("read body: response body closed early".into()),
+                McpError::Body("read body: response body closed early".into()),
                 "jcodemunch handshake refused at",
             ),
             (
-                LoadError::Protocol("initialize: not an InitializeResult".into()),
+                McpError::Protocol("initialize: not an InitializeResult".into()),
                 "jcodemunch handshake refused at",
             ),
         ];

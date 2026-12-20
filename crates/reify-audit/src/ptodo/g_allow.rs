@@ -6,7 +6,7 @@
 use crate::kind::{Kind, PtodoKind};
 use crate::scan_util::contains_word;
 use crate::source_shape;
-use crate::task_rows::{TaskStatuses, is_terminal_status};
+use crate::task_rows::TaskStatuses;
 use crate::{Finding, Severity};
 use std::collections::HashSet;
 
@@ -30,7 +30,8 @@ use std::collections::HashSet;
 ///   - **(a-enclosing)** the innermost parenthetical group enclosing the cite,
 ///     e.g. `"(task #1234, done)"` → exempt.
 ///
-///   The two terminal strings deliberately mirror `is_terminal_status`'s
+///   The two terminal strings deliberately mirror
+///   [`TaskStatus::is_terminal`](crate::task_status::TaskStatus::is_terminal)'s
 ///   exact terminal set `{done, cancelled}`, so the textual vocabulary and
 ///   the DB-status notion of "terminal" stay in lockstep.
 /// - **(b)** The text within a **bounded window** — from the last `';'`
@@ -160,7 +161,7 @@ fn is_g_allow_cite_exempt(
     // (whole-word match via is_word_byte — "abandoned"/"undone" do NOT match)
     // appears in either the FOLLOWING or the ENCLOSING parenthetical group.
     //
-    // Both forms mirror is_terminal_status's terminal set {done, cancelled}.
+    // Both forms mirror TaskStatus::is_terminal's terminal set {done, cancelled}.
     //
     // All paren-matching is done on raw bytes (parens are single-byte ASCII),
     // so byte-offset arithmetic is safe even over multi-byte UTF-8 bodies.
@@ -278,11 +279,12 @@ fn is_g_allow_cite_exempt(
 /// Per `(path, line, owner_cites, text)` input tuple, looks each owner cite up
 /// in the run's status census:
 ///
-/// - terminal (`is_terminal_status`) → `g-allow-orphaned`
+/// - terminal ([`TaskStatus::is_terminal`](crate::task_status::TaskStatus::is_terminal)) → `g-allow-orphaned`
 /// - absent from the census → `g-allow-unknown-id`
 /// - live (present and non-terminal) → no finding
 ///
-/// Each kind's severity: the `ptodo` module doc's `## Severity`.
+/// Each kind's severity is `severity(kind)`: PTODO's one mapping, handed
+/// down by the parent `ptodo` module so this lane never reaches it.
 ///
 /// **Every** terminal owner cite is flagged independently — there is no
 /// "one genuinely-live cite suffices" exception (unlike `resolve_liveness`).
@@ -291,15 +293,16 @@ fn is_g_allow_cite_exempt(
 pub(crate) fn resolve_g_allow_owner_liveness(
     statuses: &TaskStatuses,
     cited: &[(String, usize, Vec<u32>, String)],
+    severity: fn(PtodoKind) -> Severity,
 ) -> Vec<Finding> {
     let mut out = Vec::new();
     for (path, line, owner_cites, text) in cited {
         for &id in owner_cites {
             match statuses.status(&id.to_string()) {
-                Some(s) if is_terminal_status(s) => {
+                Some(s) if s.is_terminal() => {
                     out.push(Finding::at_line(
                         Kind::PTodo(PtodoKind::GAllowOrphaned),
-                        Severity::High,
+                        severity(PtodoKind::GAllowOrphaned),
                         path,
                         *line,
                         None,
@@ -309,7 +312,7 @@ pub(crate) fn resolve_g_allow_owner_liveness(
                 None => {
                     out.push(Finding::at_line(
                         Kind::PTodo(PtodoKind::GAllowUnknownId),
-                        Severity::Medium,
+                        severity(PtodoKind::GAllowUnknownId),
                         path,
                         *line,
                         None,

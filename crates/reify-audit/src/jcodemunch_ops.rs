@@ -206,8 +206,8 @@ impl std::error::Error for JCodemunchCallFailed {}
 /// (`RealJCodemunchOps`). Tests:
 /// [`MockJCodemunchOps`] (gated behind `feature = "test-support"`) holds
 /// canned answers keyed on `(since_sha, until_sha)` for changed-symbol
-/// queries and `(file, name)` for reference queries, enabling per-commit and
-/// declaration-site disambiguation. Per `f-infra-design.md` §3 and §5 P1.
+/// queries and on the symbol's name for reference queries, as jcodemunch's
+/// own lookup is keyed. Per `f-infra-design.md` §3 and §5 P1.
 ///
 /// Object-safe by design — `AuditContext` holds `&'a dyn JCodemunchOps` so
 /// the production and mock impls coexist behind the same vtable (mirrors
@@ -242,12 +242,11 @@ pub trait JCodemunchOps {
     /// cross-file caller is exactly the evidence P1 and P5 H2 read as "any
     /// non-test reference" (#6504).
     ///
-    /// Impls MAY drop references to same-named symbols declared elsewhere
-    /// when their substrate can tell them apart (`MockJCodemunchOps` keys on
-    /// `(file, name)`). The jcodemunch-backed impl cannot: its lookup is
-    /// name-based with no file parameter, so it over-approximates, counting
-    /// a same-named symbol's importer as a caller. That is a false-negative
-    /// bias, accepted for a low-false-positive detector.
+    /// The lookup is by NAME: jcodemunch's takes no declaring-file
+    /// parameter, so every impl, `MockJCodemunchOps` included, answers the
+    /// same references for same-named symbols declared in different files.
+    /// A same-named symbol's importer therefore counts as a caller. That is a
+    /// false-negative bias, accepted for a low-false-positive detector.
     ///
     /// Returns an empty vec when the symbol has no callers (an orphan
     /// candidate). Per `f-infra-design.md` §5 P1.
@@ -334,9 +333,9 @@ impl JCodemunchOps for NoopJCodemunchOps {
 ///
 /// Changed-symbol queries are keyed on `(since_sha, until_sha)` (the
 /// commit-range surface per jcodemunch v1.108.27+); reference queries are
-/// keyed on `(file, name)` for declaration-site disambiguation, which the
-/// [`JCodemunchOps::find_references`] contract permits but the
-/// jcodemunch-backed impl cannot provide.
+/// keyed on the symbol's name alone, as jcodemunch's lookup is (see
+/// [`JCodemunchOps::find_references`]), so same-named symbols declared in
+/// different files share one answer here as they do in production.
 /// Dead-code / untested-symbol data is stored as a flat Vec and filtered by
 /// `min_confidence` at query time (mirrors the real tool's semantics).
 ///
@@ -348,7 +347,7 @@ impl JCodemunchOps for NoopJCodemunchOps {
 pub struct MockJCodemunchOps {
     get_changed_symbols:
         HashMap<(String, String), Result<Vec<ChangedSymbol>, JCodemunchCallFailed>>,
-    find_references: HashMap<(String, String), Result<Vec<SymbolReference>, JCodemunchCallFailed>>,
+    find_references: HashMap<String, Result<Vec<SymbolReference>, JCodemunchCallFailed>>,
     dead_code: Result<Vec<DeadSymbol>, JCodemunchCallFailed>,
     untested: Result<Vec<UntestedSymbol>, JCodemunchCallFailed>,
     // Records the min_confidence last passed to get_dead_code() so tests can
@@ -396,15 +395,14 @@ impl MockJCodemunchOps {
     }
 
     // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-    pub fn set_find_references(&mut self, file: &str, name: &str, refs: Vec<SymbolReference>) {
-        self.find_references
-            .insert((file.to_string(), name.to_string()), Ok(refs));
+    pub fn set_find_references(&mut self, name: &str, refs: Vec<SymbolReference>) {
+        self.find_references.insert(name.to_string(), Ok(refs));
     }
 
     // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-    pub fn fail_find_references(&mut self, file: &str, name: &str, detail: &str) {
+    pub fn fail_find_references(&mut self, name: &str, detail: &str) {
         self.find_references.insert(
-            (file.to_string(), name.to_string()),
+            name.to_string(),
             Err(Self::canned_failure("find_references", detail)),
         );
     }
@@ -462,7 +460,7 @@ impl JCodemunchOps for MockJCodemunchOps {
         symbol: &ChangedSymbol,
     ) -> Result<Vec<SymbolReference>, JCodemunchCallFailed> {
         self.find_references
-            .get(&(symbol.file.clone(), symbol.name.clone()))
+            .get(&symbol.name)
             .cloned()
             .unwrap_or_else(|| Ok(vec![]))
     }

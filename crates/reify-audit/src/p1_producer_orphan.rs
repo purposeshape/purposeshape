@@ -61,24 +61,23 @@ use std::collections::HashSet;
 /// is downgraded to Low ("log only").
 const GRACE_WINDOW_SECS: i64 = 14 * 86_400;
 
-/// The PRDs some active-consumer task's `consumer_ref` points at. A producer
-/// whose `prd` is in this set has a downstream consumer already in flight, so
-/// its symbols are not truly orphaned (design §5 P1 false-positive guard).
-/// Built from the whole task corpus, never the targeted subset: the consumer
-/// is a different task from the producer being audited. The canonical
-/// Taskmaster pending-consumer statuses are:
-///   `"pending"`, `"in-progress"`, `"review"`.
-/// Using an explicit allow-list (rather than inverting against `{done,
-/// cancelled, deferred, blocked}`) keeps semantic intent visible and
-/// fails-safe: a future Taskmaster status won't silently suppress findings.
-/// Status strings follow Taskmaster's canonical form (`in-progress`,
-/// hyphenated); `crate::fused_memory_client` passes them through verbatim and
-/// nothing normalizes them, so a non-canonical spelling matches no arm. Per
+/// The PRDs some in-flight consumer task's `consumer_ref` points at. A
+/// producer whose `prd` is in this set has a downstream consumer already in
+/// flight, so its symbols are not truly orphaned (design §5 P1 false-positive
+/// guard). Built from the whole task corpus, never the targeted subset: the
+/// consumer is a different task from the producer being audited.
+///
+/// In flight is [`TaskStatus::is_in_flight`](crate::task_status::TaskStatus::is_in_flight):
+/// pending, in-progress or review. A blocked or deferred consumer does not
+/// suppress, and neither does an unrecognised status, which answers `false`
+/// (fail-safe: a status P1 cannot read never silences a finding).
+/// `crate::fused_memory_client` passes status strings through verbatim and
+/// nothing normalizes them, so a non-canonical spelling is unrecognised. Per
 /// `f-infra-design.md` §5 P1.
 fn pending_consumer_prds<'c>(ctx: &'c AuditContext) -> HashSet<&'c str> {
     ctx.task_metadata()
         .values()
-        .filter(|t| matches!(t.status.as_str(), "pending" | "in-progress" | "review"))
+        .filter(|t| t.status.is_in_flight())
         .filter_map(|t| t.consumer_ref.as_deref())
         .collect()
 }
@@ -98,7 +97,7 @@ pub fn check(ctx: &AuditContext) -> Vec<Finding> {
         {
             continue;
         }
-        if meta.status != "done" {
+        if !meta.status.is_done() {
             continue;
         }
         let Some(done_at) = meta.done_at else {
@@ -110,8 +109,8 @@ pub fn check(ctx: &AuditContext) -> Vec<Finding> {
         if meta.audit_foundation == Some(true) {
             continue;
         }
-        // Per-task guard: a pending/in-progress/review consumer task already
-        // references this producer's PRD (design §5 P1 false-positive guard).
+        // Per-task guard: an in-flight consumer task already references this
+        // producer's PRD (design §5 P1 false-positive guard).
         if let Some(prd) = meta.prd.as_deref()
             && pending_consumer_prds.contains(prd)
         {
