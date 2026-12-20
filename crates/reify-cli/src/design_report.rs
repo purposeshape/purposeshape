@@ -12,6 +12,7 @@ use reify_eval::ConstraintCheckEntry;
 use reify_ir::{IndeterminateReason, Satisfaction, UndefCause};
 use serde_json::{Value as Json, json};
 
+use crate::body_census::BodyCensus;
 use crate::constraint_report::format_undef_cause;
 
 /// The schema id every report carries under `schema`.
@@ -34,6 +35,12 @@ pub(crate) struct DesignReport {
     /// geometry module, realized) values; [`to_json`](Self::to_json) renders
     /// it in [`sort_constraints`] order.
     pub(crate) constraints: Vec<ConstraintCheckEntry>,
+    /// The bodies a tessellating realization pass surfaced, and their count
+    /// per `(module, template)`; empty when the design was not realized.
+    pub(crate) body_census: BodyCensus,
+    /// The Error messages of that tessellating pass, sorted. Its other
+    /// diagnostics are not counted: `diagnostic_counts` mirrors plain eval.
+    pub(crate) surfacing_errors: Vec<String>,
 }
 
 impl DesignReport {
@@ -43,13 +50,17 @@ impl DesignReport {
         let mut constraints = self.constraints.clone();
         sort_constraints(&mut constraints);
         let constraints: Vec<Json> = constraints.iter().map(constraint_json).collect();
+        let mut body_census = self.body_census.to_json();
+        let mut surfacing_errors = self.surfacing_errors.clone();
+        surfacing_errors.sort();
         json!({
             "schema": SCHEMA_ID,
             "entry_module": self.entry_module,
             "realized": self.realized,
             "kernel": self.kernel,
-            "bodies": [],
-            "census": [],
+            "bodies": body_census["bodies"].take(),
+            "census": body_census["census"].take(),
+            "surfacing_errors": surfacing_errors,
             "undef_cells": undef_cells,
             "constraints": constraints,
             "diagnostic_counts": self.diagnostic_counts.to_json(),

@@ -3,6 +3,164 @@
 //! volume, centroid and (where a material density is known) mass, and their
 //! count per `(module, template)`.
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use reify_compiler::TopologyTemplate;
+use reify_compiler::program::CompiledProgram;
+use reify_compiler::program_scope::bind_program;
+use reify_core::{DimensionVector, RealizationNodeId, ValueCellId};
+use reify_eval::MeshSurface;
+use reify_ir::{Value, ValueMap};
+use serde_json::{Value as Json, json};
+
+use crate::mesh_properties::{Bounds, MeshProperties};
+
+/// Every template `program` binds, by name, to the dotted path of the module
+/// declaring it: the entry's own templates to the entry module, an imported
+/// one to its import. The binding rule is the one the evaluation module's
+/// templates come from (`DefEnv::user_templates`), so every template a
+/// surfaced body names is here.
+pub(crate) fn template_modules(program: &CompiledProgram) -> BTreeMap<String, String> {
+    let entry = &program.entry().path;
+    bind_program::<TopologyTemplate>(program, &[])
+        .winning_candidates()
+        .iter()
+        .map(|candidate| {
+            let module = candidate.origin.module().unwrap_or(entry);
+            (candidate.definition.name.clone(), module.to_dotted())
+        })
+        .collect()
+}
+
+/// The surfaced bodies of one realized design, sorted by entity path.
+pub(crate) struct BodyCensus {
+    bodies: Vec<Body>,
+}
+
+/// One surfaced realization and what its world-placed mesh measures.
+struct Body {
+    /// The surface's `entity_path` as the engine rendered it.
+    path: String,
+    /// The path parsed back; `None` when it does not parse (never guessed).
+    node: Option<RealizationNodeId>,
+    template: String,
+    /// `None` for a template absent from the module map.
+    module: Option<String>,
+    default_visible: bool,
+    properties: MeshProperties,
+    /// kg; `None` unless the owning instance's own `material` gives a density.
+    mass: Option<f64>,
+}
+
+impl BodyCensus {
+    /// Measure every surface, attribute its template to a module through
+    /// `template_modules`, and weigh it with the density `values` give its
+    /// owning instance's `material` cell.
+    pub(crate) fn of(
+        surfaces: &[MeshSurface],
+        template_modules: &BTreeMap<String, String>,
+        values: &ValueMap,
+    ) -> Self {
+        let mut bodies: Vec<Body> = surfaces
+            .iter()
+            .map(|surface| {
+                let node: Option<RealizationNodeId> = surface.entity_path.parse().ok();
+                let properties = MeshProperties::of(&surface.mesh);
+                let density = node
+                    .as_ref()
+                    .and_then(|node| material_density(values, &node.entity));
+                Body {
+                    path: surface.entity_path.clone(),
+                    template: surface.template.clone(),
+                    module: template_modules.get(&surface.template).cloned(),
+                    default_visible: surface.default_visible,
+                    mass: properties.volume.zip(density).map(|(v, rho)| v * rho),
+                    properties,
+                    node,
+                }
+            })
+            .collect();
+        bodies.sort_by(|a, b| a.path.cmp(&b.path));
+        Self { bodies }
+    }
+
+    /// `{"bodies": [...], "census": [...]}`: every body, then one row per
+    /// `(module, template)` (a null module first) counting its distinct
+    /// instances and its bodies.
+    pub(crate) fn to_json(&self) -> Json {
+        let bodies: Vec<Json> = self.bodies.iter().map(Body::to_json).collect();
+        json!({"bodies": bodies, "census": self.census_json()})
+    }
+
+    fn census_json(&self) -> Vec<Json> {
+        #[derive(Default)]
+        struct Row<'a> {
+            instances: BTreeSet<&'a str>,
+            bodies: usize,
+        }
+        let mut rows: BTreeMap<(Option<&str>, &str), Row> = BTreeMap::new();
+        for body in &self.bodies {
+            let row = rows
+                .entry((body.module.as_deref(), body.template.as_str()))
+                .or_default();
+            row.bodies += 1;
+            if let Some(node) = &body.node {
+                row.instances.insert(node.entity.as_str());
+            }
+        }
+        rows.into_iter()
+            .map(|((module, template), row)| {
+                json!({
+                    "module": module,
+                    "template": template,
+                    "instances": row.instances.len(),
+                    "bodies": row.bodies,
+                    "instance_paths": row.instances,
+                })
+            })
+            .collect()
+    }
+}
+
+impl Body {
+    fn to_json(&self) -> Json {
+        let MeshProperties {
+            bbox,
+            volume,
+            centroid,
+        } = self.properties;
+        json!({
+            "path": self.path,
+            "instance": self.node.as_ref().map(|node| node.entity.as_str()),
+            "realization": self.node.as_ref().map(|node| node.index),
+            "template": self.template,
+            "module": self.module,
+            "default_visible": self.default_visible,
+            "bbox": bbox.map(|Bounds { min, max }| json!({"min": min, "max": max})),
+            "volume": volume,
+            "centroid": centroid,
+            "mass": self.mass,
+        })
+    }
+}
+
+/// The SI mass density of `instance`'s own `material` cell: a structure
+/// instance (the stdlib `Material` convention) whose `density` field is a
+/// mass-density scalar. `None` for anything else.
+fn material_density(values: &ValueMap, instance: &str) -> Option<f64> {
+    let Value::StructureInstance(material) = values.get(&ValueCellId::new(instance, "material"))?
+    else {
+        return None;
+    };
+    match material.fields.get("density")? {
+        Value::Scalar {
+            si_value,
+            dimension,
+        } if *dimension == DimensionVector::MASS_DENSITY => Some(*si_value),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;

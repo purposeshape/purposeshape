@@ -9,6 +9,7 @@ use reify_core::{Diagnostic, Severity, ValueCellId};
 use reify_eval::LoadedProgram;
 
 use crate::args::split_cfg_args_or_usage;
+use crate::body_census::{BodyCensus, template_modules};
 use crate::check_verdict::has_error_diagnostic;
 use crate::constraint_report::format_undef_cause;
 use crate::design_report::{DesignReport, DiagnosticCounts, UndefCell};
@@ -81,12 +82,13 @@ pub(crate) fn cmd_eval(args: &[String]) -> ExitCode {
     // Taken before the program moves into the front end: the report names the
     // entry module and attributes templates to modules from it.
     let compiled_program = Arc::clone(program.program());
-    let front_end = evaluate(program, &options);
+    let mut front_end = evaluate(program, &options);
 
     match options.report {
         None => emit_text(&front_end, options.explain_undef),
         Some(ReportFormat::Json) => {
-            if let Err(code) = emit_report(&front_end, &compiled_program, options.explain_undef) {
+            if let Err(code) = emit_report(&mut front_end, &compiled_program, options.explain_undef)
+            {
                 return code;
             }
         }
@@ -302,8 +304,15 @@ fn print_diagnostics(diagnostics: &[Diagnostic]) {
 /// prints them, and the design-health manifest to stdout in place of the value
 /// cells and undef notes. A constraint re-check the engine refuses prints its
 /// error and no report.
+///
+/// A realized design is surfaced by a second, tessellating realization pass on
+/// the same engine, run last so the undef causes and the constraint table read
+/// the front end's evaluation. Only its meshes and its Error messages
+/// (`surfacing_errors`) are kept: its values and other diagnostics are
+/// dropped, so the report's values, `diagnostic_counts` and exit code stay
+/// plain `reify eval`'s.
 fn emit_report(
-    front_end: &FrontEnd,
+    front_end: &mut FrontEnd,
     program: &CompiledProgram,
     explain_undef: bool,
 ) -> Result<(), ExitCode> {
@@ -330,6 +339,22 @@ fn emit_report(
             return Err(ExitCode::FAILURE);
         }
     };
+    let (meshes, surfacing_errors) = if front_end.realized {
+        let surfaced = front_end
+            .engine
+            .tessellate_realizations(&front_end.evaluated);
+        let errors = surfaced
+            .diagnostics
+            .into_iter()
+            .filter(|d| d.severity == Severity::Error)
+            .map(|d| d.message)
+            .collect();
+        (surfaced.meshes, errors)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    // Mass reads the front end's values: the ones every other section reports.
+    let body_census = BodyCensus::of(&meshes, &template_modules(program), &front_end.values);
     let report = DesignReport {
         entry_module: program.entry().path.to_dotted(),
         realized: front_end.realized,
@@ -337,6 +362,8 @@ fn emit_report(
         diagnostic_counts: DiagnosticCounts::of(&front_end.diagnostics),
         undef_cells,
         constraints,
+        body_census,
+        surfacing_errors,
     };
     let document = serde_json::to_string_pretty(&report.to_json())
         .expect("a serde_json::Value always serializes");
