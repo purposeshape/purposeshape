@@ -210,7 +210,7 @@ rule and why it is a rejection rather than a default; this section says which po
 | `translate` | all three components | — |
 | `rotate_around` | the pivot point | axis direction (a dir); the angle is not dimensionless but an `Angle`, e.g. `45deg` |
 | `revolve` | the axis origin (a point3) | axis direction (a dir); the angle is an `Angle`, e.g. `360deg` |
-| `line_segment` | both endpoints, every coordinate (six-coordinate form); `start` and `end` (Axis form, whose axis origin is length-gated through the datum) | the axis direction (Axis form) |
+| `line_segment` | both endpoints, every coordinate; Axis form: `start` and `end` | Axis form: the axis direction |
 | `arc` | the centre (a point3) and radius | normal (a dir); the start and end angles are `Angle`s, e.g. `0deg` and `90deg` |
 | `helix` | **all three arguments** — `helix(radius, pitch, height)` | — |
 | `interp` / `bezier` | **every argument**: variadic coordinate triples, at least 6 and always a multiple of 3 | — |
@@ -343,13 +343,11 @@ computing its volume by hand.
 
 Worked example of all four: `examples/tolerancing/gdt_zones.ri`.
 
-To anchor a zone to a datum, build its axis wire from the datum with the Axis form of
-`line_segment`: `line_segment(pos.datum_refs, 40mm, 55mm)` is the straight wire from 40mm to 55mm
-along the callout's datum axis, measured from the axis origin. A zone built on it, here
-`zone_cylinder(line_segment(pos.datum_refs, 40mm, 55mm), pos.tolerance_value)`, is coaxial with
-the datum. For a zone normal to a datum plane, build the axis first:
-`axis_through(o, o + datum_b.normal * 1mm)`. Worked example with position, runout and
-perpendicularity zones: `examples/tolerancing/datum_anchored_position_zone.ri`.
+To anchor a zone to a datum, build its axis wire with the Axis form of `line_segment`:
+`zone_cylinder(line_segment(pos.datum_refs, 40mm, 55mm), pos.tolerance_value)` is coaxial with the
+callout's datum axis, from 40mm to 55mm past its origin. For a zone normal to a datum plane, build
+the axis first: `axis_through(o, o + datum_b.normal * 1mm)`. Worked example:
+`examples/tolerancing/datum_anchored_position_zone.ri`.
 
 ## Free-form & Implicit Surfaces
 
