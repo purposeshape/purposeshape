@@ -218,14 +218,12 @@ pub(crate) struct ConnectInput<'a> {
 /// `None` means "this compile cannot see the port's declaration", NOT "the
 /// direction is Bidi". Callers must decline to check on `None`. Three cases
 /// resolve to `None` today and are left as silent passes deliberately:
-///   * A child structure declared LATER in the module is not yet in
-///     `compiled_templates` when the parent compiles, so the Sub pre-pass never
-///     recorded its ports. Closing this needs a deferred post-pass over the
-///     fully-populated registry, which would either duplicate the direction
-///     match across two phases or move the check to a point where the
-///     `connect_compat_*` literal is already baked and hashed. Deferred to
-///     #7374; `compile_connect_dotted_child_declared_later_unchecked` pins
-///     today's behaviour so the order-dependence cannot change unobserved.
+///   * A sub whose child was not compiled when the parent was, so the Sub
+///     pre-pass never recorded its ports: a target that is not a template, or
+///     one that shares a read cycle with the parent and is declared after it.
+///     Any other child declared later is compiled first
+///     (`compile_builder/pass_schedule.rs`), and
+///     `compile_connect_dotted_child_declared_later_is_checked` pins that.
 ///   * A dotted endpoint naming a NON-port member (measured: `connect e1.w ->
 ///     e2.w` where `w` is a param) compiles clean today. Diagnosing it is a
 ///     separate question about what a connect endpoint may legally denote, and
@@ -284,8 +282,8 @@ fn names_undefined_port(ctx: &ConnectContext, endpoint: &Endpoint) -> bool {
 ///
 /// Reads what the entity pre-pass records (sub records, `port_names`), which
 /// cover the whole entity before any connect compiles, so a sub whose child is
-/// declared later in the module (#7374), a trait-typed sub and a match-arm
-/// cluster are all declared, whatever their resolution.
+/// unresolved here, a trait-typed sub and a match-arm cluster are all
+/// declared, whatever their resolution.
 fn names_declared_root(ctx: &ConnectContext, root: &str, may_be_own_port: bool) -> bool {
     ctx.scope.sub_facts(root).is_some() || (may_be_own_port && ctx.scope.port_names.contains(root))
 }
@@ -425,8 +423,10 @@ fn denotes_one_occurrence(
 /// * a bare collection name, which `chain_hops` has already refused — checked
 ///   again here so this function never infers for one on its own;
 /// * a sub with no port facts (`SubFacts::port_directions` is `None`) — "not
-///   resolvable at this point in the compile", covering a typo and a child
-///   declared later in the module (#7374), where the silent pass is deliberate.
+///   resolvable at this point in the compile", covering a typo and a target
+///   that shares a read cycle with the structure and is declared after it
+///   (`compile_builder/pass_schedule.rs`), where
+///   the silent pass is deliberate.
 ///
 /// Usability is TIERED, not a union: a port declared in `needed` wins
 /// outright, and only when the sub declares none does a `bidi` port — which

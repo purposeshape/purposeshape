@@ -140,6 +140,45 @@ structure def Parent {
     assert_no_error_diagnostics(&result.diagnostics, "two_level_chain_resolves");
 }
 
+/// (a′) The declaration-REVERSED twin of [`two_level_chain_resolves`]: the same
+/// three structures, each declared BEFORE the structure its sub names (tasks
+/// 5903 / 6960). Declaration order must not change the relay: before the fix
+/// `Mid.relay` and `Parent.echo` read a sub whose target was not compiled yet
+/// and were silently lowered as geometry realizations instead of value cells.
+#[test]
+fn forward_declared_chain_relays_at_both_scopes() {
+    const SOURCE: &str = r#"
+structure def Parent {
+    sub m = Mid()
+    let echo = self.m.relay
+}
+
+structure def Mid {
+    sub k = Kid()
+    let relay = self.k.off
+}
+
+structure def Kid {
+    param w : Length = 10mm
+    let off = w * 2.0
+}
+"#;
+    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let mut engine = make_simple_engine();
+    let result = engine.eval(&compiled);
+
+    assert_scalar_si(&result.values, "Mid.k", "off", 0.02);
+    assert_scalar_si(&result.values, "Mid", "relay", 0.02);
+    assert_scalar_si(&result.values, "Parent.m.k", "off", 0.02);
+    assert_scalar_si(&result.values, "Parent.m", "relay", 0.02);
+    assert_scalar_si(&result.values, "Parent", "echo", 0.02);
+
+    assert_no_error_diagnostics(
+        &result.diagnostics,
+        "forward_declared_chain_relays_at_both_scopes",
+    );
+}
+
 /// (b) The three-level (DriveTendons-shaped) chain: a single source value
 /// relayed up through three nested sub boundaries.
 ///
