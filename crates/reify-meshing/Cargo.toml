@@ -14,3 +14,4 @@ libc = "0.2"
 
 [dev-dependencies]
 reify-test-support.workspace = true
+tempfile.workspace = true

@@ -20,6 +20,7 @@ use reify_ir::{
     ElementOrderTag, IdentityBuildError, MeshIdentity, MeshStage, TessellatedBody, VolumeMesh,
 };
 
+pub mod client;
 pub mod protocol;
 pub mod wire;
 
