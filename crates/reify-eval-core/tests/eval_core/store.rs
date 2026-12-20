@@ -357,9 +357,8 @@ fn a_store_shows_keep_each_result_s_value_and_none_for_an_absent_outcome_or_a_fa
         false
     });
 
-    assert!(cells.contains(&Some(7)), "{cells:?}");
-    assert!(
-        cells.iter().filter(|value| value.is_none()).count() >= 2,
-        "the absent cell and the failure show no value: {cells:?}"
-    );
+    // seven and zero show their values; the picker's absent outcome and
+    // q's failure show none.
+    cells.sort();
+    assert_eq!(cells, vec![None, None, Some(0), Some(7)]);
 }

@@ -6,7 +6,7 @@
 use std::any::Any;
 use std::collections::BTreeSet;
 
-use reify_eval_core::{Core, Kind};
+use reify_eval_core::{Core, Erased, Kind, Value};
 
 use super::mismatch::Mismatch;
 use crate::held_record::Thing;
@@ -25,7 +25,12 @@ pub fn boxes_stored(core: &Core) -> BTreeSet<Thing> {
         {
             let shape = (value as &dyn Any)
                 .downcast_ref::<toy::BoxShape>()
-                .unwrap_or_else(|| panic!("a stored {kind:?} value is a box"));
+                .unwrap_or_else(|| {
+                    panic!(
+                        "a stored {kind:?} value is a box, not {}",
+                        <Erased as Value>::type_name(value)
+                    )
+                });
             boxes.insert(Thing(shape.handle.0));
         }
         false
@@ -100,6 +105,30 @@ mod tests {
                 outlived: vec![],
                 predeceased: vec![Thing(3)],
             })
+        );
+    }
+
+    #[test]
+    fn a_kernel_mismatch_names_its_boxes_in_both_directions() {
+        let mismatch = census(3, &things(&[1, 3]), &things(&[1, 2])).unwrap_err();
+        assert_eq!(
+            mismatch.to_string(),
+            "after event 3, trimmed and drained: the toy kernel holds thing 2, which no stored \
+             result holds; the toy kernel released thing 3, which a stored result holds"
+        );
+    }
+
+    #[test]
+    fn a_kernel_mismatch_built_with_no_box_says_none_differs() {
+        let mismatch = Mismatch::Kernel {
+            event: 3,
+            outlived: vec![],
+            predeceased: vec![],
+        };
+        assert_eq!(
+            mismatch.to_string(),
+            "after event 3, trimmed and drained: no box differs, though a kernel mismatch \
+             names at least one"
         );
     }
 

@@ -519,6 +519,13 @@ impl fmt::Display for Mismatch {
                         things(predeceased)
                     ));
                 }
+                if parts.is_empty() {
+                    // `kernel_census::census` names at least one box; a
+                    // value built by hand may name none.
+                    parts.push(
+                        "no box differs, though a kernel mismatch names at least one".to_owned(),
+                    );
+                }
                 write!(f, "{}", parts.join("; "))
             }
             Mismatch::Reads {
