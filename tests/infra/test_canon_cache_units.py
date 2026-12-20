@@ -86,18 +86,6 @@ def scratch(test):
     return os.path.realpath(tmp.name)
 
 
-HANG_GUARD = 60.0
-
-
-def wait_until(test, predicate, what):
-    """Poll until predicate holds; past HANG_GUARD fail naming what never happened (a hang guard, not a bound)."""
-    deadline = time.monotonic() + HANG_GUARD
-    while not predicate():
-        if time.monotonic() > deadline:
-            test.fail(f"{what}: not within the {HANG_GUARD:.0f}s hang guard")
-        time.sleep(0.02)
-
-
 def assert_one_line_naming(test, error, path):
     """A refusal a caller can print as one line, naming the path it is about."""
     message = str(error)
@@ -883,7 +871,7 @@ class CloseSession(SessionCase):
     def test_detached_server_on_the_socket_is_counted_and_stopped(self):
         session = self.open("die")
         Path(self.fake, "die-now").touch()
-        wait_until(self, lambda: not canon_cache.answers(self.socket), "the dying server released its socket")
+        cfx.wait_until(self, lambda: not canon_cache.answers(self.socket), "the dying server released its socket")
         os.unlink(self.socket)
         detached = subprocess.Popen(
             [self.sccache],
@@ -897,7 +885,7 @@ class CloseSession(SessionCase):
             stdin=subprocess.DEVNULL,
         )
         self.addCleanup(detached.kill)
-        wait_until(self, lambda: canon_cache.answers(self.socket), "the detached server answers on the socket")
+        cfx.wait_until(self, lambda: canon_cache.answers(self.socket), "the detached server answers on the socket")
         outcome = session.close()
         self.assertEqual(outcome.detached_server, 1)
         self.assertEqual((outcome.hits, outcome.misses, outcome.write_errors), (40, 9, 0))
@@ -932,11 +920,11 @@ class SessionWaits(SessionCase):
     """Three waits, three knobs: ready_wait for a start, stop_wait for each reap step, client_timeout per call."""
 
     def join_or_fail(self, thread, what, unstick):
-        thread.join(HANG_GUARD)
+        thread.join(cfx.HANG_GUARD)
         if thread.is_alive():
             unstick()
-            thread.join(HANG_GUARD)
-            self.fail(f"{what}: not within the {HANG_GUARD:.0f}s hang guard")
+            thread.join(cfx.HANG_GUARD)
+            self.fail(f"{what}: not within the {cfx.HANG_GUARD:.0f}s hang guard")
 
     def test_start_server_gives_up_on_a_silent_server_after_ready_wait(self):
         files = canon_cache.SessionFiles.in_build_dir(self.build, os.getpid())
@@ -961,7 +949,7 @@ class SessionWaits(SessionCase):
         child = subprocess.Popen([sys.executable, "-I", "-c", IGNORES_TERM, ready])
         self.addCleanup(child.wait)
         self.addCleanup(child.kill)
-        wait_until(self, lambda: os.path.exists(ready), "the TERM-ignoring child started")
+        cfx.wait_until(self, lambda: os.path.exists(ready), "the TERM-ignoring child started")
         reaper = threading.Thread(target=canon_cache.reap, args=(child, 0.1), daemon=True)
         reaper.start()
         self.join_or_fail(reaper, "reap", child.kill)
@@ -981,6 +969,15 @@ class SessionWaits(SessionCase):
         self.assertEqual(clients, ["--show-stats", "--stop-server"])
         self.assertTrue(cfx.process_gone(server["pid"]))
         self.assertEqual(sorted(name for name in os.listdir(self.build) if name.startswith(".reify-sccache")), [])
+
+
+class SessionFilesNames(unittest.TestCase):
+    """The session files are named as the programs that write them name them."""
+
+    def test_the_socket_lock_is_named_as_sccache_names_it(self):
+        """sccache 0.21.0 keeps its bind lock at SCCACHE_SERVER_UDS plus ".lock" (server.rs bind_unix_listener)."""
+        files = canon_cache.SessionFiles.in_build_dir("/build", 4242)
+        self.assertEqual(files.socket_lock, files.socket + ".lock")
 
 
 class StaleSessionFiles(SessionCase):
@@ -1043,11 +1040,6 @@ class StaleSessionFiles(SessionCase):
         self.open("ok")
         self.assertEqual([path for path in paths if not os.path.lexists(path)], [])
         self.assertEqual({path: self.kind_and_text(path) for path in paths}, before)
-
-    def test_the_socket_lock_is_named_as_sccache_names_it(self):
-        """sccache 0.21.0 keeps its bind lock at SCCACHE_SERVER_UDS plus ".lock" (server.rs bind_unix_listener)."""
-        files = canon_cache.SessionFiles.in_build_dir(self.build, os.getpid())
-        self.assertEqual(files.socket_lock, files.socket + ".lock")
 
     def test_a_leftover_named_by_the_opening_process_is_removed(self):
         """Otherwise this session would count the stale lines as its own uncached compiles."""
