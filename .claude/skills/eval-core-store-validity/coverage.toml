@@ -5,10 +5,12 @@
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '803b14c781e6d40103519cab84b3488322f93c6f'
+blob = '09879c43ce35aab6a2ec82c43a736de9caa27ab3'
 what = '''
 `Store`, `StoredResult` (with its claim of determinism,
-`StoredResult::deterministic`), what `selected` keeps; the result `file` and
+`StoredResult::deterministic`, and its value borrowed for the call that shows
+it, none for a failure or an absent outcome, `StoredResult::value`, since
+#12292), what `selected` keeps; the result `file` and
 `file_rested_on` keep at a key and return, the first filed there, with that key
 (`Answering::At`, since #11996), or the run's own result returned unfiled where
 the key holds a request or records, or where `file_rested_on` files nothing
