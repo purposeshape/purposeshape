@@ -50,7 +50,7 @@ use reify_core::ty::SelectorKind;
 use reify_eval::Engine;
 use reify_ir::value::{LeafQuery, SelectorNode};
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{compile_source_with_stdlib, errors_only, parse_and_compile_with_stdlib};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only, bootstrap_parse_and_compile_with_stdlib};
 
 fn fixture_path() -> std::path::PathBuf {
     reify_test_support::examples_corpus::examples_dir().join("selectors/single_face_by_normal.ri")
@@ -70,7 +70,7 @@ fn single_face_by_normal_coercion_golden() {
     let source = std::fs::read_to_string(fixture_path()).expect(
         "examples/selectors/single_face_by_normal.ri should exist (task 4118 γ golden fixture)",
     );
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "single_face_by_normal.ri should compile with no error diagnostics \
@@ -165,7 +165,7 @@ fn kernel_queries_examples_still_compile_unchanged() {
         }
         let source = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
-        let compiled = parse_and_compile_with_stdlib(&source);
+        let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
         assert!(
             errors_only(&compiled).is_empty(),
             "{} must keep compiling UNCHANGED after the selector re-typing \
@@ -220,10 +220,10 @@ fn vertices_index_coercion_golden() {
     let source = std::fs::read_to_string(vertices_fixture_path()).expect(
         "examples/selectors/vertices_index_coercion.ri should exist (task 4723 golden fixture)",
     );
-    // Use compile_source_with_stdlib (no internal assert) so the explicit
+    // Use bootstrap_compile_source_with_stdlib (no internal assert) so the explicit
     // errors_only check below is the real gate and its diagnostic message is
     // reachable on failure.
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "vertices_index_coercion.ri should compile with no error diagnostics \

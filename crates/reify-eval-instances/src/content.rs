@@ -209,6 +209,7 @@ fn hash_argument<H: Hasher>(argument: &Argument, state: &mut H) {
         unit,
         unknown,
         constructor_autos,
+        parameter_type,
     } = argument;
     parameter.hash(state);
     match written {
@@ -219,6 +220,7 @@ fn hash_argument<H: Hasher>(argument: &Argument, state: &mut H) {
     hash_unit(*unit, state);
     unknown.hash(state);
     constructor_autos.hash(state);
+    parameter_type.hash(state);
 }
 
 fn hash_collection<H: Hasher>(collection: Option<&CollectionMember>, state: &mut H) {

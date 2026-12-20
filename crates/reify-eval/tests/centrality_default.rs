@@ -17,7 +17,7 @@ use reify_constraints::DimensionalSolver;
 use reify_core::ValueCellId;
 use reify_eval::Engine;
 use reify_test_support::{
-    MockConstraintChecker, collect_errors, compile_source_with_stdlib, scalar_si,
+    MockConstraintChecker, collect_errors, bootstrap_compile_source_with_stdlib, scalar_si,
 };
 
 /// Combined source: CentredBar (no objective → centrality fires) +
@@ -52,7 +52,7 @@ structure ExplicitMinimize {
 #[test]
 fn centrality_resolves_to_midpoint_and_records_scope() {
     let source = combined_source();
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = collect_errors(&compiled.diagnostics);
     assert!(

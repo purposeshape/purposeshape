@@ -23,7 +23,7 @@ use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
 use reify_test_support::{
-    collect_value_ref_members, compile_source_with_stdlib, errors_only, get_function_in,
+    collect_value_ref_members, bootstrap_compile_source_with_stdlib, errors_only, get_function_in,
     get_let_expr_in_template, get_value_cell_in_template,
 };
 
@@ -1407,13 +1407,13 @@ fn revolute_joint_limit_constrains_max_force_positive() {
 /// Error-severity diagnostic MESSAGES.
 ///
 /// Thin `String`-projecting wrapper over the shared
-/// `compile_source_with_stdlib` + `errors_only` pair (rather than a second
+/// `bootstrap_compile_source_with_stdlib` + `errors_only` pair (rather than a second
 /// copy of that logic) so the field-READ signal tests below can assert on
 /// message TEXT — the dimensional-unification diagnostic is only observable
 /// in the rendered message, and `errors_only` hands back borrowed
 /// `&Diagnostic`s tied to a temporary `CompiledModule`.
 fn stdlib_compile_error_messages(source: &str) -> Vec<String> {
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     errors_only(&module)
         .iter()
         .map(|d| d.message.clone())
@@ -3253,7 +3253,7 @@ fn trait_coerce_input_shims_removed() {
 /// `gcode_import` / `input_shape` inside a `structure def { let }` body must
 /// compile with zero Error-severity diagnostics. This guards that the shims are
 /// unnecessary — the exact authoring shape the 5 trajectory examples adopt in
-/// step-8. Mirrors the `compile_source_with_stdlib` + `errors_only` pattern of
+/// step-8. Mirrors the `bootstrap_compile_source_with_stdlib` + `errors_only` pattern of
 /// `fea_supertrait_conformance_tests::solve_elastic_static_accepts_material_directly`.
 #[test]
 fn concrete_trait_args_pass_directly_without_shim() {
@@ -3279,7 +3279,7 @@ structure def DirectTraitArgSmoke {
     constraint profile_count > 0
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -3328,7 +3328,7 @@ structure RoundTripSmoke {
     let from_transform = takes_pose(a_transform)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -3362,7 +3362,7 @@ structure Pose3VsLocationIdSmoke {
     let bad = needs_loc(a_pose)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errs = errors_only(&module);
     assert!(
         !errs.is_empty(),
@@ -3390,7 +3390,7 @@ structure PeakDevRealRejects {
     let bad   = peak_deviation(track, 0.0)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errs = errors_only(&module);
     assert!(
         !errs.is_empty(),
@@ -3423,7 +3423,7 @@ structure PeakDevSelectorAccepts {
     let peak    = peak_deviation(track, loc)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),

@@ -9,7 +9,7 @@
 //! pass in `reify-eval/src/structural_query.rs` (mirrors the landed
 //! `filter(_,Trait)` mechanism, task 3991).
 //!
-//! Uses `parse_and_compile_with_stdlib` + `make_simple_engine` (the
+//! Uses `bootstrap_parse_and_compile_with_stdlib` + `make_simple_engine` (the
 //! `cost_aggregation_eval.rs` pattern) because fixtures need stdlib-defined
 //! `Costed`, `USD`, and `Money`.
 //!
@@ -17,7 +17,7 @@
 
 use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_ir::Value;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// `CapScrew` definition reused verbatim from `examples/cost_aggregation.ri`
 /// (values locked by `cost_aggregation_eval.rs`): 0.12USD * 24 = 2.88 USD.
@@ -93,7 +93,7 @@ structure Rig {{
 "#
     );
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
     let eval_errors: Vec<_> = result
@@ -145,7 +145,7 @@ structure Mix {{
 "#
     );
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
     let eval_errors: Vec<_> = result
@@ -186,7 +186,7 @@ fn cost_subtree_aggregate_empty_is_money_typed_zero() {
         }
     "#;
 
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
     let eval_errors: Vec<_> = result
@@ -242,7 +242,7 @@ fn example_cost_subtree_aggregate_ri_evals_expected_total() {
         )
     });
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
     let eval_errors: Vec<_> = result

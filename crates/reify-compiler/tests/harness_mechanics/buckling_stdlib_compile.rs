@@ -835,13 +835,13 @@ fn buckling_mode_renamed_and_modal_mode_coexist_at_compile() {
 /// type-checked yet evaluated to Undef). Asserting the VALUES is what pins that
 /// both phases now agree on which struct each name denotes.
 ///
-/// `reify_test_support::eval_source` is not usable here: it compiles WITHOUT the
+/// `reify_test_support::bootstrap_eval_source` is not usable here: it compiles WITHOUT the
 /// stdlib. This mirrors its body with the stdlib-aware compile instead.
 #[test]
 fn coexist_fixture_checks_clean_and_evaluates() {
     let source = coexist_fixture_source();
 
-    let check = reify_test_support::check_source_with_stdlib(&source);
+    let check = reify_test_support::bootstrap_check_source_with_stdlib(&source);
     let errors: Vec<_> = check
         .diagnostics
         .iter()
@@ -853,8 +853,8 @@ fn coexist_fixture_checks_clean_and_evaluates() {
         errors
     );
 
-    let compiled = reify_test_support::compile_source_with_stdlib(&source);
-    let mut engine = reify_test_support::make_engine();
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(&source);
+    let mut engine = reify_test_support::bootstrap_make_engine();
     let result = engine.eval(&compiled);
     let eval_errors: Vec<_> = result
         .diagnostics

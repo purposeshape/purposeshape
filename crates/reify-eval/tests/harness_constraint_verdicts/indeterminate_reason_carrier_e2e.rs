@@ -17,7 +17,7 @@ use reify_ir::{
     BinOp, ExportFormat, GeometryHandleId, IndeterminateReason, RefusedOperation, Satisfaction,
     StructuralReason, TransientReason, Value,
 };
-use reify_test_support::{MockGeometryKernel, compile_source_with_stdlib};
+use reify_test_support::{MockGeometryKernel, bootstrap_compile_source_with_stdlib};
 
 /// The `reify check` fixture the CLI harness drives: an ad-hoc @face connect
 /// whose frame alignment is undefined on every run, so the compiler refuses
@@ -118,7 +118,7 @@ structure def Root {
 "#;
 
 fn check_kernel_less(source: &str) -> CheckResult {
-    check_compiled(compile_source_with_stdlib(source))
+    check_compiled(bootstrap_compile_source_with_stdlib(source))
 }
 
 fn check_compiled(compiled: reify_compiler::CompiledModule) -> CheckResult {
@@ -166,7 +166,7 @@ fn transient(reason: TransientReason) -> Option<IndeterminateReason> {
 /// reaches the checker; the connect's compatibility constraint still checks.
 #[test]
 fn inert_connect_is_refused_and_connect_compat_still_checks() {
-    let compiled = compile_source_with_stdlib(DIC_INERT_CONNECT);
+    let compiled = bootstrap_compile_source_with_stdlib(DIC_INERT_CONNECT);
     let compile_errors: Vec<&Diagnostic> = compiled
         .diagnostics
         .iter()
@@ -315,7 +315,7 @@ fn every_first_party_indeterminate_records_a_reason() {
         ("bracket_indeterminate", check_kernel_less(BRACKET_INDETERMINATE)),
         (
             "representation_within_unmeasured",
-            check_compiled(reify_test_support::parse_and_compile(
+            check_compiled(reify_test_support::bootstrap_parse_and_compile(
                 REPRESENTATION_WITHIN_UNMEASURED,
             )),
         ),
@@ -363,7 +363,7 @@ fn build_recheck_upgrade_clears_the_recorded_reason() {
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), Some(Box::new(kernel)));
     engine.set_build_scheduler(BuildScheduler::UnifiedDag);
     let built = engine.build(
-        &compile_source_with_stdlib(VOLUME_GATED),
+        &bootstrap_compile_source_with_stdlib(VOLUME_GATED),
         ExportFormat::Step,
     );
 
@@ -395,7 +395,7 @@ fn build_recheck_keeps_the_structural_reason() {
     );
     engine.set_build_scheduler(BuildScheduler::UnifiedDag);
     let built = engine.build(
-        &compile_source_with_stdlib(FACE_SELECTOR_EQUALITY),
+        &bootstrap_compile_source_with_stdlib(FACE_SELECTOR_EQUALITY),
         ExportFormat::Step,
     );
 

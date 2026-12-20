@@ -37,7 +37,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DiagnosticCode, Severity};
 use reify_eval::{BuildResult, BuildScheduler, Engine};
 use reify_ir::{ExportFormat, GeometryHandleId, GeometryKernel, GeometryOp, Satisfaction, Value};
-use reify_test_support::{MockGeometryKernel, compile_source, compile_source_with_stdlib, errors_only};
+use reify_test_support::{MockGeometryKernel, bootstrap_compile_source, bootstrap_compile_source_with_stdlib, errors_only};
 
 /// Compile `source`, build it on a FRESH engine under the given `scheduler`
 /// with the supplied `kernel`, and return the full [`BuildResult`]
@@ -56,7 +56,7 @@ pub fn build_with_kernel(
     scheduler: BuildScheduler,
     kernel: Box<dyn GeometryKernel>,
 ) -> BuildResult {
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), Some(kernel));
     engine.set_build_scheduler(scheduler);
     engine.build(&compiled, ExportFormat::Step)
@@ -70,7 +70,7 @@ pub fn build_under(source: &str, scheduler: BuildScheduler) -> BuildResult {
 }
 
 /// Like [`build_with_kernel`] but compiles `source` through the stdlib prelude
-/// ([`compile_source_with_stdlib`]) so prelude names — DFM builtins
+/// ([`bootstrap_compile_source_with_stdlib`]) so prelude names — DFM builtins
 /// (`fits_build_volume`), geometry types (`Solid` / `Geometry`), and user
 /// `constraint def`s — resolve. The geometry-backed constraint tests
 /// (steps 7/9/11) need this because `fits_build_volume` lives in the std.process
@@ -82,7 +82,7 @@ pub fn build_with_kernel_stdlib(
     scheduler: BuildScheduler,
     kernel: Box<dyn GeometryKernel>,
 ) -> BuildResult {
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), Some(kernel));
     engine.set_build_scheduler(scheduler);
     engine.build(&compiled, ExportFormat::Step)
@@ -1313,7 +1313,7 @@ fn geometry_sibling_realization_cycle_produces_error_diagnostics() {
 /// Ops are recorded ONLY on success, so a failed curated fillet (selector Undef /
 /// unresolvable GeomRef) records NO Fillet op — exactly the RED signal.
 fn build_occt_recording(source: &str) -> (BuildResult, Vec<GeometryOp>) {
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "fixture should typecheck with no errors, got: {:#?}",
@@ -1706,7 +1706,7 @@ fn unified_dag_curated_fillet_over_flat_map_lambda_selector_resolves_edges() {
 /// `kernel`, then return `build_snapshot`'s result. `eval` is kernel-free, so
 /// the first realization `build_snapshot` executes gets handle 1.
 fn build_snapshot_under_unified_dag(source: &str, kernel: Box<dyn GeometryKernel>) -> BuildResult {
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), Some(kernel));
     engine.set_build_scheduler(BuildScheduler::UnifiedDag);
     engine.eval(&compiled);

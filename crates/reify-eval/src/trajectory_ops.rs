@@ -301,7 +301,7 @@ mod tests {
         let shaped = reify_stdlib::input_shape_value(&profile, &zv)
             .expect("a well-dimensioned ZV shaping of a two-waypoint ramp");
 
-        let engine = reify_test_support::make_engine();
+        let engine = reify_test_support::bootstrap_make_engine();
         let registry = engine.structure_registry();
         assert_eq!(
             reify_test_support::result_parity::key_set_parity(registry, &shaped, &[]),

@@ -132,7 +132,7 @@ fn rounded_box_curated_rim_fillet_realizes_an_unfragmented_body() {
         return;
     }
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(SOURCE);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(SOURCE);
 
     // The OCCT kernel is passed DIRECTLY, not wrapped in `SingleKernelHolder`:
     // the holder does not forward `extract_faces` / `extract_edges`, which

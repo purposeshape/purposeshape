@@ -25,7 +25,7 @@
 
 use reify_core::{DimensionVector, Severity, Type, ValueCellId};
 use reify_ir::{FieldSourceKind, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── Path to the example file ──────────────────────────────────────────────────
 
@@ -72,7 +72,7 @@ fn multi_load_bracket_e2e_real_solve_and_design_predicate() {
         "failed to read examples/multi_load_bracket.ri — check CARGO_MANIFEST_DIR resolution",
     );
 
-    let compiled = parse_and_compile_with_stdlib(&src);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&src);
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     let eval_result = engine.eval(&compiled);

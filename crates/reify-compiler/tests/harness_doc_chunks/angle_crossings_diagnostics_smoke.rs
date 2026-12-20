@@ -22,7 +22,7 @@
 //! instead of the exemplar rotting silently.
 //!
 //! Lives in `reify-compiler` because that is the crate that emits three of the
-//! four diagnostics and the one that can invoke `compile_source_with_stdlib`;
+//! four diagnostics and the one that can invoke `bootstrap_compile_source_with_stdlib`;
 //! `reify-mcp` (where `units.md` lives) does not depend on it, which is the
 //! same cross-crate placement `enums_chunk_option_smoke.rs` arrived at.
 //!
@@ -55,7 +55,7 @@
 use reify_core::ModulePath;
 use reify_core::diagnostics::DiagnosticCode;
 use reify_test_support::{
-    compile_source_with_stdlib, compile_source_with_stdlib_allow_parse_errors, errors_only,
+    bootstrap_compile_source_with_stdlib, bootstrap_compile_source_with_stdlib_allow_parse_errors, errors_only,
 };
 
 use crate::chunk_io::{UNITS_CHUNK_PATH, read_chunk};
@@ -550,7 +550,7 @@ fn transcribed_compile_diagnostics_match_the_real_compiler() {
     );
 
     for entry in &compile_layer {
-        let module = compile_source_with_stdlib(fixture_for(&entry.declaration));
+        let module = bootstrap_compile_source_with_stdlib(fixture_for(&entry.declaration));
         let produced = errors_only(&module);
         let messages: Vec<&str> = produced.iter().map(|d| d.message.as_str()).collect();
 
@@ -669,10 +669,10 @@ fn transcribed_parse_diagnostic_matches_the_real_parser() {
     // And the rejection must survive to the caller as a Severity::Error, i.e. a
     // reader who runs this source actually sees it. Mirrors
     // `enums_chunk_option_smoke.rs:572-580`: the plain
-    // `compile_source_with_stdlib` panics on parse errors, so a negative test
+    // `bootstrap_compile_source_with_stdlib` panics on parse errors, so a negative test
     // must use the `_allow_parse_errors` variant to observe them rather than
     // die on them.
-    let compiled = compile_source_with_stdlib_allow_parse_errors(source);
+    let compiled = bootstrap_compile_source_with_stdlib_allow_parse_errors(source);
     assert!(
         !errors_only(&compiled).is_empty(),
         "the parse error must reach the caller as a Severity::Error diagnostic; \
@@ -783,7 +783,7 @@ fn scraper_discriminates_a_reworded_diagnostic() {
         .iter()
         .filter(|entry| entry.renderer == COMPILE_RENDERER)
     {
-        let module = compile_source_with_stdlib(fixture_for(&entry.declaration));
+        let module = bootstrap_compile_source_with_stdlib(fixture_for(&entry.declaration));
         if errors_only(&module)
             .iter()
             .any(|d| d.message == entry.message)

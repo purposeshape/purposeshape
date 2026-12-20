@@ -18,7 +18,7 @@
 
 use reify_core::{DiagnosticCode, Severity};
 use reify_ir::Value;
-use reify_test_support::{cell_value, compile_source, eval_source};
+use reify_test_support::{cell_value, bootstrap_compile_source, bootstrap_eval_source};
 
 // ── Boundary row 5: the committed PRD fixtures keep evaluating identically ────
 
@@ -34,7 +34,7 @@ fn si_length(result: &reify_eval::EvalResult, structure: &str, member: &str) -> 
 /// through nested `let`-instances. 5424's floor: these numbers must not move.
 #[test]
 fn member_chain_scalar_fixture_evaluates_unchanged() {
-    let result = eval_source(include_str!(
+    let result = bootstrap_eval_source(include_str!(
         "../../../../tests/prd-gate/fixtures/member_chain_scalar.ri"
     ));
     // Inner(x: 7mm) → doubled = 14mm; the chain reads it through Mid.inner.
@@ -55,7 +55,7 @@ fn member_chain_scalar_fixture_evaluates_unchanged() {
 /// `let`-instance receiver.
 #[test]
 fn member_let_read_fixture_evaluates_unchanged() {
-    let result = eval_source(include_str!(
+    let result = bootstrap_eval_source(include_str!(
         "../../../../tests/prd-gate/fixtures/member_let_read.ri"
     ));
     // Spec(major: 10mm) → tap = 10mm * 0.8 = 8mm.
@@ -75,7 +75,7 @@ fn member_let_read_fixture_evaluates_unchanged() {
 /// no member-shape diagnostic appears.
 #[test]
 fn member_sub_geom_baseline_fixture_compiles_without_errors() {
-    let module = compile_source(include_str!(
+    let module = bootstrap_compile_source(include_str!(
         "../../../../tests/prd-gate/fixtures/member_sub_geom_baseline.ri"
     ));
     let errors: Vec<&str> = module
@@ -107,7 +107,7 @@ fn messages_with_code(module: &reify_compiler::CompiledModule, code: DiagnosticC
 /// generic geometry sentence, and never a silently-`undef` value.
 #[test]
 fn unknown_member_mid_chain_names_the_concrete_structure_at_that_hop() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 structure def Leaf {
     param x: Length = 1mm
@@ -165,7 +165,7 @@ structure def Parent {{
 /// Assert `m.<member>` emits EXACTLY ONE `E_PRIV_MEMBER_ACCESS` with today's
 /// verbatim text.
 fn assert_denied_as_private(member: &str) {
-    let module = compile_source(&motor_with_all_priv_kinds(member));
+    let module = bootstrap_compile_source(&motor_with_all_priv_kinds(member));
     let found = messages_with_code(&module, DiagnosticCode::PrivMemberAccess);
     assert_eq!(
         found,
@@ -178,7 +178,7 @@ fn assert_denied_as_private(member: &str) {
 
 /// Assert `m.<member>` emits NO priv diagnostic at all.
 fn assert_not_denied_as_private(member: &str) {
-    let module = compile_source(&motor_with_all_priv_kinds(member));
+    let module = bootstrap_compile_source(&motor_with_all_priv_kinds(member));
     assert_eq!(
         messages_with_code(&module, DiagnosticCode::PrivMemberAccess),
         Vec::<String>::new(),
@@ -248,7 +248,7 @@ fn external_access_does_not_report_a_default_visibility_let_as_private() {
 /// rather than delete or weaken it.
 #[test]
 fn public_guarded_group_param_is_still_not_externally_readable_pinned_gap() {
-    let module = compile_source(&motor_with_all_priv_kinds("gq"));
+    let module = bootstrap_compile_source(&motor_with_all_priv_kinds("gq"));
     assert_eq!(
         messages_with_code(&module, DiagnosticCode::StructureMemberNotFound),
         vec!["structure 'Motor' has no member 'gq'".to_string()],

@@ -9,10 +9,10 @@
 use std::collections::BTreeSet;
 
 use reify_core::{Severity, Type};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 fn compile(members: &str) -> reify_compiler::CompiledModule {
-    compile_source_with_stdlib(&format!("structure S {{\n{members}\n}}"))
+    bootstrap_compile_source_with_stdlib(&format!("structure S {{\n{members}\n}}"))
 }
 
 fn error_messages(module: &reify_compiler::CompiledModule) -> Vec<String> {

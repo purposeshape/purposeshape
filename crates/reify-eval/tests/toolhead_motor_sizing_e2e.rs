@@ -2,7 +2,7 @@
 //! (`docs/prds/v0_3/rigid-body-dynamics.md` task κ, Phase 5).
 //!
 //! Drives `examples/dynamics/toolhead_motor_sizing.ri` through the full
-//! parse → `parse_and_compile_with_stdlib` → `make_simple_engine` +
+//! parse → `bootstrap_parse_and_compile_with_stdlib` → `make_simple_engine` +
 //! `register_compute_fns` → `Engine::eval` pipeline and asserts the peak
 //! motor force driving a horizontal prismatic X-axis carriage is
 //! `M·max_accel = 0.5 kg · 5.0 m/s² = 2.5 N` within 1 µN.
@@ -34,7 +34,7 @@ use reify_core::ValueCellId;
 use reify_core::dimension::DimensionVector;
 use reify_eval::compute_targets::register_compute_fns;
 use reify_ir::Value;
-use reify_test_support::{errors_only, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Absolute path to the toolhead motor-sizing example fixture.
 /// Mirrors the examples-path pattern from
@@ -87,7 +87,7 @@ fn toolhead_motor_sizing_peak_force_is_2_5_n() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/dynamics/toolhead_motor_sizing.ri should exist (authored by step-2)");
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "toolhead_motor_sizing.ri should compile with no error-severity diagnostics, got:\n{:#?}",

@@ -3,7 +3,7 @@
 //! C7 / D8, rows B22, B8 and the type half of B6).
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
-use reify_test_support::{compile_source_with_stdlib, errors_only, is_ctor_conformance_code};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only, is_ctor_conformance_code};
 
 /// The user-visible fix hint, hard-coded on purpose: this file is the DRIFT
 /// PIN, so reading `DIRECTION_MIGRATION_HINT` here would make it a tautology.
@@ -54,7 +54,7 @@ fn assert_one_arg_type_mismatch_naming<'m>(
 }
 
 fn assert_checks_clean(source: &str, case: &str) {
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
     assert!(errors.is_empty(), "{case} must check clean, got {errors:?}");
 }
@@ -68,7 +68,7 @@ fn each_datum_slot_rejects_a_foreign_argument_at_a_ctor_field() {
         ("param p : Plane", "p", "vec3(0, 0, 1)", "Plane"),
         ("param d : Direction", "d", "\"hello\"", "Direction"),
     ] {
-        let module = compile_source_with_stdlib(&ctor_field_source(decl, field, arg));
+        let module = bootstrap_compile_source_with_stdlib(&ctor_field_source(decl, field, arg));
         let case = format!("{decl} <- {arg}");
         let diagnostic = assert_one_arg_type_mismatch_naming(&module, field, &case);
         assert!(
@@ -86,7 +86,7 @@ fn the_task_repro_reports_one_mismatch_per_datum_field() {
                   param a : Axis = undef\n    \
                   param f : Frame = undef\n}\n\
                   structure def Root {\n    let l = L(d: \"x\", p: 42, a: \"y\", f: 7)\n}\n";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = ctor_conformance_errors(&module);
 
     assert_eq!(errors.len(), 4, "one Error per datum field, got {errors:?}");
@@ -113,7 +113,7 @@ fn the_task_repro_reports_one_mismatch_per_datum_field() {
 #[test]
 fn a_direction_param_default_rejects_a_string() {
     let module =
-        compile_source_with_stdlib("structure def A {\n    param d : Direction = \"hello\"\n}\n");
+        bootstrap_compile_source_with_stdlib("structure def A {\n    param d : Direction = \"hello\"\n}\n");
     assert_one_arg_type_mismatch_naming(&module, "d", "Direction default <- String");
 }
 
@@ -161,7 +161,7 @@ fn a_vector3_at_a_direction_ctor_field_ends_with_the_dir_hint() {
         "vec3(1mm, 0mm, 0mm)",
     ] {
         let module =
-            compile_source_with_stdlib(&ctor_field_source("param d : Direction", "d", arg));
+            bootstrap_compile_source_with_stdlib(&ctor_field_source("param d : Direction", "d", arg));
         let case = format!("Direction <- {arg}");
         let diagnostic = assert_one_arg_type_mismatch_naming(&module, "d", &case);
         assert!(
@@ -178,7 +178,7 @@ fn a_vector3_at_a_direction_ctor_field_ends_with_the_dir_hint() {
 
 #[test]
 fn a_vector3_direction_param_default_ends_with_the_dir_hint() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         "structure def A {\n    param d : Direction = vec3(0, 0, 1)\n}\n",
     );
     let diagnostic =
@@ -196,7 +196,7 @@ fn only_a_vector3_at_a_direction_slot_gets_the_dir_hint() {
         ("param d : Direction", "d", "vec2(1, 0)"),
         ("param d : Direction", "d", "\"hello\""),
     ] {
-        let module = compile_source_with_stdlib(&ctor_field_source(decl, field, arg));
+        let module = bootstrap_compile_source_with_stdlib(&ctor_field_source(decl, field, arg));
         let case = format!("{decl} <- {arg}");
         let diagnostic = assert_one_arg_type_mismatch_naming(&module, field, &case);
         assert!(
@@ -232,7 +232,7 @@ fn every_conformance_entry_judges_a_datum_slot() {
             "f",
         ),
     ] {
-        let module = compile_source_with_stdlib(&source);
+        let module = bootstrap_compile_source_with_stdlib(&source);
         assert_one_arg_type_mismatch_naming(&module, field, case);
     }
 }
@@ -243,7 +243,7 @@ fn a_wrapped_direction_slot_keeps_the_dir_hint() {
         ("param d : Option<Direction>", "vec3(0, 0, 1)"),
         ("param d : List<Direction>", "[vec3(0, 0, 1)]"),
     ] {
-        let module = compile_source_with_stdlib(&ctor_field_source(decl, "d", arg));
+        let module = bootstrap_compile_source_with_stdlib(&ctor_field_source(decl, "d", arg));
         let case = format!("{decl} <- {arg}");
         let diagnostic = assert_one_arg_type_mismatch_naming(&module, "d", &case);
         assert!(
@@ -266,7 +266,7 @@ fn a_frame_slot_rejects_a_user_structure_named_frame3() {
             "Frame3(origin: point3(0mm, 0mm, 0mm))"
         )
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
     assert_one_arg_type_mismatch_naming(&module, "f", "Frame <- user Frame3 structure");
 }
 
@@ -283,11 +283,11 @@ fn ctor_and_builtin_direction_slots_agree_on_the_dir_hint() {
         ("5", false),
         ("\"hello\"", false),
     ] {
-        let ctor = compile_source_with_stdlib(&ctor_field_source("param d : Direction", "d", arg));
+        let ctor = bootstrap_compile_source_with_stdlib(&ctor_field_source("param d : Direction", "d", arg));
         let ctor_diagnostic =
             assert_one_arg_type_mismatch_naming(&ctor, "d", &format!("ctor field <- {arg}"));
 
-        let builtin = compile_source_with_stdlib(&format!(
+        let builtin = bootstrap_compile_source_with_stdlib(&format!(
             "structure def Root {{\n    let o = point3(0mm, 0mm, 0mm)\n    \
              let f = frame_at(o, dir(1, 0, 0), {arg})\n}}\n"
         ));

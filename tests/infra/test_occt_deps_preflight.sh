@@ -2,7 +2,10 @@
 # tests/infra/test_occt_deps_preflight.sh
 #
 # Guard for the NATIVE-DEP PREFLIGHT arms of scripts/check-manifold-deps.sh —
-# all three of them: OCCT (task #6343), Gmsh and OpenVDB (task #6493).
+# all three of them: OCCT (task #6343), Gmsh and OpenVDB (task #6493). The
+# arm after them, the OCCT closure (task #7440), has its own guard,
+# tests/infra/test_occt_closure_guard.py; this file only keeps every resolved
+# libgmsh walkable for it (see _GMSH_LIB_OK).
 #
 # FILENAME IS DELIBERATELY UNCHANGED despite the widened scope.
 # tests/infra/run-all-classification.manifest and
@@ -121,8 +124,11 @@
 # case reads the real table.
 #
 # KNOWN, DELIBERATE CAVEAT: check-manifold-deps.sh is ONE script with
-# SEQUENTIAL arms — manifold prebuilt, tbb pin, OCCT, Gmsh, OpenVDB — and the
-# first failure exits, so no arm runs unless every arm ahead of it passed.
+# SEQUENTIAL arms — manifold prebuilt, tbb pin, OCCT, Gmsh, OpenVDB, then the
+# OCCT closure (task #7440) — and the first failure exits, so no arm runs
+# unless every arm ahead of it passed. The closure arm walks the resolved
+# libgmsh, so the exit-0 gmsh fixtures are real cc-built ELFs (cc required);
+# the closure arm's own cases live in tests/infra/test_occt_closure_guard.py.
 # Consequences, in both directions:
 #   - Every Gmsh case supplies healthy OCCT fixtures, and every OpenVDB case
 #     supplies healthy OCCT *and* Gmsh fixtures. Without them a
@@ -341,7 +347,22 @@ _mk_empty_fixture() {
 
 # Gmsh's live shape at /opt/reify-deps/lib is ONE hop
 # (libgmsh.so -> libgmsh.so.4.15.2), so the fixture uses that layout.
-_GMSH_LIB_OK="$(_mk_conda_lib_fixture gmsh-lib-ok 4.15.2 libgmsh.so)"
+#
+# The OCCT closure arm (task #7440) walks whatever libgmsh the gmsh row
+# resolves, so every exit-0 gmsh fixture is a REAL ELF (cc-built by
+# tests/infra/occt_closure_fixtures.py, the one builder the closure guard's
+# own test shares) NEEDing one OCCT copy at the walker's pin, read from the
+# walker itself. An empty file would red every positive control for a reason
+# unrelated to the case. A missing cc fails here, never skips.
+_GMSH_OCCT_PIN="$(python3 -I "$REPO_ROOT/scripts/occt_closure.py" pinned)"
+[ -n "$_GMSH_OCCT_PIN" ] || {
+    echo "FAIL: scripts/occt_closure.py pinned printed no gmsh OCCT pin" >&2
+    exit 1
+}
+_mk_gmsh_elf_fixture() {
+    python3 -I "$SCRIPT_DIR/occt_closure_fixtures.py" gmsh-lib "$_TMPDIR/$1" "$2" "$_GMSH_OCCT_PIN"
+}
+_GMSH_LIB_OK="$(_mk_gmsh_elf_fixture gmsh-lib-ok conda)"
 _GMSH_INC_OK="$(_mk_include_fixture gmsh-include-ok gmshc.h)"
 
 # OpenVDB's live shape at /opt/reify-deps/lib is TWO hops
@@ -362,7 +383,7 @@ _DOWNSTREAM_OK=("${_GMSH_OK[@]}" "${_OPENVDB_OK[@]}")
 # --- dep-generic guard invocation ------------------------------------------
 #
 # check-manifold-deps.sh is ONE script with SEQUENTIAL arms — manifold
-# prebuilt, tbb pin, OCCT, Gmsh, OpenVDB — and any arm exiting non-zero means
+# prebuilt, tbb pin, OCCT, Gmsh, OpenVDB, OCCT closure — and any arm exiting non-zero means
 # every arm after it never runs. A `_guard_env_exits_nonzero` assert on a
 # DOWNSTREAM dep would then PASS for entirely the wrong reason (the upstream
 # arm's exit) and test nothing at all — the same vacuity class this whole file
@@ -1289,7 +1310,8 @@ assert "guard RECORDS the resolved OpenVDB version and both resolved dirs on the
 #
 # Both cases still supply healthy fixtures for every OTHER arm: an exit-0
 # assert is only meaningful if the arms ahead of AND behind this one also pass.
-_GMSH_LIB_PLAIN="$(_mk_plainfile_lib_fixture gmsh-lib-plainfile libgmsh.so)"
+# A regular-file libgmsh.so that is a real ELF, so the closure arm walks it.
+_GMSH_LIB_PLAIN="$(_mk_gmsh_elf_fixture gmsh-lib-plainfile plain)"
 _OPENVDB_LIB_PLAIN="$(_mk_plainfile_lib_fixture openvdb-lib-plainfile libopenvdb.so)"
 
 assert "guard exits 0 when libgmsh.so is a REGULAR FILE — an unreadable Gmsh SONAME is NOT fatal" \

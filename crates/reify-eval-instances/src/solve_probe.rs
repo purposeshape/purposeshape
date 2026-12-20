@@ -43,8 +43,8 @@ use crate::trial_walk::{
     self, Asks, InnerDecision, Measure, Reading, Seen, Trial, VerdictSeen, Walked,
 };
 
-/// A solve that is not built yet: it reads nothing and answers that
-/// failure.
+/// A solve whose kind of problem is not built yet: it reads nothing and
+/// answers that failure, for the real search's kind.
 pub(crate) struct NotBuiltSolveKind;
 
 impl Kind for NotBuiltSolveKind {
@@ -56,7 +56,7 @@ impl Kind for NotBuiltSolveKind {
         core_seam::solve_failed(
             Self::ID,
             &SolveFailure::NotBuiltYet {
-                kind: UnbuiltSolve::Solve,
+                kind: UnbuiltSolve::RealSearch,
             },
         )
     }
@@ -360,7 +360,8 @@ impl Kind for GapProbeKind {
 
     async fn run(cx: &Cx) -> Produced<GapProbeAnswer> {
         match gap_probed(cx).await {
-            Ok(answer) => core_seam::value(answer),
+            Ok(Ok(answer)) => core_seam::value(answer),
+            Ok(Err(own)) => core_seam::solve_failed(Self::ID, &own),
             Err(failed) => core_seam::blocked_by(failed.at().clone()),
         }
     }
@@ -383,8 +384,19 @@ impl Kind for GapProbeKind {
     }
 }
 
-async fn gap_probed(cx: &Cx) -> Result<GapProbeAnswer, ReadFailed> {
+/// The gap probe's answer; a solve's own failure, "not built yet", where
+/// its instance has an unknown named `fails…`, so a test can have an inner
+/// solve that fails as its own.
+async fn gap_probed(cx: &Cx) -> Result<Result<GapProbeAnswer, SolveFailure>, ReadFailed> {
     let problem = before_trial::problem(cx).await?;
+    if problem
+        .unknowns()
+        .any(|unknown| member_name(&unknown).starts_with("fails"))
+    {
+        return Ok(Err(SolveFailure::NotBuiltYet {
+            kind: UnbuiltSolve::DiscreteSearch,
+        }));
+    }
     before_trial::given(cx, &problem).await?;
     let mut own = Vec::new();
     for unknown in problem.unknowns() {
@@ -401,7 +413,7 @@ async fn gap_probed(cx: &Cx) -> Result<GapProbeAnswer, ReadFailed> {
             trials.push(gap_trial(cx, &problem, unknown, candidate).await);
         }
     }
-    Ok(GapProbeAnswer {
+    Ok(Ok(GapProbeAnswer {
         trials,
         decisions: ProbeDecisions(
             decided
@@ -409,7 +421,7 @@ async fn gap_probed(cx: &Cx) -> Result<GapProbeAnswer, ReadFailed> {
                 .map(|unknown| (unknown.step(), decision_for(&member_name(unknown))))
                 .collect(),
         ),
-    })
+    }))
 }
 
 /// The candidates the gap probe tries for an unknown named `name`: those
@@ -466,9 +478,10 @@ fn gap_verdict(walked: &Walked, verdict: &VerdictSeen) -> GapVerdict {
             .map(|place| (place.typed(), walked.part_can_affect(place)))
             .collect()
     };
-    let (first_hop, starts) = match &verdict.gap {
-        Some(gap) => (asked(gap.first_hop()), asked(gap.starts())),
-        None => (Vec::new(), Vec::new()),
+    let (first_hop, starts) = match (&verdict.gap, &verdict.seen) {
+        (Some(gap), _) => (asked(gap.first_hop()), asked(gap.starts())),
+        (None, Seen::Failed(failed)) => (Vec::new(), asked(failed.starts())),
+        (None, _) => (Vec::new(), Vec::new()),
     };
     GapVerdict {
         constraint: verdict.constraint.typed(),
@@ -627,12 +640,12 @@ mod tests {
 
     fn not_built_yet() -> HostAnswer {
         HostAnswer::Failed(AnswerFailure::Solve(SolveFailure::NotBuiltYet {
-            kind: UnbuiltSolve::Solve,
+            kind: UnbuiltSolve::RealSearch,
         }))
     }
 
     /// The solve's own failure is its unknown's, whichever is asked first,
-    /// and names the task that builds the solve.
+    /// and names the task that builds its kind.
     #[test]
     fn an_unknown_answers_its_solve_s_own_failure() {
         let kinds = MemberKinds::built().with_solves(NotBuiltSolveKind::ID);
@@ -650,7 +663,7 @@ mod tests {
         let HostAnswer::Failed(AnswerFailure::Solve(failure)) = not_built_yet() else {
             unreachable!("a solve's failure")
         };
-        assert_eq!(failure.task(), Some(11840), "leaf ε₂ builds the solve");
+        assert_eq!(failure.task(), Some(11848), "leaf λ builds its kind");
     }
 
     /// Only the unknown is the solve's: what reads it is blocked by it, and

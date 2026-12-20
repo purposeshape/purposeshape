@@ -7,9 +7,10 @@
 //! order on a fresh host must answer alike, which is the order check
 //! offered to every crate that writes kinds
 //! (`reify_eval_kind_checks::order_check`). An entry's `[settings]` bound
-//! the snapshot it is loaded into, and its `[candidates]` are what the
-//! test solver tries (solving.rs) in the reference run; the run with the
-//! searches is loaded with none.
+//! the snapshot it is loaded into, and its `[candidates]` are what its
+//! solver tries (solving.rs) in the reference run: the test solver, or the
+//! solve crate's reference; the run with the searches is loaded with none.
+//! A decision row is asked at its unknown's decision node ([`asked_at`]).
 //!
 //! Each row is compared as row_placement.rs::comparison says: exactly,
 //! unless it pins a number in the run with the searches of an entry
@@ -58,7 +59,7 @@ use crate::relation_check;
 use crate::row_placement::{BuiltGates, Comparison, ReadyRun, Run, comparison, runs_for};
 use crate::runs::runs_of;
 use crate::seeded::seeded;
-use crate::solving::{Solver, entry_candidates, load};
+use crate::solving::{Candidates, Solver, entry_candidates, load_given};
 
 /// What asking one path gave.
 pub type Asked = Result<HostAnswer, DemandError>;
@@ -321,12 +322,13 @@ pub fn rows_at(
     (rows, problems)
 }
 
-/// Each row's path, then its `same_as` path, or for a `counts`, `ties` or
-/// `affected_by` row the `problem` paths its relation is read from, each
-/// once, in row order.
+/// Where each row is asked ([`asked_at`]), then its `same_as` path, or for
+/// a `counts`, `ties` or `affected_by` row the `problem` paths its relation
+/// is read from, each once, in row order.
 pub fn demanded(rows: &[(&InstancePath, &Form)]) -> Vec<InstancePath> {
     let mut paths = Vec::new();
     for (path, form) in rows {
+        let at = asked_at(path, form);
         let also = match form {
             Form::SameAs(other) => vec![other.clone()],
             Form::Counts(counts) => {
@@ -340,13 +342,40 @@ pub fn demanded(rows: &[(&InstancePath, &Form)]) -> Vec<InstancePath> {
             Form::AffectedBy(_) => gap_check::problem_path(path).into_iter().collect(),
             _ => Vec::new(),
         };
-        for path in [(*path).clone()].into_iter().chain(also) {
+        for path in [at].into_iter().chain(also) {
             if !paths.contains(&path) {
                 paths.push(path);
             }
         }
     }
     paths
+}
+
+/// Where the row at `path` of `form` is asked: a decision row at its
+/// unknown's decision node, below its owner's `solves` at the unknown's own
+/// step (docs/prds/solve-on-the-core.md 5.4), which the host answers with
+/// the decision; every other row at its path. A decision row whose last
+/// step names no unknown is asked at its path, and its answer misses it.
+pub fn asked_at(path: &InstancePath, form: &Form) -> InstancePath {
+    match form {
+        Form::Decision(_) => decision_node(path).unwrap_or_else(|| path.clone()),
+        _ => path.clone(),
+    }
+}
+
+/// The decision node of the unknown at `path`: its owner's `solves`, then
+/// the unknown's own step, a member or an `/auto[...]`.
+pub fn decision_node(path: &InstancePath) -> Option<InstancePath> {
+    let (last, owner) = path.steps().split_last()?;
+    if !matches!(last, PathStep::Member(_) | PathStep::Auto(_)) {
+        return None;
+    }
+    let steps = owner
+        .iter()
+        .cloned()
+        .chain([PathStep::Solves, last.clone()])
+        .collect();
+    InstancePath::from_steps(path.root().clone(), steps).ok()
 }
 
 /// The summary of the instance at `root`.
@@ -376,12 +405,13 @@ pub fn asked_fresh<'p>(
     paths: impl Iterator<Item = &'p InstancePath>,
     beside: &BesidePaths<'_>,
 ) -> (Answers, Beside, Vec<CoreReport>) {
+    let given = candidates.cloned().map(Candidates::Test);
     asked_fresh_on(
         definitions,
         roots,
         settings,
         Solver::TestSolver,
-        candidates,
+        given.as_ref(),
         paths,
         beside,
     )
@@ -397,7 +427,7 @@ pub fn asked_fresh_on<'p>(
     roots: &[DefinitionName],
     settings: &Settings,
     solver: Solver,
-    candidates: Option<&TestCandidates>,
+    candidates: Option<&Candidates>,
     paths: impl Iterator<Item = &'p InstancePath>,
     beside: &BesidePaths<'_>,
 ) -> (Answers, Beside, Vec<CoreReport>) {
@@ -423,10 +453,10 @@ fn fresh_host(
     roots: &[DefinitionName],
     settings: &Settings,
     solver: Solver,
-    candidates: Option<&TestCandidates>,
+    candidates: Option<&Candidates>,
 ) -> (Host, Loaded) {
     let (mut host, kinds) = solver.host_and_kinds();
-    let loaded = load(&mut host, definitions, &kinds, roots, settings, candidates);
+    let loaded = load_given(&mut host, definitions, &kinds, roots, settings, candidates);
     (host, loaded)
 }
 
@@ -470,7 +500,7 @@ fn row_mismatch(
     if let Some(missed) = relation {
         return missed.map(|what| format!("`{path}`: {what}"));
     }
-    let Ok(answer) = &answers[path] else {
+    let Ok(answer) = &answers[&asked_at(path, form)] else {
         return None;
     };
     match form {
@@ -1033,9 +1063,40 @@ fn an_entry_with_candidates_and_no_search_word_passes_in_its_reference_run() {
     assert!(problems.is_empty(), "unexpected problems: {problems:#?}");
 }
 
+/// A decision row is asked at its unknown's decision node, below its
+/// owner's `solves` at the unknown's own step, which the host answers with
+/// the decision (`HostAnswer::Decision`); a value row at the same path is
+/// asked at the unknown's cell. On the solve crate the reference tries the
+/// entry's candidates (leaf ε₂, #11840): `t` is decided 4 mm.
+#[test]
+fn a_decision_row_is_asked_at_its_unknown_s_decision_node() {
+    let entry = forced_entry(
+        &format!(r#"{FORCED_NEEDS}, "reference""#),
+        "\n[[expect]]\npath = \"Asm.a.t\"\ndecision = { word = \"decided\", value = \"4 mm\" }\n\n\
+         [[expect]]\npath = \"Asm.a.t\"\nvalue = \"4 mm\"\n",
+    );
+    let (rows, _) = path_rows(&entry);
+    let asked: Vec<String> = demanded(&rows).iter().map(ToString::to_string).collect();
+    assert_eq!(asked, ["Asm.a/solves.t", "Asm.a.t"]);
+    let runs = ready_runs_under(
+        &entry,
+        r#""constraint", "guard", "instance", "reference", "solve-forced", "unknown""#,
+    );
+    assert_eq!(
+        runs.iter().map(|ready| ready.run).collect::<Vec<_>>(),
+        [Run::Reference]
+    );
+    let problems: Vec<String> = evaluate_problems(&entry, runs[0])
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(problems.is_empty(), "unexpected problems: {problems:#?}");
+}
+
 /// Run on the test solver: the entry needs `real-search`, a word of
 /// solve-on-the-core, so the runner itself loads it on the solve crate's
-/// kinds (`solving::Solver`), which decide nothing until leaf ε₂ (#11840).
+/// kinds (`solving::Solver`), whose reference has, in the run with the
+/// searches, no candidates to try.
 #[test]
 fn the_search_run_ignores_the_candidates_and_leaves_a_value_to_leaf_lambda() {
     let entry = forced_entry(
@@ -1170,10 +1231,10 @@ fn with_a_search_that_states_a_tolerance_a_number_waits_for_the_real_search() {
     }
 }
 
-/// Run on the test solver, which takes the candidates: the entry needs
-/// `objective`, a word of solve-on-the-core, so the runner itself loads it
-/// on the solve crate's kinds, which refuse candidates until leaf ε₂
-/// (#11840) gives them to the reference.
+/// Run on the test solver, and on the solve crate's kinds, where the
+/// entry's need of `objective`, a word of solve-on-the-core, loads it: each
+/// takes the candidates (the reference since leaf ε₂, #11840) and gives the
+/// same one problem.
 #[test]
 fn in_the_reference_a_number_about_a_halved_root_waits_for_leaf_zeta() {
     let expectations = format!(
@@ -1219,13 +1280,13 @@ presence = "present"
         1,
         "only the number about the halved root waits; the presence is compared: {problems:#?}"
     );
-    let refused: Vec<String> = evaluate_problems(&entry, runs[0])
+    let on_the_solve_crate: Vec<String> = evaluate_problems(&entry, runs[0])
         .iter()
         .map(ToString::to_string)
         .collect();
-    assert!(
-        refused.len() == 1 && refused[0].contains("#11840"),
-        "on the solve crate the candidates are refused, naming ε₂: {refused:#?}"
+    assert_eq!(
+        on_the_solve_crate, problems,
+        "on the solve crate the reference tries the candidates, and the rows answer alike"
     );
     assert!(
         problems[0].contains("`Asm.a.t`")

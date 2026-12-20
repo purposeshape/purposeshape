@@ -3,7 +3,7 @@
 //! These tests verify that the compiler emits diagnostics instead of silently
 //! swallowing errors or using misleading defaults.
 
-use reify_test_support::{compile_source, errors_only, warnings_only};
+use reify_test_support::{bootstrap_compile_source, errors_only, warnings_only};
 
 // ── H2: collection member typo should produce a diagnostic ──────────────
 
@@ -22,7 +22,7 @@ fn collection_member_typo_produces_diagnostic() {
             let d = bolts[0].diametr
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let has_unknown_member = errors.iter().any(|d| d.message.contains("unknown member"));
@@ -43,7 +43,7 @@ fn compile_field_returns_direct_value() {
             source = analytical { |p| 1.0m }
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
     assert_eq!(module.fields.len(), 1, "expected 1 compiled field");
@@ -60,7 +60,7 @@ fn duplicate_function_signature_diagnostic_has_context() {
         fn add(a: Length, b: Length) -> Length { a + b }
         fn add(a: Length, b: Length) -> Length { a - b }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let dup_error = errors
@@ -96,7 +96,7 @@ trait Bounded {
     constraint x > 0mm
 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
 
@@ -134,7 +134,7 @@ trait Configurable {
     let area = width * height
 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
 
@@ -187,7 +187,7 @@ fn box_wrong_arg_count_produces_preexisting_diagnostic() {
             let shape = box(10mm, 20mm)
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let has_arg_count_error = errors
@@ -215,7 +215,7 @@ fn trait_member_no_type_annotation_emits_diagnostic() {
             param x = 5.0
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let has_type_annotation_error = errors.iter().any(|d| {
@@ -246,7 +246,7 @@ fn trait_let_no_type_annotation_compiles_clean() {
             let y = x * 2.0
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -269,7 +269,7 @@ fn structure_param_resolves_without_ice() {
             param x : Real = 1.0
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let has_ice = errors
@@ -301,7 +301,7 @@ fn port_member_resolves_without_ice() {
             }
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let has_ice = errors
@@ -335,7 +335,7 @@ fn guarded_param_resolves_without_ice() {
             }
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let has_ice = errors
@@ -370,7 +370,7 @@ fn port_param_unknown_type_name_emits_error() {
             }
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let has_type_error = errors
@@ -395,7 +395,7 @@ fn empty_list_literal_emits_type_inference_warning() {
             let x = []
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -423,7 +423,7 @@ fn empty_set_literal_emits_type_inference_warning() {
             let x = set{}
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -451,7 +451,7 @@ fn empty_map_literal_emits_type_inference_warning() {
             let x = map{}
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -487,7 +487,7 @@ fn range_valid_compiles_without_ice() {
             let x = 1.0..10.0
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     let has_ice = errors
         .iter()
@@ -538,7 +538,7 @@ fn zero_arg_unresolvable_callee_emits_exactly_one_unresolved_function_warning() 
             let x = __test_zero_arg_fn()
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -586,7 +586,7 @@ fn stdlib_fn_single_arg_no_zero_arg_warning() {
             let x = sqrt(1.0)
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -629,7 +629,7 @@ fn sub_member_type_resolves_without_ice() {
             let d = parts.(MechTrait::diameter)
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let has_ice = errors
@@ -674,7 +674,7 @@ fn non_collection_sub_member_type_resolves_without_ice() {
             let d = part.(MechTrait::diameter)
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let has_ice = errors
@@ -745,7 +745,7 @@ fn index_into_non_collection_emits_diagnostic() {
             let y = x[0]
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     // Tighten to a single distinctive substring that appears only in the new diagnostic
@@ -777,7 +777,7 @@ fn quantifier_over_non_collection_emits_diagnostic() {
             constraint forall i in x : i > 0
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     // Tighten to a single distinctive substring (reviewer suggestion: "forall"/"exists"
@@ -807,7 +807,7 @@ fn exists_over_non_collection_emits_diagnostic() {
             constraint exists i in x : i > 0
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let has_iter_error = errors.iter().any(|d| d.message.contains("cannot iterate"));
@@ -831,7 +831,7 @@ fn integer_form_overflow_literal_emits_precision_loss_warning() {
             let x = 99999999999999999999
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -879,7 +879,7 @@ fn integer_form_overflow_in_annotation_arg_emits_precision_loss_warning() {
             param x : Real
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),

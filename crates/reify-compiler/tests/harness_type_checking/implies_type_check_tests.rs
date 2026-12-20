@@ -10,7 +10,7 @@
 //! without the guard `5 implies 3` would silently type-check — these tests pin the guard.
 
 use reify_core::Severity;
-use reify_test_support::{assert_has_diagnostic, assert_no_error_diagnostics, compile_source};
+use reify_test_support::{assert_has_diagnostic, assert_no_error_diagnostics, bootstrap_compile_source};
 
 /// `5 implies 3` must produce at least one `Severity::Error` diagnostic.
 ///
@@ -23,7 +23,7 @@ structure def Bad {
     let result : Bool = 5 implies 3
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_has_diagnostic(&module.diagnostics, Severity::Error, "implies");
 }
 
@@ -37,7 +37,7 @@ structure def Good {
     let result : Bool = true implies false
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_no_error_diagnostics(
         &module.diagnostics,
         "true implies false should compile cleanly",
@@ -58,7 +58,7 @@ structure def GoodParam {
     let result : Bool = p implies true
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_no_error_diagnostics(
         &module.diagnostics,
         "p implies true should compile cleanly when p is Bool",

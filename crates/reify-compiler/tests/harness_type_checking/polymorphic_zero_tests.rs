@@ -44,7 +44,7 @@
 
 use reify_core::DiagnosticCode;
 use reify_test_support::{
-    assert_error_code_present, assert_no_error_diagnostics, compile_source_with_stdlib,
+    assert_error_code_present, assert_no_error_diagnostics, bootstrap_compile_source_with_stdlib,
 };
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -54,7 +54,7 @@ use reify_test_support::{
 /// `member > 0` — base dimension Length (right-is-zero form).
 #[test]
 fn length_gt_zero_no_error() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     param len : Length = 1m
@@ -68,7 +68,7 @@ structure S {
 /// `0 < member` — base dimension Length (left-is-zero form).
 #[test]
 fn zero_lt_length_no_error() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     param len : Length = 1m
@@ -82,7 +82,7 @@ structure S {
 /// `member > 0` — base dimension Mass.
 #[test]
 fn mass_gt_zero_no_error() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     param mass : Mass = 1kg
@@ -96,7 +96,7 @@ structure S {
 /// `member > 0` — compound-product dimension MomentOfInertia (kg·m²/rad²).
 #[test]
 fn moment_of_inertia_gt_zero_no_error() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     param moi : MomentOfInertia = 1kg*m^2/rad^2
@@ -110,7 +110,7 @@ structure S {
 /// `member > 0` — compound-quotient dimension Stiffness (N/m).
 #[test]
 fn stiffness_gt_zero_no_error() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     param k : Stiffness = 1N / 1m
@@ -124,7 +124,7 @@ structure S {
 /// `member > 0` — compound-quotient dimension Velocity (m/s).
 #[test]
 fn velocity_gt_zero_no_error() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     param v : Velocity = 1m / 1s
@@ -145,7 +145,7 @@ structure S {
 /// Add/Sub dimension guard runs, so no "incompatible types" error is emitted.
 #[test]
 fn mass_add_zero_no_error() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     param mass : Mass = 3kg
@@ -162,7 +162,7 @@ structure S {
 /// matching types on both sides and emits no error.
 #[test]
 fn mass_sub_zero_no_error() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     param mass : Mass = 3kg
@@ -180,7 +180,7 @@ structure S {
 /// diagnostic is emitted.
 #[test]
 fn mass_gt_neg_zero_no_error() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     param mass : Mass = 1kg
@@ -194,7 +194,7 @@ structure S {
 /// `constraint mass > -0.0` — unary-neg real zero form.
 #[test]
 fn mass_gt_neg_zero_real_no_error() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     param mass : Mass = 1kg
@@ -215,7 +215,7 @@ structure S {
 /// !D.is_dimensionless(). When both are zero/dimensionless, no adoption occurs.
 #[test]
 fn both_zero_comparison_no_error() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     constraint 0 > 0
@@ -230,7 +230,7 @@ structure S {
 /// The sibling is dimensionless_scalar (D.is_dimensionless()), so no adoption.
 #[test]
 fn dimensionless_sibling_no_error() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     constraint 0 > 1.0
@@ -250,7 +250,7 @@ structure S {
 /// folded zero like `mass > 1m - 1m` is NOT coerced and still errors.)
 #[test]
 fn constant_folded_zero_not_coerced_no_error() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     param mass : Mass = 1kg
@@ -301,7 +301,7 @@ fn stdlib_dimension_families_gt_zero_no_error() {
         ("Frequency", "1Hz"),
         ("Impulse", "1N * 1s"),
     ] {
-        let compiled = compile_source_with_stdlib(&format!(
+        let compiled = bootstrap_compile_source_with_stdlib(&format!(
             r#"
 structure S {{
     param x : {ty} = {init}
@@ -320,7 +320,7 @@ structure S {{
 /// non-strict bound, `MassProperties`' `constraint mass >= 0kg` (dynamics.ri).
 #[test]
 fn mass_ge_zero_no_error() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     param mass : Mass = 1kg
@@ -343,7 +343,7 @@ structure S {
 #[test]
 fn mass_eq_ne_zero_no_error() {
     for op in ["==", "!="] {
-        let compiled = compile_source_with_stdlib(&format!(
+        let compiled = bootstrap_compile_source_with_stdlib(&format!(
             r#"
 structure S {{
     param mass : Mass = 1kg
@@ -364,7 +364,7 @@ structure S {{
 #[test]
 fn mass_eq_ne_mismatched_non_zero_still_errors() {
     for op in ["==", "!="] {
-        let compiled = compile_source_with_stdlib(&format!(
+        let compiled = bootstrap_compile_source_with_stdlib(&format!(
             r#"
 structure S {{
     param mass : Mass = 1kg
@@ -389,7 +389,7 @@ structure S {{
 /// 0.0V/m` note in materials_electrical.ri rests on.
 #[test]
 fn real_literal_zero_rhs_no_error() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     param dielectric_strength : DielectricStrength = 1V/m
@@ -423,7 +423,7 @@ structure S {
 /// ZERO is coerced.
 #[test]
 fn nonzero_real_literal_rhs_emits_dimension_mismatch() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     param resistivity : ElectricResistivity = 1ohm*m
@@ -463,7 +463,7 @@ structure S {
 /// `crates/reify-compiler/tests/harness_traits/trait_body_deferred_check_tests.rs`).
 #[test]
 fn member_access_lhs_gt_zero_no_error() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     param material : Material
@@ -489,7 +489,7 @@ structure S {
 /// `crates/reify-compiler/tests/harness_traits/trait_body_deferred_check_tests.rs`.
 #[test]
 fn member_access_mismatched_non_zero_still_errors() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     param material : Material
@@ -530,7 +530,7 @@ structure S {
 /// of this pair would pass vacuously.
 #[test]
 fn index_access_subscript_gt_zero_no_error() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     param moi : Tensor<2,3,MomentOfInertia>
@@ -556,7 +556,7 @@ structure S {
 /// `nonzero_real_literal_rhs_emits_dimension_mismatch`.
 #[test]
 fn index_access_subscript_mismatched_non_zero_still_errors() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     param moi : Tensor<2,3,MomentOfInertia>
@@ -588,7 +588,7 @@ structure S {
 /// so a clean compile here means the bare zero was coerced.
 #[test]
 fn trait_body_with_conformer_member_access_gt_zero_no_error() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 trait HasBody {
     param material : Material
@@ -612,7 +612,7 @@ structure Widget : HasBody {
 /// `Scalar[m]`) — must be rejected with `DiagnosticCode::DimensionMismatch`.
 #[test]
 fn trait_body_with_conformer_mismatch_errors() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 trait HasBody {
     param material : Material
@@ -640,7 +640,7 @@ structure Widget : HasBody {
 /// stdlib site.
 #[test]
 fn trait_body_inherited_param_gt_zero_no_error() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 trait Charged {
     param dielectric_strength : DielectricStrength
@@ -668,7 +668,7 @@ structure Insulator : NonDegenerate {
 /// 1000000ohm*m`'s rationale for keeping its unit.
 #[test]
 fn trait_body_inherited_param_mismatch_errors() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 trait Charged {
     param dielectric_strength : DielectricStrength
@@ -703,7 +703,7 @@ structure Insulator : NonDegenerate {
 /// modal_analysis.ri requires `0deg`: only it dimensions the stored default.
 #[test]
 fn param_default_bare_zero_stays_dimensionless() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     param phase_deg : Angle = 0deg
@@ -787,7 +787,7 @@ fn eval_purpose_constraint(
     index: usize,
     member_value: reify_ir::Value,
 ) -> reify_ir::Value {
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     assert_no_error_diagnostics(&compiled.diagnostics, purpose);
     let compiled_purpose = compiled
         .compiled_purposes
@@ -872,7 +872,7 @@ purpose labelled(subject : Structure) {
 /// `0 < member < 10mm` — the range idiom with a concrete Length sibling.
 #[test]
 fn chained_zero_lt_length_lt_bound_no_error() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     param len : Length = 5mm
@@ -888,7 +888,7 @@ structure S {
 /// errors and the clean compile above is the coercion.
 #[test]
 fn chained_nonzero_int_lt_length_still_errors() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
 structure S {
     param len : Length = 5mm

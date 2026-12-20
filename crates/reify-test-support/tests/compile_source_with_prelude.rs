@@ -1,12 +1,14 @@
-//! Contract tests for [`reify_test_support::compile_source_with_prelude`]
+//! Contract tests for [`reify_test_support::bootstrap_compile_source_with_prelude`]
 //! (task #10208).
 //!
 //! The contract: the consumer is parsed and compiled exactly as
-//! [`reify_test_support::compile_source`] does it (module `"test"`, panic on
+//! [`reify_test_support::bootstrap_compile_source`] does it (module `"test"`, panic on
 //! parse errors, compile diagnostics returned rather than asserted away), but
 //! against the given prelude slice, whose `pub` declarations the consumer sees.
 
-use reify_test_support::{compile_source_named, compile_source_with_prelude, errors_only};
+// bootstrap-rung:allow — contract tests of the bootstrap_compile_source_with_prelude rung itself
+
+use reify_test_support::{bootstrap_compile_source_named, bootstrap_compile_source_with_prelude, errors_only};
 
 /// Exports one `pub` unit, so the consumer below resolves only through it.
 const PRELUDE: &str = "pub unit mil : Length = 0.0000254";
@@ -15,12 +17,12 @@ const PRELUDE: &str = "pub unit mil : Length = 0.0000254";
 const CONSUMER: &str = "structure S { param w : Length = 5mil }";
 
 fn units_prelude() -> reify_compiler::CompiledModule {
-    compile_source_named(PRELUDE, "units_prelude")
+    bootstrap_compile_source_named(PRELUDE, "units_prelude")
 }
 
 #[test]
 fn prelude_pub_unit_is_visible_to_the_consumer() {
-    let module = compile_source_with_prelude(CONSUMER, &[units_prelude()]);
+    let module = bootstrap_compile_source_with_prelude(CONSUMER, &[units_prelude()]);
 
     let errors = errors_only(&module);
     assert!(
@@ -31,7 +33,7 @@ fn prelude_pub_unit_is_visible_to_the_consumer() {
 
 #[test]
 fn without_the_prelude_the_same_consumer_reports_a_compile_error_rather_than_panicking() {
-    let module = compile_source_with_prelude(CONSUMER, &[]);
+    let module = bootstrap_compile_source_with_prelude(CONSUMER, &[]);
 
     assert!(
         !errors_only(&module).is_empty(),
@@ -41,7 +43,7 @@ fn without_the_prelude_the_same_consumer_reports_a_compile_error_rather_than_pan
 
 #[test]
 fn consumer_is_compiled_as_module_test() {
-    let module = compile_source_with_prelude(CONSUMER, &[units_prelude()]);
+    let module = bootstrap_compile_source_with_prelude(CONSUMER, &[units_prelude()]);
 
     assert_eq!(module.path, reify_core::ModulePath::single("test"));
 }

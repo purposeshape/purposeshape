@@ -10,7 +10,7 @@
 
 use reify_core::{DimensionVector, ValueCellId};
 use reify_ir::{PersistentMap, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 fn field<'a>(m: &'a PersistentMap<String, Value>, k: &str) -> Option<&'a Value> {
     m.get(&k.to_string())
@@ -25,7 +25,7 @@ structure def Probe {
     let r = Revolute(axis: dir(0.0, 0.0, 1.0), spring_rate: some(1N*m/rad^2))
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -90,7 +90,7 @@ structure def Probe {
     let r = Revolute(axis: dir(0.0, 0.0, 1.0))
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -123,7 +123,7 @@ structure def Probe {
     let p = Prismatic(axis: dir(0.0, 0.0, 1.0), spring_rate: some(1N/m))
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -193,7 +193,7 @@ structure def Probe {
     let p = Prismatic(axis: dir(0.0, 0.0, 1.0), spring_rate: none, damping: none, neutral: some(ref_len))
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -248,7 +248,7 @@ fn fixture_source() -> String {
 /// Panics on any Error-severity compile diagnostic, so every test that evaluates
 /// the fixture also carries the `reify check` signal.
 fn eval_fixture() -> reify_eval::EvalResult {
-    let compiled = parse_and_compile_with_stdlib(&fixture_source());
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&fixture_source());
     make_simple_engine().eval(&compiled)
 }
 

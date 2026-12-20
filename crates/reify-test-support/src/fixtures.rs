@@ -30,7 +30,7 @@ pub fn bracket_source() -> &'static str {
 
 /// A source whose ONLY compile-layer Error is the bare-length
 /// `ArgTypeMismatch`: the shape
-/// [`compile_expecting_only_arg_type_mismatch`](crate::compile_expecting_only_arg_type_mismatch)
+/// [`bootstrap_compile_expecting_only_arg_type_mismatch`](crate::bootstrap_compile_expecting_only_arg_type_mismatch)
 /// exists to accept. Measured: exactly one Error diagnostic, code
 /// `Some(DiagnosticCode::ArgTypeMismatch)`.
 pub fn bare_fillet_source() -> &'static str {
@@ -517,7 +517,7 @@ pub fn bracket_compiled_module() -> CompiledModule {
 /// realizations are still distinct, separately-registerable mesh keys
 /// (`TwoBody#realization[0]` vs `[1]`), which is exactly what the harness needs.
 pub fn two_body_module() -> CompiledModule {
-    crate::compile::compile_source(
+    crate::compile::bootstrap_compile_source(
         r#"structure TwoBody {
     param drive: Length = 10mm
     let body_a = box(drive, drive, drive)

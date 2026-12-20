@@ -15,7 +15,7 @@ use reify_core::{Severity, ValueCellId};
 use reify_eval::Engine;
 use reify_ir::{DeterminacyState, Value};
 use reify_test_support::mocks::MockConstraintChecker;
-use reify_test_support::parse_and_compile;
+use reify_test_support::bootstrap_parse_and_compile;
 
 /// Build an Engine with an empty prelude for self-contained tests.
 fn fresh_engine() -> Engine {
@@ -24,7 +24,7 @@ fn fresh_engine() -> Engine {
 
 /// Convenience: parse + compile a single-structure source string.
 fn compile_source(source: &str) -> CompiledModule {
-    parse_and_compile(source)
+    bootstrap_parse_and_compile(source)
 }
 
 // ──────────────────────────────────────────────────────────────────────────────

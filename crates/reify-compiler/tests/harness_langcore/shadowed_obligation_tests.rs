@@ -21,8 +21,8 @@ use std::path::Path;
 
 use reify_compiler::CompiledModule;
 use reify_core::{Diagnostic, DiagnosticCode, Severity, Type};
-use reify_test_support::strict_compile::compile_entry_source;
-use reify_test_support::{compile_source_named, compile_source_with_prelude};
+use reify_test_support::strict_compile::bootstrap_compile_entry_source;
+use reify_test_support::{bootstrap_compile_source_named, bootstrap_compile_source_with_prelude};
 
 use crate::cell_type_lookup::member_cell_type;
 
@@ -34,7 +34,7 @@ const OMITTED: &str = include_str!("../../../../tests/prd-gate/fixtures/shadow_o
 /// `source` compiled as the entry file `<stem>.ri`, the way `reify check`
 /// compiles it.
 fn strict(stem: &str, source: &str) -> CompiledModule {
-    compile_entry_source(Path::new(&format!("{stem}.ri")), source)
+    bootstrap_compile_entry_source(Path::new(&format!("{stem}.ri")), source)
         .unwrap_or_else(|errors| panic!("{stem}.ri must parse; got {errors:?}"))
         .into_entry()
 }
@@ -236,8 +236,8 @@ structure def S : HasMount {
     sub m = Mount()
 }
 "#;
-    let lib = compile_source_named(LIB, "parts_lib");
-    let module = compile_source_with_prelude(CONSUMER, &[lib]);
+    let lib = bootstrap_compile_source_named(LIB, "parts_lib");
+    let module = bootstrap_compile_source_with_prelude(CONSUMER, &[lib]);
     let errors = errors(&module.diagnostics);
     assert!(
         errors.is_empty(),
@@ -320,12 +320,12 @@ pub trait GivesFinish {
 /// A conformer to both `FINISH_LIB` traits that omits `finish`, in a module
 /// that declares `enum <local_enum> { Matte }`.
 fn finish_consumer(local_enum: &str) -> CompiledModule {
-    let lib = compile_source_named(FINISH_LIB, "parts_lib");
+    let lib = bootstrap_compile_source_named(FINISH_LIB, "parts_lib");
     let consumer = format!(
         "enum {local_enum} {{ Matte }}\n\n\
          structure def S : NeedsFinish + GivesFinish {{\n    param w : Real = 1.0\n}}\n"
     );
-    compile_source_with_prelude(&consumer, &[lib])
+    bootstrap_compile_source_with_prelude(&consumer, &[lib])
 }
 
 /// A requirement met by ANOTHER trait's same-kind default (the requirements

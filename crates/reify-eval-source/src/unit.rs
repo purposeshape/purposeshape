@@ -207,6 +207,10 @@ pub struct Argument {
     /// rule F anchors them at the argument: a sub's argument written in the
     /// call's parentheses ([`crate::auto_anchors`]). Empty for every other.
     pub constructor_autos: Vec<ConstructorAuto>,
+    /// The declared type of the parameter that receives it, where the
+    /// instance's definition declares one: what an argument written `auto`
+    /// is solved as (the sort of its unknown, PRD solve-on-the-core 5.5).
+    pub parameter_type: Option<Type>,
 }
 
 /// Which scope an argument's names resolve in.
@@ -691,6 +695,7 @@ pub(crate) fn instance_arguments<'t>(
             unit,
             unknown,
             constructor_autos: Vec::new(),
+            parameter_type: parameter_type(parameter).cloned(),
         });
     }
     arguments
@@ -737,6 +742,7 @@ pub(crate) fn call_arguments<'t>(
             unit,
             unknown,
             constructor_autos: Vec::new(),
+            parameter_type: parameter_type(parameter).cloned(),
         });
     }
     arguments

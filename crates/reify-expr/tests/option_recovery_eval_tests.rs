@@ -7,7 +7,7 @@
 //!
 //! Each combinator gets its own section.  RED tests are labelled with the
 //! placeholder behaviour that makes them fail today.  End-to-end cases using
-//! `compile_source_with_stdlib` are the `e2e_*_with_stdlib` tests below (see
+//! `bootstrap_compile_source_with_stdlib` are the `e2e_*_with_stdlib` tests below (see
 //! the CANONICAL MECHANISM NOTE referenced next for what they guard).
 //!
 //! The `e2e_*_with_stdlib` tests instead compile the real stdlib and evaluate
@@ -296,7 +296,7 @@ fn fallback_undef_subject_returns_undef() {
 // item 10, §8 task ζ, BT10.
 //
 // Every `e2e_*_with_stdlib` test compiles the REAL stdlib via
-// `compile_source_with_stdlib`, so the compiler-emitted `UserFunctionCall` runs
+// `bootstrap_compile_source_with_stdlib`, so the compiler-emitted `UserFunctionCall` runs
 // on the same path a real program takes, and evaluates against
 // `reify_test_support::prelude_backed_functions(&module)` — task 5593.
 //
@@ -374,7 +374,7 @@ fn fallback_undef_subject_returns_undef() {
 /// independence is exactly what this guard covers.
 #[test]
 fn e2e_or_default_some_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         "structure S { let v = or_default(some(5mm), 0mm) }",
     );
     let expr = reify_test_support::get_let_expr(&module, "v");
@@ -390,7 +390,7 @@ fn e2e_or_default_some_with_stdlib() {
     );
 }
 
-// ── step-1: end-to-end via compile_source_with_stdlib ────────────────────────
+// ── step-1: end-to-end via bootstrap_compile_source_with_stdlib ────────────────────────
 
 /// End-to-end: `unwrap_or(some(5mm), 0mm)` compiled with the stdlib must
 /// evaluate to 5mm.
@@ -408,7 +408,7 @@ fn e2e_or_default_some_with_stdlib() {
 /// `e2e_or_default_some_with_stdlib`.
 #[test]
 fn e2e_unwrap_or_some_5mm_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         "structure S { let v = unwrap_or(some(5mm), 0mm) }",
     );
     let expr = reify_test_support::get_let_expr(&module, "v");
@@ -512,7 +512,7 @@ fn or_else_undef_subject_returns_undef() {
 /// `Undef` and the assertion would be vacuous.
 #[test]
 fn e2e_or_else_none_subject_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         "structure S { param o : Option<Length> = none  let v = or_else(o, some(3mm)) }",
     );
     let expr = reify_test_support::get_let_expr(&module, "v");
@@ -660,7 +660,7 @@ fn is_none_undef_returns_undef() {
 #[test]
 fn e2e_is_some_none_with_stdlib() {
     let module =
-        reify_test_support::compile_source_with_stdlib("structure S { let v = is_some(none) }");
+        reify_test_support::bootstrap_compile_source_with_stdlib("structure S { let v = is_some(none) }");
     let expr = reify_test_support::get_let_expr(&module, "v");
     let values = ValueMap::new();
     let functions = reify_test_support::prelude_backed_functions(&module);
@@ -689,7 +689,7 @@ fn e2e_is_some_none_with_stdlib() {
 #[test]
 fn e2e_is_none_none_with_stdlib() {
     let module =
-        reify_test_support::compile_source_with_stdlib("structure S { let v = is_none(none) }");
+        reify_test_support::bootstrap_compile_source_with_stdlib("structure S { let v = is_none(none) }");
     let expr = reify_test_support::get_let_expr(&module, "v");
     let values = ValueMap::new();
     let functions = reify_test_support::prelude_backed_functions(&module);
@@ -818,7 +818,7 @@ fn get_or_undef_map_returns_undef() {
 /// it is simply not the guard that proves the intercept BEATS the placeholder.
 #[test]
 fn e2e_get_or_absent_key_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         r#"structure S { let v = get_or(map{"k" => 1mm}, "absent", 0mm) }"#,
     );
     let expr = reify_test_support::get_let_expr(&module, "v");
@@ -833,7 +833,7 @@ fn e2e_get_or_absent_key_with_stdlib() {
     );
 }
 
-// ── step-9: end-to-end present key via compile_source_with_stdlib ─────────────
+// ── step-9: end-to-end present key via bootstrap_compile_source_with_stdlib ─────────────
 
 /// End-to-end: `get_or(map{"k" => 1mm}, "k", 0mm)` compiled with the stdlib
 /// must evaluate to 1mm (present key → intercept fires → returns map value).
@@ -850,7 +850,7 @@ fn e2e_get_or_absent_key_with_stdlib() {
 /// `e2e_or_default_some_with_stdlib`.
 #[test]
 fn e2e_get_or_present_key_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         r#"structure S { let v = get_or(map{"k" => 1mm}, "k", 0mm) }"#,
     );
     let expr = reify_test_support::get_let_expr(&module, "v");
@@ -907,7 +907,7 @@ fn e2e_get_or_present_key_with_stdlib() {
 /// String vs <error>`.
 #[test]
 fn e2e_get_or_undef_map_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         r#"structure S { let v = get_or(undef, "k", 0mm)  let w = get_or(map{"k" => 1mm}, "k", 0mm) }"#,
     );
     let values = ValueMap::new();
@@ -1113,7 +1113,7 @@ fn map_or_non_option_subject_degrades_to_undef() {
 /// inline stdlib-compiled form available for this combinator.
 #[test]
 fn e2e_map_or_some_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         "structure S { let v = map_or(some(5mm), 0mm, |x: Length| x * 2) }",
     );
     let expr = reify_test_support::get_let_expr(&module, "v");

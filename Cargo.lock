@@ -4968,6 +4968,7 @@ version = "0.1.0"
 dependencies = [
  "reify-core",
  "reify-git-env",
+ "reify-test-support",
  "serde",
  "serde_json",
  "tempfile",

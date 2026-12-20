@@ -97,7 +97,7 @@ pub use host::{
 };
 pub use measured::{Comparison, MeasureTree, Measured};
 pub use member_kinds::MemberKinds;
-pub use problem::{PlacementAuto, PlacementParameter};
+pub use problem::{PlacementAuto, PlacementParameter, UnknownSort};
 pub use solve_failure::{SolveFailure, UnbuiltSolve};
 pub use solve_reason::{Edge, InnerReason, Reason, Side, StoppedBy};
 pub use solve_results::{Group, LoopReport, Planning, SolveReport, SolveResult};

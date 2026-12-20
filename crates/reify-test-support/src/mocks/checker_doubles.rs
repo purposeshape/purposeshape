@@ -36,6 +36,11 @@ pub struct MockConstraintChecker {
 }
 
 impl MockConstraintChecker {
+    /// A checker that reports every constraint `Satisfied` with zero
+    /// diagnostics unless told otherwise: infidelity axis 4 of the rung
+    /// ratchet (`crate::rung_ratchet::Axis::MockSatisfied`). `reify check`
+    /// judges constraints with `SimpleConstraintChecker`; override the
+    /// default with [`Self::with_default`] where a verdict matters.
     pub fn new() -> Self {
         Self {
             results: HashMap::new(),

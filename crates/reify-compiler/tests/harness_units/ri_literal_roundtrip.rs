@@ -20,9 +20,9 @@
 //!
 //! A negative literal (`-80mm`) is a `unary_expression` wrapping the quantity,
 //! so its compiled shape depends on constant folding. Going all the way to a
-//! `Value` via `eval_source` makes the assertion independent of that.
+//! `Value` via `bootstrap_eval_source` makes the assertion independent of that.
 //!
-//! Plain `eval_source` deliberately does NOT seed the stdlib unit registry.
+//! Plain `bootstrap_eval_source` deliberately does NOT seed the stdlib unit registry.
 //! That is not an oversight — it is the guarantee under test. Every symbol the
 //! serializer emits is a built-in, bare (`80mm`) or as a compound factor
 //! (`7850kg/m^3`), and the compiler falls back to the built-in table for both
@@ -54,7 +54,7 @@ use reify_compiler::{CompiledModule, UnitEntry, UnitRegistry, seed_prelude_units
 use reify_core::{DiagnosticCode, DimensionVector};
 use reify_ir::Value;
 use reify_ir::ri_literal::{RiLiteralError, value_to_ri_literal, value_to_ri_literal_with_unit};
-use reify_test_support::{cell_value, eval_source};
+use reify_test_support::{cell_value, bootstrap_eval_source};
 
 // ─── harness ─────────────────────────────────────────────────────────────────
 
@@ -174,7 +174,7 @@ fn assert_round_trips_under(cases: &[Case], prelude: Prelude) {
     source.push_str("}\n");
 
     let result = match prelude {
-        Prelude::None => eval_source(&source),
+        Prelude::None => bootstrap_eval_source(&source),
         Prelude::Stdlib => eval_source_with_stdlib(&source),
     };
 
@@ -184,17 +184,17 @@ fn assert_round_trips_under(cases: &[Case], prelude: Prelude) {
     }
 }
 
-/// `eval_source`, but compiled through `compile_with_stdlib` so the stdlib
+/// `bootstrap_eval_source`, but compiled through `compile_with_stdlib` so the stdlib
 /// prelude's `pub unit` declarations are seeded into the `UnitRegistry`.
 ///
 /// Inlined here rather than added to `reify-test-support` as an
-/// `eval_source_with_stdlib` sibling of the existing `check_source_with_stdlib`
+/// `eval_source_with_stdlib` sibling of the existing `bootstrap_check_source_with_stdlib`
 /// (now in `crates/reify-test-support/src/eval_helpers.rs`): reify-test-support's
 /// helpers module was outside task #5095's locked scope. Everything it uses is
 /// already public API, so the only cost of keeping it local is this comment.
 fn eval_source_with_stdlib(source: &str) -> reify_eval::EvalResult {
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(source);
-    let mut engine = reify_test_support::make_engine();
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(source);
+    let mut engine = reify_test_support::bootstrap_make_engine();
     let result = engine.eval(&compiled);
     let errors: Vec<&reify_core::Diagnostic> = result
         .diagnostics
@@ -610,7 +610,7 @@ fn a_dimensionless_scalar_downgrades_to_real_with_identical_bits() {
         "structure def S {{\n  param x : {} = {literal}\n}}\n",
         ri_type_name(&original)
     );
-    let got = cell_value(&eval_source(&source), "S", "x");
+    let got = cell_value(&bootstrap_eval_source(&source), "S", "x");
 
     // The documented downgrade: variant moves Scalar → Real...
     assert!(
@@ -1303,7 +1303,7 @@ fn a_refused_dimensions_spelling_does_not_compile_without_its_import() {
             continue;
         }
         let source = format!("structure def S {{\n  param x : {name} = 1{unit}\n}}\n");
-        let compiled = reify_test_support::compile_source_allow_parse_errors(&source);
+        let compiled = reify_test_support::bootstrap_compile_source_allow_parse_errors(&source);
         let errors: Vec<&reify_core::Diagnostic> = compiled
             .diagnostics
             .iter()
@@ -1343,10 +1343,12 @@ const NEEDS_A_REGISTRY: &str = "compound unit expression requires a unit registr
 /// `Prelude::Stdlib` the module also imports `std.units`.
 fn compile_errors(source: &str, prelude: Prelude) -> Vec<String> {
     let compiled = match prelude {
-        Prelude::None => reify_test_support::compile_source_allow_parse_errors(source),
-        Prelude::Stdlib => reify_test_support::compile_source_with_stdlib_allow_parse_errors(
-            &format!("import std.units\n{source}"),
-        ),
+        Prelude::None => reify_test_support::bootstrap_compile_source_allow_parse_errors(source),
+        Prelude::Stdlib => {
+            reify_test_support::bootstrap_compile_source_with_stdlib_allow_parse_errors(&format!(
+                "import std.units\n{source}"
+            ))
+        }
     };
     compiled
         .diagnostics

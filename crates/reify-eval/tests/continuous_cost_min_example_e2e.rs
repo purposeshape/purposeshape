@@ -32,7 +32,7 @@ use reify_constraints::DimensionalSolver;
 use reify_core::{DiagnosticCode, Severity, ValueCellId};
 use reify_eval::Engine;
 use reify_test_support::{
-    MockConstraintChecker, collect_errors, compile_source_with_stdlib, scalar_si,
+    MockConstraintChecker, collect_errors, bootstrap_compile_source_with_stdlib, scalar_si,
 };
 
 /// Path to the shipped example, resolved relative to this crate's manifest directory.
@@ -66,7 +66,7 @@ fn continuous_cost_min_example_resolves_off_boundary_and_emits_info() {
     });
 
     // ── compile ────────────────────────────────────────────────────────────────
-    let compiled = compile_source_with_stdlib(&src);
+    let compiled = bootstrap_compile_source_with_stdlib(&src);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),

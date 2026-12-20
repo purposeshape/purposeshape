@@ -17,12 +17,12 @@
 //! **Error-path tests (step-6 / step-7):** see the bottom of this file.
 //!
 //! Note: `mm` is a built-in unit (hardcoded in `units.rs::unit_to_scalar`), so
-//! `compile_source` (no stdlib) correctly resolves `5mm` to `Scalar{LENGTH, 0.005}`.
+//! `bootstrap_compile_source` (no stdlib) correctly resolves `5mm` to `Scalar{LENGTH, 0.005}`.
 
 use crate::common::expect_binop;
 use reify_core::{DimensionVector, Type};
 use reify_ir::BinOp;
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::{bootstrap_compile_source, errors_only};
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -30,7 +30,7 @@ use reify_test_support::{compile_source, errors_only};
 /// the `p` cell.  Panics if there are compilation errors or if the cell is absent.
 fn compile_let_expr(expr: &str) -> reify_ir::CompiledExpr {
     let source = format!("structure def S {{ let p = {expr} }}");
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -148,9 +148,9 @@ use reify_core::DiagnosticCode;
 /// return all Error-severity diagnostics.  Used for error-path tests where we
 /// expect compilation to fail with a specific diagnostic code.
 fn compile_let_expr_errors(expr: &str) -> Vec<reify_core::Diagnostic> {
-    use reify_test_support::compile_source;
+    use reify_test_support::bootstrap_compile_source;
     let source = format!("structure def S {{ param x : Int = 2  let p = {expr} }}");
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     module
         .diagnostics
         .into_iter()

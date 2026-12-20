@@ -126,15 +126,15 @@ fn occt_available_or_skip(test_name: &str) -> bool {
 fn surface_shell_stats(source: &str, entity: &str) -> ShellStats {
     use reify_core::Severity;
     use reify_ir::ExportFormat;
-    use reify_test_support::parse_and_compile_with_stdlib;
+    use reify_test_support::bootstrap_parse_and_compile_with_stdlib;
 
-    // parse_and_compile_with_stdlib (reify-test-support/src/compile.rs)
+    // bootstrap_parse_and_compile_with_stdlib (reify-test-support/src/compile.rs)
     // already panics with a parse- or compile-specific message ("parse
     // errors: ..." / "compile errors: ...") on any error-severity
     // diagnostic — it never returns a module carrying one. So a malformed
     // inline source below fails loudly right here, never silently as the
     // generic "expected at least 1 realization node" panic further down.
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     // Same pairing the fixed `cmd_build` uses: single-pick OCCT default +
     // lazily-acquired OpenVDB (adds ONLY the openvdb adapter, leaves

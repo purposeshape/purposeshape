@@ -128,7 +128,7 @@ fn seeded_satisfied_constraint_is_reported() {
 // ── constraint_statuses: the shared check surface (step 2) ──────────────────
 
 /// Runs `source` through the KERNEL-LESS value-eval check surface —
-/// `check_source_with_stdlib` is `parse_and_compile_with_stdlib` followed by
+/// `bootstrap_check_source_with_stdlib` is `bootstrap_parse_and_compile_with_stdlib` followed by
 /// `make_simple_engine().check(&compiled)`, i.e. `SimpleConstraintChecker`
 /// with NO geometry kernel — and extracts each constraint's id and
 /// satisfaction, preserving `constraint_results`' order.
@@ -145,7 +145,7 @@ fn seeded_satisfied_constraint_is_reported() {
 /// engine", never as a prediction of CLI output.
 ///
 /// # Panics
-/// Panics on a parse or compile error (via `check_source_with_stdlib`). Every
+/// Panics on a parse or compile error (via `bootstrap_check_source_with_stdlib`). Every
 /// caller in this file that walks real corpus files prints the file path to
 /// stderr first, so such a panic stays attributable to a file — see
 /// `run_corpus_gate`. Re-asserting the zero-Error compile contract itself is
@@ -153,7 +153,7 @@ fn seeded_satisfied_constraint_is_reported() {
 /// `crates/reify-compiler/tests/harness_compilation_surface/examples_smoke.rs`
 /// is the designated compile gate for this corpus.
 fn constraint_statuses(source: &str) -> Vec<(reify_core::ConstraintNodeId, Satisfaction)> {
-    let result = reify_test_support::check_source_with_stdlib(source);
+    let result = reify_test_support::bootstrap_check_source_with_stdlib(source);
     result
         .constraint_results
         .into_iter()
@@ -452,11 +452,11 @@ fn corpus_discovery_finds_the_flat_best_practices_drawer() {
 ///
 /// Each entry is measured when it is added. The original entries were
 /// verified two independent ways — `./target/release/reify check`
-/// per file, and an in-process `check_source_with_stdlib` probe, which agreed
+/// per file, and an in-process `bootstrap_check_source_with_stdlib` probe, which agreed
 /// at the time. They no longer do, and the CLI is NOT a valid cross-check for
 /// this const any more: since task 5748 (2026-08-28) `reify check` realizes
 /// geometry, so it reports the two `clearance_oracle.ri` entries below as OK.
-/// Re-measure this const against `check_source_with_stdlib` only.
+/// Re-measure this const against `bootstrap_check_source_with_stdlib` only.
 const EXPECTED_INDETERMINATE: &[(&str, u32, &str)] = &[
     (
         "clearance_oracle.ri",
@@ -598,7 +598,7 @@ fn describe_failure(failure: &GateFailure) -> String {
 /// Deliberately does NOT re-assert the zero-Error compile contract —
 /// `crates/reify-compiler/tests/harness_compilation_surface/examples_smoke.rs`
 /// owns that gate and duplicating it here would be lockstep duplication.
-/// `constraint_statuses` (via `check_source_with_stdlib`) panics on a
+/// `constraint_statuses` (via `bootstrap_check_source_with_stdlib`) panics on a
 /// parse/compile error, so this fn `eprintln!`s each file's repo-relative
 /// path immediately BEFORE checking it, keeping such a panic attributable to
 /// a file without re-asserting the compile contract itself.

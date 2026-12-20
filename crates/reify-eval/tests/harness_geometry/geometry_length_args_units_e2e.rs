@@ -30,7 +30,7 @@ use reify_core::Severity;
 use reify_eval::{BuildResult, Engine};
 use reify_ir::{ExportFormat, GeometryOp};
 use reify_test_support::{
-    MockConstraintChecker, MockGeometryKernel, compile_source, parse_and_compile,
+    MockConstraintChecker, MockGeometryKernel, bootstrap_compile_source, bootstrap_parse_and_compile,
 };
 
 /// The migration hint minted by `arg_acceptance::length_spec` — the single
@@ -72,11 +72,11 @@ fn assert_length_gate(
     dimensioned_source: &str,
     is_target: fn(&GeometryOp) -> bool,
 ) {
-    // BARE — `compile_source` rather than `parse_and_compile`: whether a bare
+    // BARE — `bootstrap_compile_source` rather than `bootstrap_parse_and_compile`: whether a bare
     // arg is ALSO rejected at compile time is task 5662/eta's business, and
     // this file must keep testing the eval-layer gate either way. The wording
     // assertions below are what keep that non-vacuous.
-    let (diags, op_count) = build_and_probe(&compile_source(bare_source), is_target);
+    let (diags, op_count) = build_and_probe(&bootstrap_compile_source(bare_source), is_target);
 
     let errors: Vec<_> = diags
         .iter()
@@ -102,9 +102,9 @@ fn assert_length_gate(
          bare number read as SI metres; emitted ops: {op_count}"
     );
 
-    // DIMENSIONED control — keeps the STRICT `parse_and_compile`, so this also
+    // DIMENSIONED control — keeps the STRICT `bootstrap_parse_and_compile`, so this also
     // proves the gate does not fire on valid code.
-    let (dim_diags, dim_ops) = build_and_probe(&parse_and_compile(dimensioned_source), is_target);
+    let (dim_diags, dim_ops) = build_and_probe(&bootstrap_parse_and_compile(dimensioned_source), is_target);
     let dim_errors: Vec<_> = dim_diags
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -282,7 +282,7 @@ fn bezier_bare_coordinate_drops_op_dimensioned_builds() {
 /// fully-dimensioned example task 5658 wrote into the two author- and
 /// agent-facing docs — `crates/reify-mcp/src/tools/chunks/geometry.md` (served
 /// verbatim to the in-GUI assistant) and `docs/reify-stdlib-reference.md` — so
-/// the documented 14-arg form is compile-smoked (`parse_and_compile`, the
+/// the documented 14-arg form is compile-smoked (`bootstrap_parse_and_compile`, the
 /// STRICT path) and build-smoked here rather than merely asserted in prose. The
 /// sibling `stdlib_geometry_ops_smoke.ri` fixture's nurbs call is a 10-arg,
 /// knot-less form the eval layer rejects outright ("nurbs() requires at least 1
@@ -397,7 +397,7 @@ fn desugared_builtins_build_clean() {
             }"#,
         ),
     ] {
-        let (diags, _) = build_and_probe(&parse_and_compile(source), |_| false);
+        let (diags, _) = build_and_probe(&bootstrap_parse_and_compile(source), |_| false);
         let errors: Vec<_> = diags
             .iter()
             .filter(|d| d.severity == Severity::Error)
@@ -439,7 +439,7 @@ fn rounded_box_bare_corner_radius_reports_unresolved_not_non_finite() {
         let s = rounded_box(50mm, 30mm, 10mm, 5)
     }"#;
 
-    let (diags, op_count) = build_and_probe(&compile_source(source), |op| {
+    let (diags, op_count) = build_and_probe(&bootstrap_compile_source(source), |op| {
         matches!(op, GeometryOp::Translate { .. })
     });
 

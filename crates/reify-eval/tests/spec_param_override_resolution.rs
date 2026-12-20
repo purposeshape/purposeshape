@@ -20,7 +20,7 @@ use reify_constraints::{DimensionalSolver, SimpleConstraintChecker};
 use reify_core::{Severity, ValueCellId};
 use reify_eval::Engine;
 use reify_ir::{DeterminacyState, Value};
-use reify_test_support::parse_and_compile_with_stdlib;
+use reify_test_support::bootstrap_parse_and_compile_with_stdlib;
 
 // ── Shared fixtures ───────────────────────────────────────────────────────────
 
@@ -56,7 +56,7 @@ fn non_auto_override_resolves_to_literal_value() {
     let source = format!(
         "{BEARING_5MM}  structure A {{ sub b : Bearing {{ bore = 3mm }} }}"
     );
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(
@@ -114,7 +114,7 @@ fn duplicate_non_auto_override_resolves_to_first_value() {
     let source = format!(
         "{BEARING_5MM}  structure A {{ sub b : Bearing {{ bore = 3mm  bore = 4mm }} }}"
     );
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     // Duplicate is a warning, not an error.
     let compile_errors = errors_only(&compiled.diagnostics);
@@ -182,7 +182,7 @@ fn non_auto_override_with_constraint_no_error() {
              constraint self.b.bore > 1mm \
          }}"
     );
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(

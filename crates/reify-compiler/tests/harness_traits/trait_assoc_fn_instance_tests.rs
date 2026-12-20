@@ -1,7 +1,7 @@
 //! Integration tests for task 3941 ζ (trait associated-function INSTANCE
 //! dispatch): the `obj.(Trait::method)(args)` lowering and per-conformer
 //! registration driven through the full compile pipeline via
-//! `reify_test_support::compile_source`.
+//! `reify_test_support::bootstrap_compile_source`.
 //!
 //! These tests pin the dispatch-site contract that ζ builds on top of δ's
 //! per-conformer `TopologyTemplate.assoc_fns` table:
@@ -24,8 +24,8 @@
 use reify_core::{DiagnosticCode, DimensionVector, Severity, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, Value};
 use reify_test_support::{
-    cell_value, compile_source, compile_source_with_stdlib, get_let_expr_in, get_value_cell_in,
-    make_simple_engine, parse_and_compile_with_stdlib,
+    cell_value, bootstrap_compile_source, bootstrap_compile_source_with_stdlib, get_let_expr_in, get_value_cell_in,
+    make_simple_engine, bootstrap_parse_and_compile_with_stdlib,
 };
 
 /// Shared fixture: a `Cylindrical` trait with a default-providing instance fn
@@ -60,7 +60,7 @@ structure def Assembly {
 /// fires.
 #[test]
 fn instance_dispatch_lowers_to_user_function_call() {
-    let module = compile_source(CYLINDER_SRC);
+    let module = bootstrap_compile_source(CYLINDER_SRC);
 
     // (a) The poison-stub "not yet supported" error must be gone.
     let not_supported: Vec<_> = module
@@ -126,7 +126,7 @@ structure def Assembly {
     let bad = pin.(Cylindrical::nope)()
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let unknown: Vec<_> = module
         .diagnostics
@@ -233,7 +233,7 @@ fn assoc_fn_result_expr<'m>(
 /// body's leaves are poison literals — no `IndexAccess` keys.
 #[test]
 fn assoc_fn_body_bare_member_desugars_to_self_index_access() {
-    let module = compile_source(CYLINDER_SRC);
+    let module = bootstrap_compile_source(CYLINDER_SRC);
 
     // (a) No UnresolvedName error naming the conformer members.
     let unresolved_members: Vec<_> = module
@@ -281,7 +281,7 @@ structure def Pin : Cylindrical {
     param length : Length = 40mm
 }
 "#;
-    let module = compile_source(SRC);
+    let module = bootstrap_compile_source(SRC);
 
     let body = assoc_fn_result_expr(&module, "Pin", "Cylindrical", "lateral_area");
     let mut keys = Vec::new();
@@ -309,7 +309,7 @@ structure def Pin : Cylindrical {
 /// lookup below finds nothing.
 #[test]
 fn instance_assoc_fn_registered_in_module_function_table() {
-    let module = compile_source(CYLINDER_SRC);
+    let module = bootstrap_compile_source(CYLINDER_SRC);
 
     // The registration-pass symbol mirrors `instance_assoc_fn_symbol(conformer,
     // trait, method)` == `"{conformer}::{trait}::{method}"`.
@@ -366,7 +366,7 @@ fn instance_assoc_fn_registered_in_module_function_table() {
 /// `Value::Undef`.
 #[test]
 fn instance_dispatch_evaluates_to_scalar_not_undef() {
-    let compiled = parse_and_compile_with_stdlib(CYLINDER_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(CYLINDER_SRC);
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
 
@@ -419,7 +419,7 @@ structure def Assembly {
     let bad = plain.(Cylindrical::lateral_area)()
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let not_impl: Vec<_> = module
         .diagnostics
@@ -458,7 +458,7 @@ structure def Assembly {
     let bad = holder.(Cylindrical::lateral_area)()
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let rejected: Vec<_> = module
         .diagnostics
@@ -499,7 +499,7 @@ structure def Assembly {
     let got = bx.(Boxed::unwrap)()
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let unresolved = diagnostics_with_code(&module, DiagnosticCode::FnTypeArgUnresolved);
     assert_eq!(
@@ -571,7 +571,7 @@ structure def Assembly {
 /// the return type instantiated against the argument types.
 #[test]
 fn instance_dispatch_fn_generic_call_types_from_instantiated_return() {
-    let module = compile_source(IDT_SRC);
+    let module = bootstrap_compile_source(IDT_SRC);
 
     let site_diagnostics: Vec<_> = module
         .diagnostics
@@ -603,7 +603,7 @@ fn instance_dispatch_fn_generic_call_types_from_instantiated_return() {
 /// A fn-level generic instance assoc fn call evaluates to its argument.
 #[test]
 fn instance_dispatch_fn_generic_call_evaluates_to_its_argument() {
-    let compiled = compile_source_with_stdlib(IDT_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(IDT_SRC);
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
 
@@ -634,7 +634,7 @@ structure def Assembly {
     let gen = c.(P::f)(30deg)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     assert_lowers_to_call_typed(&module, "exact", Type::dimensionless_scalar());
     assert_lowers_to_call_typed(&module, "gen", Type::angle());
@@ -654,7 +654,7 @@ structure def Assembly {
     let got = i.(Two::both)(5mm, 30deg)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let conflicts = diagnostics_with_code(&module, DiagnosticCode::FnTypeArgConflict);
     assert_eq!(
@@ -687,7 +687,7 @@ structure def Assembly {
     let got = i.(Mk2::mk)()
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let unresolved = diagnostics_with_code(&module, DiagnosticCode::FnTypeArgUnresolved);
     assert_eq!(
@@ -716,7 +716,7 @@ structure def Assembly {
     let got = bx.(Boxed::put)(30deg)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     for code in [
         DiagnosticCode::TraitMethodUnknown,

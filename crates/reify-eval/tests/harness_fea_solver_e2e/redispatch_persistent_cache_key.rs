@@ -95,7 +95,7 @@ fn count_bin_entries(dir: &std::path::Path) -> usize {
 /// Build the module in a fresh engine on `cache`, returning the engine and
 /// each structure's displacement bits.
 fn build_session(cache: &std::path::Path) -> (reify_eval::Engine, [Vec<u64>; 2]) {
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(TWO_AS_PRINTED_SOURCE);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(TWO_AS_PRINTED_SOURCE);
     let mut engine = make_occt_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     engine.set_persistent_cache_dir(Some(cache.to_path_buf()));

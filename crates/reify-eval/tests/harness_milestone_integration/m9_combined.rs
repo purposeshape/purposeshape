@@ -7,7 +7,7 @@
 
 use reify_core::{ModulePath, ValueCellId};
 use reify_ir::Satisfaction;
-use reify_test_support::{check_source, eval_source, parse_and_compile};
+use reify_test_support::{bootstrap_check_source, bootstrap_eval_source, bootstrap_parse_and_compile};
 
 /// Absolute path to the example file.
 fn example_path() -> std::path::PathBuf {
@@ -47,7 +47,7 @@ fn m9_combined_ri_parses() {
 /// Also confirms at least one template exists (structures are present).
 #[test]
 fn m9_combined_compiles_no_errors() {
-    let compiled = parse_and_compile(source());
+    let compiled = bootstrap_parse_and_compile(source());
 
     // Must have at least one template (structure)
     assert!(
@@ -62,7 +62,7 @@ fn m9_combined_compiles_no_errors() {
 /// Complements `total_constraint_count`, which additionally asserts count >= 15.
 #[test]
 fn all_constraints_satisfied() {
-    let check_result = check_source(source());
+    let check_result = bootstrap_check_source(source());
 
     // Must have at least some constraint results (file has active constraints)
     assert!(
@@ -89,7 +89,7 @@ fn all_constraints_satisfied() {
 /// Confirms multi-trait inheritance and trait let binding propagation.
 #[test]
 fn trait_values() {
-    let result = eval_source(source());
+    let result = bootstrap_eval_source(source());
 
     // Bracket.length = 100mm = 0.1 SI
     let length_id = ValueCellId::new("Bracket", "length");
@@ -146,7 +146,7 @@ fn trait_values() {
 /// Confirms empty-body structure receives trait defaults.
 #[test]
 fn default_injection() {
-    let result = eval_source(source());
+    let result = bootstrap_eval_source(source());
 
     // Plate.mass = 1kg = 1.0 SI (injected from Weighted trait default)
     let mass_id = ValueCellId::new("Plate", "mass");
@@ -173,7 +173,7 @@ fn default_injection() {
 /// indexing ever changes.
 #[test]
 fn constraint_def_labels() {
-    let check_result = check_source(source());
+    let check_result = bootstrap_check_source(source());
 
     // Collect all Bracket InRange constraints
     let inrange_constraints: Vec<_> = check_result
@@ -242,7 +242,7 @@ fn constraint_def_labels() {
 /// Confirms the custom unit mil resolves correctly in param defaults.
 #[test]
 fn custom_unit_value() {
-    let result = eval_source(source());
+    let result = bootstrap_eval_source(source());
 
     // Bracket.clearance = 500mil = 500 * 0.0000254m = 0.0127 SI
     let clearance_id = ValueCellId::new("Bracket", "clearance");
@@ -267,7 +267,7 @@ fn custom_unit_value() {
 /// Confirms meta block keys are accessible in let bindings.
 #[test]
 fn meta_access_values() {
-    let result = eval_source(source());
+    let result = bootstrap_eval_source(source());
 
     // Bracket.label = "steel" (from meta.material)
     let label_id = ValueCellId::new("Bracket", "label");
@@ -302,7 +302,7 @@ fn meta_access_values() {
 /// Confirms recursive unfolding with depth-gate termination.
 #[test]
 fn recursive_unfold_depth() {
-    let result = eval_source(source());
+    let result = bootstrap_eval_source(source());
 
     // BracketTree.child.span = 200mm/2 = 100mm = 0.1 SI
     let child_span_id = ValueCellId::new("BracketTree.child", "span");
@@ -356,7 +356,7 @@ fn recursive_unfold_depth() {
 /// This is the >=15 assertions requirement from the task description.
 #[test]
 fn total_constraint_count() {
-    let check_result = check_source(source());
+    let check_result = bootstrap_check_source(source());
 
     assert!(
         check_result.constraint_results.len() >= 15,
@@ -399,7 +399,7 @@ fn violated_constraint_detected() {
         "replace target drifted — 'param clearance : Length = 500mil' not found; update the test"
     );
 
-    let check_result = check_source(&violating);
+    let check_result = bootstrap_check_source(&violating);
 
     // Full check must still run (not short-circuited by a compile error)
     assert!(

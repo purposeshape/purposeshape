@@ -8,7 +8,7 @@
 //! Original α doc:
 //!
 //! Loads `examples/kinematic/revolute_pivot_offset.ri`, drives it through
-//! `parse_and_compile_with_stdlib → eval`, and asserts the pivot-offset
+//! `bootstrap_parse_and_compile_with_stdlib → eval`, and asserts the pivot-offset
 //! invariants:
 //!
 //! - `t0 = transform_at(j, 0rad)`: translation == (0.04, 0, 0) m (pivot offset
@@ -26,7 +26,7 @@
 use reify_core::ValueCellId;
 use reify_ir::Value;
 use reify_test_support::{
-    collect_errors, make_simple_engine, parse_and_compile_with_stdlib, read_f64,
+    collect_errors, make_simple_engine, bootstrap_parse_and_compile_with_stdlib, read_f64,
 };
 
 fn fixture_path() -> std::path::PathBuf {
@@ -140,7 +140,7 @@ fn revolute_pivot_offset_e2e() {
         "revolute_pivot_offset.ri must be non-empty"
     );
 
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -216,7 +216,7 @@ fn oriented_frame3_linkage_e2e() {
         "spatial_linkage_oriented.ri must be non-empty"
     );
 
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -313,7 +313,7 @@ fn assert_follower_at_lift_corner(transform: &Value, label: &str) {
 /// bound only through the lift.
 #[test]
 fn screw_follower_inherits_parent_pivot_e2e() {
-    let compiled = parse_and_compile_with_stdlib(screw_follower_fixture_source());
+    let compiled = bootstrap_parse_and_compile_with_stdlib(screw_follower_fixture_source());
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 

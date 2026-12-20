@@ -32,10 +32,10 @@
 //!    asserts that the evaluated `SampledField` and recorded content-hash both change after
 //!    overwriting. Guarded: `cfg(has_openvdb)`.
 //!
-//! # Why `compile_source_with_stdlib`
+//! # Why `bootstrap_compile_source_with_stdlib`
 //!
-//! `parse_and_compile_with_stdlib` panics on any `Severity::Error`. Using
-//! `compile_source_with_stdlib` lets tests assert the absence of errors
+//! `bootstrap_parse_and_compile_with_stdlib` panics on any `Severity::Error`. Using
+//! `bootstrap_compile_source_with_stdlib` lets tests assert the absence of errors
 //! explicitly, which is clearer for test-failure diagnosis.
 //!
 //! # Embedded source convention
@@ -47,7 +47,7 @@
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DiagnosticCode, FIELD_ENTITY_PREFIX, Severity, ValueCellId};
 use reify_ir::{FieldSourceKind, Value};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 // ── Test 1: Compile smoke ─────────────────────────────────────────────────────
 
@@ -64,7 +64,7 @@ field def pressure_map : Point3 -> Length {
     }
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // No FieldImportedV02 and no Severity::Error.
     let errors = errors_only(&compiled);
@@ -122,7 +122,7 @@ field def phantom : Point3 -> Length {
     }
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // Compile must succeed without errors.
     let compile_errors = errors_only(&compiled);
@@ -251,7 +251,7 @@ field def cube_sdf : Point3 -> Length {{
         path = vdb_path_str.replace('\\', "\\\\").replace('"', "\\\"")
     );
 
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     let compile_errors = errors_only(&compiled);
     assert!(
         compile_errors.is_empty(),
@@ -426,7 +426,7 @@ field def hash_test : Point3 -> Length {{
         path = path_str.replace('\\', "\\\\").replace('"', "\\\"")
     );
 
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     let checker = SimpleConstraintChecker;
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let _ = engine.eval(&compiled);
@@ -514,7 +514,7 @@ field def cache_test : Point3 -> Length {{
         path = path_str.replace('\\', "\\\\").replace('"', "\\\"")
     );
 
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     let checker = SimpleConstraintChecker;
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let result_a = engine.eval(&compiled);

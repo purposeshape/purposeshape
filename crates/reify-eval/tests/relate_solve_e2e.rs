@@ -46,7 +46,7 @@ use reify_eval::relate_solve::{
 use reify_ir::{
     CompiledExpr, CompiledExprKind, ExportFormat, ResidualSource, SolveFailureCause, Value,
 };
-use reify_test_support::{compile_source_with_stdlib, frame_val, orientation_val, point3};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, frame_val, orientation_val, point3};
 
 /// Read the committed §1 worked example so the kernel-free unit slice and the
 /// step-17/18 e2e build exercise the SAME source — no drift between the collection
@@ -84,7 +84,7 @@ fn relation_name_arity(expr: &CompiledExpr) -> (String, usize) {
 /// params), the plate in the ground set, and the two relations in source order.
 #[test]
 fn collect_relate_scope_classifies_auto_ground_and_relations() {
-    let module = compile_source_with_stdlib(&bolt_plate_source());
+    let module = bootstrap_compile_source_with_stdlib(&bolt_plate_source());
     let bp = template(&module, "BoltPlate");
 
     let scope: RelateScope = collect_relate_scope(bp);
@@ -187,7 +187,7 @@ fn realize_operand_datums_yields_concrete_pose_independent_local_datums() {
         return;
     }
 
-    let module = compile_source_with_stdlib(&bolt_plate_source());
+    let module = bootstrap_compile_source_with_stdlib(&bolt_plate_source());
     let bp = template(&module, "BoltPlate");
     let scope = collect_relate_scope(bp);
 
@@ -397,7 +397,7 @@ fn solve_bolt_plate(source: &str) -> RelateSolution {
 /// against a real OCCT kernel — everything [`solve_bolt_plate`] does short of the
 /// solve.
 fn realize_bolt_plate(source: &str) -> (RelateScope, RealizedDatums) {
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let bp = template(&module, "BoltPlate");
     let scope: RelateScope = collect_relate_scope(bp);
     let mut engine = occt_engine();
@@ -791,7 +791,7 @@ fn bolt_plate_example_builds_and_places_auto_bolt() {
     }
 
     let source = bolt_plate_source();
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
     let compile_errors: Vec<&str> = module
         .diagnostics
         .iter()
@@ -931,7 +931,7 @@ fn global_float_source() -> String {
 /// auto sub's seed key is irrelevant — local datums are pose-independent and the
 /// witness is identity — so `identity_bolt_seeds()` is reused verbatim.
 fn solve_named_scope(source: &str, scope_name: &str) -> RelateSolution {
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let scope: RelateScope = collect_relate_scope(template(&module, scope_name));
     let mut engine = occt_engine();
     let realized = realize_operand_datums(&scope, &module, &mut engine, &identity_bolt_seeds());
@@ -951,7 +951,7 @@ fn construction_datum_example_builds_and_places_mated_sub() {
     }
 
     let source = construction_datum_source();
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
     let compile_errors: Vec<&str> = module
         .diagnostics
         .iter()
@@ -1026,7 +1026,7 @@ fn construction_datum_example_builds_and_places_mated_sub() {
 #[test]
 fn global_float_example_emits_b6_diagnostic() {
     let source = global_float_source();
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     // The float is a solve-time semantic error — the example must still COMPILE clean
     // (examples_smoke's zero-Error compile gate covers it too).
@@ -1288,7 +1288,7 @@ fn tangent_roller_example_solves_places_and_holds_tangency() {
     }
 
     let source = tangent_roller_source();
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
     let compile_errors: Vec<&str> = module
         .diagnostics
         .iter()
@@ -1515,7 +1515,7 @@ fn conflict_diagnostic_unshifted_by_a_non_call_relate_member() {
 
     // (p1) the shifted module compiles with NO Error-severity diagnostics — the
     // non-call member is a supported authoring surface, accepted by the compiler.
-    let shifted_module = compile_source_with_stdlib(&shifted_source);
+    let shifted_module = bootstrap_compile_source_with_stdlib(&shifted_source);
     let shifted_compile_errors: Vec<&str> = shifted_module
         .diagnostics
         .iter()
@@ -1767,7 +1767,7 @@ fn non_call_relate_member_is_diagnosed_even_when_the_assembly_floats() {
 #[test]
 fn non_call_relate_member_is_diagnosed_without_a_kernel() {
     let source = bolt_plate_scope_source(Some(MATE_FN), &[MATE_CALL]);
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
     let bp = template(&module, "BoltPlate");
     let scope = collect_relate_scope(bp);
 
@@ -1866,7 +1866,7 @@ fn non_call_relate_member_position_is_the_declaration_index_not_a_skip_ordinal()
 #[test]
 fn non_relation_typed_member_is_left_to_the_compilers_own_diagnostic() {
     let source = bolt_plate_scope_source(None, &["1mm == 1mm"]);
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     // The compiler's own check already flags this member — a `Bool`, not a
     // `Relation` — with `RelateExpectsRelation` (`check_relate_relations`).

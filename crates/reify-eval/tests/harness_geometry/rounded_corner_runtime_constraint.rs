@@ -19,7 +19,7 @@ use reify_constraints::{DimensionalSolver, SimpleConstraintChecker};
 use reify_core::ValueCellId;
 use reify_eval::Engine;
 use reify_ir::{Satisfaction, Value};
-use reify_test_support::{SpyConstraintSolver, check_source, parse_and_compile};
+use reify_test_support::{SpyConstraintSolver, bootstrap_check_source, bootstrap_parse_and_compile};
 
 /// `rounded_rect(width, depth, corner_r)` with `corner_r` a param defaulting to
 /// `radius`.
@@ -47,7 +47,7 @@ fn rounded_rect_source(radius: &str) -> String {
 /// Located by label rather than by index so the assertion does not silently
 /// re-target if the entity ever gains another constraint.
 fn corner_constraint(source: &str) -> Satisfaction {
-    let result = check_source(source);
+    let result = bootstrap_check_source(source);
     let matching: Vec<_> = result
         .constraint_results
         .iter()
@@ -177,7 +177,7 @@ fn rounded_box_violation_message_names_the_constructor_and_arg() {
     param corner_r: Length = 25mm
     let body = rounded_box(40mm, 30mm, 20mm, corner_r)
 }"#;
-    let result = check_source(source);
+    let result = bootstrap_check_source(source);
 
     let entry = result
         .constraint_results
@@ -280,7 +280,7 @@ const AUTO_CORNER_R_SOURCE: &str = r#"structure def S {
 /// convergence behaviour.
 #[test]
 fn auto_corner_r_hands_the_synthesized_constraint_to_the_solver() {
-    let compiled = parse_and_compile(AUTO_CORNER_R_SOURCE);
+    let compiled = bootstrap_parse_and_compile(AUTO_CORNER_R_SOURCE);
 
     // 5mm is a feasible radius (2*0.005 = 0.01 < 0.012); the value only has to
     // be well-formed — what is under test is the captured problem, not the
@@ -332,7 +332,7 @@ fn auto_corner_r_hands_the_synthesized_constraint_to_the_solver() {
 /// constraint did the bounding.
 #[test]
 fn auto_corner_r_solves_into_the_feasible_region() {
-    let compiled = parse_and_compile(AUTO_CORNER_R_SOURCE);
+    let compiled = bootstrap_parse_and_compile(AUTO_CORNER_R_SOURCE);
     let mut engine = Engine::new(reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH), Box::new(SimpleConstraintChecker), None)
         .with_solver(Box::new(DimensionalSolver));
     let _ = engine.eval(&compiled);
@@ -396,7 +396,7 @@ fn guarded_rounded_source(active: &str, radius: &str) -> String {
 /// The corner-radius constraint entries of a check, as
 /// `(label, satisfaction)` pairs.
 fn corner_entries(source: &str) -> Vec<(String, Satisfaction)> {
-    check_source(source)
+    bootstrap_check_source(source)
         .constraint_results
         .iter()
         .filter(|e| e.label.as_deref().is_some_and(|l| l.contains("corner")))

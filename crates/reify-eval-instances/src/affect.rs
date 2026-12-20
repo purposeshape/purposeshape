@@ -67,7 +67,7 @@ impl ProblemRelation {
     }
 
     /// The group `unknown` is in, where the problem lists it.
-    // G-allow: the planning node of reify-eval-solve finds a solve's group by it, and a solve supposes its group's unknowns (ε₂ #11840)
+    // G-allow: the planning node of reify-eval-solve finds a solve's group by it, and a solve supposes its group's unknowns
     pub fn group_of(&self, unknown: &UnknownName) -> Option<&UnknownGroup> {
         self.groups
             .iter()
@@ -83,7 +83,7 @@ impl ProblemRelation {
     }
 
     /// What `input` can affect, where the instance is given it.
-    // G-allow: a reader composing down the tree follows a child's input by name (the corpus runner's relation_check; ε₂ #11840)
+    // G-allow: a reader composing down the tree follows a child's input by name (the corpus runner's relation_check)
     pub fn of_input(&self, input: &Input) -> Option<&Reach> {
         self.inputs
             .iter()

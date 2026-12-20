@@ -20,6 +20,7 @@ built = [
     "open",
     "paths",
     "purpose",
+    "reference",
     "refused-forms",
     "roots",
     "solve-forced",

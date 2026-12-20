@@ -94,6 +94,27 @@ The vocabulary's one home is `../src/fixture.rs` (`KEYS`); the line grammar is
   FAIL whose fingerprint is a row of `../divergence-baseline.txt`) or WAIVED
   (`deferred: #NNNN <reason>`).
 
+## Runners and the parity gate
+
+- **The fast tier runs on the check-faithful rung.** A `tier: fast` fixture is
+  compiled by `reify_test_support::check_faithful::check_file` at its own path:
+  the same front end `reify check` runs, with the real constraint checker, the
+  strict program compile and the file stem as module identity. That rung is in
+  a dev-only crate, so only this crate's test targets register the runner
+  (`../tests/support/mod.rs`); the bins report the fast tier UNPROVABLE, and
+  #12143 brings it to them. The rung stops after compiling, so a `phase: eval`
+  fixture is UNPROVABLE until the shared engine constructor, #6773, exists.
+- **The parity gate** (`../src/parity.rs`, gated by `../tests/parity_gate.rs`)
+  compares what the library rung reports for a fixture with what a trusted
+  `reify` binary reports for it, as multisets of (severity, code, phase, span)
+  keys. Message text is not compared. A disagreement is a FAIL whose
+  fingerprint kind is `parity-divergence`, and it is baselined in
+  `../divergence-baseline.txt` like any other row. The binary is trusted only
+  through `scripts/reify-bin-freshness.sh resolve`: a missing or stale binary
+  makes the fixture UNPROVABLE with that script's reason. Today a trusted
+  binary is UNPROVABLE too, because `reify check` prints no structured
+  diagnostics until `--json` lands (#6800).
+
 `../manifest.json` is **generated, never hand-written**:
 `cargo run -p reify-spec-conformance --bin spec-conformance-manifest-gen -- --write`.
 `../tests/real_corpus.rs` reds when it drifts from this tree.

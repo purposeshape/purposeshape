@@ -51,7 +51,7 @@ fn struct_field(val: &Value, key: &str) -> Option<Value> {
 /// GREEN after step-6 adds the gate to `solve_elastic_static_trampoline`.
 #[test]
 fn shell_annotation_on_too_thick_body_errors_with_shell_too_thick_code() {
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(annotated_source());
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(annotated_source());
     let mut engine = shell_engine();
     let eval_result = engine.eval(&compiled);
 

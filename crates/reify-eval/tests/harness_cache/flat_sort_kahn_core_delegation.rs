@@ -217,7 +217,7 @@ use reify_core::{ModulePath, Severity, Type};
 use reify_eval::{BuildScheduler, Engine};
 use reify_ir::{GeometryKernel, Value};
 use reify_test_support::{
-    CompiledModuleBuilder, MockGeometryKernel, TopologyTemplateBuilder, compile_source,
+    CompiledModuleBuilder, MockGeometryKernel, TopologyTemplateBuilder, bootstrap_compile_source,
     value_ref_typed,
 };
 
@@ -288,7 +288,7 @@ fn flat_sort_reorder_preserves_results_on_the_divergent_shape() {
     // regression that left EVERY cell Undef on BOTH sides would satisfy it. Pin
     // the concrete cold values so an all-Undef collapse cannot pass silently.
     let mut engine = fresh_engine(BuildScheduler::LegacyMultiPass);
-    let cold = engine.eval(&compile_source(DIVERGENT_SHAPE_P1_SRC));
+    let cold = engine.eval(&bootstrap_compile_source(DIVERGENT_SHAPE_P1_SRC));
     for (member, expected) in [
         ("a", Value::Real(1.0)),
         ("b", Value::Real(1.0)),

@@ -51,7 +51,7 @@
 use reify_compiler::CompiledModule;
 use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::parse_and_compile_with_stdlib;
+use reify_test_support::bootstrap_parse_and_compile_with_stdlib;
 use reify_test_support::stl_bytes::binary_stl_aabb;
 
 /// Every format `reify build` can write through the OCCT kernel. OBJ is absent
@@ -80,7 +80,7 @@ fn on_occt(
         return None;
     }
 
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let checker = reify_constraints::SimpleConstraintChecker;
     let mut planner = reify_geometry::SingleKernelHolder::new();

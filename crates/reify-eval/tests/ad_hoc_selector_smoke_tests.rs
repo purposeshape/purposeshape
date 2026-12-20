@@ -30,7 +30,7 @@ use reify_ir::{
     QueryError, Role, SelectorKind, TopologyAttribute, TopologyAttributeTable, Value,
 };
 use reify_test_support::{
-    MockGeometryKernel, compile_source, errors_only, parse_and_compile_with_stdlib,
+    MockGeometryKernel, bootstrap_compile_source, errors_only, bootstrap_parse_and_compile_with_stdlib,
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -445,7 +445,7 @@ fn engine_build_post_processes_ad_hoc_face_selector_to_frame() {
     let top_frame = body @ face("top")
 }"#;
 
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -522,7 +522,7 @@ fn engine_build_emits_warning_on_unresolved_face_name() {
     let mystery_frame = body @ face("nonexistent")
 }"#;
 
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -584,7 +584,7 @@ fn ad_hoc_face_selector_path() -> std::path::PathBuf {
 /// Pipeline under test (mirrors `engine_build_post_processes_ad_hoc_face_selector_to_frame`
 /// but reads a real `.ri` file compiled with stdlib, not an inline source string):
 ///   1. `std::fs::read_to_string(ad_hoc_face_selector_path)` — reads the file.
-///   2. `parse_and_compile_with_stdlib(&source)` — compiles with stdlib so that
+///   2. `bootstrap_parse_and_compile_with_stdlib(&source)` — compiles with stdlib so that
 ///      `cylinder`, `transform3`, `orient_identity`, `vec3` etc. are resolved.
 ///   3. `errors_only(&compiled).is_empty()` — no compile-time Error diagnostics.
 ///   4. `engine.build(&compiled, ExportFormat::Step)` with `configured_engine_kernel()` —
@@ -605,9 +605,9 @@ fn face_selector_ri_example_compiles_and_evaluates_to_frame() {
         .expect("examples/ad_hoc_face_selector.ri should exist (created by step-10)");
 
     // Compile with stdlib so cylinder, transform3, orient_identity, vec3 resolve.
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
-    // `parse_and_compile_with_stdlib` already panics on compile errors; this
+    // `bootstrap_parse_and_compile_with_stdlib` already panics on compile errors; this
     // explicit assertion surfaces a clearer failure message in case of a
     // Warning-promoted-to-Error regression in the future.
     let compile_errors = errors_only(&compiled);
@@ -1103,7 +1103,7 @@ fn engine_build_topology_stale_warning_carries_nonzero_source_span() {
     let mystery_frame = body @ face("nonexistent")
 }"#;
 
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()

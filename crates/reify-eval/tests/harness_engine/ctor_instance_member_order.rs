@@ -17,7 +17,7 @@
 use reify_eval::{Engine, EvalResult};
 use reify_ir::Value;
 use reify_test_support::mocks::MockConstraintChecker;
-use reify_test_support::parse_and_compile;
+use reify_test_support::bootstrap_parse_and_compile;
 
 use crate::ctor_instance_support::{assert_no_error_diagnostics, cell, ctor_field, instance_field};
 
@@ -32,7 +32,7 @@ fn fresh_engine() -> Engine {
 }
 
 fn eval_source(source: &str) -> EvalResult {
-    fresh_engine().eval(&parse_and_compile(source))
+    fresh_engine().eval(&bootstrap_parse_and_compile(source))
 }
 
 /// The number a resolved numeric field holds; the Real representation is not

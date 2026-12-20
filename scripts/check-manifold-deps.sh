@@ -51,7 +51,18 @@
 #      openvdb (task #6493). The third instance of gmsh's shape. Presence
 #      fatal, SONAME recorded and not pinned, same reasons.
 #
-# Arms run in order — manifold, tbb pin, then the table rows in table order —
+#   4. OCCT closure (task #7440). The reify process maps two OCCT builds:
+#      system OCCT through reify's own NEEDED entries, and the deps tree's
+#      through libgmsh. This arm walks the resolved libgmsh's NEEDED closure
+#      with bare ldd (scripts/occt_closure.py) and requires exactly one OCCT
+#      there, at the walker's one exact pin, so a conda refresh cannot change
+#      the OCCT gmsh loads into the process silently. It runs after the row
+#      arms because it walks the libgmsh the gmsh arm resolved; no workspace
+#      binary exists yet, so the binaries' closures are walked after the build
+#      by their rpath_smoke tests. Hazard and guards: docs/notes/occt-dual-load.md.
+#
+# Arms run in order — manifold, tbb pin, the table rows in table order, then
+# the OCCT closure —
 # and the first failure exits, so an arm can only assume the arms ahead of it
 # passed. tests/infra/test_occt_deps_preflight.sh drives each downstream arm
 # with healthy fixtures for every arm ahead of it for exactly that reason.
@@ -704,6 +715,47 @@ openvdb_arm() {
     dep_presence_arm openvdb OpenVDB openvdb_hint
 }
 
+# ---------- 4. OCCT closure (task #7440) ----------
+#
+# Not a table row: the closure has no include/lib dirs of its own, it is a
+# property of the libgmsh the gmsh row resolves. The gmsh arm has already
+# proved that dir resolves, so it is re-resolved here statelessly with the
+# same shared helpers, and the walked libgmsh is the one the build links.
+OCCT_CLOSURE_WALKER="$REPO_ROOT/scripts/occt_closure.py"
+
+occt_closure_arm() {
+    dep_require_row gmsh
+    local dir libgmsh record rc=0
+    dir="$(dep_find_dir gmsh LIB "$(dep_override gmsh LIB)")" || {
+        err "manifold-deps guard: cannot re-resolve the gmsh lib dir for the OCCT closure arm."
+        exit 1
+    }
+    libgmsh="$dir/$GMSH_LIB_SENTINEL"
+    # stdout only: the walker's stderr (its problems, each naming expected,
+    # found and every copy's path) passes straight through.
+    record="$(python3 -I "$OCCT_CLOSURE_WALKER" gmsh-lib "$libgmsh")" || rc=$?
+    case "$rc" in
+        0)
+            ok "OCCT closure: $record"
+            ;;
+        1)
+            err "manifold-deps guard: the interim OCCT split is broken at $libgmsh."
+            err "                     libgmsh must carry exactly the OCCT pinned as INTERIM_GMSH_OCCT"
+            err "                     in scripts/occt_closure.py; it loads that OCCT into the reify"
+            err "                     process beside reify's own, so a conda refresh that moves it is"
+            err "                     a silent change of the OCCT running in-process."
+            err "                     Restore the deps env (scripts/setup-dev.sh), or re-validate the"
+            err "                     new OCCT and bump INTERIM_GMSH_OCCT (docs/notes/occt-dual-load.md)."
+            exit 1
+            ;;
+        *)
+            err "manifold-deps guard: cannot walk the OCCT closure of $libgmsh"
+            err "                     (scripts/occt_closure.py exited $rc; its reason is above)."
+            exit 1
+            ;;
+    esac
+}
+
 # ---------- dispatch: one arm per table row ----------
 #
 # Table order fixes the order of the [ok] lines and nothing else: coverage of
@@ -711,5 +763,7 @@ openvdb_arm() {
 for row in "${NATIVE_DEP_ROWS[@]}"; do
     "${NATIVE_DEP_ARMS[$row]}"
 done
+
+occt_closure_arm
 
 exit 0

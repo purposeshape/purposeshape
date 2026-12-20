@@ -95,15 +95,15 @@ fn scenario_h2_solve() {
                 planning(&[&["Asm.x", "Asm/auto[b.len]"], &["Asm.y"]]),
             ),
             ("Asm.x", not_built_yet(structure)),
-            ("Asm.y", not_built_yet(UnbuiltSolve::Solve)),
+            ("Asm.y", not_built_yet(UnbuiltSolve::RealSearch)),
             ("Asm/constraint[2]", satisfied()),
         ],
     );
     assert_eq!(structure.task(), 11864, "the decision task builds it");
     assert_eq!(
-        UnbuiltSolve::Solve.task(),
-        11840,
-        "leaf ε₂ builds the solve"
+        UnbuiltSolve::RealSearch.task(),
+        11848,
+        "`y` is listed no candidates: leaf λ builds the real search that would derive them"
     );
     for asked in [&["Asm/summary"][..], &["Asm.x", "Asm/summary"][..]] {
         let answered = answers_on(solve_crate_host(), STRUCTURE, "Asm", &kinds, None, asked);

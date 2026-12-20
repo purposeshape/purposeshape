@@ -45,7 +45,7 @@ use std::f64::consts::PI;
 use reify_core::ValueCellId;
 use reify_eval::compute_targets::register_compute_fns;
 use reify_ir::Value;
-use reify_test_support::{errors_only, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// The Rayleigh β the source below declares.  Kept as a Rust constant so the
 /// expected-ζ identity is computed, not transcribed.  (α is 0, which is what
@@ -104,7 +104,7 @@ fn num(v: &Value) -> f64 {
 /// failing both the defect pin and the identity pin.
 #[test]
 fn mechanism_modal_rayleigh_zeta_visible_at_author_surface() {
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     assert!(
         errors_only(&compiled).is_empty(),
         "the mechanism-damping probe source must compile with no error-severity \

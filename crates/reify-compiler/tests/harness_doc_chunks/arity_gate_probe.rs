@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 use reify_ast::{Declaration, ExprKind, MemberDecl};
 use reify_compiler::parse_with_stdlib;
 use reify_core::{Diagnostic, DiagnosticLabel, ModulePath, Severity, SourceSpan};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 /// The centralised label every `arg_check.rs` arity rejection carries
 /// (`crates/reify-compiler/src/arg_check.rs:72`). NOT universal — see
@@ -113,7 +113,7 @@ pub(crate) fn arity_rejections(forms: &[(String, usize)]) -> Vec<ArityRejection>
         source.push_str(&format!("    let v{i} = {}\n", probe_call(name, *arity)));
     }
     source.push_str("}\n");
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
 
     let mut rejections: Vec<ArityRejection> = probed
         .iter()
@@ -172,7 +172,7 @@ fn parses_as_call(name: &str, arity: usize) -> bool {
 /// kind must never have.
 #[test]
 fn arg_count_rejection_is_detected_for_the_builtin_translate_arity_gate() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         "module arity_gate_probe_control\n\
          \n\
          structure def ArgCountControl {\n\

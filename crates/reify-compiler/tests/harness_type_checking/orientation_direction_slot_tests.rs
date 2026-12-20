@@ -6,7 +6,7 @@
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
 use reify_test_support::design_files::{DEV_CAPSTAN, PRINTER_RI, read_design_file};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 /// The user-visible fix hint, hard-coded on purpose: this file is the DRIFT
 /// PIN, so reading `DIRECTION_MIGRATION_HINT` here would make it a tautology.
@@ -24,7 +24,7 @@ fn orientation_source(lines: &[&str]) -> String {
 }
 
 fn errors_of(line: &str) -> Vec<Diagnostic> {
-    let module = compile_source_with_stdlib(&orientation_source(&[line]));
+    let module = bootstrap_compile_source_with_stdlib(&orientation_source(&[line]));
     errors_only(&module).into_iter().cloned().collect()
 }
 
@@ -211,7 +211,7 @@ fn direction_typed_axis_line_dirs_check_clean() {
 #[test]
 fn the_printer_design_files_compile_without_errors() {
     for design_file in [PRINTER_RI, DEV_CAPSTAN] {
-        let module = compile_source_with_stdlib(&read_design_file(design_file));
+        let module = bootstrap_compile_source_with_stdlib(&read_design_file(design_file));
         let errors = errors_only(&module);
         assert!(
             errors.is_empty(),
