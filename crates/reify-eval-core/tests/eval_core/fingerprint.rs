@@ -104,6 +104,16 @@ impl Host {
         (Self::holding(core, watch, inputs), keeper)
     }
 
+    /// A host of a debug core with every toy kind and the snapshot of
+    /// `inputs`, its toy kernel holding each section on entry and again
+    /// after its progress note, each until the keeper lets it through.
+    fn gated_after_progress(inputs: Vec<(InputKey, Input)>) -> (Self, GateKeeper) {
+        let builder = toy::with_every_kind().debug_mode();
+        let watch = Watch::default();
+        let (core, keeper) = toy::gated_after_progress(builder.on_store(Store::default()), &watch);
+        (Self::holding(core, watch, inputs), keeper)
+    }
+
     /// A host of `core` holding the snapshot of `inputs` it makes.
     fn holding(mut core: Core, watch: Watch, inputs: Vec<(InputKey, Input)>) -> Self {
         let first = core.snapshot(inputs);
@@ -659,6 +669,80 @@ fn two_cores_of_one_fingerprint_part_at_a_trim_when_only_one_s_host_holds_the_va
     }
     assert!(shared.core.last_final(&top).is_some());
     assert!(fresh.core.last_final(&top).is_none());
+}
+
+/// On a measure over a shape, a request for [s] and a turn, which starts
+/// the shape's section, held at the gate on entry; what it told taken.
+fn a_section_at_the_gate() -> (Host, GateKeeper, Request) {
+    let (mut host, keeper) = Host::gated_after_progress(a_measure_over_a_shape());
+    let request = host.open(&[&toy::below("top", &["s"])], Budget::unlimited());
+    assert_eq!(host.core.turn(), Turn::SectionsRunning(1));
+    host.core.take_events();
+    (host, keeper, request)
+}
+
+/// The ruled limit, not a fault: the fingerprint does not see a note of
+/// progress that a resource's thread has sent and the core has not yet
+/// taken in, so the contract promises nothing of which call tells it or
+/// counts the work of telling it (2.4). Here the shape's section is held
+/// after its note in one core and before it in the other: the two have one
+/// fingerprint, and part at the next turn, where only the first tells the
+/// note and counts the steps of telling it. Each tells it once, the second
+/// at a later call.
+#[test]
+fn two_cores_of_one_fingerprint_part_at_the_next_call_when_only_one_s_kernel_has_sent_its_note() {
+    let s = toy::below("top", &["s"]);
+    let (mut sent, sent_keeper, on_sent) = a_section_at_the_gate();
+    let (mut held, held_keeper, on_held) = a_section_at_the_gate();
+    sent_keeper.let_one_through();
+    sent_keeper.progressed();
+    held_keeper.entered();
+    assert_eq!(given(&sent, &[&s]), given(&held, &[&s]));
+    assert_eq!(described(&sent), described(&held));
+
+    let before = [&sent, &held].map(|host| host.core.counters().bookkeeping_steps());
+    let turned = [&mut sent, &mut held].map(|host| host.core.turn());
+    assert_eq!(turned, [Turn::SectionsRunning(1), Turn::SectionsRunning(1)]);
+    let after = [&sent, &held].map(|host| host.core.counters().bookkeeping_steps());
+    let told = [(&mut sent, &on_sent), (&mut held, &on_held)].map(|(host, request)| {
+        let events = host.core.take_events();
+        toy::notes(&events, request.id()).len()
+    });
+    assert_eq!(
+        told,
+        [1, 0],
+        "only the core whose kernel sent the note tells it"
+    );
+    let rose = [after[0] - before[0], after[1] - before[1]];
+    assert!(
+        rose[0] > rose[1],
+        "telling the note counts: bookkeeping steps rose by {} where it was told and by {} where it was not",
+        rose[0],
+        rose[1]
+    );
+
+    sent_keeper.open_after_progress();
+    held_keeper.open();
+    held_keeper.progressed();
+    held_keeper.open_after_progress();
+    let told_later = [(&mut sent, &on_sent), (&mut held, &on_held)].map(|(host, request)| {
+        host.core.run();
+        let events = host.core.take_events();
+        let notes = toy::notes(&events, request.id());
+        for (path, note) in &notes {
+            assert_eq!(*path, s);
+            assert_eq!(note.downcast_ref::<i64>(), Some(&1));
+        }
+        notes.len()
+    });
+    assert_eq!(
+        told_later,
+        [0, 1],
+        "the second core tells the note at a later call"
+    );
+    assert!(sent.core.last_final(&s).is_some());
+    assert_eq!(given(&sent, &[&s]), given(&held, &[&s]));
+    assert_eq!(described(&sent), described(&held));
 }
 
 #[test]
