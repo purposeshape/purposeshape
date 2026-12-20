@@ -1431,26 +1431,14 @@ pub(crate) fn compile_entity(
                 }
             }
             reify_ast::MemberDecl::Sub(sub) => {
-                // For a keyed sub `sub vents : Keyed<Vent>` the declared
-                // `structure_name` is the wrapper "Keyed"; the element structure
-                // is the first type-arg (task 3931 γ). Resolve the *element*
-                // structure name so keyed/qualified access (`vents["k"].member`)
-                // typechecks against the element template's members. Collection
-                // subs (`List<Vent>`) already store the element type in
-                // `structure_name` (the parser strips the `List` token), and
-                // non-keyed scalar subs use `structure_name` verbatim.
+                // Resolve the sub's *element* structure (task 3931 γ), so
+                // keyed/qualified access (`vents["k"].member`) typechecks
+                // against the element template's members.
                 //
                 // NOTE: plan premise #5 (3931) asserted a keyed sub's member types
                 // were already recorded — they were NOT, because
                 // `find_template("Keyed")` always misses. This resolves the gap.
-                let effective_structure_name = if sub.keyed_members.is_empty() {
-                    sub.structure_name.clone()
-                } else {
-                    match sub.type_args.first().map(|t| &t.kind) {
-                        Some(reify_ast::TypeExprKind::Named { name, .. }) => name.clone(),
-                        _ => sub.structure_name.clone(),
-                    }
-                };
+                let effective_structure_name = sub.element_structure_name();
                 // task 5867: module-first, prelude-fallback. A bare
                 // `find_template` here is module-only, so a prelude-typed sub
                 // (`sub tol = DimensionalTolerance(…)`) was recorded
@@ -1459,14 +1447,14 @@ pub(crate) fn compile_entity(
                 let child = resolve_sub_target_template(
                     compiled_templates,
                     prelude,
-                    &effective_structure_name,
+                    effective_structure_name,
                 );
                 if let Some(child_tmpl) = child {
                     // Deprecation check: warn if the referenced structure is @deprecated.
                     if let Some(msg) = deprecation_message(&child_tmpl.annotations) {
                         emit_deprecation_warning(
                             "structure",
-                            &effective_structure_name,
+                            effective_structure_name,
                             msg,
                             sub.span,
                             diagnostics,
@@ -1483,7 +1471,7 @@ pub(crate) fn compile_entity(
                 // are copied in so `<sub>.<cluster>.<inner>` typechecks from
                 // outside; their arms resolve module-first, prelude-fallback
                 // too (task 5867).
-                scope.record_sub(&sub.name, &effective_structure_name, child, |name| {
+                scope.record_sub(&sub.name, effective_structure_name, child, |name| {
                     resolve_sub_target_template(compiled_templates, prelude, name)
                 });
                 if sub.is_collection {

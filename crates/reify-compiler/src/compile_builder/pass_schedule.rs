@@ -9,29 +9,30 @@
 //! cross-sub-geometry path: a value read lowered as a geometry realization,
 //! silently (tasks 5903 / 6960).
 //!
-//! * **Prefix rule.** Before a pulled-ahead entity compiles, every local entity
-//!   declared above it compiles first, except its own pull-chain ancestors, so
-//!   it sees every template a source-order compile showed it.
-//! * **Recursive sub structures** (one side of a cycle is necessarily compiled
-//!   before the other) keep the forward-declared path, on the cycle's back edge
-//!   only.
+//! * **Order.** Entities compile in the earliest order by declaration rank in
+//!   which every local sub target compiles before the entity that subs it,
+//!   unless the two share a sub cycle; a sub cycle keeps source order. So a
+//!   sub is left forward-declared only when its target shares a sub cycle with
+//!   it and is declared after it, as in a source-order compile, or the target
+//!   is not a local entity. With no forward reference the order is source
+//!   order. An entity compiles after one declared below it only while it waits
+//!   for a sub target.
 //! * **Every other declaration keeps its source position**, so a fn body still
 //!   compiles where it is declared (PRD stdlib-namespace D-8) and
-//!   `fn_decl_index` stays aligned. One residual: a fn declared between a pull
-//!   origin and the entity it pulls compiles after that entity (so treats it as
-//!   declared above), and the entity sees the fn's signature stub, so omitting
-//!   a template-dependent default of that fn draws `FnDefaultNotYetAvailable`.
+//!   `fn_decl_index` stays aligned. One residual: a fn declared between the
+//!   entity that subs a later target and that target compiles after the
+//!   target (so treats it as declared above), and the target sees the fn's
+//!   signature stub, so omitting a template-dependent default of that fn draws
+//!   `FnDefaultNotYetAvailable`.
 //! * **Purpose-nested structures are scheduled like top-level ones**, ranked
 //!   at their position inside the purpose and compiled at their purpose's
 //!   ambient-default scope; a purpose yields no step of its own.
 //! * **`CompiledModule::templates` keeps declaration order**:
 //!   [`PassSchedule::restore_declaration_order`] undoes the compile order.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
-use reify_ast::{
-    Declaration, MemberDecl, OccurrenceDef, StructureDef, TypeExprKind, walk_all_member_bodies,
-};
+use reify_ast::{Declaration, MemberDecl, OccurrenceDef, StructureDef, walk_all_member_bodies};
 use reify_core::SourceSpan;
 
 use crate::entity_def_ref::EntityDefRef;
@@ -149,7 +150,7 @@ impl<'a> PassSchedule<'a> {
         // The first-defined local entities, top-level and purpose-nested, in
         // source order: index = rank.
         let mut entities: Vec<ScheduledEntity<'a>> = Vec::new();
-        // The source-order slots the walk visits: an entity's index, or a
+        // The source-order slots: an entity's index, or a
         // passthrough declaration.
         let mut slots: Vec<Slot<'a>> = Vec::with_capacity(declarations.len());
         // Every template the pass compiles, by name, in declaration order.
@@ -181,26 +182,34 @@ impl<'a> PassSchedule<'a> {
             .rev()
             .map(|(i, e)| (e.name(), i))
             .collect();
-        let sub_targets = entities
+        let sub_targets: Vec<Vec<usize>> = entities
             .iter()
             .map(|e| local_sub_targets(e.members(), &entity_index))
             .collect();
 
-        let mut walk = Walk {
-            entities: &entities,
-            sub_targets,
-            state: vec![VisitState::Unvisited; entities.len()],
-            steps: Vec::with_capacity(declarations.len()),
-        };
+        let order = compile_order(&sub_targets);
+        let mut position = vec![0; entities.len()];
+        for (pos, &e) in order.iter().enumerate() {
+            position[e] = pos;
+        }
+        // An entity's slot emits the compile order up to and including it;
+        // `emitted` counts the entries of `order` already emitted.
+        let mut steps = Vec::with_capacity(declarations.len());
+        let mut emitted = 0;
         for slot in slots {
             match slot {
-                Slot::Entity(e) => walk.visit(e),
-                Slot::Declaration(decl) => walk.steps.push(PassStep::Declaration(decl)),
+                Slot::Entity(e) => {
+                    while emitted <= position[e] {
+                        steps.push(PassStep::Entity(entities[order[emitted]]));
+                        emitted += 1;
+                    }
+                }
+                Slot::Declaration(decl) => steps.push(PassStep::Declaration(decl)),
             }
         }
 
         PassSchedule {
-            steps: walk.steps,
+            steps,
             declaration_rank,
         }
     }
@@ -221,66 +230,89 @@ impl<'a> PassSchedule<'a> {
     }
 }
 
-/// The local entities `members` names as sub targets, in member order: a
-/// sub's `structure_name` or any top-level named type argument of it (a
-/// keyed sub's element type), over every member body the AST nests.
-///
-/// A deliberate superset of the Sub pre-pass's element-type rule: an extra
-/// edge can only move a compile earlier.
+/// The local entities `members` names as sub targets, in member order, over
+/// every member body the AST nests. A sub's target is the name the Sub
+/// pre-pass resolves a template for, [`reify_ast::SubDecl::element_structure_name`].
 fn local_sub_targets(members: &[MemberDecl], entity_index: &HashMap<&str, usize>) -> Vec<usize> {
     let mut targets = Vec::new();
     walk_all_member_bodies(members, &mut |member| {
-        let MemberDecl::Sub(sub) = member else {
-            return;
-        };
-        let type_arg_names = sub.type_args.iter().filter_map(|t| match &t.kind {
-            TypeExprKind::Named { name, .. } => Some(name.as_str()),
-            _ => None,
-        });
-        for name in std::iter::once(sub.structure_name.as_str()).chain(type_arg_names) {
-            targets.extend(entity_index.get(name).copied());
+        if let MemberDecl::Sub(sub) = member {
+            targets.extend(entity_index.get(sub.element_structure_name()).copied());
         }
     });
     targets
 }
 
-/// One source-order position of the walk.
+/// The order the entities compile in, as a permutation of their ranks: the
+/// earliest by rank in which each entity compiles after its sub targets
+/// outside its own sub cycle, and each sub cycle's members compile in rank
+/// order.
+fn compile_order(sub_targets: &[Vec<usize>]) -> Vec<usize> {
+    let n = sub_targets.len();
+    let sccs = crate::scc::strongly_connected_components(sub_targets);
+    let mut component = vec![0; n];
+    for (c, scc) in sccs.iter().enumerate() {
+        for &e in scc {
+            component[e] = c;
+        }
+    }
+
+    // `waits_on[e]`: the entities that must compile before `e`.
+    let mut waits_on: Vec<Vec<usize>> = sub_targets
+        .iter()
+        .enumerate()
+        .map(|(e, targets)| {
+            targets
+                .iter()
+                .copied()
+                .filter(|&t| component[t] != component[e])
+                .collect()
+        })
+        .collect();
+    let mut last_member: Vec<Option<usize>> = vec![None; sccs.len()];
+    for e in 0..n {
+        if let Some(previous) = last_member[component[e]].replace(e) {
+            waits_on[e].push(previous);
+        }
+    }
+
+    // Kahn's algorithm, always taking the lowest-ranked ready entity.
+    let mut unmet: Vec<usize> = Vec::with_capacity(n);
+    let mut unblocks: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (e, waits) in waits_on.iter_mut().enumerate() {
+        waits.sort_unstable();
+        waits.dedup();
+        unmet.push(waits.len());
+        for &t in waits.iter() {
+            unblocks[t].push(e);
+        }
+    }
+    let mut ready: BTreeSet<usize> = (0..n).filter(|&e| unmet[e] == 0).collect();
+    let mut order = Vec::with_capacity(n);
+    while let Some(e) = ready.pop_first() {
+        order.push(e);
+        for &waiter in &unblocks[e] {
+            unmet[waiter] -= 1;
+            if unmet[waiter] == 0 {
+                ready.insert(waiter);
+            }
+        }
+    }
+
+    let unscheduled: Vec<usize> = (0..n).filter(|&e| unmet[e] > 0).collect();
+    assert!(
+        order.len() == n && unscheduled.is_empty(),
+        "invariant broken: compile-order constraints are acyclic (cross-cycle \
+         sub targets follow the SCC condensation, in-cycle waits follow rank), \
+         yet entities {unscheduled:?} were never scheduled",
+    );
+    order
+}
+
+/// One source-order position of the schedule.
 enum Slot<'a> {
     Entity(usize),
     Declaration(&'a Declaration),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum VisitState {
-    Unvisited,
-    OnStack,
-    Done,
-}
-
-/// The depth-first walk that emits each entity after what it needs.
-struct Walk<'s, 'a> {
-    entities: &'s [ScheduledEntity<'a>],
-    sub_targets: Vec<Vec<usize>>,
-    state: Vec<VisitState>,
-    steps: Vec<PassStep<'a>>,
-}
-
-impl Walk<'_, '_> {
-    fn visit(&mut self, entity: usize) {
-        if self.state[entity] != VisitState::Unvisited {
-            return;
-        }
-        self.state[entity] = VisitState::OnStack;
-        // The prefix rule: everything declared above compiles first.
-        for above in 0..entity {
-            self.visit(above);
-        }
-        for target in self.sub_targets[entity].clone() {
-            self.visit(target);
-        }
-        self.state[entity] = VisitState::Done;
-        self.steps.push(PassStep::Entity(self.entities[entity]));
-    }
 }
 
 #[cfg(test)]
