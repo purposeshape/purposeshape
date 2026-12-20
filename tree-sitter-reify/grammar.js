@@ -1269,8 +1269,10 @@ module.exports = grammar({
     // to ExprKind::Auto exactly as on the specialization arm) — is the same
     // shape, and the distinct name keeps the two contexts unconfusable, the
     // same rationale `connect_param_assignment` records.
+    // The name may be a path through subs (`leaf.t = 1mm`), as in
+    // `param_assignment`; see docs/prds/solve-on-the-core.md D17.
     derived_param_assignment: $ => seq(
-      field('name', $.identifier),
+      field('name', choice($.identifier, $.assignment_path)),
       '=',
       field('value', choice($.default_reset, $._binding_value)),
       optional(field('guard', $.where_clause)),
@@ -1365,11 +1367,20 @@ module.exports = grammar({
     // Related: `connect_param_assignment` (below, line ~600) has the same
     // `name = value` shape but is scoped to connect-body and has no `where`
     // guard.  The distinct names prevent confusion between the two contexts.
+    // The name may be a path through subs (`leaf.t = auto`); see
+    // docs/prds/solve-on-the-core.md D17.
     param_assignment: $ => seq(
-      field('name', $.identifier),
+      field('name', choice($.identifier, $.assignment_path)),
       '=',
       field('value', $._binding_value),
       optional(field('guard', $.where_clause)),
+    ),
+
+    // The name of an assignment in a sub's braces written as a path of two or
+    // more names (`mid.leaf.w`); a single name stays a bare `identifier`.
+    assignment_path: $ => seq(
+      $.identifier,
+      repeat1(seq('.', $.identifier)),
     ),
 
     // ── Port ─────────────────────────────────────────────────
@@ -2141,8 +2152,10 @@ module.exports = grammar({
     // Plain (brace-free) string literal — kept as an atomic token for the fast
     // path.  The char class is narrowed from /[^"\\]/ to /[^"\\{}]/ so that any
     // unescaped brace (`{` or `}`) makes this token fail and the parser falls
-    // through to `interpolated_string`.  Escaped braces (`\{`, `\}`) are still
-    // handled by the `seq('\\', /./)` arm, so `"a\{b\}"` still matches here.
+    // through to `interpolated_string`.  Escaped braces (`\{`, `\}`) still LEX
+    // inside this token via the `seq('\\', /./)` arm, but they are not escapes:
+    // lowering (`ts_parser::literals`) rejects them as invalid escapes per spec
+    // §2.4 (write `{{` / `}}` for a literal brace).
     // REGRESSION SAFETY: a grep of all .ri files and corpus fixtures found ZERO
     // string literals containing a bare brace, so the narrowing causes zero CST
     // churn for the existing corpus (PRD §4.8 fast-path premise).

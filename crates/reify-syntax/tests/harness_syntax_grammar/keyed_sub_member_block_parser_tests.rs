@@ -395,7 +395,11 @@ fn keyed_sub_entries_carry_param_overrides() {
             entry.param_overrides,
         );
         let (name, value_expr) = &entry.param_overrides[0];
-        assert_eq!(name, "area", "entry[{i}] override name must be `area`");
+        assert_eq!(
+            name.to_string(),
+            "area",
+            "entry[{i}] override name must be `area`"
+        );
         match &value_expr.kind {
             ExprKind::QuantityLiteral { value, unit } => {
                 assert_eq!(
@@ -468,7 +472,7 @@ fn keyed_entry_assignment_guard_is_kept() {
     assert_eq!(
         overrides
             .iter()
-            .map(|(name, _, _)| *name)
+            .map(|(name, _, _)| name.to_string())
             .collect::<Vec<_>>(),
         vec!["w", "h"],
         "both assignments stay overrides, in source order"

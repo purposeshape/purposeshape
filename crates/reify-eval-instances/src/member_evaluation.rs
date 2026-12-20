@@ -461,18 +461,38 @@ fn cell_evaluation(name: &PathName, declared: &[&Member], scope: &Scope<'_>) -> 
             guard.index,
             GuardedArgument::WritersUnknown(arguments.unknown_site(name)),
         ),
-        Some(WrittenArgument::Unit {
-            written_in,
-            unit,
-            autos_at,
-        }) => {
+        Some(
+            ref argument @ WrittenArgument::Unit {
+                unit, ref autos_at, ..
+            },
+        ) => {
             let unit = unit_key::of(arguments.writer(), unit);
-            Evaluation::Cell(match written_in {
-                ArgumentScope::Call => CellSource::Call { unit, autos_at },
-                ArgumentScope::Braces => CellSource::Braces { unit },
+            Evaluation::Cell(if read_at_writer(argument) {
+                CellSource::Call {
+                    unit,
+                    autos_at: autos_at.clone(),
+                }
+            } else {
+                CellSource::Braces { unit }
             })
         }
     }
+}
+
+/// Whether the cell of a parameter given `argument` reads its unit's names
+/// at its instance's writer: a call-form argument is the caller's
+/// expression, its names the caller's; a braces assignment reads a bare
+/// name at the cell's own instance. The one home of the rule: a cell is
+/// evaluated by it, and a problem lists by it where a cause the cell gives
+/// is followed (`crate::cause_follow`).
+pub(crate) fn read_at_writer(argument: &WrittenArgument) -> bool {
+    matches!(
+        argument,
+        WrittenArgument::Unit {
+            written_in: ArgumentScope::Call,
+            ..
+        }
+    )
 }
 
 /// The cell with the declarations `declared` given `argument` under the

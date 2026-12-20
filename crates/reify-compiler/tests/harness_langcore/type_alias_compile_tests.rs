@@ -5,7 +5,7 @@
 //! and integration with existing type resolution paths.
 
 use reify_compiler::CompiledTypeAlias;
-use reify_core::{ContentHash, Diagnostic, SourceSpan, Type};
+use reify_core::{ContentHash, Diagnostic, DiagnosticCode, SourceSpan, Type};
 use reify_test_support::{
     compile_source, compile_source_named, compile_source_with_prelude, errors_only,
 };
@@ -1055,10 +1055,11 @@ fn first_label_text<'a>(source: &'a str, diagnostic: &Diagnostic) -> Option<&'a 
     source.get(span.start as usize..span.end as usize)
 }
 
-/// Assert `errs` hold exactly one alias-arity error — one naming `P` and
-/// stating `counts` (e.g. `expects 1 type argument(s), got 2`) — and that its
-/// first label covers `anchor` in `source`: the written use that triggered the
-/// instantiation, in the module the diagnostic will be rendered against.
+/// Assert `errs` hold exactly one alias-arity error — the coded
+/// `E_TYPE_ARG_ARITY` error naming the alias `P` and stating `counts` (e.g.
+/// `expects 1 type argument(s), got 2`) — and that its first label covers
+/// `anchor` in `source`: the written use that triggered the instantiation, in
+/// the module the diagnostic will be rendered against.
 fn assert_sole_arity_error_covers(errs: &[&Diagnostic], source: &str, counts: &str, anchor: &str) {
     let arity_errs: Vec<&Diagnostic> = errs
         .iter()
@@ -1068,8 +1069,16 @@ fn assert_sole_arity_error_covers(errs: &[&Diagnostic], source: &str, counts: &s
     let [arity_err] = arity_errs.as_slice() else {
         panic!("expected exactly one arity diagnostic; got: {errs:?}");
     };
+    assert_eq!(
+        arity_err.code,
+        Some(DiagnosticCode::TypeArgArity),
+        "the alias arity error must carry the TypeArgArity code; got: {arity_err:?}"
+    );
     assert!(
-        arity_err.message.contains("'P'") && arity_err.message.contains(counts),
+        arity_err
+            .message
+            .starts_with("E_TYPE_ARG_ARITY: type alias 'P'")
+            && arity_err.message.contains(counts),
         "expected an arity error naming P and stating `{counts}`; got: {errs:?}"
     );
     assert_eq!(
@@ -1205,7 +1214,7 @@ fn prelude_direct_alias_arity_mismatch_is_anchored_in_the_consumer_source() {
 }
 
 // An alias with defaulted params accepts a RANGE of argument counts
-// (`required..=total`, reported as `N-M`) rather than one exact count, so the
+// (`required..=total`, reported as `N to M`) rather than one exact count, so the
 // nested path's range logic is only reached by a nested alias that has defaults.
 
 /// `P<A, B = Int>` takes one or two arguments, so the nested `P<X>` is in range:
@@ -1241,7 +1250,7 @@ fn nested_alias_with_defaulted_param_accepts_the_in_range_arity() {
     );
 }
 
-/// One argument past `P<A, B = Int>`'s total: reported as the `1-2` range.
+/// One argument past `P<A, B = Int>`'s total: reported as the `1 to 2` range.
 #[test]
 fn nested_alias_with_defaulted_param_reports_excess_arity_as_a_range() {
     let source = r#"
@@ -1255,13 +1264,13 @@ fn nested_alias_with_defaulted_param_reports_excess_arity_as_a_range() {
     assert_sole_arity_error_covers(
         &errors_only(&module),
         source,
-        "expects 1-2 type argument(s), got 3",
+        "expects 1 to 2 type argument(s), got 3",
         "Q<Int>",
     );
 }
 
 /// One argument short of `P<A, B, C = Int>`'s required two: reported as the
-/// `2-3` range, so the lower bound counts only the params without defaults.
+/// `2 to 3` range, so the lower bound counts only the params without defaults.
 #[test]
 fn nested_alias_with_defaulted_param_reports_missing_arity_as_a_range() {
     let source = r#"
@@ -1275,7 +1284,7 @@ fn nested_alias_with_defaulted_param_reports_missing_arity_as_a_range() {
     assert_sole_arity_error_covers(
         &errors_only(&module),
         source,
-        "expects 2-3 type argument(s), got 1",
+        "expects 2 to 3 type argument(s), got 1",
         "Q<Int>",
     );
 }
@@ -2739,13 +2748,15 @@ mod parametric_alias_entity_body_use_site {
         UseSiteCase {
             // Dropping the arguments does not merely lose information, it
             // disables the checks that read them: with no `Type::Applied` node
-            // there is nothing for `entities_phase`'s arity walk to inspect.
+            // there is nothing for the arity rule to inspect.
             label: "structure def carrying the WRONG number of type args",
             measured_before_fix: "SILENTLY WRONG on this branch — StructureRef(\"Box2\"), errs=[]",
             decls: GENERIC_STRUCTURE,
             body: "Box2<T, T>",
             direct: "Box2<Real, Real>",
-            expect_shared_error: Some("wrong number of type arguments for 'Box2'"),
+            expect_shared_error: Some(
+                "E_TYPE_ARG_ARITY: structure 'Box2' expects 1 type argument(s), got 2",
+            ),
         },
         UseSiteCase {
             // A NON-generic entity handed an argument is the same arity
@@ -2755,7 +2766,9 @@ mod parametric_alias_entity_body_use_site {
             decls: OCCURRENCE,
             body: "Oq<T>",
             direct: "Oq<Real>",
-            expect_shared_error: Some("wrong number of type arguments for 'Oq'"),
+            expect_shared_error: Some(
+                "E_TYPE_ARG_ARITY: structure 'Oq' expects 0 type argument(s), got 1",
+            ),
         },
         UseSiteCase {
             // Trait type-arguments are not a language feature at all (#5049 α),
@@ -2768,7 +2781,7 @@ mod parametric_alias_entity_body_use_site {
             body: "Hq<T>",
             direct: "Hq<Real>",
             expect_shared_error: Some(
-                "E_TYPE_ARG_ON_TRAIT: trait 'Hq' does not accept type arguments",
+                "E_TYPE_ARG_ON_TRAIT: trait 'Hq' expects 0 type argument(s), got 1",
             ),
         },
     ];
@@ -2894,8 +2907,15 @@ mod parametric_alias_entity_body_use_site {
     }
 }
 
-/// Known gap: an alias body naming an ENUM in APPLIED position (task #6477,
-/// step-11).
+/// Formerly a known gap, closed by task 9358 α₁: an alias body naming an ENUM
+/// in APPLIED position (task #6477, step-11).
+///
+/// α₁ moved the applied-enum arm into the shared name resolver (step 2b of
+/// `resolve_entity_name_with_shadowing`, bound by `type_args::bind_type_args`),
+/// so an alias body reaches it exactly as the direct spelling does. Each row
+/// now asserts PARITY: the alias spelling lowers to the direct spelling's type
+/// and reports exactly the direct spelling's errors. The history below is the
+/// gap as it was measured when the lock was written.
 ///
 /// Step-10 gave the alias-body path the two applied arms that live in the
 /// shared name resolver — structure-with-args and trait-with-args. It does not
@@ -2964,7 +2984,7 @@ mod parametric_alias_applied_enum_known_gap {
                 decls: "enum Zq { Close, Medium }",
                 body: "Zq<U>",
                 direct: "Zq<Real>",
-                direct_error: Some("does not accept type arguments"),
+                direct_error: Some("E_TYPE_ARG_ARITY: enum 'Zq' expects 0 type argument(s), got 1"),
             },
         ];
 
@@ -2992,20 +3012,21 @@ mod parametric_alias_applied_enum_known_gap {
                      {direct_errs:?}"
                 ),
                 Some(expected) => assert!(
-                    direct_errs.iter().any(|m| m.contains(expected)),
-                    "[{label}] the direct spelling `{direct}` must still report \
-                     `{expected}`; got {direct_errs:?}"
+                    direct_errs == [*expected] && direct_ty.is_error(),
+                    "[{label}] the direct spelling `{direct}` must report exactly \
+                     `{expected}` and poison the cell; got {direct_ty:?} with \
+                     {direct_errs:?}"
                 ),
             }
 
             let (alias_ty, alias_errs) = param_type_and_errors(&alias_src, "D", "p");
             assert!(
-                alias_ty == direct_ty || !alias_errs.is_empty(),
-                "[{label}] `type W<U> = {body}` must either lower exactly as the direct \
-                 spelling `{direct}` does or report an error — never accept the body \
-                 silently while dropping its type arguments. Measured when this lock was \
-                 written: {measured_today}. Now: alias {alias_ty:?} errs={alias_errs:?}; \
-                 direct {direct_ty:?} errs={direct_errs:?}"
+                alias_ty == direct_ty && alias_errs == direct_errs,
+                "[{label}] `type W<U> = {body}` must lower exactly as the direct \
+                 spelling `{direct}` does and report exactly its errors (task 9358 \
+                 α₁). Measured when this lock was written: {measured_today}. Now: \
+                 alias {alias_ty:?} errs={alias_errs:?}; direct {direct_ty:?} \
+                 errs={direct_errs:?}"
             );
         }
     }

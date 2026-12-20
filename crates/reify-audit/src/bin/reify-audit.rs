@@ -6,7 +6,8 @@
 //! ## Modes
 //!
 //! - `reify-audit --task <id> --pre-done`  P5 only; exit non-zero on detection.
-//! - `reify-audit --task <id>`             Spot-check, all three detectors.
+//! - `reify-audit --task <id>`             Spot-check one task with the
+//!   default-sweep detectors (`RunSet::DefaultSweep`).
 //! - `reify-audit --project-root <path>`  Whole-corpus sweep, every default-sweep
 //!   detector. An empty argv prints usage and exits 125.
 //! - `--pattern <token>[,<token>…]`  Restrict which detector(s) run; comma-separated for multi-detector union (e.g. `--pattern P1,P2,P5`). The token vocabulary is [`reify_audit::pattern_flag::TOKENS`].
@@ -16,7 +17,9 @@
 //!   `PPRDSTATUS` is PRD status-prose drift — opt-in only, High, and raised to
 //!   the escalation queue by `scripts/pprdstatus-escalate.py`. `POLDCORE` is
 //!   the old-core hold — opt-in only, High. Both read only the task corpus, so a
-//!   run of them alone refuses an empty task corpus with 125.
+//!   run of them alone refuses an empty task corpus with 125. So does a run of
+//!   only P1, P2 and P5, which read the corpus too; in a mixed or pattern-less
+//!   run each of them is skipped with a breadcrumb instead.
 //!
 //! ## Output
 //!
@@ -74,6 +77,7 @@ use reify_audit::{
     task_rows::{
         self, DbUse, Degradation, RunsDb, StatusSource, runs_db_degraded, tasks_db_degraded,
     },
+    task_status::unknown_status_diagnostic,
     jcodemunch_client::RealJCodemunchOps,
     jcodemunch_index,
     jcodemunch_seam::{Seam, SeamUnavailable},
@@ -91,7 +95,16 @@ fn print_usage(out: &mut dyn Write) {
     let _ = writeln!(out, "Usage: reify-audit [OPTIONS]");
     let _ = writeln!(out);
     let _ = writeln!(out, "Options:");
-    let _ = writeln!(out, "  --task <id>              Spot-check a single task (all detectors)");
+    let default_sweep: Vec<&str> = RunSet::DefaultSweep
+        .detectors()
+        .iter()
+        .map(|detector| detector.token)
+        .collect();
+    let _ = writeln!(
+        out,
+        "  --task <id>              Spot-check a single task (default sweep: {})",
+        default_sweep.join(", ")
+    );
     let _ = writeln!(out, "  --pre-done               With --task: run P5 pre-done check only");
     let _ = writeln!(
         out,
@@ -754,6 +767,10 @@ const PRE_DONE_FUSED_MEMORY_BUDGET: std::time::Duration = std::time::Duration::f
 /// that one task is fetched (`get_task`), within
 /// [`PRE_DONE_FUSED_MEMORY_BUDGET`]. On the sweep path it is `None` and the
 /// whole task corpus is pulled (`get_tasks`).
+///
+/// On either path, a row the adapter dropped or could not fully carry is
+/// named in one stderr line (the read's `DecodeReport`), so a detector that
+/// then reads the field as absent does not do so silently.
 fn load_tasks_from_fused_memory(
     url: &str,
     project_root: &str,
@@ -766,22 +783,20 @@ fn load_tasks_from_fused_memory(
     .map_err(|e| format!("error connecting to fused-memory at '{}': {}", url, e))?;
     let project_root_abs = fused_memory_client::project_key(Path::new(project_root));
 
-    if let Some(task_id) = pre_done_task_id {
-        let tm = client
+    let (tasks, report) = if let Some(task_id) = pre_done_task_id {
+        let (tm, report) = client
             .get_task(task_id, &project_root_abs)
             .map_err(|e| format!("error loading task {} from fused-memory: {}", task_id, e))?;
-        let mut m = HashMap::new();
-        m.insert(tm.task_id.clone(), tm);
-        Ok(m)
+        (vec![tm], report)
     } else {
-        let tasks = client
+        client
             .get_tasks(&project_root_abs)
-            .map_err(|e| format!("error loading tasks from fused-memory: {}", e))?;
-        Ok(tasks
-            .into_iter()
-            .map(|t| (t.task_id.clone(), t))
-            .collect())
+            .map_err(|e| format!("error loading tasks from fused-memory: {}", e))?
+    };
+    if let Some(line) = report.diagnostic() {
+        eprintln!("{line}");
     }
+    Ok(tasks.into_iter().map(|t| (t.task_id.clone(), t)).collect())
 }
 
 // -----------------------------------------------------------------------
@@ -890,6 +905,10 @@ struct Detector {
     /// before printing any findings array ([`task_corpus_only_run_set`]); in a
     /// mixed run [`run_detector`] skips it with a "skipped" breadcrumb. Either
     /// way no caller can read the unchecked detector as clean.
+    ///
+    /// Set per row, never derived from [`Check::Corpus`]: PDEAD and PUNTESTED
+    /// are corpus checks that read the jcodemunch index, not the task corpus,
+    /// so an empty corpus leaves them nothing less to examine.
     refuses_empty_task_corpus: bool,
     /// Whether it reads the run's task statuses, and so reports in
     /// [`DetectorOutput::tasks_db`] whether its status lanes read them.
@@ -975,9 +994,9 @@ impl Detector {
 /// emitted in.
 #[rustfmt::skip]
 const DETECTORS: &[Detector] = &[
-    Detector { token: pattern_flag::P1,          in_default_sweep: true,  refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: false, check: Check::Corpus(|ctx| p1_producer_orphan::check(ctx).into()),                         jcodemunch: JcodemunchUse::Required { unexamined: Some(p1_producer_orphan::run_unexamined) } },
-    Detector { token: pattern_flag::P2,          in_default_sweep: true,  refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: false, check: Check::Corpus(|ctx| p2_consumer_stub::check(ctx).into()),                           jcodemunch: JcodemunchUse::Never },
-    Detector { token: pattern_flag::P5,          in_default_sweep: true,  refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: true,  check: Check::Corpus(p5_sweep),                                                            jcodemunch: JcodemunchUse::InSomePasses { unexamined: p5_phantom_done::live_path_run_unexamined } },
+    Detector { token: pattern_flag::P1,          in_default_sweep: true,  refuses_empty_task_corpus: true,  reads_tasks_db: false, reads_runs_db: false, check: Check::Corpus(|ctx| p1_producer_orphan::check(ctx).into()),                         jcodemunch: JcodemunchUse::Required { unexamined: Some(p1_producer_orphan::run_unexamined) } },
+    Detector { token: pattern_flag::P2,          in_default_sweep: true,  refuses_empty_task_corpus: true,  reads_tasks_db: false, reads_runs_db: false, check: Check::Corpus(|ctx| p2_consumer_stub::check(ctx).into()),                           jcodemunch: JcodemunchUse::Never },
+    Detector { token: pattern_flag::P5,          in_default_sweep: true,  refuses_empty_task_corpus: true,  reads_tasks_db: false, reads_runs_db: true,  check: Check::Corpus(p5_sweep),                                                            jcodemunch: JcodemunchUse::InSomePasses { unexamined: p5_phantom_done::live_path_run_unexamined } },
     Detector { token: pattern_flag::PDEAD,       in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: false, check: Check::Corpus(|ctx| pdead_dead_code::check(ctx).into()),                            jcodemunch: JcodemunchUse::Required { unexamined: None } },
     Detector { token: pattern_flag::PUNTESTED,   in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: false, check: Check::Corpus(|ctx| puntested::check(ctx).into()),                                  jcodemunch: JcodemunchUse::Required { unexamined: None } },
     Detector { token: pattern_flag::PTODO,       in_default_sweep: true,  refuses_empty_task_corpus: false, reads_tasks_db: true,  reads_runs_db: false, check: Check::Tree(Pattern::PTodo, |ctx, tracked| ptodo::check_with_stats(ctx, tracked).into()), jcodemunch: JcodemunchUse::Never },
@@ -1099,7 +1118,7 @@ impl DetectorOutput {
 
 /// The P5 row's check: the sweep, reporting how it used runs.db.
 fn p5_sweep(ctx: &AuditContext<'_>) -> DetectorOutput {
-    DetectorOutput::reading_runs_db(p5_phantom_done::check_with_runs_db_use(ctx))
+    DetectorOutput::reading_runs_db(p5_phantom_done::check(ctx))
 }
 
 /// The run's pre-done posture, from the one reader of the break-glass
@@ -1127,9 +1146,7 @@ fn pre_done(
         .iter()
         .find(|detector| detector.token == pattern_flag::P5)
         .expect("DETECTORS holds the P5 row");
-    let output = DetectorOutput::reading_runs_db(p5_phantom_done::check_pre_done_with_runs_db_use(
-        ctx, task_id,
-    ));
+    let output = DetectorOutput::reading_runs_db(p5_phantom_done::check_pre_done(ctx, task_id));
     report_degradations(p5, ctx, &output, require_tasks_db)?;
     Ok(output.findings)
 }
@@ -1355,6 +1372,15 @@ fn main() -> ExitCode {
         eprintln!("reify-audit: {}", tasks_db_refusal(cause));
         return ExitCode::from(STATUSES_UNAVAILABLE_EXIT);
     }
+    // Every status the census could not parse, once: the lanes read an
+    // unrecognised status in their own fail-safe direction, so this line is
+    // what makes it loud.
+    if let Some(line) = status_source
+        .statuses()
+        .and_then(|statuses| unknown_status_diagnostic("status census", statuses.entries()))
+    {
+        eprintln!("{line}");
+    }
 
     // Load tasks: JSON-file fixture (tests) OR live fused-memory MCP (prod).
     let task_metadata: HashMap<String, TaskMetadata> = match &args.task_source {
@@ -1377,6 +1403,16 @@ fn main() -> ExitCode {
             }
         },
     };
+
+    // Every status the corpus could not parse, once (see the census's line).
+    if let Some(line) = unknown_status_diagnostic(
+        "task corpus",
+        task_metadata
+            .iter()
+            .map(|(id, task)| (id.as_str(), &task.status)),
+    ) {
+        eprintln!("{line}");
+    }
 
     // Returns before any findings array is serialized, so the refusal emits no
     // parseable JSON on stderr: scripts/pprdstatus-escalate.py reads that as
@@ -1767,6 +1803,34 @@ mod tests {
         );
     }
 
+    /// The `--task <id>` help line names exactly the detectors a `--task` run
+    /// without `--pattern` dispatches: the [`DETECTORS`] rows with
+    /// `in_default_sweep`. Agreement with the dispatch table, not wording.
+    #[test]
+    fn usage_task_line_names_exactly_the_default_sweep_detectors() {
+        let mut buf: Vec<u8> = Vec::new();
+        print_usage(&mut buf);
+        let usage = String::from_utf8(buf).expect("usage text is UTF-8");
+        let line = usage
+            .lines()
+            .find(|line| line.trim_start().starts_with("--task <id>"))
+            .unwrap_or_else(|| panic!("--help must hold a `--task <id>` line; got:\n{usage}"));
+        let words: std::collections::BTreeSet<&str> = line
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
+        for row in DETECTORS {
+            assert_eq!(
+                words.contains(row.token),
+                row.in_default_sweep,
+                "the `--task <id>` help line must name {} iff it is in the default sweep \
+                 (in_default_sweep = {}); line: {line:?}",
+                row.token,
+                row.in_default_sweep
+            );
+        }
+    }
+
     #[test]
     fn require_tasks_db_needs_a_status_reader_in_the_run_set() {
         for pattern in [
@@ -1878,7 +1942,7 @@ mod tests {
 
     #[test]
     fn needs_jcodemunch_pattern_routing() {
-        // No pattern (all detectors) → true (P1 is in the run set)
+        // No pattern (the default sweep) → true (P1 is in the run set)
         assert!(needs_jcodemunch(&make_args(false, None)));
         // P1 explicitly → true
         assert!(needs_jcodemunch(&make_args(false, Some("P1"))));
@@ -1926,7 +1990,7 @@ mod tests {
     // comma-separated --pattern tests (step-1 RED, step-2 GREEN)
     // -------------------------------------------------------------------
 
-    /// `--pattern P1,P2,P5` must be accepted and select all three detectors.
+    /// `--pattern P1,P2,P5` must be accepted and select P1, P2 and P5.
     #[test]
     fn parse_args_pattern_accepts_comma_list() {
         let args = parse_args(&["--pattern".to_string(), "P1,P2,P5".to_string()])
@@ -2720,14 +2784,16 @@ mod tests {
     }
 
     /// An empty task corpus refuses a PPRDSTATUS-only run and nothing wider:
-    /// a mixed or pattern-less run keeps its other detectors running.
+    /// a mixed or pattern-less run keeps its other detectors running. The
+    /// mixed partner is PDSSENTINEL, a tree detector that never reads the
+    /// corpus.
     #[test]
     fn empty_task_corpus_refusal_is_scoped_to_a_pprdstatus_only_run() {
         assert!(
             task_corpus_only_run_set(&make_args(false, Some("PPRDSTATUS"))),
             "a PPRDSTATUS-only run must refuse an empty task corpus"
         );
-        for pattern in [None, Some("P5"), Some("P5,PPRDSTATUS")] {
+        for pattern in [None, Some("PDSSENTINEL"), Some("PDSSENTINEL,PPRDSTATUS")] {
             assert!(
                 !task_corpus_only_run_set(&make_args(false, pattern)),
                 "--pattern {pattern:?} must not refuse an empty task corpus"
@@ -2837,9 +2903,28 @@ mod tests {
             );
         }
         assert!(
-            !task_corpus_only_run_set(&make_args(false, Some("P5,POLDCORE"))),
-            "--pattern P5,POLDCORE must not refuse an empty task corpus"
+            !task_corpus_only_run_set(&make_args(false, Some("PDSSENTINEL,POLDCORE"))),
+            "--pattern PDSSENTINEL,POLDCORE must not refuse an empty task corpus"
         );
+    }
+
+    /// P1, P2 and P5 read the task corpus, so a run of only them refuses an
+    /// empty one. PDEAD and PUNTESTED are corpus checks too, but they read the
+    /// jcodemunch index, so a run that adds either keeps running.
+    #[test]
+    fn empty_task_corpus_refusal_covers_p1_p2_p5_only_runs() {
+        for pattern in ["P1", "P2", "P5", "P1,P2,P5", "P5,POLDCORE"] {
+            assert!(
+                task_corpus_only_run_set(&make_args(false, Some(pattern))),
+                "--pattern {pattern} must refuse an empty task corpus"
+            );
+        }
+        for pattern in ["P1,PDEAD", "P5,PUNTESTED", "PDEAD", "PUNTESTED"] {
+            assert!(
+                !task_corpus_only_run_set(&make_args(false, Some(pattern))),
+                "--pattern {pattern} must not refuse an empty task corpus"
+            );
+        }
     }
 
     // -------------------------------------------------------------------
@@ -2892,7 +2977,7 @@ mod tests {
         fn done_task(id: &str) -> TaskMetadata {
             TaskMetadata {
                 task_id: id.to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -2928,7 +3013,7 @@ mod tests {
                     suppression: Some(DeclSuppression::default()),
                 }],
             );
-            jc.set_find_references("crates/reify-x/src/widget.rs", "new_widget", vec![]);
+            jc.set_find_references("new_widget", vec![]);
             jc
         }
 

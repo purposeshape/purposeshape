@@ -273,6 +273,7 @@
   "tests/prd-gate/fixtures/adv_ivf_undef_flow_constraint_indeterminate_exit0.ri",
   "tests/prd-gate/fixtures/angle_crossing_idiom.ri",
   "tests/prd-gate/fixtures/bare_angle_silently_accepted.ri",
+  "tests/prd-gate/fixtures/claim_by_path_surface.ri",
   "tests/prd-gate/fixtures/collection_expr_index_resolves.ri",
   "tests/prd-gate/fixtures/collection_sub_at_placement_rejected.ri",
   "tests/prd-gate/fixtures/collection_sub_member_cell_consumable.ri",

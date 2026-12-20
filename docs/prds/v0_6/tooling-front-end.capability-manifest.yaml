@@ -426,7 +426,7 @@ tasks:
       - crates/reify-lsp/src/cursor.rs
       expect: present
   - name: cursor-target-enum
-    binding: 'producer-self — CursorTarget { DeclName | ValueUse { binding } | MemberSegment { base } | TypeUse | Keyword | Trivia(Comment | String) | None }'
+    binding: 'producer-self — CursorTarget { DeclName | ValueUse { binding } | MemberSegment { base } | TypeUse | Keyword | Trivia | None } (amended 2026-12-16, #12229: unit Trivia, Leo ruling esc-11991-1 option b)'
     verdict: PASS
     delivered_check:
       kind: grep

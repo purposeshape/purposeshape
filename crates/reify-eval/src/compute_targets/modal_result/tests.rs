@@ -3,10 +3,7 @@ use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_ir::{PersistentMap, Value};
 use reify_test_support::result_parity::key_set_parity;
 
-use super::test_support::{
-    assert_declarations_name_registered_producers, assert_declarations_partition,
-    assert_modal_result_parity,
-};
+use super::test_support::assert_modal_result_parity;
 use super::{
     FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS, FREE_VIBRATION_MODE_DISPOSITIONS,
     MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS, MECHANISM_MODAL_MODE_DISPOSITIONS,
@@ -14,6 +11,9 @@ use super::{
     build_mode, decode_modal_result_modes,
 };
 use crate::compute_targets::stdlib_inputs::{DecodeFailure, DecodeStdlibInput, InputDecodeError};
+use crate::compute_targets::test_support::{
+    assert_declarations_name_registered_producers, assert_declarations_partition,
+};
 
 /// A free-vibration (FEA) mode: every field computed.
 fn fea_mode() -> ModeParts {

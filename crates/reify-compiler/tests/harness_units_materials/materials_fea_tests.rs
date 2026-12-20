@@ -16,7 +16,7 @@
 use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::{compile_source_with_stdlib, get_let_expr_in_template};
 
 /// Look up a structure template by name within the `std/materials/fea` module.
 ///
@@ -539,15 +539,7 @@ fn assert_property_si_value(
     expected_dim: DimensionVector,
     expected_si: f64,
 ) {
-    let cell = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("{} missing param '{}'", template.name, member));
-    let expr = cell
-        .default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("{}.{} missing default_expr", template.name, member));
+    let expr = get_let_expr_in_template(template, member);
 
     // Dimension is captured on the expression's typed result, regardless of
     // whether the expression is a single Literal or a BinOp tree. This is

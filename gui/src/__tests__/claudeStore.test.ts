@@ -185,6 +185,60 @@ describe('claudeStore', () => {
       expect(assistantMsg!.toolCalls[0].result).toEqual([{ name: 'width', value: 10 }]);
     });
 
+    it('ToolCall records the MCP server serving the tool, or null for a built-in', () => {
+      const { state, sendMessage, handleOutboundMessage } = makeStore();
+      sendMessage('hello', {});
+      const msgId = state.currentMessageId!;
+      handleOutboundMessage({
+        type: 'tool_call',
+        id: msgId,
+        tool_use_id: 'tuid-1',
+        tool_name: 'reify_update_source',
+        tool_server: 'reify-debug',
+        tool_input: {},
+      } as OutboundMessage);
+      handleOutboundMessage({
+        type: 'tool_call',
+        id: msgId,
+        tool_use_id: 'tuid-2',
+        tool_name: 'Read',
+        tool_input: {},
+      } as OutboundMessage);
+      const assistantMsg = state.messages.find((m) => m.role === 'assistant');
+      expect(assistantMsg!.toolCalls.map((t) => t.toolServer)).toEqual(['reify-debug', null]);
+    });
+
+    it('ToolResult completes only the pending call served by its own server', () => {
+      const { state, sendMessage, handleOutboundMessage } = makeStore();
+      sendMessage('hello', {});
+      const msgId = state.currentMessageId!;
+      handleOutboundMessage({
+        type: 'tool_call',
+        id: msgId,
+        tool_use_id: 'tuid-builtin',
+        tool_name: 'x',
+        tool_input: {},
+      } as OutboundMessage);
+      handleOutboundMessage({
+        type: 'tool_call',
+        id: msgId,
+        tool_use_id: 'tuid-mcp',
+        tool_name: 'x',
+        tool_server: 'reify-debug',
+        tool_input: {},
+      } as OutboundMessage);
+      handleOutboundMessage({
+        type: 'tool_result',
+        id: msgId,
+        tool_name: 'x',
+        tool_server: 'reify-debug',
+        result: 'r',
+      } as OutboundMessage);
+      const assistantMsg = state.messages.find((m) => m.role === 'assistant');
+      expect(assistantMsg!.toolCalls.map((t) => t.status)).toEqual(['pending', 'complete']);
+      expect(assistantMsg!.toolCalls[1].result).toBe('r');
+    });
+
     it('Done marks assistant message complete and sets sessionStatus="idle"', () => {
       const { state, sendMessage, handleOutboundMessage } = makeStore();
       sendMessage('hello', {});

@@ -5,8 +5,9 @@
 # 24→48 (2026-06-23, Leo via escalation-watcher, esc-4743-43): reverted to 48 to
 # relieve warm-lane task-pool exhaustion (warm_lane_pool.task_pool_size derives
 # from this cap). Leo's rationale: the PSI/token admission-control guards added
-# since the 2026-06-04 cut (compile_gate, psi_gate, agent cpu-admit, held-slot
-# semaphore) now backstop the oversubscription that caused the original livelock.
+# since the 2026-06-04 cut (the verify compile-gate and psi-gate admissions,
+# scripts/reify_verify/admission.py; agent cpu-admit; held-slot semaphore) now
+# backstop the oversubscription that caused the original livelock.
 # NOTE (corrected 2026-06-29, /deb root-cause): the original in-memory lane-leak
 # (esc-4743-43: release bound only to DONE+on-main) was FIXED by dark-factory 1881
 # (broadened terminal release + status-keyed reconciler) and 1912-1914 (branch-ref
@@ -203,7 +204,8 @@ module_overrides:
 # caps how large an inner per-test ceiling can usefully be.
 verify_command_timeout_secs: 7200
 # merge_verify_cold_command_timeout_secs (task #5383; sibling task #5382 delivers the
-# RELEASE inner nextest budget REIFY_VERIFY_TEST_TIMEOUT_RELEASE=90m in scripts/verify.sh
+# RELEASE inner nextest budget REIFY_VERIFY_TEST_TIMEOUT_RELEASE=90m
+# (scripts/reify_verify/knobs.py::TEST_TIMEOUT_RELEASE)
 # and deliberately does NOT lift verify_command_timeout_secs above — that key bounds only
 # the non-merge path, whose TASK role verify.sh runs --profile debug): the merge path
 # (DF_VERIFY_ROLE=merge) is NOT bounded by verify_command_timeout_secs above.
@@ -286,7 +288,8 @@ verify_admission_order: arrival
 
 # Verification commands — thin delegations to scripts/verify.sh, the single
 # source of truth shared with the git hooks (hooks/project-checks +
-# hooks/pre-merge-commit). All the logic lives in verify.sh: a single
+# hooks/pre-merge-commit). All the logic lives in the scripts/reify_verify package,
+# which verify.sh, its exec shim, runs: a single
 # `cargo nextest run --workspace` pass (OCCT crates folded into the pool via
 # the nextest occt test-group max-threads=4; task 4451), the release-sensitive
 # crate nextest pass, the sccache/jobserver/OCCT LD_LIBRARY_PATH env, the
@@ -317,7 +320,9 @@ verify_admission_order: arrival
 #
 # DF_VERIFY_ROLE=merge also exempts the run from the held-slot test-run semaphore
 # (scripts/lib_test_semaphore.sh test_semaphore_acquire) in addition to the
-# psi_gate() bypass. The merge gate never waits behind a task slot.
+# PSI-gate bypass: both read the role table's admission_exempt
+# (scripts/reify_verify/policy.py::ROLE_TABLE), which cpu_admit honours. The merge
+# gate never waits behind a task slot.
 #
 # PREMISE CORRECTION (PRD verify-admission-wait-clock-stop §2, task 4837):
 # DF does NOT requeue a verify exit-75 — _classify_failure falls it through to
@@ -338,8 +343,8 @@ lint_command: "./scripts/verify.sh lint --scope branch --include-infra"
 # STRICT SUPERSET of `cargo check --workspace --tests` — clippy runs the full compiler
 # frontend and reports every type error cargo check would, plus lint warnings. The
 # orchestrator invokes test_command / lint_command / type_check_command as THREE SEPARATE
-# verify.sh processes; verify.sh's own intra-process clippy-vs-cargo-check dedup (the
-# DO_TYPECHECK && !DO_LINT guard at verify.sh:351) does NOT bridge across these separate
+# verify.sh processes; the gate's own intra-process clippy-vs-cargo-check dedup
+# (scripts/reify_verify/build.py::_cargo_check) does NOT bridge across these separate
 # invocations. So the standalone `verify.sh typecheck` pass was pure redundant compile
 # (~20 min cargo check --workspace --tests) on every task iteration. No-op'd here.
 #
@@ -400,10 +405,11 @@ verify_env:
   # Sweep-gated delta-conditional release-pass skip (merge-gate-riders ζ / task
   # 5280, PRD docs/prds/merge-gate-riders.md §5). When DF_VERIFY_ROLE=merge and
   # the merge delta's reverse compile closure does not intersect
-  # scripts/release-sensitive-crates.txt, verify.sh's _RELEASE_DELTA_SKIP
-  # decision block (verify.sh:1160-1177) omits the ~17-min release nextest pass
-  # and emits the plan marker "RELEASE-PASS: skipped (delta-clean)" instead
-  # (verify.sh:1575-1576). Role=background NEVER skips (verify.sh S4) — the
+  # scripts/release-sensitive-crates.txt, the gate's release-delta decision
+  # (scripts/reify_verify/releasescope.py::decide_release_delta) omits the ~17-min
+  # release nextest pass and emits the plan marker "RELEASE-PASS: skipped (delta-clean)"
+  # instead (scripts/reify_verify/testregion.py::RELEASE_SKIP_MARKER). Role=background
+  # NEVER skips (its ROLE_TABLE row has release_delta_skip_eligible false) — the
   # main-tip background sweep re-runs the full release-sensitive set on cadence
   # as the backstop. COVERAGE IS CONDITIONAL ON THAT SWEEP BACKSTOP, NEVER
   # ABSOLUTE: this knob was activated only after task 5280's pre-1 hard
@@ -425,9 +431,9 @@ verify_env:
   # values out of this file and requires equality for every redirected role.
   # NOT mirrored: npm_config_cache — see block (E) of that guard.
   CARGO_HOME: /tmp/reify-agent-cargo-home
-  # CARGO_MAKEFLAGS is owned solely by scripts/verify.sh apply_env() (single source,
-  # contract C3 / task 4518 δ). It is NOT injected here; apply_env selects the role
-  # FIFO at runtime (merge→/tmp/reify-jobserver-merge, task→/tmp/reify-jobserver-task).
+  # CARGO_MAKEFLAGS is owned solely by scripts/reify_verify/environment.py::_jobserver
+  # (single source, contract C3 / task 4518 δ). It is NOT injected here; _jobserver
+  # selects the role FIFO at runtime (merge→/tmp/reify-jobserver-merge, task→/tmp/reify-jobserver-task).
   # Test-run semaphore knobs (REIFY_TEST_SEMAPHORE_*): tuned up from the safe
   # defaults (N=1, WAIT=1800s; scripts/lib_test_semaphore.sh) to relieve
   # sustained test-slot starvation under concurrent-verify oversubscription
@@ -534,13 +540,14 @@ verify_env:
 # spawns pre-first-turn (the df:1745 / df:1739 0-turn wedge). JobserverConfig defaults
 # enabled:false, so reify MUST opt in here — the dark-factory task could not edit this
 # reify-owned file (its docstring assumed this block; it had been missing).
-# Graceful degradation: agent_env() guards on `[ -p task_fifo ]` (mirrors verify.sh:431),
+# Graceful degradation: agent_env() guards on `[ -p task_fifo ]` (mirrors
+# scripts/reify_verify/environment.py::_jobserver),
 # so when reify-jobserver.service is down the FIFO is absent and agents fall back to the
 # private pool. This therefore does NOT substitute for jobserver+canary durability; it
 # only bounds agent cargo while the pool is healthy.
 jobserver:
   enabled: true
-  task_fifo: /tmp/reify-jobserver-task  # task-role FIFO; matches verify.sh + scripts/jobserver-balancer.py
+  task_fifo: /tmp/reify-jobserver-task  # task-role FIFO; matches scripts/reify_verify/knobs.py::JOBSERVER_TASK_FIFO + scripts/jobserver-balancer.py
 
 # CPU governance — agent-launch CPU-time-share + PSI-admission config (#4633).
 #
@@ -1525,6 +1532,65 @@ git:
   # dark-factory's warm-lane-gc.sh instead of scripts/warm-lane-gc.sh. Green tier;
   # revert by removing the entry and calling reload_config (DF OPERATIONS.md §5b).
   warm_lane_df_preferred_scripts: [warm-lane-gc.sh]
+  # Paths no narrow merge gate may take (docs/notes/narrow-merge-gate.md, "The forcing list and its census").
+  merge_config_only_full_gate_globs:
+    - "crates/reify-eval-core/tests/must_not_compile/*"
+    - "crates/reify-eval-core/src/cx.rs"
+    - "crates/reify-eval-core/src/kind.rs"
+    - "crates/reify-kernel-fidget/src/kernel.rs"
+    - "crates/reify-kernel-manifold/src/kernel.rs"
+    - "crates/reify-kernel-gmsh/src/kernel_real.rs"
+    - "crates/reify-kernel-openvdb/src/kernel_real.rs"
+    - "crates/reify-kernel-occt/src/handle.rs"
+    - "crates/reify-ir/src/geometry/kernel.rs"
+    - "crates/reify-eval-core/tests/eval_core/sequences/printed_faulty_cell.rs"
+    - "crates/reify-eval-core/tests/loopholes/*"
+    - "crates/reify-core/src/diagnostics.rs"
+    - "crates/reify-eval/src/geometry_ops.rs"
+    - "crates/reify-eval/src/engine_admin.rs"
+    - "crates/reify-eval/src/engine_eval.rs"
+    - "crates/reify-compiler/src/entity.rs"
+    - "crates/reify-compiler/src/functions.rs"
+    - "crates/reify-compiler/src/traits.rs"
+    - "crates/reify-compiler/src/expr.rs"
+    - "crates/reify-compiler/src/poison.rs"
+    - "crates/reify-compiler/src/member_access.rs"
+    - "crates/reify-compiler/src/conformance/*"
+    - "crates/reify-solver-elastic/src/*"
+    - "crates/reify-solver-elastic/tests/*"
+    - "crates/reify-audit/src/*"
+    - "crates/reify-audit/tests/engine_seam_orphans_g_allow.rs"
+    - "crates/reify-compiler/src/lib.rs"
+    - "crates/reify-compiler/src/module_dag.rs"
+    - "crates/reify-eval/src/compute_targets/elastic_static.rs"
+    - "crates/reify-eval/src/engine_hash_algo.rs"
+    - "crates/reify-eval/src/geometry_ops/query.rs"
+    - "crates/reify-eval/src/modal_ops.rs"
+    - "crates/reify-eval/src/persistent_cache/sweep.rs"
+    - "crates/reify-eval/src/trajectory_ops.rs"
+    - "crates/reify-git-env/src/lib.rs"
+    - "crates/reify-ir/src/geometry/export.rs"
+    - "crates/reify-ir/src/value/display.rs"
+    - "crates/reify-kernel-occt/src/fixtures.rs"
+    - "crates/reify-lsp/src/analysis.rs"
+    - "crates/reify-lsp/src/completion.rs"
+    - "crates/reify-lsp/src/goto_def.rs"
+    - "crates/reify-lsp/src/hover.rs"
+    - "crates/reify-lsp/src/symbols.rs"
+    - "crates/reify-mesh-morph/src/boundary.rs"
+    - "crates/reify-mesh-morph/src/diagnostics.rs"
+    - "crates/reify-mesh-morph/src/elasticity.rs"
+    - "crates/reify-mesh-morph/src/laplacian.rs"
+    - "crates/reify-mesh-morph/src/lib.rs"
+    - "crates/reify-mesh-morph/src/quality.rs"
+    - "crates/reify-runtime/src/commitment.rs"
+    - "crates/reify-stdlib/src/dfm.rs"
+    - "crates/reify-stdlib/src/tolerancing.rs"
+    - "docs/reify-language-spec.md"
+    - "docs/prds/v0_6/units-length-gate-completion.md"
+    - "docs/architecture-audit/g-tool-baseline-report.md"
+    - "docs/prds/kernel-seam-contracts.md"
+    - "docs/prds/*.capability-manifest.md"
 
 # Unknown-config-key census allowlist (dark-factory task 2989, filed as reify
 # task 5733 follow-up from escalation agent-followup-2989). 2989 adds a
@@ -1564,10 +1630,6 @@ config_key_census:
 # Project root (absolute path)
 project_root: "/home/leo/src/reify"
 
-# Task 3546 (mu gate), Leo's ruling of 2026-10-18 on esc-3546-1: enforce strand
-# conversion (task 3539) fleet-wide. Restart-only, so it takes effect at the next
-# scheduled fleet redeploy.
-convert_to_blocked_enforce: true
 # Task 3546 (mu gate), Leo's ruling E of 2026-10-20 (dark-factory task 7255):
 # enforce the run()-exit contract (task 3542) fleet-wide. Soak clean on
 # 2026-10-22: zero workflow_exit_contract events of any verdict in all 8 fleet
@@ -1586,3 +1648,34 @@ merge_deep:
 # Leo 2026-11-29, gate esc-10458-1 ruling 4 (rules gate 11490 early): main-tip sweep off
 # for all projects. Restart-tier: takes effect at this orchestrator's next restart.
 main_tip_sweep_enabled: false
+
+# Narrow merge gate (dark_factory:11763): reify's adoption record is docs/notes/narrow-merge-gate.md.
+narrow_merge_gate:
+  enabled: true
+  docs_paths: ["*.md", "docs/**/*.md"]
+  global_commands:
+    docs:
+      test_command: "./scripts/verify.sh all --scope branch --include-infra --narrow-merge-gate"
+    comments:
+      lint_command: "cargo clippy --workspace --all-targets -- -D warnings"
+      test_command: "cargo test --doc --workspace"
+
+# First live shadow-eval campaign (Leo's ruling at dark_factory gate 5393, esc-5393-1,
+# 2026-12-18; dark-factory plans/live-shadow-eval-prd.md). Step 1: the implementer shape
+# on a 5% sample of tasks, five arms, Opus as the control. daily_budget_usd is set high
+# by hand while the budget still counts list dollars on this host (no private price
+# sheet yet, dark_factory task 14285). A tripped guard pauses the campaign, and nothing
+# lifts that pause until dark_factory task 7528 lands. To stop the campaign set
+# enabled: false and apply it with reload_config. Green tier: no restart.
+shadow_eval:
+  enabled: true
+  sample_rate: 0.05
+  shapes: [implementer]
+  candidates:
+    - implementer-opus-xhigh-control
+    - implementer-fable52-high
+    - mimo-v2.6-flash-endpoint
+    - mimo-v2.6-pro-endpoint
+    - glm-5.3-flash-endpoint
+  control: implementer-opus-xhigh-control
+  daily_budget_usd: 300.0

@@ -32,7 +32,9 @@ pub(crate) fn depth(depth: usize, limits: &Limits) -> Option<Failure> {
 /// that produced it declared, and the steps its value declares, a step
 /// declared both ways once; they are counted only up to one past the
 /// setting. A failure, an absent answer, or a value no body produced (by
-/// its own run, or by the run a lookup found) comes back unchanged.
+/// its own run, or by the run a lookup found) comes back unchanged. The
+/// failure answers with no stored result, so it was answered from no key
+/// (`Entry::stored_at`).
 pub(crate) fn children(entry: Entry, limits: &Limits, kinds: &Kinds) -> Entry {
     let Some(limit) = limits.children_per_node() else {
         return entry;
@@ -44,6 +46,7 @@ pub(crate) fn children(entry: Entry, limits: &Limits, kinds: &Kinds) -> Entry {
     Entry {
         content: Content::of_failure(&failure),
         outcome: Outcome::Failure(failure),
+        stored_at: None,
         ..entry
     }
 }

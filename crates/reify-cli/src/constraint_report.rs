@@ -3,7 +3,9 @@
 
 use reify_ir::{Satisfaction, UndefCause};
 
-use crate::check_verdict::{ConstraintOutcome, check_fails};
+use crate::check_verdict::{
+    ConstraintOutcome, build_is_success, check_fails, has_error_diagnostic,
+};
 
 /// Format a single [`reify_ir::UndefCause`] as a terse, human-readable string.
 ///
@@ -182,6 +184,30 @@ pub(crate) fn finish_check(
         std::process::ExitCode::FAILURE
     } else {
         std::process::ExitCode::SUCCESS
+    }
+}
+
+/// Write `reify build`'s terminal summary to `out` and return its exit code:
+/// the twin of [`finish_check`]. Unlike check, AllSatisfied prints nothing,
+/// and any Error in `diagnostics` fails the build ([`build_is_success`]).
+pub(crate) fn finish_build(
+    outcome: &ConstraintOutcome,
+    diagnostics: &[reify_core::Diagnostic],
+    out: &mut impl std::io::Write,
+) -> std::process::ExitCode {
+    match outcome {
+        ConstraintOutcome::AllSatisfied => {}
+        ConstraintOutcome::SomeIndeterminate(n) => {
+            let _ = writeln!(out, "No constraints violated ({n} indeterminate).");
+        }
+        ConstraintOutcome::SomeViolated => {
+            let _ = writeln!(out, "Some constraints violated.");
+        }
+    }
+    if build_is_success(outcome, has_error_diagnostic(diagnostics)) {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::FAILURE
     }
 }
 
@@ -759,6 +785,90 @@ mod tests {
     #[test]
     fn achieved_deviation_readout_is_empty_for_no_measurements() {
         assert_eq!(run_readout(&[]), "");
+    }
+}
+
+// ── finish_build: `reify build`'s terminal summary + exit gate as one unit ───
+#[cfg(test)]
+mod finish_build_tests {
+    use super::*;
+    use reify_core::{Diagnostic, DiagnosticCode};
+    use std::process::ExitCode;
+
+    /// Run `finish_build` into a buffer; return (stdout text, exit code).
+    fn run(outcome: ConstraintOutcome, diagnostics: &[Diagnostic]) -> (String, ExitCode) {
+        let mut buf = Vec::new();
+        let code = finish_build(&outcome, diagnostics, &mut buf);
+        (String::from_utf8(buf).unwrap(), code)
+    }
+
+    fn warning() -> Diagnostic {
+        Diagnostic::warning(
+            "@optimized target \"solver::elastic_static\": no registered trampoline",
+        )
+        .with_code(DiagnosticCode::NoRegisteredComputeTrampoline)
+    }
+
+    fn error() -> Diagnostic {
+        Diagnostic::error("constraint Bracket#constraint[0] violated")
+            .with_code(DiagnosticCode::ConstraintViolated)
+    }
+
+    #[test]
+    fn all_satisfied_prints_nothing_and_succeeds() {
+        assert_eq!(
+            run(ConstraintOutcome::AllSatisfied, &[]),
+            (String::new(), ExitCode::SUCCESS)
+        );
+    }
+
+    #[test]
+    fn some_indeterminate_prints_the_legacy_summary_and_succeeds() {
+        assert_eq!(
+            run(ConstraintOutcome::SomeIndeterminate(2), &[]),
+            (
+                "No constraints violated (2 indeterminate).\n".to_string(),
+                ExitCode::SUCCESS
+            )
+        );
+    }
+
+    #[test]
+    fn some_violated_prints_the_summary_and_fails() {
+        assert_eq!(
+            run(ConstraintOutcome::SomeViolated, &[]),
+            (
+                "Some constraints violated.\n".to_string(),
+                ExitCode::FAILURE
+            )
+        );
+    }
+
+    #[test]
+    fn a_warning_diagnostic_never_gates() {
+        assert_eq!(
+            run(ConstraintOutcome::AllSatisfied, &[warning()]),
+            (String::new(), ExitCode::SUCCESS)
+        );
+    }
+
+    #[test]
+    fn an_error_diagnostic_fails_an_all_satisfied_build() {
+        assert_eq!(
+            run(ConstraintOutcome::AllSatisfied, &[warning(), error()]),
+            (String::new(), ExitCode::FAILURE)
+        );
+    }
+
+    #[test]
+    fn the_summary_still_prints_when_the_error_gate_fails() {
+        assert_eq!(
+            run(ConstraintOutcome::SomeIndeterminate(1), &[error()]),
+            (
+                "No constraints violated (1 indeterminate).\n".to_string(),
+                ExitCode::FAILURE
+            )
+        );
     }
 }
 

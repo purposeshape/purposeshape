@@ -34,6 +34,7 @@ use crate::functions::{
 use crate::name_env::{self, Definition, FunctionSignature, Origin};
 use crate::type_resolution::ResolutionCtx;
 use crate::types::{CompiledModule, TopologyTemplate};
+use crate::units::UnitRegistry;
 
 /// Resolve every `fn` declaration's SIGNATURE, in source order.
 ///
@@ -51,7 +52,7 @@ pub(crate) fn phase_fn_signatures(ctx: &mut CompilationCtx, fn_refs: &[&FnDef]) 
             &ctx.resolution_enums,
             &ResolutionCtx::module(
                 &ctx.alias_registry,
-                &ctx.resolution_structure_names,
+                &ctx.resolution_ctors,
                 &ctx.resolution_trait_names,
                 &ctx.enum_shadow,
             ),
@@ -91,7 +92,7 @@ pub(crate) fn phase_fn_param_defaults(
     let local_ctor_names = ctx.local_entity_names();
     let declared_callables = crate::functions::declared_callable_names(
         &ctx.declared_fn_names,
-        &ctx.resolution_structure_names,
+        ctx.resolution_ctors.structure_names(),
     );
     let mut table = ResolutionTable::new(Vec::new(), prelude);
     let mut pending = PendingDefaults::default();
@@ -105,6 +106,7 @@ pub(crate) fn phase_fn_param_defaults(
                 template_registry: Some(&prelude_ctor_view),
                 unavailable_local_template_names: Some(&local_ctor_names),
                 declared_callable_names: &declared_callables,
+                unit_registry: &ctx.unit_registry,
             };
             let mut scratch = Vec::new();
             let defaults = compile_fn_param_defaults(fn_def, sig, &env, &mut scratch);
@@ -152,6 +154,9 @@ pub(crate) struct SourceOrderFnEnv<'a> {
     /// `CompilationScope::declared_callable_names` for what it is for.
     declared_callable_names: HashSet<String>,
     local_structure_def_names: HashSet<String>,
+    /// The module's unit registry, the one [`phase_fn_param_defaults`]'s early
+    /// probe also reads, so a default it compiled is the one this pass would.
+    unit_registry: &'a UnitRegistry,
 }
 
 impl<'a> SourceOrderFnEnv<'a> {
@@ -160,12 +165,14 @@ impl<'a> SourceOrderFnEnv<'a> {
         prelude_ctor_view: &'a HashMap<String, &'a TopologyTemplate>,
         declared_callable_names: HashSet<String>,
         local_structure_def_names: HashSet<String>,
+        unit_registry: &'a UnitRegistry,
     ) -> Self {
         Self {
             enum_defs,
             prelude_ctor_view,
             declared_callable_names,
             local_structure_def_names,
+            unit_registry,
         }
     }
 
@@ -216,6 +223,7 @@ impl<'a> SourceOrderFnEnv<'a> {
             template_registry: Some(&template_registry),
             unavailable_local_template_names: Some(&declared_below),
             declared_callable_names: &self.declared_callable_names,
+            unit_registry: self.unit_registry,
         };
         let param_defaults = match defaults {
             FnParamDefaults::Compiled(defaults) => {
@@ -582,15 +590,22 @@ mod tests {
                 &mut Vec::new(),
             );
             let prelude_view = HashMap::new();
-            SourceOrderFnEnv::new(&crate::type_resolution::EnumTable::default(), &prelude_view, HashSet::new(), HashSet::new())
-                .compile_function_decl(
-                    fn_def,
-                    &sig,
-                    &FnParamDefaults::Compiled(early),
-                    &ResolutionTable::new(Vec::new(), &[]),
-                    &[],
-                    &mut Vec::new(),
-                )
+            let unit_registry = UnitRegistry::new();
+            SourceOrderFnEnv::new(
+                &crate::type_resolution::EnumTable::default(),
+                &prelude_view,
+                HashSet::new(),
+                HashSet::new(),
+                &unit_registry,
+            )
+            .compile_function_decl(
+                fn_def,
+                &sig,
+                &FnParamDefaults::Compiled(early),
+                &ResolutionTable::new(Vec::new(), &[]),
+                &[],
+                &mut Vec::new(),
+            )
         }
 
         /// What the unified pass compiles `source`'s defaults to.

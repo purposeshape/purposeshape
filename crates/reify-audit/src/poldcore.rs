@@ -43,7 +43,7 @@
 //! `docs/notes/old-evaluation-core-hold.md`.
 
 use crate::old_core_hold::{HOLD_LIST_PATH, HeldShare, HoldList};
-use crate::task_rows::is_terminal_status;
+use crate::task_status::TaskStatus;
 use crate::kind::{Kind, PoldCoreKind};
 use crate::{AuditContext, EvidenceRef, Finding, Severity, TaskMetadata};
 use std::collections::HashMap;
@@ -100,7 +100,7 @@ fn list_evidence() -> EvidenceRef {
 /// A way the holder fails to hold.
 enum HolderDefect {
     Absent,
-    NotPending(String),
+    NotPending(TaskStatus),
     NoDeferredWatch,
     TriggerMet,
 }
@@ -123,7 +123,7 @@ fn holder_defects(holder: Option<&TaskMetadata>) -> Vec<HolderDefect> {
         return vec![HolderDefect::Absent];
     };
     let mut defects = Vec::new();
-    if holder.status != "pending" {
+    if holder.status != TaskStatus::Pending {
         defects.push(HolderDefect::NotPending(holder.status.clone()));
     }
     if !holder.has_deferred_watch {
@@ -164,7 +164,7 @@ fn holder_finding(list: &HoldList, tasks: &HashMap<String, TaskMetadata>) -> Opt
 /// released.
 fn outside_the_hold(list: &HoldList, task: &TaskMetadata) -> bool {
     let holder = list.holder_id();
-    !is_terminal_status(&task.status)
+    !task.status.is_terminal()
         && task.task_id != holder
         && !task.has_old_core_release
         && !task.dependencies.iter().any(|d| d == holder)

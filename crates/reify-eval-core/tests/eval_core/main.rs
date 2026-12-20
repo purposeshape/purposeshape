@@ -46,6 +46,7 @@ mod determinism;
 mod ending;
 mod every_order;
 mod failures;
+mod fingerprint;
 mod fold;
 mod freshness;
 mod freshness_questions;

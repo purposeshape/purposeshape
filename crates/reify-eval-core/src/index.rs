@@ -17,7 +17,9 @@ use crate::content::Content;
 use crate::declaration::Declaration;
 use crate::declared_children::{ChildDeclarations, RunDeclarers};
 use crate::dependence::Dependence;
+use crate::fingerprint::{Canon, Described, Fingerprinted, Serial};
 use crate::input::{Input, InputKey};
+use crate::key::Key;
 use crate::limits::Limits;
 use crate::outcome::{Erased, Outcome};
 use crate::path::Path;
@@ -142,6 +144,14 @@ pub(crate) struct Entry {
     /// a lookup found it, and no for an answer no body produced or one
     /// taken from the state its view was opened in, as with `claim`.
     pub asked_last_time: bool,
+    /// The key of the stored result it answers with: where the store
+    /// keeps its run's result, as the store reports it, or where a lookup
+    /// found the result. None for an answer no body produced, for a run
+    /// filed nowhere (contract 6), for one whose result the store returned
+    /// unfiled, and for one the children setting turned into a failure.
+    /// While an entry of an open index has it, the failure or absent
+    /// outcome stored there is kept from a trim (contract 5.5).
+    pub stored_at: Option<Key>,
 }
 
 impl Entry {
@@ -164,6 +174,7 @@ impl Entry {
             claim: None,
             kept: None,
             asked_last_time: false,
+            stored_at: None,
         }
     }
 
@@ -1350,17 +1361,19 @@ impl Indexes {
         self.last.clear();
     }
 
-    /// The content of each failure and absent outcome an entry of an open
-    /// index answers with, confirmed or not: what keeps such a result in
-    /// the store (contract 5.5).
-    pub fn failure_and_absent_contents(&self) -> impl Iterator<Item = Content> + '_ {
+    /// The key of each stored failure and absent outcome an entry of an
+    /// open index, confirmed or not, was answered from (`Entry::stored_at`):
+    /// what keeps such a result in the store (contract 5.5). An entry that
+    /// answers with an equal failure, or absent, from elsewhere, or that
+    /// no body produced, keeps nothing.
+    pub fn failure_and_absent_keys(&self) -> impl Iterator<Item = Key> + '_ {
         let entries = self
             .by_state
             .values()
             .flat_map(|index| index.entries.values());
         entries
             .filter(|entry| !matches!(entry.outcome, Outcome::Value(_)))
-            .map(|entry| entry.content)
+            .filter_map(|entry| entry.stored_at)
     }
 }
 
@@ -1368,4 +1381,201 @@ impl Indexes {
 /// index.
 pub(crate) fn lost(state: StateId) -> ! {
     panic!("work on a state keeps its index, and {state:?} has none")
+}
+
+impl Fingerprinted for ViewId {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        canon.serial(Serial::View(self.0));
+        Ok(())
+    }
+}
+
+impl Fingerprinted for StateId {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let StateId { snapshot, view } = self;
+        canon.item(snapshot)?;
+        canon.item(view)
+    }
+}
+
+impl Fingerprinted for NodeKey {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let NodeKey { state, path } = self;
+        canon.item(state)?;
+        canon.item(path)
+    }
+}
+
+impl Fingerprinted for Place {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        match self {
+            Place::OwnDeclaration => {
+                canon.tag("own declaration");
+                Ok(())
+            }
+            Place::Read(read) => canon.tag("read").item(read),
+        }
+    }
+}
+
+impl Fingerprinted for Views {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        match self {
+            Views::NoneOpened => {
+                canon.tag("no view");
+                Ok(())
+            }
+            Views::Opened(trials) => canon.tag("views").item(trials),
+        }
+    }
+}
+
+/// An entry, its outcome named by its content; an entry with state kept
+/// beside it is never described.
+impl Fingerprinted for Entry {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Entry {
+            outcome: _,
+            declaration,
+            content,
+            children_declared,
+            dependence,
+            reads,
+            seq,
+            height,
+            views,
+            run_declarers,
+            claim,
+            kept,
+            asked_last_time,
+            stored_at,
+        } = self;
+        canon.quiet(kept.is_none())?;
+        canon.item(declaration)?;
+        canon.item(content)?;
+        canon.item(children_declared)?;
+        canon.item(dependence)?;
+        canon.item(reads)?;
+        canon.serial(Serial::Filed(*seq)).number(*height);
+        canon.item(views)?;
+        canon.item(run_declarers)?;
+        canon.item(claim)?;
+        canon.flag(*asked_last_time);
+        canon.item(stored_at)
+    }
+}
+
+impl Fingerprinted for Declared {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Declared {
+            declaration,
+            dependence,
+            read,
+            run_declarers,
+        } = self;
+        canon.item(declaration)?;
+        canon.item(dependence)?;
+        canon.item(read)?;
+        canon.item(run_declarers)
+    }
+}
+
+impl Fingerprinted for Kept {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Kept {
+            keepers,
+            entries,
+            readers,
+            back_readers,
+            unkept_targets,
+            left_out,
+        } = self;
+        canon.item(keepers)?;
+        canon.item(entries)?;
+        canon.item(readers)?;
+        canon.item(back_readers)?;
+        canon.item(unkept_targets)?;
+        canon.item(left_out)
+    }
+}
+
+/// A snapshot's index; a view's is open only while the run that opened it
+/// runs, which the fingerprint does not describe. The inputs and limit
+/// settings are its snapshot's, which its state names.
+impl Fingerprinted for Index {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Index {
+            inputs: _,
+            limits: _,
+            level,
+            entries,
+            declarers,
+            declared_by_run,
+            opened,
+            kept,
+            settled,
+            left_unconfirmed,
+        } = self;
+        canon.quiet(opened.is_none())?;
+        canon.item(level)?;
+        canon.item(entries)?;
+        canon.item(declarers)?;
+        canon.item(declared_by_run)?;
+        canon.item(kept)?;
+        canon.item(settled)?;
+        canon.item(left_unconfirmed)
+    }
+}
+
+/// Every live state's index, and the last final answer at each path whose
+/// answer can still be given (`Pointer::resolves`); one that cannot gives
+/// nothing, as no answer there does. The counts of views opened and answers
+/// filed only number what comes next.
+impl Fingerprinted for Indexes {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Indexes {
+            by_state,
+            views: _,
+            filed: _,
+            last,
+        } = self;
+        canon.item(by_state)?;
+        let resolving: Vec<_> = last
+            .iter()
+            .filter(|(_, last)| last.pointer.resolves())
+            .collect();
+        canon.sequence(resolving.into_iter(), |canon, (path, last)| {
+            canon.item(path)?;
+            canon.item(last)
+        })
+    }
+}
+
+impl Fingerprinted for Last {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Last {
+            pointer,
+            content,
+            reads,
+        } = self;
+        canon.item(content)?;
+        canon.item(reads)?;
+        canon.item(pointer)
+    }
+}
+
+impl Fingerprinted for LastResult {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let LastResult { given, content } = self;
+        canon.item(content)?;
+        canon.item(given)
+    }
+}
+
+impl Fingerprinted for Order {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Order { height, seq } = self;
+        canon.number(*height).serial(Serial::Filed(*seq));
+        Ok(())
+    }
 }

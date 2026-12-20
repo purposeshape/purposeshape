@@ -28,6 +28,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use reify_builtins::geometry_names::is_kinematic_sweep;
 use reify_core::{ConstraintNodeId, Diagnostic, DiagnosticLabel, Type};
 use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, Value};
 
@@ -35,7 +36,7 @@ use crate::arg_check::{
     check_arg_count_at_least, check_arg_count_exact, check_arg_count_exact_form,
     push_labeled_arg_count_error,
 };
-use crate::builtin_families::is_geometry_function;
+use crate::builtin_families::{is_geometry_function, is_selector_composition_name};
 use crate::expr::compile_expr;
 use crate::geometry_boolean::compile_boolean_op;
 use crate::geometry_curve::compile_curve_op;
@@ -143,7 +144,8 @@ pub(crate) fn is_selector_expr(
                 // that at least one operand is itself a selector expr before committing.
                 // "intersect" is not a geometry function (never reached CSG path), but
                 // we still validate that its operands look like selectors for clarity.
-                "union" | "intersect" | "difference" => args
+                // The names are SELECTOR_COMPOSITION_NAMES, read from its one home.
+                _ if is_selector_composition_name(name) => args
                     .iter()
                     .any(|arg| is_selector_expr(arg, functions, known_selector_lets)),
                 _ => false,
@@ -215,7 +217,7 @@ pub(crate) fn is_geometry_let(
             // dispatch where the kinematic arm resolves it. Other arities
             // still flow into compile_geometry_call's sweep arm and get
             // its strict "expects exactly 2 arguments" diagnostic.
-            let is_kinematic_sweep = name == "sweep" && args.len() == 4;
+            let is_kinematic_sweep = is_kinematic_sweep(name, args.len());
             // Task 4119 δ: disambiguate CSG `union`/`difference` (geometry boolean
             // ops) from selector-composition `union`/`intersect`/`difference`
             // (selector algebra combinators). When ANY operand is syntactically a
@@ -224,18 +226,18 @@ pub(crate) fn is_geometry_let(
             // guard above.
             // NOTE: "intersect" (selector combinator) ≠ "intersection" (CSG); they
             // are distinct names. "intersect" is never a geometry function so it
-            // cannot reach this arm — but including it in the guard keeps this list
-            // in sync with `builtin_families.rs`'s selector_composition_result_type (which
-            // handles "union"|"intersect"|"difference"). "intersection" is the CSG
-            // name and is intentionally absent: a call like `intersection(faces(b),…)`
-            // is a misuse of the CSG op, not a selector composition; routing it to
-            // is_geometry_function gives the user a geometry-type error rather than
-            // a silent Undef via the selector path.
-            let is_selector_composition =
-                matches!(name.as_str(), "union" | "intersect" | "difference")
-                    && args
-                        .iter()
-                        .any(|a| is_selector_expr(a, functions, known_selector_lets));
+            // cannot reach this arm — but the guard reads the whole
+            // SELECTOR_COMPOSITION_NAMES vocabulary, the one list
+            // `builtin_families.rs`'s selector_composition_result_type reads too.
+            // "intersection" is the CSG name and is intentionally absent: a call
+            // like `intersection(faces(b),…)` is a misuse of the CSG op, not a
+            // selector composition; routing it to is_geometry_function gives the
+            // user a geometry-type error rather than a silent Undef via the
+            // selector path.
+            let is_selector_composition = is_selector_composition_name(name)
+                && args
+                    .iter()
+                    .any(|a| is_selector_expr(a, functions, known_selector_lets));
             is_geometry_function(name)
                 && !functions.iter().any(|f| f.name == *name)
                 && !is_kinematic_sweep

@@ -39,7 +39,10 @@ mod ffi_contract_tests;
 mod step_transfer_status_ffi_tests;
 #[cfg(test)]
 mod export_step_empty_input_ffi_tests;
+#[cfg(test)]
+mod occt_messages_tests;
 mod ffi_fault;
+mod occt_messages;
 pub use ffi::ffi::TopologyCacheBuildCounts;
 
 /// Zero the calling thread's boolean-op-pass count (task 5213).
@@ -84,8 +87,8 @@ pub fn boolean_pass_count() -> u64 {
 
 /// The OCCT SONAME version this build links (`libTKernel.so.<version>`, e.g.
 /// `"7.8"`), as build.rs pinned it.
-pub fn occt_soname() -> Option<&'static str> {
-    option_env!("REIFY_OCCT_SONAME")
+pub fn occt_soname() -> &'static str {
+    env!("REIFY_OCCT_SONAME")
 }
 
 #[cfg(feature = "test-fixtures")]
@@ -143,8 +146,9 @@ pub use ffi::ffi::ToleranceAndPcurveCensus;
 /// dropped duplicates.
 ///
 /// Gated behind the `test-fixtures` feature, as is its bridge declaration.
-/// The C++ definition stays in `cpp/occt_wrapper.cpp` beside the private
-/// helper it drives; without the feature it is compiled but unreferenced.
+/// The C++ definition is in `cpp/sweep_ops.cpp` beside the private helper it
+/// drives, `revolve_synthesis_post_sort_and_dedup`; without the feature it is
+/// compiled but unreferenced.
 ///
 /// Integration tests reach this function via the self-dev-dep entry in
 /// `Cargo.toml` (`features = ["test-fixtures"]`).
@@ -209,6 +213,9 @@ pub struct OcctKernel {
 
 impl OcctKernel {
     pub fn new() -> Self {
+        // Keep OCCT's messenger off stdout before this kernel's first op; a
+        // no-op after the first call in the process.
+        occt_messages::route_occt_messages_to_tracing();
         Self {
             store: ShapeStore::new(),
         }
@@ -800,8 +807,8 @@ impl OcctKernel {
     /// records (Modified / Generated / Deleted).
     ///
     /// The result is NORMALIZED (unwrapped to the tightest topology-preserving
-    /// type, then same-domain-unified) exactly like the plain `boolean_fuse`
-    /// arm, and the handle's `BRepKind` is classified from that real shape —
+    /// type, then same-domain-unified; `execute`'s Union arm runs this same
+    /// builder), and the handle's `BRepKind` is classified from that real shape —
     /// so a disjoint fuse registers as the multi-body
     /// `BRepKind::Compound`, not `Solid`. The history records describe the
     /// parent ↔ result correspondence emitted by
@@ -833,8 +840,8 @@ impl OcctKernel {
     /// the per-parent face/edge Modified/Generated/Deleted history records
     /// alongside the result shape.
     ///
-    /// The result is normalized like the plain `boolean_cut` arm and its
-    /// `BRepKind` is classified from the real shape (see `brep_kind_of_shape`),
+    /// The result is normalized (`execute`'s Difference arm runs this same
+    /// builder) and its `BRepKind` is classified from the real shape (see `brep_kind_of_shape`),
     /// so an empty or multi-body result is `BRepKind::Compound`, not `Solid`.
     ///
     /// Returns `Err(GeometryError::InvalidReference(_))` if either handle
@@ -859,8 +866,8 @@ impl OcctKernel {
     /// the per-parent face/edge Modified/Generated/Deleted history records
     /// alongside the result shape.
     ///
-    /// The result is normalized like the plain `boolean_common` arm and its
-    /// `BRepKind` is classified from the real shape (see `brep_kind_of_shape`),
+    /// The result is normalized (`execute`'s Intersection arm runs this same
+    /// builder) and its `BRepKind` is classified from the real shape (see `brep_kind_of_shape`),
     /// so an empty or multi-body result is `BRepKind::Compound`, not `Solid`.
     ///
     /// Returns `Err(GeometryError::InvalidReference(_))` if either handle

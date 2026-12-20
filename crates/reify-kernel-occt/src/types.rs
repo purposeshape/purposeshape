@@ -19,7 +19,7 @@
 ///
 /// On the C++ side, OCCT's `gp_Quaternion` constructor takes `(x, y, z, w)`, so the
 /// single point of field-order translation is the explicit `gp_Quaternion(t.qx, t.qy,
-/// t.qz, t.qw)` line in `cpp/occt_wrapper.cpp`.
+/// t.qz, t.qw)` line in `build_trsf` (`cpp/transform_ops.cpp`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transform3 {
     /// Quaternion scalar (w) component.

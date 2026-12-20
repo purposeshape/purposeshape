@@ -95,15 +95,14 @@ pub(crate) fn resolution_context<'a>(
     // Pre-compute the structure/trait name sets BEFORE resolving enum-variant
     // payloads and before cloning enum_defs into resolution_enums: a variant
     // field type may name a structure or trait (not just an alias), and
-    // `resolve_enum_variant_payloads` reads `ctx.resolution_structure_names` /
+    // `resolve_enum_variant_payloads` reads `ctx.resolution_ctors` /
     // `ctx.resolution_trait_names`. `build_resolution_names` has no dependency
     // on `resolution_enums`, so running it ahead of the enum clone is
     // order-safe (its consumers — phase_fn_signatures/phase_traits — run later).
     crate::compile_builder::names_phase::build_resolution_names(
         &mut compile_ctx,
         prelude_refs,
-        &decl_refs.trait_refs,
-        &decl_refs.fn_refs,
+        &decl_refs,
     );
 
     ResolutionContext {

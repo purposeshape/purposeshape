@@ -3,14 +3,14 @@
 
 use reify_compiler::cfg::CfgSet;
 use reify_constraints::SimpleConstraintChecker;
-use reify_core::{ConstraintNodeId, ModulePath, ValueCellId, VersionId};
+use reify_core::{ConstraintNodeId, ValueCellId, VersionId};
 use reify_eval::SolverPosture;
 use reify_eval::cache::{CachedResult, NodeId};
 use reify_eval::deps::DependencyTrace;
 use reify_ir::{DeterminacyState, ErrorRef, Satisfaction, Value};
 use tower_lsp::lsp_types::{DiagnosticSeverity, NumberOrString, Range, Url};
 
-use crate::diagnostics::document_compile::{CompiledDocument, compile_document};
+use crate::analysis::{CompiledDocument, DocumentInput, EngineMode, analyse};
 use crate::diagnostics::fea_hint::FEA_NOT_EVALUATED_CODE;
 use crate::diagnostics::{EvalState, compute_diagnostics_with_state, freshness_diagnostics};
 use crate::test_fixtures::test_uri;
@@ -72,13 +72,17 @@ fn b7_fea_hint_reaches_a_where_guarded_let_only_while_its_guard_is_true() {
     let uri = b7_uri();
     let result = compute_diagnostics_with_state(&mut EvalState::new(), B7_SRC, &uri);
 
-    let parsed = reify_compiler::parse_with_stdlib(B7_SRC, ModulePath::single(B7_MODULE));
-    let document = compile_document(&parsed, B7_SRC, &uri, &CfgSet::host_default());
+    let cfg = CfgSet::host_default();
+    let analysis = analyse(
+        DocumentInput::parse(B7_SRC, &uri, &cfg),
+        EngineMode::Untraced,
+    );
+    let document = analysis.document();
     let (on_inside, on_inside_range) =
-        constraint_at(&document, B7_SRC, "GuardedFeaOn", INSIDE_GUARD);
-    let (on_top, on_top_range) = constraint_at(&document, B7_SRC, "GuardedFeaOn", TOP_LEVEL);
-    let (off_inside, _) = constraint_at(&document, B7_SRC, "GuardedFeaOff", INSIDE_GUARD);
-    let (off_top, _) = constraint_at(&document, B7_SRC, "GuardedFeaOff", TOP_LEVEL);
+        constraint_at(document, B7_SRC, "GuardedFeaOn", INSIDE_GUARD);
+    let (on_top, on_top_range) = constraint_at(document, B7_SRC, "GuardedFeaOn", TOP_LEVEL);
+    let (off_inside, _) = constraint_at(document, B7_SRC, "GuardedFeaOff", INSIDE_GUARD);
+    let (off_top, _) = constraint_at(document, B7_SRC, "GuardedFeaOff", TOP_LEVEL);
 
     let errors: Vec<_> = result
         .diagnostics
@@ -138,13 +142,17 @@ const FRESHNESS_SRC: &str = "structure G {
 /// the states are seeded through the test-instrumentation cache seam.
 #[test]
 fn freshness_reports_a_guarded_member_of_the_active_arm_only() {
-    let parsed = reify_compiler::parse_with_stdlib(FRESHNESS_SRC, ModulePath::single("test"));
-    let document = compile_document(&parsed, FRESHNESS_SRC, &test_uri(), &CfgSet::host_default());
+    let cfg = CfgSet::host_default();
+    let analysis = analyse(
+        DocumentInput::parse(FRESHNESS_SRC, &test_uri(), &cfg),
+        EngineMode::Untraced,
+    );
     let mut engine = reify_eval::Engine::new(
         SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),
         None,
     );
+    let document = analysis.document().loaded_into(&mut engine);
     let _ = engine.eval(document.module());
 
     let node = |member: &str| NodeId::Value(ValueCellId::new("G", member));

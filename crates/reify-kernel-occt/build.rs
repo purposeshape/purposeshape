@@ -16,7 +16,7 @@ fn main() {
         lib_dir,
     } = reify_build_utils::require(NativeDep::Occt);
 
-    // Emit the generated C++ header so occt_wrapper.cpp can include it.
+    // Emit the generated C++ header so occt_wrapper_internal.h can include it.
     println!("cargo:rerun-if-changed=src/floor_constants.rs");
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     // One row per C++ floor; the C++ symbol is the Rust identifier itself.
@@ -46,7 +46,16 @@ fn main() {
 
     println!("cargo:rerun-if-changed=cpp/occt_wrapper.h");
     println!("cargo:rerun-if-changed=cpp/occt_wrapper.cpp");
+    println!("cargo:rerun-if-changed=cpp/tessellation.cpp");
+    println!("cargo:rerun-if-changed=cpp/shape_construction.cpp");
+    println!("cargo:rerun-if-changed=cpp/transform_ops.cpp");
+    println!("cargo:rerun-if-changed=cpp/offset_ops.cpp");
+    println!("cargo:rerun-if-changed=cpp/local_feature_ops.cpp");
+    println!("cargo:rerun-if-changed=cpp/sweep_ops.cpp");
+    println!("cargo:rerun-if-changed=cpp/boolean_ops.cpp");
+    println!("cargo:rerun-if-changed=cpp/shape_queries.cpp");
     println!("cargo:rerun-if-changed=cpp/occt_common.h");
+    println!("cargo:rerun-if-changed=cpp/occt_wrapper_internal.h");
     println!("cargo:rerun-if-changed=cpp/step_io.cpp");
     println!("cargo:rerun-if-changed=cpp/occt_fixtures.h");
     println!("cargo:rerun-if-changed=cpp/occt_fixtures.cpp");
@@ -54,7 +63,10 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/boolean_safe_frame.cpp");
     println!("cargo:rerun-if-changed=cpp/boolean_progress_indicator.h");
     println!("cargo:rerun-if-changed=cpp/boolean_progress_indicator.cpp");
+    println!("cargo:rerun-if-changed=cpp/occt_message_routing.h");
+    println!("cargo:rerun-if-changed=cpp/occt_message_routing.cpp");
     println!("cargo:rerun-if-changed=src/ffi.rs");
+    println!("cargo:rerun-if-changed=src/occt_messages.rs");
 
     // `test-fixtures` gates the bridge's test-only block (src/ffi.rs) and the
     // fixtures TU below. cxx-build 1.0.194 evaluates a bridge's
@@ -70,23 +82,34 @@ fn main() {
         unsafe { env::set_var("CARGO_FEATURE_test-fixtures", "1") };
     }
 
-    // Build the cxx bridge + C++ wrapper
+    // Build the cxx bridges + C++ wrapper. src/occt_messages.rs is its own
+    // small bridge (the OCCT messenger -> `tracing` routing), compiled into the
+    // same static library.
     let crate_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let mut build = cxx_build::bridge("src/ffi.rs");
+    let mut build = cxx_build::bridges(["src/ffi.rs", "src/occt_messages.rs"]);
     build
         .file("cpp/occt_wrapper.cpp")
+        .file("cpp/tessellation.cpp")
+        .file("cpp/shape_construction.cpp")
+        .file("cpp/transform_ops.cpp")
+        .file("cpp/offset_ops.cpp")
+        .file("cpp/local_feature_ops.cpp")
+        .file("cpp/sweep_ops.cpp")
+        .file("cpp/boolean_ops.cpp")
+        .file("cpp/shape_queries.cpp")
         .file("cpp/step_io.cpp")
         .file("cpp/boolean_safe_frame.cpp")
         .file("cpp/boolean_progress_indicator.cpp")
+        .file("cpp/occt_message_routing.cpp")
         .include(&include_dir)
         .include(crate_dir.join("cpp"))
         .include(&out_dir)
         .std("c++17")
         .flag_if_supported("-Wno-unused-parameter")
         .flag_if_supported("-Wno-deprecated-declarations")
-        // Force unfused float/double arithmetic in occt_wrapper.cpp so
+        // Force unfused float/double arithmetic in tessellation.cpp so
         // tessellate_shape's INV-GEO-1 degeneracy-gate cross products
-        // (occt_wrapper.cpp's `twice_area_sq` fallback) bit-match
+        // (tessellation.cpp's `twice_area_sq` fallback) bit-match
         // reify_ir::Mesh::check_contract's unfused Rust regardless of
         // target FMA codegen (e.g. -Ctarget-cpu=native). Unconditional
         // `.flag` (not `.flag_if_supported`) is deliberate: this build is

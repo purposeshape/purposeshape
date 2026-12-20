@@ -8,19 +8,12 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 /// Push one [`DiagnosticCode::PurposeApplicationNeedsNewEngine`] error for
 /// every purpose application in `parsed`.
 pub(crate) fn validate_module(parsed: &ParsedModule, diagnostics: &mut Vec<Diagnostic>) {
-    for decl in &parsed.declarations {
-        match decl {
-            Declaration::Structure(s) => refuse_applications(&s.members, diagnostics),
-            Declaration::Occurrence(o) => refuse_applications(&o.members, diagnostics),
-            Declaration::Trait(t) => refuse_applications(&t.members, diagnostics),
-            Declaration::Purpose(p) => {
-                refuse_applications(&p.members, diagnostics);
-                for s in &p.structures {
-                    refuse_applications(&s.members, diagnostics);
-                }
-            }
-            _ => {}
-        }
+    for scope in parsed
+        .declarations
+        .iter()
+        .flat_map(Declaration::member_scopes)
+    {
+        refuse_applications(scope.members, diagnostics);
     }
 }
 

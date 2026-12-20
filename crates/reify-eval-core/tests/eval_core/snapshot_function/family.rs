@@ -140,7 +140,7 @@ pub struct DemandId(pub usize);
 
 /// What a request demands: one of the family's demands, or, for a request
 /// of the closing probe, every compared path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Asks {
     Demand(DemandId),
     EveryComparedPath,

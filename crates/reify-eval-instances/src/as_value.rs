@@ -65,7 +65,7 @@ impl Kind for AsValueKind {
 }
 
 /// Why the value is not made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Unmade {
     /// A parameter failed.
     Blocked,

@@ -2599,15 +2599,18 @@ structure Assembly {
 
         let k = MockGeometryKernel::new();
 
-        let mesh = GeometryKernel::realize_mesh_from_voxel(&k, GeometryHandleId(1), 0.0, false)
+        let mesh = reify_ir::kernel_calls::realize_mesh_from_voxel(&k, GeometryHandleId(1), 0.0, false)
             .expect("MockGeometryKernel::realize_mesh_from_voxel must return Ok");
         assert!(
             !mesh.vertices.is_empty(),
             "MockGeometryKernel::realize_mesh_from_voxel must return a non-empty mesh"
         );
 
-        let hash_a = GeometryKernel::surface_options_content_hash(&k, 0.0, false);
-        let hash_b = GeometryKernel::surface_options_content_hash(&k, 0.5, false);
+        let surfacing = k
+            .voxel_surfacing()
+            .expect("MockGeometryKernel serves VoxelSurfacing");
+        let hash_a = surfacing.surface_options_content_hash(0.0, false);
+        let hash_b = surfacing.surface_options_content_hash(0.5, false);
         assert_ne!(
             hash_a, hash_b,
             "two distinct iso_level values must hash to distinct \
@@ -2696,18 +2699,16 @@ structure Assembly {
         reify_ir::forward_kernel_capabilities!(inner);
     }
 
-    /// manifold-like counting kernel: `ingest_mesh` bumps a shared counter and
-    /// returns a fresh handle (the BRep→Mesh target projection), and `execute`
+    /// manifold-like counting kernel: its inner [`MockGeometryKernel`],
+    /// configured with `with_mesh_ingest`, mints a fresh handle per ingested
+    /// mesh (the BRep→Mesh target projection) and logs it, and `execute`
     /// bumps a shared counter (the final cross-kernel `BooleanUnion` op runs
-    /// here). `query` / `export` / `tessellate` delegate to an inner
-    /// [`MockGeometryKernel`]; only the union is ever routed here in the
-    /// fixtures, so the `execute` counter is the `BooleanUnion`-on-Manifold
-    /// count.
+    /// here). `query` / `export` / `tessellate` delegate to the inner mock;
+    /// only the union is ever routed here in the fixtures, so the `execute`
+    /// counter is the `BooleanUnion`-on-Manifold count.
     struct CountingManifoldKernel {
         inner: reify_test_support::mocks::MockGeometryKernel,
-        ingest_count: std::sync::Arc<std::sync::Mutex<usize>>,
         execute_count: std::sync::Arc<std::sync::Mutex<usize>>,
-        next_ingest_id: u64,
     }
 
     impl reify_ir::GeometryKernel for CountingManifoldKernel {
@@ -2743,16 +2744,6 @@ structure Assembly {
             self.inner.tessellate(handle, tolerance)
         }
 
-        fn ingest_mesh(
-            &mut self,
-            _mesh: &reify_ir::Mesh,
-        ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-            *self.ingest_count.lock().unwrap() += 1;
-            let id = reify_ir::GeometryHandleId(self.next_ingest_id);
-            self.next_ingest_id += 1;
-            Ok(reify_ir::GeometryHandle { id, repr: None })
-        }
-
         fn reset(&mut self) {
             self.inner.reset()
         }
@@ -2760,17 +2751,16 @@ structure Assembly {
         reify_ir::forward_kernel_capabilities!(inner);
     }
 
-    /// openvdb-like counting kernel: `ingest_mesh` bumps a shared counter and
-    /// returns a fresh handle (the Mesh→Voxel target projection via voxelising ingest),
-    /// `execute` bumps a shared counter (the final cross-kernel `BooleanUnion` op runs
+    /// openvdb-like counting kernel: its inner [`MockGeometryKernel`], configured
+    /// with `with_mesh_ingest`, mints a fresh handle per ingested mesh (the
+    /// Mesh→Voxel target projection via voxelising ingest) and logs it, `execute`
+    /// bumps a shared counter (the final cross-kernel `BooleanUnion` op runs
     /// here), and `tessellate` returns `Err(TessError::TessellationFailed)` mirroring the
     /// real OpenVDB stub — the real kernel cannot tessellate Voxel handles back to Mesh.
-    /// `query` / `export` delegate to an inner [`MockGeometryKernel`].
+    /// `query` / `export` delegate to the inner mock.
     struct CountingVoxelizerKernel {
         inner: reify_test_support::mocks::MockGeometryKernel,
-        ingest_count: std::sync::Arc<std::sync::Mutex<usize>>,
         execute_count: std::sync::Arc<std::sync::Mutex<usize>>,
-        next_ingest_id: u64,
     }
 
     impl reify_ir::GeometryKernel for CountingVoxelizerKernel {
@@ -2810,16 +2800,6 @@ structure Assembly {
             ))
         }
 
-        fn ingest_mesh(
-            &mut self,
-            _mesh: &reify_ir::Mesh,
-        ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-            *self.ingest_count.lock().unwrap() += 1;
-            let id = reify_ir::GeometryHandleId(self.next_ingest_id);
-            self.next_ingest_id += 1;
-            Ok(reify_ir::GeometryHandle { id, repr: None })
-        }
-
         fn reset(&mut self) {
             self.inner.reset()
         }
@@ -2831,7 +2811,9 @@ structure Assembly {
     /// doc-comment for what is and isn't included.
     struct CrossKernelConvertFixture {
         tess_count: std::sync::Arc<std::sync::Mutex<usize>>,
-        ingest_count: std::sync::Arc<std::sync::Mutex<usize>>,
+        /// Every handle the manifold mock's mesh ingest minted; its length is
+        /// the ingest count.
+        ingest_count: std::sync::Arc<std::sync::Mutex<Vec<GeometryHandleId>>>,
         union_count: std::sync::Arc<std::sync::Mutex<usize>>,
         kernels: BTreeMap<String, Box<dyn GeometryKernel>>,
         desc_manifold: CapabilityDescriptor,
@@ -2844,7 +2826,7 @@ structure Assembly {
     /// and `execute_realization_ops_convert_loop_skips_forward_for_parent_whose_seed_failed`
     /// build IDENTICALLY, verbatim — three zero-initialized call counters
     /// (tessellate/ingest/union) plus a `"manifold"` kernel entry wired to
-    /// `next_ingest_id: 1000` and its `BooleanUnion @ Mesh`-only
+    /// `with_mesh_ingest(1000)` and its `BooleanUnion @ Mesh`-only
     /// `CapabilityDescriptor`. Callers still build their own `occt_inner`
     /// staging (which handle ids get `extract_faces`/`extract_edges`/
     /// `extract_vertices` fixtures — this differs per test) and `"occt"`
@@ -2858,17 +2840,17 @@ structure Assembly {
     /// per the amendment-pass minimal-diff mandate.
     fn cross_kernel_convert_fixture() -> CrossKernelConvertFixture {
         let tess_count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
-        let ingest_count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+        let ingest_inner =
+            reify_test_support::mocks::MockGeometryKernel::new().with_mesh_ingest(1000);
+        let ingest_count = ingest_inner.ingested_handles_ref();
         let union_count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
 
         let mut kernels: BTreeMap<String, Box<dyn GeometryKernel>> = BTreeMap::new();
         kernels.insert(
             "manifold".to_string(),
             Box::new(CountingManifoldKernel {
-                inner: reify_test_support::mocks::MockGeometryKernel::new(),
-                ingest_count: std::sync::Arc::clone(&ingest_count),
+                inner: ingest_inner,
                 execute_count: std::sync::Arc::clone(&union_count),
-                next_ingest_id: 1000,
             }),
         );
 
@@ -2906,7 +2888,9 @@ structure Assembly {
 
         // Shared call counters, read back after the call via the Arc clones.
         let tess_count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
-        let ingest_count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+        let ingest_inner =
+            reify_test_support::mocks::MockGeometryKernel::new().with_mesh_ingest(1000);
+        let ingest_count = ingest_inner.ingested_handles_ref();
         let union_count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
 
         let mut kernels: BTreeMap<String, Box<dyn GeometryKernel>> = BTreeMap::new();
@@ -2920,10 +2904,8 @@ structure Assembly {
         kernels.insert(
             "manifold".to_string(),
             Box::new(CountingManifoldKernel {
-                inner: MockGeometryKernel::new(),
-                ingest_count: std::sync::Arc::clone(&ingest_count),
+                inner: ingest_inner,
                 execute_count: std::sync::Arc::clone(&union_count),
-                next_ingest_id: 1000,
             }),
         );
 
@@ -3015,7 +2997,7 @@ structure Assembly {
         );
         // (b) manifold.ingest_mesh fires once per converted input = 2.
         assert_eq!(
-            *ingest_count.lock().unwrap(),
+            ingest_count.lock().unwrap().len(),
             2,
             "manifold.ingest_mesh must be called once per converted input (2)"
         );
@@ -3071,7 +3053,9 @@ structure Assembly {
 
         // Shared call counters, read back after the call via the Arc clones.
         let tess_count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
-        let ingest_count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+        let ingest_inner =
+            reify_test_support::mocks::MockGeometryKernel::new().with_mesh_ingest(2000);
+        let ingest_count = ingest_inner.ingested_handles_ref();
         let union_count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
 
         let mut kernels: BTreeMap<String, Box<dyn GeometryKernel>> = BTreeMap::new();
@@ -3085,10 +3069,8 @@ structure Assembly {
         kernels.insert(
             "openvdb".to_string(),
             Box::new(CountingVoxelizerKernel {
-                inner: MockGeometryKernel::new(),
-                ingest_count: std::sync::Arc::clone(&ingest_count),
+                inner: ingest_inner,
                 execute_count: std::sync::Arc::clone(&union_count),
-                next_ingest_id: 2000,
             }),
         );
 
@@ -3188,7 +3170,7 @@ structure Assembly {
         );
         // (b) openvdb.ingest_mesh fires once per converted input = 2.
         assert_eq!(
-            *ingest_count.lock().unwrap(),
+            ingest_count.lock().unwrap().len(),
             2,
             "openvdb.ingest_mesh must be called once per converted input (2)"
         );
@@ -3242,7 +3224,9 @@ structure Assembly {
 
         let mm_lit = |v: f64| CompiledExpr::literal(reify_test_support::mm(v), Type::length());
 
-        let ingest_count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+        let ingest_inner =
+            reify_test_support::mocks::MockGeometryKernel::new().with_mesh_ingest(4000);
+        let ingest_count = ingest_inner.ingested_handles_ref();
         let union_count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
 
         let mut kernels: BTreeMap<String, Box<dyn GeometryKernel>> = BTreeMap::new();
@@ -3254,10 +3238,8 @@ structure Assembly {
         kernels.insert(
             "openvdb".to_string(),
             Box::new(CountingVoxelizerKernel {
-                inner: MockGeometryKernel::new(),
-                ingest_count: std::sync::Arc::clone(&ingest_count),
+                inner: ingest_inner,
                 execute_count: std::sync::Arc::clone(&union_count),
-                next_ingest_id: 4000,
             }),
         );
 
@@ -3357,7 +3339,7 @@ structure Assembly {
 
         // No kernel work must have been performed after the Phase-1 error.
         assert_eq!(
-            *ingest_count.lock().unwrap(),
+            ingest_count.lock().unwrap().len(),
             0,
             "ingest_mesh must not be called when the conversion stage is unsupported"
         );
@@ -3562,17 +3544,16 @@ structure Assembly {
         // minimal valid Mesh) so the BRep→Mesh conversion stage succeeds.
         kernels.insert("occt".to_string(), Box::new(MockGeometryKernel::new()));
         // "openvdb" needs to implement ingest_mesh() for the Mesh→Voxel stage.
-        // MockGeometryKernel's default ingest_mesh() returns Err, so we use the
-        // existing CountingVoxelizerKernel test helper which properly implements it.
-        let ingest_count = Arc::new(Mutex::new(0usize));
+        // MockGeometryKernel ingests meshes only once with_mesh_ingest configures
+        // it, so the existing CountingVoxelizerKernel test helper wraps one that is.
+        let ingest_inner =
+            reify_test_support::mocks::MockGeometryKernel::new().with_mesh_ingest(2000);
         let execute_count = Arc::new(Mutex::new(0usize));
         kernels.insert(
             "openvdb".to_string(),
             Box::new(CountingVoxelizerKernel {
-                inner: MockGeometryKernel::new(),
-                ingest_count: Arc::clone(&ingest_count),
+                inner: ingest_inner,
                 execute_count: Arc::clone(&execute_count),
-                next_ingest_id: 2000,
             }),
         );
 
@@ -3948,7 +3929,9 @@ structure Assembly {
         let mm_lit = |v: f64| CompiledExpr::literal(reify_test_support::mm(v), Type::length());
 
         let tess_count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
-        let ingest_count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+        let ingest_inner =
+            reify_test_support::mocks::MockGeometryKernel::new().with_mesh_ingest(1000);
+        let ingest_count = ingest_inner.ingested_handles_ref();
         let union_count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
 
         let mut kernels: BTreeMap<String, Box<dyn GeometryKernel>> = BTreeMap::new();
@@ -3962,10 +3945,8 @@ structure Assembly {
         kernels.insert(
             "manifold".to_string(),
             Box::new(CountingManifoldKernel {
-                inner: MockGeometryKernel::new(),
-                ingest_count: std::sync::Arc::clone(&ingest_count),
+                inner: ingest_inner,
                 execute_count: std::sync::Arc::clone(&union_count),
-                next_ingest_id: 1000,
             }),
         );
 
@@ -4044,7 +4025,7 @@ structure Assembly {
             .expect("first build must push a terminal handle");
         assert_eq!(terminal_1.kernel, KernelId::Manifold);
         let tess_after_1 = *tess_count.lock().unwrap();
-        let ingest_after_1 = *ingest_count.lock().unwrap();
+        let ingest_after_1 = ingest_count.lock().unwrap().len();
         let union_after_1 = *union_count.lock().unwrap();
         assert_eq!((tess_after_1, ingest_after_1, union_after_1), (2, 2, 1));
 
@@ -4090,7 +4071,7 @@ structure Assembly {
             "tessellate must be untouched on the cache hit"
         );
         assert_eq!(
-            *ingest_count.lock().unwrap(),
+            ingest_count.lock().unwrap().len(),
             ingest_after_1,
             "ingest_mesh must be untouched on the cache hit"
         );
@@ -4342,7 +4323,9 @@ structure Assembly {
         let mm_lit = |v: f64| CompiledExpr::literal(reify_test_support::mm(v), Type::length());
 
         let tess_count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
-        let ingest_count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+        let ingest_inner =
+            reify_test_support::mocks::MockGeometryKernel::new().with_mesh_ingest(1000);
+        let ingest_count = ingest_inner.ingested_handles_ref();
         let union_count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
 
         let mut kernels: BTreeMap<String, Box<dyn GeometryKernel>> = BTreeMap::new();
@@ -4356,10 +4339,8 @@ structure Assembly {
         kernels.insert(
             "manifold".to_string(),
             Box::new(CountingManifoldKernel {
-                inner: MockGeometryKernel::new(),
-                ingest_count: std::sync::Arc::clone(&ingest_count),
+                inner: ingest_inner,
                 execute_count: std::sync::Arc::clone(&union_count),
-                next_ingest_id: 1000,
             }),
         );
 
@@ -4429,7 +4410,7 @@ structure Assembly {
             .collect();
         assert!(errors.is_empty(), "realization 1 errors: {:?}", errors);
         let tess_after_1 = *tess_count.lock().unwrap();
-        let ingest_after_1 = *ingest_count.lock().unwrap();
+        let ingest_after_1 = ingest_count.lock().unwrap().len();
         assert_eq!(
             (tess_after_1, ingest_after_1, *union_count.lock().unwrap()),
             (2, 2, 1),
@@ -4521,7 +4502,7 @@ structure Assembly {
             "the anonymous re-realization must REUSE cached intermediates — no extra tessellate"
         );
         assert_eq!(
-            *ingest_count.lock().unwrap(),
+            ingest_count.lock().unwrap().len(),
             ingest_after_1,
             "the anonymous re-realization must REUSE cached intermediates — no extra ingest_mesh"
         );
@@ -4545,12 +4526,14 @@ structure Assembly {
 
         let mm_lit = |v: f64| CompiledExpr::literal(reify_test_support::mm(v), Type::length());
         let tess_count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
-        let ingest_count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+        let ingest_inner =
+            reify_test_support::mocks::MockGeometryKernel::new().with_mesh_ingest(1000);
+        let ingest_count = ingest_inner.ingested_handles_ref();
         let union_count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
         let counts = || {
             (
                 *tess_count.lock().unwrap(),
-                *ingest_count.lock().unwrap(),
+                ingest_count.lock().unwrap().len(),
                 *union_count.lock().unwrap(),
             )
         };
@@ -4566,10 +4549,8 @@ structure Assembly {
         kernels.insert(
             "manifold".to_string(),
             Box::new(CountingManifoldKernel {
-                inner: MockGeometryKernel::new(),
-                ingest_count: std::sync::Arc::clone(&ingest_count),
+                inner: ingest_inner,
                 execute_count: std::sync::Arc::clone(&union_count),
-                next_ingest_id: 1000,
             }),
         );
         let desc_occt = CapabilityDescriptor {
@@ -4788,7 +4769,7 @@ structure Assembly {
         assert_eq!(
             (
                 *tess_count.lock().unwrap(),
-                *ingest_count.lock().unwrap(),
+                ingest_count.lock().unwrap().len(),
                 *union_count.lock().unwrap(),
             ),
             (2, 2, 1),
@@ -4830,7 +4811,7 @@ structure Assembly {
              (otherwise this test is not exercising the cache-hit branch at all)"
         );
         assert_eq!(
-            *ingest_count.lock().unwrap(),
+            ingest_count.lock().unwrap().len(),
             2,
             "realization 2 must REUSE cached intermediates — no extra ingest_mesh \
              (otherwise this test is not exercising the cache-hit branch at all)"
@@ -4935,8 +4916,8 @@ structure Assembly {
     /// returns `[left, right]` for `Union` (engine_build.rs:1785), and the
     /// `'convert:` loop walks `parents` in that order, so the Tube converts
     /// first (→ ingest id 1000) and the Box second (→ ingest id 1001) —
-    /// mirroring the sibling cross-kernel conversion tests' `next_ingest_id:
-    /// 1000` convention.
+    /// mirroring the sibling cross-kernel conversion tests'
+    /// `with_mesh_ingest(1000)` convention.
     #[test]
     fn execute_realization_ops_convert_loop_skips_forward_for_parent_whose_seed_failed() {
         use reify_compiler::{BooleanOp, CompiledGeometryOp, GeomRef, PrimitiveKind};
@@ -5078,7 +5059,7 @@ structure Assembly {
         assert_eq!(
             (
                 *tess_count.lock().unwrap(),
-                *ingest_count.lock().unwrap(),
+                ingest_count.lock().unwrap().len(),
                 *union_count.lock().unwrap(),
             ),
             (2, 2, 1),
@@ -5191,6 +5172,29 @@ structure Assembly {
             ))
         }
 
+        fn reset(&mut self) {}
+
+        fn mesh_ingest(&mut self) -> Option<&mut dyn reify_ir::MeshIngest> {
+            Some(self)
+        }
+
+        reify_ir::no_kernel_capabilities!(
+            topology_extraction,
+            multi_body,
+            op_history,
+            voxelization,
+            shape_release,
+            voxel_surfacing,
+            volume_meshing,
+            brep_probe,
+            batch_query,
+            optioned_export,
+            topology_tessellation,
+            attribute_hook,
+        );
+    }
+
+    impl reify_ir::MeshIngest for FailingUnionManifoldKernel {
         fn ingest_mesh(
             &mut self,
             _mesh: &reify_ir::Mesh,
@@ -5201,9 +5205,12 @@ structure Assembly {
             Ok(reify_ir::GeometryHandle { id, repr: None })
         }
 
-        fn reset(&mut self) {}
-
-        reify_ir::no_kernel_capabilities!();
+        fn register_mesh_handle(
+            &mut self,
+            mesh: &reify_ir::Mesh,
+        ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
+            reify_ir::MeshIngest::ingest_mesh(self, mesh)
+        }
     }
 
     /// step-13 (RED): atomic intermediate-cache rollback. A Mesh-demanding
@@ -9457,10 +9464,8 @@ structure Assembly {
         kernels.insert(
             KernelId::OpenVdb.as_registry_name().to_string(),
             Box::new(CountingVoxelizerKernel {
-                inner: MockGeometryKernel::new(),
-                ingest_count: Arc::new(Mutex::new(0)),
+                inner: MockGeometryKernel::new().with_mesh_ingest(5000),
                 execute_count: Arc::new(Mutex::new(0)),
-                next_ingest_id: 5000,
             }),
         );
 

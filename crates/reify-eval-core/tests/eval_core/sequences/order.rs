@@ -1,32 +1,16 @@
-//! The order check (PRD 5.5 item 4): a fresh core asked for the paths a
-//! session answered, one path per request and in the reverse of the order
-//! the session first answered them, gives the same answers.
-
-use std::fmt::Debug;
-
-use reify_eval_core::{Answer, Core, Erased, Input, InputKey};
-
-use super::fresh::{Answered, FreshMismatch, Order, fresh_check};
-
-/// Asks `core`, fresh, for each of `answered` alone, latest first; how
-/// many answers it compared, or the first that differs.
-pub fn order_check<O: PartialEq + Debug + Clone>(
-    core: Core,
-    snapshots: &[Vec<(InputKey, Input)>],
-    answered: &[Answered<O>],
-    observe: impl Fn(Answer<Erased>) -> O,
-) -> Result<usize, FreshMismatch<O>> {
-    fresh_check(core, Order::Reverse, snapshots, answered, observe)
-}
+//! The order check (PRD 5.5 item 4) on toy kinds: a fresh core asked for
+//! the paths a session answered, one path per request and in the reverse
+//! of the order the session first answered them, gives the same answers.
+//! The check is the one offered to every crate that writes kinds
+//! (`reify_eval_kind_checks::order_check`, asking a `OnePerRequest`).
 
 mod tests {
     use reify_eval_core::{
         Answer, Binding, Budget, Builder, Core, Cx, Declaration, Demand, Erased, Input, InputKey,
         Kind, KindId, Outcome, Path, Produced, Ref, Root,
     };
+    use reify_eval_kind_checks::{Answered, At, FreshMismatch, OnePerRequest, order_check};
 
-    use super::super::fresh::{Answered, FreshMismatch};
-    use super::order_check;
     use crate::toy::{self, BoxShape, ToyKernel, Watch};
 
     /// A resource that counts the sections run on it.
@@ -95,8 +79,7 @@ mod tests {
             core.run();
             let events = core.take_events();
             answered.push(Answered {
-                snapshot: 0,
-                path: at(name),
+                at: At::new(0, at(name)),
                 seen: turns(toy::the_answer(&events, &request, &at(name))),
             });
             core.end(request);
@@ -109,13 +92,22 @@ mod tests {
             seen,
             [Answer::Final(Outcome::of(0)), Answer::Final(Outcome::of(1))]
         );
-        let found = order_check(turnstile_core(), &[inputs], &answered, turns);
-        let expected = FreshMismatch::Differs {
-            snapshot: 0,
-            path: at("b"),
-            session: Answer::Final(Outcome::of(1)),
-            fresh: Answer::Final(Outcome::of(0)),
-        };
+        let mut fresh = OnePerRequest::new(turnstile_core(), [inputs]);
+        let found = order_check(&answered, |at| fresh.ask(at).map(turns));
+        // Asked latest first, "b" is the fresh core's first turnstile and
+        // "a" its second.
+        let expected = vec![
+            FreshMismatch::Differs {
+                at: At::new(0, at("b")),
+                session: Answer::Final(Outcome::of(1)),
+                fresh: Answer::Final(Outcome::of(0)),
+            },
+            FreshMismatch::Differs {
+                at: At::new(0, at("a")),
+                session: Answer::Final(Outcome::of(0)),
+                fresh: Answer::Final(Outcome::of(1)),
+            },
+        ];
         assert_eq!(found, Err(expected));
     }
 
@@ -195,23 +187,22 @@ mod tests {
             core.run();
             let events = core.take_events();
             answered.push(Answered {
-                snapshot: 0,
                 seen: toy::the_answer(&events, &request, &at).downcast::<i64>(),
-                path: at,
+                at: At::new(0, at),
             });
             core.end(request);
         }
         core.drain();
 
-        let found = order_check(marking_core(), &[inputs], &answered, |answer| {
-            answer.downcast::<i64>()
+        let mut fresh = OnePerRequest::new(marking_core(), [inputs]);
+        let found = order_check(&answered, |at| {
+            fresh.ask(at).map(|answer| answer.downcast::<i64>())
         });
-        let expected = FreshMismatch::Differs {
-            snapshot: 0,
-            path: toy::below("R", &["e"]),
+        let expected = vec![FreshMismatch::Differs {
+            at: At::new(0, toy::below("R", &["e"])),
             session: Answer::Final(Outcome::of(1)),
             fresh: Answer::Final(Outcome::of(0)),
-        };
+        }];
         assert_eq!(found, Err(expected));
     }
 
@@ -224,12 +215,12 @@ mod tests {
             toy::named("y", 3_i64),
         ];
         let answered = [("c1", 2_i64), ("c2", 5)].map(|(name, sum)| Answered {
-            snapshot: 0,
-            path: at(name),
+            at: At::new(0, at(name)),
             seen: Answer::Final(Outcome::of(sum)),
         });
-        let found = order_check(toy::with_cell().build(), &[inputs], &answered, |answer| {
-            answer.downcast::<i64>()
+        let mut fresh = OnePerRequest::new(toy::with_cell().build(), [inputs]);
+        let found = order_check(&answered, |at| {
+            fresh.ask(at).map(|answer| answer.downcast::<i64>())
         });
         assert_eq!(found, Ok(2));
     }

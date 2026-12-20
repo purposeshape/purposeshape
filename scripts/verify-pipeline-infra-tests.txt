@@ -969,6 +969,9 @@ tests/infra/test_tree_sitter_abi_pin.py    tests/infra/test_tree_sitter_abi_pin.
 # Task 10264: a current src/ needs no tree-sitter CLI on PATH; generation still does.
 scripts/tree-sitter-generate.sh      tests/infra/test_tree_sitter_generate_without_cli.sh
 tests/infra/test_tree_sitter_generate_without_cli.py    tests/infra/test_tree_sitter_generate_without_cli.sh
+# S18 λ (#9109): the stub tree-sitter CLI both hermetic members of the generate script copy.
+tests/infra/fixtures/tree_sitter_stub_cli.sh    tests/infra/test_tree_sitter_generate_without_cli.sh
+tests/infra/fixtures/tree_sitter_stub_cli.sh    tests/infra/test_verify_semaphore_e2e.sh
 
 # Task 7139: the reify-audit binary-freshness guard library and the pre-done
 # hook wrapper that consumes it. NEITHER had a row here, so on the task role
@@ -1405,6 +1408,31 @@ scripts/reify_verify/attestation.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/attestation.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/testcounts.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/testcounts.py    tests/infra/test_verify_policy.sh
+# Task 12227: the gui vitest confirm record. Its package module takes the glob rows, as every
+# package module above; the recorder CLI the offline plan's gui step runs, and the member's own
+# .py, select the recorder member.
+scripts/reify_verify/vitestrecord.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/vitestrecord.py    tests/infra/test_verify_policy.sh
+scripts/reify_verify/vitestrecord.py    tests/infra/test_vitest_confirm_record.sh
+# Task 12226: the detect record --confirm-failed reads when no leg recorded an id; a package module, so it
+# takes the glob rows as every package module above.
+scripts/reify_verify/detectrecord.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/detectrecord.py    tests/infra/test_verify_policy.sh
+# Task 12226 amendment: the atomic record writer detectrecord and confirm share; a package module, so it
+# takes the glob rows as every package module above.
+scripts/reify_verify/atomicfile.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/atomicfile.py    tests/infra/test_verify_policy.sh
+scripts/vitest-confirm-record.py    tests/infra/test_vitest_confirm_record.sh
+tests/infra/test_vitest_confirm_record.py    tests/infra/test_vitest_confirm_record.sh
+# The offline lane's gui confirm member: its own .py and the stub-farm harness it drives select its wrapper.
+tests/infra/test_verify_offline_gui_confirm.py    tests/infra/test_verify_offline_gui_confirm.sh
+tests/infra/executor_harness.py    tests/infra/test_verify_offline_gui_confirm.sh
+# Task 12226: the confirm outcome member: its own .py and the stub-farm harness it drives select its wrapper.
+tests/infra/test_verify_confirm_outcome.py    tests/infra/test_verify_confirm_outcome.sh
+tests/infra/executor_harness.py    tests/infra/test_verify_confirm_outcome.sh
+# The event-line and entry builders both gui confirm members import select both wrappers.
+tests/infra/vitest_confirm_events.py    tests/infra/test_vitest_confirm_record.sh
+tests/infra/vitest_confirm_events.py    tests/infra/test_verify_offline_gui_confirm.sh
 # B5's semaphore half (test_verify_policy.py's TestSemaphoreExemption) pins the lib's role contract
 # and its explicit --admission-exempt override, so an edit to the lib selects the policy wrapper too.
 scripts/lib_test_semaphore.sh    tests/infra/test_verify_policy.sh
@@ -1450,6 +1478,9 @@ tests/infra/copy_list_preflight_lib.sh    tests/infra/test_verify_sandbox_invent
 tests/infra/copy_list_preflight_lib.sh    tests/infra/test_copy_list_preflight.sh
 # Task 9318: the pinning suite's _copy_resolver derives the resolver's Part B/C copy set from that lib's derive_source_closure.
 tests/infra/copy_list_preflight_lib.sh    tests/infra/test_host_global_unit_pinning.sh
+# S18 λ (#9109): both hermetic members of the generate script derive its copy set from derive_source_closure.
+tests/infra/copy_list_preflight_lib.sh    tests/infra/test_verify_semaphore_e2e.sh
+tests/infra/copy_list_preflight_lib.sh    tests/infra/test_tree_sitter_generate_without_cli.sh
 # It holds every sandbox inventory path to the guard's full gate, so the guard and its manifest select it.
 scripts/verify-pipeline-guard.sh     tests/infra/test_verify_sandbox_inventory.sh
 scripts/verify-pipeline-paths.txt    tests/infra/test_verify_sandbox_inventory.sh
@@ -1514,3 +1545,26 @@ scripts/reify_verify/childproc.py        tests/infra/test_harness_layout.sh
 scripts/redeploy-jobserver-unit.sh            tests/infra/test_redeploy_jobserver_unit.sh
 scripts/setup-dev.sh                          tests/infra/test_redeploy_jobserver_unit.sh
 tests/infra/test_redeploy_jobserver_unit.py   tests/infra/test_redeploy_jobserver_unit.sh
+# Task 11729: docs these members read on the real checkout. The narrow merge gate's docs command runs mapped rows, so an edit to one of these docs selects its reader instead of forcing the full gate (docs/notes/narrow-merge-gate.md).
+docs/architecture-audit/jcodemunch-serve-activation.md    tests/infra/test_jcodemunch_index_units.sh
+docs/prds/reify-audit-p1-jcodemunch-substrate.md          tests/infra/test_jcodemunch_index_units.sh
+docs/releases/v0.2-alpha.md                               tests/infra/test_migration_note_v0_2.sh
+docs/releases/v0.3-alpha.md                               tests/infra/test_migration_note_v0_3.sh
+# Task 11729: the narrow merge gate's policy census and plan pin (docs/notes/narrow-merge-gate.md).
+dark-factory-orchestrator.yaml                    tests/infra/test_narrow_merge_gate_policy.sh
+scripts/verify-pipeline-guard.sh                  tests/infra/test_narrow_merge_gate_policy.sh
+scripts/verify-pipeline-paths.txt                 tests/infra/test_narrow_merge_gate_policy.sh
+scripts/verify-pipeline-infra-tests.txt           tests/infra/test_narrow_merge_gate_policy.sh
+tests/infra/test_narrow_merge_gate_policy.py      tests/infra/test_narrow_merge_gate_policy.sh
+tests/infra/test_narrow_merge_gate_policy.sh      tests/infra/test_narrow_merge_gate_policy.sh
+tests/infra/test_verify_narrow_merge_gate.py      tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/test_verify_narrow_merge_gate.sh      tests/infra/test_verify_narrow_merge_gate.sh
+# Task 11729: the shared infra-map parser both narrow-merge-gate members import, and the clone harness
+# test_verify_narrow_merge_gate.py runs in (scope_record_harness.py imports the other three).
+tests/infra/infra_test_map.py           tests/infra/test_narrow_merge_gate_policy.sh
+tests/infra/infra_test_map.py           tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/scope_record_harness.py     tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/verify_scenarios.py         tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/tree_under_test.py          tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_narrow_merge_gate.sh
+tests/infra/verify_ledger_env.py        tests/infra/test_verify_narrow_merge_gate.sh

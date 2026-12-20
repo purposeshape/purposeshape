@@ -33,6 +33,9 @@ use reify_eval_core::{
     Outcome, Path, Ref, Request, RequestError, RequestId, Snapshot, SnapshotId, Space, Step,
     StepKey, Store,
 };
+use reify_eval_kind_checks::{
+    Answered, At, FreshMismatch, OnePerRequest, Order, fresh_check, order_check,
+};
 
 use super::answer_reads;
 use super::case::{Case, HostEvent, Then};
@@ -42,8 +45,8 @@ use super::dropped_shapes;
 use super::edited_trials;
 use super::expected::{Expect, Expected, Out};
 use super::flag_shapes;
-use super::fresh::{Answered, FreshMismatch, Order, fresh_check};
 use super::inherited_shapes::{self, Side, changed_keys, places_reached};
+use super::kernel_census;
 use super::limit_shapes;
 use super::mismatch::{Mismatch, SeenRederived};
 use super::nested_shapes;
@@ -370,7 +373,7 @@ struct Session {
     /// snapshots with equal inputs are one core snapshot, with one index.
     opened_on: BTreeMap<SnapshotId, u64>,
     /// The first final answer at each path of each snapshot, in order.
-    first: Vec<Answered<Seen>>,
+    first: Vec<Answered<At, Seen>>,
     answered: BTreeSet<(usize, Path)>,
     /// Every solve answer checked, in order.
     told_solves: Vec<ToldSolve>,
@@ -519,29 +522,17 @@ impl Session {
         released::after_the_event(at, self.world.record(), at_rest)
     }
 
-    /// Checks that the toy kernel holds a box for each stored result of
-    /// the toy shape kinds, in either mode, and no other: every generated
-    /// shape result holds one box of its own, and every generated kind
-    /// reads a shape only to measure it in a section, so after a drain the
-    /// two counts are equal.
+    /// Checks that the boxes alive in the session's world are exactly the
+    /// boxes the store's toy-shape values hold, in either mode: every
+    /// generated kind reads a shape only to measure it in a section, so
+    /// after a drain no box is held but by a stored result. A stored
+    /// failure or absent outcome holds no box (contract 5.5).
     fn kernel_census(&self, at: usize) -> Result<(), Mismatch> {
-        let mut stored = 0;
-        let _ = self.core.selected_store(|result| {
-            if [toy::Shape::ID, toy::NondetShape::ID].contains(&result.kind()) {
-                stored += 1;
-            }
-            false
-        });
-        let live = self.world.live_boxes();
-        if u64::try_from(live).expect("a count of boxes fits a u64") == stored {
-            Ok(())
-        } else {
-            Err(Mismatch::Kernel {
-                event: at,
-                live,
-                stored,
-            })
-        }
+        kernel_census::census(
+            at,
+            &kernel_census::boxes_stored(&self.core),
+            &kernel_census::boxes_live(&self.world),
+        )
     }
 
     /// After the fresh checks, whose cores are gone: drops every snapshot
@@ -677,7 +668,7 @@ impl Session {
         world: &toy::World,
     ) -> Result<(), Mismatch> {
         let (mut seeded_shapes, mut seeded_solves, mut seeded_warm) = (0_u64, 0_u64, 0_u64);
-        let (core, order) = match check {
+        let core = match check {
             FreshCheck::Selection => {
                 let selected = self.core.selected_store(|result| {
                     let kept = !result.deterministic();
@@ -686,24 +677,26 @@ impl Session {
                     seeded_warm += u64::from(kept && result.kind() == warm::Warm::ID);
                     kept
                 });
-                (
-                    make_core(selected, world, &toy::Faults::default()),
-                    Order::Session,
-                )
+                make_core(selected, world, &toy::Faults::default())
             }
             FreshCheck::Order => {
                 let warm_results = self.core.selected_store(|result| {
                     [warm::Warm::ID, warm::WarmSolve::ID].contains(&result.kind())
                 });
-                (
-                    make_core(warm_results, world, &toy::Faults::default()),
-                    Order::Reverse,
-                )
+                make_core(warm_results, world, &toy::Faults::default())
             }
         };
-        let snapshots: Vec<_> = self.models.iter().map(to_core).collect();
-        let compared = fresh_check(core, order, &snapshots, &self.first, Seen::of_answer)
-            .map_err(|mismatch| self.fresh_mismatch(check, mismatch))?;
+        let mut fresh = OnePerRequest::new(core, self.models.iter().map(to_core));
+        let ask = |at: &At| fresh.ask(at).map(Seen::of_answer);
+        let found = match check {
+            FreshCheck::Selection => fresh_check(&self.first, Order::AsAnswered, ask),
+            FreshCheck::Order => order_check(&self.first, ask),
+        };
+        let compared = found.map_err(|mismatches| {
+            let first = mismatches.into_iter().next();
+            self.fresh_mismatch(check, first.expect("a failed check found a mismatch"))
+        })?;
+        fresh.finish();
         let compared = u64::try_from(compared).expect("a count fits u64");
         match check {
             FreshCheck::Order => {
@@ -734,7 +727,7 @@ impl Session {
         let answered: Vec<(usize, ModelPath)> = self
             .first
             .iter()
-            .map(|first| (first.snapshot, self.model_path(&first.path)))
+            .map(|first| (first.at.snapshot, self.model_path(&first.at.path)))
             .collect();
         let downstream = answered.into_iter().filter(|(snapshot, path)| {
             let reference = self.reference(*snapshot);
@@ -748,11 +741,14 @@ impl Session {
 
     /// `mismatch`, found by `check`, at the model path the session
     /// demanded.
-    fn fresh_mismatch(&self, check: FreshCheck, mismatch: FreshMismatch<Seen>) -> Mismatch {
+    fn fresh_mismatch(
+        &self,
+        check: FreshCheck,
+        mismatch: FreshMismatch<At, Seen, Option<RequestError>>,
+    ) -> Mismatch {
         match mismatch {
             FreshMismatch::Differs {
-                snapshot,
-                path,
+                at: At { snapshot, path },
                 session,
                 fresh,
             } => {
@@ -774,9 +770,8 @@ impl Session {
                 }
             }
             FreshMismatch::Unanswered {
-                snapshot,
-                path,
-                ended,
+                at: At { snapshot, path },
+                why: ended,
             } => {
                 let path = self.model_path(&path);
                 match check {
@@ -1394,8 +1389,7 @@ impl Session {
         if first {
             self.reach.path_answered();
             self.first.push(Answered {
-                snapshot,
-                path,
+                at: At::new(snapshot, path),
                 seen: core,
             });
         }

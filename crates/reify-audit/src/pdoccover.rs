@@ -36,9 +36,12 @@
 //! ## Direction 1 — omission
 //!
 //! Census: the `*_NAMES` string-slice registries declared in PRODUCTION scope
-//! in [`REGISTRY_CENSUS_PATH`], `crates/reify-compiler/src/builtin_families.rs`
-//! (the PRD-pinned corpus, which moved there from `units.rs` with the builtin
-//! catalogue). Registries
+//! in the files of [`REGISTRY_CENSUS_PATHS`]: [`REGISTRY_CENSUS_PATH`],
+//! `crates/reify-compiler/src/builtin_families.rs` (the PRD-pinned corpus,
+//! which moved there from `units.rs` with the builtin catalogue), and
+//! [`GEOMETRY_NAMES_CENSUS_PATH`], `crates/reify-builtins/src/geometry_names.rs`
+//! (the geometry builtins' names, which moved there so the evaluator can read
+//! them). Registries
 //! inside a `#[cfg(test)]` module are test fixtures and are excluded — see
 //! [`extract_registries`]. Each name is compliant iff exactly one of:
 //!
@@ -65,8 +68,8 @@
 //! ## Finding categories
 //!
 //! All ride at [`Severity::High`] under the single [`Pattern::PDocCover`](crate::Pattern::PDocCover)
-//! variant, carried as a stable summary prefix (PTODO's `kind`-as-prefix
-//! convention, `lib.rs` §PTodo):
+//! variant, carried as a stable summary prefix (the kind's
+//! [`Kind::token`](crate::kind::Kind::token)):
 //!
 //! | Prefix | Meaning |
 //! |---|---|
@@ -146,7 +149,8 @@
 //! covered). A markdown-aware or macro-aware parser would go dark the first
 //! time someone reflowed a table or wrapped a registry in a macro, and would
 //! announce it as GREEN. So the scanners are built to have as little to break
-//! as possible, and two floor guards in `tests/pdoccover.rs` pin what remains:
+//! as possible, and two floor guards in this module's in-file tests pin what
+//! remains:
 //!
 //! | Guard | Defends |
 //! |---|---|
@@ -158,8 +162,8 @@
 //! relaxing the floor restores the exact silent-false-clean failure the guard
 //! exists to prevent.
 
-pub mod oracle;
-pub mod registry;
+mod oracle;
+mod registry;
 
 use crate::pdoccover_baseline::{BASELINE_PATH, BaselineRow, REGENERATE_COMMAND, parse_baseline};
 use crate::ratchet_ledger::{Ledger, committed_rows};
@@ -179,14 +183,27 @@ use std::fmt;
 
 /// The omission-census registry source (PRD-pinned): the compiler's builtin
 /// catalogue.
+///
+/// `pub` with its literal on one line because the verify pipeline's
+/// PDOCCOVER-DRIFT probes (`tests/infra/test_verify_scope.sh`,
+/// `tests/infra/reify_audit_inputs.py`) scrape `pub const` from this source.
 pub const REGISTRY_CENSUS_PATH: &str = "crates/reify-compiler/src/builtin_families.rs";
 
-/// The documentation chunk corpus directory prefix.
+/// The omission census's second registry source: the geometry builtins' names,
+/// which reify-builtins holds so that both the compiler and the evaluator can
+/// read them (`docs/prds/geometry-on-the-core.md` 5.1).
+pub const GEOMETRY_NAMES_CENSUS_PATH: &str = "crates/reify-builtins/src/geometry_names.rs";
+
+/// Every omission-census registry source, [`REGISTRY_CENSUS_PATH`] first.
+pub const REGISTRY_CENSUS_PATHS: [&str; 2] = [REGISTRY_CENSUS_PATH, GEOMETRY_NAMES_CENSUS_PATH];
+
+/// The documentation chunk corpus directory prefix. `pub` for the same
+/// PDOCCOVER-DRIFT scrape as [`REGISTRY_CENSUS_PATH`].
 pub const CHUNKS_PREFIX: &str = "crates/reify-mcp/src/tools/chunks/";
 
 /// `true` when `path` may carry evidence that a builtin name exists.
 ///
-/// Three roots, and the exclusions matter as much as the inclusions:
+/// Four roots, and the exclusions matter as much as the inclusions:
 /// - the chunks themselves are excluded, or every fabrication would vouch for
 ///   itself and the lane would report clean by construction;
 /// - `tests/` and fixtures are excluded because they routinely name things
@@ -197,6 +214,7 @@ fn in_oracle_scope(path: &str) -> bool {
     (path.starts_with("crates/reify-compiler/src/") && path.ends_with(".rs"))
         || (path.starts_with("crates/reify-compiler/stdlib/") && path.ends_with(".ri"))
         || (path.starts_with("crates/reify-stdlib/src/") && path.ends_with(".rs"))
+        || (path.starts_with("crates/reify-builtins/src/") && path.ends_with(".rs"))
 }
 
 // -----------------------------------------------------------------------
@@ -213,6 +231,9 @@ fn in_oracle_scope(path: &str) -> bool {
 #[derive(Debug, Clone)]
 struct CensusName {
     name: String,
+    /// The census file of the first registry that declares it — the file its
+    /// finding names.
+    path: &'static str,
     /// First registry that declares it — provenance for the finding text.
     const_name: String,
     /// 1-based line of that first declaration.
@@ -245,10 +266,10 @@ struct CensusName {
 /// oracle-side one in [`known_name_index`]: both use [`is_identifier_shaped`],
 /// but for opposite reasons — there to keep prose from vouching for a
 /// fabrication, here to keep an unsatisfiable entry out of the ratchet.
-fn census_names(registries: &[Registry]) -> Vec<CensusName> {
+fn census_names(registries: &[(&'static str, Registry)]) -> Vec<CensusName> {
     let mut by_name: std::collections::BTreeMap<String, CensusName> =
         std::collections::BTreeMap::new();
-    for reg in registries {
+    for (path, reg) in registries {
         for entry in &reg.entries {
             if !is_identifier_shaped(&entry.name) {
                 continue;
@@ -267,6 +288,7 @@ fn census_names(registries: &[Registry]) -> Vec<CensusName> {
                         entry.name.clone(),
                         CensusName {
                             name: entry.name.clone(),
+                            path,
                             const_name: reg.const_name.clone(),
                             line: entry.line,
                             allow: entry.allow.clone(),
@@ -289,10 +311,12 @@ struct Inputs {
     /// Sorted tracked-path list, retained for the fabrication lane's oracle
     /// read.
     tracked: Vec<String>,
-    /// `*_NAMES` registries from [`REGISTRY_CENSUS_PATH`]; empty when it is untracked or
-    /// unreadable — [`DegenerateInputs::EmptyCensus`], one finding rather
-    /// than nothing or everything.
-    registries: Vec<Registry>,
+    /// `*_NAMES` registries from the files of [`REGISTRY_CENSUS_PATHS`]
+    /// ([`REGISTRY_CENSUS_PATH`] and [`GEOMETRY_NAMES_CENSUS_PATH`]), each
+    /// beside the file it is declared in; empty when neither is tracked and
+    /// readable — [`DegenerateInputs::EmptyCensus`], one finding rather than
+    /// nothing or everything.
+    registries: Vec<(&'static str, Registry)>,
     /// Pre-read `(path, content)` for every tracked `chunks/*.md`, path-sorted.
     chunk_sources: Vec<(String, String)>,
 }
@@ -315,13 +339,16 @@ fn load_inputs(ctx: &AuditContext<'_>, tracked: &TrackedFiles) -> Inputs {
     let mut tracked: Vec<String> = tracked.paths().to_vec();
     tracked.sort();
 
-    let registries = if tracked.iter().any(|p| p == REGISTRY_CENSUS_PATH) {
-        ctx.read_relative(REGISTRY_CENSUS_PATH)
-            .map(|src| extract_registries(&src))
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let registries: Vec<(&'static str, Registry)> = REGISTRY_CENSUS_PATHS
+        .into_iter()
+        .filter(|census| tracked.iter().any(|p| p == census))
+        .filter_map(|census| ctx.read_relative(census).map(|src| (census, src)))
+        .flat_map(|(census, src)| {
+            extract_registries(&src)
+                .into_iter()
+                .map(move |reg| (census, reg))
+        })
+        .collect();
 
     let chunk_sources: Vec<(String, String)> = tracked
         .iter()
@@ -339,9 +366,9 @@ fn load_inputs(ctx: &AuditContext<'_>, tracked: &TrackedFiles) -> Inputs {
 /// Read the fabrication lane's existence-oracle corpus.
 ///
 /// Split out from [`load_inputs`] because it is by far the most expensive read
-/// PDOCCOVER does — every tracked `.rs` under `crates/reify-compiler/src/` and
-/// `crates/reify-stdlib/src/` plus the bundled `.ri` stdlib, ~8MB on the real
-/// tree — and the omission lane never touches it.
+/// PDOCCOVER does — every tracked `.rs` under `crates/reify-compiler/src/`,
+/// `crates/reify-stdlib/src/` and `crates/reify-builtins/src/` plus the bundled
+/// `.ri` stdlib, ~8MB on the real tree — and the omission lane never touches it.
 ///
 /// Reuses `inputs.tracked`, so the split costs no second walk of the listing's
 /// membership.
@@ -468,13 +495,13 @@ fn omission_findings(inputs: &Inputs) -> LaneResults {
     let mut out = LaneResults::default();
     for (c, disposition) in omission_dispositions(inputs) {
         let name = c.name.as_str();
-        let declared_at = format!("{} ({REGISTRY_CENSUS_PATH}:{})", c.const_name, c.line);
+        let declared_at = format!("{} ({}:{})", c.const_name, c.path, c.line);
         match disposition {
             Disposition::Clean | Disposition::Allowed => {}
             Disposition::AllowMissingReason => out.findings.push(keyed(
                 PdocCoverKind::AllowMissingReason,
                 name,
-                REGISTRY_CENSUS_PATH,
+                c.path,
                 format!(
                     "— `{ALLOW_TOKEN}` on {declared_at} has no reason body, so it \
                      grants no exemption; write `// {ALLOW_TOKEN} — <reason>` or \
@@ -484,7 +511,7 @@ fn omission_findings(inputs: &Inputs) -> LaneResults {
             Disposition::StaleAllow(reason) => out.findings.push(keyed(
                 PdocCoverKind::StaleAllowEntry,
                 name,
-                REGISTRY_CENSUS_PATH,
+                c.path,
                 format!(
                     "— {declared_at} is documented under {CHUNKS_PREFIX}, so its \
                      `{ALLOW_TOKEN} — {reason}` marker is obsolete; delete the marker",
@@ -496,7 +523,7 @@ fn omission_findings(inputs: &Inputs) -> LaneResults {
                     keyed(
                         PdocCoverKind::UndocumentedName,
                         name,
-                        REGISTRY_CENSUS_PATH,
+                        c.path,
                         format!(
                             "— declared in {declared_at}, mentioned in no chunk under \
                              {CHUNKS_PREFIX}; document it, or mark the entry line \
@@ -545,7 +572,7 @@ fn omission_findings(inputs: &Inputs) -> LaneResults {
 /// `translate(primitive(...))`, `solid.volume()`, or any name the chunk
 /// declares elsewhere), shrinking a category the gate hard-gates without anything
 /// going RED. `reasonless_marker_survives_every_mention_side_filter` in
-/// tests/pdoccover.rs pins one case per filter.
+/// tests/pdoccover_fabrication.rs pins one case per filter.
 ///
 /// ## One marker, one finding — and one wider subsumption set
 ///
@@ -687,8 +714,8 @@ fn fabrication_findings(ctx: &AuditContext<'_>, inputs: &Inputs) -> LaneResults 
 /// a non-empty census always seeds a non-empty oracle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DegenerateInputs {
-    /// No identifier-shaped registry name in a tracked, readable
-    /// [`REGISTRY_CENSUS_PATH`].
+    /// No identifier-shaped registry name in any tracked, readable file of
+    /// [`REGISTRY_CENSUS_PATHS`]; the finding names [`REGISTRY_CENSUS_PATH`].
     EmptyCensus,
     /// No tracked, readable chunk under [`CHUNKS_PREFIX`].
     NoChunks,
@@ -817,40 +844,45 @@ pub fn baseline_ledger(
 mod tests {
     use super::registry::RegistryEntry;
     use super::*;
+    use reify_test_support::workspace_root::workspace_root;
+    use std::path::PathBuf;
 
     /// A non-identifier registry token never reaches the census, so it can
     /// never become an `undocumented-name:` no chunk edit could satisfy.
     #[test]
     fn census_excludes_non_identifier_tokens() {
-        let regs = vec![Registry {
-            const_name: "UNIT_SYMBOL_NAMES".to_string(),
-            entries: vec![
-                RegistryEntry {
-                    name: "µm".to_string(),
-                    line: 1,
-                    allow: None,
-                    allow_missing_reason: false,
-                },
-                RegistryEntry {
-                    name: "m/s".to_string(),
-                    line: 2,
-                    allow: None,
-                    allow_missing_reason: false,
-                },
-                RegistryEntry {
-                    name: "unresolved unit: {}".to_string(),
-                    line: 3,
-                    allow: None,
-                    allow_missing_reason: false,
-                },
-                RegistryEntry {
-                    name: "extrude".to_string(),
-                    line: 4,
-                    allow: None,
-                    allow_missing_reason: false,
-                },
-            ],
-        }];
+        let regs = vec![(
+            REGISTRY_CENSUS_PATH,
+            Registry {
+                const_name: "UNIT_SYMBOL_NAMES".to_string(),
+                entries: vec![
+                    RegistryEntry {
+                        name: "µm".to_string(),
+                        line: 1,
+                        allow: None,
+                        allow_missing_reason: false,
+                    },
+                    RegistryEntry {
+                        name: "m/s".to_string(),
+                        line: 2,
+                        allow: None,
+                        allow_missing_reason: false,
+                    },
+                    RegistryEntry {
+                        name: "unresolved unit: {}".to_string(),
+                        line: 3,
+                        allow: None,
+                        allow_missing_reason: false,
+                    },
+                    RegistryEntry {
+                        name: "extrude".to_string(),
+                        line: 4,
+                        allow: None,
+                        allow_missing_reason: false,
+                    },
+                ],
+            },
+        )];
         let census = census_names(&regs);
         let got: Vec<&str> = census.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(
@@ -868,6 +900,7 @@ mod tests {
             "crates/reify-compiler/src/lower/affine.rs",
             "crates/reify-compiler/stdlib/dynamics.ri",
             "crates/reify-stdlib/src/lib.rs",
+            "crates/reify-builtins/src/geometry_names.rs",
         ] {
             assert!(
                 in_oracle_scope(path),
@@ -880,6 +913,7 @@ mod tests {
             "crates/reify-mcp/src/tools/chunks/stdlib.md",
             // Tests and fixtures name things that were never implemented.
             "crates/reify-compiler/tests/lowering.rs",
+            "crates/reify-builtins/tests/dag_invariant.rs",
             "crates/reify-cli/tests/fixtures/affine_algebra.ri",
             "docs/prds/v0_6/doc-chunk-truth-enforcement.md",
         ] {
@@ -888,5 +922,462 @@ mod tests {
                 "{path:?} must NOT be existence evidence"
             );
         }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────────
+    // step-3: brittle-parse floor guard — REGISTRY scan path
+    // ─────────────────────────────────────────────────────────────────────────────
+
+    /// The eight `*_NAMES` registries the PRD names as the omission census corpus.
+    ///
+    /// A **floor**, not an exact set: fifteen are discovered on main today and
+    /// more may be added. What this guard defends is that a census-source refactor
+    /// cannot make `extract_registries` silently stop finding them — which would
+    /// leave PDOCCOVER passing clean on an empty census, the worst possible
+    /// failure mode for a coverage detector.
+    ///
+    /// The PRD's line numbers (`:21`, `:102`, …) are provenance against main
+    /// `92551d18d6`, NOT assertions — nothing here pins a line.
+    const PRD_NAMED_REGISTRIES: &[&str] = &[
+        "GEOMETRY_FUNCTION_NAMES",
+        "GEOMETRY_QUERY_HELPER_NAMES",
+        "GEOMETRY_KINEMATIC_QUERY_NAMES",
+        "GEOMETRY_TOPOLOGY_SELECTOR_NAMES",
+        "AFFINE_MAP_CONSTRUCTOR_NAMES",
+        "TOLERANCING_MARKER_NAMES",
+        "GEOMETRY_QUERY_NAMES",
+        "DYNAMICS_QUERY_NAMES",
+    ];
+
+    /// Registries whose chunk coverage PDOCCOVER is the named owner of, so the
+    /// census must keep extracting them (docs/notes/angle-crossing-doctrine-placement-2026-08-19.md §4).
+    const COVERAGE_OWNED_REGISTRIES: &[&str] = &["FIELD_OP_NAMES"];
+
+    /// Conservative floor on the total distinct name census, set well below the
+    /// count on main (151 distinct at the time of writing; the PRD cites ~133 for
+    /// its 8-registry subset) so ordinary additions and removals never flip this
+    /// RED — only a parse regression that collapses the census does.
+    const REGISTRY_NAME_FLOOR: usize = 60;
+
+    /// `*_NAMES` declarations in the real census source that `extract_registries`
+    /// legitimately does not model, each with the reason it is excluded.
+    ///
+    /// EMPTY today: all 12 production registries are plain `pub const X_NAMES:
+    /// &[&str]`, and the three `#[cfg(test)]` fixtures are outside the code view.
+    /// An entry belongs here only when a human has classified the declaration as
+    /// something other than a builtin-name registry (a tuple slice, an alias of
+    /// another registry whose names are already censused). Adding an entry to
+    /// silence a shape the grammar SHOULD read is the false-clean move assertion
+    /// (v) exists to make impossible — widen `registry_header` instead.
+    const KNOWN_UNDISCOVERED_REGISTRY_IDENTS: &[&str] = &[];
+
+    /// `extract_registries` over every REAL census source (`REGISTRY_CENSUS_PATHS`),
+    /// each of which must be readable and yield a registry, must (i) find every
+    /// PRD-named registry, (ii) find a non-empty entry list for every registry it
+    /// discovers, (iii) clear a conservative distinct-name floor, (iv) yield only
+    /// identifier-shaped names, and (v) leave no declaration-shaped `*_NAMES`
+    /// ident undiscovered and unclassified. (ii), (iv) and (v) hold per file;
+    /// (i), (i') and (iii) over the union, since a registry may move between
+    /// census files.
+    ///
+    /// Purpose: a census-source refactor (a new declaration shape, a re-indent, a
+    /// macro, an attribute) that breaks extraction fails RED here rather than
+    /// yielding a silently false-clean coverage result.
+    ///
+    /// (i)–(iv) all defend registries that ARE discovered; only (v) defends
+    /// against a registry that is never discovered at all — which is invisible to
+    /// the others, since a missing registry makes nothing empty and nothing
+    /// malformed, it just shrinks the census.
+    #[test]
+    fn registry_extraction_floor_guard_against_real_census_source() {
+        // Every census file, read and checked on its own: (ii), (iv), (v).
+        let mut regs: Vec<Registry> = Vec::new();
+        for rel in REGISTRY_CENSUS_PATHS {
+            let census_path = workspace_root().join(rel);
+            let src = std::fs::read_to_string(&census_path).unwrap_or_else(|e| {
+                panic!(
+                    "the real census source {rel} must be readable at {}; got: {e}. \
+                     (If this file moved, the PDOCCOVER omission census moved with it \
+                     and pdoccover::REGISTRY_CENSUS_PATHS needs updating.)",
+                    census_path.display()
+                )
+            });
+            let file_regs = extract_registries(&src);
+            assert!(
+                !file_regs.is_empty(),
+                "no `*_NAMES` registry was parsed out of the census source {rel}, so \
+                 every name it declares has left the omission census. Fix the parse \
+                 (or the census path list); do not relax this."
+            );
+            let found: Vec<&str> = file_regs.iter().map(|r| r.const_name.as_str()).collect();
+
+            // (ii) No discovered registry may be empty — an empty entry list is the
+            // signature of a header that matched but whose body did not parse.
+            let empty: Vec<&str> = file_regs
+                .iter()
+                .filter(|r| r.entries.is_empty())
+                .map(|r| r.const_name.as_str())
+                .collect();
+            assert!(
+                empty.is_empty(),
+                "these registries of {rel} were discovered but parsed to ZERO entries: \
+                 {empty:?}. The header matched but the body did not — extraction is broken."
+            );
+
+            // (iv) Every extracted name must be identifier-shaped. A stray
+            // non-identifier token means a type annotation, doc string, attribute or
+            // comment leaked into the census — it would surface as an undocumented
+            // "name" that no chunk edit could ever satisfy.
+            let malformed: Vec<&str> = file_regs
+                .iter()
+                .flat_map(|r| r.entries.iter())
+                .map(|e| e.name.as_str())
+                .filter(|n| {
+                    n.is_empty() || !n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                })
+                .collect();
+            assert!(
+                malformed.is_empty(),
+                "these names extracted from {rel} are not identifier-shaped: {malformed:?}. \
+                 A non-entry token (type annotation, doc string, attribute, comment) \
+                 leaked into the census and would be reported as an undocumented name."
+            );
+
+            // (v) Completeness: every declaration-shaped `*_NAMES` ident in production
+            // scope is either discovered or explicitly classified. Without this, a
+            // registry written in a shape `registry_header` does not model — a
+            // `static`, an unusual element type, anything future — leaves the census
+            // silently and PDOCCOVER reports clean on every name in it forever.
+            let declared = registry::declared_registry_idents(&src);
+            // Non-vacuity FIRST: a cross-check that scanned nothing would otherwise
+            // report nothing missing and pass silently — the same shape of
+            // false-clean it exists to catch.
+            let unseen: Vec<&str> = found
+                .iter()
+                .copied()
+                .filter(|f| !declared.iter().any(|d| d == f))
+                .collect();
+            assert!(
+                unseen.is_empty(),
+                "the completeness oracle did not see {} registr{} of {rel} that \
+                 `extract_registries` DID discover: {unseen:?}. \
+                 `declared_registry_idents` has gone blind, so assertion (v) below \
+                 would pass vacuously.",
+                unseen.len(),
+                if unseen.len() == 1 { "y" } else { "ies" },
+            );
+
+            let undiscovered: Vec<String> = declared
+                .into_iter()
+                .filter(|ident| !found.contains(&ident.as_str()))
+                .filter(|ident| !KNOWN_UNDISCOVERED_REGISTRY_IDENTS.contains(&ident.as_str()))
+                .collect();
+            assert!(
+                undiscovered.is_empty(),
+                "these `*_NAMES` declarations in the real census source {rel} were NOT \
+                 discovered as registries: {undiscovered:?}. Every name in them has \
+                 silently left the omission census. Either widen `registry_header` to \
+                 read the shape (the usual answer), or — if a human has classified the \
+                 declaration as something other than a builtin-name registry — record it \
+                 in KNOWN_UNDISCOVERED_REGISTRY_IDENTS with the reason."
+            );
+
+            regs.extend(file_regs);
+        }
+
+        // The census as a whole: (i), (i'), (iii).
+        let found: Vec<&str> = regs.iter().map(|r| r.const_name.as_str()).collect();
+
+        // (i) Every PRD-named registry is present — a FLOOR, extras are fine.
+        let missing: Vec<&str> = PRD_NAMED_REGISTRIES
+            .iter()
+            .copied()
+            .filter(|want| !found.contains(want))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "extract_registries missed {} PRD-named registr{} in the real census \
+             sources {REGISTRY_CENSUS_PATHS:?}: {:?}. Found {} registr{}: {:?}. A \
+             declaration-shape change in a census source broke extraction — fix the \
+             parser, do NOT relax this floor.",
+            missing.len(),
+            if missing.len() == 1 { "y" } else { "ies" },
+            missing,
+            found.len(),
+            if found.len() == 1 { "y" } else { "ies" },
+            found,
+        );
+
+        // (i') A coverage-owned registry that vanished from the census would drop
+        // its names' chunk coverage silently, not RED.
+        for owned in COVERAGE_OWNED_REGISTRIES {
+            assert!(
+                regs.iter()
+                    .any(|r| r.const_name == *owned && !r.entries.is_empty()),
+                "coverage-owned registry {owned} is no longer extracted (with entries) \
+                 from the real census sources, so PDOCCOVER silently stopped checking its \
+                 names against the chunks. Found: {found:?}"
+            );
+        }
+
+        // (iii) Distinct-name census clears a conservative floor.
+        let distinct: std::collections::BTreeSet<&str> = regs
+            .iter()
+            .flat_map(|r| r.entries.iter())
+            .map(|e| e.name.as_str())
+            .collect();
+        assert!(
+            distinct.len() >= REGISTRY_NAME_FLOOR,
+            "distinct registry-name census is {}, below the conservative floor of \
+             {REGISTRY_NAME_FLOOR}. Extraction has regressed. Registries found: \
+             {found:?}",
+            distinct.len(),
+        );
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────────
+    // step-17: brittle-parse floor guard — CHUNK scan path
+    // ─────────────────────────────────────────────────────────────────────────────
+
+    /// Call-shaped names whose presence in the chunk corpus is structural to the
+    /// language reference rather than incidental to any one task's content edits.
+    ///
+    /// Chosen deliberately: `union` (boolean CSG), `extrude` and `fillet` are core
+    /// modelling verbs — a language reference that documented none of them would
+    /// not be a language reference. Nothing here names `offset_surface` or any
+    /// other name a concurrent chunk edit (#5434, #5347, #5389) is touching, so a
+    /// sibling merge can never flip this guard RED.
+    const CHUNK_MENTION_ANCHORS: &[&str] = &["union", "extrude", "fillet"];
+
+    /// Conservative floor on the distinct call-shaped census over the real chunk
+    /// corpus. 93 distinct names, drawn from 12 of the 17 chunk files, are
+    /// extracted at HEAD=4fdfd18513 — an ancestor of this commit, so the run is
+    /// reproducible from branch history. That is a DATED MEASUREMENT, not an
+    /// invariant, and nothing asserts it: the count moves whenever chunk content
+    /// or mention-side precision changes, so cite a commit that is actually on
+    /// this branch whenever it is re-taken, or state no number at all. The floor
+    /// sits far below it, so ordinary chunk edits — including whole-file rewrites
+    /// of the smaller chunks — never flip this RED. Only an extraction regression
+    /// that collapses the census does.
+    const CHUNK_MENTION_FLOOR: usize = 30;
+
+    /// The census must span more than one chunk file. A single-file census is the
+    /// signature of an extractor that only survives one file's formatting.
+    const CHUNK_MENTION_FILE_FLOOR: usize = 3;
+
+    /// `chunk_call_mentions` over the REAL `crates/reify-mcp/src/tools/chunks/*.md`
+    /// must (i) clear a conservative distinct-name floor, (ii) draw those names
+    /// from several distinct chunk files, (iii) contain the structural anchors, and
+    /// (iv) report only identifier-shaped names at in-range 1-based line numbers.
+    ///
+    /// Purpose — the fabrication half of task requirement 3. The fabrication lane
+    /// reports a name only when it IS mentioned in a chunk, so an extractor that
+    /// goes blind reports *clean*: a heading, fence, table or list reformat that
+    /// broke extraction would look exactly like a chunk corpus with no
+    /// fabrications left. This guard converts that silent false-clean into a RED
+    /// test. Freeze no exact count here — a count assertion would be flipped by
+    /// every ordinary chunk edit and would be relaxed away within a week.
+    #[test]
+    fn chunk_call_mention_floor_guard_against_real_chunks() {
+        let dir = workspace_root().join(CHUNKS_PREFIX);
+        let read = std::fs::read_dir(&dir).unwrap_or_else(|e| {
+            panic!(
+                "the real chunk corpus must be readable at {}; got: {e}. \
+                 (If the chunks moved, PDOCCOVER's fabrication census moved with \
+                 them and pdoccover::CHUNKS_PREFIX needs updating.)",
+                dir.display()
+            )
+        });
+        let mut chunk_files: Vec<PathBuf> = read
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "md"))
+            .collect();
+        chunk_files.sort();
+        assert!(
+            !chunk_files.is_empty(),
+            "no `*.md` chunk files under {} — the fabrication lane has no corpus \
+             to scan and would report clean unconditionally.",
+            dir.display()
+        );
+
+        // name -> the chunk file names that mention it.
+        let mut census: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+            std::collections::BTreeMap::new();
+        let mut bad_lines: Vec<String> = Vec::new();
+        let mut malformed: Vec<String> = Vec::new();
+
+        for path in &chunk_files {
+            let content = std::fs::read_to_string(path)
+                .unwrap_or_else(|e| panic!("chunk {} must be readable; got: {e}", path.display()));
+            let total_lines = content.lines().count();
+            let file = path
+                .file_name()
+                .expect("chunk path has a file name")
+                .to_string_lossy()
+                .to_string();
+            for (name, line) in chunk_call_mentions(&content) {
+                if line == 0 || line > total_lines {
+                    bad_lines.push(format!("{file}:{line} (file has {total_lines} lines)"));
+                }
+                if name.is_empty()
+                    || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    || name.as_bytes()[0].is_ascii_digit()
+                {
+                    malformed.push(format!("{file}:{line} {name:?}"));
+                }
+                census.entry(name).or_default().insert(file.clone());
+            }
+        }
+
+        let files_with_mentions: std::collections::BTreeSet<&String> =
+            census.values().flatten().collect();
+
+        // (iii) computed first so every failure message below can name it.
+        let missing: Vec<&str> = CHUNK_MENTION_ANCHORS
+            .iter()
+            .copied()
+            .filter(|a| !census.contains_key(*a))
+            .collect();
+
+        // (i) Distinct census clears the floor.
+        assert!(
+            census.len() >= CHUNK_MENTION_FLOOR,
+            "distinct call-shaped chunk-mention census is {} over {} chunk file(s), \
+             below the conservative floor of {CHUNK_MENTION_FLOOR}; missing \
+             anchors: {missing:?}. Chunk extraction has regressed — a reformat \
+             (headings, fences, tables, bold-prefixed lists) broke \
+             `chunk_call_mentions`. A blind extractor makes the fabrication lane \
+             report CLEAN, so fix the extractor; do NOT relax this floor.",
+            census.len(),
+            chunk_files.len(),
+        );
+
+        // (ii) Mentions come from several files, not just the one whose shape the
+        // extractor happens to survive.
+        assert!(
+            files_with_mentions.len() >= CHUNK_MENTION_FILE_FLOOR,
+            "call-shaped mentions were found in only {} chunk file(s) \
+             ({files_with_mentions:?}) out of {}; census size {}, missing anchors \
+             {missing:?}. Extraction survives one file's formatting and not the \
+             rest — that is a partial blind spot in the fabrication lane.",
+            files_with_mentions.len(),
+            chunk_files.len(),
+            census.len(),
+        );
+
+        // (iii) Structural anchors present.
+        assert!(
+            missing.is_empty(),
+            "the chunk-mention census is missing {} structural anchor(s): \
+             {missing:?}. Observed census size {} across {} chunk file(s). These \
+             are core modelling verbs the language reference cannot plausibly have \
+             dropped, so their absence means `chunk_call_mentions` stopped seeing \
+             the shape they are written in.",
+            missing.len(),
+            census.len(),
+            files_with_mentions.len(),
+        );
+
+        // (iv) Well-formed output: 1-based in-range lines, identifier-shaped names.
+        assert!(
+            bad_lines.is_empty(),
+            "these mentions carry out-of-range line numbers: {bad_lines:?}. \
+             Findings would cite lines that do not exist."
+        );
+        assert!(
+            malformed.is_empty(),
+            "these extracted 'names' are not identifier-shaped: {malformed:?}. \
+             A non-call token leaked into the census and would be reported as a \
+             fabricated name no chunk edit could ever satisfy."
+        );
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────────
+    // #5647 step-3(d): keyword-vs-builtin collision guard
+    // ─────────────────────────────────────────────────────────────────────────────
+
+    /// `math_signatures.rs`: the other half of the registered-builtin population,
+    /// NOT in the omission census at all. `clamp`, `lerp` and `dot` are real,
+    /// documented builtins declared only there (`pdoccover::oracle` module
+    /// header, "The existence oracle is deliberately asymmetric"), so a keyword
+    /// colliding with one of them would be invisible to a census-source-only
+    /// guard.
+    const MATH_SIGNATURES_PATH: &str = "crates/reify-compiler/src/math_signatures.rs";
+
+    /// Every `*_NAMES` registry file this guard reads: every file of
+    /// [`REGISTRY_CENSUS_PATHS`] (the omission census's own sources), read off
+    /// that one home so a census file added there joins this guard unasked, plus
+    /// [`MATH_SIGNATURES_PATH`]. Not the fabrication lane's full oracle — see the
+    /// guard's doc comment for why that is deliberate.
+    fn registry_census_sources() -> Vec<&'static str> {
+        REGISTRY_CENSUS_PATHS
+            .iter()
+            .copied()
+            .chain([MATH_SIGNATURES_PATH])
+            .collect()
+    }
+
+    /// No [`reify_syntax::KEYWORDS`] word may intersect the registered-builtin
+    /// census drawn from [`registry_census_sources`]. A token that is BOTH a
+    /// keyword and a registered builtin name would be silently dropped from every
+    /// chunk claim by `chunk_call_mentions`'s keyword filter, blinding the
+    /// fabrication lane to that builtin — a false negative with no bound, which is
+    /// exactly the risk of widening the mention-side filter from
+    /// `RI_DECL_KEYWORDS` to the full keyword table. Measured empty today (47
+    /// keywords against both files' `*_NAMES` registries). If this ever fails,
+    /// resolve the collision in `reify_syntax::KEYWORDS` or the registry — do NOT
+    /// delete this guard.
+    ///
+    /// ## Scope: the `*_NAMES` registries, deliberately NOT the whole oracle
+    ///
+    /// This is a REGISTRY census, not `known_name_index` over
+    /// `load_oracle_sources`. Widening it to the latter was measured and rejected:
+    /// the oracle deliberately harvests every identifier-shaped quoted literal
+    /// under `crates/reify-compiler/src/**` and `crates/reify-stdlib/src/**`, so
+    /// keyword STRINGS in the parser's own tables register as "builtins" and the
+    /// guard reports ~29 spurious collisions — noise that would get the guard
+    /// deleted rather than a keyword removed. The `*_NAMES` registries are the
+    /// population where a collision is genuinely actionable, so they are what this
+    /// guard covers; a builtin declared outside them is out of its reach and is
+    /// covered instead by `keyword_filter_excludes_the_spec_carve_outs` on the
+    /// spec-facing side.
+    #[test]
+    fn keyword_table_never_collides_with_the_real_registry_census() {
+        let sources = registry_census_sources();
+        let mut census: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for rel in &sources {
+            let path = workspace_root().join(rel);
+            let src = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+                panic!(
+                    "the real {rel} must be readable at {}; got: {e}. (If it moved, \
+                     the registered-builtin population moved with it and this \
+                     guard's source list needs updating — do not just drop the \
+                     file from the list.)",
+                    path.display()
+                )
+            });
+            let regs = extract_registries(&src);
+            assert!(
+                !regs.is_empty(),
+                "no `*_NAMES` registry was parsed out of {rel}. This guard would \
+                 then pass vacuously for that file, so a keyword/builtin collision \
+                 in it would go unnoticed. Fix the parse; do not relax this."
+            );
+            census.extend(regs.iter().flat_map(|r| r.entries.iter()).map(|e| e.name.clone()));
+        }
+
+        let collisions: Vec<&str> = reify_syntax::KEYWORDS
+            .iter()
+            .map(|k| k.word)
+            .filter(|kw| census.contains(*kw))
+            .collect();
+        assert!(
+            collisions.is_empty(),
+            "{collisions:?} are registered builtin names in the real \
+             {sources:?} census: a KEYWORDS word that is also a \
+             registered builtin blinds the fabrication lane; resolve the collision \
+             in reify_syntax::KEYWORDS or the registry — do NOT delete this guard."
+        );
     }
 }

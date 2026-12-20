@@ -3,6 +3,7 @@
 use super::display_number::{
     dimension_unit_label, format_display_number, format_display_number_rel,
 };
+use super::geometry_description::GeometryDescription;
 use super::value_type::{Value, normalize_range_flags, user_fields};
 
 /// ` { name: value, … }` for an enum payload in stored order, or "" for a unit variant.
@@ -221,6 +222,7 @@ impl Value {
             }
             Value::Selector(sv) => format!("Selector({})", sv.kind),
             Value::Feature(fid) => format!("Feature({fid})"), // task 4808 / P1 γ
+            Value::Geometry(description) => geometry_summary(description),
             Value::Undef => "(undefined)".to_string(),
         }
     }
@@ -387,6 +389,7 @@ impl Value {
             }
             Value::Selector(sv) => format!("Selector({})", sv.kind),
             Value::Feature(fid) => format!("Feature({fid})"), // task 4808 / P1 γ
+            Value::Geometry(description) => geometry_summary(description),
             Value::Undef => "undefined".to_string(),
         }
     }
@@ -833,8 +836,20 @@ impl std::fmt::Display for Value {
                 write!(f, "Selector({}:{:032x})", sv.kind, sv.content_hash().0)
             }
             Value::Feature(fid) => write!(f, "Feature({fid})"), // task 4808 / P1 γ
+            // The description's printed tree.
+            Value::Geometry(description) => write!(f, "{description}"),
             Value::Undef => write!(f, "undef"),
         }
+    }
+}
+
+/// The short text hover and the GUI show for a geometry description: the
+/// root operation, and for a selection its kind (`Geometry(box)`,
+/// `Geometry(FaceSelector: union)`).
+fn geometry_summary(description: &GeometryDescription) -> String {
+    match description.selector_kind() {
+        None => format!("Geometry({})", description.root_name()),
+        Some(kind) => format!("Geometry({kind}: {})", description.root_name()),
     }
 }
 

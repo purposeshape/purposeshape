@@ -8,6 +8,8 @@ mod core_counts;
 mod core_report;
 mod demand;
 mod load;
+#[cfg(test)]
+mod offered_checks;
 mod per_kind;
 #[cfg(test)]
 mod scenario_g2;
@@ -16,23 +18,33 @@ mod scenario_g3;
 mod stored_results;
 
 use reify_core::{DefinitionName, InstancePath};
-use reify_eval_core::Snapshot;
+use reify_eval_core::{Input, InputKey, Path, Snapshot};
 use reify_eval_source::DefinitionList;
 
 pub use answer::{
-    AnswerFailure, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, GroupCounts, HostAnswer,
-    KeyedChildAnswer, ObjectiveAnswer, OutsideReadsAnswer, ProblemAnswer, SummaryAnswer, Totals,
+    AnswerFailure, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, DecisionAnswer, GapAnswer,
+    GroupAnswer, GroupCounts, HostAnswer, ImpliedState, InnerReasonAnswer, KeyedChildAnswer,
+    LoopReportAnswer, MeasureAnswer, ObjectiveAnswer, OutsideReadsAnswer, PlanningAnswer,
+    ProblemAnswer, ReasonAnswer, ReportAnswer, SolveAnswer, SummaryAnswer, TermAnswer, Totals,
     UnknownAnswer, VerdictAnswer,
 };
 pub use body_runs::BodyRuns;
+pub use core_calls::Registration;
 pub use core_counts::CoreCounts;
 pub use core_report::CoreReport;
 pub use demand::DemandError;
 pub use stored_results::StoredResults;
 
+use crate::cause_follow::{Following, Got, Next, ReadAs, Wanted};
+use crate::cell_result::CellResult;
+use crate::constraint_name::PlaceName;
+use crate::core_seam::Read;
+use crate::measured::Measured;
 use crate::member_kinds::MemberKinds;
+use crate::step_map;
 #[cfg(any(test, feature = "test-solver"))]
 use crate::test_solver::TestCandidates;
+use crate::verdict::Verdict;
 use core_calls::OnCore;
 
 pub struct Host {
@@ -46,8 +58,37 @@ pub struct Loaded {
     /// What `snapshot` was made of, which an edit of it is compared with.
     inputs: load::Inputs,
     /// The inputs it was loaded with beside its program's, which an edit
-    /// keeps: the test solver's candidates, where it was loaded with them.
+    /// keeps ([`SnapshotInputs`]).
     extra: load::Inputs,
+}
+
+/// Inputs a program is loaded with beside its own: a solve's candidates or
+/// settings, say, which a kind registered from outside this crate reads
+/// through a `Binding::Input` of a declaration it builds (PRD
+/// solve-on-the-core 5.1).
+// G-allow: the host's interface; reify-eval-solve's bodies read such inputs (#11840), and the corpus runner loads them
+#[derive(Debug, Clone, Default)]
+pub struct SnapshotInputs {
+    inputs: load::Inputs,
+}
+
+impl SnapshotInputs {
+    /// None.
+    // G-allow: the host's interface; reify-eval-solve's bodies read such inputs (#11840), and the corpus runner loads them
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// These inputs with `key` set to `input`.
+    ///
+    /// # Panics
+    ///
+    /// If `key` is already set, naming it.
+    // G-allow: the host's interface; reify-eval-solve's bodies read such inputs (#11840), and the corpus runner loads them
+    pub fn with(mut self, key: InputKey, input: Input) -> Self {
+        load::insert_once(&mut self.inputs, key, input);
+        self
+    }
 }
 
 /// The limits a program is loaded under. By default nothing is bounded.
@@ -91,6 +132,24 @@ impl Host {
         }
     }
 
+    /// A host in plain mode whose core also evaluates the kinds, and holds
+    /// the resources, of `registration`.
+    // G-allow: reify-eval-solve's kinds are registered through it (#11840)
+    pub fn with_registration(registration: Registration) -> Self {
+        Self {
+            on_core: OnCore::with_registration(registration),
+        }
+    }
+
+    /// A host in the debug mode `debugging` sets, whose core also evaluates
+    /// the kinds, and holds the resources, of `registration`.
+    // G-allow: the corpus runner builds its hosts with reify-eval-solve's kinds (#11840), each in the debug mode
+    pub fn debugging_with(registration: Registration) -> Self {
+        Self {
+            on_core: OnCore::debugging_with(registration),
+        }
+    }
+
     /// A host in the debug mode `debugging` sets, whose core also evaluates
     /// the test solver of decision D8, which a table of member kinds filled
     /// `with_test_solver` names.
@@ -122,6 +181,30 @@ impl Host {
         )
     }
 
+    /// The program `load` loads, with `inputs` beside its own, which an
+    /// edit keeps.
+    ///
+    /// # Panics
+    ///
+    /// If a key of `inputs` is one the program sets, naming it.
+    // G-allow: the host's interface; reify-eval-solve's bodies read such inputs (#11840), and the corpus runner loads them
+    pub fn load_with_inputs(
+        &mut self,
+        definitions: &DefinitionList,
+        member_kinds: &MemberKinds,
+        roots: &[DefinitionName],
+        settings: &Settings,
+        inputs: &SnapshotInputs,
+    ) -> Loaded {
+        self.loaded(
+            definitions,
+            member_kinds,
+            roots,
+            settings,
+            inputs.inputs.clone(),
+        )
+    }
+
     /// The program `load` loads, with `candidates` for the test solver
     /// to try.
     // G-allow: the corpus runner loads its entries with their candidates (decision D8)
@@ -134,12 +217,13 @@ impl Host {
         settings: &Settings,
         candidates: &TestCandidates,
     ) -> Loaded {
-        self.loaded(
+        let (key, input) = candidates.input();
+        self.load_with_inputs(
             definitions,
             member_kinds,
             roots,
             settings,
-            load::Inputs::from([candidates.input()]),
+            &SnapshotInputs::new().with(key, input),
         )
     }
 
@@ -188,6 +272,23 @@ impl Host {
         self.on_core.take_reports()
     }
 
+    /// The value of type `T` at `path` of the program `loaded`, taken from
+    /// its final answer; none where that is no such value.
+    ///
+    /// # Panics
+    ///
+    /// If `path` cannot be asked.
+    #[cfg(test)]
+    pub(crate) fn value_at<T: reify_eval_core::Value>(
+        &mut self,
+        loaded: &Loaded,
+        path: &InstancePath,
+    ) -> Option<std::sync::Arc<T>> {
+        let at = demand::core_path(path)
+            .unwrap_or_else(|refused| panic!("{path:?} can be asked: {refused:?}"));
+        self.on_core.value_at(&loaded.snapshot, at)
+    }
+
     /// The answer at `path` of the program `loaded`.
     // G-allow: the host's interface; its production caller is the session layer (#10551), and the corpus runner exercises it until then
     pub fn answer(
@@ -197,6 +298,127 @@ impl Host {
     ) -> Result<HostAnswer, DemandError> {
         let at = demand::core_path(path)?;
         Ok(self.on_core.answer(&loaded.snapshot, at))
+    }
+
+    /// Where the gap of the verdict at `path` of the program `loaded`
+    /// starts, its cause followed through the final answer with the root
+    /// as the owner (`cause_follow`); none where `path` holds no
+    /// undetermined verdict.
+    // G-allow: the corpus runner compares its `gap` rows with it (PRD solve-on-the-core 12.1 rule 9)
+    pub fn gap(
+        &mut self,
+        loaded: &Loaded,
+        path: &InstancePath,
+    ) -> Result<Option<GapAnswer>, DemandError> {
+        let at = demand::core_path(path)?;
+        let Read::Value(verdict) = self.on_core.read_at::<Verdict>(&loaded.snapshot, at) else {
+            return Ok(None);
+        };
+        let steps = step_map::core_steps(path.steps())
+            .unwrap_or_else(|step| unreachable!("{path} named a core path, not at {step:?}"));
+        let Some(mut following) = Following::of(steps, &verdict) else {
+            return Ok(None);
+        };
+        loop {
+            match following.next() {
+                Next::Read(wanted) => {
+                    let got = wanted
+                        .iter()
+                        .map(|wanted| self.got(loaded, path.root(), wanted))
+                        .collect();
+                    following.answer(got);
+                }
+                Next::End(followed) => {
+                    return Ok(Some(GapAnswer {
+                        starts_at: followed.starts.iter().map(PlaceName::typed).collect(),
+                    }));
+                }
+            }
+        }
+    }
+
+    /// The measure of the constraint at `path` of the program `loaded`
+    /// (PRD solve-on-the-core 5.6, leaf ε₁ #11838).
+    // G-allow: the corpus runner compares its `measure` rows with it (PRD solve-on-the-core 12.1 rule 9)
+    pub fn measure(
+        &mut self,
+        loaded: &Loaded,
+        path: &InstancePath,
+    ) -> Result<MeasureAnswer, DemandError> {
+        let at = demand::core_path(path)?;
+        let snapshot = &loaded.snapshot;
+        match self.on_core.answer(snapshot, at.clone()) {
+            HostAnswer::Verdict(_) => {}
+            HostAnswer::Absent => return Ok(MeasureAnswer::Absent),
+            HostAnswer::Failed(AnswerFailure::PresenceUndetermined(class)) => {
+                return Ok(MeasureAnswer::PresenceUndetermined(class));
+            }
+            HostAnswer::Failed(failure) => return Ok(MeasureAnswer::Failed(failure)),
+            HostAnswer::Pending(failure) => {
+                return Ok(MeasureAnswer::Failed(AnswerFailure::Fault(failure)));
+            }
+            _ => return Ok(MeasureAnswer::NoVerdict),
+        }
+        let at = at.child(step_map::measure());
+        let read = self.on_core.read_at::<Measured>(snapshot, at.clone());
+        Ok(match read {
+            Read::Value(measured) => answer::measure_answer(&measured),
+            // A verdict with no measure child is no constraint's: the
+            // built-in verdict on arguments.
+            Read::Absent => MeasureAnswer::NoVerdict,
+            Read::PresenceUndetermined(class) => MeasureAnswer::PresenceUndetermined(class),
+            Read::Failed => MeasureAnswer::Failed(self.failure_at(loaded, at)),
+        })
+    }
+
+    /// The cell of the term `term` of the objective `objective` of the
+    /// instance at `instance` of the program `loaded`, each numbered in the
+    /// problem's order (leaf ε₁ #11838).
+    // G-allow: the host's interface; its production caller is the session layer (#10551), and the tests read terms by path until then
+    pub fn term(
+        &mut self,
+        loaded: &Loaded,
+        instance: &InstancePath,
+        objective: usize,
+        term: usize,
+    ) -> Result<TermAnswer, DemandError> {
+        let at = demand::core_path(instance)?.child(step_map::term(objective, term));
+        let read = self
+            .on_core
+            .read_at::<CellResult>(&loaded.snapshot, at.clone());
+        Ok(match read {
+            Read::Value(cell) => match &cell.undefined {
+                None => TermAnswer::Value(cell.value.clone()),
+                Some(undefined) => TermAnswer::Undefined(undefined.class()),
+            },
+            Read::Absent => TermAnswer::Absent,
+            Read::PresenceUndetermined(class) => TermAnswer::PresenceUndetermined(class),
+            Read::Failed => TermAnswer::Failed(self.failure_at(loaded, at)),
+        })
+    }
+
+    /// The failure the final answer at `at` of `loaded` is, read again;
+    /// a pending answer, or a value, as a fault naming it.
+    fn failure_at(&mut self, loaded: &Loaded, at: Path) -> AnswerFailure {
+        match self.on_core.answer(&loaded.snapshot, at) {
+            HostAnswer::Failed(failure) => failure,
+            other => AnswerFailure::Fault(format!("{other:?}")),
+        }
+    }
+
+    /// What the follower's read `wanted` gives, below the root `root` of
+    /// `loaded`, read from the final answer.
+    fn got(&mut self, loaded: &Loaded, root: &DefinitionName, wanted: &Wanted) -> Got {
+        let at = wanted
+            .node()
+            .into_iter()
+            .fold(Path::root(step_map::root(root)), |at, step| at.child(step));
+        let snapshot = &loaded.snapshot;
+        match wanted.read() {
+            ReadAs::Cell => Got::of(self.on_core.read_at(snapshot, at), Got::Cell),
+            ReadAs::Problem => Got::of(self.on_core.read_at(snapshot, at), Got::Problem),
+            ReadAs::MadeList => Got::of(self.on_core.read_at(snapshot, at), Got::MadeList),
+        }
     }
 }
 
@@ -226,5 +448,221 @@ impl Loaded {
 impl Default for Host {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+
+    use reify_core::InstancePath;
+    use reify_eval_core::{
+        Binding, Cx, Declaration, Hash128, Input, InputKey, Kind, KindId, Produced, Ref, Step,
+    };
+    use reify_ir::Value;
+
+    use super::{Host, HostAnswer, Registration, Settings, SnapshotInputs};
+    use crate::cell_result::CellResult;
+    use crate::core_seam;
+    use crate::declarations;
+    use crate::member_kinds::MemberKinds;
+    use crate::test_support::{compiled, in_entry};
+
+    const ONE_UNKNOWN: &str =
+        "structure def Asm { let x : Length = auto   constraint x == 20mm }\n";
+
+    fn path(text: &str) -> InstancePath {
+        InstancePath::from_str(text).expect("a test path parses")
+    }
+
+    fn answer(host: &mut Host, loaded: &super::Loaded, at: &str) -> HostAnswer {
+        host.answer(loaded, &path(at))
+            .expect("a test path can be asked")
+    }
+
+    fn cell_size(out: &CellResult) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.diagnostics.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+
+    /// A resource a registration adds: a number a section on it hands out.
+    struct Counter(i64);
+
+    /// A kind at `solves` that takes the counter's number in a section on
+    /// the counter, and answers it as a cell's value.
+    struct SectionKind;
+
+    impl Kind for SectionKind {
+        type Out = CellResult;
+        const ID: KindId = KindId("instances.test.section");
+        const VERSION: u32 = 1;
+
+        async fn run(cx: &Cx) -> Produced<CellResult> {
+            let number = cx.exclusive::<Counter, _, _>(|counter, _| counter.0).await;
+            core_seam::value(CellResult::new(Value::Int(number), None, &[]))
+        }
+
+        fn content(out: &CellResult) -> Option<Hash128> {
+            Some(out.content())
+        }
+
+        fn size(out: &CellResult) -> u64 {
+            cell_size(out)
+        }
+    }
+
+    /// Kinds and a resource registered from outside this crate are built
+    /// into the host's core, in plain mode and in the debug mode, and the
+    /// kinds' runs are counted as this crate's are.
+    #[test]
+    fn kinds_and_a_resource_registered_from_outside_are_built_into_the_core_and_counted() {
+        for debugging in [false, true] {
+            let registration = Registration::new()
+                .kind::<SectionKind>()
+                .resource::<Counter>(|| Counter(7));
+            let mut host = if debugging {
+                Host::debugging_with(registration)
+            } else {
+                Host::with_registration(registration)
+            };
+            let loaded = host.load(
+                &compiled(ONE_UNKNOWN),
+                &MemberKinds::built().with_solves(SectionKind::ID),
+                &[in_entry("Asm")],
+                &Settings::default(),
+            );
+            assert_eq!(
+                answer(&mut host, &loaded, "Asm/solves"),
+                HostAnswer::Value(Value::Int(7))
+            );
+            let runs = host.body_runs().of_kind(SectionKind::ID.0);
+            if debugging {
+                assert!(runs >= 1, "the registered kind's runs are counted");
+            } else {
+                assert_eq!(runs, 1, "the registered kind's run is counted");
+            }
+            assert!(host.take_reports().is_empty());
+        }
+    }
+
+    /// The binding the probe's child reads its snapshot input at.
+    const PROBE: &str = "probe";
+
+    fn probe_key() -> InputKey {
+        InputKey::named("instances.test.probe")
+    }
+
+    fn probe(value: i64) -> Input {
+        let cell = CellResult::new(Value::Int(value), None, &[]);
+        let content = cell.content();
+        Input::of(cell, content)
+    }
+
+    /// A kind at `solves` that declares a child bound to the probe's
+    /// snapshot input, as the test solver declares its candidates' node,
+    /// and answers the child's value.
+    struct InputSolveKind;
+
+    impl Kind for InputSolveKind {
+        type Out = CellResult;
+        const ID: KindId = KindId("instances.test.input-solve");
+        const VERSION: u32 = 1;
+
+        async fn run(cx: &Cx) -> Produced<CellResult> {
+            let child = Declaration::new(PassedOnKind::ID).bind(PROBE, Binding::Input(probe_key()));
+            match core_seam::child_value::<CellResult, _>(cx, Step::named(PROBE), child).await {
+                Ok(Some(value)) => core_seam::passed_on(value),
+                Ok(None) => core_seam::absent(),
+                Err(answered) => answered,
+            }
+        }
+
+        fn content(out: &CellResult) -> Option<Hash128> {
+            Some(out.content())
+        }
+
+        fn size(out: &CellResult) -> u64 {
+            cell_size(out)
+        }
+    }
+
+    /// The cell its declaration binds, passed on.
+    struct PassedOnKind;
+
+    impl Kind for PassedOnKind {
+        type Out = CellResult;
+        const ID: KindId = KindId("instances.test.passed-on");
+        const VERSION: u32 = 1;
+
+        async fn run(cx: &Cx) -> Produced<CellResult> {
+            match core_seam::need::<CellResult, _>(cx, &Ref::binding(PROBE)).await {
+                Ok(value) => core_seam::passed_on(value),
+                Err(answered) => answered,
+            }
+        }
+
+        fn content(out: &CellResult) -> Option<Hash128> {
+            Some(out.content())
+        }
+
+        fn size(out: &CellResult) -> u64 {
+            cell_size(out)
+        }
+    }
+
+    /// An input loaded beside the program reaches a solve's child bound to
+    /// it, and an edit of the program keeps it.
+    #[test]
+    fn extra_snapshot_inputs_are_loaded_beside_the_program_and_kept_by_an_edit() {
+        let mut host = Host::debugging_with(
+            Registration::new()
+                .kind::<InputSolveKind>()
+                .kind::<PassedOnKind>(),
+        );
+        let kinds = MemberKinds::built().with_solves(InputSolveKind::ID);
+        let roots = [in_entry("Asm")];
+        let loaded = host.load_with_inputs(
+            &compiled(ONE_UNKNOWN),
+            &kinds,
+            &roots,
+            &Settings::default(),
+            &SnapshotInputs::new().with(probe_key(), probe(5)),
+        );
+        assert_eq!(
+            answer(&mut host, &loaded, "Asm/solves"),
+            HostAnswer::Value(Value::Int(5))
+        );
+        let edited = loaded.edit(
+            &compiled("structure def Asm { let x : Length = auto   constraint x == 30mm }\n"),
+            &kinds,
+            &roots,
+            &Settings::default(),
+        );
+        assert_eq!(
+            answer(&mut host, &edited, "Asm/solves"),
+            HostAnswer::Value(Value::Int(5)),
+            "an edit keeps the inputs loaded beside the program"
+        );
+        assert!(host.take_reports().is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "instances.member-kinds")]
+    fn an_extra_input_at_a_key_the_program_sets_is_refused_naming_the_key() {
+        let _ = Host::new().load_with_inputs(
+            &compiled(ONE_UNKNOWN),
+            &MemberKinds::built(),
+            &[in_entry("Asm")],
+            &Settings::default(),
+            &SnapshotInputs::new().with(declarations::member_kinds_key(), probe(1)),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "instances.test.probe")]
+    fn an_extra_input_set_twice_is_refused_naming_the_key() {
+        let _ = SnapshotInputs::new()
+            .with(probe_key(), probe(1))
+            .with(probe_key(), probe(2));
     }
 }

@@ -288,7 +288,7 @@ pub(crate) fn assert_compile_clean_typeparam_fixtures_carry_no_error() {
 /// three real diagnostics — `circular let-binding dependency in template
 /// Other: [a, b]`, `constraint Other#constraint[0] violated`, and
 /// `constraint Bearing#constraint[0] violated` — and, via the identical guard
-/// in `AnalysisContext::from_parsed`, blanking `check_result.values` so
+/// in the analysis behind `AnalysisContext`, blanking `check_result.values` so
 /// hover/completion showed no computed values file-wide.
 ///
 /// Do not "simplify" either half away: `T` must stay UNUSED (that is what

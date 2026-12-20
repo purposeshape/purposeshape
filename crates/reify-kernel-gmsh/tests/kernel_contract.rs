@@ -15,7 +15,9 @@ reify_test_support::assert_kernel_contract!(unsupported("Gmsh"); reify_kernel_gm
 /// tessellation-based reset helper.
 #[test]
 fn reset_frees_every_stored_volume_mesh() {
-    use reify_ir::{ElementOrderTag, GeometryKernel, QueryError, VolumeConnectivity, VolumeMesh};
+    use reify_ir::{
+        ElementOrderTag, GeometryKernel, QueryError, VolumeConnectivity, VolumeMesh, VolumeMeshing,
+    };
 
     let one_tet = || VolumeMesh {
         vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
@@ -28,7 +30,7 @@ fn reset_frees_every_stored_volume_mesh() {
     };
     let mut kernel = reify_kernel_gmsh::GmshKernel::new();
     let before =
-        GeometryKernel::store_volume_mesh(&kernel, one_tet()).expect("Gmsh stores a volume mesh");
+        VolumeMeshing::store_volume_mesh(&kernel, one_tet()).expect("Gmsh stores a volume mesh");
     assert!(
         kernel.volume_mesh(before).is_ok(),
         "the stored mesh {before:?} reads back"
@@ -41,7 +43,7 @@ fn reset_frees_every_stored_volume_mesh() {
         "after reset the pre-reset volume mesh {before:?} must be refused with \
          QueryError::InvalidHandle; got {refused:?}"
     );
-    let after = GeometryKernel::store_volume_mesh(&kernel, one_tet())
+    let after = VolumeMeshing::store_volume_mesh(&kernel, one_tet())
         .expect("Gmsh stores a volume mesh after reset");
     assert_ne!(
         after, before,

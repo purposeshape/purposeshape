@@ -80,6 +80,20 @@ impl ConstructorSites {
         )
     }
 
+    /// The sites `sites` of `tree`, a tree the second output builds from
+    /// pieces of other units' trees (`crate::assembled_unit`), each placed
+    /// in `tree` already: put in pre-order, each with its chain numbered
+    /// again over `tree` by reify-expr's one rule.
+    pub(crate) fn rebased(tree: &CompiledExpr, mut sites: Vec<ConstructorSite>) -> Self {
+        sites.sort_by(|a, b| a.place.cmp(&b.place));
+        let chains = reify_expr::call_chains(tree, sites.iter().map(|site| site.place.as_slice()));
+        for (site, chain) in sites.iter_mut().zip(chains) {
+            site.chain = chain
+                .map(|chain| CallChain::new(chain).expect("a call's chain ends in its own number"));
+        }
+        Self(sites)
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = &ConstructorSite> {
         self.0.iter()
     }

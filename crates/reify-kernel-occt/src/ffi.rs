@@ -634,46 +634,28 @@ pub mod ffi {
         fn make_torus(major_r: f64, minor_r: f64) -> Result<UniquePtr<OcctShape>>;
         fn make_half_space(px: f64, py: f64, pz: f64, nx: f64, ny: f64, nz: f64) -> Result<UniquePtr<OcctShape>>;
 
-        // --- Boolean operations ---
+        // --- BRepAlgoAPI_* booleans with history (v0.2 persistent-naming-v2, task 2590) ---
 
-        /// Fuse / cut / intersect two shapes.
+        /// Run `BRepAlgoAPI_Fuse` on `left` and `right`, eagerly capturing
+        /// the per-parent face/edge Modified/Generated/Deleted records
+        /// alongside the fused result shape.
         ///
-        /// The returned shape is NORMALIZED, not the raw
+        /// The result shape is NORMALIZED, not the raw
         /// `BRepAlgoAPI_*::Shape()`: BRepAlgoAPI always wraps its answer in a
         /// bare `TopoDS_COMPOUND`, which fails the SOLID|COMPSOLID|SHELL guard
         /// in `is_watertight`/`is_closed` and defeats
         /// `BRepExtrema_DistShapeShape`'s inner-solution test in
-        /// `query_distance`/`min_clearance`. All three ops route through the
-        /// shared `normalize_boolean_result`, which tightens the wrapper to the
-        /// topology-preserving type the result actually is — one solid → bare
-        /// SOLID, several → COMPSOLID, none → the compound untouched
-        /// (task 7054).
+        /// `query_distance`/`min_clearance`. All three booleans (this one,
+        /// `boolean_cut_with_history` and `boolean_common_with_history`) route
+        /// through the shared `normalize_boolean_result`, which tightens the
+        /// wrapper to the topology-preserving type the result actually is —
+        /// one solid → bare SOLID, several → COMPSOLID, none → the compound
+        /// untouched (task 7054).
         ///
         /// Consequence for the Rust side: stamp the stored `BRepKind` via
         /// `brep_kind_of_shape` (which reads `body_shape_kind`), never a
         /// hardcoded `BRepKind::Solid` — a disjoint fuse really is a
         /// multi-body COMPSOLID.
-        fn boolean_fuse(
-            left: &OcctShape,
-            right: &OcctShape,
-            port: &BooleanProgressPort,
-        ) -> Result<UniquePtr<OcctShape>>;
-        fn boolean_cut(
-            left: &OcctShape,
-            right: &OcctShape,
-            port: &BooleanProgressPort,
-        ) -> Result<UniquePtr<OcctShape>>;
-        fn boolean_common(
-            left: &OcctShape,
-            right: &OcctShape,
-            port: &BooleanProgressPort,
-        ) -> Result<UniquePtr<OcctShape>>;
-
-        // --- BRepAlgoAPI_* history (v0.2 persistent-naming-v2, task 2590) ---
-
-        /// Run `BRepAlgoAPI_Fuse` on `left` and `right`, eagerly capturing
-        /// the per-parent face/edge Modified/Generated/Deleted records
-        /// alongside the fused result shape.
         fn boolean_fuse_with_history(
             left: &OcctShape,
             right: &OcctShape,
@@ -729,7 +711,9 @@ pub mod ffi {
         /// Modified/Generated/Deleted records and (for partial revolutions)
         /// the FirstShape/LastShape cap-face indices alongside the swept
         /// result shape. Under full revolution (FirstShape == LastShape)
-        /// both cap-index lists are empty.
+        /// both cap-index lists are empty. `angle_rad` is SI radians,
+        /// unscaled (a full revolution is `2*PI`) — see `rotate_shape` for
+        /// the contract (#6184).
         fn make_revolve_with_history(
             profile: &OcctShape,
             ox: f64,
@@ -894,7 +878,7 @@ pub mod ffi {
         /// layer converts. Lengths cross unscaled here as well (model space is
         /// SI metres); the x1000 the STEP writer applies is an EXPORT-time
         /// rescale, not a bridge-time one. Same contract on
-        /// `rotate_around_shape` and `make_revolve`/`make_revolve_with_history`.
+        /// `rotate_around_shape` and `make_revolve_with_history`.
         fn rotate_shape(
             shape: &OcctShape,
             ax: f64,
@@ -1228,10 +1212,7 @@ pub mod ffi {
             v_degree: i32,
         ) -> Result<UniquePtr<OcctShape>>;
 
-        fn loft_profiles(profiles: &OcctShapeVec) -> Result<UniquePtr<OcctShape>>;
-
         // --- Sweep ---
-        fn make_pipe(profile: &OcctShape, spine: &OcctShape) -> Result<UniquePtr<OcctShape>>;
 
         /// Sweep a profile along a spine path with a guide wire
         /// biasing orientation (BRepOffsetAPI_MakePipeShell +
@@ -1251,33 +1232,13 @@ pub mod ffi {
             guides: &OcctShapeVec,
         ) -> Result<UniquePtr<OcctShape>>;
 
-        // --- Sweep / Extrude / Revolve ---
-        fn make_prism(
-            profile: &OcctShape,
-            dx: f64,
-            dy: f64,
-            dz: f64,
-        ) -> Result<UniquePtr<OcctShape>>;
+        // --- Infinite extrude ---
         fn make_prism_infinite(
             profile: &OcctShape,
             dx: f64,
             dy: f64,
             dz: f64,
             both: bool,
-        ) -> Result<UniquePtr<OcctShape>>;
-        /// Revolve `profile` about the axis through `(ox, oy, oz)` with
-        /// direction `(ax, ay, az)`. `angle_rad` is SI radians, unscaled (a
-        /// full revolution is `2*PI`) — see `rotate_shape` for the contract
-        /// (#6184).
-        fn make_revolve(
-            profile: &OcctShape,
-            ox: f64,
-            oy: f64,
-            oz: f64,
-            ax: f64,
-            ay: f64,
-            az: f64,
-            angle_rad: f64,
         ) -> Result<UniquePtr<OcctShape>>;
         fn make_rect_face(
             width: f64,

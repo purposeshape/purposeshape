@@ -400,7 +400,7 @@ structure S { sub p : Plate { t = a.b.c.d.e } }
             structure_s_members(source).as_slice(),
             [MemberDecl::Sub(s)] if matches!(
                 s.spec_param_overrides.as_slice(),
-                [(name, value)] if name == "t"
+                [(name, value)] if name.to_string() == "t"
                     && matches!(value.kind, ExprKind::MemberAccess { .. })
             )
         ),
@@ -425,7 +425,7 @@ structure S { sub vents : Keyed<Vent> { "intake" => { area = a.b.c.d.e } } }
                 s.keyed_members.as_slice(),
                 [entry] if matches!(
                     entry.param_overrides.as_slice(),
-                    [(name, value)] if name == "area"
+                    [(name, value)] if name.to_string() == "area"
                         && matches!(value.kind, ExprKind::MemberAccess { .. })
                 )
             )

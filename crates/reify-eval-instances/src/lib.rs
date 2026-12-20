@@ -2,6 +2,7 @@
 //! are built under: docs/prds/instances-on-the-core.md section 5.1.
 
 mod adapter;
+pub mod affect;
 mod ambiguous_declaration;
 mod applied_purpose;
 mod argument_unknowns;
@@ -9,7 +10,9 @@ mod arguments_verdict;
 mod as_value;
 mod at_cells;
 mod auto_sites;
+pub mod before_trial;
 mod cause;
+mod cause_follow;
 mod cell;
 mod cell_result;
 mod collection;
@@ -17,6 +20,7 @@ mod connectors;
 mod constrained;
 mod constraint;
 mod constraint_form;
+mod constraint_name;
 mod content;
 mod core_seam;
 mod decision;
@@ -34,28 +38,39 @@ mod instance;
 mod kind_ids;
 mod made_arguments;
 mod made_list;
+mod measure;
+mod measured;
 mod member_evaluation;
 mod member_kinds;
 mod member_lists;
 mod member_table;
 mod member_values;
 mod name_declarations;
+mod part_reach;
 mod placement;
 mod port;
 mod port_members;
 mod presence;
 mod problem;
 mod problem_node;
+mod problem_relations;
+mod solve_failure;
+#[cfg(test)]
+mod solve_probe;
+mod solve_reason;
+mod solve_results;
 mod step_map;
 mod structure_value;
 mod subject_bindings;
 mod summary;
 mod summary_result;
 mod table_site;
+mod term_cells;
 #[cfg(any(test, feature = "test-solver"))]
 mod test_solver;
 #[cfg(test)]
 mod test_support;
+pub mod trial_walk;
 mod unit_key;
 mod unknown;
 mod unsupplied;
@@ -64,15 +79,28 @@ mod written_arguments;
 mod written_braces;
 mod written_port;
 
+pub use affect::ProblemRelation;
 pub use cause::Class;
+pub use constraint_name::{
+    ConstraintName, GuardName, PlaceName, TermCause, TermName, TermValue, UnknownName,
+};
+pub use decision::{Decided, Decision, Note, Supposed};
 pub use failure::{CountFailure, InstanceFailure, Unbuilt};
 pub use host::{
     AnswerFailure, BodyRuns, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, CoreCounts,
-    CoreReport, DemandError, GroupCounts, Host, HostAnswer, KeyedChildAnswer, Loaded,
-    ObjectiveAnswer, OutsideReadsAnswer, ProblemAnswer, Settings, StoredResults, SummaryAnswer,
+    CoreReport, DecisionAnswer, DemandError, GapAnswer, GroupAnswer, GroupCounts, Host, HostAnswer,
+    ImpliedState, InnerReasonAnswer, KeyedChildAnswer, Loaded, LoopReportAnswer, MeasureAnswer,
+    ObjectiveAnswer, OutsideReadsAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, Registration,
+    ReportAnswer, Settings, SnapshotInputs, SolveAnswer, StoredResults, SummaryAnswer, TermAnswer,
     Totals, UnknownAnswer, VerdictAnswer,
 };
+pub use measured::{Comparison, MeasureTree, Measured};
 pub use member_kinds::MemberKinds;
+pub use problem::{PlacementAuto, PlacementParameter};
+pub use solve_failure::{SolveFailure, UnbuiltSolve};
+pub use solve_reason::{Edge, InnerReason, Reason, Side, StoppedBy};
+pub use solve_results::{Group, LoopReport, Planning, SolveReport, SolveResult};
 pub use structure_value::DECIDED_VALUES_FIELD;
 #[cfg(any(test, feature = "test-solver"))]
 pub use test_solver::{CandidatesRefusal, TestCandidates};
+pub use trial_walk::Trial;

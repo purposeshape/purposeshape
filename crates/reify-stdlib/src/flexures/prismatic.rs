@@ -694,7 +694,9 @@ mod tests {
     ///  - θ_lim equals θ_yield when θ_yield < 5° (soft material)
     #[test]
     fn prb_two_axis_pivot_spherical_invariants() {
-        // PRB_ANGLE_LIMIT_RAD = 5° (reproduced inline — pub(super) not visible here)
+        // The PRD's ±5° PRB bound, spelled independently of
+        // `common::PRB_ANGLE_LIMIT_RAD` so the test checks the specified value
+        // rather than echoing the constant, like the sibling flexure tests.
         let prb_limit = 5.0_f64 * std::f64::consts::PI / 180.0;
 
         let length = 0.02_f64;

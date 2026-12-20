@@ -1,7 +1,7 @@
 """render — the plan's projections; the only producer of plan text (PRD D2, D7, D8).
 
-render_text is `--print-plan`: byte-identical to scripts/verify.sh's print
-loop. render_json is `--print-plan=json`: one JSON record per text section
+render_text is `--print-plan`, a frozen contract (PRD D8): consumers parse
+it. render_json is `--print-plan=json`: one JSON record per text section
 item, each with "v": 1, and each env and step record's `render` the exact text
 line render_text prints for it. Every line it returns is one physical line,
 printed with a trailing newline; the narrowing header comma-joins its crate
@@ -22,6 +22,8 @@ from reify_verify.jsondata import record_data, to_data
 from reify_verify.plan import (
     CONFIRM_RECORDER,
     JOBSERVER_VAR,
+    VITEST_CONFIRM_EVENTS_VAR,
+    VITEST_CONFIRM_RECORDER,
     ArtifactAssertion,
     AttemptStamp,
     Cargo,
@@ -55,6 +57,7 @@ from reify_verify.plan import (
     Step,
     StepKind,
     UnsetCause,
+    VitestRecorded,
     Workspace,
 )
 from reify_verify.policy import HeavyPartition
@@ -65,8 +68,8 @@ ENVIRONMENT_MARKER = (
 )
 COMMANDS_MARKER = "# --- commands (executed in order; '&&' semantics — stop on first failure) ---"
 DEFERRED_FAILURE_NOTE = (
-    "# deferred failure (an exception to '&&'): if the command below fails, the commands that also "
-    "defer still run, and the run stops with the first such failure before the next command that does not"
+    "# deferred failure (an exception to '&&'): if the command below fails, the commands after it "
+    "still run, and the run ends with the first failure's status"
 )
 EMPTY_PLAN = "# (no commands — nothing to verify for this action/scope)"
 LD_SCRUB = 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; '
@@ -181,6 +184,8 @@ def render_command(command: Command) -> str:
             return f"{text} 2>&1" if command.stderr_to_stdout else text
         case NodeProject():
             return f"if test {command.guard_flag} {command.guard_path}; then {_subshell(command)}; fi"
+        case VitestRecorded():
+            return _vitest_recorded(command)
         case NodeLaneStart():
             return (
                 f"{{ {node_lane_command(command)} ; }} & {NODE_BG_PID}=$!; "
@@ -299,6 +304,23 @@ def _confirm_recorded(recorded: ConfirmRecorded) -> str:
     )
 
 
+def _vitest_recorded(recorded: VitestRecorded) -> str:
+    """The reporter gets an absolute events path, since the project's subshell cd's into its dir, and
+    its directory made, since the reporter's append would not make it; the recorder runs back at the
+    repo root and takes both paths as the knobs give them.
+
+    Before the project runs, the old record is removed and the stream made empty, so a record found
+    afterwards is this step's own, never an earlier run's on the same tree, and a stream with no
+    record beside it marks a step that ended unrecorded, which the confirm refuses by name."""
+    return (
+        f'( export {VITEST_CONFIRM_EVENTS_VAR}="$(realpath -m "{recorded.events}")"; '
+        f'rm -f "{recorded.record}"; mkdir -p "$(dirname "${VITEST_CONFIRM_EVENTS_VAR}")"; '
+        f': > "${VITEST_CONFIRM_EVENTS_VAR}"; {render_command(recorded.project)}; _confirm_rc=$?; '
+        f'python3 -I -B {VITEST_CONFIRM_RECORDER} --step-rc "$_confirm_rc" --events "{recorded.events}" '
+        f'--record "{recorded.record}" >&2 || true; exit $_confirm_rc )'
+    )
+
+
 def _attempt_stamp(stamp: AttemptStamp) -> str:
     profiles = " ".join(profile.value for profile in stamp.profiles)
     return (
@@ -323,7 +345,7 @@ def _infra_leaf_loop(leaf: InfraLeafLoop) -> str:
 
 
 def _subshell(project: NodeProject) -> str:
-    """bash's wrap_subshell: `bash -c '…'` only when the project runs more than one command."""
+    """The project's subshell: its commands go under `bash -c '…'` only when there is more than one."""
     inner = " && ".join(project.commands)
     if len(project.commands) > 1:
         inner = f"bash -c '{inner}'"
@@ -335,7 +357,7 @@ def _env_text(line: EnvLine) -> str:
 
 
 def render_env_line(line: EnvLine) -> str:
-    """bash's ENV_LINES entry; a comment-form entry starts `# `, so it prints as `# # …`."""
+    """An environment-block entry; a comment-form entry starts `# `, so it prints as `# # …`."""
     match line:
         case CargoEnvSourced(path=path):
             return f". {path}"

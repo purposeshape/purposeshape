@@ -2,6 +2,7 @@
 
 mod mechanism_builder_smoke;
 mod mechanism_duplicate_solid_diag_e2e;
+mod mechanism_errors_diag_e2e;
 mod mechanism_interference_instance_scope_e2e;
 mod mechanism_interference_smoke;
 mod mechanism_modal_damping_e2e;

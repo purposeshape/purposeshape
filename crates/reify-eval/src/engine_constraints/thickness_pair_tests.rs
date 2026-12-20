@@ -51,9 +51,34 @@ impl reify_ir::GeometryKernel for DensifyToSpacingKernel {
     ) -> Result<reify_ir::Mesh, reify_ir::TessError> {
         unreachable!() // ptodo:allow exhaustiveness/stub arm - not tracked debt
     }
-    fn ingest_mesh(
+
+    fn reset(&mut self) {}
+
+    fn voxelization(&mut self) -> Option<&mut dyn reify_ir::Voxelization> {
+        Some(self)
+    }
+
+    reify_ir::no_kernel_capabilities!(
+        topology_extraction,
+        multi_body,
+        op_history,
+        mesh_ingest,
+        shape_release,
+        voxel_surfacing,
+        volume_meshing,
+        brep_probe,
+        batch_query,
+        optioned_export,
+        topology_tessellation,
+        attribute_hook,
+    );
+}
+
+impl reify_ir::Voxelization for DensifyToSpacingKernel {
+    fn ingest_mesh_at_resolution(
         &mut self,
         _mesh: &reify_ir::Mesh,
+        _resolution: reify_ir::VoxelResolution,
     ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
         Ok(reify_ir::GeometryHandle {
             id: GeometryHandleId(42),
@@ -77,10 +102,15 @@ impl reify_ir::GeometryKernel for DensifyToSpacingKernel {
             oob_emitted: AtomicBool::new(false),
         })
     }
-
-    fn reset(&mut self) {}
-
-    reify_ir::no_kernel_capabilities!();
+    fn ingest_dense_sdf(
+        &mut self,
+        _grid: &reify_ir::DenseSdfGrid,
+        _opts: &reify_ir::ImplicitOptions,
+    ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
+        Err(reify_ir::GeometryError::OperationFailed(
+            "DensifyToSpacingKernel does not ingest dense SDF grids".into(),
+        ))
+    }
 }
 
 /// An engine with a tessellating source kernel and a resolvable subject.

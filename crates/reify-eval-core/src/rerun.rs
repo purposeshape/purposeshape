@@ -24,6 +24,7 @@ use crate::cx::Cx;
 use crate::erased_kind::{Body, ErasedKind};
 use crate::event::{ClaimFailure, Event};
 use crate::failure::{OutsideFailure, panic_message};
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::hash::Hash128;
 use crate::index::NodeKey;
 use crate::kind_id::KindId;
@@ -589,4 +590,30 @@ fn plain_reads(exchanges: &[(Asked, Replied)]) -> Vec<(&[Wanted], &[Outcome<Eras
             _ => None,
         })
         .collect()
+}
+
+/// Where each check's sample stands, and the re-runs waiting.
+impl Fingerprinted for Reruns {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Reruns {
+            claims,
+            returned_again,
+            waiting,
+        } = self;
+        canon.item(claims)?;
+        canon.item(returned_again)?;
+        canon.quiet(waiting.is_empty())
+    }
+}
+
+/// Which run offered next is drawn.
+impl Fingerprinted for Sample {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Sample { one_in, seen } = self;
+        match one_in {
+            Some(one_in) => canon.tag("sampled").number(seen % one_in.get()),
+            None => canon.tag("unsampled"),
+        };
+        Ok(())
+    }
 }

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use reify_builtins::geometry_names::is_kinematic_sweep;
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
 use reify_ir::{CompiledExpr, CompiledExprKind};
 
@@ -104,7 +105,7 @@ pub(crate) fn check_expr_mechanism_joint_bound(
         // Arity-2 sweep = geometry (CSG) — skip.
         let joint_arg_idx: usize = match function.name.as_str() {
             "bind" | "dim" => 0,
-            "sweep" if args.len() == 4 => 1,
+            name if is_kinematic_sweep(name, args.len()) => 1,
             _ => return,
         };
         let Some(joint_arg) = args.get(joint_arg_idx) else {

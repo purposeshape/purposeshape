@@ -12,7 +12,7 @@
 /// happens to contain `[` (a path with brackets, `[detached HEAD]`) cannot
 /// corrupt the boundary.
 #[allow(dead_code)]
-fn find_findings_array_start(stderr: &str) -> Option<usize> {
+pub fn find_findings_array_start(stderr: &str) -> Option<usize> {
     match stderr.rfind("\n[") {
         Some(pos) => Some(pos + 1),
         None => stderr.starts_with('[').then_some(0),

@@ -91,6 +91,23 @@ pub use direction::DIRECTION_DISPATCH_NAMES;
 /// The exact set of names the private axis-line rotation dispatcher evaluates.
 pub use axis_line_rotation::AXIS_LINE_ROTATION_DISPATCH_NAMES;
 
+/// The angle between two unit directions, shared by the kernel-free `angle`
+/// builtin and reify-eval's build-path `angle` arm.
+pub use measure::angle_between;
+
+/// The Euclidean distance between two 3-D points, shared by the kernel-free
+/// `distance` builtin and reify-eval's build-path `distance` arm.
+pub use measure::euclidean_distance;
+
+/// `true` iff a static type is `Point3<Length>`, the operand type of the
+/// kernel-free `distance` form; reify-eval's geometry-consumer classifier
+/// reads it.
+pub use measure::is_length_point3_type;
+
+/// The typed table of mechanism builder errors; reify-eval's
+/// `detect_mechanism_errors` classifies errored Mechanism Maps through it.
+pub use mechanism::MechanismError;
+
 /// Public re-export of the axis-line rotations' post-`Value::Undef` classifier:
 /// a non-Direction `dir` reaching `rotation_about` / `c2_about` at eval is an
 /// `ArgTypeMismatch` (direction-typing C11). Drained by
@@ -219,6 +236,9 @@ mod test_macros;
 #[cfg(test)]
 mod test_fixtures;
 
+#[cfg(test)]
+mod disposition_test_support;
+
 mod analysis;
 mod axis_line_rotation;
 mod complex;
@@ -243,6 +263,7 @@ pub mod loop_closure;
 pub mod loop_closure_solver;
 pub mod loop_closure_value;
 mod matrix;
+mod measure;
 mod mechanism;
 pub mod modal;
 mod numeric;
@@ -324,6 +345,9 @@ pub fn try_eval_builtin(name: &str, args: &[Value]) -> Option<Value> {
         return Some(v);
     }
     if let Some(v) = direction::eval_direction(name, args) {
+        return Some(v);
+    }
+    if let Some(v) = measure::eval_measure(name, args) {
         return Some(v);
     }
     if let Some(v) = geometry::eval_geometry(name, args) {

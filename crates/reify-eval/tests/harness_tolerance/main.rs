@@ -18,5 +18,6 @@ mod undef_cause_op_contract;
 mod undef_tracer;
 mod value_cell_type_invariants;
 mod value_eval_consumes_minted_selector;
+mod value_eval_kernel_free_measurements;
 mod value_eval_unresolved_consumer;
 mod value_pow_eval_tests;

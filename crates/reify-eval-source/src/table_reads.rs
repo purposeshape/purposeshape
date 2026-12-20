@@ -11,6 +11,10 @@
 
 use reify_core::{PathKey, PathName};
 
+use crate::names::Names;
+use crate::search_reads::SearchReads;
+use crate::table_affects::TableAffects;
+
 /// What one member table's constraints can read. A definition's table and
 /// a sub's or a keyed entry's braces carry their own; a group's branch
 /// carries none, since its members are counted in the table holding the
@@ -37,6 +41,15 @@ pub struct TableReads {
     pub inside: Readable,
     /// The unknowns the table holds that `problem` cannot list yet.
     pub unlisted: Vec<UnlistedUnknown>,
+    /// What each source of the table can affect ([`crate::can_affect`]),
+    /// recorded after the reads above, which it never changes. Boxed, as
+    /// `making` is.
+    pub affects: Box<TableAffects>,
+    /// The units a search reads under a trial: a measure beside each
+    /// constraint that has one, a unit per objective term
+    /// ([`crate::search_units`], leaf ε₁ #11838). Recorded after `affects`,
+    /// which it never changes. Boxed, as `making` is.
+    pub search: Box<SearchReads>,
 }
 
 /// What one instance a table writes can read, in the writer's terms.
@@ -103,63 +116,6 @@ impl Readable {
 
     pub fn is_empty(&self) -> bool {
         self.parameters.is_empty() && self.cells.is_empty() && self.writer.is_empty()
-    }
-}
-
-/// Names, each once, in the order of their text.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
-pub struct Names {
-    names: Vec<PathName>,
-}
-
-impl Names {
-    pub fn iter(&self) -> std::slice::Iter<'_, PathName> {
-        self.names.iter()
-    }
-
-    pub fn contains(&self, name: &str) -> bool {
-        self.position(name).is_ok()
-    }
-
-    pub fn len(&self) -> usize {
-        self.names.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.names.is_empty()
-    }
-
-    /// Adds `name`; whether it was not held.
-    pub(crate) fn insert(&mut self, name: &PathName) -> bool {
-        match self.position(name.as_str()) {
-            Ok(_) => false,
-            Err(at) => {
-                self.names.insert(at, name.clone());
-                true
-            }
-        }
-    }
-
-    /// Adds each of `other`; whether any was not held.
-    pub(crate) fn absorb(&mut self, other: &Names) -> bool {
-        let mut grew = false;
-        for name in other {
-            grew |= self.insert(name);
-        }
-        grew
-    }
-
-    fn position(&self, name: &str) -> Result<usize, usize> {
-        self.names.binary_search_by(|held| held.as_str().cmp(name))
-    }
-}
-
-impl<'n> IntoIterator for &'n Names {
-    type Item = &'n PathName;
-    type IntoIter = std::slice::Iter<'n, PathName>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
     }
 }
 

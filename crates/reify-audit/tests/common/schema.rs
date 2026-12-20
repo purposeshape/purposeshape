@@ -1,7 +1,8 @@
 //! Shared SQLite schema helpers for reify-audit integration tests.
 //!
-//! These items are shared between `p5.rs`, `audit_integration.rs`, and any
-//! future test binary that needs the runs.db events-table schema.
+//! These items are shared between the P5, audit_integration and CLI test
+//! binaries, and any future test binary that needs the runs.db events-table
+//! schema.
 //!
 //! The helpers carry `#[allow(dead_code)]` because each test binary
 //! consumes only a subset — mirrors the reify-cli/reify-eval convention.
@@ -49,6 +50,13 @@ pub fn insert_event(conn: &Connection, task_id: &str, event_type: &str) {
 #[allow(dead_code)]
 pub fn insert_task_completed_event(conn: &Connection, task_id: &str) {
     insert_event(conn, task_id, "task_completed");
+}
+
+/// [`insert_task_completed_event`] into the on-disk runs.db at `db_path`.
+#[allow(dead_code)]
+pub fn insert_task_completed_event_at(db_path: &Path, task_id: &str) {
+    let conn = Connection::open(db_path).expect("open runs.db");
+    insert_task_completed_event(&conn, task_id);
 }
 
 // -----------------------------------------------------------------------

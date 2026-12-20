@@ -14,7 +14,9 @@
 //!
 //! # Walk coverage
 //!
-//! This pass does not walk members itself — it delegates to
+//! This pass does not walk members itself. The member lists come from
+//! [`reify_ast::Declaration::member_scopes`] (every body, plus each structure
+//! nested in a purpose), and nesting within them from
 //! [`reify_ast::walk_all_member_bodies`], which owns both the recursion set and
 //! the depth bound ([`reify_ast::MAX_MEMBER_NESTING_DEPTH`]).
 
@@ -24,20 +26,12 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 /// Walk every declaration in `parsed` and emit a [`DiagnosticCode::PrivRedundant`]
 /// `Severity::Error` for every `let` or `constraint` member carrying `is_priv == true`.
 pub(crate) fn lint_module(parsed: &ParsedModule, diagnostics: &mut Vec<Diagnostic>) {
-    for decl in &parsed.declarations {
-        match decl {
-            Declaration::Structure(s) => lint_members(&s.members, diagnostics),
-            Declaration::Occurrence(o) => lint_members(&o.members, diagnostics),
-            Declaration::Trait(t) => lint_members(&t.members, diagnostics),
-            Declaration::Purpose(p) => {
-                lint_members(&p.members, diagnostics);
-                // Also walk structures nested in the purpose body.
-                for s in &p.structures {
-                    lint_members(&s.members, diagnostics);
-                }
-            }
-            _ => {}
-        }
+    for scope in parsed
+        .declarations
+        .iter()
+        .flat_map(Declaration::member_scopes)
+    {
+        lint_members(scope.members, diagnostics);
     }
 }
 
@@ -485,13 +479,16 @@ structure S {
 
     // --- lint_module's declaration-level fan-out ---
 
-    /// `lint_module` reaches each declaration kind it dispatches on: a trait, an
-    /// occurrence, a purpose body, and a structure nested inside that purpose.
+    /// `lint_module` reaches every member list `Declaration::member_scopes`
+    /// yields: a trait body, an occurrence body, a purpose body, and a
+    /// structure nested inside that purpose.
     ///
-    /// Every other test here calls `lint_members` directly, so without this one
-    /// a dropped fan-out arm — forgetting `p.structures`, say — reaches no
-    /// assertion at all. One `priv let` per site, so a missing arm is a missing
-    /// diagnostic rather than a changed count nobody can attribute.
+    /// `lint_module` has no per-kind arms of its own; it is wired to
+    /// `member_scopes`. Every other test here calls `lint_members` directly, so
+    /// without this one, losing that wiring (or reading only a declaration's
+    /// own body and not its nested structures) reaches no assertion at all. One
+    /// `priv let` per site, so a missing member list is a missing diagnostic
+    /// rather than a changed count nobody can attribute.
     #[test]
     fn lint_module_reaches_every_dispatched_declaration_kind() {
         let source = r#"
@@ -515,7 +512,7 @@ purpose P(subject : Structure) {
             parsed.errors
         );
 
-        // NON-VACUITY: the fixture must really exercise all four arms. A parse
+        // NON-VACUITY: the fixture must really yield all four member lists. A parse
         // that dropped a declaration, or hoisted the nested structure to top
         // level, would make the count below agree for the wrong reason.
         let kinds: Vec<&str> = parsed

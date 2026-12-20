@@ -13,9 +13,12 @@ use crate::declaration::Declaration;
 use crate::declared_children::{ChildDeclarations, DeclaredChildren, RunDeclarers};
 use crate::dependence::Dependence;
 use crate::erased_kind::{Body, ErasedKind};
+use crate::fingerprint::{Canon, Described, Fingerprinted, Serial, Undescribable};
 use crate::index::{Declared, Index, LastAnswer, LastResult, NodeKey, Place, Reads, StateId};
+use crate::intermediate::shown_content;
 use crate::job::{Note, Product};
 use crate::key::{Chain, Key};
+use crate::kinds::Kinds;
 use crate::mailbox::{Mailbox, Posted, Reply};
 use crate::outcome::Erased;
 use crate::previous::KeptState;
@@ -95,6 +98,10 @@ pub(crate) struct Task {
     /// its run, as it finishes, into the sample of a check that re-runs it
     /// (`Reruns::record`).
     transcript: Option<Transcript>,
+    /// How many section products it has been given: under O2 a body's
+    /// state is a function of its declaration and every reply it was
+    /// given, and its chain records its reads alone.
+    products_given: u64,
     body: Body,
 }
 
@@ -137,6 +144,7 @@ impl Task {
             latest_partial: None,
             owed_poll: false,
             transcript,
+            products_given: 0,
             body,
         }
     }
@@ -310,6 +318,7 @@ impl Task {
     /// Gives the body what its section returned; it no longer waits.
     pub fn resume(&mut self, product: Product) {
         self.section = None;
+        self.products_given += 1;
         self.reply(Reply::Product(product));
     }
 
@@ -391,4 +400,70 @@ fn read_contents(reads: &Reads) -> BTreeMap<Read, Content> {
             Place::OwnDeclaration => None,
         })
         .collect()
+}
+
+/// A suspended body, by what its state is a function of (O2): its recipe
+/// and every read with what it was given, which its chain's key hashes, its
+/// declaration, what it was handed from last time and the products it was
+/// given; with what it waits on. A body that opened a view or keeps a
+/// transcript is never described. Its latest partial is described by
+/// `describe_partials`, which is given the kinds that name its content.
+impl Fingerprinted for Task {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Task {
+            declaration,
+            dependence,
+            views,
+            chain,
+            children,
+            recording,
+            reads,
+            run_declarers,
+            last_reads,
+            last,
+            mailbox,
+            cancel,
+            section,
+            latest_partial: _,
+            owed_poll,
+            transcript,
+            products_given,
+            body: _,
+        } = self;
+        canon.quiet(views.is_empty() && transcript.is_none())?;
+        canon.item(declaration)?;
+        canon.item(dependence)?;
+        canon.item(chain)?;
+        canon.item(children)?;
+        canon.item(recording)?;
+        canon.item(reads)?;
+        canon.item(run_declarers)?;
+        canon.item(last_reads)?;
+        canon.item(last)?;
+        canon.item(&**mailbox)?;
+        canon.item(&section.map(Serial::Section))?;
+        canon.flag(cancel.is_set()).flag(*owed_poll);
+        canon.number(*products_given);
+        Ok(())
+    }
+}
+
+/// The latest partial of each run of `tasks` that has one, with its node,
+/// by its content as its kind among `kinds` hashes it; undescribable where
+/// the kind does not hash it by value.
+pub(crate) fn describe_partials(
+    canon: &mut Canon,
+    tasks: &BTreeMap<NodeKey, Task>,
+    kinds: &Kinds,
+) -> Described {
+    let partials: Vec<_> = tasks
+        .iter()
+        .filter_map(|(key, task)| Some((key, task, task.latest_partial.as_ref()?)))
+        .collect();
+    canon.sequence(partials.into_iter(), |canon, (key, task, partial)| {
+        canon.item(key)?;
+        let kind = kinds.get(task.declaration.kind()).ok_or(Undescribable)?;
+        canon.hash(shown_content(kind, &**partial)?);
+        Ok(())
+    })
 }

@@ -1668,13 +1668,13 @@ pub fn diagnose(name: &str, args: &[Value], result: &Value) -> Vec<Diagnostic> {
 #[cfg(test)]
 mod tests {
     use crate::eval_builtin;
-    use crate::loop_closure_value::JointKind;
     use crate::test_fixtures::{
         angle_range_0_to_pi, axis_x_unit, axis_z_unit, body_world_transform,
         cylindrical_z_joint_centred, length_range_0_to_1m, offset_prismatic_x, offset_revolute_z,
         planar_xy_joint, planar_xy_joint_centred, single_loop_free_row, spherical_joint,
         two_link_offset_chain,
     };
+    use reify_ir::JointKind;
     use reify_ir::Value;
     use std::collections::BTreeMap;
 

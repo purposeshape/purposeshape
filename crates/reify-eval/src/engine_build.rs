@@ -146,7 +146,7 @@ fn conversion_source_key<'a, V>(
 /// diagnostic scan.
 ///
 /// Called from the `'convert:` loop below immediately after a successful
-/// `target_kernel.ingest_mesh(&mesh)`, forwarding `{source_kernel_id, pid}`
+/// `kernel_calls::ingest_mesh(target_kernel.as_mut(), &mesh)`, forwarding `{source_kernel_id, pid}`
 /// (the pre-conversion parent handle, seeded by [`record_solid_attribute`]
 /// at the engine seed site) onto `{target_kernel_id, handle.id}` (the fresh
 /// ingested handle). This is what lets
@@ -6182,7 +6182,7 @@ impl Engine {
             .geometry_kernels
             .get(owner_a)
             .expect("an owning kernel name resolves to a key of the kernel map");
-        crate::geometry_ops::kernel_distance(
+        crate::geometry_ops::kinematic::kernel_distance(
             kernel.as_ref(),
             body_a.handle_id,
             body_b.handle_id,
@@ -6216,9 +6216,10 @@ impl Engine {
         // `build()` path (all product bodies are needed for the STEP compound).
         path_filter: Option<(&str, &str)>,
     ) -> Vec<crate::geometry_ops::ExportBody> {
+        use crate::geometry_ops::pose::compose_pose_chain;
         use crate::geometry_ops::{
-            compose_pose_chain, non_final_realization_indices, reachable_template_indices,
-            root_template_indices, surface_export_bodies,
+            non_final_realization_indices, reachable_template_indices, root_template_indices,
+            surface_export_bodies,
         };
         let identity_world = compose_pose_chain(&[]);
         let roots = root_template_indices(module);
@@ -7315,7 +7316,7 @@ impl Engine {
         // single templates are roots and surface bit-identically to pre-T5.
         // Roots start at the identity world transform (`compose_pose_chain(&[])`);
         // step-10 accrues each sub's `at` pose onto it down the walk.
-        let identity_world = crate::geometry_ops::compose_pose_chain(&[]);
+        let identity_world = crate::geometry_ops::pose::compose_pose_chain(&[]);
         let roots = crate::geometry_ops::root_template_indices(module);
         for &root_idx in &roots {
             let root_prefix = module.templates[root_idx].name.clone();
@@ -8490,15 +8491,15 @@ impl Engine {
                                     // per-parent loop since it does not depend on
                                     // `pid`.
                                     let options_hash = if from_marching_cubes {
-                                        source_key.and_then(|key| kernels.get(key)).map_or(
-                                            NO_OPTIONS,
-                                            |src| {
-                                                src.surface_options_content_hash(
+                                        source_key
+                                            .and_then(|key| kernels.get(key))
+                                            .and_then(|src| src.voxel_surfacing())
+                                            .map_or(NO_OPTIONS, |s| {
+                                                s.surface_options_content_hash(
                                                     surface_iso_level,
                                                     surface_adaptive,
                                                 )
-                                            },
-                                        )
+                                            })
                                     } else {
                                         NO_OPTIONS
                                     };
@@ -8628,7 +8629,8 @@ impl Engine {
                                         let mesh = match mesh_source {
                                             Some(src) => {
                                                 let produced = if from_marching_cubes {
-                                                    src.realize_mesh_from_voxel(
+                                                    kernel_calls::realize_mesh_from_voxel(
+                                                        src.as_ref(),
                                                         pid,
                                                         surface_iso_level,
                                                         surface_adaptive,
@@ -8727,9 +8729,12 @@ impl Engine {
                                         let ingested = if from_marching_cubes
                                             && matches!(geom_op, GeometryOp::Surface { .. })
                                         {
-                                            target_kernel.register_mesh_handle(&mesh)
+                                            kernel_calls::register_mesh_handle(
+                                                target_kernel.as_mut(),
+                                                &mesh,
+                                            )
                                         } else {
-                                            target_kernel.ingest_mesh(&mesh)
+                                            kernel_calls::ingest_mesh(target_kernel.as_mut(), &mesh)
                                         };
                                         match ingested {
                                             Ok(handle) => {
@@ -9542,7 +9547,7 @@ impl Engine {
                     match kernels.get(KernelId::Gmsh.as_registry_name()) {
                         Some(gmsh) => {
                             let stash_vm = mesh.clone();
-                            match gmsh.store_volume_mesh(mesh) {
+                            match kernel_calls::store_volume_mesh(gmsh.as_ref(), mesh) {
                                 Ok(id) => {
                                     volume_mesh = Some(MeshedVolume::push_gmsh_terminal(
                                         step_handles,
@@ -9689,7 +9694,8 @@ impl Engine {
                             // (boundary None) — honest degradation.
                             let mut stored = false;
                             if let Some((anchors, match_tol)) = &attributed {
-                                match gmsh.mesh_surface_to_volume_attributed(
+                                match kernel_calls::mesh_surface_to_volume_attributed(
+                                    gmsh.as_ref(),
                                     &surface,
                                     ElementOrderTag::P1,
                                     anchors,
@@ -9699,7 +9705,7 @@ impl Engine {
                                         // Task 4744 β step-20: clone for the
                                         // source-bundle stash (store consumes vm).
                                         let stash_vm = vm.clone();
-                                        match gmsh.store_volume_mesh(vm) {
+                                        match kernel_calls::store_volume_mesh(gmsh.as_ref(), vm) {
                                         Ok(id) => {
                                             volume_mesh = Some(MeshedVolume::push_gmsh_terminal(
                                                 step_handles,
@@ -9753,14 +9759,20 @@ impl Engine {
                                 |_params, _mesh| {
                                     unreachable!("sweep_step unreachable: force_tet=true")
                                 },
-                                || gmsh.mesh_surface_to_volume(&surface, ElementOrderTag::P1),
+                                || {
+                                    kernel_calls::mesh_surface_to_volume(
+                                        gmsh.as_ref(),
+                                        &surface,
+                                        ElementOrderTag::P1,
+                                    )
+                                },
                             );
                             match outcome {
                                 Ok(VolumeMeshOutcome::Tet(vm)) => {
                                     // Task 4744 β step-20: clone for the
                                     // source-bundle stash (store consumes vm).
                                     let stash_vm = vm.clone();
-                                    match gmsh.store_volume_mesh(vm) {
+                                    match kernel_calls::store_volume_mesh(gmsh.as_ref(), vm) {
                                         Ok(id) => {
                                             volume_mesh = Some(MeshedVolume::push_gmsh_terminal(
                                                 step_handles,
@@ -9860,7 +9872,8 @@ impl Engine {
                 };
                 if let Some(surface) = surface {
                     match kernels.get_mut(KernelId::OpenVdb.as_registry_name()) {
-                        Some(openvdb) => match openvdb.ingest_mesh(&surface) {
+                        Some(openvdb) => match kernel_calls::ingest_mesh(openvdb.as_mut(), &surface)
+                        {
                             Ok(handle) => {
                                 step_handles.push(KernelHandle {
                                     kernel: KernelId::OpenVdb,
@@ -11222,7 +11235,7 @@ impl Engine {
     /// `eval_expr` path. Cells whose `default_expr` is `None` or whose
     /// dispatch returns `None` (literal arg, unresolvable cell-member name,
     /// non-helper function call) are left untouched — see
-    /// [`crate::geometry_ops::try_eval_conformance_query`]'s `None`-return
+    /// [`crate::geometry_ops::query::try_eval_conformance_query`]'s `None`-return
     /// contract.
     ///
     /// Called once per template from `build` / `build_snapshot` and
@@ -11251,7 +11264,7 @@ impl Engine {
                 Some(e) => e,
                 None => continue,
             };
-            if let Some(value) = crate::geometry_ops::try_eval_conformance_query(
+            if let Some(value) = crate::geometry_ops::query::try_eval_conformance_query(
                 default_expr,
                 &template.trait_bounds,
                 named_steps,
@@ -11309,7 +11322,7 @@ impl Engine {
                 Some(e) => e,
                 None => continue,
             };
-            if let Some(value) = crate::geometry_ops::try_eval_kinematic_query(
+            if let Some(value) = crate::geometry_ops::kinematic::try_eval_kinematic_query(
                 default_expr,
                 named_steps,
                 values,
@@ -11533,7 +11546,7 @@ impl Engine {
         }
         // (a) whole-handle geometry query (volume/area/centroid/bounding_box,
         //     incl. the nested operand-cell case). Read-only kernel access.
-        if let Some(value) = crate::geometry_ops::try_eval_geometry_query(
+        if let Some(value) = crate::geometry_ops::query::try_eval_geometry_query(
             default_expr,
             named_steps,
             &OpEnv::new(values, functions, meta_map),
@@ -11575,7 +11588,7 @@ impl Engine {
         //     before resolution. Mirrors the placement of
         //     `Engine::post_process_feature_accessor` in `run_post_processes`
         //     (after the topology-selector-family passes).
-        if let Some(value) = crate::geometry_ops::try_eval_feature_accessor(
+        if let Some(value) = crate::geometry_ops::query::try_eval_feature_accessor(
             default_expr,
             values,
             table,
@@ -11594,7 +11607,7 @@ impl Engine {
     /// Sibling to `post_process_conformance_queries` /
     /// `post_process_body_mass_props`. For each `ValueCellDecl` whose
     /// `default_expr` is a recognised geometry-query call,
-    /// [`crate::geometry_ops::try_eval_geometry_query`] resolves the handle and
+    /// [`crate::geometry_ops::query::try_eval_geometry_query`] resolves the handle and
     /// dispatches to the kernel, writing the typed `Value` (`Scalar<Volume>` /
     /// `Scalar<Area>` / `Point3<Length>` / `BoundingBox`) into `values`,
     /// overwriting the `Value::Undef` left by the pure `eval_expr` path (these
@@ -11634,7 +11647,7 @@ impl Engine {
                 Some(e) => e,
                 None => continue,
             };
-            if let Some(value) = crate::geometry_ops::try_eval_geometry_query(
+            if let Some(value) = crate::geometry_ops::query::try_eval_geometry_query(
                 default_expr,
                 named_steps,
                 &OpEnv::new(values, functions, meta_map),
@@ -11653,7 +11666,7 @@ impl Engine {
     /// collect-nothing / insert-in-place loop shape (`feature()` issues no
     /// kernel query, so there is no borrow hazard to avoid). For each
     /// `ValueCellDecl` whose `default_expr` is a `feature(...)` call,
-    /// [`crate::geometry_ops::try_eval_feature_accessor`] resolves the arg's
+    /// [`crate::geometry_ops::query::try_eval_feature_accessor`] resolves the arg's
     /// handle — a `table`-recorded sub-shape wins, else the handle's
     /// realization — and writes the resulting `Value::Feature(_)` into
     /// `values`, overwriting the `Value::Undef` left by the pure `eval_expr`
@@ -11677,7 +11690,7 @@ impl Engine {
                 Some(e) => e,
                 None => continue,
             };
-            if let Some(value) = crate::geometry_ops::try_eval_feature_accessor(
+            if let Some(value) = crate::geometry_ops::query::try_eval_feature_accessor(
                 default_expr,
                 values,
                 table,
@@ -12035,7 +12048,7 @@ impl Engine {
     /// that is still `Undef` at its scoped id, this rescopes the child cell's
     /// `default_expr` onto the instance, then dispatches the rescoped
     /// expression exactly like the per-DEF fold
-    /// ([`crate::geometry_ops::try_eval_geometry_query`]):
+    /// ([`crate::geometry_ops::query::try_eval_geometry_query`]):
     ///
     ///   - A rescoped geometry-query leaf's arg (e.g.
     ///     `ValueRef("<parent>.<sub>", "geometry")`) resolves through
@@ -12095,7 +12108,7 @@ impl Engine {
         }
 
         for (scoped_id, rescoped_expr) in candidates {
-            if let Some(value) = crate::geometry_ops::try_eval_geometry_query(
+            if let Some(value) = crate::geometry_ops::query::try_eval_geometry_query(
                 &rescoped_expr,
                 named_steps,
                 &OpEnv::new(values, functions, meta_map),
@@ -12141,7 +12154,7 @@ impl Engine {
                 else {
                     continue;
                 };
-                if let Some(value) = crate::geometry_ops::try_eval_kinematic_query(
+                if let Some(value) = crate::geometry_ops::kinematic::try_eval_kinematic_query(
                     &instance.rescope(default_expr),
                     &steps,
                     values,
@@ -12331,7 +12344,7 @@ impl Engine {
                 continue;
             }
             // Fold geometry-query leaves so fits_build_volume receives concrete BBoxes.
-            let folded = crate::geometry_ops::rewrite_geometry_queries(
+            let folded = crate::geometry_ops::query::rewrite_geometry_queries(
                 expr,
                 named_steps,
                 kernel,
@@ -14241,7 +14254,7 @@ fn arg_contains_cross_sub_geometry_ref(expr: &reify_ir::CompiledExpr) -> bool {
 
 /// Returns `true` if `expr` calls a kinematic-query helper
 /// ([`reify_compiler::GEOMETRY_KINEMATIC_QUERY_NAMES`]) at any depth. That
-/// covers every shape [`crate::geometry_ops::try_eval_kinematic_query`]
+/// covers every shape [`crate::geometry_ops::kinematic::try_eval_kinematic_query`]
 /// dispatches, a direct helper call or a `flat_map` whose lambda wraps one,
 /// so a cell that fails this test is not worth rescoping for it.
 fn calls_kinematic_query(expr: &reify_ir::CompiledExpr) -> bool {

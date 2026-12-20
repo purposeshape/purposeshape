@@ -410,7 +410,7 @@ fn param_override_expr(source: &str, param_name: &str) -> ExprKind {
     let (_, expr) = sub_decl
         .spec_param_overrides
         .iter()
-        .find(|(n, _)| n == param_name)
+        .find(|(n, _)| n.to_string() == param_name)
         .unwrap_or_else(|| {
             panic!(
                 "expected a '{}' entry in spec_param_overrides; got: {:?}",
@@ -418,7 +418,7 @@ fn param_override_expr(source: &str, param_name: &str) -> ExprKind {
                 sub_decl
                     .spec_param_overrides
                     .iter()
-                    .map(|(n, _)| n.as_str())
+                    .map(|(n, _)| n.to_string())
                     .collect::<Vec<_>>()
             )
         });

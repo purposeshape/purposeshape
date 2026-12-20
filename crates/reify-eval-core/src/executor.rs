@@ -29,6 +29,7 @@ use crate::display;
 use crate::event::{Event, RequestError, RequestId};
 use crate::failure::{Failure, OutsideFailure, panic_message};
 use crate::finish;
+use crate::fingerprint::{self, Fingerprint};
 use crate::in_progress::InProgress;
 use crate::index::{self, Declared, Entry, Indexes, NodeKey, StateId};
 use crate::input::{Input, InputKey};
@@ -66,7 +67,7 @@ use crate::serve::view_read::{Opener, Opens};
 use crate::snapshot::{Edited, Snapshot, SnapshotId, SnapshotTokens};
 use crate::store::{Store, Stored, StoredResult};
 use crate::substitution::Substitution;
-use crate::task::Task;
+use crate::task::{self, Task};
 use crate::trim::{self, Keepers};
 use crate::waits::Waits;
 use crate::wanted::Wanted;
@@ -404,6 +405,70 @@ impl Executor {
         &self.counters
     }
 
+    /// The fingerprint of the state, in the debug mode; none while events
+    /// are untaken. The core's id, kinds and settings are fixed when it is
+    /// built, a fresh nonce equals nothing held and the marks one caused are
+    /// described with each stored result, and the counters only measure.
+    pub fn state_fingerprint(&self) -> Option<Fingerprint> {
+        let Executor {
+            core: _,
+            kinds,
+            paths,
+            snapshots,
+            indexes,
+            store,
+            nonces: _,
+            rested_on_alternatives: _,
+            debug_mode,
+            reruns,
+            lookups,
+            confirming,
+            tasks,
+            resolving,
+            deferring,
+            waits,
+            restarted,
+            in_progress,
+            readings,
+            intermediates,
+            ready,
+            requests,
+            counters: _,
+            events,
+            in_flight,
+            resources,
+        } = self;
+        if !debug_mode {
+            return None;
+        }
+        let kind_of = |node| {
+            declaration_of(tasks, lookups, node).and_then(|declared| kinds.get(declared.kind()))
+        };
+        fingerprint::of(store.stored_values(), |canon| {
+            canon.quiet(events.is_empty())?;
+            canon.item(paths)?;
+            canon.item(&**snapshots)?;
+            canon.item(indexes)?;
+            canon.item(store)?;
+            canon.item(requests)?;
+            canon.item(reruns)?;
+            canon.item(lookups)?;
+            canon.item(confirming)?;
+            canon.item(tasks)?;
+            task::describe_partials(canon, tasks, kinds)?;
+            intermediates.describe(canon, kind_of)?;
+            canon.item(resolving)?;
+            canon.item(deferring)?;
+            canon.item(waits)?;
+            canon.item(restarted)?;
+            canon.item(in_progress)?;
+            canon.item(readings)?;
+            canon.item(ready)?;
+            canon.item(in_flight)?;
+            canon.item(resources)
+        })
+    }
+
     /// The store, taken out before the rest of the executor is dropped.
     pub fn into_store(mut self) -> Store {
         mem::take(&mut self.store)
@@ -422,7 +487,7 @@ impl Executor {
     /// live holds (contract 5.5).
     pub fn trim(&mut self) {
         self.prune();
-        let keepers = Keepers::of(self.indexes.failure_and_absent_contents());
+        let keepers = Keepers::of(self.indexes.failure_and_absent_keys());
         let trimmed = trim::unkept(&mut self.store, &keepers);
         self.counters.count_results_trimmed(trimmed);
     }
@@ -1036,7 +1101,7 @@ impl Executor {
             }
             let indexes = &self.indexes;
             let kept =
-                keepers.get_or_insert_with(|| Keepers::of(indexes.failure_and_absent_contents()));
+                keepers.get_or_insert_with(|| Keepers::of(indexes.failure_and_absent_keys()));
             if self.store.size() - trim::droppable(&self.store, kept) <= budget {
                 let trimmed = trim::within(&mut self.store, kept, budget);
                 self.counters.count_results_trimmed(trimmed);
@@ -1778,9 +1843,9 @@ impl Executor {
                     return self.step_check(key, None);
                 }
                 Some(Stored::Result(result)) => {
-                    let result = result.clone();
-                    self.store.reached(lookup.key(), key.state.view.is_none());
-                    return self.found(key, result);
+                    let (result, at) = (result.clone(), lookup.key());
+                    self.store.reached(at, key.state.view.is_none());
+                    return self.found(key, result, at);
                 }
                 None => match self.in_progress.asked(lookup.key()) {
                     Some(wanted) => wanted,
@@ -1835,16 +1900,16 @@ impl Executor {
     }
 
     /// Answers the node of the lookup at `key` with the result it found,
-    /// `result`, with the node's own declaration; no body runs. The view
-    /// it checked a record in closes.
-    fn found(&mut self, key: NodeKey, result: StoredResult) {
+    /// `result`, stored at `stored_at`, with the node's own declaration; no
+    /// body runs. The view it checked a record in closes.
+    fn found(&mut self, key: NodeKey, result: StoredResult, stored_at: Key) {
         let lookup = self
             .remove_lookup(key)
             .expect("a lookup that finds is held");
         if let Some(view) = lookup.check_view() {
             self.close(view);
         }
-        let entry = lookup.found(result, key.path, &mut self.paths);
+        let entry = lookup.found(result, stored_at, key.path, &mut self.paths);
         self.work(Work::Answered(key, entry));
     }
 
@@ -1890,7 +1955,7 @@ impl Executor {
                     };
                     let result = result.clone();
                     self.store.reached(after, key.state.view.is_none());
-                    return self.found(key, result);
+                    return self.found(key, result, after);
                 }
                 CheckStep::Open(record) => {
                     if !self.open_check(key, &record) {
@@ -2248,12 +2313,7 @@ impl Executor {
     /// while it runs.
     fn show(&mut self, from: &[NodeKey], outcome: Outcome<Erased>) {
         let (tasks, lookups) = (&self.tasks, &self.lookups);
-        let declaration_of = |node: NodeKey| match tasks.get(&node) {
-            Some(task) => Some(Arc::clone(task.declaration())),
-            None => lookups
-                .get(&node)
-                .map(|lookup| Arc::clone(lookup.declaration())),
-        };
+        let declaration_of = |node| declaration_of(tasks, lookups, node).cloned();
         let publishes_own = |node: NodeKey| {
             tasks
                 .get(&node)
@@ -2356,6 +2416,19 @@ impl Executor {
             Report::Finished { serial, product } => self.in_flight.arrived(serial, product),
             Report::Released => self.resources.acknowledge_release(),
         }
+    }
+}
+
+/// The declaration of the node at `node`, in progress: its run's, or that
+/// of the lookup joined to a run there.
+fn declaration_of<'a>(
+    tasks: &'a BTreeMap<NodeKey, Task>,
+    lookups: &'a BTreeMap<NodeKey, Lookup>,
+    node: NodeKey,
+) -> Option<&'a Arc<Declaration>> {
+    match tasks.get(&node) {
+        Some(task) => Some(task.declaration()),
+        None => lookups.get(&node).map(Lookup::declaration),
     }
 }
 

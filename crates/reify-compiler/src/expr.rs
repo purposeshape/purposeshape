@@ -40,8 +40,10 @@ use crate::collection_literal_pushdown::{
     Engagement, PushDownResult, is_empty_coll_literal, list_engagement, map_engagement,
     push_down_expected_for_empty_coll, set_engagement,
 };
+use crate::conformance::arg_conformance::{ctor_unknown_field_error, is_settable_ctor_member};
 use crate::datum_projection::{DatumProjectionResolution, datum_projection_result_type};
 use crate::determinacy_intrinsic::determinacy_intrinsic_query;
+use crate::dfm_signatures::dfm_predicate_result_type;
 use crate::direction_operators;
 use crate::flexure_signatures::{flexure_joint_type, is_flexure_typed_fn};
 use crate::guards::collect_body_refs;
@@ -79,10 +81,12 @@ use crate::reserved_names::{
     COLLECTION_AGGREGATION_MEMBERS, STRUCTURAL_QUERY_ACCESSORS, WILDCARD_STRUCTURE_KIND,
     is_fallback_combinator,
 };
-use crate::scope::{ArmMemberMap, AssocFnDispatchCandidate, CompilationScope};
+use crate::scope::sub_facts::{ArmMemberMap, SubFacts};
+use crate::scope::{AssocFnDispatchCandidate, CompilationScope};
 use crate::source_unit_paths::{self, NotAPath};
 use crate::trajectory_signatures::trajectory_scalar_intrinsic_result_type;
-use crate::type_resolution::{self, EnumTable, resolve_type_name};
+use crate::type_args;
+use crate::type_resolution::{EnumTable, resolve_type_name};
 use crate::type_unification::unify;
 use crate::types::{EntityKind, ValueCellDecl, ValueCellKind, Visibility};
 use crate::units::{
@@ -536,21 +540,23 @@ pub(crate) fn compile_expr_with_expected(
 /// `self.bolts` and `bolts` compile to identical `ValueRef`s.
 ///
 /// Resolution strategy:
-/// 1. Look up `sub_name` in `scope.sub_member_types` (populated from compiled structure templates).
-/// 2. Pick the lexicographically-first key in the inner `BTreeMap` (deterministic order).
+/// 1. Look up `sub_name`'s member types (`SubFacts::member_types`, recorded from compiled
+///    structure templates).
+/// 2. Pick the lexicographically-first member (the map is a `BTreeMap`: deterministic order).
 /// 3. Return `ValueCellId(entity, "__list_{sub}__{first_member}")` with `Type::List(member_ty)`.
 ///
-/// Fallback (no entry or empty inner map): returns `__list_{sub}` with
-/// `List(StructureRef(type_name))`.  The structure type name (e.g. `"Bolt"`) is
-/// looked up from `scope.sub_component_types` (populated unconditionally for every
-/// sub declaration in the `MemberDecl::Sub` arm of `compile_entity_members` in entity.rs).
-/// If absent (e.g. manually constructed scopes in unit tests), the field name is used as
-/// a safety fallback.
+/// Fallback (no member types, or none): returns `__list_{sub}` with
+/// `List(StructureRef(type_name))`.  The structure type name (e.g. `"Bolt"`) is the
+/// sub record's structure name (recorded for every sub declaration in the
+/// `MemberDecl::Sub` arm of `compile_entity_members` in entity.rs).
+/// If the sub has no record (e.g. manually constructed scopes in unit tests), the field
+/// name is used as a safety fallback.
 /// This path is legitimately reached when the sub's structure template has not yet
 /// been compiled (e.g. ad-hoc structures or forward references), so it must not panic.
 fn resolve_collection_sub_to_list(scope: &CompilationScope, sub_name: &str) -> CompiledExpr {
-    if let Some(members) = scope.sub_member_types.get(sub_name) {
-        // sub_member_types inner map is BTreeMap — iteration order is lexicographic.
+    let facts = scope.sub_facts(sub_name);
+    if let Some(members) = facts.and_then(SubFacts::member_types) {
+        // The member types are a BTreeMap — iteration order is lexicographic.
         if let Some((first_member, member_ty)) = members.iter().next() {
             let list_id = ValueCellId::new(
                 &scope.entity_name,
@@ -560,16 +566,12 @@ fn resolve_collection_sub_to_list(scope: &CompilationScope, sub_name: &str) -> C
             return CompiledExpr::value_ref(list_id, list_type);
         }
     }
-    // Fallback: sub_member_types has no entry for this sub (structure not yet compiled,
-    // ad-hoc structure, or empty params).  Use the structure type name from
-    // sub_component_types so the StructureRef carries the correct type name, not the
-    // field name.  Fall back to field name only if the map has no entry (safety net for
+    // Fallback: no member types for this sub (structure not yet compiled,
+    // ad-hoc structure, or empty params).  Use the sub record's structure name so
+    // the StructureRef carries the correct type name, not the field name.  Fall back
+    // to the field name only if the sub has no record (safety net for
     // manually-constructed CompilationScope in unit tests).
-    let type_name = scope
-        .sub_component_types
-        .get(sub_name)
-        .cloned()
-        .unwrap_or_else(|| sub_name.to_owned());
+    let type_name = facts.map_or_else(|| sub_name.to_owned(), |f| f.structure_name().to_owned());
     let list_id = ValueCellId::new(&scope.entity_name, format!("__list_{}", sub_name));
     let list_type = Type::List(Box::new(Type::StructureRef(type_name)));
     CompiledExpr::value_ref(list_id, list_type)
@@ -583,16 +585,16 @@ fn resolve_collection_sub_to_list(scope: &CompilationScope, sub_name: &str) -> C
 /// identical `CompiledExpr`s by construction — the same guarantee that
 /// `resolve_collection_sub_to_list` provides for collection subs (`self.bolts` ≡ `bolts`).
 ///
-/// Precondition: `sub_name` is present in `scope.sub_component_types` and absent from
-/// `scope.collection_sub_names` (both conditions are checked at every call site).
+/// `structure_name` is the sub record's structure name, which each caller has in
+/// hand from its own `scope.sub_facts` lookup.
 fn resolve_non_collection_sub_to_structure_ref(
     scope: &CompilationScope,
     sub_name: &str,
+    structure_name: &str,
 ) -> CompiledExpr {
-    let structure_name = scope.sub_component_types[sub_name].clone();
     let scoped_entity = format!("{}.{}", scope.entity_name, sub_name);
     let sub_id = ValueCellId::new(&scoped_entity, "__self");
-    CompiledExpr::value_ref(sub_id, Type::StructureRef(structure_name))
+    CompiledExpr::value_ref(sub_id, Type::StructureRef(structure_name.to_owned()))
 }
 
 /// Build the canonical namespaced symbol for a trait-static function.
@@ -714,7 +716,7 @@ fn instantiate_return_type<'p>(
                 .with_label(DiagnosticLabel::new(call_span, "conflicting type argument")));
         }
     }
-    let substituted = type_resolution::substitute_type_params(declared_return, &subst);
+    let substituted = type_args::substitute_type_params(declared_return, &subst);
     if matches!(substituted, Type::TypeParam(_) | Type::ScalarParam(_)) {
         return Err(Diagnostic::error(format!(
             "cannot infer type argument(s) for generic call to '{}': \
@@ -955,11 +957,11 @@ fn compile_expr_guarded_with_expected_inner(
                             }
                         }
                         None => {
-                            // Defensive path: compound units require a unit registry.
-                            // This branch is unreachable from entity/param scopes (which
-                            // always seed the registry), but emitting a diagnostic here
-                            // avoids silent mis-resolution if a compound literal ever
-                            // appears in a registry-less bootstrap scope.
+                            // A compound unit resolves only through a unit registry.
+                            // This branch is reached from the scopes no writer gives
+                            // one (see `CompilationScope::unit_registry`); the
+                            // diagnostic keeps a compound literal there from
+                            // mis-resolving silently.
                             diagnostics.push(
                                 Diagnostic::error(
                                     "compound unit expression requires a unit registry in scope"
@@ -1073,11 +1075,15 @@ fn compile_expr_guarded_with_expected_inner(
                     // the identical conjunction in the MemberAccess arm (~L2417), where it
                     // IS load-bearing because there is no preceding early-return for
                     // collection subs in that arm.  Kept here to mirror the MemberAccess
-                    // guard and document the helper's precondition at every call site.
-                    if scope.sub_component_types.contains_key(name.as_str())
+                    // guard.
+                    if let Some(facts) = scope.sub_facts(name.as_str())
                         && !scope.collection_sub_names.contains(name.as_str())
                     {
-                        return resolve_non_collection_sub_to_structure_ref(scope, name.as_str());
+                        return resolve_non_collection_sub_to_structure_ref(
+                            scope,
+                            name.as_str(),
+                            facts.structure_name(),
+                        );
                     }
                     // Check built-in constants (pi, tau, …) after scope and collection
                     // sub-name resolution so that user definitions always shadow builtins.
@@ -1868,7 +1874,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // misleading "declare this trait" hint).
                         let is_value_binding = scope.resolve(trait_name.as_str()).is_some()
                             || scope.collection_sub_names.contains(trait_name.as_str())
-                            || scope.sub_component_types.contains_key(trait_name.as_str());
+                            || scope.sub_facts(trait_name.as_str()).is_some();
                         if is_value_binding {
                             return make_poison_literal(
                                 diagnostics,
@@ -2180,10 +2186,8 @@ fn compile_expr_guarded_with_expected_inner(
                     if !is_empty_coll_literal(arg) {
                         continue;
                     }
-                    let param_type_subst = type_resolution::substitute_type_params(
-                        &candidate.params[i].1,
-                        &subst,
-                    );
+                    let param_type_subst =
+                        type_args::substitute_type_params(&candidate.params[i].1, &subst);
 
                     // Classify this empty-coll arg via the 3-state helper and
                     // act on the result directly — no duplicate pattern matching.
@@ -2307,16 +2311,10 @@ fn compile_expr_guarded_with_expected_inner(
                 // Because no single predicate is right for every shape, the two
                 // diagnostics take the view that is SAFE IN THEIR OWN DIRECTION.
 
-                // (a) The externally-settable member set — WIDE on purpose, and
-                // evaluated LAZILY at its single use site rather than materialized
-                // here (see `is_settable_member` below). Used only to SUPPRESS
-                // `CtorUnknownField`, so over-inclusion can only make the
-                // diagnostic stay silent; it can never make it assert a falsehood.
-                // Every ambiguous `Auto` cell is included, so neither
-                // `priv param x : T = auto` nor an auto let can produce a false
-                // "has no parameter with that name". This is the same predicate
-                // already used by `connect.rs` and `traits.rs`. Matching on the
-                // VARIANT, not on `free`, covers strict `auto` and `auto(free)`.
+                // (a) The externally-settable member set: every `Param` and every
+                // `Auto` cell, WIDE where (b) is narrow, because it only ever
+                // SUPPRESSES `CtorUnknownField`. Why wide and why lazy:
+                // `conformance::arg_conformance::is_settable_ctor_member`.
 
                 // (b) The declared-param COUNT — the number `CtorArity` prints as
                 // its ceiling, so unlike (a) it must be a number the source
@@ -2461,7 +2459,7 @@ fn compile_expr_guarded_with_expected_inner(
                 // the IR is byte-for-byte what it was before ε — ε is
                 // diagnostics-only, and β's corpus survey must measure diagnostics,
                 // not behaviour drift. The diagnostic is keyed on the WIDE view
-                // (a), evaluated inline as `is_settable_member` below, because
+                // (a), `is_settable_ctor_member` below, because
                 // "could this name be a member the author wrote?" is the only
                 // question this message may safely answer — a false "no parameter
                 // with that name" is the one failure mode this code must never
@@ -2480,37 +2478,13 @@ fn compile_expr_guarded_with_expected_inner(
                     if let Some(pname) = arg_name
                         && !params.iter().any(|(n, _)| *n == pname.as_str())
                     {
-                        // View (a), evaluated inline. Deliberately NOT hoisted
-                        // into a `Vec` above: this branch runs only for a named
-                        // argument that already failed to bind, so a hoisted view
-                        // would allocate on every well-formed structure-ctor call
-                        // in the program to serve a lookup that almost never
-                        // happens. The scan is O(cells) against an O(cells) `Vec`
-                        // build plus an O(cells) `contains`, so the lazy form is
-                        // never slower even when it does fire.
-                        let is_settable_member = template.value_cells.iter().any(|vc| {
-                            vc.id.member == pname.as_str()
-                                && matches!(
-                                    vc.kind,
-                                    ValueCellKind::Param | ValueCellKind::Auto { .. }
-                                )
-                        });
-                        if !is_settable_member {
-                            diagnostics.push(
-                                crate::conformance::walk_ctx::diag_at(
-                                    crate::conformance::walk_ctx::CTOR_FIELD_CONFORMANCE_SEVERITY,
-                                    format!(
-                                        "E_CTOR_UNKNOWN_FIELD: unknown named argument '{}' \
-                                         in call to '{}'; '{}' has no parameter with that name",
-                                        pname, name, name
-                                    ),
-                                )
-                                .with_code(DiagnosticCode::CtorUnknownField)
-                                .with_label(DiagnosticLabel::new(
-                                    args[call_idx].span,
-                                    "unknown named argument",
-                                )),
-                            );
+                        // View (a), evaluated lazily; why wide and why lazy: the helper's doc.
+                        if !is_settable_ctor_member(template, pname) {
+                            diagnostics.push(ctor_unknown_field_error(
+                                pname,
+                                name,
+                                args[call_idx].span,
+                            ));
                         }
                         ordered_args.push((
                             format!("__arg{}", call_idx),
@@ -2872,6 +2846,7 @@ fn compile_expr_guarded_with_expected_inner(
                     // `is_math_typed_fn` → `is_joint_typed_fn` →
                     // `is_flexure_typed_fn` (task #5476) →
                     // `trajectory_scalar_intrinsic_result_type` (task #8119) →
+                    // `dfm_predicate_result_type` (task #11885) →
                     // `registry_result_type` (the builtin-signature registry,
                     // task #6001 α — one arm replacing the former
                     // `is_analysis_typed_fn` and `is_parse_typed_fn` arms) →
@@ -3284,6 +3259,9 @@ fn compile_expr_guarded_with_expected_inner(
                     } else if let Some(t) = trajectory_scalar_intrinsic_result_type(name) {
                         // `profile_duration_at` / `peak_deviation_at` — see
                         // trajectory_signatures.rs.
+                        t
+                    } else if let Some(t) = dfm_predicate_result_type(name) {
+                        // `fits_build_volume` — see dfm_signatures.rs.
                         t
                     } else if registry_owns(name)
                         && let Some(t) = registry_result_type(
@@ -3815,10 +3793,14 @@ fn compile_expr_guarded_with_expected_inner(
                     // via resolve_collection_sub_to_list (self.bolts ≡ bare bolts).
                     // Delegates to resolve_non_collection_sub_to_structure_ref (the shared
                     // helper also called from the bare-Ident fallback) so self.bolt ≡ bolt.
-                    if scope.sub_component_types.contains_key(member.as_str())
+                    if let Some(facts) = scope.sub_facts(member.as_str())
                         && !scope.collection_sub_names.contains(member.as_str())
                     {
-                        return resolve_non_collection_sub_to_structure_ref(scope, member.as_str());
+                        return resolve_non_collection_sub_to_structure_ref(
+                            scope,
+                            member.as_str(),
+                            facts.structure_name(),
+                        );
                     }
                     // Collection sub accessed through self: delegate to the same helper used
                     // by the bare-ident collection-sub resolution in the Identifier arm of
@@ -3914,8 +3896,8 @@ fn compile_expr_guarded_with_expected_inner(
                 // either return the common-field type (when every arm exposes <inner>
                 // with the same type) or fall through. This branch must precede the
                 // generic `self.<sub>.<member>` branch below because the pre-pass
-                // also registers each arm's sub.name in `sub_component_types` (last
-                // arm wins) — without an early intercept the merged-map path would
+                // also records each arm's sub.name as a sub (last
+                // arm wins) — without an early intercept the merged-record path would
                 // mask per-arm differences. Step-14 extends this branch with
                 // diagnostics for arms missing the field.
                 if let reify_ast::ExprKind::MemberAccess {
@@ -3949,15 +3931,15 @@ fn compile_expr_guarded_with_expected_inner(
 
                 // Pattern: self.sub.member (object is MemberAccess { Ident("self"), sub_name }).
                 // Single match; branches internally on whether sub_name is a collection sub.
-                // Invariant: collection_sub_names ⊆ sub_component_types.keys(), so the outer
-                // sub_component_types guard is sufficient to cover both branches.
+                // Invariant: every collection sub has a sub record, so the outer
+                // `sub_facts` guard is sufficient to cover both branches.
                 if let reify_ast::ExprKind::MemberAccess {
                     object: inner_obj,
                     member: sub_name,
                 } = &object.kind
                     && let reify_ast::ExprKind::Ident(self_name) = &inner_obj.kind
                     && self_name == "self"
-                    && scope.sub_component_types.contains_key(sub_name.as_str())
+                    && let Some(sub_facts) = scope.sub_facts(sub_name.as_str())
                 {
                     if scope.collection_sub_names.contains(sub_name.as_str()) {
                         // Error: collection sub member accessed directly through self.
@@ -3978,11 +3960,7 @@ fn compile_expr_guarded_with_expected_inner(
                                     "collection sub aggregation: drop `self.`",
                                 )),
                             );
-                        } else if scope
-                            .sub_member_types
-                            .get(sub_name.as_str())
-                            .is_some_and(|m| m.contains_key(member.as_str()))
-                        {
+                        } else if sub_facts.member_type(member.as_str()).is_some() {
                             // Known struct member — recommend indexed access.
                             diagnostics.push(
                                 Diagnostic::error(format!(
@@ -4020,7 +3998,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // diagnostics in downstream expressions.
                         //
                         // Known aggregation members (count/sum/keys/values) are NOT in
-                        // sub_member_types (they're methods, not struct fields); infer their
+                        // the sub's member types (they're methods, not struct fields); infer their
                         // concrete types the same way the general method-call path does.
                         //
                         // For any *unknown* member, the diagnostic above already captures the
@@ -4043,10 +4021,8 @@ fn compile_expr_guarded_with_expected_inner(
                             // (plan design decision #2, task 3639 review).
                             "count" => Type::Int,
                             "sum" | "keys" | "values" => Type::dimensionless_scalar(),
-                            _ => scope
-                                .sub_member_types
-                                .get(sub_name.as_str())
-                                .and_then(|m| m.get(member.as_str()))
+                            _ => sub_facts
+                                .member_type(member.as_str())
                                 .cloned()
                                 // G-allow: Type::Error is intentional here — unknown member on a
                                 // collection sub is an unrecoverable error; poison the literal so
@@ -4055,13 +4031,8 @@ fn compile_expr_guarded_with_expected_inner(
                         };
                         return CompiledExpr::literal(Value::Undef, fallback_type);
                     }
-                    // Non-collection sub: resolve member type from sub_member_types.
-                    let member_type = match scope
-                        .sub_member_types
-                        .get(sub_name.as_str())
-                        .and_then(|m| m.get(member.as_str()))
-                        .cloned()
-                    {
+                    // Non-collection sub: resolve member type from the sub's member types.
+                    let member_type = match sub_facts.member_type(member.as_str()).cloned() {
                         Some(ty) => ty,
                         None => {
                             // Cross-sub geometry working path (task 3441):
@@ -4118,9 +4089,11 @@ fn compile_expr_guarded_with_expected_inner(
                 } = &object.kind
                     && let reify_ast::ExprKind::Ident(sub_name) = &inner_obj.kind
                     && !scope.collection_sub_names.contains(sub_name.as_str())
-                    && let Some(clusters) = scope.sub_match_arm_groups.get(sub_name.as_str())
-                    && let Some((_group, per_arm)) =
-                        clusters.iter().find(|(g, _)| &g.name == group_name)
+                    && let Some(facts) = scope.sub_facts(sub_name.as_str())
+                    && let Some((_group, per_arm)) = facts
+                        .match_arm_clusters()
+                        .iter()
+                        .find(|(g, _)| &g.name == group_name)
                 {
                     let scoped_entity = format!("{}.{}", scope.entity_name, sub_name);
                     return resolve_cluster_inner_member(
@@ -4244,9 +4217,9 @@ fn compile_expr_guarded_with_expected_inner(
             //
             // For non-literal index: falls through to the regular indexed-access
             // branch below (produces today's behavior; a follow-up task can extend).
-            // Cross-reference: scope.sub_match_arm_groups is populated for collection
-            // subs in entity.rs:778–810 (the insert fires before the is_collection
-            // check at entity.rs:813, so no change needed there).
+            // Cross-reference: a collection sub's record carries its child's
+            // match-arm clusters too (`record_sub` runs before the `is_collection`
+            // check in entity.rs's Sub pre-pass).
             if let reify_ast::ExprKind::MemberAccess {
                 object: inner_obj,
                 member: group_name,
@@ -4257,9 +4230,11 @@ fn compile_expr_guarded_with_expected_inner(
                 } = &inner_obj.kind
                 && let reify_ast::ExprKind::Ident(col_sub_name) = &idx_obj.kind
                 && scope.collection_sub_names.contains(col_sub_name.as_str())
-                && let Some(clusters) = scope.sub_match_arm_groups.get(col_sub_name.as_str())
-                && let Some((_group, per_arm)) =
-                    clusters.iter().find(|(g, _)| &g.name == group_name)
+                && let Some(facts) = scope.sub_facts(col_sub_name.as_str())
+                && let Some((_group, per_arm)) = facts
+                    .match_arm_clusters()
+                    .iter()
+                    .find(|(g, _)| &g.name == group_name)
                 && let reify_ast::ExprKind::NumberLiteral { value: n, .. } = &index.kind
             {
                 if !n.is_finite() || *n >= i64::MAX as f64 {
@@ -4312,9 +4287,8 @@ fn compile_expr_guarded_with_expected_inner(
                 // Resolve the accessed member's static type (shared across the
                 // present/missing-key arms for an actionable Undef poison).
                 let member_type = scope
-                    .sub_member_types
-                    .get(sub_name.as_str())
-                    .and_then(|m| m.get(member.as_str()))
+                    .sub_facts(sub_name.as_str())
+                    .and_then(|f| f.member_type(member.as_str()))
                     .cloned();
                 if let reify_ast::ExprKind::StringLiteral(key) = &index.kind {
                     if keys.contains(key.as_str()) {
@@ -4366,8 +4340,8 @@ fn compile_expr_guarded_with_expected_inner(
                 && scope.collection_sub_names.contains(name.as_str())
             {
                 // GHR-γ (task 3605): check geometry realization members BEFORE
-                // sub_member_types — geometry params now have ValueCellDecls and
-                // appear in sub_member_types, but collection-sub geometry access
+                // the sub's member types — geometry params now have ValueCellDecls and
+                // appear among them, but collection-sub geometry access
                 // is not yet supported in v0.1 regardless.  Checking here ensures
                 // the geometry-specific diagnostic fires even for Solid params.
                 if let Some(e) =
@@ -4375,11 +4349,10 @@ fn compile_expr_guarded_with_expected_inner(
                 {
                     return e;
                 }
-                // Resolve member type from pre-populated sub_member_types
+                // Resolve member type from the sub's recorded member types
                 let member_type = match scope
-                    .sub_member_types
-                    .get(name.as_str())
-                    .and_then(|m| m.get(member.as_str()))
+                    .sub_facts(name.as_str())
+                    .and_then(|f| f.member_type(member.as_str()))
                     .cloned()
                 {
                     Some(ty) => ty,
@@ -4479,8 +4452,11 @@ fn compile_expr_guarded_with_expected_inner(
                     );
                     return CompiledExpr::literal(Value::Undef, Type::String);
                 }
-                if scope.meta_entries.contains_key(member.as_str()) {
-                    return CompiledExpr::meta_access(scope.entity_name.clone(), member.clone());
+                // A meta entry is a compile-time string, so the read lowers to
+                // that string. Every eval path (constraint checker, solvers,
+                // LSP, GUI) then evaluates it with no runtime meta capability.
+                if let Some(value) = scope.meta_entries.get(member.as_str()) {
+                    return CompiledExpr::literal(Value::String(value.clone()), Type::String);
                 } else {
                     diagnostics.push(
                         Diagnostic::error(format!("meta block has no key: {}", member))
@@ -4724,9 +4700,8 @@ fn compile_expr_guarded_with_expected_inner(
                 && let Some(keys) = scope.keyed_sub_keys.get(sub_name.as_str())
             {
                 let structure_ref = scope
-                    .sub_component_types
-                    .get(sub_name.as_str())
-                    .map(|s| Type::StructureRef(s.clone()))
+                    .sub_facts(sub_name.as_str())
+                    .map(|f| Type::StructureRef(f.structure_name().to_owned()))
                     .unwrap_or(Type::Error);
                 if let reify_ast::ExprKind::StringLiteral(key) = &index.kind {
                     if keys.contains(key.as_str()) {
@@ -4924,7 +4899,7 @@ fn compile_expr_guarded_with_expected_inner(
                                             .unwrap_or(Type::Error);
                                         // δ #4032: substitute type params with the discriminant's
                                         // resolved args (empty subst = identity for non-generic enums).
-                                        let ty = type_resolution::substitute_type_params(
+                                        let ty = type_args::substitute_type_params(
                                             &declared_ty,
                                             &binder_subst,
                                         );
@@ -5656,8 +5631,8 @@ fn compile_expr_guarded_with_expected_inner(
             }
 
             // Look up the sub-component's structure type.
-            let structure_name = match scope.sub_component_types.get(&sub_name) {
-                Some(s) => s.clone(),
+            let sub_facts = match scope.sub_facts(&sub_name) {
+                Some(f) => f,
                 None => {
                     // Anti-cascade (task-448/task-1912/task-1921): poison to prevent follow-on cascade.
                     return make_poison_literal(
@@ -5668,11 +5643,11 @@ fn compile_expr_guarded_with_expected_inner(
                 }
             };
 
+            let structure_name = sub_facts.structure_name();
+
             // Check if the sub-component's structure implements the referenced trait.
             let trait_bounds = scope
-                .sub_structure_traits
-                .get(&structure_name)
-                .cloned()
+                .structure_trait_bounds(structure_name)
                 .unwrap_or_default();
             if !trait_bounds.contains(&trait_name) {
                 // Anti-cascade (task-448/task-1912/task-1921): poison to prevent follow-on cascade.
@@ -5707,13 +5682,11 @@ fn compile_expr_guarded_with_expected_inner(
             let scoped_entity = format!("{}.{}", scope.entity_name, sub_name);
             let id = ValueCellId::new(&scoped_entity, &member);
             // Infer member type from the sub's structure member types if available.
-            // sub_member_types covers ALL subs (collection and non-collection), so it is
-            // the authoritative source here.  If a sub exists but the member is missing,
+            // The sub's member types cover ALL subs (collection and non-collection), so
+            // they are the authoritative source here.  If a sub exists but the member is missing,
             // the invariant is violated and the ICE branch below is the correct outcome.
-            let ty = scope
-                .sub_member_types
-                .get(&sub_name)
-                .and_then(|m| m.get(&member))
+            let ty = sub_facts
+                .member_type(&member)
                 .cloned()
                 .unwrap_or_else(|| {
                     // Anti-cascade (task-1921): Type::Error fallback keeps the ICE diagnostic
@@ -6041,7 +6014,8 @@ fn compile_expr_guarded_with_expected_inner(
             //      `Value::Undef`. Reject the non-conformance as a compile error
             //      instead (reviewer amendment, robustness).
             //
-            //      Gated on a present `sub_assoc_fn_keys` entry so only known
+            //      Gated on present assoc-fn keys for the conformer
+            //      (`structure_assoc_fn_keys`) so only known
             //      sub-component receivers — the supported receiver shape, which
             //      carry a conformer→assoc-fn-keys record — are checked; a
             //      StructureRef arriving from any other source keeps its prior
@@ -6049,7 +6023,7 @@ fn compile_expr_guarded_with_expected_inner(
             //      DECLARING trait (the conformance checker resolves it across the
             //      refinement chain), so a refinement-inherited `obj.(Parent::m)()`
             //      validates correctly — unlike the direct-only trait-bound list.
-            if let Some(keys) = scope.sub_assoc_fn_keys.get(&conformer)
+            if let Some(keys) = scope.structure_assoc_fn_keys(&conformer)
                 && !keys.contains(&(trait_name.clone(), method.clone()))
             {
                 return make_poison_literal(

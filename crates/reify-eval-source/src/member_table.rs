@@ -18,6 +18,7 @@ use reify_core::{
 };
 
 use crate::applied_constraint::{self, AppliedConstraint};
+use crate::argument_names::ArgumentNames;
 use crate::braces::{self, WrittenLet};
 use crate::braces_let_types::{self, BracesLetTypes, LetTyping};
 use crate::collection_counts::{self, CountRules, CountSource, ListCollection};
@@ -292,8 +293,8 @@ impl MemberTable {
         &self.reads
     }
 
-    /// Records what the table's constraints can read; only the pass of
-    /// [`crate::can_read`] calls it.
+    /// Records what the table's constraints can read; only the passes of
+    /// [`crate::can_read`] and [`crate::can_affect`] call it.
     pub(crate) fn set_reads(&mut self, reads: TableReads) {
         self.reads = reads;
     }
@@ -309,6 +310,24 @@ impl MemberTable {
 
     pub fn is_empty(&self) -> bool {
         self.members.is_empty()
+    }
+
+    /// Whether some member named `name` is a `param`, at the top level or in
+    /// a group's branches, however deep: an argument to `name` then names a
+    /// parameter of the definition (PRD 5.7). It reads [`Member::parameter`],
+    /// which tells a `param` from a `let`, one written `auto` included, as
+    /// the existing compile's template does not. A name a `param` declares in
+    /// one branch and a `let` in another is a parameter. A sub's braces and a
+    /// port's body are not looked in: their members are not the
+    /// definition's.
+    pub(crate) fn declares_parameter(&self, name: &str) -> bool {
+        self.iter().any(|member| {
+            (member.parameter && member.name.as_ref().is_some_and(|n| n.as_str() == name))
+                || member
+                    .branches
+                    .iter()
+                    .any(|branch| branch.declares_parameter(name))
+        })
     }
 
     /// What the count rules read of this table, its branches included.
@@ -380,6 +399,9 @@ pub(crate) struct LoweredTable {
     /// Its own named members' declarations, which rule E checks once every
     /// unit has its content.
     pub(crate) repeated_names: RepeatedNames,
+    /// Its subs' and keyed entries' arguments, checked against their
+    /// definitions once every table exists.
+    pub(crate) argument_names: ArgumentNames,
 }
 
 /// The table of `definition`, declared in `module`, whose existing-compile
@@ -439,6 +461,7 @@ pub(crate) fn lower_definition<'p, 'm>(
         specialisations: Vec::new(),
         subject_checks: Vec::new(),
         repeated_names: RepeatedNames::default(),
+        argument_names: ArgumentNames::default(),
         diagnostics,
     };
     let own_names: Vec<&str> = definition.members.iter().filter_map(member_name).collect();
@@ -515,6 +538,7 @@ pub(crate) fn lower_purpose<'p, 'm>(
         specialisations: Vec::new(),
         subject_checks: Vec::new(),
         repeated_names: RepeatedNames::default(),
+        argument_names: ArgumentNames::default(),
         diagnostics,
     };
     let mut members: Vec<Member> = purpose
@@ -793,6 +817,7 @@ struct Lowering<'l> {
     specialisations: Vec<DefinitionName>,
     subject_checks: Vec<SubjectCheck>,
     repeated_names: RepeatedNames,
+    argument_names: ArgumentNames,
     diagnostics: &'l mut Vec<Diagnostic>,
 }
 
@@ -827,6 +852,7 @@ impl<'l> Lowering<'l> {
             specialisations: self.specialisations,
             subject_checks: self.subject_checks,
             repeated_names: self.repeated_names,
+            argument_names: self.argument_names,
         }
     }
 
@@ -1329,6 +1355,7 @@ impl<'l> Lowering<'l> {
         if let Some(target) = &target {
             self.diagnostics
                 .extend(braces::repeated_lets(&written_lets, instance.of, target));
+            self.argument_names.record(instance, &target.name);
         }
         let target_scope = braces_names.as_ref().map(|(_, names)| names.scope());
         let lets = self.braces_lets(instance.of, &written_lets, written, target_scope.as_ref());

@@ -153,7 +153,7 @@ fn assert_construction_labelled(out: &Output, label: &str, wrong: &str, url: &st
 
 #[test]
 fn an_endpoint_that_never_answered_is_labelled_unreachable() {
-    let s = sandbox(&[]);
+    let s = sandbox(&[task_json::inert_task_fixture("1")]);
     let url = common::net::unreachable_mcp_url();
     let out = s.run(&["--pattern", "P1", "--jcodemunch-url", &url]);
     assert_construction_labelled(
@@ -168,7 +168,7 @@ fn an_endpoint_that_never_answered_is_labelled_unreachable() {
 /// gate only runs after a SUCCESSFUL handshake, so its absence is what shows
 /// the handshake was refused rather than admitted.
 fn assert_handshake_refused(status: u16, body: &'static str) {
-    let s = sandbox(&[]);
+    let s = sandbox(&[task_json::inert_task_fixture("1")]);
     let mock = spawn_handshake_answering(status, body);
     let url = mock.url().to_string();
     let out = s.run(&["--pattern", "P1", "--jcodemunch-url", &url]);
@@ -200,7 +200,7 @@ fn a_foreign_http_service_answering_404_is_labelled_handshake_refused() {
 /// the operator should look at what is listening, not start a serve.
 #[test]
 fn a_reply_broken_off_mid_body_is_labelled_handshake_refused() {
-    let s = sandbox(&[]);
+    let s = sandbox(&[task_json::inert_task_fixture("1")]);
     let url = common::truncated_reply::spawn_truncated_reply();
     let out = s.run(&["--pattern", "P1", "--jcodemunch-url", &url]);
     assert_construction_labelled(

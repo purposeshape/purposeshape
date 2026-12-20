@@ -5,7 +5,7 @@ use tower_lsp::lsp_types::{Location, Position, Range, Url};
 use crate::convert::{position_to_offset, span_to_range};
 use crate::cursor::{CursorTarget, ValueBinding, resolve_cursor, resolve_member_segment};
 use crate::decl_oracle::decl_name_token;
-use crate::document::parse_document;
+use crate::document_parse::parse_document;
 
 /// Compute go-to-definition for the symbol at the given position.
 ///
@@ -87,7 +87,7 @@ fn definition_of(
         }
         CursorTarget::MemberSegment { base: None, .. }
         | CursorTarget::Keyword { .. }
-        | CursorTarget::Trivia(_)
+        | CursorTarget::Trivia
         | CursorTarget::None => None,
     }
 }
@@ -170,7 +170,7 @@ pub fn compute_goto_definition_cross_file_with_parsed(
 ) -> Option<Location> {
     let offset = position_to_offset(source, position);
     let target = resolve_cursor(parsed, source, offset);
-    if matches!(target, CursorTarget::Trivia(_)) {
+    if matches!(target, CursorTarget::Trivia) {
         return None;
     }
     // The module-level name under the cursor, when it is one.
@@ -187,7 +187,7 @@ pub fn compute_goto_definition_cross_file_with_parsed(
         }
         | CursorTarget::MemberSegment { .. }
         | CursorTarget::Keyword { .. }
-        | CursorTarget::Trivia(_)
+        | CursorTarget::Trivia
         | CursorTarget::None => None,
     };
 

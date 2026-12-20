@@ -48,8 +48,8 @@ compile_error!(
 use reify_core::{Diagnostic, SourceSpan};
 use reify_eval::{AttributeQuery, AttributeResolution, resolve_unique_by_attribute};
 use reify_ir::{
-    FeatureId, GeometryKernel, KernelHandle, KernelId, Role, TopologyAttribute,
-    TopologyAttributeTable, kernel_calls,
+    FeatureId, KernelHandle, KernelId, MeshIngest, Role, TopologyAttribute, TopologyAttributeTable,
+    kernel_calls,
 };
 use reify_kernel_manifold::{kernel::ManifoldKernel, test_fixtures::unit_cube_mesh};
 

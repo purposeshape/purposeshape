@@ -10,11 +10,14 @@
 //!
 //! ## Wire protocol
 //!
-//! MCP streamable-HTTP, protocol version `2024-11-05`. Three POSTs per
-//! session: `initialize`, `notifications/initialized`, then one
-//! `tools/call` per metadata fetch. Mirrors the reference Python client at
-//! `/home/leo/src/dark-factory/scripts/migrate_metadata_modules_to_files.py`
-//! (`FusedMemoryClient`).
+//! MCP streamable-HTTP through [`McpHttpSession`], whose module doc holds the
+//! transport and the session lifecycle: `initialize`,
+//! `notifications/initialized`, then one `tools/call` per metadata fetch.
+//!
+//! The session id is [`SessionId::ClientMinted`]. Dark-factory's fused-memory
+//! serves stateless HTTP and assigns no id in its `initialize` response, so
+//! there is none to adopt; minting one keeps every POST of a session on one
+//! id, as the jcodemunch client's server-assigned id does.
 //!
 //! ## Why sync `ureq` and not `reqwest`+tokio
 //!
@@ -28,21 +31,26 @@
 //! Fused-memory's wire shape nests audit-relevant fields under `metadata`
 //! (`metadata.files`, `metadata.done_provenance`, etc.) while
 //! [`TaskMetadata`] keeps them flat. [`task_metadata_from_wire`] is the
-//! single adapter that bridges the two — public so unit tests in this
-//! module can exercise it without round-tripping HTTP.
+//! single adapter that bridges the two. It keeps every row it can name, and
+//! returns each field it could not carry beside the task, so [`get_tasks`]
+//! and [`get_task`] hand the caller a [`DecodeReport`] whose one-line
+//! [`DecodeReport::diagnostic`] says which rows the detectors will read with
+//! a field missing.
+//!
+//! [`get_tasks`]: FusedMemoryClient::get_tasks
+//! [`get_task`]: FusedMemoryClient::get_task
 
-use std::cell::Cell;
-use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::mcp_handshake::check_initialize_response;
+use crate::capped_list::join_capped;
+use crate::mcp_session::{McpError, McpHttpSession, SessionId};
 use crate::task_rows::{StatusSource, TaskStatuses};
+use crate::task_status::TaskStatus;
 use crate::{DoneProvenance, TaskMetadata};
 
-const PROTOCOL_VERSION: &str = "2024-11-05";
 const CLIENT_NAME: &str = "reify-audit";
 /// The endpoint used when neither a flag nor `$FUSED_MEMORY_URL` names one.
 /// `/mcp` with no trailing slash: `/mcp/` answers a 307 redirect that drops
@@ -60,22 +68,33 @@ const HTTP_TIMEOUT_SECS: u64 = 30;
 /// failure (per `f-infra-design.md` §10 T-4).
 #[derive(Debug)]
 pub enum LoadError {
-    /// Transport-level failure: connection refused, timeout, non-2xx
-    /// status, body read failure.
-    Http(String),
-    /// Protocol-level failure: malformed JSON-RPC envelope, missing
-    /// expected fields, server-returned `error` payload.
-    Protocol(String),
+    /// The MCP exchange failed, classified as the jcodemunch client
+    /// classifies it. A reply this client could not decode (a tool result
+    /// that is not the expected shape, an incomplete `get_statuses` census)
+    /// is a [`McpError::Protocol`].
+    Mcp(McpError),
     /// `get_task` returned a payload that does not look like a task
     /// (no `id` field). Treated as "task not found" by the CLI.
     NotFound(String),
 }
 
+impl LoadError {
+    /// A reply this client could not decode.
+    fn protocol(message: String) -> Self {
+        LoadError::Mcp(McpError::Protocol(message))
+    }
+}
+
+impl From<McpError> for LoadError {
+    fn from(error: McpError) -> Self {
+        LoadError::Mcp(error)
+    }
+}
+
 impl std::fmt::Display for LoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LoadError::Http(m) => write!(f, "MCP HTTP error: {m}"),
-            LoadError::Protocol(m) => write!(f, "MCP protocol error: {m}"),
+            LoadError::Mcp(e) => e.fmt(f),
             LoadError::NotFound(id) => write!(f, "task not found: {id}"),
         }
     }
@@ -89,16 +108,11 @@ impl std::error::Error for LoadError {}
 /// `metadata.done_at`, otherwise it is approximated from `updatedAt` (last-edit
 /// time). See `docs/architecture-audit/f-infra-design.md` §11.2.
 pub struct FusedMemoryClient {
-    url: String,
-    session_id: String,
-    agent: ureq::Agent,
-    next_id: Cell<u64>,
-    /// When the whole session must be done by; see [`Self::with_budget`].
-    deadline: Option<Instant>,
+    session: McpHttpSession,
 }
 
 impl FusedMemoryClient {
-    /// Connect to `url` (e.g. `http://localhost:8002/mcp/`) and complete
+    /// Connect to `url` (e.g. `http://localhost:8002/mcp`) and complete
     /// the MCP handshake (initialize + notifications/initialized).
     pub fn new(url: impl Into<String>) -> Result<Self, LoadError> {
         Self::connect(url.into(), None)
@@ -106,141 +120,27 @@ impl FusedMemoryClient {
 
     /// As [`Self::new`], but the handshake and every later call share one
     /// `budget`, counted from now. A request still unanswered when it runs
-    /// out fails as [`LoadError::Http`], naming the timeout.
+    /// out fails as [`McpError::Http`], naming the timeout.
     pub fn with_budget(url: impl Into<String>, budget: Duration) -> Result<Self, LoadError> {
         Self::connect(url.into(), Some(Instant::now() + budget))
     }
 
     fn connect(url: String, deadline: Option<Instant>) -> Result<Self, LoadError> {
-        let client = Self {
+        let session = McpHttpSession::connect(
             url,
-            session_id: random_hex_32(),
-            agent: ureq::AgentBuilder::new().build(),
-            next_id: Cell::new(1),
+            CLIENT_NAME,
+            SessionId::ClientMinted,
+            Duration::from_secs(HTTP_TIMEOUT_SECS),
             deadline,
-        };
-        client.initialize()?;
-        Ok(client)
+        )?;
+        Ok(Self { session })
     }
 
-    /// How long the next POST may take: the per-request ceiling, cut to
-    /// whatever is left of the session budget.
-    fn request_timeout(&self) -> Result<Duration, LoadError> {
-        let ceiling = Duration::from_secs(HTTP_TIMEOUT_SECS);
-        let Some(deadline) = self.deadline else {
-            return Ok(ceiling);
-        };
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(LoadError::Http(format!(
-                "POST {}: timed out: the session budget ran out before the request was sent",
-                self.url
-            )));
-        }
-        Ok(remaining.min(ceiling))
-    }
-
-    fn initialize(&self) -> Result<(), LoadError> {
-        // `post()` checks every JSON-RPC response for the `error` field, so
-        // a server that 200-OKs `initialize` with a `{"error":{...}}` body
-        // surfaces here instead of being silently accepted and masked as a
-        // confusing `get_task` failure later. A reply that is not an
-        // `InitializeResult` at all (a 202, an empty body, a bare `{}`) is
-        // refused by `check_initialize_response` for the same reason.
-        let response = self.post(&json!({
-            "jsonrpc": "2.0",
-            "id": self.next_id(),
-            "method": "initialize",
-            "params": {
-                "protocolVersion": PROTOCOL_VERSION,
-                "clientInfo": {
-                    "name": CLIENT_NAME,
-                    "version": env!("CARGO_PKG_VERSION"),
-                },
-                "capabilities": {},
-            },
-        }))?;
-        check_initialize_response(&response)
-            .map_err(|rejection| LoadError::Protocol(rejection.to_string()))?;
-        let _ = self.post(&json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/initialized",
-            "params": {},
-        }))?;
-        Ok(())
-    }
-
-    fn next_id(&self) -> u64 {
-        let id = self.next_id.get();
-        self.next_id.set(id + 1);
-        id
-    }
-
-    fn post(&self, payload: &Value) -> Result<Value, LoadError> {
-        // Maps each `ureq::Error` shape (Status/Transport) to
-        // `LoadError::Http(format!("POST {url}: {e}"))` so the
-        // connection-refused / timeout / non-2xx breadcrumb is preserved
-        // on the binary's stderr before it exits 125.
-        let response = self
-            .agent
-            .post(&self.url)
-            .timeout(self.request_timeout()?)
-            .set("Content-Type", "application/json")
-            .set("Accept", "application/json, text/event-stream")
-            .set("mcp-session-id", &self.session_id)
-            .send_json(payload.clone())
-            .map_err(|e| LoadError::Http(format!("POST {}: {e}", self.url)))?;
-
-        if response.status() == 202 {
-            return Ok(Value::Null);
-        }
-
-        let ctype = response
-            .header("content-type")
-            .unwrap_or("")
-            .to_string();
-        // Use into_reader() instead of into_string() to avoid ureq's
-        // 10 MiB into_string cap — the live task corpus now exceeds
-        // that limit. Reading to a String (not serde_json::from_reader)
-        // is what `mcp_wire::decode_body` takes: its SSE branch must scan
-        // the body text for the `data:` line, which from_reader cannot
-        // do. For a one-shot CLI, buffering the corpus in memory is fine.
-        let mut body = String::new();
-        response
-            .into_reader()
-            .read_to_string(&mut body)
-            .map_err(|e| LoadError::Http(format!("read body: {e}")))?;
-
-        let value = crate::mcp_wire::decode_body(&ctype, &body)
-            .map_err(|e| LoadError::Protocol(e.to_string()))?;
-
-        // Centralised JSON-RPC error-envelope check. Every response that
-        // goes through `post()` (initialize, notifications/initialized,
-        // tools/call) gets the same treatment, so a server that 200-OKs
-        // any of them with `{"error":{...}}` fails loudly here instead of
-        // being silently accepted and masked as a downstream error.
-        if let Some(err) = value.get("error") {
-            return Err(LoadError::Protocol(format!("JSON-RPC error: {err}")));
-        }
-        Ok(value)
-    }
-
+    /// Call the tool `name` and decode its content: `structuredContent`
+    /// when present, else the first text entry read as JSON, else the raw
+    /// `result`.
     fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, LoadError> {
-        let resp = self
-            .post(&json!({
-                "jsonrpc": "2.0",
-                "id": self.next_id(),
-                "method": "tools/call",
-                "params": {"name": name, "arguments": arguments},
-            }))
-            .map_err(|e| match e {
-                // Decorate Protocol errors from `post()` with the tool name so
-                // the breadcrumb says e.g. "get_task: JSON-RPC error: …"
-                // instead of a bare "JSON-RPC error: …".
-                LoadError::Protocol(m) => LoadError::Protocol(format!("{name}: {m}")),
-                other => other,
-            })?;
-        let result = resp.get("result").cloned().unwrap_or(Value::Null);
+        let result = self.session.call_tool(name, arguments)?;
         if let Some(s) = result.get("structuredContent").cloned() {
             return Ok(s);
         }
@@ -250,7 +150,7 @@ impl FusedMemoryClient {
                     && let Some(text) = entry.get("text").and_then(|t| t.as_str())
                 {
                     return serde_json::from_str(text).map_err(|e| {
-                        LoadError::Protocol(format!("content text not JSON: {e}"))
+                        LoadError::protocol(format!("{name}: content text not JSON: {e}"))
                     });
                 }
             }
@@ -258,12 +158,13 @@ impl FusedMemoryClient {
         Ok(result)
     }
 
-    /// Fetch a single task by id. Hot path: pre-done hook.
+    /// Fetch a single task by id, with the report of any field its row could
+    /// not carry. Hot path: pre-done hook.
     pub fn get_task(
         &self,
         task_id: &str,
         project_root: &str,
-    ) -> Result<TaskMetadata, LoadError> {
+    ) -> Result<(TaskMetadata, DecodeReport), LoadError> {
         let v = self.call_tool(
             "get_task",
             json!({"id": task_id, "project_root": project_root}),
@@ -276,16 +177,21 @@ impl FusedMemoryClient {
         } else {
             v.get("task").cloned().unwrap_or(v)
         };
-        task_metadata_from_wire(&task).ok_or_else(|| {
-            LoadError::Protocol(format!("malformed task response for {task_id}: {task}"))
-        })
+        let (tm, defects) = task_metadata_from_wire(&task).ok_or_else(|| {
+            LoadError::protocol(format!("malformed task response for {task_id}: {task}"))
+        })?;
+        let mut report = DecodeReport::default();
+        report.record(&tm.task_id, defects);
+        Ok((tm, report))
     }
 
-    /// Fetch all tasks (flattening subtasks). Sweep path: periodic `/audit`.
+    /// Fetch all tasks (flattening subtasks), with the report of every row
+    /// the decode dropped or could not fully carry. Sweep path: periodic
+    /// `/audit`.
     pub fn get_tasks(
         &self,
         project_root: &str,
-    ) -> Result<Vec<TaskMetadata>, LoadError> {
+    ) -> Result<(Vec<TaskMetadata>, DecodeReport), LoadError> {
         let v = self.call_tool("get_tasks", json!({"project_root": project_root}))?;
         tasks_from_get_tasks_reply(&v)
     }
@@ -299,7 +205,7 @@ impl FusedMemoryClient {
     /// server's `pagination.total`, are refused as `Protocol` rather than
     /// returned short.
     fn get_statuses(&self, project_key: &str) -> Result<TaskStatuses, LoadError> {
-        let mut by_id: Vec<(String, String)> = Vec::new();
+        let mut by_id: Vec<(String, TaskStatus)> = Vec::new();
         let mut offset: u64 = 0;
         loop {
             let reply = self.call_tool(
@@ -318,21 +224,21 @@ impl FusedMemoryClient {
             };
             let field = |key: &str| {
                 pagination.get(key).ok_or_else(|| {
-                    LoadError::Protocol(format!(
+                    LoadError::protocol(format!(
                         "get_statuses: pagination without `{key}`: {pagination}"
                     ))
                 })
             };
             let has_more = field("has_more")?.as_bool().ok_or_else(|| {
-                LoadError::Protocol(format!("get_statuses: non-bool `has_more`: {pagination}"))
+                LoadError::protocol(format!("get_statuses: non-bool `has_more`: {pagination}"))
             })?;
             if !has_more {
                 let total = field("total")?.as_u64().ok_or_else(|| {
-                    LoadError::Protocol(format!("get_statuses: non-integer `total`: {pagination}"))
+                    LoadError::protocol(format!("get_statuses: non-integer `total`: {pagination}"))
                 })?;
                 let census: TaskStatuses = by_id.into_iter().collect();
                 if census.len() as u64 != total {
-                    return Err(LoadError::Protocol(format!(
+                    return Err(LoadError::protocol(format!(
                         "get_statuses: incomplete census: the server reports {total} tasks \
                          but its pages held {}",
                         census.len()
@@ -342,7 +248,7 @@ impl FusedMemoryClient {
             }
             let served = field("page_size")?.as_u64().unwrap_or(0);
             if served == 0 || page_len == 0 {
-                return Err(LoadError::Protocol(format!(
+                return Err(LoadError::protocol(format!(
                     "get_statuses: a page at offset {offset} promises more but makes no \
                      forward progress: {pagination}"
                 )));
@@ -393,99 +299,242 @@ pub fn task_statuses_from_reply(v: &Value) -> Result<TaskStatuses, LoadError> {
 
 /// [`task_statuses_from_reply`]'s decode, as the page's `(id, status)` pairs
 /// so a paging loop can merge pages before it builds the census.
-fn status_pairs_from_reply(v: &Value) -> Result<Vec<(String, String)>, LoadError> {
+fn status_pairs_from_reply(v: &Value) -> Result<Vec<(String, TaskStatus)>, LoadError> {
     if let Some(err) = v.get("error") {
         let message = err.as_str().map_or_else(|| err.to_string(), String::from);
-        return Err(LoadError::Protocol(format!("get_statuses: {message}")));
+        return Err(LoadError::protocol(format!("get_statuses: {message}")));
     }
     let statuses = v
         .get("statuses")
         .and_then(Value::as_object)
         .ok_or_else(|| {
-            LoadError::Protocol(format!(
+            LoadError::protocol(format!(
                 "get_statuses: missing or non-mapping `statuses` field in response: {v}"
             ))
         })?;
     statuses
         .iter()
         .map(|(id, status)| match status.as_str() {
-            Some(status) => Ok((id.clone(), status.to_string())),
-            None => Err(LoadError::Protocol(format!(
+            Some(status) => Ok((id.clone(), TaskStatus::from(status))),
+            None => Err(LoadError::protocol(format!(
                 "get_statuses: task {id} has a non-string status: {status}"
             ))),
         })
         .collect()
 }
 
-/// `get_tasks`' `{"tasks": [...]}` reply → every task and subtask, flattened.
+/// `get_tasks`' `{"tasks": [...]}` reply → every task and subtask, flattened,
+/// with the report of what the decode could not carry.
 ///
-/// Total per row: a row [`task_metadata_from_wire`] cannot decode is skipped
-/// and the rest of the corpus is kept. A missing or non-array `tasks` field is
-/// refused as `Protocol` rather than read as an empty corpus, which would
-/// otherwise let a sweep exit 0 looking healthy; the binary maps it to 125,
-/// matching `get_task`'s refuse-on-malformed contract.
-fn tasks_from_get_tasks_reply(v: &Value) -> Result<Vec<TaskMetadata>, LoadError> {
+/// Total per row: a row [`task_metadata_from_wire`] cannot name is skipped
+/// and counted, and the rest of the corpus is kept. A missing or non-array
+/// `tasks` field is refused as `Protocol` rather than read as an empty corpus,
+/// which would otherwise let a sweep exit 0 looking healthy; the binary maps
+/// it to 125, matching `get_task`'s refuse-on-malformed contract.
+fn tasks_from_get_tasks_reply(v: &Value) -> Result<(Vec<TaskMetadata>, DecodeReport), LoadError> {
     let tasks = v.get("tasks").and_then(|t| t.as_array()).ok_or_else(|| {
-        LoadError::Protocol(format!(
+        LoadError::protocol(format!(
             "get_tasks: missing or non-array `tasks` field in response: {v}"
         ))
     })?;
     let mut out = Vec::new();
+    let mut report = DecodeReport::default();
     for t in tasks {
-        collect_tasks_recursive(t, &mut out);
+        collect_tasks_recursive(t, &mut out, &mut report);
     }
-    Ok(out)
+    Ok((out, report))
 }
 
-fn collect_tasks_recursive(node: &Value, out: &mut Vec<TaskMetadata>) {
-    if let Some(tm) = task_metadata_from_wire(node) {
-        out.push(tm);
+fn collect_tasks_recursive(node: &Value, out: &mut Vec<TaskMetadata>, report: &mut DecodeReport) {
+    match task_metadata_from_wire(node) {
+        Some((tm, defects)) => {
+            report.record(&tm.task_id, defects);
+            out.push(tm);
+        }
+        None => report.dropped_no_id += 1,
     }
     if let Some(subs) = node.get("subtasks").and_then(|s| s.as_array()) {
         for sub in subs {
-            collect_tasks_recursive(sub, out);
+            collect_tasks_recursive(sub, out, report);
         }
     }
 }
 
-/// Adapter: fused-memory wire shape → [`TaskMetadata`].
+/// A field [`task_metadata_from_wire`] found present but could not carry. The
+/// task keeps that field's empty value, which every detector reads exactly as
+/// it reads an absent field, so the defect is reported rather than silent.
 ///
-/// Returns `None` only when `id` is missing or non-coercible — everything
-/// else has a sensible default (`title=""`, `status=""`, `files=vec![]`,
-/// all `Option` fields = `None`) so the detector inputs stay well-typed
-/// even for sparse/legacy task payloads.
-fn task_metadata_from_wire(v: &Value) -> Option<TaskMetadata> {
+/// A missing, non-string or unrecognised `status` is deliberately not here: it
+/// decodes to [`TaskStatus::Unknown`] carrying what the wire held, which the
+/// run's unknown-status diagnostic reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FieldDefect {
+    /// `metadata.done_provenance` is present and non-null but is not a
+    /// provenance record; the task carries `None`. `error` is serde's message.
+    DoneProvenance { error: String },
+    /// `metadata.files` is present and non-null but is not an array; the task
+    /// carries no files. `found` is the JSON type the wire held.
+    FilesNotArray { found: &'static str },
+    /// `count` entries of `metadata.files` were not strings and were dropped.
+    FilesDropped { count: usize },
+    /// A done task with neither an integer `metadata.done_at` nor a parseable
+    /// `updatedAt`; the task carries `done_at: None`.
+    DoneAtUnusable,
+    /// The top-level `dependencies` is present and non-null but is not an
+    /// array; the task carries none. `found` is the JSON type the wire held.
+    DependenciesNotArray { found: &'static str },
+    /// `count` top-level `dependencies` entries were neither a number nor a
+    /// string and were dropped.
+    DependenciesDropped { count: usize },
+}
+
+impl std::fmt::Display for FieldDefect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FieldDefect::DoneProvenance { error } => {
+                write!(
+                    f,
+                    "done_provenance unreadable ({})",
+                    error.replace('\n', " ")
+                )
+            }
+            FieldDefect::FilesNotArray { found } => {
+                write!(f, "files: {found}, not an array, read as no files")
+            }
+            FieldDefect::FilesDropped { count } => {
+                write!(f, "files: {count} non-string entry(ies) dropped")
+            }
+            FieldDefect::DoneAtUnusable => {
+                f.write_str("done_at: a done task with no usable done_at or updatedAt")
+            }
+            FieldDefect::DependenciesNotArray { found } => {
+                write!(f, "dependencies: {found}, not an array, read as none")
+            }
+            FieldDefect::DependenciesDropped { count } => {
+                write!(f, "dependencies: {count} non-id entry(ies) dropped")
+            }
+        }
+    }
+}
+
+/// One decoded row's defects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RowDefects {
+    task_id: String,
+    defects: Vec<FieldDefect>,
+}
+
+/// What one fused-memory read could not carry into [`TaskMetadata`]: each
+/// kept row with a field dropped or coerced, and the rows dropped because
+/// they name no task. Printed through [`Self::diagnostic`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct DecodeReport {
+    /// Kept rows with at least one defect, in decode order.
+    rows: Vec<RowDefects>,
+    /// Rows (subtasks included) with no usable `id`, dropped from the corpus.
+    dropped_no_id: usize,
+}
+
+impl DecodeReport {
+    /// Note `task_id`'s defects; a row with none is not recorded.
+    fn record(&mut self, task_id: &str, defects: Vec<FieldDefect>) {
+        if !defects.is_empty() {
+            self.rows.push(RowDefects {
+                task_id: task_id.to_string(),
+                defects,
+            });
+        }
+    }
+
+    /// The one stderr line counting the defective rows and naming them with
+    /// their fields, in decode order under [`crate::capped_list`]'s cap, and
+    /// the count of rows dropped for no usable id; `None` for a clean read.
+    /// One line, as `jcodemunch_client`'s dropped-rows diagnostic is, because
+    /// a per-row print is a stderr storm.
+    #[must_use = "a field the decode could not carry must be surfaced, not discarded"]
+    pub fn diagnostic(&self) -> Option<String> {
+        if self.rows.is_empty() && self.dropped_no_id == 0 {
+            return None;
+        }
+        let mut parts = Vec::new();
+        if !self.rows.is_empty() {
+            let named = join_capped(self.rows.iter().map(|row| {
+                let fields: Vec<String> = row.defects.iter().map(ToString::to_string).collect();
+                format!("#{} [{}]", row.task_id, fields.join("; "))
+            }));
+            parts.push(format!(
+                "{} task row(s) decoded with a field the detectors will read as absent: {named}",
+                self.rows.len(),
+            ));
+        }
+        if self.dropped_no_id > 0 {
+            parts.push(format!(
+                "{} row(s) dropped for having no usable id",
+                self.dropped_no_id
+            ));
+        }
+        Some(format!(
+            "reify-audit: fused-memory tasks: {}",
+            parts.join("; ")
+        ))
+    }
+}
+
+/// Adapter: fused-memory wire shape → [`TaskMetadata`], plus every field it
+/// could not carry.
+///
+/// An absent field reads as its empty value (`title` `""`, `files` empty,
+/// every `Option` field `None`), and a missing, non-string or unrecognised
+/// `status` as [`TaskStatus::Unknown`] ([`status_from_wire`]). A field that is present but malformed is given
+/// that same empty value, so one bad field never costs the row, and is named
+/// in the returned [`FieldDefect`]s, so it is never silent either.
+///
+/// Returns `None` when `id` is missing or is neither a number nor a string:
+/// such a row names no task, and the caller counts it.
+fn task_metadata_from_wire(v: &Value) -> Option<(TaskMetadata, Vec<FieldDefect>)> {
     let task_id = match v.get("id") {
         Some(Value::Number(n)) => n.to_string(),
         Some(Value::String(s)) => s.clone(),
         _ => return None,
     };
+    let mut defects = Vec::new();
     let title = v
         .get("title")
         .and_then(|t| t.as_str())
         .unwrap_or("")
         .to_string();
-    let status = v
-        .get("status")
-        .and_then(|s| s.as_str())
-        .unwrap_or("")
-        .to_string();
+    let status = status_from_wire(v.get("status"));
     let metadata = v.get("metadata").cloned().unwrap_or(Value::Null);
 
-    let files = metadata
-        .get("files")
-        .and_then(|f| f.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
+    let files = match present(metadata.get("files")) {
+        None => Vec::new(),
+        Some(Value::Array(entries)) => {
+            let (files, dropped) = keep_entries(entries, |x| x.as_str().map(String::from));
+            if dropped > 0 {
+                defects.push(FieldDefect::FilesDropped { count: dropped });
+            }
+            files
+        }
+        Some(other) => {
+            defects.push(FieldDefect::FilesNotArray {
+                found: json_type(other),
+            });
+            Vec::new()
+        }
+    };
 
-    let done_provenance = metadata
-        .get("done_provenance")
-        .filter(|v| !v.is_null())
-        .and_then(|v| serde_json::from_value::<DoneProvenance>(v.clone()).ok());
+    let done_provenance = match metadata.get("done_provenance").filter(|v| !v.is_null()) {
+        None => None,
+        Some(raw) => match serde_json::from_value::<DoneProvenance>(raw.clone()) {
+            Ok(provenance) => Some(provenance),
+            Err(e) => {
+                defects.push(FieldDefect::DoneProvenance {
+                    error: e.to_string(),
+                });
+                None
+            }
+        },
+    };
 
     let prd = source_prd(&metadata);
     let consumer_ref = metadata
@@ -494,13 +543,34 @@ fn task_metadata_from_wire(v: &Value) -> Option<TaskMetadata> {
         .map(String::from);
     let audit_foundation = metadata.get("audit_foundation").and_then(|p| p.as_bool());
 
-    let done_at = if status == "done" {
-        done_flip_epoch(v, &metadata)
+    let done_at = if status.is_done() {
+        let stamp = done_flip_epoch(v, &metadata);
+        if stamp.is_none() {
+            defects.push(FieldDefect::DoneAtUnusable);
+        }
+        stamp
     } else {
         None
     };
 
-    Some(TaskMetadata {
+    let dependencies = match present(v.get("dependencies")) {
+        None => Vec::new(),
+        Some(Value::Array(entries)) => {
+            let (ids, dropped) = dependency_ids(entries);
+            if dropped > 0 {
+                defects.push(FieldDefect::DependenciesDropped { count: dropped });
+            }
+            ids
+        }
+        Some(other) => {
+            defects.push(FieldDefect::DependenciesNotArray {
+                found: json_type(other),
+            });
+            Vec::new()
+        }
+    };
+
+    let task = TaskMetadata {
         task_id,
         status,
         files,
@@ -510,7 +580,7 @@ fn task_metadata_from_wire(v: &Value) -> Option<TaskMetadata> {
         consumer_ref,
         audit_foundation,
         done_at,
-        dependencies: dependency_ids(v),
+        dependencies,
         has_old_core_release: is_truthy(metadata.get("old_core_release")),
         has_deferred_watch: is_truthy(metadata.get("deferred_watch")),
         trigger_met: is_truthy(metadata.get("trigger_met")),
@@ -520,24 +590,59 @@ fn task_metadata_from_wire(v: &Value) -> Option<TaskMetadata> {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default(),
+    };
+    Some((task, defects))
+}
+
+/// `entries` mapped through `keep`, with the count of entries it refused.
+fn keep_entries(
+    entries: &[Value],
+    keep: impl Fn(&Value) -> Option<String>,
+) -> (Vec<String>, usize) {
+    let kept: Vec<String> = entries.iter().filter_map(keep).collect();
+    let dropped = entries.len() - kept.len();
+    (kept, dropped)
+}
+
+/// The `dependencies` array's entries as id strings, with the count of
+/// entries dropped. A number or string entry is kept; any other entry is
+/// dropped and counted.
+fn dependency_ids(entries: &[Value]) -> (Vec<String>, usize) {
+    keep_entries(entries, |d| match d {
+        Value::Number(n) => Some(n.to_string()),
+        Value::String(s) => Some(s.clone()),
+        _ => None,
     })
 }
 
-/// The record's top-level `dependencies` as id strings. A number or string
-/// entry is kept; any other entry is skipped. Absent or non-array → empty.
-fn dependency_ids(task: &Value) -> Vec<String> {
-    task.get("dependencies")
-        .and_then(Value::as_array)
-        .map(|deps| {
-            deps.iter()
-                .filter_map(|d| match d {
-                    Value::Number(n) => Some(n.to_string()),
-                    Value::String(s) => Some(s.clone()),
-                    _ => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+/// `field` when the wire carries it: an absent field and a JSON `null` both
+/// read as absent, which is not a defect.
+fn present(field: Option<&Value>) -> Option<&Value> {
+    field.filter(|v| !v.is_null())
+}
+
+/// The JSON type of `value`, as a [`FieldDefect`] names what the wire held.
+fn json_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
+}
+
+/// The task's status as the wire carries it. A string is parsed; an absent or
+/// `null` status is `Unknown("")`, which the unknown-status diagnostic shows
+/// as missing; any other value is `Unknown` holding its JSON text, so that
+/// diagnostic shows what the wire held rather than calling it missing.
+fn status_from_wire(field: Option<&Value>) -> TaskStatus {
+    match present(field) {
+        None => TaskStatus::Unknown(String::new()),
+        Some(Value::String(raw)) => TaskStatus::from(raw.as_str()),
+        Some(other) => TaskStatus::Unknown(other.to_string()),
+    }
 }
 
 /// Python `bool()` over a JSON value, absent read as `None`: the reading
@@ -556,7 +661,8 @@ fn is_truthy(value: Option<&Value>) -> bool {
 /// `done_at` of a `done` task. An integer epoch-seconds `metadata.done_at`
 /// wins. Any other stamp (string, float, null, false, absent) falls back to
 /// the `updatedAt` proxy for THAT row, and an unparseable `updatedAt` yields
-/// `None` for that row only, so one malformed row never fails the corpus.
+/// `None` for that row only, so one malformed row never fails the corpus; the
+/// adapter reports that row as [`FieldDefect::DoneAtUnusable`].
 /// Why: `docs/architecture-audit/f-infra-design.md` §11.2.
 fn done_flip_epoch(task: &Value, metadata: &Value) -> Option<i64> {
     metadata.get("done_at").and_then(Value::as_i64).or_else(|| {
@@ -649,50 +755,6 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
 }
 
 // -----------------------------------------------------------------------
-// Session ID
-// -----------------------------------------------------------------------
-
-/// 32-hex-char opaque session id. Reads `/dev/urandom`; falls back to a
-/// time + pid LCG mix if that fails. MCP session ids are opaque tokens —
-/// uniqueness, not cryptographic strength, is the only requirement.
-fn random_hex_32() -> String {
-    let mut buf = [0u8; 16];
-    #[cfg(unix)]
-    {
-        if let Ok(mut f) = std::fs::File::open("/dev/urandom")
-            && f.read_exact(&mut buf).is_ok()
-        {
-            return hex32(&buf);
-        }
-    }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    let pid = std::process::id() as u64;
-    let mut x = now ^ pid.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    for chunk in buf.chunks_mut(8) {
-        x = x
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        let bytes = x.to_le_bytes();
-        for (i, b) in chunk.iter_mut().enumerate() {
-            *b = bytes[i];
-        }
-    }
-    hex32(&buf)
-}
-
-fn hex32(buf: &[u8; 16]) -> String {
-    let mut out = String::with_capacity(32);
-    for b in buf {
-        use std::fmt::Write;
-        let _ = write!(out, "{:02x}", b);
-    }
-    out
-}
-
-// -----------------------------------------------------------------------
 // Unit tests
 // -----------------------------------------------------------------------
 
@@ -744,6 +806,13 @@ mod tests {
         assert_eq!(days_from_civil(2024, 1, 1), 19723);
     }
 
+    /// The task [`task_metadata_from_wire`] decodes from `v`, its defects set
+    /// aside: the field tests below are about the decoded values, and the
+    /// decode-report tests at the end of this module are about the defects.
+    fn decode_task(v: &Value) -> Option<TaskMetadata> {
+        task_metadata_from_wire(v).map(|(task, _)| task)
+    }
+
     #[test]
     fn wire_adapter_happy_path_done_task() {
         let v = json!({
@@ -759,10 +828,10 @@ mod tests {
                 "audit_foundation": false
             }
         });
-        let tm = task_metadata_from_wire(&v).expect("happy-path wire decode");
+        let tm = decode_task(&v).expect("happy-path wire decode");
         assert_eq!(tm.task_id, "3675");
         assert_eq!(tm.title, "F-infra T-8");
-        assert_eq!(tm.status, "done");
+        assert_eq!(tm.status, TaskStatus::Done);
         assert_eq!(tm.files, vec!["a.rs".to_string(), "b.rs".to_string()]);
         let dp = tm.done_provenance.as_ref().expect("done_provenance present");
         assert_eq!(dp.kind.as_deref(), Some("merged"));
@@ -782,7 +851,7 @@ mod tests {
             "updatedAt": "2026-05-16T07:39:04Z",
             "metadata": {}
         });
-        let tm = task_metadata_from_wire(&v).expect("pending decode");
+        let tm = decode_task(&v).expect("pending decode");
         assert!(tm.done_at.is_none());
         assert!(tm.files.is_empty());
         assert!(tm.done_provenance.is_none());
@@ -805,14 +874,14 @@ mod tests {
             json!("2026-05-16T07:39:04Z"),
             json!({"done_at": 1700000000}),
         );
-        let tm = task_metadata_from_wire(&v).expect("done decode");
+        let tm = decode_task(&v).expect("done decode");
         assert_eq!(tm.done_at, Some(1700000000));
     }
 
     #[test]
     fn wire_adapter_metadata_done_at_wins_over_garbage_updated_at() {
         let v = done_task_wire(json!("garbage"), json!({"done_at": 1700000000}));
-        let tm = task_metadata_from_wire(&v).expect("done decode");
+        let tm = decode_task(&v).expect("done decode");
         assert_eq!(tm.done_at, Some(1700000000));
     }
 
@@ -823,7 +892,7 @@ mod tests {
                 json!("2026-05-16T07:39:04Z"),
                 json!({"done_at": stamp.clone()}),
             );
-            let tm = task_metadata_from_wire(&v).expect("done decode");
+            let tm = decode_task(&v).expect("done decode");
             assert_eq!(tm.done_at, Some(1778917144), "metadata.done_at = {stamp}");
         }
     }
@@ -835,7 +904,7 @@ mod tests {
                 json!("2026-05-16T07:39:04Z"),
                 json!({"done_at": stamp.clone()}),
             );
-            let tm = task_metadata_from_wire(&v).expect("done decode");
+            let tm = decode_task(&v).expect("done decode");
             assert_eq!(tm.done_at, Some(1778917144), "metadata.done_at = {stamp}");
         }
     }
@@ -855,10 +924,10 @@ mod tests {
                     metadata["done_at"] = stamp.clone();
                 }
                 let case = format!("stamp = {stamp_label}, updatedAt = {updated_at}");
-                let tm = task_metadata_from_wire(&done_task_wire(updated_at.clone(), metadata))
+                let tm = decode_task(&done_task_wire(updated_at.clone(), metadata))
                     .unwrap_or_else(|| panic!("row dropped ({case})"));
                 assert_eq!(tm.task_id, "7233", "{case}");
-                assert_eq!(tm.status, "done", "{case}");
+                assert_eq!(tm.status, TaskStatus::Done, "{case}");
                 assert_eq!(tm.files, vec!["a.rs".to_string()], "{case}");
                 assert_eq!(tm.done_at, None, "{case}");
             }
@@ -872,7 +941,7 @@ mod tests {
         malformed["id"] = json!("8076");
         let undecodable = json!({"title": "no id", "status": "done"});
         let neighbour = done_task_wire(json!("2026-05-16T07:39:04Z"), json!({}));
-        let out =
+        let (out, _) =
             tasks_from_get_tasks_reply(&json!({"tasks": [malformed, undecodable, neighbour]}))
                 .expect("a well-formed get_tasks envelope decodes");
         let done_at_by_id: Vec<(&str, Option<i64>)> = out
@@ -894,7 +963,7 @@ mod tests {
             "updatedAt": "2026-05-16T07:39:04Z",
             "metadata": {"done_at": 1700000000}
         });
-        let tm = task_metadata_from_wire(&v).expect("pending decode");
+        let tm = decode_task(&v).expect("pending decode");
         assert!(tm.done_at.is_none());
     }
 
@@ -931,7 +1000,7 @@ mod tests {
         ];
         for (label, metadata, expected) in rows {
             let v = json!({"id": label, "status": "pending", "metadata": metadata});
-            let tm = task_metadata_from_wire(&v).unwrap_or_else(|| panic!("row {label} dropped"));
+            let tm = decode_task(&v).unwrap_or_else(|| panic!("row {label} dropped"));
             assert_eq!(
                 tm.prd.as_deref(),
                 expected,
@@ -943,13 +1012,13 @@ mod tests {
     #[test]
     fn wire_adapter_missing_id_returns_none() {
         let v = json!({"title": "no id", "status": "pending"});
-        assert!(task_metadata_from_wire(&v).is_none());
+        assert!(decode_task(&v).is_none());
     }
 
     #[test]
     fn wire_adapter_string_id_preserved() {
         let v = json!({"id": "3676.1", "status": "pending"});
-        let tm = task_metadata_from_wire(&v).expect("string id decode");
+        let tm = decode_task(&v).expect("string id decode");
         assert_eq!(tm.task_id, "3676.1");
     }
 
@@ -976,7 +1045,7 @@ mod tests {
                 Some(d) => json!({ "dependencies": d }),
                 None => json!({}),
             };
-            let tm = task_metadata_from_wire(&pending_task_wire(extra))
+            let tm = decode_task(&pending_task_wire(extra))
                 .unwrap_or_else(|| panic!("row {label} dropped"));
             assert_eq!(tm.dependencies, expected, "dependencies = {label}");
         }
@@ -996,7 +1065,7 @@ mod tests {
             if let Some(value) = value {
                 metadata[key] = value.clone();
             }
-            let tm = task_metadata_from_wire(&pending_task_wire(json!({ "metadata": metadata })))
+            let tm = decode_task(&pending_task_wire(json!({ "metadata": metadata })))
                 .expect("pending decode");
             assert_eq!(flag(&tm), expected, "metadata.{key} = {value:?}");
         }
@@ -1101,7 +1170,7 @@ mod tests {
             {"paths": ["tests/infra/test_b.sh"], "note": 7},
         ]);
         let wire = pending_task_wire(json!({"metadata": {"delivered_checks": rows.clone()}}));
-        let tm = task_metadata_from_wire(&wire).expect("pending decode");
+        let tm = decode_task(&wire).expect("pending decode");
         assert_eq!(Value::Array(tm.delivered_checks), rows);
     }
 
@@ -1117,7 +1186,7 @@ mod tests {
             if let Some(value) = &value {
                 metadata["delivered_checks"] = value.clone();
             }
-            let tm = task_metadata_from_wire(&pending_task_wire(json!({ "metadata": metadata })))
+            let tm = decode_task(&pending_task_wire(json!({ "metadata": metadata })))
                 .expect("pending decode");
             assert!(
                 tm.delivered_checks.is_empty(),
@@ -1132,8 +1201,8 @@ mod tests {
             task_statuses_from_reply(&json!({"statuses": {"1": "done", "2": "pending"}}))
                 .expect("a statuses mapping decodes");
         assert_eq!(statuses.len(), 2);
-        assert_eq!(statuses.status("1"), Some("done"));
-        assert_eq!(statuses.status("2"), Some("pending"));
+        assert_eq!(statuses.status("1"), Some(&TaskStatus::Done));
+        assert_eq!(statuses.status("2"), Some(&TaskStatus::Pending));
         assert_eq!(statuses.status("3"), None);
     }
 
@@ -1145,7 +1214,7 @@ mod tests {
             "error_type": "ValidationError",
         });
         match task_statuses_from_reply(&reply) {
-            Err(LoadError::Protocol(m)) => {
+            Err(LoadError::Mcp(McpError::Protocol(m))) => {
                 assert!(m.contains("not inside a git working tree"), "message: {m}")
             }
             other => panic!("expected a Protocol error, got {other:?}"),
@@ -1164,7 +1233,7 @@ mod tests {
             assert!(
                 matches!(
                     task_statuses_from_reply(&reply),
-                    Err(LoadError::Protocol(_))
+                    Err(LoadError::Mcp(McpError::Protocol(_)))
                 ),
                 "reply {reply} must be refused"
             );
@@ -1175,7 +1244,9 @@ mod tests {
     fn statuses_reply_non_string_status_is_a_protocol_error_naming_the_id() {
         let reply = json!({"statuses": {"1": "done", "4444": 7}});
         match task_statuses_from_reply(&reply) {
-            Err(LoadError::Protocol(m)) => assert!(m.contains("4444"), "message: {m}"),
+            Err(LoadError::Mcp(McpError::Protocol(m))) => {
+                assert!(m.contains("4444"), "message: {m}")
+            }
             other => panic!("expected a Protocol error, got {other:?}"),
         }
     }
@@ -1197,12 +1268,265 @@ mod tests {
                 ]
             }
         });
-        let tm = task_metadata_from_wire(&v).expect("10532 decode");
+        let tm = decode_task(&v).expect("10532 decode");
         assert_eq!(tm.task_id, "10532");
         assert_eq!(tm.dependencies, vec!["10376"]);
         assert_eq!(tm.files.len(), 3);
         assert!(!tm.has_old_core_release);
         assert!(!tm.has_deferred_watch);
         assert!(!tm.trigger_met);
+    }
+
+    // -------------------------------------------------------------------
+    // The decode report: every field the adapter coerced or dropped
+    // -------------------------------------------------------------------
+
+    /// The defects the report names for task `id`; empty when it names none.
+    fn defects_of<'r>(report: &'r DecodeReport, id: &str) -> &'r [FieldDefect] {
+        report
+            .rows
+            .iter()
+            .find(|row| row.task_id == id)
+            .map_or(&[], |row| row.defects.as_slice())
+    }
+
+    /// `get_tasks`' reply over `rows`, decoded with its report.
+    fn decode(rows: Value) -> (Vec<TaskMetadata>, DecodeReport) {
+        tasks_from_get_tasks_reply(&json!({ "tasks": rows })).expect("a tasks array decodes")
+    }
+
+    /// (a) A malformed `done_provenance` is dropped, and the report names the
+    /// task, the field and serde's message.
+    #[test]
+    fn decode_report_names_a_malformed_done_provenance() {
+        let (tasks, report) = decode(json!([{
+            "id": 41,
+            "status": "pending",
+            "metadata": {"done_provenance": {"commit": 7}}
+        }]));
+        assert_eq!(tasks.len(), 1, "the row is kept");
+        assert_eq!(tasks[0].done_provenance, None);
+        match defects_of(&report, "41") {
+            [FieldDefect::DoneProvenance { error }] => assert!(
+                error.contains("invalid type"),
+                "the report carries serde's message; got {error:?}"
+            ),
+            other => panic!("expected one done_provenance defect for #41; got {other:?}"),
+        }
+    }
+
+    /// (b) Non-string `files` entries are dropped, and the report counts them.
+    #[test]
+    fn decode_report_counts_dropped_files_entries() {
+        let (tasks, report) = decode(json!([{
+            "id": 42,
+            "status": "pending",
+            "metadata": {"files": ["a.rs", 7, null]}
+        }]));
+        assert_eq!(tasks[0].files, vec!["a.rs".to_string()]);
+        assert_eq!(
+            defects_of(&report, "42"),
+            [FieldDefect::FilesDropped { count: 2 }]
+        );
+    }
+
+    /// (c) A done task with neither a usable `metadata.done_at` nor a usable
+    /// `updatedAt` keeps `done_at: None`, and the report names it.
+    #[test]
+    fn decode_report_names_a_done_task_with_no_usable_done_at() {
+        let (tasks, report) = decode(json!([{
+            "id": 43,
+            "status": "done",
+            "updatedAt": "not-a-date",
+            "metadata": {"done_at": "yesterday"}
+        }]));
+        assert_eq!(tasks[0].done_at, None);
+        assert_eq!(defects_of(&report, "43"), [FieldDefect::DoneAtUnusable]);
+    }
+
+    /// A pending task's absent `done_at` is not a defect: only a done task
+    /// needs one.
+    #[test]
+    fn decode_report_ignores_a_pending_tasks_absent_done_at() {
+        let (_, report) = decode(json!([{"id": 44, "status": "pending"}]));
+        assert!(defects_of(&report, "44").is_empty());
+    }
+
+    /// Non-id `dependencies` entries are dropped, and the report counts them.
+    #[test]
+    fn decode_report_counts_dropped_dependency_entries() {
+        let (tasks, report) = decode(json!([{
+            "id": 45,
+            "status": "pending",
+            "dependencies": [7, true, {"id": 8}]
+        }]));
+        assert_eq!(tasks[0].dependencies, vec!["7".to_string()]);
+        assert_eq!(
+            defects_of(&report, "45"),
+            [FieldDefect::DependenciesDropped { count: 2 }]
+        );
+    }
+
+    /// A `files` or `dependencies` field that is present but not an array
+    /// reads as empty, and the report names it with the JSON type the wire
+    /// held; a `null` one is absent, not a defect.
+    #[test]
+    fn decode_report_names_a_files_or_dependencies_field_that_is_not_an_array() {
+        let (tasks, report) = decode(json!([
+            {"id": 61, "status": "pending", "metadata": {"files": "a.rs"}},
+            {"id": 62, "status": "pending", "dependencies": {"id": 7}},
+            {"id": 63, "status": "pending", "dependencies": null, "metadata": {"files": null}}
+        ]));
+        assert!(
+            tasks
+                .iter()
+                .all(|t| t.files.is_empty() && t.dependencies.is_empty())
+        );
+        assert_eq!(
+            defects_of(&report, "61"),
+            [FieldDefect::FilesNotArray { found: "a string" }]
+        );
+        assert_eq!(
+            defects_of(&report, "62"),
+            [FieldDefect::DependenciesNotArray { found: "an object" }]
+        );
+        assert!(defects_of(&report, "63").is_empty(), "null is absent");
+        let line = report.diagnostic().expect("a non-array field is reported");
+        assert!(
+            line.contains("#61 [files: a string, not an array")
+                && line.contains("#62 [dependencies: an object, not an array"),
+            "names each row, field and wire type; got {line:?}"
+        );
+    }
+
+    /// A status that is present but not a string keeps its JSON text in
+    /// `Unknown`, so the unknown-status diagnostic shows what the wire held;
+    /// only an absent or `null` status reads as missing.
+    #[test]
+    fn a_non_string_status_keeps_its_json_text() {
+        let (tasks, _) = decode(json!([
+            {"id": 64, "status": 7},
+            {"id": 65, "status": {"name": "done"}},
+            {"id": 66, "status": null},
+            {"id": 67}
+        ]));
+        let status_of = |id: &str| {
+            tasks
+                .iter()
+                .find(|t| t.task_id == id)
+                .map(|t| t.status.clone())
+                .expect("the row is kept")
+        };
+        assert_eq!(status_of("64"), TaskStatus::Unknown("7".to_string()));
+        assert_eq!(
+            status_of("65"),
+            TaskStatus::Unknown(r#"{"name":"done"}"#.to_string())
+        );
+        assert_eq!(status_of("66"), TaskStatus::Unknown(String::new()));
+        assert_eq!(status_of("67"), TaskStatus::Unknown(String::new()));
+
+        let line = crate::task_status::unknown_status_diagnostic(
+            "task corpus",
+            tasks.iter().map(|t| (t.task_id.as_str(), &t.status)),
+        )
+        .expect("four unknown statuses are reported");
+        assert!(
+            line.contains("#64 \"7\"") && !line.contains("#64 (missing)"),
+            "a numeric status is shown, not called missing; got {line:?}"
+        );
+        assert!(
+            line.contains("#66 (missing)") && line.contains("#67 (missing)"),
+            "a null or absent status is missing; got {line:?}"
+        );
+    }
+
+    /// Past the cap the decode report still counts every defective row, names
+    /// the first ones in decode order, and counts the rest.
+    #[test]
+    fn decode_report_diagnostic_names_at_most_the_cap() {
+        use crate::capped_list::NAMED_AT_MOST;
+
+        let total = NAMED_AT_MOST + 5;
+        let rows: Vec<Value> = (0..total)
+            .map(|i| json!({"id": 1000 + i, "status": "pending", "metadata": {"files": [7]}}))
+            .collect();
+        let (_, report) = decode(Value::Array(rows));
+        let line = report.diagnostic().expect("defective rows are reported");
+        assert!(
+            line.contains(&format!("{total} task row(s)")),
+            "the full count; got {line:?}"
+        );
+        assert!(
+            line.contains("#1000 [") && line.contains(&format!("#{} [", 1000 + NAMED_AT_MOST - 1))
+        );
+        assert!(
+            !line.contains(&format!("#{} [", 1000 + NAMED_AT_MOST)),
+            "a row past the cap is counted, not named; got {line:?}"
+        );
+        assert!(line.contains("and 5 more"), "got {line:?}");
+    }
+
+    /// (d) A row with no usable id (absent, or a bool) is dropped while its
+    /// neighbours are kept, and the report counts it; a subtask with no id is
+    /// counted the same way.
+    #[test]
+    fn decode_report_counts_rows_dropped_for_no_usable_id() {
+        let (tasks, report) = decode(json!([
+            {"title": "no id", "status": "pending"},
+            {"id": true, "status": "pending"},
+            {
+                "id": 46,
+                "status": "pending",
+                "subtasks": [{"title": "sub without id", "status": "pending"}]
+            }
+        ]));
+        let ids: Vec<&str> = tasks.iter().map(|t| t.task_id.as_str()).collect();
+        assert_eq!(ids, vec!["46"], "neighbours are kept");
+        assert_eq!(report.dropped_no_id, 3);
+    }
+
+    /// (e) A clean corpus has nothing to report.
+    #[test]
+    fn decode_report_of_a_clean_corpus_has_no_diagnostic() {
+        let (_, report) = decode(json!([
+            {
+                "id": 47,
+                "status": "done",
+                "updatedAt": "2026-05-16T07:39:04Z",
+                "dependencies": [1],
+                "metadata": {
+                    "files": ["a.rs"],
+                    "done_provenance": {"kind": "merged", "commit": "abc", "note": null}
+                }
+            },
+            {"id": 48, "status": "pending"}
+        ]));
+        assert_eq!(report.diagnostic(), None);
+    }
+
+    /// (f) A mixed corpus is reported in ONE line naming each defective row
+    /// and its fields, plus the rows dropped for no id.
+    #[test]
+    fn decode_report_diagnostic_is_one_line_naming_each_defective_row() {
+        let (_, report) = decode(json!([
+            {"id": 51, "status": "pending", "metadata": {"done_provenance": {"commit": 7}}},
+            {"id": 52, "status": "pending", "metadata": {"files": ["a.rs", 7]}},
+            {"id": 53, "status": "done", "updatedAt": "garbage"},
+            {"id": 54, "status": "pending"},
+            {"title": "no id"}
+        ]));
+        let line = report.diagnostic().expect("a defective corpus is reported");
+        assert!(!line.contains('\n'), "one line; got {line:?}");
+        for needle in ["#51", "done_provenance", "#52", "files", "#53", "done_at"] {
+            assert!(line.contains(needle), "names {needle}; got {line:?}");
+        }
+        assert!(
+            !line.contains("#54"),
+            "a clean row is not named; got {line:?}"
+        );
+        assert!(
+            line.contains("1 row"),
+            "counts the id-less row; got {line:?}"
+        );
     }
 }
