@@ -86,6 +86,7 @@ mod cli_reset_per_build_interleaving;
 mod cli_rotation_about_placement;
 mod cli_run;
 mod cli_shell_eval;
+mod cli_solve_failed_cause_rendering;
 mod cli_spatial_ops_eval;
 mod cli_stackup_3part;
 mod cli_stackup_eval;
