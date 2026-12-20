@@ -1,5 +1,5 @@
 //! A part's trial (docs/prds/solve-on-the-core.md section 5.5 step 4, and
-//! scenario K1 of section 9): the one place this crate opens a trial. A
+//! scenario K1 of section 10): the one place this crate opens a trial. A
 //! trial supposes every present unknown of the solve's group once, each
 //! part's own at the candidate's values and the others not assigned, so
 //! that no unknown's cell reads the solve that is trying it. It supposes

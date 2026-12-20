@@ -479,7 +479,7 @@ fn a_candidate_whose_trial_runs_into_the_depth_limit_is_turned_down() {
     );
 }
 
-// Scenario V1 (PRD section 9): a proposal a trial turns down is
+// Scenario V1 (PRD section 10): a proposal a trial turns down is
 // not the answer.
 
 const BOUNDED: &str =
