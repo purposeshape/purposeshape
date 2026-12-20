@@ -143,7 +143,7 @@ impl Frame3 {
 /// Rotation matrix `E` for a `(w, x, y, z)` unit quaternion.
 ///
 /// Uses the standard active-rotation formula (consistent with the project's
-/// `orientation::quat_rotate`, which computes `q·(0,v)·q*`):
+/// `reify_core::vecmath::quat_rotate`, which computes `q·(0,v)·q*`):
 ///
 /// ```text
 /// E = [[1−2(y²+z²),  2(xy−wz),   2(xz+wy)],
@@ -471,15 +471,15 @@ pub fn cross_f(v: &SpatialVector6, f: &SpatialVector6) -> SpatialVector6 {
 mod tests {
     use super::quat_to_rotation_matrix;
     use super::{Frame3, SpatialTransform6, SpatialVector6};
-    use crate::orientation::quat_rotate;
+    use reify_core::vecmath::quat_rotate;
 
     /// Cross-checks the private `quat_to_rotation_matrix` against the
-    /// project's `orientation::quat_rotate` (`q·(0,v)·q*`). Downstream RBD
+    /// project's `reify_core::vecmath::quat_rotate` (`q·(0,v)·q*`). Downstream RBD
     /// correctness hinges on `Frame3.rotation` matching the
     /// `Value::Orientation` `(w, x, y, z)` convention and on the rotation
     /// matrix being the active rotation `quat_rotate` implements — but the
     /// integration test (`tests/spatial_tests.rs`) can reach neither the
-    /// private fn nor the `pub(crate)` `quat_rotate`. This in-crate check
+    /// private fn. This in-crate check
     /// locks the convention so a future edit to either side cannot silently
     /// drift it. (Non-axis-aligned quaternions so every E entry is exercised.)
     #[test]
@@ -506,8 +506,7 @@ mod tests {
                     e[1][0] * v[0] + e[1][1] * v[1] + e[1][2] * v[2],
                     e[2][0] * v[0] + e[2][1] * v[1] + e[2][2] * v[2],
                 ];
-                let (rx, ry, rz) =
-                    quat_rotate((q[0], q[1], q[2], q[3]), v[0], v[1], v[2]);
+                let [rx, ry, rz] = quat_rotate(q, v);
                 assert!(
                     (ev[0] - rx).abs() < TOL
                         && (ev[1] - ry).abs() < TOL

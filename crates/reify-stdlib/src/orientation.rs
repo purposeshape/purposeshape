@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use reify_core::DimensionVector;
+use reify_core::vecmath;
 use reify_ir::{DecodeDirectionError, UnitVec3, Value, decode_direction, quaternion_is_finite};
 
 use crate::helpers::{sanitize_value, tensor_components_f64, trig_input};
@@ -122,9 +123,9 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
             let q1 = elementary_rotation_quat(axes[0], a);
             let q2 = elementary_rotation_quat(axes[1], b);
             let q3 = elementary_rotation_quat(axes[2], c);
-            let q12 = quat_mul(q1, q2);
-            let q = quat_mul(q12, q3);
-            normalize_quaternion(q.0, q.1, q.2, q.3).unwrap_or(Value::Undef)
+            let q12 = vecmath::quat_mul(q1.into(), q2.into());
+            let [w, x, y, z] = vecmath::quat_mul(q12, q3.into());
+            normalize_quaternion(w, x, y, z).unwrap_or(Value::Undef)
         }
         "orient_basis" => {
             let Ok([x, y, z]) = classify_direction_args(args, &ORIENT_BASIS_PARAMS) else {
@@ -215,8 +216,8 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
             {
                 return Some(Value::Undef);
             }
-            let p = quat_mul(a, b);
-            sanitize_value(normalize_quaternion(p.0, p.1, p.2, p.3).unwrap_or(Value::Undef))
+            let [w, x, y, z] = vecmath::quat_mul(a.into(), b.into());
+            sanitize_value(normalize_quaternion(w, x, y, z).unwrap_or(Value::Undef))
         }
         "orient_to_euler" => {
             if args.len() != 2 {
@@ -634,9 +635,9 @@ pub(crate) fn orientation_from_basis(xc: [f64; 3], yc: [f64; 3], zc: [f64; 3]) -
         return None;
     }
     let tol = 1e-6;
-    let mag_x = vec3_norm(xc[0], xc[1], xc[2]);
-    let mag_y = vec3_norm(yc[0], yc[1], yc[2]);
-    let mag_z = vec3_norm(zc[0], zc[1], zc[2]);
+    let mag_x = vecmath::norm3(xc);
+    let mag_y = vecmath::norm3(yc);
+    let mag_z = vecmath::norm3(zc);
     if (mag_x - 1.0).abs() > tol || (mag_y - 1.0).abs() > tol || (mag_z - 1.0).abs() > tol {
         return None;
     }
@@ -679,21 +680,11 @@ pub(crate) fn orientation_from_basis(xc: [f64; 3], yc: [f64; 3], zc: [f64; 3]) -
     normalize_quaternion(w, x, y, z)
 }
 
-/// Normalize a quaternion (w, x, y, z) to unit length.
+/// Normalize a quaternion (w, x, y, z) to a unit `Value::Orientation`, by the
+/// one rule `vecmath::quat_normalize`: `None` for a non-finite component, an
+/// overflowing |q|^2, or |q| at or below the direction degeneracy floor.
 pub(crate) fn normalize_quaternion(w: f64, x: f64, y: f64, z: f64) -> Option<Value> {
-    if !quaternion_is_finite(w, x, y, z) {
-        return None;
-    }
-    let norm = (w * w + x * x + y * y + z * z).sqrt();
-    if norm < f64::EPSILON {
-        return None;
-    }
-    Some(Value::Orientation {
-        w: w / norm,
-        x: x / norm,
-        y: y / norm,
-        z: z / norm,
-    })
+    vecmath::quat_normalize([w, x, y, z]).map(|[w, x, y, z]| Value::Orientation { w, x, y, z })
 }
 
 /// Create an elementary rotation quaternion for a single axis.
@@ -709,35 +700,6 @@ fn elementary_rotation_quat(axis: usize, angle: f64) -> (f64, f64, f64, f64) {
             "elementary_rotation_quat called with axis > 2 — axes always come from orient_euler match"
         ),
     }
-}
-
-/// Hamilton product of two quaternions.
-pub(crate) fn quat_mul(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
-    (
-        a.0 * b.0 - a.1 * b.1 - a.2 * b.2 - a.3 * b.3,
-        a.0 * b.1 + a.1 * b.0 + a.2 * b.3 - a.3 * b.2,
-        a.0 * b.2 - a.1 * b.3 + a.2 * b.0 + a.3 * b.1,
-        a.0 * b.3 + a.1 * b.2 - a.2 * b.1 + a.3 * b.0,
-    )
-}
-
-/// Conjugate of a unit quaternion (equivalent to inverse for unit quaternions).
-pub(crate) fn quat_conj(q: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
-    (q.0, -q.1, -q.2, -q.3)
-}
-
-/// Rotate a 3D vector by a unit quaternion: q * (0,v) * conj(q).
-pub(crate) fn quat_rotate(q: (f64, f64, f64, f64), vx: f64, vy: f64, vz: f64) -> (f64, f64, f64) {
-    let v_quat = (0.0, vx, vy, vz);
-    let tmp = quat_mul(q, v_quat);
-    let result = quat_mul(tmp, quat_conj(q));
-    (result.1, result.2, result.3)
-}
-
-/// Compute the Euclidean norm (magnitude) of a 3D vector.
-#[inline]
-fn vec3_norm(x: f64, y: f64, z: f64) -> f64 {
-    (x * x + y * y + z * z).sqrt()
 }
 
 /// Shared constructor for the `E_RotationVectorDimension` diagnostic.
@@ -896,7 +858,7 @@ pub(crate) fn non_direction_diagnostic(
 mod tests {
     use super::{
         ORIENTATION_DISPATCH_NAMES, elementary_rotation_quat, eval_orientation,
-        normalize_quaternion, orientation_from_basis, quat_mul,
+        normalize_quaternion, orientation_from_basis,
     };
     use crate::eval_builtin;
     use reify_core::DimensionVector;
@@ -3035,8 +2997,8 @@ mod tests {
 
     // ── normalize_quaternion near-zero tests ────────────────────────────────
 
-    /// normalize_quaternion with near-zero norm (1e-17 < f64::EPSILON) should return None.
-    /// Currently passes because norm != 0.0 is true for 1e-17.
+    /// normalize_quaternion with near-zero norm (1e-17, below the direction
+    /// degeneracy floor `vecmath::quat_normalize` uses) should return None.
     #[test]
     fn normalize_quaternion_near_zero_returns_none() {
         assert!(
@@ -3170,7 +3132,8 @@ mod tests {
         let q1 = elementary_rotation_quat(axes[0], a);
         let q2 = elementary_rotation_quat(axes[1], b);
         let q3 = elementary_rotation_quat(axes[2], c);
-        quat_mul(quat_mul(q1, q2), q3)
+        let q12 = reify_core::vecmath::quat_mul(q1.into(), q2.into());
+        reify_core::vecmath::quat_mul(q12, q3.into()).into()
     }
 
     /// All twelve conventions must route to the axes their name spells.
