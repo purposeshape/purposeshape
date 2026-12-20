@@ -3,6 +3,115 @@
 //! (SI metres): no kernel query, so the values carry the tessellation's
 //! accuracy, not the exact solid's.
 
+use reify_ir::Mesh;
+
+/// An axis-aligned box, SI metres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Bounds {
+    pub(crate) min: [f64; 3],
+    pub(crate) max: [f64; 3],
+}
+
+/// What one tessellated body measures, SI units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MeshProperties {
+    /// The box around every vertex; `None` for a mesh with no vertex.
+    pub(crate) bbox: Option<Bounds>,
+    /// The enclosed volume (m^3); `None` when the triangles enclose none
+    /// (an empty or flat mesh) or the sum is not finite.
+    pub(crate) volume: Option<f64>,
+    /// The centre of the enclosed volume (m); `None` exactly when `volume` is.
+    pub(crate) centroid: Option<[f64; 3]>,
+}
+
+impl MeshProperties {
+    /// Measure `mesh` by the divergence theorem: every triangle and a reference
+    /// point span a signed tetrahedron, and the signed volumes and their
+    /// volume-weighted centres sum, in f64, to the solid's. The reference point
+    /// is the bbox minimum, which keeps the terms small for a body far from the
+    /// origin. A triangle with an out-of-range index is skipped (the mesh
+    /// contract already forbids one).
+    pub(crate) fn of(mesh: &Mesh) -> Self {
+        let Some(bbox) = bounds(&mesh.vertices) else {
+            return Self {
+                bbox: None,
+                volume: None,
+                centroid: None,
+            };
+        };
+        let origin = bbox.min;
+        let vertex = |i: u32| -> Option<[f64; 3]> {
+            let at = 3 * usize::try_from(i).ok()?;
+            let xyz = mesh.vertices.get(at..at + 3)?;
+            Some([0, 1, 2].map(|axis| f64::from(xyz[axis]) - origin[axis]))
+        };
+
+        let mut signed_volume = 0.0;
+        let mut moment = [0.0; 3];
+        for triangle in mesh.indices.chunks_exact(3) {
+            let (Some(a), Some(b), Some(c)) = (
+                vertex(triangle[0]),
+                vertex(triangle[1]),
+                vertex(triangle[2]),
+            ) else {
+                continue;
+            };
+            let tetrahedron = dot(a, cross(b, c)) / 6.0;
+            signed_volume += tetrahedron;
+            for axis in 0..3 {
+                // The tetrahedron's centre is (origin + a + b + c) / 4, and the
+                // origin is the local zero.
+                moment[axis] += tetrahedron * (a[axis] + b[axis] + c[axis]) / 4.0;
+            }
+        }
+
+        if signed_volume == 0.0 || !signed_volume.is_finite() {
+            return Self {
+                bbox: Some(bbox),
+                volume: None,
+                centroid: None,
+            };
+        }
+        let centroid = [0, 1, 2].map(|axis| origin[axis] + moment[axis] / signed_volume);
+        Self {
+            bbox: Some(bbox),
+            volume: Some(signed_volume.abs()),
+            centroid: Some(centroid),
+        }
+    }
+}
+
+/// The box around the flat `[x, y, z, ...]` vertex list; `None` when it holds no
+/// whole vertex.
+fn bounds(vertices: &[f32]) -> Option<Bounds> {
+    let mut points = vertices
+        .chunks_exact(3)
+        .map(|xyz| [0, 1, 2].map(|axis| f64::from(xyz[axis])));
+    let first = points.next()?;
+    Some(points.fold(
+        Bounds {
+            min: first,
+            max: first,
+        },
+        |bounds, point| Bounds {
+            min: [0, 1, 2].map(|axis| bounds.min[axis].min(point[axis])),
+            max: [0, 1, 2].map(|axis| bounds.max[axis].max(point[axis])),
+        },
+    ))
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use reify_ir::Mesh;
