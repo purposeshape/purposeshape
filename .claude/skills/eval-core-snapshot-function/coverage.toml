@@ -19,7 +19,11 @@ path = 'crates/reify-eval-core/src/snapshot.rs'
 blob = 'beb950e698c0910b2ac27fded0ff609fc57e7dfe'
 what = '''
 `Snapshot::edit` (a snapshot edited to inputs the core has is that snapshot),
-`Edited`, the tokens by which a held value keeps its snapshot's index'''
+`Edited`, the tokens by which a held value keeps its snapshot's index;
+`impl Fingerprinted for SnapshotTokens` and for `SnapshotId`: what each
+describes of itself and what it leaves out by name, judged by the soundness
+test and `tests/eval_core/fingerprint.rs`, not by the walks while merging is
+off ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
@@ -64,14 +68,20 @@ what = '''
 `behind`, `next`, `decide` (a kept reader that declared the entry, by
 `Entry::declared_child`), `as_it_was_before`, `as_it_was`, `defer`, `settled`,
 `passed_over`, `left_index`; `Change::between`; `Confirmer::check` (with
-`declares_again`, by `Entry::declared_child`)'''
+`declares_again`, by `Entry::declared_child`); `impl Fingerprinted for Walk`
+and for `Confirmer`: what each describes of itself and what it leaves out by
+name, judged by the soundness test and `tests/eval_core/fingerprint.rs`, not by
+the walks while merging is off ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirming.rs'
 blob = '791b93ede23ad57bfba635b777eaf20136522b01'
 what = '''
 `Confirming`: `start`, `is_paused`, `forget`, `walk_on`, `end`, `settled`,
-`dropped`, `recheck`, `step`'''
+`dropped`, `recheck`, `step`; `impl Fingerprinted for Confirming`: what it
+describes of itself and what it leaves out by name, judged by the soundness
+test and `tests/eval_core/fingerprint.rs`, not by the walks while merging is
+off ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
@@ -92,7 +102,13 @@ body produced, which `Indexes::failure_and_absent_keys` hands a trim (since
 #11996, in place of `failure_and_absent_contents`): `is_kept` keeps a failure
 or an absent result only while an entry of an open index was answered from its
 key, never by its content; `Indexes::last_final` (since #10574), which a
-pending answer carries and `Core::last_final` gives'''
+pending answer carries and `Core::last_final` gives;
+`impl Fingerprinted for ViewId`, for `StateId`, for `NodeKey`, for `Place`, for
+`Views`, for `Entry`, for `Declared`, for `Kept`, for `Index`, for `Indexes`,
+for `Last`, for `LastResult` and for `Order`: what each describes of itself and
+what it leaves out by name, judged by the soundness test and
+`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/requests.rs'
@@ -102,7 +118,10 @@ what = '''
 `charge`, `any_on`, `demands_on`; since #10574 the live requests told pending
 at a node they still demand (`note_told_pending`, `is_owed_final`,
 `owed_final`, `owed_in`, `unowe`), cleared on `end_id` and for a node
-`replace_demand` drops'''
+`replace_demand` drops; `impl Fingerprinted for RequestId` and for `Requests`:
+what each describes of itself and what it leaves out by name, judged by the
+soundness test and `tests/eval_core/fingerprint.rs`, not by the walks while
+merging is off ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
@@ -132,7 +151,11 @@ outcome: never judged as answers (`Told::Shown`), and never what
 path = 'crates/reify-eval-core/src/budget.rs'
 blob = 'b203f6921e7389b25377172e04e6bd42f5dc4ea7'
 what = '''
-`Budget`, `Allowance::spend_path`, `bounds_paths`'''
+`Budget`, `Allowance::spend_path`, `bounds_paths`;
+`impl Fingerprinted for Allowance`: what it describes of itself and what it
+leaves out by name, judged by the soundness test and
+`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/demand.rs'
@@ -160,7 +183,11 @@ since #10573: `Store::reached`, `results`, `remove_results`, `size` (the
 running total `charge.rs` keeps, in bytes, which P10 recounts), and the reach
 marks and running size `file`, `file_rested_on` and `selected` keep, and the
 key `file` and `file_rested_on` report for the result they keep
-(`store::Answering`, since #11996)'''
+(`store::Answering`, since #11996); `impl Fingerprinted for StoredResult`, for
+`Reach`, for `Marks`, for `Stored`, for `Entry` and for `Store`: what each
+describes of itself and what it leaves out by name, judged by the soundness
+test and `tests/eval_core/fingerprint.rs`, not by the walks while merging is
+off ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/charge.rs'
@@ -189,7 +216,10 @@ blob = '0b485218f25278bda5bb96f334f65b2a27b070dd'
 what = '''
 what a live request waits on (`Waits::reach`); `Waits::reaches`, which keeps a
 lookup from joining a run that waits on it; both walk the wait relation by one
-stack walk, `walk`'''
+stack walk, `walk`; `impl Fingerprinted for Waits`: what it describes of itself
+and what it leaves out by name, judged by the soundness test and
+`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/in_progress.rs'
@@ -198,7 +228,10 @@ what = '''
 `InProgress`: the runs in flight a lookup at a key where nothing is filed
 follows (the request a run made there) or joins (a run standing there), on
 whichever snapshot: a join is a wait, lookup → run, released as the run makes
-its request there or ends'''
+its request there or ends; `impl Fingerprinted for InProgress` and for `Run`:
+what each describes of itself and what it leaves out by name, judged by the
+soundness test and `tests/eval_core/fingerprint.rs`, not by the walks while
+merging is off ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/counters.rs'
@@ -214,12 +247,199 @@ what = '''
 since #11516: `Fingerprinted`, `Canon`, `Serial`, `StoredValues` and
 `fingerprint::of`; with `Executor::state_fingerprint` and
 `Core::state_fingerprint`, and what each struct of the state describes of
-itself and what it leaves out by name in its `impl Fingerprinted` (`git grep -n
-'impl.*Fingerprinted for' -- crates/reify-eval-core/src`; an impl in a file
-this record does not list is not gated by a blob here), with
-`Intermediates::describe` and `task::describe_partials`. Judged by the
-soundness test and `tests/eval_core/fingerprint.rs`, not by the walks while
+itself and what it leaves out by name in its `impl Fingerprinted` (each file
+that `git grep -l 'impl.*Fingerprinted for' -- crates/reify-eval-core/src`
+lists has an entry of its own in this record; an impl added in a file this
+record does not list needs an entry here, since the gate sees only listed
+files), with `Intermediates::describe` and `task::describe_partials`. Judged by
+the soundness test and `tests/eval_core/fingerprint.rs`, not by the walks while
 merging is off ("The fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/content.rs'
+blob = 'd7f658ffabdf28518d2b61175e623353e845970e'
+what = '''
+`impl Fingerprinted for Content`: what it describes of itself and what it
+leaves out by name, judged by the soundness test and
+`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/declaration.rs'
+blob = 'ec721b99c4160091956d1e837499970ccd1d64dc'
+what = '''
+`impl Fingerprinted for Declaration`: what it describes of itself and what it
+leaves out by name, judged by the soundness test and
+`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/declared_children.rs'
+blob = 'a87433d2fd059fa2d8e331407e6ca3eef0f723cd'
+what = '''
+`impl Fingerprinted for ChildDeclarations`, for `RunDeclarers` and for
+`DeclaredChildren`: what each describes of itself and what it leaves out by
+name, judged by the soundness test and `tests/eval_core/fingerprint.rs`, not by
+the walks while merging is off ("The fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/dependence.rs'
+blob = 'f7bc4668a2db08c22c4d7f6fc9c0e40f90f23ead'
+what = '''
+`impl Fingerprinted for Dependence`: what it describes of itself and what it
+leaves out by name, judged by the soundness test and
+`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/failure.rs'
+blob = '5a262bc789ee96268a92b4119b512e3b42d58d18'
+what = '''
+`impl Fingerprinted for ResourceDeath`: what it describes of itself and what it
+leaves out by name, judged by the soundness test and
+`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/input.rs'
+blob = 'f691fe9629da854197deacfc3920cdb865bab98c'
+what = '''
+`impl Fingerprinted for InputKey`: what it describes of itself and what it
+leaves out by name, judged by the soundness test and
+`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/key.rs'
+blob = '5f850fc50a0330e668da1aae1f656affbb3e1b25'
+what = '''
+`impl Fingerprinted for Key` and for `Chain`: what each describes of itself and
+what it leaves out by name, judged by the soundness test and
+`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/lookup.rs'
+blob = 'bd4c55aa9a17b49173902fdc0f71c7e26d2ccfc1'
+what = '''
+`impl Fingerprinted for Lookup` and for `Check`: what each describes of itself
+and what it leaves out by name, judged by the soundness test and
+`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/mailbox.rs'
+blob = '924a6a9f268634ec97d30559fc720e8f4b9474d5'
+what = '''
+`impl Fingerprinted for Mailbox` and for `Asked`: what each describes of itself
+and what it leaves out by name, judged by the soundness test and
+`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/path_table.rs'
+blob = '60de2d8628e4bc762d7f46d91b4d4ae2682e3dc1'
+what = '''
+`impl Fingerprinted for PathId` and for `PathTable`: what each describes of
+itself and what it leaves out by name, judged by the soundness test and
+`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/previous.rs'
+blob = '13ee074e20f948a4e19cddc8eb17c557fd812eb7'
+what = '''
+`impl Fingerprinted for Given` and for `Pointer`: what each describes of itself
+and what it leaves out by name, judged by the soundness test and
+`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+fingerprint"); and `Pointer::resolves`, read-only, which the fingerprint
+needs'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/produced.rs'
+blob = '5dd6fc6d09ccab08f3b0aebd3dfe5e92beb0f444'
+what = '''
+`impl Fingerprinted for Claim`: what it describes of itself and what it leaves
+out by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`,
+not by the walks while merging is off ("The fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/ready.rs'
+blob = 'e43c904b78179102187cdc60c6e6f4c4a3ab6b18'
+what = '''
+`impl Fingerprinted for ReadyQueue`: what it describes of itself and what it
+leaves out by name, judged by the soundness test and
+`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/record.rs'
+blob = '54f0d56b2c44a84344af37b852868c111a9cbd59'
+what = '''
+`impl Fingerprinted for Answer`, for `Slot` and for `Reading`: what each
+describes of itself and what it leaves out by name, judged by the soundness
+test and `tests/eval_core/fingerprint.rs`, not by the walks while merging is
+off ("The fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/rerun.rs'
+blob = '1cc5f7aef70298ce4670a79ca9f453b0c59804f6'
+what = '''
+`impl Fingerprinted for Reruns`: what it describes of itself and what it leaves
+out by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`,
+not by the walks while merging is off ("The fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/resource.rs'
+blob = '44b981aa74bee5a89a023a9b8c3e67d07b1776f3'
+what = '''
+`impl Fingerprinted for Resources`: what it describes of itself and what it
+leaves out by name, judged by the soundness test and
+`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/rested_on.rs'
+blob = 'e99b2a36d2ae366b71b987e55b7d233756452130'
+what = '''
+`impl Fingerprinted for Read`, for `Site`, for `RestedOn`, for `Trials` and for
+`Recording`: what each describes of itself and what it leaves out by name,
+judged by the soundness test and `tests/eval_core/fingerprint.rs`, not by the
+walks while merging is off ("The fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/serve/section.rs'
+blob = '19061f63217d0bf78af4aad5692e76678d1c3533'
+what = '''
+`impl Fingerprinted for InFlight`: what it describes of itself and what it
+leaves out by name, judged by the soundness test and
+`tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
+fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/task.rs'
+blob = 'cabfb4aedab11d34cb1e7e7b9462e3d66ec4495a'
+what = '''
+`impl Fingerprinted for Task`: what it describes of itself and what it leaves
+out by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`,
+not by the walks while merging is off ("The fingerprint"); and
+`task::describe_partials`, read-only, which the fingerprint needs'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/unrepeatable.rs'
+blob = 'c048514061c1e54a3a163af79ed9739626af4f96'
+what = '''
+`impl Fingerprinted for Mark`: what it describes of itself and what it leaves
+out by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`,
+not by the walks while merging is off ("The fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/wanted.rs'
+blob = '6b099e9ba1b254a42e93c7a11d3fe96603164e18'
+what = '''
+`impl Fingerprinted for Wanted`: what it describes of itself and what it leaves
+out by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`,
+not by the walks while merging is off ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/snapshot_function/account.rs'
