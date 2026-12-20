@@ -15,6 +15,8 @@ use std::sync::Arc;
 
 use reify_ir::{ElementOrderTag, IdentityBuildError, MeshStage, TessellatedBody};
 
+pub mod wire;
+
 /// The version of the topological meshing sequence's output
 /// (`reify_kernel_gmsh::run_mesh_topological`). Raised whenever that output
 /// changes for the same request, so a stored mesh made by an older sequence
@@ -97,6 +99,10 @@ mod tests {
         }
     }
 
+    fn lost(why: WorkerLoss) -> MeshError {
+        MeshError::WorkerLost { why }
+    }
+
     #[test]
     fn each_mesh_error_names_its_values() {
         assert_names(
@@ -125,6 +131,58 @@ mod tests {
                 stage: MeshStage::Volume,
             },
             &[&MeshStage::Volume],
+        );
+
+        // A lost worker names every value of its loss.
+        assert_names(&lost(WorkerLoss::Exited { code: 77 }), &[&77]);
+        assert_names(&lost(WorkerLoss::Signalled { signal: 11 }), &[&11]);
+        let after = std::time::Duration::from_millis(1_250);
+        assert_names(
+            &lost(WorkerLoss::Deadline { after }),
+            &[&format!("{after:?}")],
+        );
+        assert_names(&lost(WorkerLoss::Cancelled), &[&"cancelled"]);
+        assert_names(
+            &lost(WorkerLoss::Garbled {
+                reason: "a frame of 9 bytes ended after 4".to_string(),
+            }),
+            &[&"a frame of 9 bytes ended after 4"],
+        );
+
+        let first = std::path::PathBuf::from("/opt/first/reify-mesh-worker");
+        let second = std::path::PathBuf::from("/opt/second/reify-mesh-worker");
+        assert_names(
+            &lost(WorkerLoss::Unstarted(StartError::NotFound {
+                tried: vec![first.clone(), second.clone()],
+            })),
+            &[&first.display(), &second.display()],
+        );
+        assert_names(
+            &lost(WorkerLoss::Unstarted(StartError::Spawn {
+                program: first.clone(),
+                reason: "permission denied".to_string(),
+            })),
+            &[&first.display(), &"permission denied"],
+        );
+        assert_names(
+            &lost(WorkerLoss::Unstarted(StartError::Handshake {
+                program: second.clone(),
+                loss: Box::new(WorkerLoss::Exited { code: 66 }),
+            })),
+            &[&second.display(), &66],
+        );
+        assert_names(
+            &lost(WorkerLoss::Unstarted(StartError::ProtocolMismatch {
+                ours: 41,
+                theirs: 43,
+            })),
+            &[&41, &43],
+        );
+        assert_names(
+            &lost(WorkerLoss::Unstarted(StartError::GmshUnavailable {
+                reason: "gmsh::initialize failed".to_string(),
+            })),
+            &[&"gmsh::initialize failed"],
         );
     }
 
