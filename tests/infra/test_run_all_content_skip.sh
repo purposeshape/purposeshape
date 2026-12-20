@@ -898,6 +898,7 @@ RUN_SKIP_ENV=()
 #   (c) and (d) are controls: the closure is not "everything", and a glob the
 #   member names reaches git unexpanded. (e) proves a failing closure
 #   computer fails open, loudly.
+#   (f) and (g) cover deletions: a deleted file the member or walked code sources is a delta.
 # ===========================================================================
 
 # s11_fixture VARPREFIX — an empty hermetic repo plus its untracked
@@ -1067,5 +1068,66 @@ assert "S11e: no SKIP line when the computer failed" \
     out_lacks "$RUN_OUT" "SKIP (content-clean)"
 assert "S11e: the member is executed" \
     out_has "$RUN_OUT" "--- Running: test_alpha.sh ---"
+
+# -- 11f: the lib the member sources is DELETED ⇒ RUN (delta) -----------------
+# review:12224:796ecd9bb7d7 — a deleted path is still in the closure, so its deletion is a delta.
+echo ""
+echo "--- Section 11f (task 12224): deleting the member's sourced lib ⇒ RUN (delta) ---"
+
+s11_fixture S11F
+cat > "$S11F_DIR/test_alpha.sh" <<'EOF'
+#!/usr/bin/env bash
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+set -e
+source "$SCRIPT_DIR/alpha_lib.sh"
+exit 0
+EOF
+chmod +x "$S11F_DIR/test_alpha.sh"
+printf 'ALPHA=1\n' > "$S11F_DIR/alpha_lib.sh"
+S11F_GREEN="$(s11_commit "$S11F_DIR" base)"
+git -C "$S11F_DIR" rm -q alpha_lib.sh
+s11_commit "$S11F_DIR" "delete the sourced lib" >/dev/null
+printf 'test_alpha.sh alpha_dep.txt\n' > "$S11F_CLOSURES"
+s11_ledger "$S11F_STATE" "$S11F_GREEN" test_alpha.sh
+
+run_skip "$S11F_STATE" "$S11F_CLOSURES" "$S11F_DIR"
+assert "S11f: the deleted lib emits RUN (delta) naming it" \
+    out_has "$RUN_OUT" "RUN (delta): test_alpha.sh touched=alpha_lib.sh"
+assert "S11f: the member is not skipped" \
+    out_lacks "$RUN_OUT" "SKIP (content-clean): test_alpha.sh"
+assert "S11f(non-vacuity): the member's cold run fails without its lib" \
+    test "$RUN_RC" -ne 0
+
+# -- 11g: a lib a WALKED script sources is deleted ⇒ RUN (delta) ---------------
+# review:12224:796ecd9bb7d7 — the walked variant: scripts/a.sh sources the deleted scripts/b.sh.
+echo ""
+echo "--- Section 11g (task 12224): deleting a walked script's sourced lib ⇒ RUN (delta) ---"
+
+s11_fixture S11G
+cat > "$S11G_DIR/test_alpha.sh" <<'EOF'
+#!/usr/bin/env bash
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+bash "$SCRIPT_DIR/scripts/a.sh"
+exit 0
+EOF
+chmod +x "$S11G_DIR/test_alpha.sh"
+mkdir -p "$S11G_DIR/scripts"
+cat > "$S11G_DIR/scripts/a.sh" <<'EOF'
+#!/usr/bin/env bash
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/b.sh"
+EOF
+printf 'B=1\n' > "$S11G_DIR/scripts/b.sh"
+S11G_GREEN="$(s11_commit "$S11G_DIR" base)"
+git -C "$S11G_DIR" rm -q scripts/b.sh
+s11_commit "$S11G_DIR" "delete the walked script's lib" >/dev/null
+printf 'test_alpha.sh alpha_dep.txt\n' > "$S11G_CLOSURES"
+s11_ledger "$S11G_STATE" "$S11G_GREEN" test_alpha.sh
+
+run_skip "$S11G_STATE" "$S11G_CLOSURES" "$S11G_DIR"
+assert "S11g: the deleted walked lib emits RUN (delta) naming it" \
+    out_has "$RUN_OUT" "RUN (delta): test_alpha.sh touched=scripts/b.sh"
+assert "S11g: the member is not skipped" \
+    out_lacks "$RUN_OUT" "SKIP (content-clean): test_alpha.sh"
 
 test_summary

@@ -386,7 +386,8 @@ class CodeWalk(GuardCase):
             infra=infra,
         )
 
-    def test_walk_ignores_comments_and_missing_paths(self):
+    # review:12224:796ecd9bb7d7 — a path walked code names, absent at HEAD, stays in the closure.
+    def test_walk_keeps_missing_paths_and_ignores_comments(self):
         fixture_repo(
             self.root,
             {
@@ -400,10 +401,13 @@ class CodeWalk(GuardCase):
             },
         )
         manifest = write_manifest(self.root, "test_m.sh\n")
-        self.assert_not_in_closure(["scripts/c.sh", "crates/z/missing.sh"], "test_m.sh", manifest)
-        self.assert_in_closure(["scripts/walked.sh", "docs/y.md"], "test_m.sh", manifest)
+        self.assert_not_in_closure(["scripts/c.sh"], "test_m.sh", manifest)
+        self.assert_in_closure(
+            ["scripts/walked.sh", "docs/y.md", "crates/z/missing.sh"], "test_m.sh", manifest
+        )
 
-    def test_tracked_data_file_named_by_walked_code_in_closure(self):
+    # review:12224:796ecd9bb7d7 — an untracked file walked code names is in the closure.
+    def test_files_named_by_walked_code_in_closure(self):
         fixture_repo(
             self.root,
             {
@@ -420,12 +424,65 @@ class CodeWalk(GuardCase):
             },
         )
         manifest = write_manifest(self.root, "test_m.sh\n")
-        self.assert_in_closure(["docs/data.txt"], "test_m.sh", manifest)
+        self.assert_in_closure(["docs/data.txt", "docs/untracked.txt"], "test_m.sh", manifest)
         self.assert_not_in_closure(
-            ["docs/sub", "docs/sub/*.txt", "docs/sub/a.txt", "docs/untracked.txt", "docs/commented.txt"],
+            ["docs/sub", "docs/sub/*.txt", "docs/sub/a.txt", "docs/commented.txt"],
             "test_m.sh",
             manifest,
         )
+
+    def delete_and_commit(self, *paths):
+        scratch_git(self.root, "rm", "-q", *paths)
+        scratch_git(self.root, "commit", "-q", "-m", "delete " + " ".join(paths))
+
+    # review:12224:796ecd9bb7d7 — deleting a file walked code sources or reads is a delta.
+    def test_walked_deletion_stays_in_closure(self):
+        fixture_repo(
+            self.root,
+            {
+                "test_m.sh": "bash scripts/a.sh\n",
+                "scripts/a.sh": 'source "$SCRIPT_DIR/b.sh"\ncat docs/d.txt\n',
+                "scripts/b.sh": "true\n",
+                "docs/d.txt": "d\n",
+            },
+        )
+        self.delete_and_commit("scripts/b.sh", "docs/d.txt")
+        manifest = write_manifest(self.root, "test_m.sh\n")
+        self.assert_in_closure(["scripts/b.sh", "docs/d.txt"], "test_m.sh", manifest)
+
+    # review:12224:796ecd9bb7d7 — a deleted file the member's own files source or import.
+    def test_direct_refs_of_deleted_files_stay_in_closure(self):
+        fixture_repo(
+            self.root,
+            {
+                "test_m.sh": 'source "$SCRIPT_DIR/gone_lib.sh"\npython3 "$SCRIPT_DIR/test_m.py"\n',
+                "test_m.py": "import gone_mod\ngone_mod.f()\n",
+                "gone_lib.sh": "true\n",
+                "gone_mod.py": "def f():\n    pass\n",
+            },
+        )
+        self.delete_and_commit("gone_lib.sh", "gone_mod.py")
+        manifest = write_manifest(self.root, "test_m.sh\n")
+        self.assert_in_closure(
+            ["gone_lib.sh", "gone_mod.py", "gone_mod/__init__.py"], "test_m.sh", manifest
+        )
+
+    def test_repo_root_and_tracked_dirs_stay_out(self):
+        # Control (yield guard): `$SCRIPT_DIR/..` and `$SCRIPT_DIR/../..` name directories, never
+        # a file, so neither the repo root nor tests/ joins the closure.
+        infra = self.root / "tests" / "infra"
+        fixture_repo(
+            self.root,
+            {
+                "tests/infra/test_m.sh": 'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\n'
+                'REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"\n'
+                'cd "$SCRIPT_DIR/.."\n',
+                "tests/helpers/x.sh": "true\n",
+            },
+        )
+        manifest = write_manifest(infra, "test_m.sh\n")
+        self.assert_not_in_closure([".", "tests"], "test_m.sh", manifest, infra=infra)
+        self.assert_in_closure(["tests/infra/test_m.sh"], "test_m.sh", manifest, infra=infra)
 
     def test_executable_without_extension_is_code(self):
         fixture_repo(
@@ -556,6 +613,22 @@ class LiteralExemptions(GuardCase):
         self.assertEqual(findings, [], describe(findings))
         self.assert_not_in_closure(self.EXEMPTED, "test_m.sh", manifest, literals)
         self.assert_in_closure(self.EXEMPTED, "test_m.sh", manifest, self.literals(""))
+
+    # review:12224:796ecd9bb7d7 — a literal exempts a TRACKED non-code file the member names too.
+    def test_literal_removes_tracked_data_token_from_closure(self):
+        fixture_repo(
+            self.root,
+            {
+                "test_m.sh": self.FIXTURE_WRITER + 'printf "x\\n" > "$fx/docs/fixture-notes.txt"\n',
+                "docs/fixture-notes.txt": "notes\n",
+            },
+        )
+        manifest = write_manifest(self.root, "test_m.sh scripts\n")
+        literals = self.literals("test_m.sh crates/reify-eval/* docs/fixture-notes.txt\n")
+        findings = audit(self.root, manifest, literals)
+        self.assertEqual(findings, [], describe(findings))
+        self.assert_not_in_closure(["docs/fixture-notes.txt"], "test_m.sh", manifest, literals)
+        self.assert_in_closure(["docs/fixture-notes.txt"], "test_m.sh", manifest, self.literals(""))
 
     def test_unmatched_token_stays_in_closure_with_literals(self):
         fixture_repo(self.root, {"test_m.sh": self.FIXTURE_WRITER + "cat docs/real.md\n"})
