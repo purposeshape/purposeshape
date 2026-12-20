@@ -489,6 +489,9 @@ tests/infra/run-all-skip-closures.manifest    tests/infra/test_run_all_skip_clos
 tests/infra/run-all-skip-literals.manifest    tests/infra/test_run_all_skip_closures.sh
 tests/infra/skip_closures_guard.py    tests/infra/test_run_all_skip_closures.sh
 tests/infra/test_run_all_skip_closures.py    tests/infra/test_run_all_skip_closures.sh
+# Task 12224: the content-skip trace audit tool and its suite select its wrapper.
+tests/infra/skip_closure_trace.py    tests/infra/test_skip_closure_trace.sh
+tests/infra/test_skip_closure_trace.py    tests/infra/test_skip_closure_trace.sh
 tests/infra/test_run_all_classification.sh     tests/infra/test_run_all_classification.sh
 
 # Task 5252 mechanical early gate: fail verify (naming the offending file) when
