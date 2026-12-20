@@ -167,3 +167,62 @@ fn diagnostic_counts_total_the_diagnostic_lines_plain_eval_prints() {
         "diagnostic_counts must total plain eval's `severity: message` lines;\n{ctx}"
     );
 }
+
+/// The `cell` names of a report's `undef_cells`, in report order.
+fn undef_cell_names(doc: &Json) -> Vec<String> {
+    doc["undef_cells"]
+        .as_array()
+        .expect("`undef_cells` is an array")
+        .iter()
+        .map(|entry| {
+            entry["cell"]
+                .as_str()
+                .expect("an undef cell names its cell")
+                .to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn undef_cells_name_their_unbound_cause_in_sorted_order() {
+    let (out, doc) = report(&[]);
+    let ctx = context(&out);
+    let gap = doc["undef_cells"]
+        .as_array()
+        .and_then(|cells| cells.iter().find(|c| c["cell"] == "Printer.gap"))
+        .unwrap_or_else(|| panic!("`Printer.gap` must be an undef cell;\n{ctx}"));
+    let causes = gap["causes"].as_array().expect("`causes` is an array");
+    assert!(
+        causes
+            .iter()
+            .any(|c| c["kind"] == "unbound" && c["cell"] == "Printer.clearance"),
+        "`Printer.gap` must name the unbound `Printer.clearance`;\n{ctx}"
+    );
+
+    let cells = undef_cell_names(&doc);
+    let mut sorted = cells.clone();
+    sorted.sort();
+    assert_eq!(
+        cells, sorted,
+        "`undef_cells` must be sorted by cell;\n{ctx}"
+    );
+}
+
+#[test]
+fn explain_undef_widens_the_undef_cells_to_the_unbound_inputs() {
+    let (_, default_doc) = report(&[]);
+    let (out, wide_doc) = report(&["--explain-undef"]);
+    let ctx = context(&out);
+    let default_cells = undef_cell_names(&default_doc);
+    let wide_cells = undef_cell_names(&wide_doc);
+    for cell in &default_cells {
+        assert!(
+            wide_cells.contains(cell),
+            "--explain-undef dropped `{cell}`;\n{ctx}"
+        );
+    }
+    assert!(
+        wide_cells.iter().any(|c| c == "Printer.clearance"),
+        "--explain-undef must list the unbound input `Printer.clearance`;\n{ctx}"
+    );
+}

@@ -104,10 +104,11 @@ fn code_wire_name(code: DiagnosticCode) -> String {
 
 #[cfg(test)]
 mod tests {
-    use reify_core::{Diagnostic, DiagnosticCode};
+    use reify_core::{Diagnostic, DiagnosticCode, SourceSpan, ValueCellId};
+    use reify_ir::UndefCause;
     use serde_json::json;
 
-    use super::DiagnosticCounts;
+    use super::{DiagnosticCounts, undef_cause_json};
 
     #[test]
     fn diagnostic_counts_group_each_severity_by_wire_code_with_uncoded_apart() {
@@ -147,6 +148,57 @@ mod tests {
         assert_eq!(
             DiagnosticCounts::of(&[]).to_json(),
             json!({"Error": zero, "Warning": zero, "Info": zero})
+        );
+    }
+
+    #[test]
+    fn undef_causes_project_to_kind_cell_and_the_note_text() {
+        let clearance = ValueCellId::new("Printer", "clearance");
+        let span = SourceSpan::new(0, 9);
+        let cases = [
+            (
+                UndefCause::Unbound {
+                    param: clearance.clone(),
+                    span,
+                },
+                json!({"kind": "unbound", "cell": "Printer.clearance", "text": "Printer.clearance unbound"}),
+            ),
+            (
+                UndefCause::AwaitingSolve { param: clearance },
+                json!({"kind": "awaiting_solve", "cell": "Printer.clearance", "text": "Printer.clearance awaiting solve"}),
+            ),
+            (
+                UndefCause::SolveFailed {
+                    detail: "infeasible".to_string(),
+                },
+                json!({"kind": "solve_failed", "cell": null, "text": "solve failed: infeasible"}),
+            ),
+            (
+                UndefCause::UserUndef { span },
+                json!({"kind": "user_undef", "cell": null, "text": "explicit undef"}),
+            ),
+            (
+                UndefCause::AwaitingRealization,
+                json!({"kind": "awaiting_realization", "cell": null, "text": "awaiting realization"}),
+            ),
+        ];
+        for (cause, expected) in cases {
+            assert_eq!(undef_cause_json(&cause), expected, "{cause:?}");
+        }
+    }
+
+    #[test]
+    fn an_op_contract_failure_is_its_own_kind_with_the_note_text() {
+        let cause = UndefCause::OpContractFailed {
+            code: DiagnosticCode::UnresolvedTrait,
+            span: SourceSpan::new(0, 1),
+        };
+        let projected = undef_cause_json(&cause);
+        assert_eq!(projected["kind"], "op_contract_failed");
+        assert_eq!(projected["cell"], json!(null));
+        assert_eq!(
+            projected["text"],
+            crate::constraint_report::format_undef_cause(&cause)
         );
     }
 }
