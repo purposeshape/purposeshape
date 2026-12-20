@@ -28,7 +28,7 @@ mod last_trial;
 mod parts;
 mod planning;
 mod reference;
-pub mod reference_candidates;
+mod reference_candidates;
 mod report;
 mod search;
 mod solve;
@@ -39,7 +39,7 @@ mod unbuilt_kinds;
 
 use reify_eval_instances::{MemberKinds, Registration};
 
-pub use crate::reference_candidates::ReferenceCandidates;
+pub use crate::reference_candidates::{ReferenceCandidates, Refused};
 
 use crate::decision::DecisionKind;
 use crate::planning::PlanningKind;

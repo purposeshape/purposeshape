@@ -12,12 +12,18 @@
 //! tries every combination of its part's lists, so one owner's lists need
 //! not be of one length, as the test solver's tuples must.
 //!
+//! A path does not say its owner's definition, so lists at one step below
+//! owners of different definitions are merged too. Where they hold values
+//! of different kinds, a length and a count say, the merge would suppose a
+//! value of the wrong type, so the lists are refused, naming both paths
+//! ([`Refused::KindsDiffer`]), rather than quietly widened.
+//!
 //! The candidates are a snapshot input, under [`ReferenceCandidates::input`]'s
 //! key, so a solve that reads them is stored under them.
 
 use std::hash::{Hash, Hasher};
 
-use reify_core::InstancePath;
+use reify_core::{DimensionVector, InstancePath};
 use reify_eval_core::{Hash128, Input, InputKey, Step};
 use reify_eval_instances::planning_layout::unknown_step;
 use reify_ir::Value;
@@ -28,10 +34,11 @@ pub struct ReferenceCandidates {
     lists: Vec<Listed>,
 }
 
-/// One list: its unknown's owner, the unknown's step below it, and the
-/// values in order.
+/// One list: the path it was given at, its unknown's owner, the
+/// unknown's step below it, and the values in order.
 #[derive(Debug, Clone, PartialEq)]
 struct Listed {
+    path: InstancePath,
     owner: InstancePath,
     step: Step,
     values: Vec<Value>,
@@ -44,6 +51,30 @@ pub enum Refused {
     /// no unknown.
     NotAnUnknown(InstancePath),
     ListedTwice(InstancePath),
+    /// Two lists at one step hold values of different kinds: the first
+    /// path listed, then the second. A solve is given every list at its
+    /// step, so it would suppose a value of the wrong type.
+    KindsDiffer(InstancePath, InstancePath),
+}
+
+/// A value's kind, as far as a merge of lists must keep it: a number with
+/// no unit (an integer or a real, which a list may mix), a scalar of one
+/// dimension, or any other variant.
+#[derive(Debug, Clone, PartialEq)]
+enum ValueKind {
+    Number,
+    Scalar(DimensionVector),
+    Other(std::mem::Discriminant<Value>),
+}
+
+impl ValueKind {
+    fn of(value: &Value) -> Self {
+        match value {
+            Value::Int(_) | Value::Real(_) => ValueKind::Number,
+            Value::Scalar { dimension, .. } => ValueKind::Scalar(*dimension),
+            other => ValueKind::Other(std::mem::discriminant(other)),
+        }
+    }
 }
 
 impl ReferenceCandidates {
@@ -62,7 +93,14 @@ impl ReferenceCandidates {
             {
                 return Err(Refused::ListedTwice(path));
             }
+            let differing = taken
+                .iter()
+                .find(|listed| listed.step == step && kinds_differ(&listed.values, &values));
+            if let Some(listed) = differing {
+                return Err(Refused::KindsDiffer(listed.path.clone(), path));
+            }
             taken.push(Listed {
+                path,
                 owner,
                 step,
                 values,
@@ -109,6 +147,18 @@ impl ReferenceCandidates {
         }
         Hash128::of_bytes(&bytes.0)
     }
+}
+
+/// Whether two lists hold values of different kinds: some value of one is
+/// of a kind no value of the other is. An empty list holds none of a wrong
+/// kind.
+fn kinds_differ(one: &[Value], other: &[Value]) -> bool {
+    if one.is_empty() || other.is_empty() {
+        return false;
+    }
+    let kinds = |values: &[Value]| values.iter().map(ValueKind::of).collect::<Vec<_>>();
+    let (one, other) = (kinds(one), kinds(other));
+    one.iter().any(|kind| !other.contains(kind)) || other.iter().any(|kind| !one.contains(kind))
 }
 
 /// The key the candidates are a snapshot input under.
@@ -229,6 +279,51 @@ mod tests {
             (path("A.s.p"), ints(&[2])),
         ]);
         assert_eq!(refused.err(), Some(Refused::ListedTwice(path("A.s.p"))));
+    }
+
+    /// Lists at one step below owners of different definitions are merged,
+    /// so lists whose values differ in kind are refused, naming the path
+    /// listed first and then the other: a solve given both would suppose a
+    /// value of the wrong type.
+    #[test]
+    fn lists_at_one_step_whose_values_differ_in_kind_are_refused_naming_both_paths() {
+        let mm = |value: f64| Value::length(value / 1000.0);
+        for (first, second) in [
+            (vec![mm(4.0), mm(6.0)], ints(&[1, 2])),
+            (ints(&[1, 2]), vec![Value::Bool(true)]),
+            (vec![mm(4.0)], vec![Value::length(1.0), Value::Int(3)]),
+            (vec![mm(4.0)], vec![Value::angle(1.0)]),
+        ] {
+            let refused = ReferenceCandidates::new([
+                (path("A.x"), first.clone()),
+                (path("A.y"), ints(&[1])),
+                (path("B.s.x"), second.clone()),
+            ]);
+            assert_eq!(
+                refused.err(),
+                Some(Refused::KindsDiffer(path("A.x"), path("B.s.x"))),
+                "{first:?} then {second:?}"
+            );
+        }
+    }
+
+    /// Integers and reals are one kind, numbers with no unit, which a list
+    /// may mix; lengths are one kind whatever their values; an empty list
+    /// holds none of a wrong kind.
+    #[test]
+    fn lists_at_one_step_whose_values_are_of_one_kind_are_merged() {
+        let mm = |value: f64| Value::length(value / 1000.0);
+        for (first, second) in [
+            (ints(&[1, 2]), vec![Value::Real(1.5)]),
+            (vec![mm(4.0)], vec![mm(5.0), mm(6.0)]),
+            (ints(&[1]), Vec::new()),
+        ] {
+            let taken = ReferenceCandidates::new([
+                (path("A.x"), first.clone()),
+                (path("B.s.x"), second.clone()),
+            ]);
+            assert!(taken.is_ok(), "{first:?} then {second:?}: {taken:?}");
+        }
     }
 
     #[test]
