@@ -572,7 +572,7 @@ class LiteralExemptions(GuardCase):
         literals = self.literals("test_m.sh crates/reify-eval/* gui/old/*\n")
         findings = audit(self.root, manifest, literals)
         self.assertEqual(
-            findings, [Finding("test_m.sh", "gui/old/*", FindingKind.STALE_LITERAL, None)], describe(findings)
+            findings, [Finding("test_m.sh", "gui/old/*", FindingKind.STALE_LITERAL)], describe(findings)
         )
 
     def test_orphan_literal_reported(self):
@@ -587,8 +587,8 @@ class LiteralExemptions(GuardCase):
         self.assertEqual(
             findings,
             [
-                Finding("test_unrowed.sh", "crates/a/*", FindingKind.ORPHAN_LITERAL, None),
-                Finding("test_gone.sh", "crates/b/*", FindingKind.ORPHAN_LITERAL, None),
+                Finding("test_unrowed.sh", "crates/a/*", FindingKind.ORPHAN_LITERAL),
+                Finding("test_gone.sh", "crates/b/*", FindingKind.ORPHAN_LITERAL),
             ],
             describe(findings),
         )
@@ -606,7 +606,7 @@ class LiteralExemptions(GuardCase):
         findings = audit(self.root, manifest, literals)
         self.assertEqual(
             findings,
-            [Finding("test_m.sh", "scripts/real.sh", FindingKind.LITERAL_SHADOWS_CODE, None)],
+            [Finding("test_m.sh", "scripts/real.sh", FindingKind.LITERAL_SHADOWS_CODE)],
             describe(findings),
         )
         self.assert_in_closure(["scripts/real.sh"], "test_m.sh", manifest, literals)

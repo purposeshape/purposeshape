@@ -1,54 +1,65 @@
 #!/usr/bin/env python3
 """
-skip_closures_guard.py — the under-declaration guard over
-tests/infra/run-all-skip-closures.manifest (task 9780; PRD §4.1, K3).
+skip_closures_guard.py — computes each content-skip member's closure, and lints
+tests/infra/run-all-skip-closures.manifest (tasks 9780, 12224; PRD
+merge-gate-riders §4.1, K3).
 
 run_all.sh's content-skip engine skips a mapped member when no path of its
 closure changed since the member last passed. A closure that omits a tracked
 path the member depends on is unsound: a change to that path leaves the
-closure byte-identical and the member is wrongly skipped. This module reports
-every omission it can see.
+closure byte-identical and the member is wrongly skipped. So the closure is
+COMPUTED here from the member's own source, and run_all.sh reads it through
+`--print-closures` (one `<member> <path>` line per pathspec, repo-relative,
+verbatim, sorted and unique). A manifest row is the member's opt-in plus the
+extras its strace audit found (tests/infra/skip_closure_trace.py); a member
+without a row, or whose file is missing, gets no closure and is never skipped.
 
-A member's closure is its declared row plus the engine's implicit closure
-(IMPLICIT, prefixed by the infra dir's repo-relative path). Two rules decide
-what that closure must cover:
-- DIRECT: every anchored repo path token in the member's direct source (its
-  own file and a tracked same-basename .py sibling), comments included. A
-  token is anchored by a top-level entry of the tracked tree (a path under a
-  top-level dir, or a top-level file's name), by FLOOR_DIRS / FLOOR_FILES, or
-  is any `*.toml` name.
+A rowed member's closure is the union of:
+- DIRECT: every anchored repo path token in its direct source (its own file
+  and a tracked same-basename .py sibling), comments included, minus the
+  literal exemptions below. A token is anchored by a top-level entry of the
+  tracked tree (a path under a top-level dir, or a top-level file's name), by
+  FLOOR_DIRS / FLOOR_FILES, or is any `*.toml` name. A directory or glob
+  token is kept as written, so git matches it as a pathspec.
 - CODE WALK: every tracked code file (*.sh, *.py, or mode 100755) reachable
-  from the direct files or from the implicit code files (the runner's own
-  code). A walked file references another code file through an anchored
-  token, `$SCRIPT_DIR/<f>` or `${SCRIPT_DIR}/<f>` resolved against its own
-  dir, or a Python `import X` / `from X import` resolved to X.py or
-  X/__init__.py beside it. Full-line comments are skipped, and data or
-  nonexistent paths in walked files are not required: a walked production
-  script's pattern strings and doc citations are not reads.
-A closures-row entry containing `*`, `?` or `[` is reported as glob-in-row:
-run_all.sh word-splits rows unquoted, so bash expands the glob before git
-sees it (the closures manifest header has the full reason).
+  from the direct files. A walked file references another code file through
+  an anchored token, `$SCRIPT_DIR/<f>` or `${SCRIPT_DIR}/<f>` resolved against
+  its own dir, or a Python `import X` / `from X import` resolved to X.py or
+  X/__init__.py beside it. Full-line comments are skipped.
+- WALKED DATA: every tracked non-code FILE named the same way on a non-comment
+  line of a walked code file (the runner's code included). A walked file's
+  directory and glob tokens, and paths that are not tracked files, are left
+  out: a production script's sweeps and pattern strings are not this
+  member's inputs, and a sweep a trace shows is a real input is an extra.
+- RUNNER REACH: the code walked from the runner's own code files in IMPLICIT.
+- IMPLICIT, prefixed by the infra dir's repo-relative path, and the member's
+  own file.
+- The row's declared extras.
+Every entry is normalised; one that is empty or normalises outside the repo
+(`scripts/../../x`) is dropped.
 
-LITERAL EXEMPTIONS (tests/infra/run-all-skip-literals.manifest, read only
-here) excuse direct tokens a member writes into its own fixtures or uses as
-match patterns. They never excuse a token naming a tracked code file
-(literal-shadows-code) or a walked file, and a pattern that matches no
-direct token (stale-literal) or belongs to no guarded row (orphan-literal)
-is itself a finding.
+What the computation cannot see: reads through variables, git objects, the
+binaries a member executes, and directory sweeps in walked code. Those inputs
+need trace-audited extras in the member's row (or an AUDITED-NO-ROW record
+when they are E1-E4 inputs), and the engine's age/merge backstop covers the
+rest (PRD §4.2(5)).
 
-EXCLUSION RECORDS (`# AUDITED-NO-ROW <member> E<1-4> <reason>` lines in the
-closures manifest) are checked too: a record naming a rowed member
-(rowed-and-excluded) or a member with no file (excluded-member-missing), and
-a line with the record prefix that does not parse (malformed-exclusion), are
-findings.
-
-What it cannot see: reads through variables, git objects or tools, and the
-binaries a member executes. A clean guard is a net, not a proof; adding a row
-needs the member's strace audit as well (see the closures manifest header).
+The lint (audit(), the default CLI) reports:
+- glob-in-row: a closures-row entry containing `*`, `?` or `[`. A row records
+  the files and directories a trace saw, never a pattern.
+- LITERAL EXEMPTIONS (tests/infra/run-all-skip-literals.manifest) remove
+  direct tokens a member writes into its own fixtures or uses as match
+  patterns from its closure. They never remove a token naming a tracked code
+  file (literal-shadows-code) or a walked file, and a pattern that matches no
+  direct token (stale-literal) or belongs to no guarded row (orphan-literal)
+  is itself a finding.
+- EXCLUSION RECORDS (`# AUDITED-NO-ROW <member> E<1-4> <reason>` lines in the
+  closures manifest): a record naming a rowed member (rowed-and-excluded) or
+  a member with no file (excluded-member-missing), and a line with the record
+  prefix that does not parse (malformed-exclusion), are findings.
 
 Not a test module itself (no `test_` prefix): run_all.sh never discovers it.
-test_run_all_skip_closures.sh is the gate member; the CLI below is the dry-run
-an audit uses before editing the real manifest.
+test_run_all_skip_closures.sh is the gate member over both roles.
 """
 
 from __future__ import annotations
@@ -71,7 +82,8 @@ from tree_under_test import scratch_git  # noqa: E402
 CLOSURES_MANIFEST = "run-all-skip-closures.manifest"
 LITERALS_MANIFEST = "run-all-skip-literals.manifest"
 
-# Mirrors tests/infra/run_all.sh _ra_skip_closure_specs (the member's own file is implicit too).
+# The runner's own closure, appended to every member (its own file is appended too). Its code
+# files are walked like a member's, and run_all.sh keeps no copy of this list.
 IMPLICIT = (
     "test_helpers.sh",
     "run_all.sh",
@@ -102,7 +114,6 @@ _IMPORT = re.compile(r"^\s*import\s+([A-Za-z_][\w.]*(?:\s+as\s+\w+)?(?:\s*,\s*[A
 
 
 class FindingKind(StrEnum):
-    UNCOVERED = "uncovered"
     GLOB_IN_ROW = "glob-in-row"
     STALE_LITERAL = "stale-literal"
     ORPHAN_LITERAL = "orphan-literal"
@@ -117,14 +128,13 @@ class Finding:
     member: str
     token: str
     kind: FindingKind
-    via: str | None = None
 
     def line(self) -> str:
-        return f"{self.member} {self.token} {self.kind}" + (f" via={self.via}" if self.via else "")
+        return f"{self.member} {self.token} {self.kind}"
 
 
 def read_rows(path) -> dict[str, tuple[str, ...]]:
-    """Closure rows by member, parsed as run_all.sh _ra_skip_read_closures parses them."""
+    """Closure rows by member: comment and blank lines skipped, the last row for a member wins."""
     rows: dict[str, tuple[str, ...]] = {}
     for raw in Path(path).read_text().splitlines():
         fields = raw.split()
@@ -145,6 +155,14 @@ def _token_pattern(top_dirs, top_files) -> re.Pattern:
 
 def _is_glob(path: str) -> bool:
     return not GLOB_CHARS.isdisjoint(path)
+
+
+def _normal(path: str) -> str | None:
+    """path normalised, or None when it is empty or normalises outside the repo."""
+    if not path:
+        return None
+    norm = posixpath.normpath(path)
+    return None if norm.startswith(("..", "/")) else norm
 
 
 def covered(token: str, patterns) -> bool:
@@ -200,28 +218,40 @@ class Repo:
         return file.read_text(errors="replace") if file.is_file() else ""
 
     def tokens(self, text: str) -> list[str]:
-        """The anchored repo path tokens in text, trailing punctuation stripped, sorted and unique."""
-        stripped = (_TRAILING.sub("", m.group(0)) for m in self.token_pattern.finditer(text))
+        """The anchored repo path tokens in text, trailing punctuation stripped and normalised (one
+        normalising outside the repo is dropped), sorted and unique."""
+        stripped = (_normal(_TRAILING.sub("", m.group(0))) for m in self.token_pattern.finditer(text))
         return sorted({t for t in stripped if t})
 
 
 class CodeGraph:
-    """References between a Repo's code files, extracted once per file."""
+    """References from each of a Repo's code files, extracted once per file: the code files it
+    references (refs) and the tracked non-code files it names (data)."""
 
     def __init__(self, repo: Repo):
         self.repo = repo
-        self.refs = cache(self._refs)
+        self._scan = cache(self._scan_file)
 
-    def _refs(self, path: str) -> tuple[str, ...]:
+    def refs(self, path: str) -> tuple[str, ...]:
+        return self._scan(path)[0]
+
+    def data(self, path: str) -> tuple[str, ...]:
+        return self._scan(path)[1]
+
+    def _scan_file(self, path: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
         here = posixpath.dirname(path)
-        found: dict[str, None] = {}
+        code: dict[str, None] = {}
+        data: dict[str, None] = {}
         for line in self.repo.text(path).splitlines():
             if line.lstrip().startswith("#"):
                 continue
             for candidate in (*self.repo.tokens(line), *_script_dir_refs(here, line), *_imports(here, line)):
-                if candidate in self.repo.code and candidate != path:
-                    found[candidate] = None
-        return tuple(found)
+                if candidate in self.repo.code:
+                    if candidate != path:
+                        code[candidate] = None
+                elif candidate in self.repo.tracked:
+                    data[candidate] = None
+        return tuple(code), tuple(data)
 
     def reach(self, roots) -> dict[str, str]:
         """Each code file reachable from roots (roots excluded), mapped to the file referencing it."""
@@ -262,32 +292,37 @@ def _direct_files(repo: Repo, own: str) -> tuple[str, ...]:
 
 
 class RowAuditor:
-    """Audits closures rows against one repo; the runner's reach is computed once for all rows."""
+    """Computes and lints closures rows against one repo; the runner's reach is computed once."""
 
     def __init__(self, infra_dir):
         self.repo = Repo.of(infra_dir)
         self.graph = CodeGraph(self.repo)
         self.implicit = tuple(self.repo.prefix + name for name in IMPLICIT)
-        self.runner_reach = self.graph.reach([p for p in self.implicit if p in self.repo.code])
+        runner_code = [p for p in self.implicit if p in self.repo.code]
+        self.runner_reach = (*runner_code, *self.graph.reach(runner_code))
+
+    def _direct(self, member: str) -> tuple[tuple[str, ...], list[str]]:
+        direct = _direct_files(self.repo, self.repo.prefix + member)
+        return direct, sorted({token for path in direct for token in self.repo.tokens(self.repo.text(path))})
+
+    def closure(self, member: str, declared, literals) -> tuple[str, ...]:
+        """member's closure (see the module docstring): repo-relative pathspecs, sorted and unique."""
+        direct, tokens = self._direct(member)
+        kept = (t for t in tokens if t in self.repo.code or not covered(t, literals))
+        walked = (*self.graph.reach(direct), *self.runner_reach)
+        data = (path for code in (*direct, *walked) for path in self.graph.data(code))
+        entries = (*kept, *direct, *walked, *data, *self.implicit, *declared)
+        return tuple(sorted({norm for entry in entries if (norm := _normal(entry))}))
 
     def findings(self, member: str, declared, literals) -> list[Finding]:
-        own = self.repo.prefix + member
-        closure = (*declared, own, *self.implicit)
-        direct = _direct_files(self.repo, own)
-        tokens = sorted({token for path in direct for token in self.repo.tokens(self.repo.text(path))})
-        code_tokens = [token for token in tokens if token in self.repo.code]
-        exempt = {t for t in tokens if t not in self.repo.code and covered(t, literals)}
-        missed = [t for t in tokens if t not in exempt and not covered(t, closure)]
-        reached = {**self.runner_reach, **{path: own for path in direct[1:]}, **self.graph.reach(direct)}
+        _, tokens = self._direct(member)
         return [
             *(Finding(member, entry, FindingKind.GLOB_IN_ROW) for entry in declared if _is_glob(entry)),
-            *(Finding(member, token, FindingKind.UNCOVERED) for token in missed),
             *(
-                Finding(member, path, FindingKind.UNCOVERED, via)
-                for path, via in sorted(reached.items())
-                if path not in missed and not covered(path, closure)
+                Finding(member, t, FindingKind.LITERAL_SHADOWS_CODE)
+                for t in tokens
+                if t in self.repo.code and covered(t, literals)
             ),
-            *(Finding(member, t, FindingKind.LITERAL_SHADOWS_CODE) for t in code_tokens if covered(t, literals)),
             *(
                 Finding(member, pattern, FindingKind.STALE_LITERAL)
                 for pattern in literals
@@ -322,6 +357,25 @@ def _literal_rows(manifest_path, literals_path) -> dict[str, tuple[str, ...]]:
     return read_rows(beside) if beside.is_file() else {}
 
 
+def _guarded_rows(infra: Path, rows) -> dict[str, tuple[str, ...]]:
+    return {m: d for m, d in rows.items() if (infra / m).is_file()}
+
+
+def closures(infra_dir, manifest_path, literals_path=None) -> dict[str, tuple[str, ...]]:
+    """Each rowed member's closure, for members whose file exists in infra_dir; an absent
+    manifest maps no member.
+
+    literals_path defaults to LITERALS_MANIFEST beside manifest_path, read when present.
+    """
+    if not Path(manifest_path).is_file():
+        return {}
+    infra = Path(infra_dir)
+    auditor = RowAuditor(infra)
+    literals = _literal_rows(manifest_path, literals_path)
+    guarded = _guarded_rows(infra, read_rows(manifest_path))
+    return {m: auditor.closure(m, d, literals.get(m, ())) for m, d in guarded.items()}
+
+
 def audit(infra_dir, manifest_path, literals_path=None) -> list[Finding]:
     """Every finding for manifest_path's rows whose member exists in infra_dir, its exclusion
     records, and its literals.
@@ -332,7 +386,7 @@ def audit(infra_dir, manifest_path, literals_path=None) -> list[Finding]:
     auditor = RowAuditor(infra)
     literals = _literal_rows(manifest_path, literals_path)
     rows = read_rows(manifest_path)
-    guarded = {m: d for m, d in rows.items() if (infra / m).is_file()}
+    guarded = _guarded_rows(infra, rows)
     return [
         *(f for m, d in guarded.items() for f in auditor.findings(m, d, literals.get(m, ()))),
         *_exclusion_findings(infra, manifest_path, rows),
@@ -347,13 +401,24 @@ def audit(infra_dir, manifest_path, literals_path=None) -> list[Finding]:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
-        description="Report every tracked path a skip-closures row omits; exit 1 if any.",
+        description="Lint the skip-closures manifests (exit 1 on any finding), or print each "
+        "rowed member's computed closure (--print-closures, exit 0).",
     )
     parser.add_argument("--infra-dir", type=Path, default=INFRA_DIR)
     parser.add_argument("--manifest", type=Path, help=f"default: <infra-dir>/{CLOSURES_MANIFEST}")
     parser.add_argument("--literals", type=Path, help=f"default: {LITERALS_MANIFEST} beside --manifest")
+    parser.add_argument(
+        "--print-closures",
+        action="store_true",
+        help="print one `<member> <path>` line per closure pathspec (what run_all.sh reads)",
+    )
     args = parser.parse_args(argv)
     manifest = args.manifest or args.infra_dir / CLOSURES_MANIFEST
+    if args.print_closures:
+        for member, paths in closures(args.infra_dir, manifest, args.literals).items():
+            for path in paths:
+                print(f"{member} {path}")
+        return 0
     findings = audit(args.infra_dir, manifest, args.literals)
     for finding in findings:
         print(finding.line())
