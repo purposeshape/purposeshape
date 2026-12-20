@@ -126,26 +126,14 @@ pub(crate) fn plan_discrete_model(
         });
     }
     let triangles: Vec<&[u32]> = body.mesh.indices.chunks_exact(3).collect();
-    for face in 0..topology.face_count() {
-        let boundary = topology
-            .edges
-            .iter()
-            .enumerate()
-            .filter(|(_, path)| path.faces.contains(&face))
-            .map(|(edge, _)| tag_of(edge))
-            .collect();
-        let owned: Vec<usize> = topology
-            .face_of_triangle
-            .iter()
-            .enumerate()
-            .filter(|&(_, &owner)| owner == face)
-            .map(|(triangle, _)| triangle)
-            .collect();
+    let (edges_of_face, triangles_of_face) = group_by_face(topology);
+    for (face, (edges, owned)) in edges_of_face.iter().zip(&triangles_of_face).enumerate() {
+        let boundary = edges.iter().map(|&edge| tag_of(edge)).collect();
         let corners = owned.iter().flat_map(|&triangle| triangles[triangle]);
         let nodes = corners.clone().filter_map(|&node| place(node)).collect();
         entities.push(DiscreteEntity {
             dim: 2,
-            tag: tag_of(face as usize),
+            tag: tag_of(face),
             boundary,
             nodes,
             elements: Some(ElementBlock {
@@ -165,6 +153,29 @@ pub(crate) fn plan_discrete_model(
         });
     }
     Ok(DiscreteModelPlan { entities })
+}
+
+/// Each face's edge ordinals and triangle ordinals, ascending, indexed by
+/// face ordinal: one pass over the edges and one over the triangles, so the
+/// plan's face loop is linear in the body rather than faces × (edges +
+/// triangles). Indexes by ordinal, which a validated topology keeps below
+/// its face count.
+fn group_by_face(topology: &BoundaryTopology) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+    let face_count = topology.face_count() as usize;
+    let mut edges_of_face = vec![Vec::new(); face_count];
+    for (edge, path) in topology.edges.iter().enumerate() {
+        for &face in &path.faces {
+            let edges: &mut Vec<usize> = &mut edges_of_face[face as usize];
+            if edges.last() != Some(&edge) {
+                edges.push(edge);
+            }
+        }
+    }
+    let mut triangles_of_face = vec![Vec::new(); face_count];
+    for (triangle, &face) in topology.face_of_triangle.iter().enumerate() {
+        triangles_of_face[face as usize].push(triangle);
+    }
+    (edges_of_face, triangles_of_face)
 }
 
 /// The most entities of one kind gmsh can tag: tags are `i32`, and an
@@ -336,7 +347,8 @@ impl OrdinalMap {
 /// Maps every classified entity to the input ordinal it came from (C4 step 4).
 ///
 /// - A child surface maps to the one face its input triangles belong to
-///   (input triangle tag `t` is triangle `t - 1`).
+///   (input triangle tag `t` is triangle `t - 1`). One holding triangles of
+///   several faces, or no input triangle at all, is refused.
 /// - A curve maps by the parent faces of the surfaces it bounds: two
 ///   distinct faces name the edge listing exactly them; one face on two or
 ///   more sides is a synthetic cut (or a surviving seam) and maps to that
@@ -361,11 +373,13 @@ pub(crate) fn map_ordinals(
             [face] => {
                 map.surfaces.insert(surface.tag, *face);
             }
+            [] => return Err(IdentityBuildError::SurfaceOnNoFace),
             _ => return Err(IdentityBuildError::SurfaceSpansFaces { faces }),
         }
     }
+    let edges_by_faces = edges_by_faces(topology);
     for curve in &model.curves {
-        let entity = map_curve(curve, &map.surfaces, topology)?;
+        let entity = map_curve(curve, &map.surfaces, &edges_by_faces, topology)?;
         map.curves.insert(curve.tag, entity);
     }
     let vertex_of_node = vertex_of_node(topology);
@@ -392,9 +406,21 @@ pub(crate) fn map_ordinals(
     Ok(map)
 }
 
+/// Edge ordinals by the face list their path names, ascending: one pass over
+/// the edges, so each curve finds its candidate edges by lookup rather than
+/// by a scan of every edge.
+fn edges_by_faces(topology: &BoundaryTopology) -> HashMap<&[u32], Vec<usize>> {
+    let mut index: HashMap<&[u32], Vec<usize>> = HashMap::new();
+    for (edge, path) in topology.edges.iter().enumerate() {
+        index.entry(path.faces.as_slice()).or_default().push(edge);
+    }
+    index
+}
+
 fn map_curve(
     curve: &ClassifiedCurve,
     face_of_surface: &BTreeMap<i32, u32>,
+    edges_by_faces: &HashMap<&[u32], Vec<usize>>,
     topology: &BoundaryTopology,
 ) -> Result<EntityRef, IdentityBuildError> {
     let parents: Vec<u32> = curve
@@ -414,14 +440,10 @@ fn map_curve(
     if !(1..=2).contains(&faces.len()) {
         return Err(no_edge());
     }
-    let candidates: Vec<usize> = topology
-        .edges
-        .iter()
-        .enumerate()
-        .filter(|(_, path)| path.faces == faces)
-        .map(|(edge, _)| edge)
-        .collect();
-    let chosen = match candidates.as_slice() {
+    let candidates = edges_by_faces
+        .get(faces.as_slice())
+        .map_or(&[][..], Vec::as_slice);
+    let chosen = match candidates {
         [edge] => Some(*edge),
         [] => None,
         _ => {
@@ -430,7 +452,8 @@ fn map_curve(
                 curve.node_tags.iter().map(|&tag| input_node(tag)).collect();
             let nodes = nodes.unwrap_or_default();
             let on_path: Vec<usize> = candidates
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|&edge| {
                     let path = &topology.edges[edge].nodes;
                     !nodes.is_empty() && nodes.iter().all(|node| path.contains(node))
@@ -564,6 +587,21 @@ mod tests {
             map_ordinals(&model, &topology()),
             Err(IdentityBuildError::SurfaceSpansFaces { faces: vec![0, 1] })
         );
+    }
+
+    #[test]
+    fn a_child_holding_no_input_triangle_lies_on_no_face() {
+        for triangle_tags in [&[][..], &[0, 99][..]] {
+            let model = ClassifiedModel {
+                surfaces: vec![surface(10, triangle_tags)],
+                ..ClassifiedModel::default()
+            };
+            assert_eq!(
+                map_ordinals(&model, &topology()),
+                Err(IdentityBuildError::SurfaceOnNoFace),
+                "triangle tags {triangle_tags:?}"
+            );
+        }
     }
 
     #[test]

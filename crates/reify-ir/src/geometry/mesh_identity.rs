@@ -111,6 +111,9 @@ pub enum IdentityBuildError {
     SurfaceSpansFaces {
         faces: Vec<u32>,
     },
+    /// A region the mesher split out holds no triangle of the body, so it
+    /// lies on no face.
+    SurfaceOnNoFace,
     /// A curve between these faces names no edge, or several the node
     /// paths do not tell apart.
     CurveJoinsNoEdge {
@@ -474,6 +477,10 @@ impl fmt::Display for IdentityBuildError {
                 f,
                 "every split region lies on one face: a region holds triangles of faces \
                  {faces:?}"
+            ),
+            Self::SurfaceOnNoFace => write!(
+                f,
+                "every split region lies on one face: a region holds no triangle of the body"
             ),
             Self::CurveJoinsNoEdge { faces } => write!(
                 f,
@@ -956,6 +963,12 @@ mod tests {
                 faces: vec![18, 19],
             },
             &[&18, &19],
+        );
+        let on_no_face = IdentityBuildError::SurfaceOnNoFace.to_string();
+        assert_ne!(
+            on_no_face,
+            IdentityBuildError::SurfaceSpansFaces { faces: vec![] }.to_string(),
+            "a region on no face is not reported as one spanning an empty face list"
         );
         let too_large = IdentityBuildError::InputTooLarge {
             entities: "faces",
