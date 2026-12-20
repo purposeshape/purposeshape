@@ -55,6 +55,10 @@ pub enum StoppedBy {
     RangeEdge { edge: Edge, missing_bound: Side },
     /// No search has candidates for an unknown of this type.
     NoCandidates,
+    /// The last trial, supposing every decided unknown of the group, did
+    /// not agree with a part's accepting trial (PRD 5.5 step 6): a defect
+    /// the solve answers loudly rather than a value it cannot stand by.
+    LastTrialDisagrees,
 }
 
 /// An edge of the range setting.

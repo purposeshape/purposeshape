@@ -47,6 +47,12 @@ pub enum UnbuiltSolve {
     DefaultOverRealNumbers,
     /// Discrete and real unknowns in one part (#11851).
     DiscreteAndRealInOnePart,
+    /// A part of discrete unknowns for which no candidates are listed: the
+    /// discrete search would derive them (#11847).
+    DiscreteSearch,
+    /// A part of real unknowns for which no candidates are listed: the real
+    /// search would derive them (#11848).
+    RealSearch,
 }
 
 impl SolveFailure {
@@ -109,6 +115,8 @@ impl UnbuiltSolve {
             UnbuiltSolve::WrittenObjectiveOrDefault => "a written objective or the default",
             UnbuiltSolve::DefaultOverRealNumbers => "the default over real numbers",
             UnbuiltSolve::DiscreteAndRealInOnePart => "discrete and real unknowns in one part",
+            UnbuiltSolve::DiscreteSearch => "the search over discrete unknowns",
+            UnbuiltSolve::RealSearch => "the search over real unknowns",
         }
     }
 
@@ -125,6 +133,8 @@ impl UnbuiltSolve {
             UnbuiltSolve::WrittenObjectiveOrDefault => 11842,
             UnbuiltSolve::DefaultOverRealNumbers => 11849,
             UnbuiltSolve::DiscreteAndRealInOnePart => 11851,
+            UnbuiltSolve::DiscreteSearch => 11847,
+            UnbuiltSolve::RealSearch => 11848,
         }
     }
 }
