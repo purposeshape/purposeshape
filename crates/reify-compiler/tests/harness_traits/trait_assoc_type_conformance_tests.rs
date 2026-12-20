@@ -84,6 +84,11 @@ structure def Bar : HasMaterial {
 "#;
     let check = faithful(source);
     let errors = check.errors();
+    assert!(
+        errors.is_empty(),
+        "a default-provided assoc type should compile with zero errors: {:?}",
+        check.diagnostics
+    );
 
     let not_bound: Vec<_> = errors
         .iter()

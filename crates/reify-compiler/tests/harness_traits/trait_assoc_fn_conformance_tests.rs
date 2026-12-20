@@ -79,6 +79,11 @@ structure def S : Shape {
 }
 "#;
     let check = faithful(source);
+    assert!(
+        check.errors().is_empty(),
+        "a default-providing assoc fn should compile with zero errors: {:?}",
+        check.diagnostics
+    );
 
     // A default-providing fn imposes no requirement, so conformance is clean:
     // no missing-fn or signature-mismatch diagnostics should fire.
