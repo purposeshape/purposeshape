@@ -147,12 +147,16 @@ pub(crate) struct Executor {
     deferring: BTreeMap<NodeKey, Dependence>,
     waits: Waits,
     /// The nodes that may have stopped being awaited since work was last
-    /// dropped: each node a change to the wait relation handed back as
-    /// loosened, and each node that came into progress while no demanded
-    /// path waited on it (`note_started`). Wherever work no demanded path
-    /// waits on is dropped (`drop_unawaited_work`), every such node in
-    /// progress is among them, so it is withdrawn without a pass over all
-    /// the work in progress.
+    /// dropped, all handed in through `hand_in`: each node a change to the
+    /// wait relation handed back as loosened, and each node as it came into
+    /// progress (`note_started`), that was in progress and that no demanded
+    /// path waited on at the moment it was handed in. Wherever work no
+    /// demanded path waits on is dropped (`drop_unawaited_work`), every such
+    /// node in progress is among them, so it is withdrawn without a pass
+    /// over all the work in progress. A node can still be left over from
+    /// the moment it went in: awaited again by a demanded path since, or
+    /// out of progress by some way other than a drop. A drop takes each
+    /// node out, leftovers too, and counts one bookkeeping step for each.
     loose: BTreeSet<NodeKey>,
     /// The runs in flight, where each stands and what it asked on the way,
     /// and the lookups joined to each (contract 10).
@@ -296,7 +300,7 @@ impl Executor {
     pub fn end(&mut self, request: Request) {
         self.core.refuse_foreign(request.id().core, "a request");
         let (demanded, loosened) = self.requests.end(request, &mut self.waits);
-        self.loose.extend(loosened);
+        self.hand_in(loosened);
         self.release(demanded);
         self.drop_unawaited_work();
         self.prune();
@@ -322,7 +326,7 @@ impl Executor {
             .requests
             .replace_demand(id, demanded.into_iter().collect(), &mut self.waits)
             .expect("the request is live");
-        self.loose.extend(replaced.loosened);
+        self.hand_in(replaced.loosened);
         for key in &replaced.added {
             self.indexes.keep_demand(*key, &self.paths);
         }
@@ -616,22 +620,37 @@ impl Executor {
         self.check_wanted_marks();
         let turns = self.confirming.current(&self.requests);
         let loosened = self.waits.set_marks(Mark::Turn, turns);
-        self.loose.extend(loosened);
+        self.hand_in(loosened);
         let restarted = self.waits.marked(Mark::Restarted);
         let ended: Vec<_> = restarted.filter(|key| !self.in_progress(*key)).collect();
         let loosened = self.waits.unmark(Mark::Restarted, ended);
-        self.loose.extend(loosened);
+        self.hand_in(loosened);
     }
 
-    /// Notes that `key` has just come into progress: where no demanded path
-    /// waits on it yet, it joins `loose`, since it may be work none will
-    /// wait on. A walk's entry is such a node until its turn is marked
-    /// (`sync_roots`), and so is a child a re-check declared before it
-    /// awaits it.
-    fn note_started(&mut self, key: NodeKey) {
-        if !self.waits.is_demanded(key) {
-            self.loose.insert(key);
+    /// The one way into `loose`: of the nodes `handed` (what a change to the
+    /// wait relation loosened, or a node just come into progress), each
+    /// that is in progress and that no demanded path waits on at this
+    /// moment joins it. A node handed in while it is out of progress, as
+    /// between two of its forms, is left out; it is handed in again as it
+    /// comes into progress (`note_started`). Both checks are lookups no
+    /// counter counts, so what joins depends on the state alone, not on
+    /// how many times the history handed a node back.
+    fn hand_in(&mut self, handed: impl IntoIterator<Item = NodeKey>) {
+        for key in handed {
+            if self.in_progress(key) && !self.waits.is_demanded(key) {
+                self.loose.insert(key);
+            }
         }
+    }
+
+    /// Notes that `key` has just come into progress, as a lookup, a body, a
+    /// re-check, a path waiting on its parent or a node deferring: it is
+    /// handed in (`hand_in`), so where no demanded path waits on it yet it
+    /// joins `loose`, since it may be work none will wait on. A walk's
+    /// entry is such a node until its turn is marked (`sync_roots`), and so
+    /// is a child a re-check declared before it awaits it.
+    fn note_started(&mut self, key: NodeKey) {
+        self.hand_in([key]);
     }
 
     /// With debug assertions on, checks that the nodes `Mark::Wanted` is on
@@ -746,7 +765,8 @@ impl Executor {
             }
             self.resolving.insert(at);
             self.note_started(at);
-            self.loose.extend(self.waits.add(at, parent));
+            let loosened = self.waits.add(at, parent);
+            self.hand_in(loosened);
             if self.in_progress(parent) {
                 return;
             }
@@ -828,7 +848,7 @@ impl Executor {
         answered: finish::Answered,
         queue: &mut VecDeque<Work>,
     ) {
-        self.loose.extend(answered.loosened);
+        self.hand_in(answered.loosened);
         for request in answered.tell {
             self.tell(request, key, answer.clone());
         }
@@ -980,7 +1000,8 @@ impl Executor {
         };
         self.resolving.insert(key);
         self.note_started(key);
-        self.loose.extend(self.waits.add(key, opener));
+        let loosened = self.waits.add(key, opener);
+        self.hand_in(loosened);
     }
 
     /// Works out the child at `path`, which the reader at `reader`, its
@@ -1054,7 +1075,8 @@ impl Executor {
         let rechecking = self.confirming.end_recheck(key);
         let took_over = self.resolving.remove(&key) || rechecking;
         if took_over {
-            self.loose.extend(self.waits.forget(key));
+            let loosened = self.waits.forget(key);
+            self.hand_in(loosened);
             self.drop_work_if_unwanted(reader);
         }
         if let Some(work) = self.work_out_declared_by_run(key, declared) {
@@ -1101,7 +1123,8 @@ impl Executor {
             return self.recheck(key, false);
         }
         if self.waits.awaits(key).any(|awaited| awaited == declarer) {
-            self.loose.extend(self.waits.forget(key));
+            let loosened = self.waits.forget(key);
+            self.hand_in(loosened);
             self.queue(key);
             self.drop_work_if_unwanted(declarer);
         }
@@ -1175,7 +1198,7 @@ impl Executor {
                 error,
             });
             let (demanded, loosened) = self.requests.end_id(request, &mut self.waits);
-            self.loose.extend(loosened);
+            self.hand_in(loosened);
             self.release(demanded);
         }
         self.drop_unawaited_work();
@@ -1241,7 +1264,8 @@ impl Executor {
     /// ruled, esc-10574-4); nobody is told so.
     fn release_joined(&mut self, joiners: Vec<NodeKey>) {
         for joiner in joiners {
-            self.loose.extend(self.waits.forget(joiner));
+            let loosened = self.waits.forget(joiner);
+            self.hand_in(loosened);
             self.intermediates.forget(joiner);
             self.queue(joiner);
         }
@@ -1302,7 +1326,8 @@ impl Executor {
         recorder::dropped(key, dependence, recipe, indexes, paths, openers);
         self.resolving.remove(&key);
         self.deferring.remove(&key);
-        self.loose.extend(self.waits.forget(key));
+        let loosened = self.waits.forget(key);
+        self.hand_in(loosened);
         self.intermediates.forget(key);
         let task = self.remove_reader(key);
         self.confirming.dropped(key, &self.indexes);
@@ -1333,7 +1358,8 @@ impl Executor {
     /// forgets it.
     fn miss(&mut self, key: NodeKey) {
         self.readings.remove(&key);
-        self.loose.extend(self.waits.forget(key));
+        let loosened = self.waits.forget(key);
+        self.hand_in(loosened);
         self.intermediates.forget(key);
         let lookup = self
             .remove_lookup(key)
@@ -1359,6 +1385,7 @@ impl Executor {
         let previous = self.indexes.previous(key);
         let task = Task::start(kind, declared, previous, self.reruns.sample());
         self.tasks.insert(key, task);
+        self.note_started(key);
         self.queue(key);
     }
 
@@ -1395,7 +1422,8 @@ impl Executor {
                     state: key.state,
                     path,
                 };
-                self.loose.extend(self.waits.add(key, node));
+                let loosened = self.waits.add(key, node);
+                self.hand_in(loosened);
                 self.ensure(node);
             }
         }
@@ -1408,7 +1436,8 @@ impl Executor {
     /// too, as a lookup there misses.
     fn answer_again(&mut self, key: NodeKey) {
         self.confirming.end_recheck(key);
-        self.loose.extend(self.waits.forget(key));
+        let loosened = self.waits.forget(key);
+        self.hand_in(loosened);
         let parent = self.paths.parent(key.path).map(|(parent, _)| NodeKey {
             state: key.state,
             path: parent,
@@ -1419,7 +1448,8 @@ impl Executor {
             Some(parent) if !self.answered(parent) && !declared_by_run => {
                 self.resolving.insert(key);
                 self.note_started(key);
-                self.loose.extend(self.waits.add(key, parent));
+                let loosened = self.waits.add(key, parent);
+                self.hand_in(loosened);
                 self.ensure(parent);
             }
             _ => self.work(Work::Resolve(key)),
@@ -1501,7 +1531,7 @@ impl Executor {
             };
             let answer = Answer::Final(entry.outcome.clone());
             let (wanting, loosened) = self.requests.settle(&key, &mut self.waits);
-            self.loose.extend(loosened);
+            self.hand_in(loosened);
             for request in wanting {
                 self.tell(request, key, answer.clone());
             }
@@ -1542,7 +1572,7 @@ impl Executor {
     /// them: their marks go first.
     fn drop_unawaited_work(&mut self) {
         let loosened = self.waits.set_marks(Mark::Restarted, []);
-        self.loose.extend(loosened);
+        self.hand_in(loosened);
         self.drop_loose_work();
     }
 
@@ -1614,7 +1644,7 @@ impl Executor {
             self.work(Work::Answered(key, entry));
         }
         let loosened = self.waits.set_marks(Mark::Restarted, restarted);
-        self.loose.extend(loosened);
+        self.hand_in(loosened);
         self.drop_loose_work();
         true
     }
@@ -1871,7 +1901,9 @@ impl Executor {
             path: key.path,
         };
         self.deferring.insert(key, reached);
-        self.loose.extend(self.waits.add(key, there));
+        self.note_started(key);
+        let loosened = self.waits.add(key, there);
+        self.hand_in(loosened);
         self.ensure(there);
     }
 
@@ -1994,7 +2026,8 @@ impl Executor {
         let Some(run) = self.in_progress.joinable(at, key, &self.waits) else {
             return self.miss(key);
         };
-        self.loose.extend(self.waits.add(key, run));
+        let loosened = self.waits.add(key, run);
+        self.hand_in(loosened);
         self.in_progress.join(key, run);
         if key.state.view.is_some() {
             return;
@@ -2182,7 +2215,8 @@ impl Executor {
         declaration: &Arc<Declaration>,
     ) {
         for node in &nodes {
-            self.loose.extend(self.waits.add(key, *node));
+            let loosened = self.waits.add(key, *node);
+            self.hand_in(loosened);
         }
         for (path, child) in to_declare {
             if !self.is_reader(key) {
@@ -2304,7 +2338,7 @@ impl Executor {
                 task.discard();
             }
             let failed = finish::failed_outside(key, &mut self.waits, &mut self.requests);
-            self.loose.extend(failed.loosened);
+            self.hand_in(failed.loosened);
             let last = self.indexes.last_final(key.path);
             for request in failed.tell {
                 let failure = failure.clone();
