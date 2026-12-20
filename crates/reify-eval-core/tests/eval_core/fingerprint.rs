@@ -1,16 +1,19 @@
 //! The fingerprint of a core's state (`Core::state_fingerprint`), driven
 //! through the host's calls on toy cores built as the snapshot-function
 //! walk builds them: every toy kind, the toy kernel making boxes without
-//! waiting, an empty store. It answers only in the debug mode, and is
-//! equal for two histories that reach one state, whatever the serials and
-//! handles each history made on the way.
+//! waiting, an empty store. Some tests add a kind of their own, hold the
+//! kernel's sections at a gate, or build the core on a store another core
+//! filed. It answers only in the debug mode, and is equal for two
+//! histories that reach one state, whatever the serials and handles each
+//! history made on the way.
 
 use reify_eval_core::{
-    Budget, Builder, Core, Cx, Declaration, Event, Fingerprint, Hash128, Input, InputKey, Kind,
-    KindId, Outcome, OutsideFailure, Path, Previous, Produced, Ref, Request, Snapshot, Store,
+    Answer, Budget, Builder, Core, Cx, Declaration, Event, Fingerprint, Hash128, Input, InputKey,
+    Kind, KindId, Outcome, OutsideFailure, Path, Previous, Produced, Ref, Request, Snapshot, Store,
     Substitution, Turn,
 };
 
+use crate::sequences::seen::Seen;
 use crate::toy::{self, Contented, GateKeeper, ToyKernel, Watch};
 use crate::warm;
 
@@ -44,15 +47,19 @@ fn y() -> Path {
     toy::below("top", &["y"])
 }
 
-/// A host of one core of every toy kind on an empty store, and of the
-/// snapshot of two cells with a = 1.
+/// A host of one core and of the snapshots it holds: the first, which the
+/// host makes as it builds the core, and others beside it. The core is of
+/// every toy kind and any a test adds, in the debug mode or not, on an
+/// empty store or one it is given, its toy kernel making boxes without
+/// waiting or holding each section at a gate. Most hosts are of a debug
+/// core on an empty store and of the snapshot of two cells with a = 1.
 struct Host {
     core: Core,
     _watch: Watch,
     /// Until the host forgets it.
     first: Option<Snapshot>,
-    /// The snapshots the host's edits made.
-    edited: Vec<Snapshot>,
+    /// The snapshots the host holds besides the first.
+    held: Vec<Snapshot>,
 }
 
 impl Host {
@@ -79,11 +86,7 @@ impl Host {
     /// A host of a debug core with every toy kind and `kind`, and the
     /// snapshot of `inputs`.
     fn with_kind<K: Kind>(inputs: Vec<(InputKey, Input)>) -> Self {
-        let builder = toy::with_every_kind().kind::<K>();
-        Self::on(
-            builder.expect("the kind's id is its own").debug_mode(),
-            inputs,
-        )
+        Self::on(debug_builder_with::<K>(), inputs)
     }
 
     fn on(builder: Builder, inputs: Vec<(InputKey, Input)>) -> Self {
@@ -95,8 +98,7 @@ impl Host {
     /// As `with_kind`, its toy kernel holding each section that passes
     /// the gate until the keeper lets it through.
     fn gated_with_kind<K: Kind>(inputs: Vec<(InputKey, Input)>) -> (Self, GateKeeper) {
-        let builder = toy::with_every_kind().kind::<K>();
-        let builder = builder.expect("the kind's id is its own").debug_mode();
+        let builder = debug_builder_with::<K>();
         let watch = Watch::default();
         let (core, keeper) = toy::gated(builder.on_store(Store::default()), &watch);
         (Self::holding(core, watch, inputs), keeper)
@@ -109,7 +111,7 @@ impl Host {
             core,
             _watch: watch,
             first: Some(first),
-            edited: Vec::new(),
+            held: Vec::new(),
         }
     }
 
@@ -129,7 +131,7 @@ impl Host {
         let edited = first.edit([(key, Some(value))]);
         let request = self.core.evaluate(&edited, toy::demand(paths.iter().copied()), Budget::unlimited());
         self.core.take_events();
-        self.edited.push(edited);
+        self.held.push(edited);
         request
     }
 
@@ -146,6 +148,42 @@ impl Host {
         self.run();
         request
     }
+
+    /// A request for [`at`] on `on`, with no budget, run to rest and
+    /// ended, and the core run again.
+    fn answered_and_ended(&mut self, on: &Snapshot, at: &Path) {
+        let request = self
+            .core
+            .evaluate(on, toy::demand([at]), Budget::unlimited());
+        self.run();
+        self.core.end(request);
+        self.run();
+    }
+
+    /// A request for [`at`] on a snapshot of `inputs` the host makes, with
+    /// no budget, run to rest; then the snapshot let go before the request
+    /// is ended, so that the run after the end prunes its index.
+    fn answered_on_a_snapshot_let_go(&mut self, inputs: Vec<(InputKey, Input)>, at: &Path) {
+        let on = self.core.snapshot(inputs);
+        let request = self
+            .core
+            .evaluate(&on, toy::demand([at]), Budget::unlimited());
+        self.run();
+        drop(on);
+        self.core.end(request);
+        self.run();
+    }
+}
+
+/// A builder of every toy kind and `K`.
+fn with_every_kind_and<K: Kind>() -> Builder {
+    let builder = toy::with_every_kind().kind::<K>();
+    builder.expect("the kind's id is its own")
+}
+
+/// A builder of every toy kind and `K`, in the debug mode.
+fn debug_builder_with<K: Kind>() -> Builder {
+    with_every_kind_and::<K>().debug_mode()
 }
 
 #[test]
@@ -268,6 +306,20 @@ fn opened() -> Host {
 fn described(host: &Host) -> Fingerprint {
     let fingerprint = host.core.state_fingerprint();
     fingerprint.expect("the state is described")
+}
+
+/// What `host`'s core gives of `paths` and its store, as the soundness
+/// test compares it (`merging.rs`'s `Given`): the last final answer at
+/// each path, and the store's size. A test that drives two histories to
+/// states differing in one part alone checks that they give the same, so
+/// that a change to its setup that parts them elsewhere too reds here,
+/// rather than leaving the fingerprint assertion green whatever that part.
+fn given(host: &Host, paths: &[&Path]) -> (Vec<Option<Seen>>, u64) {
+    let last = paths.iter().map(|path| {
+        let last = host.core.last_final(path);
+        last.map(|last| Seen::of_answer(Answer::Final(last)))
+    });
+    (last.collect(), host.core.store_size())
 }
 
 #[test]
@@ -537,9 +589,9 @@ fn two_cores_of_one_fingerprint_part_at_a_trim_when_only_one_s_host_holds_the_va
     let first = shared.first.as_ref().expect("the host holds the first snapshot");
     let (a, two) = toy::named("a", 2_i64);
     let edited = first.edit([(a, Some(two))]);
-    shared.edited.push(edited);
+    shared.held.push(edited);
     let renewed = fresh.core.snapshot(two_cells(2));
-    fresh.edited.push(renewed);
+    fresh.held.push(renewed);
     assert_eq!(described(&shared), described(&fresh));
     for (host, request) in [(&mut shared, on_shared), (&mut fresh, on_fresh)] {
         host.core.end(request);
@@ -678,15 +730,10 @@ fn passed_through(apart: bool) -> Host {
     let edits = [source.edit([(u, Some(one))]), first.edit([(n, Some(four))])];
     for edited in &edits {
         for path in [&q, &p] {
-            let request = host
-                .core
-                .evaluate(edited, toy::demand([path]), Budget::unlimited());
-            host.run();
-            host.core.end(request);
-            host.run();
+            host.answered_and_ended(edited, path);
         }
     }
-    host.edited.extend(edits);
+    host.held.extend(edits);
     host
 }
 
@@ -804,7 +851,7 @@ fn handed_on_the_second(answered_first: bool) -> (Host, GateKeeper, Request) {
         request
     };
     keeper.entered();
-    host.edited.push(second);
+    host.held.push(second);
     (host, keeper, on_the_second)
 }
 
@@ -820,8 +867,9 @@ fn handed_on_the_second(answered_first: bool) -> (Host, GateKeeper, Request) {
 fn what_a_run_was_handed_from_last_time_is_in_the_fingerprint() {
     let (mut handed, handed_keeper, _handed) = handed_on_the_second(true);
     let (mut cold, cold_keeper, _cold) = handed_on_the_second(false);
-    assert_ne!(described(&handed), described(&cold));
     let p = toy::below("top", &["p"]);
+    assert_eq!(given(&handed, &[&p]), given(&cold, &[&p]));
+    assert_ne!(described(&handed), described(&cold));
     let mut answered = Vec::new();
     for (host, keeper) in [(&mut handed, &handed_keeper), (&mut cold, &cold_keeper)] {
         keeper.open();
@@ -906,45 +954,41 @@ fn steering(n: i64) -> Vec<(InputKey, Input)> {
 /// holds alike, and leave the same last answers: at p, s's value on n = 2,
 /// which a stored result holds.
 fn steered_after(order: [i64; 2]) -> Host {
-    let builder = toy::with_every_kind().kind::<Steered>();
-    let builder = builder.expect("the kind's id is its own");
-    let mut host = Host::on(builder.rested_on_alternatives(0).debug_mode(), steering(2));
+    let builder = debug_builder_with::<Steered>().rested_on_alternatives(0);
+    let mut host = Host::on(builder, steering(2));
     let (p, s) = (toy::below("top", &["p"]), toy::below("top", &["s"]));
-    let ask = |host: &mut Host, n: i64, at: &Path| {
-        let on = host.core.snapshot(steering(n));
-        let request = host
-            .core
-            .evaluate(&on, toy::demand([at]), Budget::unlimited());
-        host.run();
-        drop(on);
-        host.core.end(request);
-        host.run();
-    };
     for n in order {
-        ask(&mut host, n, &p);
+        host.answered_on_a_snapshot_let_go(steering(n), &p);
     }
     let _p = host.answered(&[&p]);
     for n in [1, 3] {
-        ask(&mut host, n, &s);
+        host.answered_on_a_snapshot_let_go(steering(n), &s);
     }
     host
 }
 
 /// The members of what a view-opener's trials rested on (`Trials.members`),
 /// which the host is told among the answer's reads (`Core::reads`,
-/// `Core::readers`). Where the store files the opener's result, they are
-/// the members of the record it is filed after, which the key it is
-/// stored at (`Entry.stored_at`, described) names. Here no opener is filed
-/// (`Builder::rested_on_alternatives(0)`), so they are what the run's
-/// trials read, and what the run was handed from last time steers which
-/// node that is: the two answers at p differ in it alone. No walk shows
-/// it: no walk's kind asks for what it was handed, and no walk sets the
-/// alternatives the store keeps.
+/// `Core::readers`). Where the store files the opener's result, or a
+/// lookup finds it, they are the members of the record whose key the
+/// entry names (`Entry.stored_at`, described; `RestedOn::key_after`, by
+/// the record's hash). So the part tells two states apart only where an
+/// opener's answer names no key: no record kept
+/// (`Builder::rested_on_alternatives(0)`), a key that holds what is not a
+/// result (`Store::file_rested_on`), or an answer `limit_check::children`
+/// turns into too many children. An input member is read outside the
+/// views too (`Recording::rested_on`), so only a node or declaration
+/// member can differ alone. Here no opener is filed, so the members are
+/// what the run's trials read, and what the run was handed from last time
+/// steers which node that is: the two answers at p differ in it alone. No
+/// walk shows it: no walk's kind asks for what it was handed, and no walk
+/// sets the alternatives the store keeps.
 #[test]
 fn what_a_view_opener_s_trials_rested_on_is_in_the_fingerprint() {
     let (through_b, through_a) = (steered_after([1, 3]), steered_after([3, 1]));
-    assert_ne!(described(&through_b), described(&through_a));
     let p = toy::below("top", &["p"]);
+    assert_eq!(given(&through_b, &[&p]), given(&through_a, &[&p]));
+    assert_ne!(described(&through_b), described(&through_a));
     let reads = [&through_b, &through_a].map(|host| {
         let held = host.first.as_ref().expect("the host holds n = 2");
         host.core.reads(held, &p)
@@ -1042,14 +1086,8 @@ fn opening(n: i64, w: i64) -> Vec<(InputKey, Input)> {
 
 /// A builder of every toy kind with `Opening` and `Reading`.
 fn with_opening() -> Builder {
-    let builder = toy::with_every_kind().kind::<Opening>();
-    let builder = builder.and_then(Builder::kind::<Reading>);
+    let builder = with_every_kind_and::<Opening>().kind::<Reading>();
     builder.expect("each kind's id is its own")
-}
-
-/// The path of the member `name` of top.
-fn of_top(name: &str) -> Path {
-    toy::below("top", &[name])
 }
 
 /// What p's answer on `opening(1, 1)` leaves in a store: its result, not
@@ -1060,7 +1098,8 @@ fn with_a_nonce_result() -> (Store, Store) {
     let watch = Watch::default();
     let mut core = toy::ungated(with_opening().on_store(Store::default()), &watch);
     let snapshot = core.snapshot(opening(1, 1));
-    let request = core.evaluate(&snapshot, toy::demand([&of_top("p")]), Budget::unlimited());
+    let p = toy::below("top", &["p"]);
+    let request = core.evaluate(&snapshot, toy::demand([&p]), Budget::unlimited());
     core.run();
     core.end(request);
     core.run();
@@ -1087,41 +1126,31 @@ fn with_a_nonce_result() -> (Store, Store) {
 /// [q] on the new (1, 3) find p's result and q's, in that order in both
 /// histories: the indexes the host keeps, the last answers and the order
 /// the store's results were last reached in are the same in both. Each
-/// request is ended.
-fn returned_again_around_a_displacement(store: Store, returned_first: bool) -> Host {
+/// request is ended. The host holds the new (1, 3) beside the first, and
+/// the new (2, 2) is returned beside it.
+fn returned_again_around_a_displacement(store: Store, returned_first: bool) -> (Host, Snapshot) {
     let watch = Watch::default();
     let builder = with_opening().rested_on_alternatives(1).debug_mode();
     let core = toy::ungated(builder.on_store(store), &watch);
     let mut host = Host::holding(core, watch, opening(1, 1));
-    let (p, q) = (of_top("p"), of_top("q"));
-    let ask = |host: &mut Host, on: &Snapshot, at: &Path| {
-        let request = host
-            .core
-            .evaluate(on, toy::demand([at]), Budget::unlimited());
-        host.run();
-        host.core.end(request);
-        host.run();
-    };
-    let let_go = |host: &mut Host, n: i64, w: i64, at: &Path| {
-        let on = host.core.snapshot(opening(n, w));
-        ask(host, &on, at);
-    };
+    let (p, q) = (toy::below("top", &["p"]), toy::below("top", &["q"]));
     let first = host.answered(&[&p]);
     host.core.end(first);
     host.run();
-    if returned_first {
-        let_go(&mut host, 2, 2, &p);
-        let_go(&mut host, 1, 3, &q);
-    } else {
-        let_go(&mut host, 1, 3, &q);
-        let_go(&mut host, 2, 2, &p);
+    let (returned, displacing) = ((opening(2, 2), &p), (opening(1, 3), &q));
+    let let_go = match returned_first {
+        true => [returned, displacing],
+        false => [displacing, returned],
+    };
+    for (inputs, at) in let_go {
+        host.answered_on_a_snapshot_let_go(inputs, at);
     }
-    for (n, w, at) in [(2, 2, &p), (1, 3, &q)] {
-        let held = host.core.snapshot(opening(n, w));
-        ask(&mut host, &held, at);
-        host.edited.push(held);
-    }
-    host
+    let returned_on = host.core.snapshot(opening(2, 2));
+    host.answered_and_ended(&returned_on, &p);
+    let displaced_on = host.core.snapshot(opening(1, 3));
+    host.answered_and_ended(&displaced_on, &q);
+    host.held.push(displaced_on);
+    (host, returned_on)
 }
 
 /// A stored result's unrepeatable mark (`Mark`): whether its content is
@@ -1144,27 +1173,16 @@ fn returned_again_around_a_displacement(store: Store, returned_first: bool) -> H
 #[test]
 fn a_stored_result_s_unrepeatable_mark_is_in_the_fingerprint() {
     let (one, other) = with_a_nonce_result();
-    let mut counted = returned_again_around_a_displacement(one, true);
-    let mut uncounted = returned_again_around_a_displacement(other, false);
+    let (mut counted, counted_on) = returned_again_around_a_displacement(one, true);
+    let (mut uncounted, uncounted_on) = returned_again_around_a_displacement(other, false);
+    let [p, q, r] = ["p", "q", "r"].map(|name| toy::below("top", &[name]));
+    assert_eq!(given(&counted, &[&p, &q]), given(&uncounted, &[&p, &q]));
     assert_ne!(described(&counted), described(&uncounted));
-    let r = of_top("r");
     let mut sizes = Vec::new();
-    for host in [&mut counted, &mut uncounted] {
-        let fourth = host.edited[0].clone();
-        let request = host
-            .core
-            .evaluate(&fourth, toy::demand([&r]), Budget::unlimited());
-        host.run();
-        host.core.end(request);
-        host.run();
-        let sixth = host.core.snapshot(opening(2, 5));
-        let q = of_top("q");
-        let request = host
-            .core
-            .evaluate(&sixth, toy::demand([&q]), Budget::unlimited());
-        host.run();
-        host.core.end(request);
-        host.run();
+    for (host, returned_on) in [(&mut counted, &counted_on), (&mut uncounted, &uncounted_on)] {
+        host.answered_and_ended(returned_on, &r);
+        let displacing = host.core.snapshot(opening(2, 5));
+        host.answered_and_ended(&displacing, &q);
         sizes.push(host.core.store_size());
     }
     assert_eq!(
@@ -1195,21 +1213,11 @@ fn last_answered_on(order: [i64; 2]) -> Host {
     let mut host = Host::of(true, twins(2));
     host.first = None;
     let (p, q) = (toy::below("top", &["p"]), toy::below("top", &["q"]));
-    let ask = |host: &mut Host, n: i64, at: &Path| {
-        let on = host.core.snapshot(twins(n));
-        let request = host
-            .core
-            .evaluate(&on, toy::demand([at]), Budget::unlimited());
-        host.run();
-        drop(on);
-        host.core.end(request);
-        host.run();
-    };
     for n in order {
-        ask(&mut host, n, &p);
+        host.answered_on_a_snapshot_let_go(twins(n), &p);
     }
     for n in [1, 3] {
-        ask(&mut host, n, &q);
+        host.answered_on_a_snapshot_let_go(twins(n), &q);
     }
     host
 }
@@ -1225,8 +1233,13 @@ fn last_answered_on(order: [i64; 2]) -> Host {
 #[test]
 fn the_last_answer_at_a_path_is_in_the_fingerprint() {
     let (three, one) = (last_answered_on([1, 3]), last_answered_on([3, 1]));
+    let [p, q, top] = [
+        toy::below("top", &["p"]),
+        toy::below("top", &["q"]),
+        toy::at("top"),
+    ];
+    assert_eq!(given(&three, &[&q, &top]), given(&one, &[&q, &top]));
     assert_ne!(described(&three), described(&one));
-    let p = toy::below("top", &["p"]);
     let last = [&three, &one].map(|host| {
         let last = host.core.last_final(&p);
         last.map(|last| last.downcast::<i64>())
