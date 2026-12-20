@@ -17,7 +17,8 @@ use reify_compiler::CompiledModule;
 use reify_core::diagnostics::DiagnosticCode;
 use reify_core::{Diagnostic, Severity, Type};
 use reify_test_support::{
-    compile_source, compile_source_with_stdlib, ctor_diagnostic_names_arg, is_ctor_conformance_code,
+    compile_source, compile_source_with_stdlib, ctor_diagnostic_names_arg, errors_only,
+    is_ctor_conformance_code,
 };
 
 /// The trait the fixture ports carry, and the connector type the blocks
@@ -101,14 +102,6 @@ fn assert_single_error_naming<'m>(
         "{what}: diagnostic must name argument '{arg}': {diag:?}"
     );
     diag
-}
-
-fn errors(module: &CompiledModule) -> Vec<&Diagnostic> {
-    module
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .collect()
 }
 
 fn byte_offset(source: &str, needle: &str) -> u32 {
@@ -231,6 +224,11 @@ structure def Mount { param law : Law = undef }
         "{TRAIT_T}{mount}{}",
         s_connecting("Mount", "law = Linear()")
     ));
+    // Unfiltered first: a `Linear()` that failed to compile would be
+    // `Type::Error`, which the conformance check skips, so the narrowed count
+    // below would pass vacuously.
+    let errs = errors_only(&accepted);
+    assert!(errs.is_empty(), "expected no errors, got: {errs:#?}");
     let diags = ctor_conformance_diags(&accepted);
     assert!(
         diags.is_empty(),
@@ -267,7 +265,7 @@ structure def Clamp {{
     );
     let module = compile_source(&source);
 
-    let errs = errors(&module);
+    let errs = errors_only(&module);
     assert!(errs.is_empty(), "expected no errors, got: {errs:#?}");
 
     let s = module
@@ -464,16 +462,9 @@ fn prismatic_connector_block_reproduces_task_8125() {
     let well_formed = compile_source_with_stdlib(&prismatic_source(
         "radial_stiffness = some(100N/m), tilt_stiffness = some(5000N*m/rad^2)",
     ));
-    let probe_errors: Vec<_> = errors(&well_formed)
-        .into_iter()
-        .filter(|d| {
-            ["axis", "radial_stiffness", "tilt_stiffness"]
-                .iter()
-                .any(|arg| d.message.contains(arg))
-        })
-        .collect();
+    let errs = errors_only(&well_formed);
     assert!(
-        probe_errors.is_empty(),
-        "well-formed Prismatic entries must not be rejected: {probe_errors:#?}"
+        errs.is_empty(),
+        "well-formed Prismatic entries must compile with no errors, got: {errs:#?}"
     );
 }
