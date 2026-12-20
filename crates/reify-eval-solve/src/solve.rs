@@ -92,13 +92,13 @@ async fn solved<S: Search>(cx: &Cx) -> Result<SolveResult, Produced<SolveResult>
     let listed = core_seam::optional::<ReferenceCandidates, SolveResult>(cx, CANDIDATES).await?;
     let problem = before_trial::problem(cx)
         .await
-        .map_err(|failed| core_seam::refused(id, &failed))?;
+        .map_err(|failed| core_seam::blocked_by_read(id, &failed))?;
     if let Some(kind) = unbuilt_kinds::unbuilt(&members(&group, &problem)) {
         return Err(core_seam::not_built_yet(id, kind));
     }
     let before = before_first_trial::read(cx, &problem, &group.unknowns)
         .await
-        .map_err(|failed| core_seam::refused(id, &failed))?;
+        .map_err(|failed| core_seam::blocked_by_read(id, &failed))?;
 
     let absent: Vec<Link> = before
         .absent_links
@@ -168,7 +168,7 @@ fn listed_for(
         .map(|part| {
             part.iter()
                 .map(|name| {
-                    let step = trials::own_unknown(problem, name).step();
+                    let step = before_first_trial::own_unknown(problem, name).step();
                     listed.and_then(|listed| listed.values_at(&step))
                 })
                 .collect()
@@ -211,7 +211,7 @@ async fn tried<S: Search>(
         .collect();
     let own: Vec<OwnUnknown<'_>> = part
         .iter()
-        .map(|name| trials::own_unknown(problem, name))
+        .map(|name| before_first_trial::own_unknown(problem, name))
         .collect();
     let mut outcome = PartOutcome {
         unknowns: own
@@ -323,7 +323,7 @@ fn part_members(
     part.iter()
         .zip(lists)
         .map(|(name, list)| PartMember {
-            sort: trials::own_unknown(problem, name).sort(),
+            sort: before_first_trial::own_unknown(problem, name).sort(),
             listed: list.is_some(),
             objective: objectives.iter().any(|objective| {
                 objective.reads_directly.unknowns.contains(name)

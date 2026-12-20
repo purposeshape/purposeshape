@@ -11,7 +11,9 @@
 //! solve, naming what failed.
 
 use reify_eval_core::Cx;
-use reify_eval_instances::before_trial::{self, LinkPresence, OwnProblem, Presence, ReadFailed};
+use reify_eval_instances::before_trial::{
+    self, LinkPresence, OwnProblem, OwnUnknown, Presence, ReadFailed,
+};
 use reify_eval_instances::{ConstraintName, Reason, UnknownName};
 
 /// What the reads before the first trial found for a group.
@@ -40,10 +42,7 @@ pub(crate) async fn read(
         absent_links: Vec::new(),
     };
     for name in group {
-        let unknown = problem
-            .unknowns()
-            .find(|unknown| unknown.name() == *name)
-            .expect("a group lists its problem's own unknowns");
+        let unknown = own_unknown(problem, name);
         match before_trial::presence(cx, unknown).await {
             Presence::Own => before.own.push(name.clone()),
             Presence::NotOwn => {}
@@ -59,4 +58,21 @@ pub(crate) async fn read(
         }
     }
     Ok(before)
+}
+
+/// The unknown `name` of `problem`, which a group of that problem lists,
+/// as do its parts.
+///
+/// # Panics
+///
+/// Where `problem` has no unknown `name`: the planning node's group and
+/// the problem the solve read disagree, a defect of the planning node,
+/// not of a trial.
+pub(crate) fn own_unknown<'p>(problem: &'p OwnProblem, name: &UnknownName) -> OwnUnknown<'p> {
+    problem.own(name).unwrap_or_else(|| {
+        panic!(
+            "a solve's group lists only its problem's own unknowns, not {name:?}: \
+             the planning node's group and the problem disagree"
+        )
+    })
 }

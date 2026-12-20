@@ -105,6 +105,12 @@ impl OwnProblem {
             .map(move |unknown| OwnUnknown { unknown, relation })
     }
 
+    /// Its unknown named `name`; none where it has no unknown of that name.
+    // G-allow: a solve's body finds each unknown of its group and parts by name through it (reify-eval-solve)
+    pub fn own(&self, name: &UnknownName) -> Option<OwnUnknown<'_>> {
+        self.unknowns().find(|own| own.name() == *name)
+    }
+
     /// What its unknowns and inputs can affect (PRD 5.3): the constraints
     /// that count for each, the terms of its objectives and what reads each
     /// directly, and what its written arguments read.

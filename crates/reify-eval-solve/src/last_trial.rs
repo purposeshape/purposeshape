@@ -12,7 +12,7 @@ use reify_eval_instances::before_trial::{OwnProblem, OwnUnknown};
 use reify_eval_instances::{Decision, Reason, StoppedBy, Supposed, UnknownName};
 
 use crate::acceptance::{self, Judgement};
-use crate::trials;
+use crate::{before_first_trial, trials};
 
 /// The last trial of a group whose present unknowns, in its order, are
 /// `present`, each supposed with what `decided` says (an unknown of
@@ -45,7 +45,7 @@ pub(crate) async fn run(
         }
         let own: Vec<OwnUnknown<'_>> = part
             .iter()
-            .map(|name| trials::own_unknown(problem, name))
+            .map(|name| before_first_trial::own_unknown(problem, name))
             .collect();
         judged.push((at, acceptance::judge(&trial, problem, &own).await));
     }

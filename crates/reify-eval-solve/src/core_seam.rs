@@ -12,9 +12,10 @@
 //! - `not_built_yet`: `solve_failure` with "not built yet" for the kind of
 //!   problem `unbuilt`, which names the task that builds it (first used by
 //!   β, #11835);
-//! - `refused`: what a read before the first trial that failed gives a
-//!   solve: "blocked", naming what failed by its typed steps, or the
-//!   core's blocked-by where no typed step names it (introduced by #11840);
+//! - `blocked_by_read`: what a read before the first trial that failed
+//!   gives a solve: "blocked", naming what failed by its typed steps, or
+//!   the core's blocked-by where no typed step names it (introduced by
+//!   #11840);
 //! - `optional`: the value of a binding the body's declarer bound to a
 //!   snapshot input, none where the snapshot has no such input (introduced
 //!   by #11840: a solve's reference candidates);
@@ -49,7 +50,7 @@ pub(crate) fn not_built_yet<T: Value>(kind: KindId, unbuilt: UnbuiltSolve) -> Pr
     solve_failure(kind, SolveFailure::NotBuiltYet { kind: unbuilt })
 }
 
-pub(crate) fn refused<T: Value>(kind: KindId, failed: &ReadFailed) -> Produced<T> {
+pub(crate) fn blocked_by_read<T: Value>(kind: KindId, failed: &ReadFailed) -> Produced<T> {
     match failed.blocked() {
         Some(failure) => solve_failure(kind, failure),
         None => blocked_by(failed.at().clone()),

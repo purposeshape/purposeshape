@@ -81,23 +81,14 @@ pub(crate) fn open<'a>(
 ) -> Trial<'a> {
     let own: Vec<(OwnUnknown<'_>, Supposed)> = pairs
         .into_iter()
-        .map(|(name, supposed)| (own_unknown(problem, &name), supposed))
+        .map(|(name, supposed)| {
+            let own = problem.own(&name).unwrap_or_else(|| {
+                panic!("K1: a trial supposes only its solve's own unknowns, not {name:?}")
+            });
+            (own, supposed)
+        })
         .collect();
     Trial::supposing(cx, own)
-}
-
-/// The problem's own unknown named `name`.
-///
-/// # Panics
-///
-/// Naming K1, where `name` is not one of the problem's unknowns.
-pub(crate) fn own_unknown<'p>(problem: &'p OwnProblem, name: &UnknownName) -> OwnUnknown<'p> {
-    problem
-        .unknowns()
-        .find(|own| own.name() == *name)
-        .unwrap_or_else(|| {
-            panic!("K1: a trial supposes only its solve's own unknowns, not {name:?}")
-        })
 }
 
 #[cfg(test)]
