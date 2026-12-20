@@ -17,23 +17,11 @@
 //! through `reify_eval::DefEnv::resolve_template`).
 
 use reify_compiler::{TopologyTemplate, ValueCellKind};
-use reify_core::{DimensionVector, Type};
+use reify_core::Type;
 use reify_test_support::stdlib_prelude;
 
 use crate::realization_lookup::assert_no_realization_named;
-
-/// Fetch the named template from a compiled module.
-///
-/// Thin wrapper over the crate's own `reify_compiler::find_template` — kept only
-/// for the panic message, which lists every template actually compiled. Several
-/// of the fixtures below fail by producing no template at all, and the bare
-/// `.unwrap()` a caller would otherwise write says nothing about why.
-fn template<'a>(compiled: &'a reify_compiler::CompiledModule, name: &str) -> &'a TopologyTemplate {
-    reify_compiler::find_template(&compiled.templates, name).unwrap_or_else(|| {
-        let names: Vec<&str> = compiled.templates.iter().map(|t| t.name.as_str()).collect();
-        panic!("template {name} absent from compiled module; have: {names:?}")
-    })
-}
+use crate::sub_member_typing_support::{scalar_length, template};
 
 /// Return the `cell_type` of the `Let` value cell `<entity>.<member>`, panicking
 /// with the template's whole cell list when it is absent.
@@ -58,13 +46,6 @@ fn let_cell_type(tmpl: &TopologyTemplate, member: &str) -> Type {
         })
         .cell_type
         .clone()
-}
-
-/// The Length-dimensioned scalar type, spelled once.
-fn scalar_length() -> Type {
-    Type::Scalar {
-        dimension: DimensionVector::LENGTH,
-    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
