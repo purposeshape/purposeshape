@@ -66,20 +66,20 @@ fn serve(requests: &mut impl Read, replies: &mut impl Write) -> Exit {
         Ok(_) => {}
         Err(error) => return stream_failed(error),
     }
-    let answer = match initialise_gmsh() {
+    let handshake = match initialise_gmsh() {
         Ok(()) => HandshakeAnswer::Ready {
             gmsh_version: GMSH_KERNEL_VERSION.to_string(),
             fault_injection: cfg!(feature = "fault-injection"),
         },
         Err(reason) => HandshakeAnswer::Unavailable { reason },
     };
-    let unavailable = match &answer {
+    let unavailable = match &handshake {
         HandshakeAnswer::Unavailable { reason } => Some(reason.clone()),
         HandshakeAnswer::Ready { .. } => None,
     };
     let reply = HandshakeReply {
         protocol_version: PROTOCOL_VERSION,
-        answer,
+        answer: handshake,
     };
     if let Err(error) = protocol::write_frame(replies, &reply) {
         return stream_failed(error);

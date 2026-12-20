@@ -50,8 +50,9 @@ fn never() -> bool {
 /// with `fault-injection`.
 fn fault_injection_worker() -> WorkerProcess {
     let program = common::worker_program();
-    let worker = WorkerProcess::spawn(&program)
-        .unwrap_or_else(|error| panic!("the worker at {} did not start: {error}", program.display()));
+    let worker = WorkerProcess::spawn(&program).unwrap_or_else(|error| {
+        panic!("the worker at {} did not start: {error}", program.display())
+    });
     assert!(
         worker.fault_injection(),
         "the worker at REIFY_MESH_WORKER ({}) was built without fault-injection; the gate's \
@@ -84,10 +85,19 @@ fn a_worker_answers_the_same_request_identically_twice() {
         bincode::serialize(&MeshReportWire::try_from(report).expect("no boundary attribution"))
             .expect("a report encodes")
     };
-    let first = worker.mesh(&request, GENEROUS, &never).expect("the box meshes");
+    let first = worker
+        .mesh(&request, GENEROUS, &never)
+        .expect("the box meshes");
     assert!(first.estimated_tets > 0);
-    assert!(first.volume.tet_indices().is_some_and(|indices| !indices.is_empty()));
-    let second = worker.mesh(&request, GENEROUS, &never).expect("the box meshes again");
+    assert!(
+        first
+            .volume
+            .tet_indices()
+            .is_some_and(|indices| !indices.is_empty())
+    );
+    let second = worker
+        .mesh(&request, GENEROUS, &never)
+        .expect("the box meshes again");
     assert!(
         encoded(first) == encoded(second),
         "one worker answered the same request differently"
@@ -98,8 +108,14 @@ fn a_worker_answers_the_same_request_identically_twice() {
 fn a_probe_after_each_request_finds_the_options_and_model_as_before() {
     let mut worker = fault_injection_worker();
     let before = probe(&mut worker);
-    assert!(!before.options.is_empty(), "the probe reads the options a request writes");
-    assert_eq!(before.entities_by_dim, [0; 4], "the model is empty between requests");
+    assert!(
+        !before.options.is_empty(),
+        "the probe reads the options a request writes"
+    );
+    assert_eq!(
+        before.entities_by_dim, [0; 4],
+        "the model is empty between requests"
+    );
     assert_eq!(before.nodes, 0, "the model holds no nodes between requests");
 
     worker
@@ -154,7 +170,11 @@ fn exists(pid: u32) -> bool {
         return true;
     }
     let error = std::io::Error::last_os_error();
-    assert_eq!(error.raw_os_error(), Some(libc::ESRCH), "kill({pid}, 0): {error}");
+    assert_eq!(
+        error.raw_os_error(),
+        Some(libc::ESRCH),
+        "kill({pid}, 0): {error}"
+    );
     false
 }
 

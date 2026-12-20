@@ -20,9 +20,11 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::protocol::{
-    self, FrameError, HandshakeAnswer, Hello, LIFE_PIPE_FD, PROTOCOL_VERSION, VersionedReply,
+    self, FrameError, HandshakeAnswer, Hello, LIFE_PIPE_FD, PROTOCOL_VERSION, ProbeReport, Reply,
+    Request, VersionedReply,
 };
-use crate::{StartError, WorkerLoss};
+use crate::wire::MeshRequestWire;
+use crate::{MeshError, MeshReport, MeshRequest, StartError, WorkerLoss};
 
 /// The environment variable naming the worker binary, which wins over the
 /// binary beside the running one.
@@ -279,6 +281,65 @@ impl WorkerProcess {
         self.fault_injection
     }
 
+    /// Asks the worker to mesh `request`, waiting up to `deadline` for its
+    /// reply and asking `cancelled` at least every [`CANCEL_POLL`]. A worker
+    /// that dies, runs past the deadline, is cancelled or answers garbage is
+    /// killed, reaped and answered as [`MeshError::WorkerLost`], as is every
+    /// later request to it.
+    pub fn mesh(
+        &mut self,
+        request: &MeshRequest,
+        deadline: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<MeshReport, MeshError> {
+        let frame = Request::Mesh {
+            request: MeshRequestWire::from(request),
+        };
+        let lost = |why| MeshError::WorkerLost { why };
+        match self.ask(&frame, deadline, cancelled).map_err(lost)? {
+            Reply::Meshed(report) => Ok(MeshReport::from(report)),
+            Reply::Refused(error) => Err(MeshError::from(error)),
+            other => Err(lost(self.answered_out_of_turn("a mesh request", &other))),
+        }
+    }
+
+    /// Asks the worker for gmsh's options and model as they stand, waiting
+    /// up to `deadline`.
+    pub fn probe(&mut self, deadline: Duration) -> Result<ProbeReport, ProbeError> {
+        match self
+            .ask(&Request::Probe, deadline, &|| false)
+            .map_err(ProbeError::Lost)?
+        {
+            Reply::Probed(report) => Ok(report),
+            Reply::ProbeNotBuilt => Err(ProbeError::NotBuilt),
+            other => Err(ProbeError::Lost(
+                self.answered_out_of_turn("a probe", &other),
+            )),
+        }
+    }
+
+    /// Sends `request` and reads its reply.
+    fn ask(
+        &mut self,
+        request: &Request,
+        deadline: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Reply, WorkerLoss> {
+        let payload = self.exchange(request, deadline, cancelled)?;
+        protocol::decode_payload(&payload).map_err(|error| self.lose(garbled(error)))
+    }
+
+    /// Loses a worker whose reply does not answer what was asked.
+    fn answered_out_of_turn(&mut self, asked: &str, reply: &Reply) -> WorkerLoss {
+        let answered = match reply {
+            Reply::Meshed(_) => "a mesh",
+            Reply::Refused(_) => "a refusal",
+            Reply::Probed(_) => "a probe report",
+            Reply::ProbeNotBuilt => "that it does not probe",
+        };
+        self.lose(garbled(format!("{asked} was answered with {answered}")))
+    }
+
     /// Sends one frame and waits up to `deadline` for one reply frame's
     /// payload. Any other outcome loses the worker.
     fn exchange<T: serde::Serialize>(
@@ -413,6 +474,26 @@ impl Drop for WorkerProcess {
         }
     }
 }
+
+/// Why a probe got no report.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProbeError {
+    /// The worker was built without `fault-injection` and does not probe.
+    NotBuilt,
+    /// The worker was lost.
+    Lost(WorkerLoss),
+}
+
+impl std::fmt::Display for ProbeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotBuilt => f.write_str("the worker was built without fault-injection"),
+            Self::Lost(loss) => write!(f, "the worker was lost: {loss}"),
+        }
+    }
+}
+
+impl std::error::Error for ProbeError {}
 
 /// A pool of workers running one program.
 #[derive(Debug, Clone)]
