@@ -91,7 +91,9 @@ fn at_auto_is_an_unknown_at_auto_name_at_listed_in_problem() {
         &[
             (
                 "Asm/auto[b/at]",
-                failed(AnswerFailure::Solve(SolveFailure::NotBuiltYet { kind: pose })),
+                failed(AnswerFailure::Solve(SolveFailure::NotBuiltYet {
+                    kind: pose,
+                })),
             ),
             ("Asm/at[b]", failed(AnswerFailure::Blocked)),
         ],

@@ -58,11 +58,11 @@
 //! readings, since no stop rule judges a term. Asked nothing, it makes
 //! exactly the reads it made before; [`walk`] never asks.
 //!
-//! INVARIANT: with a `stop_at` that stops at a read the test solver
-//! rejects (a read that depended on the trial and is a verdict not
-//! satisfied, or failed, or of undetermined presence), the walk makes
-//! exactly the reads the test solver's walk made before it moved here, in
-//! the same order: the solve body runs the corpus runner counts rest on it.
+//! INVARIANT: with a `stop_at` that stops at a read that depended on the
+//! trial and is a verdict not satisfied, or failed, or of undetermined
+//! presence, the walk makes exactly the reads the test solver's walk made
+//! before it moved here, in the same order. The test solver itself was
+//! deleted by leaf ε₃ (#11841); the walk probe (solve_probe) walks so.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -314,7 +314,7 @@ pub struct Asks {
 
 impl Asks {
     /// Nothing beside the verdicts and structure: what this crate's
-    /// `walk` (the test solver's) and the walk probe (solve_probe) ask.
+    /// `walk` and the walk probe (solve_probe) ask.
     pub(crate) const NOTHING: Asks = Asks {
         measures: false,
         terms: false,
@@ -422,7 +422,7 @@ impl Walked {
     }
 
     /// Whether `stop_at` stopped the walk.
-    // G-allow: the test solver's trial reads it (test_solver/trial.rs), until ε₃ (#11841) deletes it; and the test-only walk probe (solve_probe)
+    // G-allow: the public walk of leaf β (#11835), whose seam tests read it through the test-only walk probe (solve_probe)
     pub fn stopped(&self) -> bool {
         self.stopped
     }
@@ -614,7 +614,7 @@ pub enum DecisionSeen {
 /// The walk of the owner, whose problem is `owner`, and of every instance
 /// found below it, through `trial`, until `stop_at` says to stop at a
 /// reading it was just shown.
-// G-allow: the test solver judges each trial through it (test_solver/trial.rs), until ε₃ (#11841) deletes both
+// G-allow: the public walk of leaf β (#11835), whose seam tests judge each trial through it in the test-only walk probe (solve_probe)
 pub async fn walk(
     trial: &Trial<'_>,
     owner: &OwnProblem,

@@ -51,10 +51,8 @@ impl Program {
         let candidates = if self.tried.is_empty() {
             None
         } else {
-            let candidates =
-                ReferenceCandidates::new(self.tried.iter().cloned()).map_err(|refused| {
-                    format!("the reference refuses its candidates: {refused:?}")
-                })?;
+            let candidates = ReferenceCandidates::new(self.tried.iter().cloned())
+                .map_err(|refused| format!("the reference refuses its candidates: {refused:?}"))?;
             Some(candidates)
         };
         Ok(Compiled {

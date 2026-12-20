@@ -22,8 +22,7 @@
 //! solve its unknowns read their decisions from. It is empty in `built()`,
 //! so `/solves` answers no-kind-supplied naming the solve, whose kind the
 //! crate reify-eval-solve supplies (its solve introduced by #11840) by
-//! `with_solves`; in tests, `with_test_solver` fills it with the test
-//! solver of decision D8.
+//! `with_solves`.
 
 use reify_eval_core::{Hash128, KindId};
 use reify_eval_source::MemberKind;
@@ -94,14 +93,6 @@ impl MemberKinds {
     pub fn with_solves(mut self, kind: KindId) -> Self {
         self.solves = Some(kind);
         self
-    }
-
-    /// This table with its `solves` row filled by the test solver of
-    /// decision D8.
-    // G-allow: the corpus runner loads its entries with the test solver (decision D8)
-    #[cfg(any(test, feature = "test-solver"))]
-    pub fn with_test_solver(self) -> Self {
-        self.with_solves(kind_ids::TEST_SOLVE)
     }
 
     /// The kind that evaluates a member of kind `member`; none where its

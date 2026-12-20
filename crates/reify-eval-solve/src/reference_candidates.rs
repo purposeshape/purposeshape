@@ -10,7 +10,7 @@
 //! solve asks by step: it is given the values every owner lists at that
 //! step, first-listed first, a value listed again dropped. The reference
 //! tries every combination of its part's lists, so one owner's lists need
-//! not be of one length, as the test solver's tuples must.
+//! not be of one length.
 //!
 //! A path does not say its owner's definition, so lists at one step below
 //! owners of different definitions are merged too. Where they hold values

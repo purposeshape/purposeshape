@@ -33,7 +33,7 @@ pub fn decision_step(unknown: &UnknownName) -> Step {
 /// The step below its instance of the unknown a path's last step names: a
 /// member for a named unknown, `/auto[site]` for one with no name of its
 /// own; none for a step that names no unknown.
-// G-allow: reify-eval-solve's ReferenceCandidates keeps each list at it, as the test solver's candidates do
+// G-allow: reify-eval-solve's ReferenceCandidates keeps each list at it
 pub fn unknown_step(last: &PathStep) -> Option<Step> {
     match last {
         PathStep::Member(name) => Some(step_map::member(name)),

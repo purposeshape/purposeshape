@@ -27,9 +27,6 @@
 //!   core's debug mode with every claim of determinism re-run (contract 4.4,
 //!   5.6), set through the one builder step `Registered::debugging` (φ,
 //!   #10665; the re-run #10667); `new` stays in plain mode;
-//! - `debugging_with_test_solver`, under the `test-solver` feature: a core
-//!   built `debugging_with` the test solver's three kinds (decision D8), so
-//!   `body_runs` and `stored_results` count them (first used by μ₁, #10655);
 //! - `snapshot`: the snapshot of the inputs given;
 //! - `edit`: the snapshot made from `previous` by `changes` (contract 2.4),
 //!   each `Some` set and each `None` removed; it is of `previous`'s core,
@@ -290,17 +287,6 @@ impl OnCore {
     pub(crate) fn with_kind<K: Kind>() -> Self {
         let registered = this_crates_kinds().and_then(Registered::kind::<K>);
         Self::built(registered.expect("a test's kind id is distinct from this crate's"))
-    }
-
-    #[cfg(any(test, feature = "test-solver"))]
-    pub(crate) fn debugging_with_test_solver() -> Self {
-        use crate::test_solver::{CandidatesKind, DecisionKind, TestSolveKind};
-        Self::debugging_with(
-            Registration::new()
-                .kind::<CandidatesKind>()
-                .kind::<DecisionKind>()
-                .kind::<TestSolveKind>(),
-        )
     }
 
     fn built(registered: Registered) -> Self {

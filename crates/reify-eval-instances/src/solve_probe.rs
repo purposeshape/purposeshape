@@ -8,13 +8,13 @@
 //! lists children, and it reads its own unknowns' cells through its trial,
 //! which is what the tests of the trial's content compare.
 //!
-//! Its decision nodes are its own ([`ProbeDecisionKind`]), not the test
-//! solver's, so the seam's tests outlive the test solver, which leaf ε₃
-//! (#11841) deletes.
+//! Its decision nodes are its own ([`ProbeDecisionKind`]), so the seam's
+//! tests need no solver's kinds; they outlived the test solver, which leaf
+//! ε₃ (#11841) deleted.
 //!
 //! The gap probe ([`GapProbeKind`], γ₂ #11837) reads only the same seam. It
-//! opens one trial per own unknown and candidate, its candidates its own
-//! and not the test solver's, and walks the part made of that unknown
+//! opens one trial per own unknown and candidate, its candidates its own,
+//! and walks the part made of that unknown
 //! ([`trial_walk::walk_part`]) to the end, but for an unknown named
 //! `stopped…`, whose walk it stops at the first verdict read.
 //!

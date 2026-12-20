@@ -86,12 +86,14 @@ pub fn entry_candidates(entry: &LoadedEntry) -> Result<Option<ReferenceCandidate
             Ok((list.path.clone(), values))
         })
         .collect::<Result<Vec<_>, Problem>>()?;
-    ReferenceCandidates::new(lists).map(Some).map_err(|refused| {
-        Problem::new(
-            &entry.id,
-            format!("the reference refuses the candidates: {refused:?}"),
-        )
-    })
+    ReferenceCandidates::new(lists)
+        .map(Some)
+        .map_err(|refused| {
+            Problem::new(
+                &entry.id,
+                format!("the reference refuses the candidates: {refused:?}"),
+            )
+        })
 }
 
 /// The value the reference tries for `candidate`, or why it cannot be

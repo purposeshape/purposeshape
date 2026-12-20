@@ -41,10 +41,8 @@
 //! `/auto` site, keyed by that first unknown's own key, so groups never
 //! share a step and a group keeps its steps when another group appears
 //! ([`group_solve`], [`group_report`]); no typed step names them, so a
-//! host cannot ask for one. The test solver's candidates,
-//! `/test-candidates`, a child its body declares, is a fixed child no
-//! typed step names. Whether a member is constrained, `/constrained[name]`,
-//! is in space `constrained`, keyed by the member's name, apart from the
+//! host cannot ask for one. Whether a member is constrained,
+//! `/constrained[name]`, is in space `constrained`, keyed by the member's name, apart from the
 //! member; no typed step names it, so a host cannot ask for one, and the
 //! reader reaches it only through a `constrained` state test. A purpose
 //! instance an instance applies is in space `purpose`, keyed by its
@@ -121,9 +119,6 @@ const OPEN_WORD: &str = "open";
 const SOLVES_WORD: &str = "solves";
 /// The fixed child of a constraint holding its measure.
 const MEASURE_WORD: &str = "measure";
-/// The test solver's candidates, a child its body declares.
-#[cfg(any(test, feature = "test-solver"))]
-const TEST_CANDIDATES_WORD: &str = "test-candidates";
 /// The structural query listing each sub's and collection's value.
 const CHILDREN_WORD: &str = "children";
 /// The structural query splicing a collection's elements in.
@@ -302,13 +297,6 @@ pub(crate) fn term_of(step: &Step) -> Option<(usize, usize)> {
         },
         _ => None,
     }
-}
-
-/// The test solver's candidates, a child its body declares, which no
-/// typed step names.
-#[cfg(any(test, feature = "test-solver"))]
-pub(crate) fn test_candidates() -> Step {
-    Step::new(FIXED, StepKey::Name(TEST_CANDIDATES_WORD.into()))
 }
 
 /// The unknown with no name of its own written at `site`, a cell of the
