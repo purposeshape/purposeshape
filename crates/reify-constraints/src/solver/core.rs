@@ -887,7 +887,7 @@ pub(super) fn solve_core(
             {
                 return (
                     SolveResult::NoProgress {
-                        reason: format!("{} at fallback point", cause.reason()),
+                        reason: format!("{cause} at fallback point"),
                     },
                     meta,
                 );
@@ -942,7 +942,7 @@ pub(super) fn solve_core(
     {
         return (
             SolveResult::NoProgress {
-                reason: format!("{} at solution point", cause.reason()),
+                reason: format!("{cause} at solution point"),
             },
             meta,
         );
@@ -1313,7 +1313,7 @@ mod tests {
     /// this same outcome.
     #[test]
     fn non_finite_objective_fold_at_feasible_initial_returns_no_progress() {
-        use crate::solver::cost::ObjectiveAbstention;
+        use reify_ir::ObjectiveAbstention;
         use reify_core::{ConstraintNodeId, DimensionVector, Type, ValueCellId};
         use reify_ir::{AutoParam, BinOp, CompiledExpr, ObjectiveSense, ObjectiveSet, Value};
 
@@ -1377,10 +1377,7 @@ mod tests {
                 // composes: which cause fired, and where it was measured.
                 assert_eq!(
                     reason,
-                    format!(
-                        "{} at solution point",
-                        ObjectiveAbstention::NonFiniteFold.reason()
-                    ),
+                    format!("{} at solution point", ObjectiveAbstention::NonFiniteFold),
                     "the reason must name the FOLD specifically. Every term here \
                      is well defined (so not `Undefined`) and every term VALUE \
                      is finite (so not `NonFiniteTerm`) — only the weight makes \

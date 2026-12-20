@@ -114,7 +114,10 @@ fn tradeoff_anchor_undefined_renders_the_tradeoff_reason() {
 #[test]
 fn not_enumerable_renders_its_carried_text_verbatim() {
     let text = "CpSatSolver: auto param S.n has no enumerable domain";
-    assert_eq!(NoProgressReason::NotEnumerable(text.into()).to_string(), text);
+    assert_eq!(
+        NoProgressReason::NotEnumerable(text.into()).to_string(),
+        text
+    );
 }
 
 #[test]

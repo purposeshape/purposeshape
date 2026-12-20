@@ -9,8 +9,9 @@
 use argmin::core::{CostFunction, Error as ArgminError};
 use reify_core::{ConstraintNodeId, Type, hash::ContentHash};
 use reify_ir::{
-    AutoParam, BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, ObjectiveCombination,
-    ObjectiveSense, ObjectiveSet, ResolutionProblem, TAG_CONDITIONAL, ValueMap,
+    AutoParam, BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, ObjectiveAbstention,
+    ObjectiveCombination, ObjectiveSense, ObjectiveSet, ResolutionProblem, TAG_CONDITIONAL,
+    ValueMap,
 };
 
 use super::derive::extract_initial_point;
@@ -144,43 +145,6 @@ impl<'a> ConstraintCostFunction<'a> {
             constraints,
             objective,
             bounds,
-        }
-    }
-}
-
-/// Why [`eval_objective_set`] could not produce an orderable score.
-///
-/// Structured rather than a disjunctive free-text sentence, because the causes
-/// send a user somewhere different, and the two NON-FINITE ones send them as far
-/// apart as either does from `Undefined`: `NonFiniteTerm` means the ±Inf/NaN came
-/// OUT of a term's own expression and no weight was involved yet, so the fix is in
-/// that expression; `NonFiniteFold` means every term value was finite and the
-/// combination overflowed anyway, so the fix is in the weights or the magnitudes
-/// being combined. Telling a user their "weighted fold" overflowed when their
-/// expression handed the fold an `inf` points them at the wrong half of their
-/// objective. `solve_core` renders each into its own `NoProgress` reason, so a
-/// reader — and a test — can tell which fired.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ObjectiveAbstention {
-    /// A term's expression did not evaluate to a number here (e.g. `x / 0`).
-    Undefined,
-    /// A term's expression evaluated to a number, but not a finite one — the
-    /// ±Inf/NaN arrived from the expression itself, before any weight was
-    /// applied and before anything was folded.
-    NonFiniteTerm,
-    /// Every term value was finite and the weighted accumulator went ±Inf/NaN
-    /// regardless (task #6377).
-    NonFiniteFold,
-}
-
-impl ObjectiveAbstention {
-    /// The cause half of a user-facing `NoProgress` reason; the caller appends
-    /// where it was measured ("at solution point" / "at fallback point").
-    pub(super) fn reason(self) -> &'static str {
-        match self {
-            Self::Undefined => "objective expression evaluated to undefined",
-            Self::NonFiniteTerm => "objective term evaluated to a non-finite value",
-            Self::NonFiniteFold => "objective's weighted fold was non-finite",
         }
     }
 }
