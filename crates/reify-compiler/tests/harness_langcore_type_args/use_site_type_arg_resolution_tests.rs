@@ -61,7 +61,8 @@ fn sub_applied_argument_bound_checked_by_its_head() {
 // ─── Shared fixture for the resolution tests ─────────────────────────────────
 //
 // `Bolt` conforms to `Sturdy`, `Widget` does not. `Gen<T>` is a non-conforming
-// generic, `Wrap<T> : Sturdy` a conforming one, `Holder<T>` is unbounded,
+// generic, `Wrap<T> : Sturdy` a conforming one, `Pair<T: Sturdy> : Sturdy` a
+// conforming one whose own parameter is bounded, `Holder<T>` is unbounded,
 // `Box<T: Sturdy>` and `Container<T: Sturdy>` carry a trait bound, and
 // `Beam<Q: Dimension>` a kind bound. `Stiff` is a user alias of a dimension and
 // `B2` a user alias of a structure. Every test appends its own use sites.
@@ -73,6 +74,7 @@ fn fixture() -> &'static str {
         structure def Widget { param w : Real = 1.0 }
         structure def Gen<T> { param n : Real = 1.0 }
         structure def Wrap<T> : Sturdy { param n : Real = 1.0 }
+        structure def Pair<T: Sturdy> : Sturdy { param n : Real = 1.0 }
         structure def Holder<T> { param n : Real = 1.0 }
         structure def Box<T: Sturdy> { param n : Real = 1.0 }
         structure def Beam<Q: Dimension> { param n : Real = 1.0 }
@@ -281,4 +283,37 @@ fn nested_applied_use_site_type_args_get_arity_checks() {
             arity_errors[0]
         );
     }
+}
+
+/// An applied structure nested in a use-site type argument gets its own bound
+/// checked, at a sub and at a trait bound. The outer check passes in both
+/// cases (`Pair : Sturdy`); only the inner `Pair<Widget>` violates its bound.
+/// Each case is its own module.
+#[test]
+fn nested_applied_use_site_type_args_get_bound_checks() {
+    for (label, use_site) in [
+        ("sub", "structure def A2 { sub q = Box<Pair<Widget>>() }"),
+        (
+            "trait bound",
+            "structure def A4 : Container<Pair<Widget>> { param count : Int = 1 }",
+        ),
+    ] {
+        let module = compile_with_fixture(use_site);
+        let bound_errors = coded_errors(&module, DiagnosticCode::TypeArgBound);
+        assert!(
+            bound_errors
+                .iter()
+                .any(|m| m.contains("'Widget'") && m.contains("'Pair'")),
+            "{label}: Pair<Widget> must emit a TypeArgBound error naming 'Widget' and \
+             'Pair'; got: {bound_errors:?}"
+        );
+    }
+
+    let module = compile_with_fixture("structure def A5 { sub ok = Box<Pair<Bolt>>() }");
+    let bound_errors = coded_errors(&module, DiagnosticCode::TypeArgBound);
+    assert_eq!(
+        bound_errors,
+        Vec::<&str>::new(),
+        "control: Box<Pair<Bolt>> satisfies every bound"
+    );
 }
