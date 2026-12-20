@@ -87,7 +87,11 @@ pub(crate) fn open<'a>(
 }
 
 /// The problem's own unknown named `name`.
-fn own_unknown<'p>(problem: &'p OwnProblem, name: &UnknownName) -> OwnUnknown<'p> {
+///
+/// # Panics
+///
+/// Naming K1, where `name` is not one of the problem's unknowns.
+pub(crate) fn own_unknown<'p>(problem: &'p OwnProblem, name: &UnknownName) -> OwnUnknown<'p> {
     problem
         .unknowns()
         .find(|own| own.name() == *name)

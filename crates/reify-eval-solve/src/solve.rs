@@ -1,20 +1,45 @@
 //! A group's solve (docs/prds/solve-on-the-core.md sections 5.4 and 5.5),
 //! declared by the planning node, bound its instance and writer, passed on,
-//! and its group as a constant. As leaf δ (#11839) builds it, it reads its
-//! problem and answers "not built yet" for the kind of problem its group
-//! is ([`unbuilt_kinds`]), or for the solve itself where its group is of
-//! no kind of its own, naming leaf ε₂ (#11840), which builds its body. A
-//! failed problem blocks it.
+//! its group as a constant, and the reference's candidates, a snapshot
+//! input. One body, the same for every search, which orders the steps of
+//! 5.5 and judges nothing itself:
+//!
+//! 1. the kinds of problem its group is not solved for yet
+//!    ([`unbuilt_kinds::unbuilt`]), then what it reads before its first
+//!    trial ([`before_first_trial`]);
+//! 2. the group's present unknowns split into parts ([`parts`]), and the
+//!    kinds of part not solved for yet ([`unbuilt_kinds::unbuilt_part`]);
+//! 3. for each part, the search's proposals ([`Search`]);
+//! 4. each proposal tried once, through the one trial builder ([`trials`]);
+//! 5. each trial judged by [`acceptance`] alone;
+//! 6. each part's answer ([`answers`]), then the last trial
+//!    ([`last_trial`]), and the result, every present unknown's decision
+//!    in its group's order.
+//!
+//! The body claims its result deterministic: every search proposes from
+//! what was read before the first trial, and the core withdraws the claim
+//! where a trial took a result that is not (contract 5.6). It is generic
+//! over the search, so a test registers another under the same kind id.
+
+use std::marker::PhantomData;
 
 use reify_eval_core::{Binding, Cx, Declaration, Hash128, Input, Kind, KindId, Produced, Ref};
-use reify_eval_instances::before_trial::{self, INSTANCE, OwnProblem, WRITER};
-use reify_eval_instances::{Group, SolveResult, UnbuiltSolve};
+use reify_eval_instances::before_trial::{self, INSTANCE, OwnProblem, OwnUnknown, WRITER};
+use reify_eval_instances::{ConstraintName, Decision, Group, SolveResult, UnknownName};
+use reify_core::PathStep;
+use reify_ir::Value;
 
-use crate::unbuilt_kinds::{self, GroupMember};
-use crate::{core_seam, kind_ids};
+use crate::acceptance::{self, Judgement};
+use crate::answers::{self, Fitting, PartAnswer, PartOutcome};
+use crate::reference_candidates::{self, ReferenceCandidates};
+use crate::search::Search;
+use crate::unbuilt_kinds::{self, GroupMember, PartMember};
+use crate::{before_first_trial, core_seam, kind_ids, last_trial, parts, trials};
 
 /// The binding holding the solve's group.
 const GROUP: &str = "group";
+/// The binding of the reference's candidates, a snapshot input.
+const CANDIDATES: &str = "candidates";
 
 /// The solve of `group`, as the planning node declares it.
 pub(crate) fn declared(group: &Group) -> Declaration {
@@ -26,26 +51,25 @@ pub(crate) fn declared(group: &Group) -> Declaration {
             GROUP,
             Binding::Constant(Input::of(group.clone(), group.content())),
         )
+        .bind(
+            CANDIDATES,
+            Binding::Input(reference_candidates::input_key()),
+        )
 }
 
-pub(crate) struct SolveKind;
+/// The solve, its candidates proposed by the search `S`.
+pub(crate) struct SolveKind<S>(PhantomData<fn() -> S>);
 
-impl Kind for SolveKind {
+impl<S: Search> Kind for SolveKind<S> {
     type Out = SolveResult;
     const ID: KindId = kind_ids::SOLVE;
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
 
     async fn run(cx: &Cx) -> Produced<SolveResult> {
-        let group = match core_seam::constant::<Group, SolveResult>(cx, GROUP).await {
-            Ok(group) => group,
-            Err(answered) => return answered,
-        };
-        let problem = match before_trial::problem(cx).await {
-            Ok(problem) => problem,
-            Err(failed) => return core_seam::blocked_by(failed.at().clone()),
-        };
-        let kind = unbuilt_kinds::unbuilt(&members(&group, &problem));
-        core_seam::not_built_yet(Self::ID, kind.unwrap_or(UnbuiltSolve::Solve))
+        match solved::<S>(cx).await {
+            Ok(result) => core_seam::value(result),
+            Err(answered) => answered,
+        }
     }
 
     fn content(out: &SolveResult) -> Option<Hash128> {
@@ -56,6 +80,204 @@ impl Kind for SolveKind {
         let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.decisions.as_slice());
         u64::try_from(bytes).unwrap_or(u64::MAX)
     }
+}
+
+/// The solve's result, or what it answers instead.
+async fn solved<S: Search>(cx: &Cx) -> Result<SolveResult, Produced<SolveResult>> {
+    let id = kind_ids::SOLVE;
+    let group = core_seam::constant::<Group, SolveResult>(cx, GROUP).await?;
+    let listed = core_seam::optional::<ReferenceCandidates, SolveResult>(cx, CANDIDATES).await?;
+    let problem = before_trial::problem(cx)
+        .await
+        .map_err(|failed| core_seam::refused(id, &failed))?;
+    if let Some(kind) = unbuilt_kinds::unbuilt(&members(&group, &problem)) {
+        return Err(core_seam::not_built_yet(id, kind));
+    }
+    let before = before_first_trial::read(cx, &problem, &group.unknowns)
+        .await
+        .map_err(|failed| core_seam::refused(id, &failed))?;
+
+    let absent: Vec<Link> = before
+        .absent_links
+        .iter()
+        .cloned()
+        .map(Link::Constraint)
+        .collect();
+    let parts = parts::parts(&before.own, &links(&problem, &before.own), &absent);
+    let lists: Vec<Vec<Option<Vec<Value>>>> = parts
+        .iter()
+        .map(|part| {
+            part.iter()
+                .map(|name| {
+                    let step = trials::own_unknown(&problem, name).step();
+                    listed.as_ref().and_then(|listed| listed.values_at(&step))
+                })
+                .collect()
+        })
+        .collect();
+    for (part, lists) in parts.iter().zip(&lists) {
+        if let Some(kind) = unbuilt_kinds::unbuilt_part(&part_members(&problem, part, lists)) {
+            return Err(core_seam::not_built_yet(id, kind));
+        }
+    }
+
+    let present: Vec<UnknownName> = group
+        .unknowns
+        .iter()
+        .filter(|unknown| {
+            before.own.contains(unknown)
+                || before.undetermined.iter().any(|(named, _)| named == *unknown)
+        })
+        .cloned()
+        .collect();
+    let mut decided = Vec::new();
+    for (part, lists) in parts.iter().zip(lists) {
+        let lists: Vec<Vec<Value>> = lists
+            .into_iter()
+            .map(|list| list.expect("unbuilt_part answered a part with an unlisted unknown"))
+            .collect();
+        let own: Vec<OwnUnknown<'_>> = part
+            .iter()
+            .map(|name| trials::own_unknown(&problem, name))
+            .collect();
+        let mut outcome = PartOutcome {
+            unknowns: own.iter().map(|unknown| (unknown.name(), unknown.sort())).collect(),
+            fitting: Vec::new(),
+            turned_down: Vec::new(),
+            inner: None,
+            shows_nothing: None,
+        };
+        for candidate in S::proposals(&lists) {
+            let trial = trials::trial(cx, &problem, &present, part, &candidate);
+            match acceptance::judge(&trial, &problem, &own).await {
+                Judgement::Fits(closeness) => outcome.fitting.push(Fitting {
+                    values: candidate,
+                    closeness,
+                }),
+                Judgement::TurnedDown { by, inner } => {
+                    for constraint in by {
+                        if !outcome.turned_down.contains(&constraint) {
+                            outcome.turned_down.push(constraint);
+                        }
+                    }
+                    if outcome.inner.is_none() {
+                        outcome.inner = inner;
+                    }
+                }
+                Judgement::ShowsNothing(nothing) => {
+                    outcome.shows_nothing.get_or_insert(nothing);
+                }
+                Judgement::Blocked(by) => return Err(blocked(by)),
+                Judgement::Cycle => return Err(core_seam::cycle()),
+            }
+        }
+        match answers::answer(outcome) {
+            PartAnswer::Decisions(decisions) => decided.extend(decisions),
+            PartAnswer::Failure(failure) => return Err(core_seam::solve_failure(id, failure)),
+        }
+    }
+    decided.extend(
+        before
+            .undetermined
+            .iter()
+            .map(|(unknown, reason)| (unknown.clone(), Decision::NotDecided(reason.clone()))),
+    );
+
+    if !parts.is_empty() {
+        last_trial::run(cx, &problem, &present, &decided, &parts).await;
+    }
+    Ok(SolveResult {
+        decisions: present
+            .iter()
+            .map(|unknown| {
+                decided
+                    .iter()
+                    .find(|(named, _)| named == unknown)
+                    .cloned()
+                    .expect("every present unknown is answered")
+            })
+            .collect(),
+    })
+}
+
+/// The solve blocked by what failed, by its typed steps below the
+/// instance (decision D10).
+fn blocked(by: Vec<PathStep>) -> Produced<SolveResult> {
+    core_seam::solve_failure(
+        kind_ids::SOLVE,
+        reify_eval_instances::SolveFailure::Blocked { by },
+    )
+}
+
+/// What ties unknowns into one part (specification 1, "Link"): a
+/// constraint that counts for them, which may be read absent; an instance
+/// below they reach; a term of an objective they can affect.
+#[derive(Debug, Clone, PartialEq)]
+enum Link {
+    Constraint(ConstraintName),
+    Below(Vec<PathStep>),
+    Term { objective: usize, term: usize },
+}
+
+/// The links among `own`, each with the unknowns of `own` it ties, from
+/// the problem's relation.
+fn links(problem: &OwnProblem, own: &[UnknownName]) -> Vec<(Link, Vec<UnknownName>)> {
+    let relation = problem.relation();
+    let mut links: Vec<(Link, Vec<UnknownName>)> = Vec::new();
+    let mut tie = |link: Link, unknown: &UnknownName| {
+        match links.iter_mut().find(|(listed, _)| *listed == link) {
+            Some((_, tied)) => {
+                if !tied.contains(unknown) {
+                    tied.push(unknown.clone());
+                }
+            }
+            None => links.push((link, vec![unknown.clone()])),
+        }
+    };
+    for unknown in own {
+        let Some(reach) = relation.of_unknown(unknown) else {
+            continue;
+        };
+        for constraint in &reach.constraints {
+            tie(Link::Constraint(constraint.clone()), unknown);
+        }
+        for below in &reach.below {
+            tie(Link::Below(below.steps.clone()), unknown);
+        }
+    }
+    for (objective, relation) in relation.objectives.iter().enumerate() {
+        for (term, affected) in relation.terms.iter().enumerate() {
+            for unknown in affected.affected_by.unknowns.iter().filter(|u| own.contains(u)) {
+                tie(Link::Term { objective, term }, unknown);
+            }
+        }
+    }
+    links
+}
+
+/// The facts that decide the kind of `part`, one per unknown: its sort,
+/// whether candidates are listed for it, and whether a term of an
+/// objective of the problem can affect it.
+fn part_members(
+    problem: &OwnProblem,
+    part: &[UnknownName],
+    lists: &[Option<Vec<Value>>],
+) -> Vec<PartMember> {
+    let objectives = &problem.relation().objectives;
+    part.iter()
+        .zip(lists)
+        .map(|(name, list)| PartMember {
+            sort: trials::own_unknown(problem, name).sort(),
+            listed: list.is_some(),
+            objective: objectives.iter().any(|objective| {
+                objective.reads_directly.unknowns.contains(name)
+                    || objective
+                        .terms
+                        .iter()
+                        .any(|term| term.affected_by.unknowns.contains(name))
+            }),
+        })
+        .collect()
 }
 
 /// The facts that decide the kind of `group`, one per unknown: whether the

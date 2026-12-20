@@ -16,15 +16,20 @@
 //! (#11840); the decision node, which passes its solve's decision on, or
 //! its failure; and the report node.
 
+mod acceptance;
 mod answers;
+mod before_first_trial;
 mod closeness;
 mod core_seam;
 mod decision;
 pub mod kind_ids;
+mod last_trial;
 mod parts;
 mod planning;
+mod reference;
 pub mod reference_candidates;
 mod report;
+mod search;
 mod solve;
 #[cfg(test)]
 mod test_host;
@@ -38,13 +43,14 @@ pub use crate::reference_candidates::ReferenceCandidates;
 use crate::decision::DecisionKind;
 use crate::planning::PlanningKind;
 use crate::report::ReportKind;
+use crate::reference::Reference;
 use crate::solve::SolveKind;
 
 /// `registration` with this crate's kinds too.
 pub fn kinds(registration: Registration) -> Registration {
     registration
         .kind::<PlanningKind>()
-        .kind::<SolveKind>()
+        .kind::<SolveKind<Reference>>()
         .kind::<DecisionKind>()
         .kind::<ReportKind>()
 }
