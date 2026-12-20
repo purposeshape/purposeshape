@@ -31,6 +31,7 @@
 //! [`EdgeAnalyticDatum`]: reify_ir::GeometryQuery::EdgeAnalyticDatum
 
 use crate::sweep_classifier::SweptKind;
+use reify_core::vecmath::{self, cross3, dot3, norm3, sub3};
 use reify_core::{Diagnostic, DiagnosticCode};
 use reify_ir::datum_projection::FeatureDatumMember;
 use reify_ir::kernel_calls;
@@ -83,46 +84,17 @@ pub(crate) struct PlaneGeom {
 }
 
 #[inline]
-fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-#[inline]
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-#[inline]
-fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-#[inline]
-fn norm3(a: [f64; 3]) -> f64 {
-    dot3(a, a).sqrt()
-}
-
-#[inline]
 fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
     norm3(sub3(a, b))
 }
 
-/// Normalize to unit length; a (near-)zero vector is returned unchanged so the
-/// downstream checks degrade predictably rather than producing NaNs. Datum
-/// directions arriving from the analytic FFI are already unit, so this is
-/// defensive.
+/// `v` scaled to unit length, or `v` unchanged when [`vecmath::normalize3`]
+/// refuses it (too small to normalise, or non-finite), so the predicates
+/// below degrade predictably rather than producing NaN. Datum directions
+/// arriving from the analytic FFI are already unit, so this is defensive.
 #[inline]
-fn normalize3(a: [f64; 3]) -> [f64; 3] {
-    let m = norm3(a);
-    if m < f64::EPSILON {
-        a
-    } else {
-        [a[0] / m, a[1] / m, a[2] / m]
-    }
+fn unit_or_unchanged(v: [f64; 3]) -> [f64; 3] {
+    vecmath::normalize3(v).unwrap_or(v)
 }
 
 /// Scale-aware angular tolerance for a comparison whose reference points are
@@ -140,8 +112,8 @@ fn angular_tol(separation: f64, lin_tol: f64) -> f64 {
 /// which is the property B8 relies on (a revolved rectangle's two end-arc
 /// circles carry opposite-sense axis directions on one shared line).
 pub(crate) fn axes_coaxial(a: AxisGeom, b: AxisGeom, lin_tol: f64) -> bool {
-    let da = normalize3(a.direction);
-    let db = normalize3(b.direction);
+    let da = unit_or_unchanged(a.direction);
+    let db = unit_or_unchanged(b.direction);
     // (1) Directions parallel up to sign: |da × db| = sin(angle) for unit dirs.
     let separation = dist3(a.origin, b.origin);
     if norm3(cross3(da, db)) > angular_tol(separation, lin_tol) {
@@ -159,8 +131,8 @@ pub(crate) fn axes_coaxial(a: AxisGeom, b: AxisGeom, lin_tol: f64) -> bool {
 /// reference point of one lies on the other within `lin_tol` (the perpendicular
 /// point-to-plane distance `|Δ · n|`, itself sign-insensitive).
 pub(crate) fn planes_coplanar(a: PlaneGeom, b: PlaneGeom, lin_tol: f64) -> bool {
-    let na = normalize3(a.normal);
-    let nb = normalize3(b.normal);
+    let na = unit_or_unchanged(a.normal);
+    let nb = unit_or_unchanged(b.normal);
     let separation = dist3(a.origin, b.origin);
     if norm3(cross3(na, nb)) > angular_tol(separation, lin_tol) {
         return false;
@@ -178,8 +150,8 @@ pub(crate) fn points_coincident(a: [f64; 3], b: [f64; 3], lin_tol: f64) -> bool 
 /// extrusion direction). Positionless, so the angular tolerance falls back to
 /// the [`ANGULAR_REFERENCE_LENGTH_M`] floor.
 pub(crate) fn directions_parallel(a: [f64; 3], b: [f64; 3], lin_tol: f64) -> bool {
-    let na = normalize3(a);
-    let nb = normalize3(b);
+    let na = unit_or_unchanged(a);
+    let nb = unit_or_unchanged(b);
     norm3(cross3(na, nb)) <= angular_tol(0.0, lin_tol)
 }
 

@@ -77,6 +77,30 @@ pub(crate) fn collect_name_uses(parsed: &ParsedModule) -> NameUses {
     collector.out
 }
 
+/// Every name `declaration` writes, in any role: [`collect_name_uses`]'s walk
+/// over one declaration, without binders or spans.
+pub(crate) fn names_written_by(declaration: &Declaration) -> Vec<String> {
+    names_written(|collector| collector.declaration(declaration))
+}
+
+/// [`names_written_by`] for a purpose-nested structure, which is not a
+/// declaration of its own.
+pub(crate) fn names_written_by_structure(structure: &StructureDef) -> Vec<String> {
+    names_written(|collector| collector.structure(structure))
+}
+
+/// [`names_written_by`] for a purpose's ambient default, which is not a
+/// declaration of its own.
+pub(crate) fn names_written_by_default(default: &DefaultDecl) -> Vec<String> {
+    names_written(|collector| collector.default_decl(default))
+}
+
+fn names_written(walk: impl FnOnce(&mut Collector)) -> Vec<String> {
+    let mut collector = Collector::default();
+    walk(&mut collector);
+    collector.out.uses.into_iter().map(|u| u.name).collect()
+}
+
 fn declaration_span(declaration: &Declaration) -> SourceSpan {
     match declaration {
         Declaration::Structure(structure) => structure.span,

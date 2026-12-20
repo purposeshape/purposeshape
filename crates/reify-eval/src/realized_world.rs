@@ -660,7 +660,7 @@ pub(crate) enum CapabilityRoute {
     /// Query is unsupported for this repr; fail closed.
     ///
     /// The gate has already pushed a `Diagnostic::error` carrying
-    /// [`reify_types::DiagnosticCode::QueryNotSupportedOnRepr`] onto the
+    /// [`reify_core::DiagnosticCode::QueryNotSupportedOnRepr`] onto the
     /// diagnostics vec.
     Unsupported,
 }
@@ -700,7 +700,7 @@ pub(crate) enum CapabilityRoute {
 ///
 /// # Exhaustiveness
 ///
-/// The inner `match produced_repr` covers all five [`reify_types::ReprKind`]
+/// The inner `match produced_repr` covers all five [`reify_ir::ReprKind`]
 /// variants explicitly (no `_` wildcard) so a future repr addition is a
 /// compile error at this site.
 /// Core `(QueryCapability, ReprKind)` → `CapabilityRoute` decision + diagnostic

@@ -1,7 +1,7 @@
 //! Persistent-cache write/lookup hooks wired at ComputeNode dispatch
 //! boundaries.
 //!
-//! task #3428 step-5 (RED) / step-6 (GREEN): writes and reads the on-disk
+//! Task #3428: writes and reads the on-disk
 //! persistent cache at the [`crate::Engine::run_compute_dispatch`] boundary.
 //!
 //! # Architecture
@@ -455,7 +455,7 @@ mod tests {
         }
     }
 
-    // ── step-7 RED helpers ────────────────────────────────────────────────────
+    // ── Lookup-skip helpers ───────────────────────────────────────────────────
     //
     // Trampoline counting infrastructure for lookup-skip assertions.
     // These trampolines use MODULE-LEVEL `AtomicUsize` counters so they can be
@@ -468,11 +468,9 @@ mod tests {
     /// Counting trampoline registered as `solver::elastic_static` in the HIT
     /// test (`persistent_lookup_hit_skips_trampoline`). Records each invocation
     /// in `DISPATCH_COUNT_CP7_HIT`; returns a placeholder Int so the test can
-    /// observe WHETHER it was called without running the real FEA solver.
-    ///
-    /// In the RED state (no lookup path) this IS called and the HIT test's
-    /// delta assertion fires immediately.  In the GREEN state it is NEVER called
-    /// (the lookup path short-circuits before invoke).
+    /// observe WHETHER it was called without running the real FEA solver. On a
+    /// persistent hit it is NEVER called (the lookup path short-circuits before
+    /// invoke).
     static DISPATCH_COUNT_CP7_HIT: AtomicUsize = AtomicUsize::new(0);
 
     fn counting_trampoline_cp7_hit(
@@ -542,31 +540,23 @@ mod tests {
         }
     }
 
-    // ── step-5 RED tests ──────────────────────────────────────────────────────
+    // ── Persistent write ──────────────────────────────────────────────────────
     //
-    // All three tests below fail to compile until step-6 adds:
+    // The three tests below pin:
     //   (a) `Engine::set_persistent_cache_dir(Option<PathBuf>)` setter
     //   (b) `cache_key: ContentHash` parameter to `run_compute_dispatch`
     //   (c) The persistent-write hook in the Completed arm of `run_compute_dispatch`
-    //
-    // The compile errors are the RED signal; the test logic is correct for
-    // the GREEN pass once step-6 is implemented.
 
     /// (1) Persistent WRITE: after a Completed `solver::elastic_static` dispatch
     /// with a non-zero `cache_key` and a configured cache dir, a `.bin` file
     /// appears at `entry_bin_path(cache_dir, ENGINE_VERSION_HASH, "{cache_key}")`
     /// and `read_entry::<WithDiagnostics<ElasticResult>>` round-trips with a
     /// matching `max_von_mises`.
-    ///
-    /// Fails to compile until step-6 adds `set_persistent_cache_dir` +
-    /// `cache_key` param to `run_compute_dispatch`.
     #[test]
     fn persistent_write_elastic_static_after_completed_dispatch() {
         let tmp = tempfile::TempDir::new().unwrap();
         let mut engine = Engine::new(crate::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);
 
-        // RED: `set_persistent_cache_dir` does not exist on Engine yet.
-        // Step-6 adds it via engine_admin.rs.
         engine.set_persistent_cache_dir(Some(tmp.path().to_path_buf()));
 
         crate::compute_targets::register_compute_fns(&mut engine);
@@ -591,8 +581,6 @@ mod tests {
         // Deterministic non-zero cache_key for test isolation (32 hex chars via Display).
         let cache_key = ContentHash(0xabcd_1234_abcd_1234_abcd_1234_abcd_1234_u128);
 
-        // RED: `run_compute_dispatch` does not yet have a `cache_key` parameter.
-        // Step-6 adds `cache_key: ContentHash` as the last parameter.
         let result = engine.run_compute_dispatch(
             &c_id,
             std::slice::from_ref(&cell),
@@ -855,14 +843,11 @@ mod tests {
 
     /// (2) Non-persistable target: a `test::identity_cp5b` dispatch with a
     /// configured cache dir must write NO `.bin` (allowlist gating).
-    ///
-    /// Fails to compile until step-6 adds `cache_key: ContentHash` param.
     #[test]
     fn non_persistable_target_writes_nothing() {
         let tmp = tempfile::TempDir::new().unwrap();
         let mut engine = Engine::new(crate::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);
 
-        // RED: `set_persistent_cache_dir` not yet added.
         engine.set_persistent_cache_dir(Some(tmp.path().to_path_buf()));
 
         engine.register_compute_fn("test::identity_cp5b", identity_fn as crate::ComputeFn);
@@ -881,7 +866,6 @@ mod tests {
 
         let cache_key = ContentHash(0xdead_beef_cafe_babe_dead_beef_cafe_babe_u128);
 
-        // RED: extra `cache_key` param.
         let result = engine.run_compute_dispatch(
             &c_id,
             std::slice::from_ref(&cell),
@@ -908,8 +892,6 @@ mod tests {
     /// (3) `persistent_cache_dir = None` (default): even a persistable target
     /// (`solver::elastic_static`) must write nothing when no cache dir is
     /// configured. Verifies the `persistent_cache_dir.is_some()` gate.
-    ///
-    /// Fails to compile until step-6 adds `cache_key: ContentHash` param.
     #[test]
     fn cache_dir_none_writes_nothing() {
         // Engine with NO cache dir (default — the gate fires and skips the write).
@@ -932,7 +914,6 @@ mod tests {
         let value_inputs = cantilever_inputs();
         let cache_key = ContentHash(0xaaaa_bbbb_cccc_dddd_aaaa_bbbb_cccc_dddd_u128);
 
-        // RED: extra `cache_key` param.
         let result = engine.run_compute_dispatch(
             &c_id,
             std::slice::from_ref(&cell),
@@ -953,17 +934,15 @@ mod tests {
         );
         // Cannot check file absence without a dir; just assert no panic occurred.
         // The persistent_cache_dir.is_some() gate in the Completed arm is what
-        // keeps this safe — verified by the step-6 GREEN pass.
+        // keeps this safe.
     }
 
-    // ── step-7 RED tests ──────────────────────────────────────────────────────
+    // ── Persistent lookup ─────────────────────────────────────────────────────
     //
-    // Both tests FAIL until step-8 adds `persistent_lookup` to
-    // `compute_persist.rs` and wires the lookup-before-invoke in
-    // `run_compute_dispatch`.  The primary RED signal is the delta on the
-    // respective `DISPATCH_COUNT_CP7_*` counter: in the RED state the trampoline
-    // IS called (delta == 1); in the GREEN state it is skipped (delta == 0) on a
-    // hit.
+    // Both tests pin `persistent_lookup` and the lookup-before-invoke in
+    // `run_compute_dispatch` through the delta on the respective
+    // `DISPATCH_COUNT_CP7_*` counter: the trampoline is skipped (delta == 0)
+    // on a hit and called (delta == 1) on a miss.
 
     /// (4) HIT: a persistent lookup short-circuits the trampoline.
     ///
@@ -972,13 +951,11 @@ mod tests {
     /// trampoline `counting_trampoline_cp7_hit` registered for
     /// `"solver::elastic_static"`.
     ///
-    /// Asserts (in GREEN state):
+    /// Asserts:
     /// (a) the counting trampoline was NOT invoked (delta == 0);
     /// (b) Ok((result, _)) with `result.max_von_mises ≈ 42.0`;
     /// (c) the output VC is `Freshness::Final`;
     /// (d) `engine.persistent_hit_count() == 1`.
-    ///
-    /// In RED state: the trampoline IS invoked (delta == 1), failing assert (a).
     #[test]
     fn persistent_lookup_hit_skips_trampoline() {
         use crate::persistent_cache::write_entry;
@@ -1025,8 +1002,6 @@ mod tests {
         // Take snapshot of dispatch counter BEFORE the call.
         let count_before = DISPATCH_COUNT_CP7_HIT.load(Ordering::SeqCst);
 
-        // RED: `persistent_lookup` does not exist yet — step-8 will add it.
-        // In RED state the trampoline IS called (count_before+1), making (a) fail.
         let result = engine
             .run_compute_dispatch(
                 &c_id,
@@ -1045,7 +1020,6 @@ mod tests {
         let count_after = DISPATCH_COUNT_CP7_HIT.load(Ordering::SeqCst);
 
         // (a) Trampoline must NOT have been invoked on a persistent hit.
-        //     This is the primary RED signal: fails when no lookup path exists.
         assert_eq!(
             count_after - count_before,
             0,
@@ -1097,12 +1071,7 @@ mod tests {
     /// (a) the counting trampoline WAS invoked (delta == 1);
     /// (b) `engine.persistent_miss_count() == 1`.
     ///
-    /// In RED state this test PASSES (the trampoline is always called),
-    /// meaning the RED→GREEN transition for the MISS test is: once step-8
-    /// wires the lookup, the MISS case must still call the trampoline (correct
-    /// fall-through) — so (a) and (b) hold in both RED and GREEN.
-    ///
-    /// The MISS test is included alongside the HIT test to pin the fall-through
+    /// A miss still calls the trampoline (correct fall-through). The MISS test is included alongside the HIT test to pin the fall-through
     /// behaviour and exercise `persistent_miss_count`.
     #[test]
     fn persistent_lookup_miss_invokes_trampoline_and_increments_miss_count() {
@@ -1173,8 +1142,6 @@ mod tests {
         );
 
         // (b) miss_count must increment.
-        //     In RED state: miss_count == 0 (no lookup path to increment it).
-        //     This is a SECONDARY RED signal for step-8.
         assert_eq!(
             engine.persistent_miss_count(),
             1,
@@ -1183,16 +1150,13 @@ mod tests {
         );
     }
 
-    // ── step-5 RED tests (task #3459) — buckling persistent-cache ────────────
+    // ── Task #3459: buckling persistent-cache ────────────────────────────────
     //
     // (a) allowlist: `is_persistable_target("solver::buckling")` must be `true`.
     // (b) HIT: seed a BucklingResultCache entry, dispatch with matching key on a
     //     fresh engine with a counting trampoline → trampoline NOT called (delta=0),
     //     hit_count==1, output eigenvalue matches seed.
     // (c) MISS: different key → trampoline WAS called (delta=1), miss_count==1.
-    //
-    // RED signal: (a) fails immediately (`is_persistable_target` returns `false`
-    // for "solver::buckling" until step-6 adds it to the `matches!` arm).
 
     /// Counting trampoline for buckling HIT test.
     /// Returns `Value::Int(-99)` so any eigenvalue assertion would also catch an
@@ -1268,8 +1232,6 @@ mod tests {
     }
 
     /// (a) Allowlist: `is_persistable_target("solver::buckling")` must be `true`.
-    ///
-    /// RED until step-6 adds `"solver::buckling"` to the `matches!` arm.
     #[test]
     fn buckling_is_persistable_target() {
         assert!(
@@ -1285,14 +1247,11 @@ mod tests {
     /// dispatches with the SAME `cache_key` on a fresh engine that has the
     /// counting trampoline registered for `"solver::buckling"`.
     ///
-    /// Asserts (GREEN state):
+    /// Asserts:
     /// (a) the counting trampoline was NOT invoked (delta == 0);
     /// (b) modes[0].eigenvalue ≈ 1.5 (seed value);
     /// (c) output VC is `Freshness::Final`;
     /// (d) `engine.persistent_hit_count() == 1`.
-    ///
-    /// RED signal: `is_persistable_target("solver::buckling")` is `false` → no
-    /// lookup attempted → trampoline IS called (delta==1), failing (a).
     #[test]
     fn persistent_lookup_hit_skips_buckling_trampoline() {
         use crate::persistent_cache::{BucklingResultCache, ENGINE_VERSION_HASH, write_entry};
@@ -1356,7 +1315,6 @@ mod tests {
         let count_after = DISPATCH_COUNT_CP9_BUCK_HIT.load(Ordering::SeqCst);
 
         // (a) Trampoline must NOT have been invoked on a persistent hit.
-        //     Primary RED signal: fails when no lookup path exists.
         assert_eq!(
             count_after - count_before,
             0,
@@ -1418,9 +1376,6 @@ mod tests {
     /// Asserts:
     /// (a) counting trampoline WAS invoked (delta == 1);
     /// (b) `engine.persistent_miss_count() == 1`.
-    ///
-    /// RED signal: `is_persistable_target("solver::buckling")` is `false` →
-    /// no lookup/miss increment → (b) fails (miss_count stays 0).
     #[test]
     fn persistent_lookup_miss_invokes_buckling_trampoline() {
         use crate::persistent_cache::{BucklingResultCache, ENGINE_VERSION_HASH, write_entry};
@@ -1490,7 +1445,6 @@ mod tests {
         );
 
         // (b) miss_count must increment exactly once.
-        //     RED signal: miss_count stays 0 when is_persistable_target is false.
         assert_eq!(
             engine.persistent_miss_count(),
             1,
@@ -1499,10 +1453,8 @@ mod tests {
         );
     }
 
-    /// (a) Allowlist: `is_persistable_target("shell-extract::extract")` must be `true`.
-    ///
-    /// RED until step-2 (task #4071) adds `"shell-extract::extract"` to the `matches!` arm in
-    /// `is_persistable_target`.
+    /// (a) Allowlist (task #4071): `is_persistable_target("shell-extract::extract")`
+    /// must be `true`.
     #[test]
     fn shell_extract_is_persistable_target() {
         assert!(

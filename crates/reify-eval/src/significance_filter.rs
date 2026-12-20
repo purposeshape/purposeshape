@@ -30,7 +30,7 @@
 //! [`FilterOutcome::Different`] — over-invalidate rather than under-invalidate.
 //! This includes mismatched sampling geometry on the `displacement` field:
 //! identical data values at physically different grid locations are always a
-//! material change (see [`reify_types::SampledField::grid_metadata_eq`]).
+//! material change (see [`reify_ir::SampledField::grid_metadata_eq`]).
 //!
 //! # NaN handling
 //!

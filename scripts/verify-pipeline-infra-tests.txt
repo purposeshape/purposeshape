@@ -56,9 +56,15 @@ scripts/flake-density-report.py    tests/infra/test_flake_density_report.sh
 tests/infra/test_flake_density_report.py    tests/infra/test_flake_density_report.sh
 # Task 10282: the helper-mint guard's assertions live in its .py; a .py-only diff selects the wrapper.
 tests/infra/test_no_shared_tmp_python_helpers.py    tests/infra/test_no_shared_tmp_python_helpers.sh
-# Task 11058: an edit to the store-validity coverage record or to its gate's .py selects the gate.
-tests/infra/test_eval_core_store_validity_record.py    tests/infra/test_eval_core_store_validity_record.sh
-.claude/skills/eval-core-store-validity/coverage.toml    tests/infra/test_eval_core_store_validity_record.sh
+# Tasks 11058, 11504: an edit to a skill's coverage record, to the record gate's .py, or to scripts/reify_verify/selection.py, whose `mapped_globs` the gate reads the map with, selects the gate.
+# A new skill's coverage.toml takes a row here: the gate's EveryRecordSelectsTheGate fails a record without one. GateInputsSelectTheGate fails the gate's inputs without one.
+tests/infra/test_skill_coverage_records.py    tests/infra/test_skill_coverage_records.sh
+scripts/reify_verify/selection.py    tests/infra/test_skill_coverage_records.sh
+.claude/skills/eval-core-store-validity/coverage.toml    tests/infra/test_skill_coverage_records.sh
+.claude/skills/eval-core-released-once/coverage.toml    tests/infra/test_skill_coverage_records.sh
+.claude/skills/eval-core-trial-truth/coverage.toml    tests/infra/test_skill_coverage_records.sh
+.claude/skills/eval-core-snapshot-function/coverage.toml    tests/infra/test_skill_coverage_records.sh
+.claude/skills/eval-core-no-extra-work/coverage.toml    tests/infra/test_skill_coverage_records.sh
 # Task 10333: the selective-infra leaf fixture builders; an edit selects every suite that imports them.
 tests/infra/selective_infra_leaf_fixture.py    tests/infra/test_verify_selective_infra_*.sh
 # Task 10333: the selective-infra member-exit record's assertions live in its .py.

@@ -115,45 +115,6 @@ fn decompose_transform(v: &Value) -> Option<DecomposedTransform> {
     Some(((rw, rx, ry, rz), t, dim))
 }
 
-/// Minimum acceptable squared norm for an input quaternion accepted by
-/// `normalize_quat_input` (= (1e-12)²; see that function's doc for rationale).
-const INPUT_QUAT_NORM_SQ_MIN: f64 = 1e-24;
-
-/// Normalize a quaternion tuple `(w, x, y, z)` to unit length using the shared
-/// `1e-24` squared-norm gate, returning `None` if the quaternion is too small or
-/// if its squared norm is non-finite.
-///
-/// The `1e-24` threshold (= `(1e-12)²`) is intentionally looser than `f64::EPSILON`
-/// (`~2.22e-16`): it accepts raw input quaternions whose norm is as small as `~1e-12`
-/// and normalises them, while still rejecting genuinely-zero or denormal-risking inputs.
-/// The previous `f64::EPSILON` gate rejected anything with norm < `~1.5e-8`, which was
-/// needlessly strict — dividing by a `1e-12` norm still yields finite, well-scaled unit
-/// components.
-///
-/// The `!norm_sq.is_finite()` check additionally rejects overflow inputs where
-/// `norm_sq = ±∞` (e.g. `Orientation { w: 1e200, … }` where `1e200² = ∞`). Without
-/// this check the subsequent `q / ∞ = 0.0` collapse would silently emit a zero
-/// quaternion, which is invalid. This is what makes `transform_log`,
-/// `transform_inverse`, and `transform_compose` symmetric on overflow input without
-/// requiring per-site defensive renormalizes.
-///
-/// `is_finite()` also rejects NaN (defensive): all current call sites pass through
-/// `decompose_transform`'s `quaternion_is_finite` check, so NaN cannot reach this
-/// helper in practice — but future callers that bypass `decompose_transform` are
-/// covered automatically.
-///
-/// Called by `transform_log`, `transform_inverse`, and `transform_compose` for
-/// input-side quaternion normalization, unifying three formerly near-identical blocks.
-fn normalize_quat_input(q: (f64, f64, f64, f64)) -> Option<(f64, f64, f64, f64)> {
-    let (w, x, y, z) = q;
-    let norm_sq = w * w + x * x + y * y + z * z;
-    if !norm_sq.is_finite() || norm_sq < INPUT_QUAT_NORM_SQ_MIN {
-        return None;
-    }
-    let norm = norm_sq.sqrt();
-    Some((w / norm, x / norm, y / norm, z / norm))
-}
-
 /// The one and only dimension admitted on the linear half of a twist — and,
 /// mirrored, on a `Transform`'s translation where it crosses the `transform_log`
 /// ↔ `transform_exp` seam.
@@ -276,7 +237,8 @@ fn make_dimensioned_component(dim: DimensionVector, value: f64) -> Value {
 /// Returns `Value::Undef` for any of the conditions that the named builtin returns Undef:
 /// - Either argument is not a `Value::Transform` with a finite `Orientation` and a LENGTH `Vector3`.
 /// - The translation dimensions of `a` and `b` differ.
-/// - Either quaternion has squared norm below the 1e-24 gate (see `normalize_quat_input`).
+/// - Either quaternion fails `vecmath::quat_normalize` (|q| at or below the direction
+///   degeneracy floor, or an overflowing |q|^2).
 pub(crate) fn compose_transforms(a: &Value, b: &Value) -> Value {
     let (r1_q, t1, t1_dim) = match decompose_transform(a) {
         Some(v) => v,
@@ -290,32 +252,20 @@ pub(crate) fn compose_transforms(a: &Value, b: &Value) -> Value {
         return Value::Undef;
     }
     // Normalize R1 and R2 symmetrically (matches operator-level semantics in reify-expr;
-    // 1e-24 gate — see normalize_quat_input).
-    let r1_n = match normalize_quat_input(r1_q) {
-        Some(q) => q,
-        None => return Value::Undef,
+    // the one rule — see vecmath::quat_normalize).
+    let Some(r1_n) = vecmath::quat_normalize(r1_q.into()) else {
+        return Value::Undef;
     };
-    let r2_n = match normalize_quat_input(r2_q) {
-        Some(q) => q,
-        None => return Value::Undef,
+    let Some(r2_n) = vecmath::quat_normalize(r2_q.into()) else {
+        return Value::Undef;
     };
     // R = R1 * R2 (Hamilton product). r1_n and r2_n are unit by construction;
     // quat_mul of unit quaternions is unit (modulo FP rounding).
-    let composed_r = quat_mul(r1_n, r2_n);
-    debug_assert!(quaternion_is_finite(
-        composed_r.0,
-        composed_r.1,
-        composed_r.2,
-        composed_r.3
-    ));
-    let r_val = Value::Orientation {
-        w: composed_r.0,
-        x: composed_r.1,
-        y: composed_r.2,
-        z: composed_r.3,
-    };
+    let [w, x, y, z] = quat_mul(r1_n, r2_n);
+    debug_assert!(quaternion_is_finite(w, x, y, z));
+    let r_val = Value::Orientation { w, x, y, z };
     // t = R1 * t2 + t1.
-    let (rt2x, rt2y, rt2z) = quat_rotate(r1_n, t2[0], t2[1], t2[2]);
+    let [rt2x, rt2y, rt2z] = quat_rotate(r1_n, t2);
     Value::Transform {
         rotation: Box::new(r_val),
         translation: Box::new(Value::Vector(vec![
@@ -349,32 +299,27 @@ pub(crate) fn transform_identity() -> Value {
 ///
 /// Returns `Value::Undef` exactly where the `"transform_inverse"` builtin does:
 /// `transform` fails [`classify_transform_operand`] (not a `Transform`, a malformed
-/// rotation, or a non-LENGTH translation — RULING #6089), or its quaternion fails the
-/// 1e-24 gate of `normalize_quat_input`. The output translation is LENGTH.
+/// rotation, or a non-LENGTH translation — RULING #6089), or its quaternion fails
+/// `vecmath::quat_normalize`. The output translation is LENGTH.
 pub(crate) fn transform_inverse(transform: &Value) -> Value {
     // A non-LENGTH translation is Undef here (RULING #6089) and explained
     // by `diagnose`; the output translation is therefore LENGTH too.
     let Ok((r_q, t)) = classify_transform_operand(transform) else {
         return Value::Undef;
     };
-    // Normalize R first (1e-24 gate — see normalize_quat_input).
-    let r_n = match normalize_quat_input(r_q) {
-        Some(q) => q,
-        None => return Value::Undef,
+    // Normalize R first (the one rule — see vecmath::quat_normalize).
+    let Some(r_n) = vecmath::quat_normalize(r_q.into()) else {
+        return Value::Undef;
     };
     // Inverse rotation = conjugate (for unit quaternion).
-    // r_n is guaranteed unit by normalize_quat_input; quat_conj of a
+    // r_n is guaranteed unit by vecmath::quat_normalize; quat_conj of a
     // unit quaternion is unit, so no renormalize is needed here.
     let r_inv = quat_conj(r_n);
-    debug_assert!(quaternion_is_finite(r_inv.0, r_inv.1, r_inv.2, r_inv.3));
-    let r_inv_val = Value::Orientation {
-        w: r_inv.0,
-        x: r_inv.1,
-        y: r_inv.2,
-        z: r_inv.3,
-    };
+    let [w, x, y, z] = r_inv;
+    debug_assert!(quaternion_is_finite(w, x, y, z));
+    let r_inv_val = Value::Orientation { w, x, y, z };
     // Inverse translation: t_inv = -R^-1 * t.
-    let (rtx, rty, rtz) = quat_rotate(r_inv, t[0], t[1], t[2]);
+    let [rtx, rty, rtz] = quat_rotate(r_inv, t);
     Value::Transform {
         rotation: Box::new(r_inv_val),
         translation: Box::new(Value::Vector(vec![
@@ -390,8 +335,8 @@ pub(crate) fn transform_inverse(transform: &Value) -> Value {
 ///
 /// Returns `Value::Undef` exactly where the `"transform_log"` builtin does:
 /// `transform` is not a well-formed `Transform`, its translation is not LENGTH
-/// ([`TWIST_LINEAR_DIM`], RULING #6126), its quaternion fails the 1e-24 gate of
-/// `normalize_quat_input`, or a component of the result is non-finite.
+/// ([`TWIST_LINEAR_DIM`], RULING #6126), its quaternion fails
+/// `vecmath::quat_normalize`, or a component of the result is non-finite.
 pub(crate) fn transform_log(transform: &Value) -> Value {
     let (r_q, t, t_dim) = match decompose_transform(transform) {
         Some(v) => v,
@@ -410,11 +355,9 @@ pub(crate) fn transform_log(transform: &Value) -> Value {
     }
     let (tx, ty, tz) = (t[0], t[1], t[2]);
     // Compute angular = orient_log(R): rotation vector ω.
-    let (rw, rx, ry, rz) = r_q;
-    // Normalize quaternion first (1e-24 gate — see normalize_quat_input).
-    let (nw, nx, ny, nz) = match normalize_quat_input((rw, rx, ry, rz)) {
-        Some(q) => q,
-        None => return Value::Undef,
+    // Normalize quaternion first (the one rule — see vecmath::quat_normalize).
+    let Some([nw, nx, ny, nz]) = vecmath::quat_normalize(r_q.into()) else {
+        return Value::Undef;
     };
     // Canonicalize quaternion sign: q and -q represent the same SO(3)
     // rotation. Flipping when nw < 0 ensures the small-angle Taylor
@@ -816,9 +759,10 @@ pub(crate) fn eval_geometry(name: &str, args: &[Value]) -> Option<Value> {
                 return Some(Value::Undef);
             };
             // Rotation-matrix columns = R applied to each basis vector.
-            let (c0x, c0y, c0z) = quat_rotate(q, 1.0, 0.0, 0.0);
-            let (c1x, c1y, c1z) = quat_rotate(q, 0.0, 1.0, 0.0);
-            let (c2x, c2y, c2z) = quat_rotate(q, 0.0, 0.0, 1.0);
+            let q = q.into();
+            let [c0x, c0y, c0z] = quat_rotate(q, [1.0, 0.0, 0.0]);
+            let [c1x, c1y, c1z] = quat_rotate(q, [0.0, 1.0, 0.0]);
+            let [c2x, c2y, c2z] = quat_rotate(q, [0.0, 0.0, 1.0]);
             // Store row-major: linear[row][col], where col_i is the i-th column.
             let linear = [[c0x, c1x, c2x], [c0y, c1y, c2y], [c0z, c1z, c2z]];
             Value::AffineMap {
@@ -857,8 +801,8 @@ pub(crate) fn eval_geometry(name: &str, args: &[Value]) -> Option<Value> {
                 None => return Some(Value::Undef),
             };
             // R = R_to * conj(R_from)
-            let r = quat_mul(q_to, quat_conj(q_from));
-            match normalize_quaternion(r.0, r.1, r.2, r.3) {
+            let [rw, rx, ry, rz] = quat_mul(q_to.into(), quat_conj(q_from.into()));
+            match normalize_quaternion(rw, rx, ry, rz) {
                 Some(rot_val) => {
                     // t = origin_to - R * origin_from
                     if f_dim != t_dim {
@@ -866,10 +810,10 @@ pub(crate) fn eval_geometry(name: &str, args: &[Value]) -> Option<Value> {
                     }
                     let dim = f_dim;
                     let r_norm = match &rot_val {
-                        Value::Orientation { w, x, y, z } => (*w, *x, *y, *z),
+                        Value::Orientation { w, x, y, z } => [*w, *x, *y, *z],
                         _ => unreachable!(),
                     };
-                    let (rfx, rfy, rfz) = quat_rotate(r_norm, fx, fy, fz);
+                    let [rfx, rfy, rfz] = quat_rotate(r_norm, [fx, fy, fz]);
                     let trans = Value::Vector(vec![
                         Value::Scalar {
                             si_value: tx - rfx,
@@ -1218,8 +1162,9 @@ pub(crate) fn eval_geometry(name: &str, args: &[Value]) -> Option<Value> {
                 Value::Orientation { w, x, y, z } => (*w, *x, *y, *z),
                 _ => return Some(Value::Undef),
             };
-            // Compute inverse basis: normalize (1e-24 gate) then conjugate.
-            let q_inv = match normalize_quat_input((bw, bx, by, bz)) {
+            // Compute inverse basis: normalize (the one rule — see
+            // vecmath::quat_normalize) then conjugate.
+            let q_inv = match vecmath::quat_normalize([bw, bx, by, bz]) {
                 Some(qn) => quat_conj(qn),
                 None => return Some(Value::Undef),
             };
@@ -1241,7 +1186,7 @@ pub(crate) fn eval_geometry(name: &str, args: &[Value]) -> Option<Value> {
                     }
                     // Translate then inverse-rotate.
                     let d = [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
-                    let (rx, ry, rz) = quat_rotate(q_inv, d[0], d[1], d[2]);
+                    let [rx, ry, rz] = quat_rotate(q_inv, d);
                     if !rx.is_finite() || !ry.is_finite() || !rz.is_finite() {
                         return Some(Value::Undef);
                     }
@@ -1257,7 +1202,7 @@ pub(crate) fn eval_geometry(name: &str, args: &[Value]) -> Option<Value> {
                         Some(d) => d,
                         None => return Some(Value::Undef),
                     };
-                    let (rx, ry, rz) = quat_rotate(q_inv, v[0], v[1], v[2]);
+                    let [rx, ry, rz] = quat_rotate(q_inv, v);
                     if !rx.is_finite() || !ry.is_finite() || !rz.is_finite() {
                         return Some(Value::Undef);
                     }
@@ -1498,15 +1443,6 @@ fn make_axis(args: &[Value], direction: [f64; 3]) -> Value {
 // `datum_constructor_result_type` family; `offset` is the arity-2 datum constructor
 // (the arity-3 `offset` is the γ relation, compiled, never eval'd here).
 
-/// 3-vector cross product.
-fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
 /// Mint a datum direction or normal for the constructors whose direction is
 /// fixed by the builtin (`make_plane`, `make_axis`). `None` for a degenerate or
 /// non-finite vector, which each caller maps to the family's `Value::Undef`. The datum
@@ -1605,9 +1541,12 @@ enum DatumFault {
         /// Names the operands, in the author's parameter names, whose
         /// arrangement leaves no direction (e.g. "a and b are coincident").
         cause: &'static str,
-        /// Why [`UnitVec3::from_vector`] refused the derived vector. Its
-        /// `Display` supplies the magnitude and floor wording, so no
-        /// degeneracy text is rendered here.
+        /// Why the derived direction was refused: [`UnitVec3::from_vector`]'s
+        /// floor for a single derived vector (`axis_through`'s `b - a`,
+        /// `midplane`'s `na + nb`), or [`UnitVec3::from_cross`]'s parallel
+        /// rule for a cross product (`plane_through`, `frame_at`). Its
+        /// `Display` supplies the wording, so no degeneracy text is rendered
+        /// here.
         fault: DirectionFault,
     },
 }
@@ -1705,10 +1644,23 @@ type FrameAxes = (UnitVec3, UnitVec3);
 /// or the `Degenerate` fault naming `cause` when it has none.
 ///
 /// Every classifier calls it AFTER its per-operand decode, so guard order
-/// blames a dimension before a degeneracy. [`UnitVec3::from_vector`] is the one
-/// degeneracy judgement: the floor every datum direction uses.
+/// blames a dimension before a degeneracy. It judges a SINGLE derived vector
+/// by [`UnitVec3::from_vector`]'s floor; a direction derived from a pair is
+/// [`derived_cross_direction`]'s, under `reify_core::vecmath::unit_cross`.
 fn derived_direction(v: [f64; 3], cause: &'static str) -> Result<UnitVec3, DatumFault> {
     UnitVec3::from_vector(v).map_err(|fault| DatumFault::Degenerate { cause, fault })
+}
+
+/// The unit direction of `a × b`, or the `Degenerate` fault naming `cause`
+/// when `a` and `b` are parallel by the one dimensionless rule
+/// ([`UnitVec3::from_cross`]). Called after every operand decodes, as
+/// [`derived_direction`] is.
+fn derived_cross_direction(
+    a: [f64; 3],
+    b: [f64; 3],
+    cause: &'static str,
+) -> Result<UnitVec3, DatumFault> {
+    UnitVec3::from_cross(a, b).map_err(|fault| DatumFault::Degenerate { cause, fault })
 }
 
 /// Decode `midplane(a, b)`'s two planes, or say why they cannot be decoded.
@@ -1752,10 +1704,10 @@ fn classify_axis_through_args(args: &[Value]) -> Result<UnitVec3, DatumFault> {
     )
 }
 
-/// Decode `plane_through(a, b, c)`'s three points and derive the plane normal
-/// `(b - a) × (c - a)`; collinear points are the `Degenerate` fault. See
-/// [`classify_midplane_args`] for the shared-classifier and guard-order
-/// rationale.
+/// Decode `plane_through(a, b, c)`'s three points and derive the plane normal,
+/// oriented as `(b - a) × (c - a)`; collinear points are the `Degenerate`
+/// fault. See [`classify_midplane_args`] for the shared-classifier and
+/// guard-order rationale.
 fn classify_plane_through_args(args: &[Value]) -> Result<UnitVec3, DatumFault> {
     if args.len() != 3 {
         return Err(DatumFault::Shape);
@@ -1763,9 +1715,30 @@ fn classify_plane_through_args(args: &[Value]) -> Result<UnitVec3, DatumFault> {
     let a = classify_datum_point("a", &args[0])?;
     let b = classify_datum_point("b", &args[1])?;
     let c = classify_datum_point("c", &args[2])?;
-    let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-    derived_direction(cross3(u, v), "a, b and c are collinear")
+    let (u, v) = smallest_angle_edges(a, b, c);
+    derived_cross_direction(u, v, "a, b and c are collinear")
+}
+
+/// The two edges of triangle `a b c` that meet at its smallest angle (the
+/// vertex opposite its shortest edge), in cyclic order. Every cyclic pair
+/// has the cross product `(b - a) × (c - a)`, so the normal's orientation is
+/// unchanged.
+///
+/// The smallest angle has the smallest sine of the three, so the parallel
+/// rule judges the point set rather than the argument order: a cyclic
+/// permutation gets the same verdict, and a needle (two near-coincident
+/// points) is refused, because its normal is set by their tiny offset.
+fn smallest_angle_edges(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    let opposite_a = vecmath::norm3(vecmath::sub3(c, b));
+    let opposite_b = vecmath::norm3(vecmath::sub3(a, c));
+    let opposite_c = vecmath::norm3(vecmath::sub3(b, a));
+    if opposite_a <= opposite_b && opposite_a <= opposite_c {
+        (vecmath::sub3(b, a), vecmath::sub3(c, a))
+    } else if opposite_b <= opposite_c {
+        (vecmath::sub3(c, b), vecmath::sub3(a, b))
+    } else {
+        (vecmath::sub3(a, c), vecmath::sub3(b, c))
+    }
 }
 
 /// Decode the arity-2 `offset(p, delta)`. See [`classify_midplane_args`] for the
@@ -1804,7 +1777,7 @@ fn classify_frame_at_args(args: &[Value]) -> Result<FrameAxes, DatumFault> {
     classify_datum_point("o", &args[0])?;
     let x = decode_direction(&args[1]).map_err(|_| DatumFault::Shape)?;
     let z = decode_direction(&args[2]).map_err(|_| DatumFault::Shape)?;
-    let y = derived_direction(cross3(z.components(), x.components()), "x is parallel to z")?;
+    let y = derived_cross_direction(z.components(), x.components(), "x is parallel to z")?;
     Ok((y, z))
 }
 
@@ -1996,7 +1969,7 @@ fn eval_frame_at(args: &[Value]) -> Value {
         return Value::Undef;
     };
     let (y_hat, z_hat) = (y_hat.components(), z_hat.components());
-    let x_hat = cross3(y_hat, z_hat);
+    let x_hat = vecmath::cross3(y_hat, z_hat);
     let Some(basis) = crate::orientation::orientation_from_basis(x_hat, y_hat, z_hat) else {
         return Value::Undef;
     };
@@ -2006,8 +1979,10 @@ fn eval_frame_at(args: &[Value]) -> Value {
     }
 }
 
-// Quaternion helpers used by frame_to_frame — re-imported from orientation module.
-use crate::orientation::{normalize_quaternion, quat_conj, quat_mul, quat_rotate};
+// Quaternion helpers used by frame_to_frame and the transform family: the shared
+// [w, x, y, z] arithmetic from reify_core::vecmath, and orientation's Value adapter.
+use crate::orientation::normalize_quaternion;
+use reify_core::vecmath::{self, quat_conj, quat_mul, quat_rotate};
 
 // The `E_RotationVectorDimension` message is built by ONE shared constructor (#6080) so
 // this module's `transform_exp` angular arm and `orientation::diagnose`'s `orient_exp`
@@ -5371,10 +5346,10 @@ mod tests {
         let q1_t = (0.5, 0.5, 0.5, 0.5);
         let q2_t = (0.5, -0.5, 0.5, 0.5);
         // q1 already has norm 1 → no-op.
-        let (rw, rx, ry, rz) = super::quat_mul(q1_t, q2_t);
+        let [rw, rx, ry, rz] = reify_core::vecmath::quat_mul(q1_t.into(), q2_t.into());
         let norm = (rw * rw + rx * rx + ry * ry + rz * rz).sqrt();
         let (rw, rx, ry, rz) = (rw / norm, rx / norm, ry / norm, rz / norm);
-        let (rt2x, rt2y, rt2z) = super::quat_rotate(q1_t, 4.0, 5.0, 6.0);
+        let [rt2x, rt2y, rt2z] = reify_core::vecmath::quat_rotate(q1_t.into(), [4.0, 5.0, 6.0]);
         match composed {
             Value::Transform {
                 rotation,
@@ -5453,7 +5428,7 @@ mod tests {
     ///
     /// Overflow trace:
     /// - `decompose_transform` accepts: every component (1e200, 0, 0, 0) is finite.
-    /// - `normalize_quat_input`: `norm_sq = 1e200² = ∞`. The gate `!norm_sq.is_finite()`
+    /// - `vecmath::quat_normalize`: `norm_sq = 1e200² = ∞`. The gate `!norm_sq.is_finite()`
     ///   fires for the first operand, returning `None`.
     /// - `transform_compose` returns `Undef` immediately, before `quat_mul` is called.
     #[test]
@@ -5473,7 +5448,7 @@ mod tests {
 
     /// Same overflow corner as above but with a non-zero translation `(1.0, 2.0, 3.0)`.
     ///
-    /// Confirms the rotation gate in `normalize_quat_input` (not coincidental zero
+    /// Confirms the rotation gate in `vecmath::quat_normalize` (not coincidental zero
     /// translation) is what produces Undef. The gate fires before `quat_mul` ever
     /// sees the quaternion, so translation magnitude is irrelevant.
     #[test]
@@ -5640,7 +5615,7 @@ mod tests {
     ///
     /// Overflow trace:
     /// - `decompose_transform` accepts: every component (1e200, 0, 0, 0) is finite.
-    /// - `normalize_quat_input`: `norm_sq = 1e200² = ∞`. The gate `!norm_sq.is_finite()`
+    /// - `vecmath::quat_normalize`: `norm_sq = 1e200² = ∞`. The gate `!norm_sq.is_finite()`
     ///   fires, returning `None`.
     /// - `transform_inverse` returns `Undef` immediately, before `quat_conj` is called.
     #[test]
@@ -5660,7 +5635,7 @@ mod tests {
 
     /// Same overflow corner as above but with a non-zero translation `(1.0, 2.0, 3.0)`.
     ///
-    /// Confirms the rotation gate in `normalize_quat_input` (not coincidental zero
+    /// Confirms the rotation gate in `vecmath::quat_normalize` (not coincidental zero
     /// translation) is what produces Undef. The gate fires before `quat_rotate` ever
     /// sees the quaternion, so translation magnitude is irrelevant.
     #[test]
@@ -5944,13 +5919,13 @@ mod tests {
     ///
     /// Overflow trace (pre-fix):
     /// - `decompose_transform` accepts: every component (1e200, 0, 0, 0) is finite.
-    /// - `normalize_quat_input`: `norm_sq = 1e200² = ∞`, which is NOT `< 1e-24`, so the gate
-    ///   accepts and returns `(1e200/∞, 0/∞, 0/∞, 0/∞) = (0, 0, 0, 0)`.
+    /// - the quaternion normaliser: `norm_sq = 1e200² = ∞`, which is NOT `< 1e-24`, so the
+    ///   gate accepts and returns `(1e200/∞, 0/∞, 0/∞, 0/∞) = (0, 0, 0, 0)`.
     /// - `v_norm = 0 < EPS=1e-12` → Taylor branch → `(wx,wy,wz) = (0,0,0)`, finite.
     /// - `theta = 0` → small-angle alpha branch → `lx,ly,lz = tx,ty,tz`, finite.
     /// - Emits `Map { angular=[0,0,0], linear=t }` — a non-Undef result (BUG).
     ///
-    /// After fix: `normalize_quat_input` additionally rejects non-finite `norm_sq` via
+    /// After fix: `vecmath::quat_normalize` additionally rejects non-finite `norm_sq` via
     /// `!norm_sq.is_finite()`, so the helper returns `None` and `transform_log` returns Undef.
     #[test]
     fn transform_log_overflow_quaternion_returns_undef() {
@@ -5971,7 +5946,7 @@ mod tests {
     ///
     /// With zero translation the zero-norm rotation cannot independently produce
     /// non-finite output via the linear part. This sibling test confirms that the
-    /// rotation-side gate in `normalize_quat_input` short-circuits before any linear
+    /// rotation-side gate in `vecmath::quat_normalize` short-circuits before any linear
     /// computation sees the collapsed `(0,0,0,0)` rotation — it is the rotation gate
     /// that produces Undef, not coincidental zero translation.
     #[test]
