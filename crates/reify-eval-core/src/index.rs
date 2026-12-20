@@ -19,6 +19,7 @@ use crate::declared_children::{ChildDeclarations, RunDeclarers};
 use crate::dependence::Dependence;
 use crate::fingerprint::{Canon, Described, Fingerprinted, Serial};
 use crate::input::{Input, InputKey};
+use crate::key::Key;
 use crate::limits::Limits;
 use crate::outcome::{Erased, Outcome};
 use crate::path::Path;
@@ -143,6 +144,14 @@ pub(crate) struct Entry {
     /// a lookup found it, and no for an answer no body produced or one
     /// taken from the state its view was opened in, as with `claim`.
     pub asked_last_time: bool,
+    /// The key of the stored result it answers with: where the store
+    /// keeps its run's result, as the store reports it, or where a lookup
+    /// found the result. None for an answer no body produced, for a run
+    /// filed nowhere (contract 6), for one whose result the store returned
+    /// unfiled, and for one the children setting turned into a failure.
+    /// While an entry of an open index has it, the failure or absent
+    /// outcome stored there is kept from a trim (contract 5.5).
+    pub stored_at: Option<Key>,
 }
 
 impl Entry {
@@ -165,6 +174,7 @@ impl Entry {
             claim: None,
             kept: None,
             asked_last_time: false,
+            stored_at: None,
         }
     }
 
@@ -1351,17 +1361,19 @@ impl Indexes {
         self.last.clear();
     }
 
-    /// The content of each failure and absent outcome an entry of an open
-    /// index answers with, confirmed or not: what keeps such a result in
-    /// the store (contract 5.5).
-    pub fn failure_and_absent_contents(&self) -> impl Iterator<Item = Content> + '_ {
+    /// The key of each stored failure and absent outcome an entry of an
+    /// open index, confirmed or not, was answered from (`Entry::stored_at`):
+    /// what keeps such a result in the store (contract 5.5). An entry that
+    /// answers with an equal failure, or absent, from elsewhere, or that
+    /// no body produced, keeps nothing.
+    pub fn failure_and_absent_keys(&self) -> impl Iterator<Item = Key> + '_ {
         let entries = self
             .by_state
             .values()
             .flat_map(|index| index.entries.values());
         entries
             .filter(|entry| !matches!(entry.outcome, Outcome::Value(_)))
-            .map(|entry| entry.content)
+            .filter_map(|entry| entry.stored_at)
     }
 }
 
@@ -1436,6 +1448,7 @@ impl Fingerprinted for Entry {
             claim,
             kept,
             asked_last_time,
+            stored_at,
         } = self;
         canon.quiet(kept.is_none())?;
         canon.item(declaration)?;
@@ -1448,7 +1461,7 @@ impl Fingerprinted for Entry {
         canon.item(run_declarers)?;
         canon.item(claim)?;
         canon.flag(*asked_last_time);
-        Ok(())
+        canon.item(stored_at)
     }
 }
 
