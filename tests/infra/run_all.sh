@@ -1783,9 +1783,9 @@ _ra_skip_engine() {
 
     for _name in "${!_skip_set[@]}"; do _RA_SKIP_SKIPPED["$_name"]=1; done
 
-    # Executed mapped members (mapped AND not skipped) — their green_sha
-    # advances in the post-run ledger write (_ra_skip_state_write, step-12)
-    # after an all-pass run. A skipped mapped member keeps its prior entry.
+    # Executed mapped members (mapped AND not skipped) — the green_sha of each
+    # one that passes advances in the post-run ledger write
+    # (_ra_skip_state_write). A skipped mapped member keeps its prior entry.
     for _name in "${!_RA_SKIP_MAPPED[@]}"; do
         [ "${_skip_set[$_name]:-0}" = "1" ] || _RA_SKIP_EXEC_MAPPED+=("$_name")
     done
@@ -1800,22 +1800,30 @@ _ra_skip_engine() {
     return 0
 }
 
-# _ra_skip_state_write <failures> — post-run ledger advance (task 5273,
-# step-12). Called once from the exit path, and writes ONLY when the engine was
-# ACTIVE and every executed member passed (<failures> is 0) — green shas
-# advance only on all-pass.
-# Executed mapped members (_RA_SKIP_EXEC_MAPPED) record green_sha=HEAD + a
-# refreshed timestamp + merges_at_last_exec=the bumped global counter; every
-# other prior ledger entry (skipped members, members not discovered this run)
-# is preserved verbatim; the global counter bumps by one. Crash-safe rewrite:
-# a temp file renamed into place under the flaky-ledger flock idiom (a `.lock`
-# sibling). Fail-open — any error (unwritable path, missing flock/git) leaves
-# the run's exit code untouched; this is an optimization side effect, never a
-# gate. Under the storm-escape path _RA_SKIP_EXEC_MAPPED is empty, so a missing
-# ledger self-heals to a valid empty ledger (skipping resumes on a later run).
+# _ra_skip_state_write [failed-name...] — post-run ledger write (task 5273
+# step-12; per member since task 12224). Called once from the exit path with
+# the run's failed member names, and writes after EVERY run on which the
+# engine was ACTIVE, pass or fail:
+#   - each executed mapped member (_RA_SKIP_EXEC_MAPPED) not among the failed
+#     names records green_sha=HEAD + a refreshed timestamp +
+#     merges_at_last_exec=the bumped global counter (a pass on the serial
+#     retry is a pass, as the gate counts it);
+#   - each failed member loses its prior row, so its next run is
+#     RUN (no-baseline): a member whose last execution failed is never
+#     content-skipped;
+#   - every other prior entry (skipped members, members not discovered this
+#     run) is preserved verbatim;
+#   - the global counter bumps by one.
+# A member's pass on tree HEAD is evidence about its own closure whatever
+# another member did, so one red member never freezes the others' greens.
+# Crash-safe rewrite: a temp file renamed into place under the flaky-ledger
+# flock idiom (a `.lock` sibling). Fail-open — any error (unwritable path,
+# missing flock/git) leaves the run's exit code untouched; this is an
+# optimization side effect, never a gate. Under the storm-escape and
+# closure-computer-failure paths _RA_SKIP_EXEC_MAPPED is empty, so a missing
+# ledger self-heals to a valid one whatever the run's outcome.
 _ra_skip_state_write() {
     [ "$_RA_SKIP_ACTIVE" = "1" ] || return 0
-    [ "$1" -eq 0 ] || return 0
     command -v flock >/dev/null 2>&1 || return 0
     local _state="$_RA_SKIP_STATE"
     [ -n "$_state" ] || return 0
@@ -1826,18 +1834,24 @@ _ra_skip_state_write() {
     _now="${EPOCHSECONDS:-$(date +%s)}"
     _new_global=$(( _RA_SKIP_GLOBAL_MERGES + 1 ))
 
-    # Compose the new ledger body: executed mapped members advanced to HEAD,
-    # then every prior entry not already advanced preserved verbatim.
-    declare -A _written=()
+    # Compose the new ledger body: passing executed mapped members advanced
+    # to HEAD, then every prior entry not already written preserved verbatim;
+    # a failed member is written nowhere.
+    declare -A _written=() _failed=()
     local _m _body=""
+    for _m in "$@"; do
+        [ -z "$_m" ] || _failed["$_m"]=1
+    done
     for _m in "${_RA_SKIP_EXEC_MAPPED[@]+${_RA_SKIP_EXEC_MAPPED[@]}}"; do
         [ "${_written[$_m]:-0}" = "1" ] && continue
         _written["$_m"]=1
+        [ "${_failed[$_m]:-0}" = "1" ] && continue
         _body+="$_m $_head $_now $_new_global"$'\n'
     done
     for _m in "${_RA_STATE_NAMES[@]+${_RA_STATE_NAMES[@]}}"; do
         [ "${_written[$_m]:-0}" = "1" ] && continue
         _written["$_m"]=1
+        [ "${_failed[$_m]:-0}" = "1" ] && continue
         _body+="$_m ${_RA_STATE_GREEN[$_m]} ${_RA_STATE_AT[$_m]} ${_RA_STATE_MERGES[$_m]}"$'\n'
     done
 
@@ -2690,9 +2704,10 @@ if [ "${#flaky_names[@]}" -gt 0 ]; then
 fi
 _ra_emit_run_finish false "$failures" "${failed_names[@]+"${failed_names[@]}"}"
 
-# Post-run content-skip ledger advance (task 5273, step-12): green shas advance
-# only on an all-pass ACTIVE run; a no-op for every inert/failed run.
-_ra_skip_state_write "$failures"
+# Post-run content-skip ledger write (task 5273 step-12, per member since task
+# 12224): after every ACTIVE run, pass or fail, passing executed mapped members
+# advance to HEAD and failed members are dropped; a no-op for an inert run.
+_ra_skip_state_write "${failed_names[@]+"${failed_names[@]}"}"
 
 if [ "$failures" -eq 0 ]; then
     exit 0
