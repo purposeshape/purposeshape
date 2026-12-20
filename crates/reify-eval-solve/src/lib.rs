@@ -20,6 +20,7 @@ mod core_seam;
 mod decision;
 pub mod kind_ids;
 mod planning;
+mod reference_candidates;
 mod report;
 mod solve;
 mod unbuilt_kinds;
