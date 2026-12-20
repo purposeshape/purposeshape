@@ -430,3 +430,193 @@ structure def B { let x = A() }
 ";
     assert_eq!(schedule_labels(source), ["entity A", "entity B"]);
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Reads through an ambient default
+// ─────────────────────────────────────────────────────────────────────────────
+
+// (22)
+#[test]
+fn a_file_default_constructing_a_later_structure_is_read_by_every_entity() {
+    let control = "\
+structure def A { param x : Length = 1mm }
+structure def Later { param off : Length = 3mm }
+";
+    assert_eq!(
+        schedule_labels(control),
+        ["entity A", "entity Later"],
+        "control: without the default, A reads nothing and keeps source order",
+    );
+
+    let source = "\
+structure def A { param x : Length = 1mm }
+default Foo = Later()
+structure def Later { param off : Length = 3mm }
+";
+    assert_eq!(
+        schedule_labels(source),
+        ["entity Later", "entity A", "decl"],
+        "an injected file default compiles at A's scope, so A reads `Later`",
+    );
+}
+
+// (23)
+#[test]
+fn a_purpose_default_constructing_a_later_structure_is_read_by_its_nested_structure() {
+    let purpose = |default: &str| {
+        format!(
+            "\
+purpose Explore() {{
+{default}    structure def Inner {{ param off : Length = 3mm }}
+}}
+structure def Later {{ param q : Length = 1mm }}
+"
+        )
+    };
+    assert_eq!(
+        schedule_labels(&purpose("")),
+        ["entity Inner", "entity Later"],
+        "control: without the default, Inner reads nothing and keeps source order",
+    );
+    assert_eq!(
+        schedule_labels(&purpose("    default Foo = Later()\n")),
+        ["entity Later", "entity Inner"],
+        "the purpose's default compiles at Inner's scope, so Inner reads `Later`",
+    );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The reads `name_uses` hands the schedule. `crate::name_uses` has no test
+// module of its own for these three entry points, so they are pinned here,
+// beside their one consumer: each yields a name written in a type position, a
+// callee position and, for a default, its right-hand side.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Whether `names` holds every one of `expected`.
+fn assert_names_written(names: &[String], expected: &[&str], what: &str) {
+    for name in expected {
+        assert!(
+            names.iter().any(|n| n == name),
+            "{what}: expected `{name}` among the names written; got {names:?}",
+        );
+    }
+}
+
+// (24)
+#[test]
+fn names_written_by_a_declaration_cover_type_and_callee_positions() {
+    let parsed = parse("fn f(x : TyIn) -> TyOut { callee(x) }\n");
+    let names = crate::name_uses::names_written_by(&parsed.declarations[0]);
+    assert_names_written(&names, &["TyIn", "TyOut", "callee"], "a fn declaration");
+}
+
+// (25)
+#[test]
+fn names_written_by_a_purpose_nested_structure_and_default() {
+    let parsed = parse(
+        "\
+purpose Explore() {
+    default TyDef = DefaultCtor()
+    structure def Inner {
+        param p : TyParam = 1mm
+        let v = made()
+    }
+}
+",
+    );
+    let Declaration::Purpose(purpose) = &parsed.declarations[0] else {
+        panic!("fixture declares one purpose");
+    };
+    assert_names_written(
+        &crate::name_uses::names_written_by_structure(&purpose.structures[0]),
+        &["TyParam", "made"],
+        "a purpose-nested structure",
+    );
+    assert_names_written(
+        &crate::name_uses::names_written_by_default(&purpose.defaults[0]),
+        &["TyDef", "DefaultCtor"],
+        "a purpose's default",
+    );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Fixture premises other suites rely on
+// ─────────────────────────────────────────────────────────────────────────────
+
+// (26)
+/// `harness_auto_binding/auto_sub_override_tests.rs`'s parent-before-child
+/// fixtures reach the deferred post-pass `phase_sub_override_autos` only
+/// because `Bearing`'s `Option<A>` param reads `A` back, so the pair is a read
+/// cycle that keeps source order and `A` compiles with `b` forward-declared.
+#[test]
+fn a_type_argument_reading_the_subber_back_keeps_a_forward_sub_forward() {
+    let source = "\
+structure A { sub b : Bearing { bore = auto } }
+structure Bearing {
+    param bore : Length = 10mm
+    param owner : Option<A> = none
+}
+";
+    assert_eq!(schedule_labels(source), ["entity A", "entity Bearing"]);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The fn-slot residual, measured (see the module doc's residual bullet)
+//
+// A slot emits every entry of the compile order up to its own entity, and the
+// order takes the lowest-ranked READY entity first. So an entity between a
+// forward subber and that subber's later target is emitted at the subber's
+// slot even when neither of them reads it, ahead of every fn declared after
+// that slot. These pins hold the reach of that residual where it is today, so
+// it cannot widen unobserved.
+// ─────────────────────────────────────────────────────────────────────────────
+
+// (27)
+/// `S` calls `solve`, whose `o` default constructs `Opts`, and reads neither
+/// `Fwd` nor `Later`. Compiled at `Fwd`'s slot, ahead of `fn solve`, `S` sees
+/// `solve`'s signature stub, so `solve(2.0)` draws `FnDefaultNotYetAvailable`;
+/// a source-order compile shows `S` the compiled `solve`.
+#[test]
+fn an_unrelated_entity_emitted_at_a_forward_subbers_slot_precedes_a_fn_declared_above_it() {
+    let source = "\
+structure def Fwd { sub k = Later() }
+structure def Opts { param t : Real = 1.0 }
+fn solve(x : Real, o : Opts = Opts()) -> Real { x * o.t }
+structure def S { let v = solve(2.0) }
+structure def Later { param off : Length = 3mm }
+";
+    assert_eq!(
+        schedule_labels(source),
+        [
+            "entity Opts",
+            "entity S",
+            "entity Later",
+            "entity Fwd",
+            "fn solve"
+        ],
+    );
+}
+
+// (28)
+/// `Mid`, declared below `fn mk`, is emitted at `Fwd`'s slot, so its template
+/// exists when `mk`'s body compiles: `Mid()` in `mk` lowers as a constructor
+/// instead of drawing `StructureDeclaredAfterFunction`, as it does when no
+/// forward sub sits above the fn.
+#[test]
+fn an_entity_emitted_at_a_forward_subbers_slot_precedes_a_fn_declared_above_it() {
+    let without_forward_sub = "\
+fn mk() -> Mid { Mid() }
+structure def Mid { param t : Real = 1.0 }
+structure def Later { param off : Length = 3mm }
+";
+    assert_eq!(
+        schedule_labels(without_forward_sub),
+        ["fn mk", "entity Mid", "entity Later"],
+    );
+
+    let source = format!("structure def Fwd {{ sub k = Later() }}\n{without_forward_sub}");
+    assert_eq!(
+        schedule_labels(&source),
+        ["entity Mid", "entity Later", "entity Fwd", "fn mk"],
+    );
+}
