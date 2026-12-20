@@ -9,11 +9,9 @@
 //! The module imports nothing from `crate::entity`: `entity.rs` and
 //! `compile_builder/auto_type_param_phase.rs` import downward from it.
 
-use std::collections::HashSet;
-
 use reify_core::{Diagnostic, DiagnosticLabel, SourceSpan, Type};
 
-use crate::type_resolution::resolve_type_name;
+use crate::type_resolution::{ResolutionCtx, resolve_type_expr};
 
 /// Reserved prefix used to mint the synthetic `Type::TypeParam` placeholder
 /// for an `auto:` / `auto(free):` type-argument slot (see
@@ -54,24 +52,32 @@ pub(crate) struct LoweredSubTypeArgs {
 
 /// Lower one written (non-`auto:`) type argument to a [`Type`].
 ///
-/// A `Named` argument resolves as a builtin type name; failing that, it is a
-/// `Type::TypeParam` when it names one of `type_param_names`, and otherwise a
-/// `Type::StructureRef`. Any other kind is a dimensional expression, which a
-/// type-argument position does not admit: it is reported and lowers to
-/// `Type::Error`, preserving positional alignment for the bound checks.
+/// A `Named` argument resolves through the one type-expression resolver,
+/// [`resolve_type_expr`], over `rctx`: builtins, the type params in scope,
+/// user and parametric aliases, parameterized builtins (`List<Length>`) and
+/// applied structures (`Wrap<Widget>`, arity-bound by the resolver) all lower
+/// in full, nested arguments included. When the resolver cannot resolve it:
+/// - if it reported why, the argument lowers to `Type::Error`, so the bound
+///   checks raise no second, misleading error about a structure that does not
+///   exist (`Beam<Rate<Bogus>>` must not become a structure `Rate`);
+/// - otherwise it lowers to `Type::StructureRef(name)`, the legacy shape for an
+///   unknown bare name, which the later passes diagnose.
+///
+/// Any other kind is a dimensional expression, which a type-argument position
+/// does not admit: it is reported and lowers to `Type::Error`, preserving
+/// positional alignment for the bound checks.
 pub(crate) fn lower_written_type_arg(
     ta: &reify_ast::TypeExpr,
-    type_param_names: &HashSet<String>,
+    rctx: &ResolutionCtx<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Type {
     if let reify_ast::TypeExprKind::Named { name, .. } = &ta.kind {
-        resolve_type_name(name).unwrap_or_else(|| {
-            if type_param_names.contains(name) {
-                Type::TypeParam(name.clone())
-            } else {
-                Type::StructureRef(name.clone())
-            }
-        })
+        let reported_before = diagnostics.len();
+        match resolve_type_expr(ta, rctx, diagnostics) {
+            Some(ty) => ty,
+            None if diagnostics.len() > reported_before => Type::Error,
+            None => Type::StructureRef(name.clone()),
+        }
     } else {
         diagnostics.push(
             Diagnostic::error(format!(
@@ -100,7 +106,7 @@ pub(crate) fn lower_written_type_arg(
 /// clauses (each sub site queues its own `AutoResolutionRequest`).
 pub(crate) fn lower_sub_type_args(
     type_args: &[reify_ast::TypeExpr],
-    type_param_names: &HashSet<String>,
+    rctx: &ResolutionCtx<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> LoweredSubTypeArgs {
     let mut auto_clauses: Vec<AutoClause> = Vec::new();
@@ -117,7 +123,7 @@ pub(crate) fn lower_sub_type_args(
                 });
                 Type::TypeParam(format!("{AUTO_TYPE_PARAM_PLACEHOLDER_PREFIX}{bound}"))
             }
-            _ => lower_written_type_arg(ta, type_param_names, diagnostics),
+            _ => lower_written_type_arg(ta, rctx, diagnostics),
         })
         .collect();
     LoweredSubTypeArgs {

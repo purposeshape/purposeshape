@@ -33,8 +33,9 @@
 //!      and therefore synthesis, is now the norm rather than the exception
 //!      for mixed use-sites. The residual skip-synthesis path is reached for
 //!      a genuinely unbound `auto:` param (shapes A/B) or an explicit
-//!      type-arg (or declared default) that is not a `Type::StructureRef`
-//!      naming a known template and so cannot be seeded; either way the
+//!      type-arg (or declared default) that is neither a `Type::StructureRef`
+//!      naming a known template nor a `Type::Applied` headed by one, and so
+//!      cannot be seeded; either way the
 //!      use-site is left pointing at the generic template. Shapes A/B stay
 //!      silent here — they already carry the resolver's own `NoCandidate` /
 //!      `Ambiguous` error — while the un-seedable residual is diagnosed with
@@ -59,13 +60,13 @@ use crate::auto_type_param::{
 };
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::traits_phase::build_trait_registry;
-use crate::use_site_type_args::AutoClause;
 use crate::name_env;
 use crate::template_substitution::substituted_template;
 use crate::types::{
     AutoTypeSubstitution, CompiledModule, SubComponentDecl, TopologyTemplate, ValueCellKind,
     mangle_monomorph_name, monomorph_name_would_collide,
 };
+use crate::use_site_type_args::AutoClause;
 
 /// A compile-time [`ConstraintChecker`] that returns
 /// [`Satisfaction::Indeterminate`] for every input constraint.
@@ -119,11 +120,12 @@ enum TypeArgSource {
 }
 
 /// A non-`auto:` position whose effective type-argument names a known template,
-/// so it already binds its type parameter.
+/// so it already binds its type parameter. `arg` is that whole type-argument:
+/// a `Type::StructureRef`, or a `Type::Applied` headed by the template.
 struct SeededTypeArg<'a> {
     position: usize,
     param: &'a str,
-    template: &'a str,
+    arg: &'a Type,
 }
 
 /// A non-`auto:` position whose effective type-argument could not seed `sigma`.
@@ -159,8 +161,8 @@ struct NonAutoTypeArgs<'a> {
 /// effective type-argument is the one written at the use-site, else the
 /// parameter's declared default, as `check_type_param_bounds` reads it (shape
 /// D, #6854). One that is a `Type::StructureRef` naming a template in
-/// `template_registry` is already resolved and so `seeded`; anything else is
-/// `unseeded`. A position with neither argument nor default is left to the
+/// `template_registry`, or a `Type::Applied` whose head names one, is already
+/// resolved and so `seeded`; anything else is `unseeded`. A position with neither argument nor default is left to the
 /// bound-check pass. The boundary is pinned by the seeding tests in
 /// `tests/harness_auto_binding/auto_type_param_monomorphize_tests.rs`.
 fn classify_non_auto_type_args<'a>(
@@ -187,13 +189,13 @@ fn classify_non_auto_type_args<'a>(
                     .map(|arg| (TypeArgSource::DeclaredDefault, arg))
             });
         match effective_arg {
-            Some((_, Type::StructureRef(name)))
+            Some((_, arg @ (Type::StructureRef(name) | Type::Applied { name, .. })))
                 if template_registry.contains_key(name.as_str()) =>
             {
                 classified.seeded.push(SeededTypeArg {
                     position,
                     param: tp.name.as_str(),
-                    template: name.as_str(),
+                    arg,
                 });
             }
             Some((source, arg)) => classified.unseeded.push(UnseededTypeArg {
@@ -377,7 +379,11 @@ pub(crate) fn phase_auto_type_param_resolution(
             // an explicit or defaulted one never enters `outcome.substitution`.
             // Seed `sigma` with those already-resolved positions before measuring
             // coverage, or a mixed use-site like `Widget<SealA, auto: Gasket>()`
-            // would read as partial (#6854).
+            // would read as partial (#6854). A seed binds its param to the whole
+            // type-argument, nested arguments included, and its mangle candidate
+            // is that type's display: `SealA` for a structure, `Box<SealA>` for
+            // an applied one, so `Box<SealA>` and `Box<SealB>` get distinct
+            // monomorphs.
             let sub: Option<&SubComponentDecl> = template_registry
                 .get(req.owner_structure.as_str())
                 .and_then(|owner| owner.sub_components.get(req.sub_index));
@@ -387,11 +393,8 @@ pub(crate) fn phase_auto_type_param_resolution(
                 })
                 .unwrap_or_default();
             for seed in &non_auto.seeded {
-                sigma.insert(
-                    seed.param.to_owned(),
-                    Type::StructureRef(seed.template.to_owned()),
-                );
-                candidates_by_position.push((seed.position, seed.template.to_owned()));
+                sigma.insert(seed.param.to_owned(), seed.arg.clone());
+                candidates_by_position.push((seed.position, seed.arg.to_string()));
             }
 
             // Synthesize a monomorph only when EVERY type parameter DECLARED
@@ -426,9 +429,10 @@ pub(crate) fn phase_auto_type_param_resolution(
             //
             // On residual PARTIAL coverage — a genuinely unbound `auto:`
             // param (shapes A/B), or a non-`auto:` position whose effective
-            // type-arg (explicit arg, else declared default) is not a
-            // `Type::StructureRef` to a known template and so could not be
-            // seeded — synthesis must still be skipped: the block below clears
+            // type-arg (explicit arg, else declared default) is neither a
+            // `Type::StructureRef` to a known template nor a `Type::Applied`
+            // headed by one, and so could not be seeded — synthesis must still
+            // be skipped: the block below clears
             // `mono.type_params` — advertising the clone as fully concrete —
             // while any cell whose type-param was NOT in `sigma` keeps its
             // raw `Type::TypeParam(name)`. That is the one shape no
@@ -450,7 +454,8 @@ pub(crate) fn phase_auto_type_param_resolution(
             // `target.type_params` coverage is still not reached — meaning
             // a non-`auto:` position's EFFECTIVE type-arg (its explicit arg,
             // else its declared default) was something other than a
-            // `Type::StructureRef` naming a known template (e.g. an enclosing
+            // `Type::StructureRef` naming a known template or a `Type::Applied`
+            // headed by one (e.g. an enclosing
             // generic's own `TypeParam`, #6854, or an undefined name, #7318)
             // and the seeding above could not bind it. Gating on "the
             // resolver bound everything it was asked to bind" rather than
@@ -533,8 +538,12 @@ pub(crate) fn phase_auto_type_param_resolution(
                         } else {
                             continue;
                         };
+                        // An applied binding (`Box<SealA>`) builds its ctor from
+                        // its head template, as a bare `Box` would.
                         let candidate_name = match sigma.get(tp_name.as_str()) {
-                            Some(Type::StructureRef(cname)) => cname.clone(),
+                            Some(Type::StructureRef(cname) | Type::Applied { name: cname, .. }) => {
+                                cname.clone()
+                            }
                             _ => continue,
                         };
                         let candidate = match template_registry.get(candidate_name.as_str()) {

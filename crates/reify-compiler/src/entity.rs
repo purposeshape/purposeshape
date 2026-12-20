@@ -1620,7 +1620,7 @@ pub(crate) fn compile_entity(
                 let resolved_args: Vec<Type> = trait_bound
                     .type_args
                     .iter()
-                    .map(|ta| lower_written_type_arg(ta, &type_param_names, diagnostics))
+                    .map(|ta| lower_written_type_arg(ta, &entity_ctx, diagnostics))
                     .collect();
                 // TraitConformance: type_params are known now from the compiled
                 // trait, so they're carried directly in the enum variant.
@@ -2114,7 +2114,7 @@ pub(crate) fn compile_entity(
                 let LoweredSubTypeArgs {
                     types: resolved_type_args,
                     auto_clauses,
-                } = lower_sub_type_args(&sub.type_args, &type_param_names, diagnostics);
+                } = lower_sub_type_args(&sub.type_args, &entity_ctx, diagnostics);
 
                 // Defer `auto:` resolution to the post-pass: one request per Sub
                 // carrying every auto-clause, located by owner + sub-index so
@@ -3254,7 +3254,7 @@ pub(crate) fn compile_entity(
                     &mut sub_components,
                     pending_bound_checks,
                     pending_auto_resolutions,
-                    &type_param_names,
+                    &entity_ctx,
                     &clusters_with_outside_collision,
                     compiled_templates,
                     prelude,
@@ -4047,7 +4047,7 @@ fn compile_match_arm_decl_group(
     sub_components: &mut Vec<SubComponentDecl>,
     pending_bound_checks: &mut Vec<PendingBoundCheck>,
     pending_auto_resolutions: &mut Vec<AutoResolutionRequest>,
-    type_param_names: &HashSet<String>,
+    rctx: &ResolutionCtx<'_>,
     clusters_with_outside_collision: &HashSet<String>,
     compiled_templates: &[TopologyTemplate],
     // task 5867: the prelude-derived lookup tables; paired with
@@ -4268,7 +4268,7 @@ fn compile_match_arm_decl_group(
             let LoweredSubTypeArgs {
                 types: resolved_type_args,
                 auto_clauses,
-            } = lower_sub_type_args(&sub.type_args, type_param_names, diagnostics);
+            } = lower_sub_type_args(&sub.type_args, rctx, diagnostics);
 
             // Defer `auto:` resolution: one request per match-arm Sub, located
             // by owner + sub-index. Match-arm clusters reuse `sub_name`
