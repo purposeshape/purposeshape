@@ -27,10 +27,9 @@ function makeDefPreviewStore() {
   return { state, loadPreview, clearPreview };
 }
 
-// Mounts the subject in a synchronous root and hands back the stores and the
-// activation handles. The root is disposed by onTestFinished, so every test
-// awaits and asserts in its own body: a failing expect fails the test itself
-// instead of becoming an unhandled rejection inside a non-awaited callback.
+// Mounts the subject in a synchronous root disposed by onTestFinished, and hands
+// back the stores and the activation handles. See docs/notes/gui-vitest-shared-workers.md
+// (Rules for gui test authors).
 function mountActivation(
   getContainingDefinition: DefPreviewActivationOptions['getContainingDefinition'],
   getDefPreview: DefPreviewActivationOptions['getDefPreview'] = vi.fn(),
@@ -50,6 +49,23 @@ function mountActivation(
     });
   });
   return { editorStore, viewportStore, defPreviewStore, ...activation };
+}
+
+// A getContainingDefinition mock whose first call returns a promise the test
+// settles with resolveFirst and whose every later call returns the one it
+// settles with resolveSecond, so a test controls the order the two resolve in.
+function twoDeferredCalls() {
+  let resolveFirst!: (v: DefInfo | null) => void;
+  let resolveSecond!: (v: DefInfo | null) => void;
+  const first = new Promise<DefInfo | null>(r => { resolveFirst = r; });
+  const second = new Promise<DefInfo | null>(r => { resolveSecond = r; });
+
+  let callCount = 0;
+  const getContainingDefinition = vi.fn().mockImplementation(() => {
+    callCount++;
+    return callCount === 1 ? first : second;
+  });
+  return { getContainingDefinition, resolveFirst, resolveSecond };
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
@@ -148,17 +164,8 @@ describe('createDefPreviewActivation', () => {
 
   describe('race condition', () => {
     it('stale getContainingDefinition result (slow call #1) is discarded when newer (fast call #2) resolves first', async () => {
-      // Create two deferred promises so we control resolution order
-      let resolveSlowPromise!: (v: DefInfo | null) => void;
-      let resolveFastPromise!: (v: DefInfo | null) => void;
-      const slowPromise = new Promise<DefInfo | null>(r => { resolveSlowPromise = r; });
-      const fastPromise = new Promise<DefInfo | null>(r => { resolveFastPromise = r; });
-
-      let callCount = 0;
-      const getContainingDefinition = vi.fn().mockImplementation(() => {
-        callCount++;
-        return callCount === 1 ? slowPromise : fastPromise;
-      });
+      // Call #1 is the slow one, call #2 the fast one: we control resolution order
+      const { getContainingDefinition, resolveFirst: resolveSlow, resolveSecond: resolveFast } = twoDeferredCalls();
       const getDefPreview = vi.fn();
 
       const { editorStore, viewportStore, defPreviewStore, defInfo } = mountActivation(getContainingDefinition, getDefPreview);
@@ -177,9 +184,8 @@ describe('createDefPreviewActivation', () => {
       const defInfoA: DefInfo = { name: 'A', kind: 'structure', span: { start: 0, end: 10 } };
 
       // Resolve fast promise (call #2) first with DefInfo B
-      resolveFastPromise(defInfoB);
-      await Promise.resolve();
-      await Promise.resolve();
+      resolveFast(defInfoB);
+      await vi.advanceTimersByTimeAsync(0);
 
       // Fresh (call #2) result should have been applied
       expect(viewportStore.setDefPath).toHaveBeenCalledWith('def-preview', 'B');
@@ -187,33 +193,23 @@ describe('createDefPreviewActivation', () => {
       expect(defInfo()?.name).toBe('B');
 
       const setDefPathCallsBefore = viewportStore.setDefPath.mock.calls.length;
-      const loadPreviewCallsBefore = (defPreviewStore.loadPreview as ReturnType<typeof vi.fn>).mock.calls.length;
+      const loadPreviewCallsBefore = defPreviewStore.loadPreview.mock.calls.length;
 
       // Now resolve slow (stale) promise with DefInfo A
-      resolveSlowPromise(defInfoA);
-      await Promise.resolve();
-      await Promise.resolve();
+      resolveSlow(defInfoA);
+      await vi.advanceTimersByTimeAsync(0);
 
       // Stale result should have been DISCARDED
       expect(viewportStore.setDefPath.mock.calls.length).toBe(setDefPathCallsBefore);
-      expect((defPreviewStore.loadPreview as ReturnType<typeof vi.fn>).mock.calls.length).toBe(loadPreviewCallsBefore);
+      expect(defPreviewStore.loadPreview.mock.calls.length).toBe(loadPreviewCallsBefore);
       // defInfo() should still reflect the fresh result
       expect(defInfo()?.name).toBe('B');
     });
 
     it('cursor moving mid-flight (after timer fires, before next timer fires) invalidates the in-flight getContainingDefinition', async () => {
-      // Two deferred promises: first is slow (still in-flight when cursor moves),
-      // second fires only after the second debounce.
-      let resolveFirstPromise!: (v: DefInfo | null) => void;
-      let resolveSecondPromise!: (v: DefInfo | null) => void;
-      const firstPromise = new Promise<DefInfo | null>(r => { resolveFirstPromise = r; });
-      const secondPromise = new Promise<DefInfo | null>(r => { resolveSecondPromise = r; });
-
-      let callCount = 0;
-      const getContainingDefinition = vi.fn().mockImplementation(() => {
-        callCount++;
-        return callCount === 1 ? firstPromise : secondPromise;
-      });
+      // The first deferred is slow (still in-flight when cursor moves),
+      // the second fires only after the second debounce.
+      const { getContainingDefinition, resolveFirst, resolveSecond } = twoDeferredCalls();
       const getDefPreview = vi.fn();
 
       const { editorStore, viewportStore, defPreviewStore, defInfo } = mountActivation(getContainingDefinition, getDefPreview);
@@ -232,9 +228,8 @@ describe('createDefPreviewActivation', () => {
 
       // Step 4: resolve the *first* (now stale) deferred with DefInfo for 'A'
       const defInfoA: DefInfo = { name: 'A', kind: 'structure', span: { start: 0, end: 10 } };
-      resolveFirstPromise(defInfoA);
-      await Promise.resolve();
-      await Promise.resolve();
+      resolveFirst(defInfoA);
+      await vi.advanceTimersByTimeAsync(0);
 
       // The stale 'A' result must NOT have been applied:
       expect(viewportStore.setDefPath).not.toHaveBeenCalledWith('def-preview', 'A');
@@ -243,27 +238,19 @@ describe('createDefPreviewActivation', () => {
 
       // Step 5: fire the second debounce and resolve with null — no stale 'A' effects
       await vi.advanceTimersByTimeAsync(250);
-      resolveSecondPromise(null);
-      await Promise.resolve();
-      await Promise.resolve();
+      resolveSecond(null);
+      await vi.advanceTimersByTimeAsync(0);
 
       // After the second request resolves null, setDefPath(null) and clearPreview
-      // should be called — but no 'A' effects should have fired at any point
+      // are called — but no 'A' effects should have fired at any point
+      expect(viewportStore.setDefPath).toHaveBeenCalledWith('def-preview', null);
+      expect(defPreviewStore.clearPreview).toHaveBeenCalledTimes(1);
       expect(viewportStore.setDefPath).not.toHaveBeenCalledWith('def-preview', 'A');
       expect(defPreviewStore.loadPreview).not.toHaveBeenCalledWith('A', getDefPreview);
     });
 
     it('stale null resolution does not clear preview established by a newer call', async () => {
-      let resolveSlowPromise!: (v: DefInfo | null) => void;
-      let resolveFastPromise!: (v: DefInfo | null) => void;
-      const slowPromise = new Promise<DefInfo | null>(r => { resolveSlowPromise = r; });
-      const fastPromise = new Promise<DefInfo | null>(r => { resolveFastPromise = r; });
-
-      let callCount = 0;
-      const getContainingDefinition = vi.fn().mockImplementation(() => {
-        callCount++;
-        return callCount === 1 ? slowPromise : fastPromise;
-      });
+      const { getContainingDefinition, resolveFirst: resolveSlow, resolveSecond: resolveFast } = twoDeferredCalls();
 
       const { editorStore, defPreviewStore, defInfo } = mountActivation(getContainingDefinition);
 
@@ -277,16 +264,14 @@ describe('createDefPreviewActivation', () => {
       const defInfoB: DefInfo = { name: 'B', kind: 'structure', span: { start: 0, end: 10 } };
 
       // Fast promise (call #2) resolves with DefInfo B
-      resolveFastPromise(defInfoB);
-      await Promise.resolve();
-      await Promise.resolve();
+      resolveFast(defInfoB);
+      await vi.advanceTimersByTimeAsync(0);
 
       expect(defInfo()?.name).toBe('B');
 
       // Slow promise (call #1) resolves with null — stale null
-      resolveSlowPromise(null);
-      await Promise.resolve();
-      await Promise.resolve();
+      resolveSlow(null);
+      await vi.advanceTimersByTimeAsync(0);
 
       // clearPreview should NOT have been called (stale null discarded)
       expect(defPreviewStore.clearPreview).not.toHaveBeenCalled();
