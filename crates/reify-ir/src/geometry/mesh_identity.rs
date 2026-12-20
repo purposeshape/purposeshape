@@ -102,8 +102,8 @@ pub enum IdentityBuildError {
     },
     /// The body holds more entities of one kind than the mesher can number.
     InputTooLarge {
-        /// The kind, plural: `"vertices"`, `"edges"`, `"faces"` or `"solids"`.
-        entities: &'static str,
+        /// The kind of entity the body holds too many of.
+        entities: TopologyEntityKind,
         count: usize,
         limit: usize,
     },
@@ -125,6 +125,27 @@ pub enum IdentityBuildError {
         node: Option<u32>,
     },
     Invalid(IdentityInvariant),
+}
+
+/// The kinds of entity a body's topology numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TopologyEntityKind {
+    Vertex,
+    Edge,
+    Face,
+    Solid,
+}
+
+impl fmt::Display for TopologyEntityKind {
+    /// The kind's plural, as an error message counts it.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Vertex => "vertices",
+            Self::Edge => "edges",
+            Self::Face => "faces",
+            Self::Solid => "solids",
+        })
+    }
 }
 
 impl From<IdentityInvariant> for IdentityBuildError {
@@ -1018,7 +1039,10 @@ mod tests {
                 limit: 24,
             }
             .to_string();
-            assert!(too_large.contains(plural), "{too_large} does not name {plural}");
+            assert!(
+                too_large.contains(plural),
+                "{too_large} does not name {plural}"
+            );
         }
     }
 }

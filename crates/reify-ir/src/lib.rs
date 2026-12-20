@@ -80,7 +80,7 @@ pub use geometry::boundary_topology::{
     BoundaryTopology, EdgeKind, EdgePath, TessellatedBody, TopologyBuildError, TopologyInvariant,
 };
 pub use geometry::mesh_identity::{
-    EntityRef, IdentityBuildError, IdentityInvariant, MeshIdentity,
+    EntityRef, IdentityBuildError, IdentityInvariant, MeshIdentity, TopologyEntityKind,
 };
 pub use constraint::{
     AutoParam, ComputeDispatch, ComputeDispatchFailure, ComputeDispatchOutcome,

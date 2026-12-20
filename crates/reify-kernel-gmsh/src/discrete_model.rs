@@ -12,7 +12,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use reify_ir::{BoundaryTopology, EntityRef, GeometryError, IdentityBuildError, TessellatedBody};
+use reify_ir::{
+    BoundaryTopology, EntityRef, GeometryError, IdentityBuildError, TessellatedBody,
+    TopologyEntityKind,
+};
 
 use crate::element_codes::{LINE, POINT, TRIANGLE};
 use crate::ffi;
@@ -186,10 +189,10 @@ const MAX_ENTITIES: usize = i32::MAX as usize;
 /// [`MAX_ENTITIES`], so [`tag_of`] never meets an ordinal it cannot tag.
 fn check_tag_range(topology: &BoundaryTopology) -> Result<(), IdentityBuildError> {
     let counts = [
-        ("vertices", topology.vertices.len()),
-        ("edges", topology.edges.len()),
-        ("faces", topology.face_count() as usize),
-        ("solids", topology.solids.len()),
+        (TopologyEntityKind::Vertex, topology.vertices.len()),
+        (TopologyEntityKind::Edge, topology.edges.len()),
+        (TopologyEntityKind::Face, topology.face_count() as usize),
+        (TopologyEntityKind::Solid, topology.solids.len()),
     ];
     match counts.into_iter().find(|&(_, count)| count > MAX_ENTITIES) {
         None => Ok(()),
