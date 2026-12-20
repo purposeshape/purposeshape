@@ -562,6 +562,24 @@ mod tests {
         vec![budgets, in_flight, confirming]
     }
 
+    /// Merging is on in every gate walk whose alphabet offers no trim, and
+    /// in the wider walk `one_longer` builds from it, and off in a walk
+    /// whose alphabet offers one (Leo, esc-11516-3 and esc-11516-6). It
+    /// builds the walks and walks none.
+    #[test]
+    fn every_gate_walk_merges_unless_its_alphabet_offers_a_trim() {
+        for (gate, _) in every_gate_walk() {
+            let named = format!("{}, {}", gate.walk.family.name, gate.walk.alphabet.name);
+            let expected = match gate.walk.alphabet.trim {
+                true => Merging::Never,
+                false => Merging::States,
+            };
+            assert_eq!(gate.walk.merging, expected, "{named}");
+            let wider = gate.one_longer();
+            assert_eq!(wider.walk.merging, expected, "{named}, one move longer");
+        }
+    }
+
     /// Every gate walk, each with the most moves after its setup the test
     /// holds it to. A walk whose alphabet offers a trim is listed, but is
     /// left out of the soundness claim and never merges
