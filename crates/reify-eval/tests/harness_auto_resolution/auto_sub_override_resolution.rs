@@ -43,9 +43,15 @@
 //! Step 10 (GREEN): After the deferred post-pass resolves the forward-declared
 //! child's member type, the scoped Auto cell is pushed and the solver resolves
 //! 25 mm correctly.
+//!
+//! Since task 6960 the unified pass compiles a child declared after its parent
+//! first unless the two share a read cycle (`compile_builder/pass_schedule.rs`
+//! in reify-compiler). The deferred-path tests (e), (f) and (h) therefore use
+//! [`BEARING_5MM_READING_A`], whose `owner` param reads `A` back, so `A` still
+//! compiles while `Bearing` is forward-declared.
 
 use reify_constraints::{DimensionalSolver, SimpleConstraintChecker};
-use reify_core::{Severity, ValueCellId};
+use reify_core::{DiagnosticCode, Severity, ValueCellId};
 use reify_eval::Engine;
 use reify_ir::{DeterminacyState, Value};
 use reify_test_support::{compile_source_with_stdlib, parse_and_compile_with_stdlib, scalar_si};
@@ -55,6 +61,13 @@ use reify_test_support::{compile_source_with_stdlib, parse_and_compile_with_stdl
 /// Bearing has a `bore` param with default 5mm so that when it differs from the
 /// constraint-determined value (10mm) we can tell the solver did real work.
 const BEARING_5MM: &str = "structure Bearing { param bore : Length = 5mm }";
+
+/// `Bearing` with a 5mm bore, declared after `A` and sharing a read cycle with
+/// it through `owner`, so it is forward-declared when `A` compiles.
+const BEARING_5MM_READING_A: &str = "structure Bearing {
+    param bore : Length = 5mm
+    param owner : Option<A> = none
+}";
 
 fn bearing_source(override_expr: &str, body: &str) -> String {
     format!(
@@ -400,7 +413,8 @@ fn example_auto_binding_sites_ri_resolves() {
 /// (e) `bore = auto` resolves correctly when the **parent** is declared BEFORE
 /// the child in source (legal forward-reference).
 ///
-/// Source order: `structure A { … }  structure Bearing { … }`.  The constraint
+/// Source order: `structure A { … }  structure Bearing { … }`, with `Bearing`
+/// reading `A` back so the pair keeps source order (module doc).  The constraint
 /// forces `bore == 10mm` — deliberately different from Bearing's own default
 /// (5mm here) — so the test discriminates two failure modes:
 ///  - Override honored → solver produces 10 mm  ✓
@@ -422,14 +436,15 @@ fn sub_override_auto_strict_forward_declared_child_resolves_determined() {
     // Parent before child; constraint forces 10mm ≠ Bearing default 5mm.
     // The 5mm child default discriminates "override honored (10mm)" from
     // "override dropped (child default 5mm → constraint fails)".
-    let source = r#"
-structure A {
-    sub b : Bearing { bore = auto }
+    let source = format!(
+        "structure A {{
+    sub b : Bearing {{ bore = auto }}
     constraint self.b.bore == 10mm
-}
-structure Bearing { param bore : Length = 5mm }
-"#;
-    let compiled = parse_and_compile_with_stdlib(source);
+}}
+{BEARING_5MM_READING_A}
+"
+    );
+    let compiled = parse_and_compile_with_stdlib(&source);
 
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(
@@ -488,8 +503,8 @@ structure Bearing { param bore : Length = 5mm }
 /// `reify_expr::eval_expr(...).as_f64()` and is completely type-agnostic on the
 /// operand's static `Type`.
 ///
-/// Source order: `structure A { … }  structure Bearing { … }` — Bearing is
-/// forward-declared.  The child default is intentionally 5mm (≠ 10mm) so the
+/// Source order: `structure A { … }  structure Bearing { … }`, with `Bearing`
+/// reading `A` back (module doc) — Bearing is forward-declared.  The child default is intentionally 5mm (≠ 10mm) so the
 /// test discriminates "solver did real work (10mm)" from "child default leaked
 /// (5mm)".
 ///
@@ -505,14 +520,15 @@ fn sub_override_auto_forward_declared_dimensional_constraint_type_agnostic() {
     // Parent before child; arithmetic constraint 2 * bore == 20mm → bore == 10mm.
     // Child default is 5mm (different) so the result discriminates solver work
     // from a silent "use the default" path.
-    let source = r#"
-structure A {
-    sub b : Bearing { bore = auto }
+    let source = format!(
+        "structure A {{
+    sub b : Bearing {{ bore = auto }}
     constraint 2 * self.b.bore == 20mm
-}
-structure Bearing { param bore : Length = 5mm }
-"#;
-    let compiled = parse_and_compile_with_stdlib(source);
+}}
+{BEARING_5MM_READING_A}
+"
+    );
+    let compiled = parse_and_compile_with_stdlib(&source);
 
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(
@@ -594,5 +610,58 @@ structure Bearing { param bore : Length = 10mm }
         "S2/dangling-ref: reading a non-existent member of a forward-declared \
          child must be a compile error naming the member and the sub; got: {:?}",
         compile_errors
+    );
+}
+
+// ── Test (h): S2 — dangling member of a read-cycle child is ConstraintIndeterminate ─
+
+/// (h) A constraint referencing a non-existent member of a child that is still
+/// forward-declared when its parent compiles — one sharing a read cycle with
+/// the parent and declared after it — surfaces a `ConstraintIndeterminate`
+/// warning at check time rather than failing silently.
+///
+/// The forward-declared branch of `try_resolve_cross_sub_geometry_value_ref`
+/// emits a `ValueCellRef` for any member access on `b`, with no member-existence
+/// check. At check time the backing cell is absent, so `reify_expr::eval_expr`
+/// returns `Value::Undef` and `SimpleConstraintChecker` emits
+/// `ConstraintIndeterminate`. `engine.check()` (eval plus the post-solve
+/// constraint pass) is what surfaces it; `eval()` alone does not.
+///
+/// Test (g) is the same read without the cycle, now a compile error.
+#[test]
+fn sub_override_auto_read_cycle_nonexistent_member_emits_indeterminate_warning() {
+    let source = format!(
+        "structure A {{
+    sub b : Bearing {{ }}
+    constraint self.b.nonexistent == 10mm
+}}
+{BEARING_5MM_READING_A}
+"
+    );
+    let compiled = parse_and_compile_with_stdlib(&source);
+
+    let compile_errors = errors_only(&compiled.diagnostics);
+    assert!(
+        compile_errors.is_empty(),
+        "S2/dangling-ref (read cycle): unexpected compile errors: {:?}",
+        compile_errors
+    );
+
+    let mut engine = engine_with_solver();
+    let result = engine.check(&compiled);
+
+    let indeterminate_warnings: Vec<_> = result
+        .diagnostics
+        .iter()
+        .filter(|d| {
+            d.severity == Severity::Warning
+                && d.code == Some(DiagnosticCode::ConstraintIndeterminate)
+        })
+        .collect();
+    assert!(
+        !indeterminate_warnings.is_empty(),
+        "S2/dangling-ref (read cycle): expected a ConstraintIndeterminate warning \
+         for undefined inputs; diagnostics: {:?}",
+        result.diagnostics
     );
 }

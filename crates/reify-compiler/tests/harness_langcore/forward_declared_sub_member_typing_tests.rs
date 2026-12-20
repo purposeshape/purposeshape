@@ -327,6 +327,33 @@ fn compiled_templates_keep_declaration_order() {
     );
 }
 
+/// The monomorph tail of `CompiledModule::templates` follows the declaration
+/// order of the `auto:` use sites' owners too: `First` is compiled after
+/// `Later`, which it subs, yet its `Bearing` monomorph comes first.
+#[test]
+fn monomorph_templates_keep_their_owners_declaration_order() {
+    let source = r#"
+trait Seal {}
+structure def GasketSeal : Seal { param d : Real = 2.0 }
+structure def Bearing<T: Seal> { param seal : T }
+structure def Hub<T: Seal> { param seal : T }
+structure def First {
+    sub b = Bearing<auto: Seal>()
+    sub l = Later()
+}
+structure def Later { sub h = Hub<auto: Seal>() }
+"#;
+    let compiled = compile(source);
+    assert_no_errors(&compiled, "monomorph order");
+    let monomorphs: Vec<&str> = compiled
+        .templates
+        .iter()
+        .map(|t| t.name.as_str())
+        .filter(|n| n.contains('$'))
+        .collect();
+    assert_eq!(monomorphs, vec!["Bearing$GasketSeal", "Hub$GasketSeal"]);
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // (h)–(j) purpose-nested structures (task #6144)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -539,6 +566,107 @@ fn a_sub_target_declared_above_stays_typed_while_a_later_target_is_pulled() {
         &compile(SRC_GEARBOX_REVIEW_ORDER),
         "Gearbox",
         "d",
+        "review order",
+    );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// (l)–(o) an entity READING a structure that waits on a later sub target
+// compiles after it (review of task 6960, esc-6960-17)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// `Gear` waits on `Shaft`; `Gearbox` reads `Gear` through `reader`, the body
+/// of a `structure def Gearbox`. Returns the backward order (Shaft, Gear,
+/// Gearbox) and the review's order (Gear, Gearbox, Shaft), both with any
+/// `extra` declarations placed between Gear and Gearbox.
+fn gear_reader_sources(extra: &str, reader: &str) -> (String, String) {
+    let shaft = "structure def Shaft {\n    param dia : Length = 5mm\n}\n";
+    let gear = "structure def Gear {\n    sub shaft = Shaft()\n    param pitch : Length = 2mm\n}\n";
+    let gearbox = format!("structure def Gearbox {{\n{reader}\n}}\n");
+    (
+        format!("{shaft}\n{gear}\n{extra}\n{gearbox}"),
+        format!("{gear}\n{extra}\n{gearbox}\n{shaft}"),
+    )
+}
+
+/// Compile both orders of a Gear-reader fixture and assert `Gearbox.d` is
+/// `Scalar[Length]` in each, the backward order first.
+fn assert_gear_reader_is_typed(extra: &str, reader: &str) {
+    let (backward, review) = gear_reader_sources(extra, reader);
+    assert_relay_is_length(&compile(&backward), "Gearbox", "d", "backward control");
+    assert_relay_is_length(&compile(&review), "Gearbox", "d", "review order");
+}
+
+/// (l) A param typed by a structure declared ABOVE that is itself waiting on
+/// a later sub target: source order showed `Gearbox` the `Gear` template.
+#[test]
+fn a_param_typed_by_a_waiting_structure_is_typed() {
+    assert_gear_reader_is_typed("", "    param g : Gear\n    let d = self.g.pitch");
+}
+
+/// (m) The same read through a constructor call.
+#[test]
+fn a_constructor_of_a_waiting_structure_is_typed() {
+    assert_gear_reader_is_typed("", "    let g = Gear()\n    let d = g.pitch");
+}
+
+/// (n) The same read through a fn's return type: `Gearbox` never names `Gear`
+/// itself, so the read is found through the fn it calls.
+#[test]
+fn a_waiting_structure_returned_by_a_fn_is_typed() {
+    assert_gear_reader_is_typed(
+        "fn make_gear() -> Gear {\n    Gear()\n}\n",
+        "    let g = make_gear()\n    let d = g.pitch",
+    );
+}
+
+const SRC_SHADOW_BACKWARD: &str = r#"
+structure def Z {
+    param q : Length = 1mm
+}
+
+structure def Color {
+    sub z = Z()
+    param r : Length = 1mm
+}
+
+structure def Later {
+    let c = Color()
+    let rr = c.r
+}
+"#;
+
+const SRC_SHADOW_REVIEW_ORDER: &str = r#"
+structure def Color {
+    sub z = Z()
+    param r : Length = 1mm
+}
+
+structure def Later {
+    let c = Color()
+    let rr = c.r
+}
+
+structure def Z {
+    param q : Length = 1mm
+}
+"#;
+
+/// (o) A local `Color` shadows the prelude's. Compiled before the local one,
+/// `Later`'s `Color()` would bind the prelude `Color` (`r : Real`) with only
+/// the shadow warning, which says the local definition wins.
+#[test]
+fn a_local_structure_shadowing_a_prelude_name_is_read_after_it_compiles() {
+    assert_relay_is_length(
+        &compile(SRC_SHADOW_BACKWARD),
+        "Later",
+        "rr",
+        "backward control",
+    );
+    assert_relay_is_length(
+        &compile(SRC_SHADOW_REVIEW_ORDER),
+        "Later",
+        "rr",
         "review order",
     );
 }

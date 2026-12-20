@@ -1,6 +1,6 @@
-//! The unified pass's compile order: a structure's local sub targets outside
-//! its own sub cycle compile before it, a sub cycle keeps source order, and
-//! every other declaration keeps its source position.
+//! The unified pass's compile order: every local entity a structure reads
+//! outside its own read cycle compiles before it, a read cycle keeps source
+//! order, and every other declaration keeps its source position.
 
 use reify_ast::{Declaration, ParsedModule};
 use reify_core::SourceSpan;
@@ -75,7 +75,7 @@ structure def Later { param off : Length = 3mm }
 
 // (4)
 #[test]
-fn prefix_rule_compiles_entities_declared_above_the_target_first() {
+fn an_entity_that_reads_nothing_between_a_subber_and_its_later_target_compiles_first() {
     let source = "\
 structure def Fwd { sub k = Later() }
 structure def Mid { param w : Length = 2mm }
@@ -108,7 +108,7 @@ fn recursive_scc_terminates_and_schedules_each_entity_once() {
 structure def A { sub b = B() }
 structure def B { sub a : List<A> }
 ";
-    // The members of a sub cycle keep source order.
+    // The members of a read cycle keep source order.
     assert_eq!(schedule_labels(source), ["entity A", "entity B"]);
 
     let source = "structure def Node { sub child : Node }\n";
@@ -302,17 +302,17 @@ structure def Shaft { param dia : Length = 5mm }
 
 // (14)
 #[test]
-fn a_generic_subs_type_argument_is_not_a_sub_target() {
+fn a_generic_subs_type_argument_is_read_first() {
     let source = "\
 structure def A { sub w : Wrapper<C> }
 structure def C { param p : Length = 1mm }
 ";
-    assert_eq!(schedule_labels(source), ["entity A", "entity C"]);
+    assert_eq!(schedule_labels(source), ["entity C", "entity A"]);
 }
 
 // (15)
 #[test]
-fn a_sub_cycle_keeps_source_order_and_its_outside_targets_compile_first() {
+fn a_read_cycle_keeps_source_order_and_its_outside_targets_compile_first() {
     let source = "\
 structure def A { sub c = C()
  sub d = D() }
@@ -327,10 +327,106 @@ structure def D { param q : Length = 1mm }
 
 // (16)
 #[test]
-fn a_type_argument_does_not_make_a_sub_cycle() {
+fn a_type_argument_back_reference_is_a_read_cycle() {
     let source = "\
 structure def A { sub w : Wrapper<B> }
 structure def B { sub a = A() }
+";
+    assert_eq!(schedule_labels(source), ["entity A", "entity B"]);
+}
+
+/// `Gear` waits on the later `Shaft`; `Gearbox`, declared between them, reads
+/// `Gear` through `reader` (the body of `structure def Gearbox`), with `extra`
+/// declared between `Gear` and `Gearbox`.
+fn gear_reader_labels(extra: &str, reader: &str) -> Vec<String> {
+    schedule_labels(&format!(
+        "\
+structure def Gear {{ sub shaft = Shaft()
+ param pitch : Length = 2mm }}
+{extra}structure def Gearbox {{ {reader} }}
+structure def Shaft {{ param dia : Length = 5mm }}
+"
+    ))
+}
+
+// (17)
+#[test]
+fn an_entity_reading_a_waiting_entity_compiles_after_it() {
+    let expected = ["entity Shaft", "entity Gear", "entity Gearbox"];
+    assert_eq!(
+        gear_reader_labels("", "param g : Gear"),
+        expected,
+        "a param type",
+    );
+    assert_eq!(
+        gear_reader_labels("", "let g = Gear()"),
+        expected,
+        "a constructor call",
+    );
+    assert_eq!(
+        gear_reader_labels("", "param gs : List<Gear>"),
+        expected,
+        "a type argument of a param's type",
+    );
+}
+
+// (18)
+#[test]
+fn a_read_through_a_local_declaration_is_a_read() {
+    assert_eq!(
+        gear_reader_labels("fn make_gear() -> Gear { Gear() }\n", "let g = make_gear()"),
+        [
+            "entity Shaft",
+            "entity Gear",
+            "fn make_gear",
+            "entity Gearbox"
+        ],
+        "through a fn's return type",
+    );
+    assert_eq!(
+        gear_reader_labels("type G = Gear\n", "param g : G"),
+        ["entity Shaft", "entity Gear", "decl", "entity Gearbox"],
+        "through a type alias",
+    );
+}
+
+// (19)
+#[test]
+fn a_shadowing_local_structure_is_read_by_its_constructor() {
+    let source = "\
+structure def Color { sub z = Z()
+ param r : Length = 1mm }
+structure def Later { let c = Color() }
+structure def Z { param q : Length = 1mm }
+";
+    assert_eq!(
+        schedule_labels(source),
+        ["entity Z", "entity Color", "entity Later"],
+    );
+}
+
+// (20)
+#[test]
+fn an_entity_read_by_a_pulled_target_compiles_before_it() {
+    let source = "\
+structure def Fwd { sub k = Later() }
+structure def Y { sub z = Z()
+ param w : Length = 2mm }
+structure def Later { let made = Y(w: 3mm) }
+structure def Z { param q : Length = 1mm }
+";
+    assert_eq!(
+        schedule_labels(source),
+        ["entity Z", "entity Y", "entity Later", "entity Fwd"],
+    );
+}
+
+// (21)
+#[test]
+fn a_constructor_back_reference_is_a_read_cycle_kept_in_source_order() {
+    let source = "\
+structure def A { sub b = B() }
+structure def B { let x = A() }
 ";
     assert_eq!(schedule_labels(source), ["entity A", "entity B"]);
 }

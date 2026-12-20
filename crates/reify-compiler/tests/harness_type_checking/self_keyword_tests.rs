@@ -1019,24 +1019,21 @@ fn s_x_lowering(compiled: &reify_compiler::CompiledModule) -> (Vec<ValueCellId>,
 }
 
 #[test]
-fn collection_sub_fallback_forward_ref_uses_type_name() {
+fn collection_sub_fallback_unknown_target_uses_type_name() {
     // The outer-None branch of the fallback: `sub_member_types` has NO entry
-    // for `bolts` because no Bolt template is available when S compiles
+    // for `bolts` because no Blot template is available when S compiles
     // (different from step-1's empty-BTreeMap branch). It must name the
     // structure TYPE: List(StructureRef(..)), not List(StructureRef("bolts")).
     //
     // A Bolt declared after S used to reach this branch. Since task 6960 the
-    // unified pass compiles a structure's local sub targets first, so the
+    // unified pass compiles the local entities a structure reads first, so the
     // fixture names a structure the module does not define (the unknown-sub
-    // error is expected and not asserted on); a target sharing a sub cycle
+    // error is expected and not asserted on); a target sharing a read cycle
     // with S and declared after it is the only other shape that still gets
     // here.
     let source = r#"structure S {
     sub bolts : List<Blot>
     let x = self.bolts
-}
-structure Bolt {
-    param diameter : Length = 10mm
 }"#;
     let (refs, ty) = s_x_lowering(&compile_source(source));
 
