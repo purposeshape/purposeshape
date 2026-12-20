@@ -75,7 +75,11 @@ impl Kind for PanicsWhenAsked {
         1
     }
 
-    fn within_tolerance(_again: &i64, _cold: &Outcome<i64>, _read: &ReadAnswers<'_>) -> Option<bool> {
+    fn within_tolerance(
+        _again: &i64,
+        _cold: &Outcome<i64>,
+        _read: &ReadAnswers<'_>,
+    ) -> Option<bool> {
         panic!("the kind panics when asked")
     }
 }
@@ -420,7 +424,14 @@ fn a_sampled_result_given_again_outside_its_kinds_tolerance_is_reported() {
     assert_eq!(column(0), along([100, 100, 100, 100]), "the answers stand");
     assert_eq!(column(1), along([100, 100, 120, 120]));
     let counters = core.counters();
-    assert!(counters.tolerance_reruns() > 0);
+    assert_eq!(
+        counters.tolerance_reruns(),
+        5,
+        "Drift<false> keeps the target each run, so it returns 100 again at 110, 120 and 130, \
+         each 10 from the kept target; Drift<true> keeps its old reference, so it returns 100 \
+         again at 110 (10 from 100), computes 120 at 120 (20 from 100) and returns 120 again \
+         at 130 (10 from 120): 3 + 2"
+    );
     assert_eq!(
         counters.tolerance_reruns_not_judged(),
         0,
@@ -557,7 +568,11 @@ fn a_warm_result_returned_again_within_its_tolerance_is_judged_and_not_reported(
     assert_eq!(answers, [Got::Int(100)], "100 is within 5 of 103");
     assert_eq!(failed, [], "within its tolerance");
     let counters = core.counters();
-    assert!(counters.tolerance_reruns() >= 1);
+    assert_eq!(
+        counters.tolerance_reruns(),
+        1,
+        "x = 103's run returned 100 again"
+    );
     assert_eq!(
         counters.tolerance_reruns_not_judged(),
         0,
