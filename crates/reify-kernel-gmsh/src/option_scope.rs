@@ -68,7 +68,8 @@
 //!
 //! # Consumers
 //!
-//! Every entry point in this crate that writes a size option:
+//! Every entry point in this crate that writes an option, each with its own
+//! guard:
 //!
 //! * [`crate::refine_volume::refine_volume_with_size_field`] — guarded by
 //!   `tests/refine_volume_tests.rs::refine_volume_leaves_every_size_option_at_gmsh_defaults`.
@@ -86,20 +87,26 @@
 //!   Named rather than linked because `mesh_boundary` is
 //!   `#[cfg(feature = "mesh-morph")]`, so an intra-doc link to it is
 //!   unresolvable in a default-feature `cargo doc`.
+//! * [`crate::run_mesh::run_mesh_topological`] — guarded by
+//!   `tests/run_mesh_topological.rs::every_option_written_is_restored_on_every_exit`,
+//!   which reads both tables after each exit of the sequence, failures
+//!   included.
 //!
-//! [`OptionScope::entered`]'s own failure path — the `Result` the four above
-//! only ever see as `Ok` — is pinned separately by
+//! [`OptionScope::entered`]'s own failure path — the `Result` the writers
+//! above only ever see as `Ok` — is pinned separately by
 //! `tests/option_scope_uninitialized.rs`, which is its own binary because
 //! it needs a process where `init::ensure_initialized` has never run.
 //!
-//! One guard per writer, all four reading the table through
-//! [`crate::ffi::option_get_number`] via one shared loop
-//! (`tests/common/clamp_probe.rs`), so none can rot into a comment. Both
+//! One guard per writer, each reading the table through
+//! [`crate::ffi::option_get_number`] (the size guards via one shared loop,
+//! `tests/common/clamp_probe.rs`), so none can rot into a comment. Both
 //! call-order directions are pinned together, in one process, by
-//! `tests/mesh_size_option_hermeticity.rs`, whose pair sweep runs all four
-//! writers against each other (the attributed producer's entry there is
-//! `#[cfg(feature = "mesh-morph")]`; the crate's self dev-dependency enables
-//! that feature for every `tests/` binary, so the gate always sees 4x4).
+//! `tests/mesh_size_option_hermeticity.rs`, whose
+//! `every_entry_point_measures_the_same_whatever_ran_before_it` runs every
+//! ordered pair of the writers it names (the attributed producer's entry
+//! there is `#[cfg(feature = "mesh-morph")]`; the crate's self
+//! dev-dependency enables that feature for every `tests/` binary, so the gate
+//! always sees that entry).
 //!
 //! # Adding a writer
 //!
@@ -186,11 +193,9 @@ pub const GMSH_SIZE_OPTION_DEFAULTS: [(&str, f64); 5] = [
 ///
 /// An option joins when a writer in this crate first writes it, and only
 /// then: entering at a value this crate never chose would override an
-/// embedder's deliberate setting rather than close a leak of ours. The five
-/// today: `General.NumThreads` (`kernel_real`), `Mesh.Algorithm3D`
-/// (`kernel_real`, `refine_volume`, `mesh_boundary`), `Mesh.ElementOrder`
-/// (`kernel_real`), `Mesh.RecombinationAlgorithm` (`mesh_profile_2d`) and
-/// `General.Terminal` (every writer).
+/// embedder's deliberate setting rather than close a leak of ours. Which
+/// writer sets which option is read from the writers' own code; it is not
+/// copied here, where it would drift.
 ///
 /// # Resting values
 ///

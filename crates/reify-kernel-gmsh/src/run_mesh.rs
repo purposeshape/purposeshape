@@ -8,7 +8,7 @@
 //! between requests, failures included. Contract:
 //! `docs/prds/v0_6/meshing-service.md` §5 C4–C5 and
 //! `docs/prds/fea-on-the-core.md` §6. The model build and the ordinal map
-//! live in [`crate::discrete_model`].
+//! live in `crate::discrete_model`, a private module.
 
 use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::{PI, SQRT_2};

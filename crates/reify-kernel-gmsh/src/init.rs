@@ -209,14 +209,16 @@ pub fn init_attempted_in_this_process() -> bool {
 /// [`crate::log_capture::annotated`]'s pass-through path. The read is on the
 /// failure path only — the success path returns before reaching it.
 ///
-/// None of this function's four callers is in that position. Each of
+/// None of this function's callers is in that position. Each of
 /// [`crate::kernel_real::GmshKernel::mesh_to_volume`],
 /// `refine_volume::refine_volume_with_size_field`,
 /// `mesh_boundary::mesh_surface_to_volume_with_attribution` and
 /// `mesh_profile_2d::mesh_plane_2d` arms one
 /// [`crate::log_capture::LogCapture`] right after its own
-/// `"General.Terminal"` write. So every failure reaching this wrapper is
-/// annotated here, once, and none of those callers' seams spans this call.
+/// `"General.Terminal"` write, and none of those seams spans this call.
+/// [`crate::run_mesh::run_mesh_topological`]'s capture does span its calls
+/// here, so it passes their errors on without annotating them. Either way,
+/// every failure reaching this wrapper is annotated here, once.
 pub(crate) fn mesh_generate_with_recovery(
     _guard: &GmshGuard,
     dim: i32,

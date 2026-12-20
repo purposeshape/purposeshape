@@ -171,13 +171,16 @@ pub fn annotated(err: GeometryError, lines: &[String]) -> GeometryError {
 /// live `LogCapture`s under one lock hold would not nest: the inner one's
 /// `drop` stops the outer one's capture and drains the buffer out from under
 /// it, leaving the outer `annotate` with nothing. Arm at most one per lock
-/// hold. Each of the crate's four meshers keeps to that by arming exactly one
+/// hold. Each of the crate's meshers keeps to that by arming exactly one
 /// per entry point:
 /// [`crate::kernel_real::GmshKernel::mesh_to_volume`],
 /// `refine_volume::refine_volume_with_size_field`,
-/// `mesh_boundary::mesh_surface_to_volume_with_attribution` and
-/// `mesh_profile_2d::mesh_plane_2d`. None of their seams spans the one call
-/// that recycles libgmsh, which annotates its own failure instead.
+/// `mesh_boundary::mesh_surface_to_volume_with_attribution`,
+/// `mesh_profile_2d::mesh_plane_2d` and
+/// [`crate::run_mesh::run_mesh_topological`]. The one call that recycles
+/// libgmsh annotates its own failure; only `run_mesh_topological`'s seam spans
+/// it, and that caller passes the failure on unannotated, so its captured
+/// lines land once.
 pub struct LogCapture<'g>(std::marker::PhantomData<&'g crate::init::GmshGuard>);
 
 impl<'g> LogCapture<'g> {
