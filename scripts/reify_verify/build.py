@@ -34,7 +34,6 @@ import re
 import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from fnmatch import fnmatchcase
 from pathlib import Path
 
 from reify_verify import (
@@ -706,8 +705,9 @@ class PlanInputs:
         """The static infra scripts of `checks` the run plans: all of them over the Rust crates; in a
         narrow merge gate, only the Rust-comment readers its delta selects."""
         if self.decision.narrow_merge_gate:
-            readers = selection.rust_comment_readers(self.decision)
-            return tuple(check for check in checks if check[0] in readers)
+            if not selection.reads_rust_comments(self.decision):
+                return ()
+            return tuple(check for check in checks if check[0] in selection.RUST_COMMENT_STATIC_CHECKS)
         return checks if self.decision.run_rust else ()
 
     @property
@@ -753,15 +753,13 @@ LINT_INFRA_CHECKS = (
     ("scripts/check-compute-trampoline-registration.sh", "5m"),
 )
 _STATIC_INFRA_PATHS = frozenset(path for path, _ in (*TEST_INFRA_CHECKS, *LINT_INFRA_CHECKS))
-_UNPLANNED_READERS = tuple(
-    reader
-    for reader in selection.RUST_COMMENT_READERS
-    if not fnmatchcase(reader, selection.INFRA_LEAF_PATTERN) and reader not in _STATIC_INFRA_PATHS
+_UNPLANNED_STATIC_CHECKS = tuple(
+    check for check in selection.RUST_COMMENT_STATIC_CHECKS if check not in _STATIC_INFRA_PATHS
 )
-if _UNPLANNED_READERS:
+if _UNPLANNED_STATIC_CHECKS:
     raise ValueError(
-        f"selection.RUST_COMMENT_READERS names {_UNPLANNED_READERS}, which is neither a "
-        f"{selection.INFRA_LEAF_PATTERN} leaf nor a TEST_INFRA_CHECKS or LINT_INFRA_CHECKS script"
+        f"selection.RUST_COMMENT_STATIC_CHECKS names {_UNPLANNED_STATIC_CHECKS}, which neither "
+        "TEST_INFRA_CHECKS nor LINT_INFRA_CHECKS plans"
     )
 RELEASE_PREBUILDS = ("reify-audit", "reify-cli")
 AUDIT_MANIFEST = "crates/reify-audit/Cargo.toml"

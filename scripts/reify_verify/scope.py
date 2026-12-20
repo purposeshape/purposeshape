@@ -181,7 +181,7 @@ class ScopeDecision:
         )
 
     @classmethod
-    def narrow(cls, resolved: ResolvedScope, changed: "ChangedSet") -> "ScopeDecision":
+    def narrow_merge_gate_over(cls, resolved: ResolvedScope, changed: "ChangedSet") -> "ScopeDecision":
         """The narrow merge gate: every check family off whatever the delta holds; the delta's
         paths stay, for the infra selection."""
         return cls(
@@ -496,6 +496,6 @@ def decide_resolved(
     if isinstance(changed, GatherFailure):
         return ScopeDecision.wide(resolved, Widening.CHANGED_PATHS_UNREAD), changed.warnings
     if resolved.narrow_merge_gate:
-        return ScopeDecision.narrow(resolved, changed), ()
+        return ScopeDecision.narrow_merge_gate_over(resolved, changed), ()
     facts, warnings = gather_facts(resolved.mode, changed, repo_root, env)
     return decide_scope(resolved, changed, facts), warnings

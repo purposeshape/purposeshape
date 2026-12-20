@@ -123,10 +123,12 @@ dep-info step. It runs:
 - the pdiag and pdoccover branch ratchets, the harness-layout trigger and the
   lock-charter selector.
 
-For a delta holding a `.rs` path it also runs `selection.RUST_COMMENT_READERS`:
-PTODO, PLINECITE, the census (ii) ratchet members above, `check-nan-safe-ordering.sh`,
+For a delta holding a `.rs` path it also runs every Rust-comment reader in
+`scripts/reify_verify/selection.py`: the `RUST_COMMENT_LEAVES` (PTODO,
+PLINECITE and the census (ii) ratchet members above) and the
+`RUST_COMMENT_STATIC_CHECKS` (`check-nan-safe-ordering.sh`,
 `check-compute-trampoline-registration.sh`, `check_event_inventory.sh` and
-`tests/sync_comments_test.sh`. That tuple is the one place a further
+`tests/sync_comments_test.sh`). Those two tuples are the one place a further
 Rust-comment reader is added.
 
 **Comments set.** `lint_command` is

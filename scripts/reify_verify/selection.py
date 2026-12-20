@@ -12,8 +12,9 @@ place a new gate is added.
 A --narrow-merge-gate run (task 11729; docs/notes/narrow-merge-gate.md) selects
 as a staged run does, keyed on its branch delta (_selects_as_staged, one
 predicate for both), and a delta holding a .rs path also runs every
-RUST_COMMENT_READERS member: the leaves here, the static infra scripts in
-build.py. That tuple is the one place a further Rust-comment reader is added.
+Rust-comment reader (reads_rust_comments): RUST_COMMENT_LEAVES, selected here,
+and RUST_COMMENT_STATIC_CHECKS, which build.py plans. Those two tuples are the
+one place a further Rust-comment reader is added.
 
 The consolidatable-crate set is read from its one owner, harness-layout-lib.sh.
 A test unit a branch grows in one of those crates, or a change to one's
@@ -59,12 +60,13 @@ CANONICAL_CONFIG_PATH_LEAF = "tests/infra/test_orchestrator_config_canonical_pat
 STAGED_WHOLE_TREE_LEAVES = (CITED_TEST_PATH_LEAF, CANONICAL_CONFIG_PATH_LEAF)
 PLINECITE_LEAF = "tests/infra/test_reify_audit_plinecite.sh"
 # The checks that read Rust comments, so a comment-only .rs change can red them; a narrow merge gate
-# runs every one for a delta holding a .rs path. Beyond PTODO and PLINECITE, the ratchet members here
-# scan Rust text that keeps some comment content (a `/* */` body, an escape or allow comment, a `//`
-# line inside an attribute run); the census is docs/notes/narrow-merge-gate.md. A tests/infra member
-# is a selective leaf; any other is a static infra script build.py plans (its TEST_INFRA_CHECKS or
-# LINT_INFRA_CHECKS).
-RUST_COMMENT_READERS = (
+# runs every one for a delta holding a .rs path (reads_rust_comments). Beyond PTODO and PLINECITE, the
+# ratchet members here scan Rust text that keeps some comment content (a `/* */` body, an escape or
+# allow comment, a `//` line inside an attribute run); the census is docs/notes/narrow-merge-gate.md.
+# RUST_COMMENT_LEAVES are selective infra leaves, selected here. RUST_COMMENT_STATIC_CHECKS are static
+# infra scripts build.py plans from its TEST_INFRA_CHECKS and LINT_INFRA_CHECKS; build.py refuses, at
+# import, a member it does not plan.
+RUST_COMMENT_LEAVES = (
     PTODO_LEAF,
     PLINECITE_LEAF,
     "tests/infra/test_analysis_stratum_ratchet.sh",
@@ -75,12 +77,13 @@ RUST_COMMENT_READERS = (
     "tests/infra/test_no_new_wallclock_rust_deadlines.sh",
     "tests/infra/test_no_prebuilt_reify_bin_spawn.sh",
     "tests/infra/test_type_walker_adoption_ratchet.sh",
+)
+RUST_COMMENT_STATIC_CHECKS = (
     "scripts/check-nan-safe-ordering.sh",
     "scripts/check-compute-trampoline-registration.sh",
     "scripts/check_event_inventory.sh",
     "tests/sync_comments_test.sh",
 )
-INFRA_LEAF_PATTERN = "tests/infra/test_*.sh"
 LOCK_CHARTER_LEAF = "tests/infra/test_lock_charter_guard.sh"
 ADDED_PATH_DIFF_ARGS = ("--name-only", "--no-renames", "--diff-filter=A", "-z")
 
@@ -136,7 +139,7 @@ def select_infra(
     candidates = (
         *harness,
         *_ptodo(decision),
-        *(reader for reader in rust_comment_readers(decision) if fnmatchcase(reader, INFRA_LEAF_PATTERN)),
+        *(RUST_COMMENT_LEAVES if reads_rust_comments(decision) else ()),
         *_branch_ratchet(decision, repo_root, env, PDIAG_LEAF, _pdiag_input_path, "--diff-filter=AM"),
         *_branch_ratchet(decision, repo_root, env, PDOCCOVER_LEAF, _pdoccover_input_path),
         *_staged_whole_tree_gates(decision),
@@ -161,11 +164,9 @@ def _selects_as_staged(decision: ScopeDecision) -> bool:
     return decision.mode is Scope.STAGED or decision.narrow_merge_gate
 
 
-def rust_comment_readers(decision: ScopeDecision) -> tuple[str, ...]:
-    """RUST_COMMENT_READERS when a narrow merge gate's delta holds a .rs path, else none."""
-    if decision.narrow_merge_gate and any(path.lower().endswith(".rs") for path in decision.changed_paths):
-        return RUST_COMMENT_READERS
-    return ()
+def reads_rust_comments(decision: ScopeDecision) -> bool:
+    """A narrow merge gate whose delta holds a .rs path runs every Rust-comment reader."""
+    return decision.narrow_merge_gate and any(path.lower().endswith(".rs") for path in decision.changed_paths)
 
 
 def _leaf_wall(glob: str) -> str:
