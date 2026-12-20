@@ -24,7 +24,8 @@ use std::collections::HashMap;
 ///   (a permanently-parked anchor: "parked, not promised")
 /// - absent → `unknown-id`
 ///
-/// Each kind's severity: the `ptodo` module doc's `## Severity`.
+/// Each kind's severity is `severity(kind)`: PTODO's one mapping, handed
+/// down by the parent `ptodo` module so this lane never reaches it.
 ///
 /// All findings are [`Pattern::PTodo`](crate::Pattern::PTodo) findings located at the marker's line
 /// (see [`Finding::at_line`]). Its caller is the parent's `check_with_stats`;
@@ -34,6 +35,7 @@ pub(crate) fn resolve_liveness(
     statuses: &TaskStatuses,
     corpus: &HashMap<String, TaskMetadata>,
     cited: &[(String, usize, Vec<u32>, String)],
+    severity: fn(PtodoKind) -> Severity,
 ) -> Vec<Finding> {
     let mut out = Vec::new();
 
@@ -65,7 +67,7 @@ pub(crate) fn resolve_liveness(
                     // Present and terminal → orphaned.
                     liveness_finding(
                         path,
-                        Severity::High,
+                        severity,
                         PtodoKind::Orphaned,
                         *line,
                         format!("#{id} status={s}: {text}"),
@@ -75,7 +77,7 @@ pub(crate) fn resolve_liveness(
                     // Present, non-terminal, but do_not_complete=true → parked-on-anchor.
                     liveness_finding(
                         path,
-                        Severity::Medium,
+                        severity,
                         PtodoKind::ParkedOnAnchor,
                         *line,
                         format!("#{id} status={s} (do_not_complete): {text}"),
@@ -104,7 +106,7 @@ pub(crate) fn resolve_liveness(
                 // Absent → unknown-id.
                 None => liveness_finding(
                     path,
-                    Severity::Medium,
+                    severity,
                     PtodoKind::UnknownId,
                     *line,
                     format!("#{id}: {text}"),
@@ -117,16 +119,14 @@ pub(crate) fn resolve_liveness(
     out
 }
 
-/// Build a PTODO liveness [`Finding`] of `kind` at `line` of `path`.
-///
-/// `severity` is the caller's, per kind (the `ptodo` module doc's
-/// `## Severity`).
+/// Build a PTODO liveness [`Finding`] of `kind` at `line` of `path`, at
+/// `severity(kind)`.
 fn liveness_finding(
     path: &str,
-    severity: Severity,
+    severity: fn(PtodoKind) -> Severity,
     kind: PtodoKind,
     line: usize,
     detail: String,
 ) -> Finding {
-    Finding::at_line(Kind::PTodo(kind), severity, path, line, None, detail)
+    Finding::at_line(Kind::PTodo(kind), severity(kind), path, line, None, detail)
 }

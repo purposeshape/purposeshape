@@ -22,8 +22,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// - `Low` findings are advisory and exit-neutral, such as a false-positive
 ///   guard's downgrade or a record of something a detector left unexamined.
 ///
-/// Each detector decides a finding's severity; PTODO's mapping is in the
-/// [`ptodo`](crate::ptodo) module doc.
+/// Each detector decides a finding's severity; PTODO's mapping is
+/// `ptodo::severity`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Severity {
     Low,

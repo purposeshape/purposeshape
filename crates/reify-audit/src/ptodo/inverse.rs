@@ -40,7 +40,8 @@ use std::collections::{HashMap, HashSet};
 /// names each such (task, path) in one Low run-level [`Kind::Unexamined`]
 /// record ([`crate::model::git_unexamined`]) and judges nothing for it.
 ///
-/// Each kind's severity: the `ptodo` module doc's `## Severity`.
+/// Each kind's severity is `severity(kind)`: PTODO's one mapping, handed
+/// down by the parent `ptodo` module so this lane never reaches it.
 ///
 /// The renamed classification is strictly the narrower one: any rename the git
 /// seam cannot resolve (a merge commit, a git error — see
@@ -63,6 +64,7 @@ pub(crate) fn resolve_inverse(
     corpus: &HashMap<String, TaskMetadata>,
     git: &dyn crate::GitOps,
     tracked: &HashSet<String>,
+    severity: fn(PtodoKind) -> Severity,
 ) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::new();
     let mut unanswered: Vec<GitUnanswered> = Vec::new();
@@ -75,7 +77,7 @@ pub(crate) fn resolve_inverse(
         let id = &task.task_id;
         for path in &task.files {
             if let Some(dir) = deprecated_dir_of(path) {
-                out.push(deprecated_dir_finding(id, path, dir));
+                out.push(deprecated_dir_finding(id, path, dir, severity));
                 continue;
             }
             if path_present_in_tracked(path, tracked) {
@@ -109,7 +111,7 @@ pub(crate) fn resolve_inverse(
                 out.push(
                     Finding::for_task(
                         Kind::PTodo(PtodoKind::TaskCitesRenamedPath),
-                        Severity::Medium,
+                        severity(PtodoKind::TaskCitesRenamedPath),
                         id.to_string(),
                         detail,
                     )
@@ -128,7 +130,7 @@ pub(crate) fn resolve_inverse(
                 out.push(
                     Finding::for_task(
                         Kind::PTodo(PtodoKind::TaskCitesDeletedPath),
-                        Severity::Medium,
+                        severity(PtodoKind::TaskCitesDeletedPath),
                         id.to_string(),
                         detail,
                     )
@@ -148,7 +150,12 @@ pub(crate) fn resolve_inverse(
 }
 
 /// Task `id` cites `path`, which lies under the deprecated directory `dir`.
-fn deprecated_dir_finding(id: &str, path: &str, dir: &DeprecatedDir) -> Finding {
+fn deprecated_dir_finding(
+    id: &str,
+    path: &str,
+    dir: &DeprecatedDir,
+    severity: fn(PtodoKind) -> Severity,
+) -> Finding {
     let detail = format!(
         "task #{id} cites '{path}' under deprecated directory '{glob}' (standard: {standard})",
         glob = dir.glob,
@@ -156,7 +163,7 @@ fn deprecated_dir_finding(id: &str, path: &str, dir: &DeprecatedDir) -> Finding 
     );
     Finding::for_task(
         Kind::PTodo(PtodoKind::TaskCitesDeprecatedDir),
-        Severity::Medium,
+        severity(PtodoKind::TaskCitesDeprecatedDir),
         id.to_string(),
         detail,
     )

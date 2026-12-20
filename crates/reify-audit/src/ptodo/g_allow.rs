@@ -283,7 +283,8 @@ fn is_g_allow_cite_exempt(
 /// - absent from the census → `g-allow-unknown-id`
 /// - live (present and non-terminal) → no finding
 ///
-/// Each kind's severity: the `ptodo` module doc's `## Severity`.
+/// Each kind's severity is `severity(kind)`: PTODO's one mapping, handed
+/// down by the parent `ptodo` module so this lane never reaches it.
 ///
 /// **Every** terminal owner cite is flagged independently — there is no
 /// "one genuinely-live cite suffices" exception (unlike `resolve_liveness`).
@@ -292,6 +293,7 @@ fn is_g_allow_cite_exempt(
 pub(crate) fn resolve_g_allow_owner_liveness(
     statuses: &TaskStatuses,
     cited: &[(String, usize, Vec<u32>, String)],
+    severity: fn(PtodoKind) -> Severity,
 ) -> Vec<Finding> {
     let mut out = Vec::new();
     for (path, line, owner_cites, text) in cited {
@@ -300,7 +302,7 @@ pub(crate) fn resolve_g_allow_owner_liveness(
                 Some(s) if s.is_terminal() => {
                     out.push(Finding::at_line(
                         Kind::PTodo(PtodoKind::GAllowOrphaned),
-                        Severity::High,
+                        severity(PtodoKind::GAllowOrphaned),
                         path,
                         *line,
                         None,
@@ -310,7 +312,7 @@ pub(crate) fn resolve_g_allow_owner_liveness(
                 None => {
                     out.push(Finding::at_line(
                         Kind::PTodo(PtodoKind::GAllowUnknownId),
-                        Severity::Medium,
+                        severity(PtodoKind::GAllowUnknownId),
                         path,
                         *line,
                         None,

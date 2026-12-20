@@ -31,14 +31,8 @@
 //!
 //! ## Severity
 //!
-//! `untracked`, `bare-ignore`, `orphaned` and `g-allow-orphaned` are High, so
-//! they count toward the `reify-audit` exit code; every other PTODO kind is
-//! Medium. This is the one statement of that mapping. Each lane decides its
-//! own kinds' severity where it builds the finding: `StructuralKind::severity`
-//! for the structural kinds, `liveness::resolve_liveness`,
-//! `g_allow::resolve_g_allow_owner_liveness` and `inverse::resolve_inverse`
-//! for theirs. Rationale: `docs/prds/reify-audit-ptodo-detector.md` §8.4
-//! (`g-allow-orphaned` follows `orphaned`).
+//! Every lane reads one mapping, [`severity`]. Rationale:
+//! `docs/prds/reify-audit-ptodo-detector.md` §8.4.
 //!
 //! ## Shape
 //!
@@ -389,7 +383,7 @@ pub fn is_swept_ext(path: &str) -> bool {
 enum_with_all! {
     #[test_only_all]
     /// The structural-lane finding kinds α emits (severity per
-    /// [`StructuralKind::severity`]). The §8.3 `kind` token is carried as a stable summary prefix under the single
+    /// [`severity`]). The §8.3 `kind` token is carried as a stable summary prefix under the single
     /// [`Pattern::PTodo`](crate::Pattern::PTodo) variant. These are the only
     /// kinds a §6.6 baseline may carry (PRD §19). `ALL` exists in test builds
     /// only: no production path walks the variants.
@@ -416,14 +410,27 @@ impl StructuralKind {
             StructuralKind::BareIgnore => PtodoKind::BareIgnore,
         }
     }
+}
 
-    /// The structural kinds' severity: unmarked source-marker debt is High,
-    /// a cite-style finding Medium. Rationale: PRD §8.4.
-    fn severity(self) -> Severity {
-        match self {
-            StructuralKind::Untracked | StructuralKind::BareIgnore => Severity::High,
-            StructuralKind::MalformedCite | StructuralKind::PhantomTracking => Severity::Medium,
-        }
+/// PTODO's severity for `kind`: the one home of the mapping every lane reads.
+/// `untracked`, `bare-ignore`, `orphaned` and `g-allow-orphaned` are High, so
+/// they count toward the `reify-audit` exit code; every other kind is Medium.
+/// Rationale: `docs/prds/reify-audit-ptodo-detector.md` §8.4
+/// (`g-allow-orphaned` follows `orphaned`).
+pub(crate) fn severity(kind: PtodoKind) -> Severity {
+    match kind {
+        PtodoKind::Untracked
+        | PtodoKind::BareIgnore
+        | PtodoKind::Orphaned
+        | PtodoKind::GAllowOrphaned => Severity::High,
+        PtodoKind::MalformedCite
+        | PtodoKind::PhantomTracking
+        | PtodoKind::ParkedOnAnchor
+        | PtodoKind::UnknownId
+        | PtodoKind::GAllowUnknownId
+        | PtodoKind::TaskCitesDeletedPath
+        | PtodoKind::TaskCitesRenamedPath
+        | PtodoKind::TaskCitesDeprecatedDir => Severity::Medium,
     }
 }
 
@@ -770,7 +777,7 @@ pub fn check(ctx: &AuditContext, tracked: &TrackedFiles) -> Vec<Finding> {
 /// [`AuditContext::status_source`](crate::AuditContext::status_source). When
 /// the run has none they contribute nothing and [`ScanStats::tasks_db`] stays
 /// [`DbUse::NotRead`]; the dispatcher, not this detector, reports that
-/// degradation. Each lane's severities: the module doc's `## Severity`.
+/// degradation. Each lane's severities: [`severity`].
 ///
 /// Findings are returned in deterministic `(path, line)` order across all
 /// path-keyed lanes; the ζ inverse lane appends as a trailing sorted block.
@@ -841,7 +848,14 @@ pub fn check_with_stats(ctx: &AuditContext, tracked: &TrackedFiles) -> (Vec<Find
     let mut path_keyed: Vec<Finding> = struct_hits
         .into_iter()
         .map(|(path, line_no, kind, text)| {
-            Finding::at_line(Kind::PTodo(kind.kind()), kind.severity(), path, line_no, None, text)
+            Finding::at_line(
+                Kind::PTodo(kind.kind()),
+                severity(kind.kind()),
+                path,
+                line_no,
+                None,
+                text,
+            )
         })
         .collect();
 
@@ -851,10 +865,17 @@ pub fn check_with_stats(ctx: &AuditContext, tracked: &TrackedFiles) -> (Vec<Find
     if let Some(statuses) = ctx.status_source().statuses() {
         let corpus = ctx.task_metadata();
         stats.tasks_db = DbUse::Read;
-        path_keyed.extend(liveness::resolve_liveness(statuses, corpus, &cited));
+        path_keyed.extend(liveness::resolve_liveness(
+            statuses, corpus, &cited, severity,
+        ));
         // G-allow findings sort with the other path-keyed lanes.
-        path_keyed.extend(g_allow::resolve_g_allow_owner_liveness(statuses, &g_allow_cited));
-        inverse_findings = inverse::resolve_inverse(statuses, corpus, ctx.git(), &tracked_set);
+        path_keyed.extend(g_allow::resolve_g_allow_owner_liveness(
+            statuses,
+            &g_allow_cited,
+            severity,
+        ));
+        inverse_findings =
+            inverse::resolve_inverse(statuses, corpus, ctx.git(), &tracked_set, severity);
     }
 
     // Deterministic merged order across structural + liveness + G-allow lanes:
