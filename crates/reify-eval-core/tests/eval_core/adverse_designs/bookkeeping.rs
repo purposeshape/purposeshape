@@ -452,3 +452,45 @@ fn fan_in_one_node_awaited_by_n_waiters_and_one_request() {
     let t = growth("T", |at| at.m());
     measured.expect("sections of the costly kind", costly, Meets(Is(t)));
 }
+
+/// S5's model (group A): a chain of d cells c_1 … c_d over g, each
+/// content changing with it, only the top c_d demanded; g = 30, and the
+/// edit takes it to 31.
+fn changing_chain(d: u64) -> (Vec<(InputKey, Input)>, Vec<Path>) {
+    let mut inputs = vec![toy::named("g", 30_i64)];
+    inputs.extend(r_inputs(chain("c", d, toy::cell(&["g"]))));
+    (inputs, vec![r(&format!("c{d}"))])
+}
+
+/// A changing chain of d cells (`changing_chain`): S1's request for the
+/// top is run to rest and left live; S2, S1 with g edited, gets a request
+/// for the top, run to rest, whose answer is a fresh core's; then S2's
+/// request is ended. The edit's walk re-checks each c_k before any turn
+/// mark is on it, so no demanded path waits on c_k as it comes into
+/// progress and it is handed to `loose`; c_k is then answered again. A
+/// node answered leaves `loose` (Leo's ruling of esc-11524-8, S), so the
+/// end takes no step for any c_k: the bookkeeping steps from the end
+/// through the run after it do not grow with d. Leaf β's (task #11524).
+#[test]
+fn a_request_ended_after_an_edit_takes_no_step_for_the_nodes_its_walk_answered() {
+    let mut taken = Vec::new();
+    for point in bench::SIZES {
+        let (inputs, top) = changing_chain(point.n);
+        let (mut core, _) = Kinds::CELLS.core();
+        let s1 = core.snapshot(inputs.clone());
+        let (earlier, _) = toy::evaluate_to_rest(&mut core, &s1, &bench::refs(&top));
+        let changed = vec![toy::named("g", 31_i64)];
+        let s2 = toy::edited(&s1, changed.iter().cloned());
+        let (later, events) = toy::evaluate_to_rest(&mut core, &s2, &bench::refs(&top));
+        let told = bench::told(&events, &later, &top);
+        let before = core.counters().bookkeeping_steps();
+        core.end(later);
+        core.run();
+        taken.push(core.counters().bookkeeping_steps() - before);
+        core.end(earlier);
+        let fresh = bench::fresh_at(&Kinds::CELLS, toy::with_changed(&inputs, &changed), &top);
+        bench::assert_as_fresh(point, &top, &told, &fresh);
+    }
+    let flat = Meets(Grows(bench::NONE));
+    bench::expect_counts(&bench::SIZES, &taken, "bookkeeping steps of the end", flat);
+}
