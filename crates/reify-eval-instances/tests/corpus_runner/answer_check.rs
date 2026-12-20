@@ -687,7 +687,7 @@ mod tests {
     fn a_bare_not_built_yet_row_is_met_by_a_solve_s_not_built_yet() {
         let row = form(r#"failure = "not-built-yet""#);
         let not_built_yet = HostAnswer::Failed(AnswerFailure::Solve(SolveFailure::NotBuiltYet {
-            kind: UnbuiltSolve::Solve,
+            kind: UnbuiltSolve::RealSearch,
         }));
         assert_eq!(mismatch(&row, &not_built_yet), None);
         for missed in [
@@ -723,15 +723,15 @@ mod tests {
             ),
             None
         );
-        for missed in [UnbuiltSolve::Solve, UnbuiltSolve::PresenceAffectedInGroup] {
+        for missed in [UnbuiltSolve::RealSearch, UnbuiltSolve::PresenceAffectedInGroup] {
             assert!(
                 mismatch(&structure, &not_built_yet(missed)).is_some(),
                 "the row is not met by {missed:?}"
             );
         }
-        let task_only = form(r#"failure = { code = "not-built-yet", task = 11840 }"#);
+        let task_only = form(r#"failure = { code = "not-built-yet", task = 11848 }"#);
         assert_eq!(
-            mismatch(&task_only, &not_built_yet(UnbuiltSolve::Solve)),
+            mismatch(&task_only, &not_built_yet(UnbuiltSolve::RealSearch)),
             None
         );
         for missed in [
@@ -741,7 +741,7 @@ mod tests {
         ] {
             assert!(
                 mismatch(&task_only, &not_built_yet(missed)).is_some(),
-                "a row pinning #11840 is not met by {missed:?}"
+                "a row pinning #11848 is not met by {missed:?}"
             );
         }
     }

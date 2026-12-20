@@ -43,8 +43,8 @@ use crate::trial_walk::{
     self, Asks, InnerDecision, Measure, Reading, Seen, Trial, VerdictSeen, Walked,
 };
 
-/// A solve that is not built yet: it reads nothing and answers that
-/// failure.
+/// A solve whose kind of problem is not built yet: it reads nothing and
+/// answers that failure, for the real search's kind.
 pub(crate) struct NotBuiltSolveKind;
 
 impl Kind for NotBuiltSolveKind {
@@ -56,7 +56,7 @@ impl Kind for NotBuiltSolveKind {
         core_seam::solve_failed(
             Self::ID,
             &SolveFailure::NotBuiltYet {
-                kind: UnbuiltSolve::Solve,
+                kind: UnbuiltSolve::RealSearch,
             },
         )
     }
@@ -640,12 +640,12 @@ mod tests {
 
     fn not_built_yet() -> HostAnswer {
         HostAnswer::Failed(AnswerFailure::Solve(SolveFailure::NotBuiltYet {
-            kind: UnbuiltSolve::Solve,
+            kind: UnbuiltSolve::RealSearch,
         }))
     }
 
     /// The solve's own failure is its unknown's, whichever is asked first,
-    /// and names the task that builds the solve.
+    /// and names the task that builds its kind.
     #[test]
     fn an_unknown_answers_its_solve_s_own_failure() {
         let kinds = MemberKinds::built().with_solves(NotBuiltSolveKind::ID);
@@ -663,7 +663,7 @@ mod tests {
         let HostAnswer::Failed(AnswerFailure::Solve(failure)) = not_built_yet() else {
             unreachable!("a solve's failure")
         };
-        assert_eq!(failure.task(), Some(11840), "leaf ε₂ builds the solve");
+        assert_eq!(failure.task(), Some(11848), "leaf λ builds its kind");
     }
 
     /// Only the unknown is the solve's: what reads it is blocked by it, and

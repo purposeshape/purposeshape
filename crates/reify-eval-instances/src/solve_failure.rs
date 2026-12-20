@@ -25,8 +25,6 @@ pub enum SolveFailure {
 /// A kind of problem a solve answers "not built yet" for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UnbuiltSolve {
-    /// Every solve, before the reference is built (#11840).
-    Solve,
     /// An unknown inside structure that another unknown of the same solve
     /// controls (#11864).
     StructureControlledBySameSolve,
@@ -99,7 +97,6 @@ impl UnbuiltSolve {
     // G-allow: the corpus runner's answer_check compares a failure's pinned `kind` by it
     pub fn text(self) -> &'static str {
         match self {
-            UnbuiltSolve::Solve => "a solve before the reference",
             UnbuiltSolve::StructureControlledBySameSolve => {
                 "an unknown inside structure that another unknown of the same solve controls"
             }
@@ -123,7 +120,6 @@ impl UnbuiltSolve {
     /// The task that builds the kind.
     pub fn task(self) -> u32 {
         match self {
-            UnbuiltSolve::Solve => 11840,
             UnbuiltSolve::StructureControlledBySameSolve
             | UnbuiltSolve::PresenceAffectedInGroup
             | UnbuiltSolve::PoseAndRealInOnePart => 11864,
@@ -151,10 +147,10 @@ mod tests {
     #[test]
     fn a_solve_not_built_yet_names_the_task_of_its_kind() {
         let failure = SolveFailure::NotBuiltYet {
-            kind: UnbuiltSolve::Solve,
+            kind: UnbuiltSolve::RealSearch,
         };
         assert_eq!(failure.code(), "not-built-yet");
-        assert_eq!(failure.task(), Some(11840));
+        assert_eq!(failure.task(), Some(11848));
     }
 
     /// A part for which no candidates are listed waits for the search that
@@ -222,7 +218,7 @@ mod tests {
             by: vec![PathStep::Constraint(k)],
         };
         let failures = [
-            not_built(UnbuiltSolve::Solve),
+            not_built(UnbuiltSolve::RealSearch),
             not_built(UnbuiltSolve::SeveralTiedRealUnknowns),
             not_built(UnbuiltSolve::StructureControlledBySameSolve),
             not_built(UnbuiltSolve::PresenceAffectedInGroup),
@@ -262,7 +258,7 @@ mod tests {
     #[test]
     fn a_solve_s_own_failure_is_a_cycle_or_a_described_solve_failure() {
         let solve_s = SolveFailure::NotBuiltYet {
-            kind: UnbuiltSolve::Solve,
+            kind: UnbuiltSolve::RealSearch,
         };
         assert!(SolveFailure::is_solves_own(&Failure::Cycle));
         assert!(SolveFailure::is_solves_own(&described(Description::of(
