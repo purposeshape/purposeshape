@@ -53,7 +53,9 @@ fn placement_site(sub: &str) -> AutoSite {
 /// `at auto` is an unknown of the declarer at `/auto[name/at]`, present
 /// under the sub's guards: its `problem` lists it, the solve decides it,
 /// and the placement reads the decision. With no solve supplied, the
-/// unknown and the placement reading it are blocked, each counted once.
+/// unknown and the placement reading it are blocked, each counted once, as
+/// is `/solves`, which the summary reads since `Asm` writes an unknown (PRD
+/// solve-on-the-core 5.4).
 #[test]
 fn at_auto_is_an_unknown_at_auto_name_at_listed_in_problem() {
     let source = format!(
@@ -95,12 +97,13 @@ fn at_auto_is_an_unknown_at_auto_name_at_listed_in_problem() {
     );
     for asked in [&["Asm/summary"][..], &["Asm/at[b]", "Asm/summary"][..]] {
         let answered = answers(&source, "Asm", &MemberKinds::built(), None, asked);
+        // The unknown, the placement and `Asm/solves` (PRD solve-on-the-core 5.4).
         assert_eq!(
             summary_totals(answered.last().expect("the summary is asked")),
             Totals {
                 violated: 0,
                 undetermined: 0,
-                failed: 2,
+                failed: 3,
             },
             "asked {asked:?}"
         );

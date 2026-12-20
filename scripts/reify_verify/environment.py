@@ -1,7 +1,7 @@
 """environment — the process environment the plan's steps and planning subprocesses run under (PRD D9).
 
-build ports scripts/verify.sh's apply_env and _jobserver_owner_live. It
-returns a frozen StepEnvironment holding two envs, never touching os.environ:
+build returns a frozen StepEnvironment holding two envs, never touching
+os.environ:
 
 - planning: every planning subprocess after this stage runs under it. It is
   the ambient env with DF_VERIFY_ROLE normalised, the ~/.cargo/env delta,
@@ -9,7 +9,7 @@ returns a frozen StepEnvironment holding two envs, never touching os.environ:
   G-allow pins fail rather than skip when the orphan audit cannot run;
   reify_test_support::REQUIRE_ORPHAN_AUDIT_VAR), the jobserver's
   CARGO_MAKEFLAGS when the FIFO is adopted, and REIFY_AMBIENT_LD_LIBRARY_PATH.
-  It carries no plan loader path: bash exports that only at the phase
+  It carries no plan loader path: that is exported only at the phase
   boundary.
 - steps: planning plus the plan LD_LIBRARY_PATH, without BASH_ENV and ENV,
   which a fresh non-interactive bash per step would otherwise read.
@@ -142,7 +142,7 @@ def _jobserver(role_policy: RolePolicy, env: Mapping[str, str]) -> tuple[EnvLine
 
 
 def _is_fifo(path: str) -> bool:
-    """bash's `[ -p ]`: a FIFO after symlinks; False whenever that cannot be told."""
+    """A FIFO after following symlinks; False whenever that cannot be told."""
     try:
         return stat.S_ISFIFO(os.stat(path).st_mode)
     except (OSError, ValueError):
@@ -150,7 +150,7 @@ def _is_fifo(path: str) -> bool:
 
 
 def owner_liveness(fifo: str) -> OwnerProbe:
-    """The balancer's `<fifo>.owner` stamp, `<pid> <boot_id>`, read as bash's `read -r pid boot`.
+    """The balancer's `<fifo>.owner` stamp, `<pid> <boot_id>`: its first field, then the rest.
 
     STALE needs proof: the pid is not alive, or the stamp's boot_id differs
     from a readable host boot_id. A missing, unreadable, unterminated or
@@ -174,7 +174,7 @@ def owner_liveness(fifo: str) -> OwnerProbe:
 
 
 def _first_terminated_line(path: str) -> str | None:
-    """The first line, when a newline ends it: bash's `read` fails on an unterminated one."""
+    """The first line, when a newline ends it: a line with no terminating newline is not read."""
     try:
         with open(path, "rb") as handle:
             line = handle.readline()
@@ -186,7 +186,7 @@ def _first_terminated_line(path: str) -> str | None:
 
 
 def _read_two_fields(line: str) -> tuple[str, str]:
-    """`read -r a b` under the default IFS: the first field, then the trimmed rest."""
+    """The first field split on space, tab or newline, then the trimmed rest."""
     stripped = line.strip(_IFS_WHITESPACE)
     for index, char in enumerate(stripped):
         if char in _IFS_WHITESPACE:
@@ -195,7 +195,7 @@ def _read_two_fields(line: str) -> tuple[str, str]:
 
 
 def _host_boot_id() -> str:
-    """bash's `$(cat boot_id || true)`: the text without trailing newlines, or ""."""
+    """The host boot_id's text without trailing newlines, or "" when it cannot be read."""
     try:
         return BOOT_ID.read_text(encoding="utf-8", errors="surrogateescape").rstrip("\n")
     except OSError:

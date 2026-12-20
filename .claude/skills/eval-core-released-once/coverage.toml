@@ -13,7 +13,7 @@ count before the send); `ThingsMade`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/resource.rs'
-blob = '87999eb5ae32081be2747f5011df6a23aa965216'
+blob = '44b981aa74bee5a89a023a9b8c3e67d07b1776f3'
 what = '''
 `Resources::add` and `start` (the thread and the count a section's things go
 home to), `mark_dead`, `pending_releases`, `acknowledge_release`; `serve` (a
@@ -42,13 +42,13 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/serve/section.rs'
-blob = '8842228732b3696402dc5e476e90ad2c0dc81af9'
+blob = '19061f63217d0bf78af4aad5692e76678d1c3533'
 what = '''
 `InFlight::start`, `arrived`, `deliver`, `starter`, `running`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'aa70430fa560b3f5fa0182b5dd877b3a6dc3387f'
+blob = '44788e5ea87f0e461996bf5a02043a3f495bb2eb'
 what = '''
 `drain`, `wait`, `deliver_one`, `hand_over` (a product goes to a waiting
 re-run, then only to a task that waits on that section), `take_in` and
@@ -60,45 +60,48 @@ before the resources are stopped'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = 'f3e40770d04ba4a3bfa15f634c43025a399cb2d9'
+blob = 'cabfb4aedab11d34cb1e7e7b9462e3d66ec4495a'
 what = '''
 `Task::begin_section`, `waits_on`, `resume`, `abandon`, `discard`,
 `take_poll`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/rerun.rs'
-blob = '79dfe761562d369aeaffce1f30f87000683a619f'
+blob = '1cc5f7aef70298ce4670a79ca9f453b0c59804f6'
 what = '''
 `Reruns::deliver`, as far as a re-run is given no other run's product'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/trim.rs'
-blob = '208eb86f8298834452aebbcadc3fd47c4065230f'
+blob = '74ec4ec27a4c560dd0fe5fd513c80d9bd75d0591'
 what = '''
-`trim::unkept` and `is_kept` (what keeps a result from `Core::trim`)'''
+`trim::unkept` and `is_kept` (what keeps a result from `Core::trim`: a value
+while a holder beside the store shares its allocation; since #11996 a failure or
+an absent result while an entry of an open index was answered from its key,
+`Indexes::failure_and_absent_keys`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '2b3b2981b402731b0deffb1663ddeb00fd360775'
+blob = '09879c43ce35aab6a2ec82c43a736de9caa27ab3'
 what = '''
 `Store::remove_results`, `selected`, `clear`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
-blob = '175622a92291d5908dcc99fab56b295a266f33ad'
+blob = 'c9d511034f7581ba3d222c38d503cc8e4359fc1f'
 what = '''
 `Indexes::prune` and `Index::unkeep` (a settled entry survives the end of its
 request until its index is pruned)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/intermediate.rs'
-blob = '056fd016bb5cd5552cf002cae367694d5973e7e7'
+blob = 'bc30c86e20590049e5855af17aa7076f26772504'
 what = '''
 `Intermediates::forget`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/requests.rs'
-blob = '9f13e789f25edab2e8f1b1e60701814ec49347bd'
+blob = '93ae8c20a2c4cff1219a70291518af71feefcb2c'
 what = '''
 that `Request` has no `Drop`'''
 
@@ -148,16 +151,18 @@ the permutations the walk of every order asks in'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/snapshot_function/released.rs'
-blob = '102fe4a0b7347d69ce720140bad14fa7b76ae916'
+blob = '3d7ff8fa9cf54b511525b6723b2926134cf0dc80'
 what = '''
 the rules of T10 judged inside the snapshot-function walk, on each session's
 record: Q1, Q2, Q3 and Q5 after every step, Q4 after a step that drains, Q6
 once the host has let go and the core is trimmed and drained, Q11 once the
-core's drop has returned'''
+core's drop has returned (the file also holds, since #11516, `released::Account`
+and `pending`, which read the record for the walk's account,
+`eval-core-snapshot-function`'s "The fingerprint", and judge nothing)'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/snapshot_function/driver.rs'
-blob = '64f19bd739420c3072c314e2db0a00cf66770d44'
+blob = 'bb27fafbd9d8e29d0a53f4ee4f096f4d7fcf7424'
 what = '''
 `Driver::record` and `let_go_and_drop`: the snapshot-function walk's reading of
 the record, and its closing sequence, in which the host lets go of everything
@@ -172,7 +177,7 @@ world after every host event and at the end'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/session.rs'
-blob = '46af80f60b94505ac794f836df02f0348331fdc9'
+blob = '6744bbdc2bdb2195a6096195afa7c0ef801cea09'
 what = '''
 `Session::released_once` and `trimmed_bare`: where the random-sequence test
 judges the rules of T10 after each host event, and its closing sequence'''

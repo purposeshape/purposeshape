@@ -135,11 +135,11 @@ impl DiagnosticsResult {
 /// compiled under the host-default cfg: [`compute_document_diagnostics`] over
 /// a transient [`DocumentState`] holding that text.
 ///
-/// The server never calls this. It diagnoses every document, held or not,
-/// through [`compute_document_diagnostics`] over a state its
-/// `DocumentStore` stamped with the session cfg: a held document's stored
-/// state, shared with every provider so one version compiles once, or
-/// `DocumentStore::state_for` for a didChange on a URI it does not hold.
+/// The server never calls this. It diagnoses only the documents it holds,
+/// through [`compute_document_diagnostics`] over the state its
+/// `DocumentStore` holds, stamped with the session cfg: a held document's
+/// stored state, shared with every provider so one version compiles once.
+/// A didChange for a URI it does not hold is only logged, never diagnosed.
 ///
 /// This is a host-default convenience for callers that hold no
 /// `DocumentStore`: tests, and reify-cli's parity harness. A caller that

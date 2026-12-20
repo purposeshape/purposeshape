@@ -241,8 +241,6 @@ structure def PrinterPrintEnvelope {
 
     // ── (g) Inline G-code alternate variant ──────────────────────────────────────
     //
-    // Multi-line G-code cannot be embedded in a .ri string literal — the string
-    // lexer does NOT process \n escapes (crates/reify-syntax/src/ts_parser.rs).
     // A single-line source is used here; the realistic multi-segment bolt-on path
     // is exercised by the Rust e2e test against the bundled .gcode fixture
     // (examples/trajectory/test_data/printer_print_envelope.gcode).

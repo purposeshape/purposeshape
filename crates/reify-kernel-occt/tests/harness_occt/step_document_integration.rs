@@ -562,7 +562,7 @@ fn casting_body_bounds_are_typed() {
 
 #[test]
 fn occt_soname_is_the_pinned_link_version() {
-    let soname = occt_soname().expect("an OCCT build exports the SONAME it links");
+    let soname: &'static str = occt_soname();
     let mut parts = soname.split('.');
     let numeric = |part: Option<&str>| {
         part.is_some_and(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))

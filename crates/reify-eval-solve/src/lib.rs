@@ -3,29 +3,44 @@
 //! As section 5.1 places them, this crate holds the kinds of a solve, the
 //! searches' drivers and what chooses among candidates. It reaches the
 //! instance crate only through that crate's public solve seam (its
-//! `before_trial` and `trial_walk` modules, the data a solve answers, and
-//! the host's registration), and the instance crate does not depend on it
-//! but as a dev-dependency, so that its corpus runner can register these
-//! kinds.
+//! `before_trial`, `planning_layout` and `trial_walk` modules, the data a
+//! solve answers, and the host's registration), and the instance crate does
+//! not depend on it but as a dev-dependency, so that its corpus runner can
+//! register these kinds.
 //!
-//! Leaf β (#11835) supplies one kind, at `solves`, which answers the
-//! failure "not built yet" naming the leaf that builds the solve, ε₂
-//! (#11840).
+//! Leaf δ (#11839) supplies four kinds ([`kind_ids`]): the planning node at
+//! every instance's `solves`, which answers its unknowns' groups and
+//! declares, for each group, its solve and report node, and for each
+//! unknown its decision node; the solve, which answers "not built yet" for
+//! its group's kind of problem, or for the solve itself, naming leaf ε₂
+//! (#11840); the decision node, which passes its solve's decision on, or
+//! its failure; and the report node.
 
 mod core_seam;
-mod solves;
+mod decision;
+pub mod kind_ids;
+mod planning;
+mod report;
+mod solve;
+mod unbuilt_kinds;
 
-use reify_eval_core::Kind;
 use reify_eval_instances::{MemberKinds, Registration};
 
-use crate::solves::SolvesKind;
+use crate::decision::DecisionKind;
+use crate::planning::PlanningKind;
+use crate::report::ReportKind;
+use crate::solve::SolveKind;
 
 /// `registration` with this crate's kinds too.
 pub fn kinds(registration: Registration) -> Registration {
-    registration.kind::<SolvesKind>()
+    registration
+        .kind::<PlanningKind>()
+        .kind::<SolveKind>()
+        .kind::<DecisionKind>()
+        .kind::<ReportKind>()
 }
 
-/// `kinds` with this crate's kind at every instance's `solves`.
+/// `kinds` with this crate's planning node at every instance's `solves`.
 pub fn with_solves(kinds: MemberKinds) -> MemberKinds {
-    kinds.with_solves(SolvesKind::ID)
+    kinds.with_solves(kind_ids::PLANNING)
 }

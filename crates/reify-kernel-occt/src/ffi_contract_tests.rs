@@ -147,7 +147,7 @@ fn index_range_and_tolerance_prechecks_cross_as_contract_faults() {
 // --- Query FFI null-topology guards ---
 
 /// Each OCCT geometry-query FFI entry point rejects a null-topology shape with
-/// a Contract fault raised by `live_topology` (cpp/occt_wrapper.cpp) — never a
+/// a Contract fault raised by `live_topology` (cpp/shape_queries.cpp) — never a
 /// hardware SIGSEGV — even when called DIRECTLY, bypassing the `get_shape`
 /// boundary guard. This pins the C++ precondition independently of the Rust
 /// chokepoint, so any future or direct-FFI path that skips `get_shape` still
@@ -359,14 +359,25 @@ fn make_circle_wire_valid_produces_wire() {
 
 // --- Extrude tests ---
 
+/// The prism `make_prism_with_history` builds, its records dropped.
+fn prism_shape(
+    profile: &ffi::ffi::OcctShape,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+) -> Result<cxx::UniquePtr<ffi::ffi::OcctShape>, cxx::Exception> {
+    ffi::ffi::make_prism_with_history(profile, dx, dy, dz)
+        .map(|history| crate::history_decode::decode_sweep_history(history).0)
+}
+
 #[test]
 fn extrude_circle_face_volume() {
-    // Tests via direct FFI: make_circle_face → make_prism → query_volume.
+    // Tests via direct FFI: make_circle_face → make_prism_with_history → query_volume.
     // Circle radius=5, extrude distance=10 → volume ≈ π * 5² * 10 = 785.4
     let face = ffi::ffi::make_circle_face(5.0, 0.0)
         .expect("make_circle_face should succeed for radius=5");
-    let prism = ffi::ffi::make_prism(&face, 0.0, 0.0, 10.0)
-        .expect("make_prism should succeed for circle face");
+    let prism = prism_shape(&face, 0.0, 0.0, 10.0)
+        .expect("make_prism_with_history should succeed for circle face");
     let vol =
         ffi::ffi::query_volume(&prism).expect("query_volume should work for extruded circle");
     let expected = std::f64::consts::PI * 25.0 * 10.0; // π * r² * h
@@ -385,13 +396,13 @@ fn extrude_negative_distance_same_volume() {
     // Extruding in -Z should produce the same volume as +Z.
     let face = ffi::ffi::make_circle_face(5.0, 0.0).expect("make_circle_face should succeed");
     let prism_pos =
-        ffi::ffi::make_prism(&face, 0.0, 0.0, 10.0).expect("make_prism +Z should succeed");
+        prism_shape(&face, 0.0, 0.0, 10.0).expect("make_prism_with_history +Z should succeed");
     let vol_pos = ffi::ffi::query_volume(&prism_pos).expect("query_volume +Z should work");
 
     let face2 = ffi::ffi::make_circle_face(5.0, 0.0)
         .expect("make_circle_face should succeed for negative test");
     let prism_neg =
-        ffi::ffi::make_prism(&face2, 0.0, 0.0, -10.0).expect("make_prism -Z should succeed");
+        prism_shape(&face2, 0.0, 0.0, -10.0).expect("make_prism_with_history -Z should succeed");
     let vol_neg = ffi::ffi::query_volume(&prism_neg).expect("query_volume -Z should work");
 
     let rel_diff = (vol_pos - vol_neg).abs() / vol_pos;
@@ -404,6 +415,19 @@ fn extrude_negative_distance_same_volume() {
 }
 
 // --- Revolve FFI tests ---
+
+/// The solid `make_revolve_with_history` builds about the axis through `origin`
+/// along `dir`, its records dropped.
+fn revolve_shape(
+    profile: &ffi::ffi::OcctShape,
+    origin: [f64; 3],
+    dir: [f64; 3],
+    angle_rad: f64,
+) -> Result<cxx::UniquePtr<ffi::ffi::OcctShape>, cxx::Exception> {
+    let ([ox, oy, oz], [ax, ay, az]) = (origin, dir);
+    ffi::ffi::make_revolve_with_history(profile, ox, oy, oz, ax, ay, az, angle_rad)
+        .map(|history| crate::history_decode::decode_sweep_history(history).0)
+}
 
 #[test]
 fn make_rect_face_creates_valid_face() {
@@ -440,17 +464,13 @@ fn revolve_ffi_circle_face_full_rotation() {
     // Translate 20 along X so centroid is offset from Z axis
     let translated = ffi::ffi::translate_shape(&rotated, 20.0, 0.0, 0.0)
         .expect("translate_shape should succeed");
-    let revolved = ffi::ffi::make_revolve(
+    let revolved = revolve_shape(
         &translated,
-        0.0,
-        0.0,
-        0.0, // axis origin
-        0.0,
-        0.0,
-        1.0, // axis direction (Z)
+        [0.0, 0.0, 0.0], // axis origin
+        [0.0, 0.0, 1.0], // axis direction (Z)
         std::f64::consts::TAU,
     )
-    .expect("make_revolve should succeed for full rotation");
+    .expect("make_revolve_with_history should succeed for full rotation");
     let vol =
         ffi::ffi::query_volume(&revolved).expect("query_volume should work for revolved shape");
     assert!(
@@ -462,22 +482,18 @@ fn revolve_ffi_circle_face_full_rotation() {
 
 #[test]
 fn revolve_result_is_solid_not_shell() {
-    // Regression test: make_revolve must always return a volumetric Solid,
+    // Regression test: make_revolve_with_history must always return a volumetric Solid,
     // never a Shell. A Shell shape returns 0 or near-0 for volume queries,
     // which would silently produce wrong results.
     let profile = revolve_profile();
     // Revolve around Z axis by full rotation
-    let revolved = ffi::ffi::make_revolve(
+    let revolved = revolve_shape(
         &profile,
-        0.0,
-        0.0,
-        0.0, // axis origin
-        0.0,
-        0.0,
-        1.0, // axis direction (Z)
+        [0.0, 0.0, 0.0], // axis origin
+        [0.0, 0.0, 1.0], // axis direction (Z)
         std::f64::consts::TAU,
     )
-    .expect("make_revolve should succeed");
+    .expect("make_revolve_with_history should succeed");
 
     // Volume must be positive (a Shell would give 0 or near-0)
     let vol = ffi::ffi::query_volume(&revolved).expect("query_volume should succeed");
@@ -877,7 +893,7 @@ fn revolve_profile() -> cxx::UniquePtr<ffi::ffi::OcctShape> {
     ffi::ffi::translate_shape(&rotated, 10.0, 0.0, 0.0).expect("translate_shape should succeed")
 }
 
-/// `make_revolve` honours the generated `CPP_AXIS_MAG_SQ_MIN`: an axis whose
+/// `make_revolve_with_history` honours the generated `CPP_AXIS_MAG_SQ_MIN`: an axis whose
 /// squared magnitude sits just below it is refused with the C++ floor's
 /// message, and one just above it revolves.
 #[test]
@@ -886,14 +902,10 @@ fn cpp_axis_floor_matches_rust_const() {
     let floor_mag = crate::floor_constants::CPP_AXIS_MAG_SQ_MIN.sqrt();
     let tau = std::f64::consts::TAU;
 
-    let below = fault_of(ffi::ffi::make_revolve(
+    let below = fault_of(revolve_shape(
         &profile,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        floor_mag * 0.99,
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, floor_mag * 0.99],
         tau,
     ));
     assert!(
@@ -903,11 +915,11 @@ fn cpp_axis_floor_matches_rust_const() {
         "below the C++ axis floor: {below:?}"
     );
 
-    ffi::ffi::make_revolve(&profile, 0.0, 0.0, 0.0, 0.0, 0.0, floor_mag * 1.01, tau)
-        .expect("make_revolve just above the C++ axis floor should succeed");
+    revolve_shape(&profile, [0.0, 0.0, 0.0], [0.0, 0.0, floor_mag * 1.01], tau)
+        .expect("make_revolve_with_history just above the C++ axis floor should succeed");
 }
 
-/// `make_revolve` honours the generated `CPP_ANGLE_ABS_MIN`: an angle just
+/// `make_revolve_with_history` honours the generated `CPP_ANGLE_ABS_MIN`: an angle just
 /// below it is refused with the C++ floor's message, and one just above it
 /// is not. OCCT's own angular precision may still refuse the latter, so only
 /// the floor's message is ruled out there.
@@ -916,14 +928,10 @@ fn cpp_angle_floor_matches_rust_const() {
     let profile = revolve_profile();
     let floor = crate::floor_constants::CPP_ANGLE_ABS_MIN;
 
-    let below = fault_of(ffi::ffi::make_revolve(
+    let below = fault_of(revolve_shape(
         &profile,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0,
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
         floor * 0.99,
     ));
     assert!(
@@ -931,7 +939,7 @@ fn cpp_angle_floor_matches_rust_const() {
         "below the C++ angle floor: {below:?}"
     );
 
-    if let Err(err) = ffi::ffi::make_revolve(&profile, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, floor * 1.01) {
+    if let Err(err) = revolve_shape(&profile, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], floor * 1.01) {
         let above = FfiFault::from(err);
         assert!(
             !above.detail.contains("angle must not be zero"),
@@ -1178,8 +1186,8 @@ fn make_wedge_ffi_produces_solid_with_expected_volume_and_face_count() {
 fn make_rectangle_face_ffi_extrude_volume() {
     let face = ffi::ffi::make_rectangle_face(0.020, 0.010, 0.0)
         .expect("make_rectangle_face(0.020, 0.010, 0.0) should succeed");
-    let prism = ffi::ffi::make_prism(&face, 0.0, 0.0, 0.003)
-        .expect("make_prism should succeed for rectangle face");
+    let prism = prism_shape(&face, 0.0, 0.0, 0.003)
+        .expect("make_prism_with_history should succeed for rectangle face");
     let vol =
         ffi::ffi::query_volume(&prism).expect("query_volume should work for extruded rect");
     let expected = 0.020_f64 * 0.010 * 0.003; // w·h·d = 6.0e-7 m³
@@ -1222,8 +1230,8 @@ fn make_polygon_face_ffi_square_extrude_volume() {
     let coords = [0.0_f64, 0.0, 0.01, 0.0, 0.01, 0.01, 0.0, 0.01];
     let face = ffi::ffi::make_polygon_face(&coords, 4, 0.0)
         .expect("make_polygon_face(4-vertex square) should succeed");
-    let prism = ffi::ffi::make_prism(&face, 0.0, 0.0, 0.005)
-        .expect("make_prism should succeed for polygon square face");
+    let prism = prism_shape(&face, 0.0, 0.0, 0.005)
+        .expect("make_prism_with_history should succeed for polygon square face");
     let vol = ffi::ffi::query_volume(&prism)
         .expect("query_volume should work for extruded polygon square");
     let expected = 1e-4_f64 * 0.005; // area × height = 5e-7 m³

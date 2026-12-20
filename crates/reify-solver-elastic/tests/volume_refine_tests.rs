@@ -600,11 +600,11 @@ fn refine_marked_elements_errors_on_out_of_range_tet_index() {
 /// `refine_volume_with_size_field` wrote neither, so a `mesh_to_volume` seed
 /// squeezed every later size in the process into `[size, size]` and the size
 /// field silently became a no-op. Today the refine writes the pair itself on
-/// entry (#6211), and every entry point enters `mesh_size_scope::MeshSizeScope`,
+/// entry (#6211), and every entry point enters `option_scope::OptionScope`,
 /// which establishes gmsh's defaults for every size option on entry and
 /// restores them on every exit path (#6298, #6968). `reify-kernel-gmsh` pins
 /// both halves and the end-to-end seed-then-refine sequence; its
-/// `mesh_size_scope` module doc maps each writer to its guard, so that map is
+/// `option_scope` module doc maps each writer to its guard, so that map is
 /// not restated here.
 ///
 /// **Why it stays hand-built anyway.** (i) *Producer symmetry*: a
@@ -699,9 +699,9 @@ fn localized_size_reduction_refines_marked_region_only() {
          EQUAL counts mean the size field did not reach gmsh. Check, in \
          reify-kernel-gmsh's refine_volume.rs, that the PostView background field \
          is still installed (BackgroundFieldGuard) with Mesh.MeshSizeFromPoints = 0, \
-         and that MeshSizeScope is still entered there: a Mesh.MeshSizeMin/Max \
+         and that OptionScope is still entered there: a Mesh.MeshSizeMin/Max \
          clamp leaked by a sibling entry point pins every element to one size. \
-         That crate's size-option guards (mapped in its mesh_size_scope module \
+         That crate's size-option guards (mapped in its option_scope module \
          doc) go red on a scope regression; mid_span_size_reduction_refines_the_\
          mid_span_band here goes red on a background-field one."
     );

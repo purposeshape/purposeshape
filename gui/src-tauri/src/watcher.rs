@@ -456,6 +456,15 @@ pub fn repoint_watcher(
     }
 }
 
+/// Stop the watcher in `slot`: no file is watched afterwards.
+///
+/// The watcher is taken out under the slot's lock and dropped after it is
+/// released; dropping joins its worker, as [`FileWatcher`]'s `Drop` does.
+pub fn stop_watcher(slot: &Mutex<Option<FileWatcher>>) {
+    let stopped = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+    drop(stopped);
+}
+
 impl Drop for FileWatcher {
     fn drop(&mut self) {
         let (lock, cvar) = &*self.shared;

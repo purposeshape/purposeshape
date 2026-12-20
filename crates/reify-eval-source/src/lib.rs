@@ -9,9 +9,12 @@
 
 mod affect_closures;
 mod affect_sources;
+#[cfg(test)]
+mod affects_test_support;
 mod applied_constraint;
 mod argument_names;
 mod argument_reads;
+mod assembled_unit;
 mod auto_anchors;
 mod auto_placement;
 mod braces;
@@ -32,14 +35,17 @@ mod expression_children;
 mod forall_range;
 mod free_auto_value;
 mod function_expressions;
+mod gap_places;
 mod group;
 mod guard;
 mod inherited_members;
 mod instance_making;
+pub mod let_frame;
 mod link_groups;
 mod local_scope;
 mod located_term;
 mod made_reads;
+mod measure_split;
 mod member_kind;
 mod member_table;
 mod module_context;
@@ -58,6 +64,8 @@ mod recursion;
 mod reference_table;
 mod refusal;
 mod repeated_names;
+mod search_reads;
+mod search_units;
 mod specialisation;
 mod specialisation_reports;
 mod stdlib_modules;
@@ -104,10 +112,12 @@ pub use purpose_application::AppliedPurpose;
 pub use purpose_parameters::{PurposeParameters, Subject, SubjectType};
 pub use reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable};
 pub use refusal::SourceRefusal;
+pub use search_reads::{Comparing, MeasureShape, MeasureUnit, SearchReads};
 pub use sub_placement::{At, AutoParameter, WrittenAuto};
 pub use table_affects::{
-    ArgumentReads, BelowReach, BelowTies, GuardAffects, InputsReached, ObjectiveAffects, Reach,
-    Reached, Source, SourceAffects, TableAffects, TermAffects, UnknownsRead, WrittenValue,
+    ArgumentReads, BelowReach, BelowTies, GapPlace, GuardAffects, InputsReached, ObjectiveAffects,
+    PlaceAffects, Reach, Reached, Source, SourceAffects, TableAffects, TermAffects, UnknownsRead,
+    WrittenValue,
 };
 pub use table_reads::{ArgumentRead, Readable, TableReads, UnlistedUnknown, WrittenReads};
 pub use type_arguments::{TypeArgumentProblem, UnresolvedTypeArgument};

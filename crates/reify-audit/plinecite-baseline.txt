@@ -89,7 +89,6 @@ crates/reify-compiler/src/compile_builder/pre_pass.rs :: server.rs:379
 crates/reify-compiler/src/conformance/checker.rs :: conformance/mod.rs:53
 crates/reify-compiler/src/conformance/checker.rs :: expr.rs:388
 crates/reify-compiler/src/conformance/checker.rs :: type_compat.rs:3
-crates/reify-compiler/src/conformance/checker.rs :: type_compat.rs:66
 crates/reify-compiler/src/conformance/checker.rs :: type_compat.rs:81
 crates/reify-compiler/src/entity.rs :: checker.rs:908
 crates/reify-compiler/src/entity.rs :: compile_builder/hash.rs:69
@@ -126,7 +125,6 @@ crates/reify-compiler/src/forall_elaborate.rs :: crates/reify-eval/src/graph.rs:
 crates/reify-compiler/src/forall_elaborate.rs :: entity.rs:951
 crates/reify-compiler/src/forall_elaborate.rs :: expr.rs:1791
 crates/reify-compiler/src/functions.rs :: entity.rs:560
-crates/reify-compiler/src/functions.rs :: functions.rs:103
 crates/reify-compiler/src/functions.rs :: reify-types/src/expr.rs:298
 crates/reify-compiler/src/geometry.rs :: geometry.rs:552
 crates/reify-compiler/src/geometry_modify.rs :: crates/reify-kernel-occt/src/lib.rs:36
@@ -334,7 +332,6 @@ crates/reify-compiler/tests/harness_langcore/let_type_disambiguation_tests.rs ::
 crates/reify-compiler/tests/harness_langcore/let_type_disambiguation_tests.rs :: trait_merge_tests.rs:277
 crates/reify-compiler/tests/harness_langcore/member_continuation_hard_error_tests.rs :: designs/litter_tray/bottom_deck.ri:64
 crates/reify-compiler/tests/harness_langcore/parametric_alias_def_site_validation_tests.rs :: units.ri:106
-crates/reify-compiler/tests/harness_langcore/parametric_field_resolution_tests.rs :: entity.rs:472
 crates/reify-compiler/tests/harness_langcore/parametric_field_resolution_tests.rs :: type_resolution.rs:663
 crates/reify-compiler/tests/harness_langcore/prelude_sub_member_typing_tests.rs :: materials_appearance.ri:17
 crates/reify-compiler/tests/harness_langcore/prelude_sub_member_typing_tests.rs :: stdlib/fdm_as_printed.ri:37
@@ -734,7 +731,6 @@ crates/reify-eval/src/registry_drift_tests.rs :: geometry_ops.rs:3865
 crates/reify-eval/src/registry_drift_tests.rs :: geometry_ops.rs:3877
 crates/reify-eval/src/registry_drift_tests.rs :: geometry_ops.rs:3904
 crates/reify-eval/src/registry_drift_tests.rs :: geometry_ops.rs:3915
-crates/reify-eval/src/registry_drift_tests.rs :: geometry_ops.rs:3942
 crates/reify-eval/src/registry_drift_tests.rs :: geometry_ops.rs:5314
 crates/reify-eval/src/registry_drift_tests.rs :: geometry_ops.rs:5318
 crates/reify-eval/src/registry_drift_tests.rs :: geometry_ops.rs:5340
@@ -1170,7 +1166,6 @@ crates/reify-kernel-fidget/tests/inventory_registration.rs :: crates/reify-kerne
 crates/reify-kernel-gmsh/src/ffi.rs :: crates/reify-constraints/src/slvs_sys.rs:197
 crates/reify-kernel-gmsh/src/fill_metrics.rs :: crates/reify-kernel-manifold/src/queries.rs:606
 crates/reify-kernel-gmsh/src/init.rs :: crates/reify-kernel-openvdb/src/init.rs:22
-crates/reify-kernel-gmsh/src/volume_mesh_options.rs :: crates/reify-eval/src/realization_cache.rs:85
 crates/reify-kernel-gmsh/tests/dispatcher_integration.rs :: crates/reify-kernel-openvdb/tests/dispatcher_integration.rs:1
 crates/reify-kernel-gmsh/tests/inventory_registration.rs :: crates/reify-kernel-openvdb/tests/inventory_registration.rs:1
 crates/reify-kernel-gmsh/tests/mesh_size_option_hermeticity.rs :: mesher.rs:286
@@ -1304,7 +1299,6 @@ crates/reify-stdlib/src/trajectory/tots.rs :: kinematic.ri:214
 crates/reify-stdlib/src/trajectory/tots.rs :: solver_elastic.ri:660
 crates/reify-syntax/src/member_continuation.rs :: designs/litter_tray/bottom_deck.ri:65
 crates/reify-syntax/src/ts_parser.rs :: ts_parser.rs:1582
-crates/reify-syntax/src/ts_parser.rs :: ts_parser.rs:2174
 crates/reify-syntax/src/ts_parser.rs :: ts_parser.rs:305
 crates/reify-syntax/tests/harness_syntax/field_tests.rs :: lib.rs:706
 crates/reify-syntax/tests/harness_syntax/field_tests.rs :: lib.rs:708

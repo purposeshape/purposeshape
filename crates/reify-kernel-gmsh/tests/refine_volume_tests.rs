@@ -180,7 +180,7 @@ fn split_by_centroid_x(vm: &reify_ir::VolumeMesh, split_x: f64) -> SplitStats {
 /// of those running earlier in the same process pinned every element of a later
 /// `refine_volume_with_size_field` remesh to *its* size, making the per-vertex
 /// `vertex_sizes` hints completely inert (task #6211). All three now enter and
-/// leave a `mesh_size_scope::MeshSizeScope` (#6968), so the leak is closed at
+/// leave a `option_scope::OptionScope` (#6968), so the leak is closed at
 /// its source; this test keeps reproducing it SYNTHETICALLY, by writing the
 /// hostile table itself, which is what makes it independent of whether any
 /// sibling is still capable of producing one.
@@ -209,7 +209,7 @@ fn split_by_centroid_x(vm: &reify_ir::VolumeMesh, split_x: f64) -> SplitStats {
 /// It was written against task #6211, when the thing standing between the
 /// poison and the mesher was `refine_volume_with_size_field`'s own
 /// `Mesh.MeshSizeMin`/`MeshSizeMax` writes. Since #6968 the poison is erased
-/// before those are reached: `MeshSizeScope::entered` (`refine_volume.rs`,
+/// before those are reached: `OptionScope::entered` (`refine_volume.rs`,
 /// immediately after `init::ensure_initialized()`) restores gmsh's defaults
 /// for all five size options on the way in. So assertion 2 now pins the
 /// SCOPE's inbound establishment, and with the scope armed the two legs are
@@ -522,7 +522,7 @@ fn the_region_outside_a_partial_sizing_mesh_takes_the_nearest_hint_not_the_cap()
 /// refine had never happened.
 ///
 /// The inbound half — the `Mesh.MeshSizeMin`/`MeshSizeMax` writes on entry — is
-/// pinned by the two tests above. The outbound half is `MeshSizeScope`, the
+/// pinned by the two tests above. The outbound half is `OptionScope`, the
 /// RAII scope that restores every size option on every exit path. Without a
 /// test at this end, deleting that type and its `let _size_scope = …` binding
 /// leaves the whole workspace green: the module doc's "leaves nothing"
@@ -559,14 +559,14 @@ fn the_region_outside_a_partial_sizing_mesh_takes_the_nearest_hint_not_the_cap()
 ///    extent, so a leak is loud rather than marginal.
 /// 4. **Re-measure.** Must equal the baseline exactly.
 ///
-/// If `MeshSizeScope` is removed, step 4 runs under `MeshSizeMax =
+/// If `OptionScope` is removed, step 4 runs under `MeshSizeMax =
 /// FINE_HINT` and returns a far denser 2D mesh than step 2, and the equality
 /// Observes the leak's EFFECT rather than the option table, which is the
 /// stronger half of the pair: it fails on a leak by any route, not only via an
 /// option name a test thought to read. The complementary direct table read is
 /// [`refine_volume_leaves_every_size_option_at_gmsh_defaults`].
 ///
-/// # Measured, with `MeshSizeScope::entered` commented out of `refine_volume`
+/// # Measured, with `OptionScope::entered` commented out of `refine_volume`
 ///
 /// baseline = **162** triangles, after `refine_at(FINE_HINT = 0.05)` = **944** —
 /// a 5.8x jump on an assertion that is an exact equality, so the margin is far
@@ -619,7 +619,7 @@ fn refine_leaves_the_default_clamp_behind_for_a_later_defaults_relying_call() {
          before a refine at hint {FINE_HINT} and {after_refine} after it. A larger count \
          means the refine's cap leaked outward and pinned an unrelated downstream mesh to \
          a size nobody requested — the outbound direction of task #6211, guarded by \
-         `MeshSizeScope` in refine_volume.rs",
+         `OptionScope` in refine_volume.rs",
     );
 }
 
@@ -755,49 +755,47 @@ fn refine_returns_a_mesh_when_the_caller_asks_for_many_threads() {
     );
 }
 
-/// `refine_volume_with_size_field` hands gmsh the caller's resolved thread
-/// count, read back from gmsh's option table after the call. The read is valid
-/// because `General.NumThreads` is a non-size process-global no scope restores:
-/// refine writes it and leaves it, exactly like `mesh_to_volume`. If a later
-/// task scopes `General.NumThreads`, this read must move inside that scope.
+/// `refine_volume_with_size_field` writes `General.NumThreads` (the caller's
+/// resolved thread count) and leaves it at its resting value, whatever the
+/// caller asked for: since the option scope covers every option this crate
+/// writes (#7389), a thread count no longer outlives the call that set it.
+///
+/// This test used to read the count back after the call to show what gmsh
+/// was asked for, and its doc said the read must move inside the scope once a
+/// later task scoped `General.NumThreads`. No seam reads inside a producer's
+/// scope from a `tests/` binary, so what stays observable is the restore; the
+/// 3-thread case is the one that bites, since 1 is both the deterministic
+/// count and the resting value.
 ///
 /// 3 threads is below the cube's 14 classified curves, so this test reds by
 /// assertion, never by hang.
 #[test]
-fn refine_hands_gmsh_the_callers_resolved_thread_count() {
+fn refine_leaves_general_num_threads_at_rest_whatever_the_caller_asked_for() {
     let _order = CLAMP_TEST_ORDER.lock().unwrap_or_else(|e| e.into_inner());
     let cube = unit_cube_mesh();
     let sizes = box_size_field(1.0, |_, _, _| 0.5);
-    let cases = [
-        (
-            MeshingOptions {
-                mesh_size: Some(0.5),
-                threads: Some(3),
-                deterministic: false,
-            },
-            3.0,
-        ),
-        (
-            MeshingOptions {
-                mesh_size: Some(0.5),
-                threads: Some(3),
-                deterministic: true,
-            },
-            1.0,
-        ),
-    ];
+    let resting = reify_kernel_gmsh::option_scope::SEQUENCE_OPTION_RESTING_VALUES
+        .into_iter()
+        .find(|&(option, _)| option == "General.NumThreads")
+        .map(|(_, value)| value)
+        .expect("General.NumThreads is a scoped option");
 
-    for (opts, expected_threads) in cases {
+    for deterministic in [false, true] {
+        let opts = MeshingOptions {
+            mesh_size: Some(0.5),
+            threads: Some(3),
+            deterministic,
+        };
         refine_volume_with_size_field(&cube, &sizes, &opts, ElementOrderTag::P1)
             .unwrap_or_else(|e| panic!("refine_volume_with_size_field must succeed: {e:?}"));
-        let handed_to_gmsh = {
+        let left_behind = {
             let _guard = init::GMSH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             ffi::option_get_number("General.NumThreads")
                 .expect("ffi::option_get_number(General.NumThreads) failed")
         };
         assert_eq!(
-            handed_to_gmsh, expected_threads,
-            "for {opts:?} gmsh must be asked for {expected_threads} threads",
+            left_behind, resting,
+            "for {opts:?} refine must leave General.NumThreads at its resting value",
         );
     }
 }
@@ -815,7 +813,7 @@ fn refine_hands_gmsh_the_callers_resolved_thread_count() {
 ///
 /// The read-back itself is [`clamp_probe::assert_all_size_options_at_gmsh_defaults`],
 /// shared with the other three per-entry-point guards; it iterates the
-/// production `mesh_size_scope::GMSH_SIZE_OPTION_DEFAULTS` rather than naming
+/// production `option_scope::GMSH_SIZE_OPTION_DEFAULTS` rather than naming
 /// options, which is what makes this a guard for the SEAM rather than for
 /// today's five: a sixth process-global added to the production list is
 /// asserted by all four writers on the day it is added, with no test edit.
@@ -861,6 +859,6 @@ fn refine_volume_leaves_every_size_option_at_gmsh_defaults() {
 
     assert_all_size_options_at_gmsh_defaults(
         "refine_volume_with_size_field",
-        "`MeshSizeScope` in refine_volume.rs",
+        "`OptionScope` in refine_volume.rs",
     );
 }

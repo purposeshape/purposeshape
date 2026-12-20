@@ -1,7 +1,11 @@
-//! Every entry is loaded on a host whose core evaluates the test solver of
-//! decision D8, in the core's debug mode, its table of member kinds naming
-//! that solver at `solves`, with the entry's `[candidates]` for the solver to
-//! try, or none.
+//! Every entry is loaded on a host whose core evaluates its solver, in the
+//! core's debug mode, its table of member kinds naming that solver at
+//! `solves` ([`Solver`]). An entry that needs a word of
+//! docs/prds/solve-on-the-core.md loads on the solve crate's kinds (that
+//! PRD's 12.5, since leaf δ, #11839), which take no candidates until leaf
+//! ε₂ (#11840) gives them to the reference, so an entry giving any is a
+//! problem. Every other entry loads on the test solver of decision D8,
+//! with the entry's `[candidates]` for the solver to try, or none.
 //!
 //! A candidate is written in the catalogue's notation and tried as the
 //! evaluator's value: a number with a unit as its SI scalar, through the
@@ -11,26 +15,85 @@
 //! problem.
 
 use reify_core::DefinitionName;
-use reify_eval_instances::{Host, Loaded, MemberKinds, Settings, TestCandidates};
+use reify_eval_instances::{Host, Loaded, MemberKinds, Registration, Settings, TestCandidates};
 use reify_eval_source::DefinitionList;
 use reify_ir::Value;
 
 use crate::corpus_tree::{LoadedEntry, Problem};
 use crate::expected_value::ExpectedValue;
+use crate::needs::Need;
+use crate::plan::Plan;
 use crate::value_match::in_si;
 
 /// The id text of the test solver's solve kind, whose body runs a host
 /// counts.
 pub const SOLVE_KIND: &str = "instances.test.solve";
 
-/// A fresh host whose core evaluates the test solver, in the core's debug
-/// mode, and the table of member kinds this crate builds with its solve the
-/// test solver.
-pub fn solving_host_and_kinds() -> (Host, MemberKinds) {
-    (
-        Host::debugging_with_test_solver(),
-        MemberKinds::built().with_test_solver(),
-    )
+/// What evaluates an entry's solves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Solver {
+    /// The test solver of decision D8, over the entry's candidates.
+    TestSolver,
+    /// The kinds of the crate reify-eval-solve.
+    SolveCrate,
+}
+
+impl Solver {
+    /// The solver of an entry needing `needs`: the solve crate where some
+    /// need is a word of solve-on-the-core, by its owning plan.
+    pub fn for_needs(needs: &[Need]) -> Self {
+        if needs
+            .iter()
+            .any(|need| need.owning_plan() == Some(Plan::Solve))
+        {
+            Solver::SolveCrate
+        } else {
+            Solver::TestSolver
+        }
+    }
+
+    /// The solver of `entry`.
+    pub fn of(entry: &LoadedEntry) -> Self {
+        Self::for_needs(&entry.record.needs)
+    }
+
+    /// A fresh host whose core evaluates the solver's kinds, in the core's
+    /// debug mode, and the table of member kinds this crate builds with the
+    /// solver at `solves`.
+    pub fn host_and_kinds(self) -> (Host, MemberKinds) {
+        match self {
+            Solver::TestSolver => (
+                Host::debugging_with_test_solver(),
+                MemberKinds::built().with_test_solver(),
+            ),
+            Solver::SolveCrate => (
+                Host::debugging_with(reify_eval_solve::kinds(Registration::new())),
+                reify_eval_solve::with_solves(MemberKinds::built()),
+            ),
+        }
+    }
+
+    /// The id text of the solver's solve kind, whose body runs are a
+    /// solve's own.
+    pub fn solve_kind(self) -> &'static str {
+        match self {
+            Solver::TestSolver => SOLVE_KIND,
+            Solver::SolveCrate => reify_eval_solve::kind_ids::SOLVE.0,
+        }
+    }
+
+    /// Why the solver cannot be given `candidates`; none where it can.
+    pub fn candidates_refused(self, candidates: Option<&TestCandidates>) -> Option<String> {
+        match (self, candidates) {
+            (Solver::SolveCrate, Some(_)) => Some(
+                "gives candidates, but it needs a word of solve-on-the-core and so loads on the \
+                 solve crate's kinds, which take none until leaf ε₂ (#11840) gives them to the \
+                 reference"
+                    .to_owned(),
+            ),
+            _ => None,
+        }
+    }
 }
 
 /// The program of `definitions` loaded on `host`, with `candidates` for
@@ -53,11 +116,15 @@ pub fn load(
 
 /// The candidates `entry` gives the test solver, none where it gives
 /// none; or the problem, naming the entry, that keeps them from being
-/// tried.
-pub fn entry_candidates(entry: &LoadedEntry) -> Result<Option<TestCandidates>, Problem> {
+/// tried, `solver` refusing any included.
+pub fn entry_candidates(
+    entry: &LoadedEntry,
+    solver: Solver,
+) -> Result<Option<TestCandidates>, Problem> {
     let Some(given) = &entry.record.candidates else {
         return Ok(None);
     };
+
     let lists = given
         .unknown
         .iter()
@@ -73,12 +140,16 @@ pub fn entry_candidates(entry: &LoadedEntry) -> Result<Option<TestCandidates>, P
             Ok((list.path.clone(), values))
         })
         .collect::<Result<Vec<_>, Problem>>()?;
-    TestCandidates::new(lists).map(Some).map_err(|refusal| {
+    let candidates = TestCandidates::new(lists).map_err(|refusal| {
         Problem::new(
             &entry.id,
             format!("the test solver refuses the candidates: {refusal:?}"),
         )
-    })
+    })?;
+    match solver.candidates_refused(Some(&candidates)) {
+        Some(why) => Err(Problem::new(&entry.id, why)),
+        None => Ok(Some(candidates)),
+    }
 }
 
 /// The value the test solver tries for `candidate`, or why it cannot be
@@ -117,8 +188,51 @@ mod tests {
     use reify_core::DimensionVector;
     use reify_ir::Value;
 
-    use super::tried_value;
+    use super::{Solver, tried_value};
     use crate::expected_value::parse;
+    use crate::needs::Need;
+    use crate::ordered_answers::{candidates, mm};
+
+    fn needs(words: &[&str]) -> Vec<Need> {
+        words
+            .iter()
+            .map(|word| {
+                Need::try_from((*word).to_owned())
+                    .unwrap_or_else(|error| panic!("`{word}` is a word: {error}"))
+            })
+            .collect()
+    }
+
+    /// An entry needing a word of solve-on-the-core loads on the solve
+    /// crate's kinds (PRD 12.5); every other on the test solver.
+    #[test]
+    fn an_entry_needing_a_word_of_the_solve_plan_loads_on_the_solve_crate() {
+        for (words, solver) in [
+            (&["unknown", "groups"][..], Solver::SolveCrate),
+            (&["unknown", "solve-forced"][..], Solver::TestSolver),
+            (&["counts", "reference"][..], Solver::SolveCrate),
+            (&["unknown"][..], Solver::TestSolver),
+        ] {
+            assert_eq!(Solver::for_needs(&needs(words)), solver, "{words:?}");
+        }
+    }
+
+    /// The solve crate takes no candidates: leaf ε₂ (#11840) gives them to
+    /// the reference. The test solver takes them, and either takes none.
+    #[test]
+    fn the_solve_crate_refuses_candidates_naming_epsilon_two() {
+        let given = candidates(&[("Asm.x", &[mm(3.0)])]);
+        let refused = Solver::SolveCrate
+            .candidates_refused(Some(&given))
+            .unwrap_or_else(|| panic!("the solve crate refuses candidates"));
+        assert!(
+            refused.contains("#11840"),
+            "the refusal names ε₂: {refused}"
+        );
+        assert_eq!(Solver::SolveCrate.candidates_refused(None), None);
+        assert_eq!(Solver::TestSolver.candidates_refused(Some(&given)), None);
+        assert_eq!(Solver::TestSolver.candidates_refused(None), None);
+    }
 
     fn tried(text: &str) -> Result<Value, String> {
         tried_value(&parse(text).unwrap_or_else(|error| panic!("`{text}` parses: {error}")))

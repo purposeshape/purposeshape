@@ -7,6 +7,7 @@ mod alias_dfs_diagnostic_tests;
 mod chain_desugar_tests;
 mod compile_program_tests;
 mod connect_compile_tests;
+mod connect_param_conformance_tests;
 mod deprecated_use_tests;
 mod entity_overload_tests;
 mod import_resolve_tests;

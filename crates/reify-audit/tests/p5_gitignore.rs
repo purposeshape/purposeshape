@@ -54,7 +54,7 @@ mod tests {
             "6000".to_string(),
             TaskMetadata {
                 task_id: "6000".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![
                     "tree-sitter-reify/src/parser.c".to_string(),
                     "real/file.rs".to_string(),

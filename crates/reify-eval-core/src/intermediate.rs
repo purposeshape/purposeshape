@@ -11,8 +11,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::content::Content;
+use crate::erased_kind::ErasedKind;
+use crate::fingerprint::{Canon, Described, Undescribable};
+use crate::hash::Hash128;
 use crate::index::NodeKey;
-use crate::outcome::{Erased, Outcome};
+use crate::outcome::{Erased, Outcome, tagged_content};
 
 #[derive(Default)]
 pub(crate) struct Intermediates {
@@ -91,4 +95,46 @@ impl Intermediates {
             }
         }
     }
+
+    /// Each outcome shown, with its node and origins: a value by its
+    /// content as the kind `kind_of` gives for its node hashes it. The
+    /// nodes shown from each origin follow from the origins.
+    pub fn describe<'k>(
+        &self,
+        canon: &mut Canon,
+        kind_of: impl Fn(NodeKey) -> Option<&'k dyn ErasedKind>,
+    ) -> Described {
+        let Intermediates {
+            by_node,
+            shown_from: _,
+        } = self;
+        canon.sequence(by_node.iter(), |canon, (key, shown)| {
+            let Shown { outcome, origins } = shown;
+            canon.item(key)?;
+            let content = match outcome {
+                Outcome::Value(value) => {
+                    let kind = kind_of(*key).ok_or(Undescribable)?;
+                    shown_content(kind, &**value)?
+                }
+                Outcome::Failure(failure) => Content::of_failure(failure).hash(),
+                Outcome::Absent => Content::absent().hash(),
+            };
+            canon.hash(content);
+            canon.item(origins)
+        })
+    }
+}
+
+/// The content of `value`, shown at a node of `kind`, by its type and the
+/// content the kind hashes it by; undescribable where the kind does not
+/// hash it by value.
+pub(crate) fn shown_content(
+    kind: &dyn ErasedKind,
+    value: &Erased,
+) -> Result<Hash128, Undescribable> {
+    if !kind.is_out(value) {
+        return Err(Undescribable);
+    }
+    let leaf = kind.content(value).ok_or(Undescribable)?;
+    Ok(tagged_content(value, leaf))
 }

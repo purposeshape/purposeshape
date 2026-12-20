@@ -335,6 +335,21 @@ Every implementation of the generalized eigensolve must satisfy all six clauses:
 - **C6 — Singularity.** A singular or numerically-degenerate `K − σB` is a typed failure carrying σ,
   never a panic, never a silently perturbed solve, never a garbage spectrum.
 
+### Implementation status by path
+
+| Clause | Dense path (`solve_eigen_dense`) | Lanczos path |
+|---|---|---|
+| C1 | implemented | for `B = cI`: implemented, and STRUCTURAL — σ=0 factors `K` itself; waived for `B ≠ cI` (amendment above) |
+| C2 | implemented | implemented (same helper), for every symmetric `B` — the operator is chosen per `B` |
+| C3 | implemented (shared helper) | implemented (same helper) |
+| C4 | n/a — no shift is ever applied to invert | implemented (`λ = σ + 1/μ`) |
+| C5 | implemented, EXACT | implemented, conservative BOOLEAN (Sylvester) |
+| C6 | vacuous — no `K − σB` is ever formed | implemented, two-part (§5.3) |
+
+The two paths differ in exactly two places, both forced and both documented where they live: C5 is
+EXACT on dense and a conservative boolean on Lanczos (see `shift_provenance_from_factorization`), and
+C6 is vacuous on dense because no `K − σB` is formed there at all.
+
 ### Two-way boundary tests
 
 The seam is `eigensolve.rs` ↔ its two callers, and the contract is implemented twice. Boundary tests
@@ -550,6 +565,22 @@ and the LIVE/AS-AUTHORED map, and applies the matching header to the capability 
    ("the existing σ=0 path … its goldens pass") **fails, at σ=0 as well**. β closed without the
    convergence diagnostic. That diagnostic, now a post-solve generalized-residual check, **moved to
    #7602** together with the operator fix. See the §6 amendment.
+
+   *β #7259's recorded measurement.* Measured 2026-09-16 on fixture C (`K` = tridiag(−1,2,−1)
+   80×80, `B` = I, closed form `λ_k = 2(1 − cos(kπ/81))`), n_modes=2, tol=1e-10, debug:
+
+   | σ | n_converged | converged | max \|λ − λ_k\| | max residual |
+   |---|---|---|---|---|
+   | λ₁/2 = 7.52e-4 | 2 | true | 5.29e-17 | 2.39e-13 |
+   | mid(λ₉, λ₁₀) = 0.1346 | 2 | true | 2.08e-16 | 4.26e-15 |
+   | mid(λ₃₉, λ₄₀) = 1.9225 | 2 | true | 2.22e-16 | 2.88e-16 |
+   | mid(λ₅₉, λ₆₀) = 3.3438 | 2 | true | 4.44e-16 | 2.31e-16 |
+   | mid(λ₇₄, λ₇₅) = 3.9364 | 2 | true | 0.00 | 1.54e-16 |
+
+   (residual = `‖Kφ − λBφ‖ / ‖Kφ‖`.) **No degradation as σ grows**, including at the σ where
+   `K − σB` has 74 negative eigenvalues. So no `converged: false` response is called for, and
+   certainly no Krylov rewrite — a B-orthogonal or `(K − σB)`-orthogonal Lanczos is out of scope per
+   §8. As the amendment says, this covers `B = cI` only.
 
    **RESOLVED 2026-10-01 (#7602).** The operator is Cholesky-symmetrised for B ≠ cI (§6 amendment
    resolution), so faer's Lanczos still runs. A returned pair is verified iff

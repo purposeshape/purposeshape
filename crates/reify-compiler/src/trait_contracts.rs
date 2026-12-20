@@ -11,7 +11,6 @@ use crate::scope::{AssocFnDispatchCandidate, CompilationScope};
 use crate::type_resolution::{ResolutionCtx, resolve_type_expr};
 use crate::types::{
     CompiledAssocFn, CompiledAssocFnSig, CompiledTrait, DefaultKind, RequirementKind,
-    TopologyTemplate,
 };
 
 /// The trait contracts of one module's scope, as its entities' expressions
@@ -125,27 +124,6 @@ fn fill_bounds(
         }
         scope.type_param_bounds.insert(name, bounds);
     }
-}
-
-/// Collect the `(declaring_trait, fn_name)` keys of a conformer template's
-/// instance associated functions — the exact set the post-entity registration
-/// pass emits a per-conformer symbol for (task 3941 ζ).
-///
-/// Mirrors `member_type_map_from_template` / `realization_name_set_from_template`:
-/// a category-specific projection of the child template, copied into the parent's
-/// `CompilationScope` during the Sub pre-pass so the `TraitMethodCall` dispatch arm
-/// can verify the receiver's conformer genuinely provides the called assoc fn
-/// before lowering to its symbol (otherwise a non-conformance lowers to an
-/// unregistered symbol → silent `Value::Undef`). Keyed by `CompiledAssocFn.trait_name`
-/// (the declaring trait, resolved across refinement chains by the conformance
-/// checker), so refinement-inherited calls validate correctly.
-// G-allow: reify-eval-source's definition_scope::scope_over calls this, reached in production from the session layer (#10551); the corpus runner exercises it until then
-pub fn assoc_fn_keys(template: &TopologyTemplate) -> HashSet<(String, String)> {
-    template
-        .assoc_fns
-        .iter()
-        .map(|af| (af.trait_name.clone(), af.fn_name.clone()))
-        .collect()
 }
 
 /// The symbol a call of `assoc_fn`, an instance associated function of the

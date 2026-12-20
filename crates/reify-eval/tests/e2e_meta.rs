@@ -384,8 +384,13 @@ fn e2e_meta_access_no_meta_block() {
 // ---------------------------------------------------------------------------
 
 /// Full pipeline: parse source with `constraint meta.tag == "valid"`.
-/// The constraint expression contains a MetaAccess node; eval should not panic,
-/// and the constraint result should be Satisfied (MockConstraintChecker default).
+/// The meta read compiles to its meta block's string, so the constraint needs
+/// no runtime meta capability; eval should not panic, and the constraint result
+/// should be Satisfied (MockConstraintChecker default).
+///
+/// This test runs the MockConstraintChecker. The real checker path
+/// (`reify check` -> SimpleConstraintChecker) is pinned by
+/// crates/reify-cli/tests/harness_cli_check/cli_check_meta_constraint.rs.
 #[test]
 fn e2e_meta_access_in_constraint() {
     let source = r#"
@@ -413,7 +418,7 @@ fn e2e_meta_access_in_constraint() {
         1,
         "expected exactly one constraint result for the single \
          `constraint meta.tag == \"valid\"` declaration; \
-         engine may have dropped or duplicated the MetaAccess constraint expression"
+         engine may have dropped or duplicated the meta-reading constraint expression"
     );
 
     // Assert no constraint violations

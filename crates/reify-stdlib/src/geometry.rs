@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use reify_core::DimensionVector;
 use reify_ir::arg_acceptance::{Acceptance, ArgRejection, accept_arg, length_spec};
 use reify_ir::direction_decode::decode_direction;
-use reify_ir::{UnitVec3, Value, quaternion_is_finite};
+use reify_ir::{DirectionFault, UnitVec3, Value, quaternion_is_finite};
 
 use crate::helpers::tensor_components_f64;
 use crate::matrix::{mat3_det, matrix_components_f64};
@@ -113,45 +113,6 @@ fn decompose_transform(v: &Value) -> Option<DecomposedTransform> {
     }
     let (t, dim) = decompose_vec3(translation)?;
     Some(((rw, rx, ry, rz), t, dim))
-}
-
-/// Minimum acceptable squared norm for an input quaternion accepted by
-/// `normalize_quat_input` (= (1e-12)²; see that function's doc for rationale).
-const INPUT_QUAT_NORM_SQ_MIN: f64 = 1e-24;
-
-/// Normalize a quaternion tuple `(w, x, y, z)` to unit length using the shared
-/// `1e-24` squared-norm gate, returning `None` if the quaternion is too small or
-/// if its squared norm is non-finite.
-///
-/// The `1e-24` threshold (= `(1e-12)²`) is intentionally looser than `f64::EPSILON`
-/// (`~2.22e-16`): it accepts raw input quaternions whose norm is as small as `~1e-12`
-/// and normalises them, while still rejecting genuinely-zero or denormal-risking inputs.
-/// The previous `f64::EPSILON` gate rejected anything with norm < `~1.5e-8`, which was
-/// needlessly strict — dividing by a `1e-12` norm still yields finite, well-scaled unit
-/// components.
-///
-/// The `!norm_sq.is_finite()` check additionally rejects overflow inputs where
-/// `norm_sq = ±∞` (e.g. `Orientation { w: 1e200, … }` where `1e200² = ∞`). Without
-/// this check the subsequent `q / ∞ = 0.0` collapse would silently emit a zero
-/// quaternion, which is invalid. This is what makes `transform_log`,
-/// `transform_inverse`, and `transform_compose` symmetric on overflow input without
-/// requiring per-site defensive renormalizes.
-///
-/// `is_finite()` also rejects NaN (defensive): all current call sites pass through
-/// `decompose_transform`'s `quaternion_is_finite` check, so NaN cannot reach this
-/// helper in practice — but future callers that bypass `decompose_transform` are
-/// covered automatically.
-///
-/// Called by `transform_log`, `transform_inverse`, and `transform_compose` for
-/// input-side quaternion normalization, unifying three formerly near-identical blocks.
-fn normalize_quat_input(q: (f64, f64, f64, f64)) -> Option<(f64, f64, f64, f64)> {
-    let (w, x, y, z) = q;
-    let norm_sq = w * w + x * x + y * y + z * z;
-    if !norm_sq.is_finite() || norm_sq < INPUT_QUAT_NORM_SQ_MIN {
-        return None;
-    }
-    let norm = norm_sq.sqrt();
-    Some((w / norm, x / norm, y / norm, z / norm))
 }
 
 /// The one and only dimension admitted on the linear half of a twist — and,
@@ -276,7 +237,8 @@ fn make_dimensioned_component(dim: DimensionVector, value: f64) -> Value {
 /// Returns `Value::Undef` for any of the conditions that the named builtin returns Undef:
 /// - Either argument is not a `Value::Transform` with a finite `Orientation` and a LENGTH `Vector3`.
 /// - The translation dimensions of `a` and `b` differ.
-/// - Either quaternion has squared norm below the 1e-24 gate (see `normalize_quat_input`).
+/// - Either quaternion fails `vecmath::quat_normalize` (|q| at or below the direction
+///   degeneracy floor, or an overflowing |q|^2).
 pub(crate) fn compose_transforms(a: &Value, b: &Value) -> Value {
     let (r1_q, t1, t1_dim) = match decompose_transform(a) {
         Some(v) => v,
@@ -290,32 +252,20 @@ pub(crate) fn compose_transforms(a: &Value, b: &Value) -> Value {
         return Value::Undef;
     }
     // Normalize R1 and R2 symmetrically (matches operator-level semantics in reify-expr;
-    // 1e-24 gate — see normalize_quat_input).
-    let r1_n = match normalize_quat_input(r1_q) {
-        Some(q) => q,
-        None => return Value::Undef,
+    // the one rule — see vecmath::quat_normalize).
+    let Some(r1_n) = vecmath::quat_normalize(r1_q.into()) else {
+        return Value::Undef;
     };
-    let r2_n = match normalize_quat_input(r2_q) {
-        Some(q) => q,
-        None => return Value::Undef,
+    let Some(r2_n) = vecmath::quat_normalize(r2_q.into()) else {
+        return Value::Undef;
     };
     // R = R1 * R2 (Hamilton product). r1_n and r2_n are unit by construction;
     // quat_mul of unit quaternions is unit (modulo FP rounding).
-    let composed_r = quat_mul(r1_n, r2_n);
-    debug_assert!(quaternion_is_finite(
-        composed_r.0,
-        composed_r.1,
-        composed_r.2,
-        composed_r.3
-    ));
-    let r_val = Value::Orientation {
-        w: composed_r.0,
-        x: composed_r.1,
-        y: composed_r.2,
-        z: composed_r.3,
-    };
+    let [w, x, y, z] = quat_mul(r1_n, r2_n);
+    debug_assert!(quaternion_is_finite(w, x, y, z));
+    let r_val = Value::Orientation { w, x, y, z };
     // t = R1 * t2 + t1.
-    let (rt2x, rt2y, rt2z) = quat_rotate(r1_n, t2[0], t2[1], t2[2]);
+    let [rt2x, rt2y, rt2z] = quat_rotate(r1_n, t2);
     Value::Transform {
         rotation: Box::new(r_val),
         translation: Box::new(Value::Vector(vec![
@@ -349,32 +299,27 @@ pub(crate) fn transform_identity() -> Value {
 ///
 /// Returns `Value::Undef` exactly where the `"transform_inverse"` builtin does:
 /// `transform` fails [`classify_transform_operand`] (not a `Transform`, a malformed
-/// rotation, or a non-LENGTH translation — RULING #6089), or its quaternion fails the
-/// 1e-24 gate of `normalize_quat_input`. The output translation is LENGTH.
+/// rotation, or a non-LENGTH translation — RULING #6089), or its quaternion fails
+/// `vecmath::quat_normalize`. The output translation is LENGTH.
 pub(crate) fn transform_inverse(transform: &Value) -> Value {
     // A non-LENGTH translation is Undef here (RULING #6089) and explained
     // by `diagnose`; the output translation is therefore LENGTH too.
     let Ok((r_q, t)) = classify_transform_operand(transform) else {
         return Value::Undef;
     };
-    // Normalize R first (1e-24 gate — see normalize_quat_input).
-    let r_n = match normalize_quat_input(r_q) {
-        Some(q) => q,
-        None => return Value::Undef,
+    // Normalize R first (the one rule — see vecmath::quat_normalize).
+    let Some(r_n) = vecmath::quat_normalize(r_q.into()) else {
+        return Value::Undef;
     };
     // Inverse rotation = conjugate (for unit quaternion).
-    // r_n is guaranteed unit by normalize_quat_input; quat_conj of a
+    // r_n is guaranteed unit by vecmath::quat_normalize; quat_conj of a
     // unit quaternion is unit, so no renormalize is needed here.
     let r_inv = quat_conj(r_n);
-    debug_assert!(quaternion_is_finite(r_inv.0, r_inv.1, r_inv.2, r_inv.3));
-    let r_inv_val = Value::Orientation {
-        w: r_inv.0,
-        x: r_inv.1,
-        y: r_inv.2,
-        z: r_inv.3,
-    };
+    let [w, x, y, z] = r_inv;
+    debug_assert!(quaternion_is_finite(w, x, y, z));
+    let r_inv_val = Value::Orientation { w, x, y, z };
     // Inverse translation: t_inv = -R^-1 * t.
-    let (rtx, rty, rtz) = quat_rotate(r_inv, t[0], t[1], t[2]);
+    let [rtx, rty, rtz] = quat_rotate(r_inv, t);
     Value::Transform {
         rotation: Box::new(r_inv_val),
         translation: Box::new(Value::Vector(vec![
@@ -390,8 +335,8 @@ pub(crate) fn transform_inverse(transform: &Value) -> Value {
 ///
 /// Returns `Value::Undef` exactly where the `"transform_log"` builtin does:
 /// `transform` is not a well-formed `Transform`, its translation is not LENGTH
-/// ([`TWIST_LINEAR_DIM`], RULING #6126), its quaternion fails the 1e-24 gate of
-/// `normalize_quat_input`, or a component of the result is non-finite.
+/// ([`TWIST_LINEAR_DIM`], RULING #6126), its quaternion fails
+/// `vecmath::quat_normalize`, or a component of the result is non-finite.
 pub(crate) fn transform_log(transform: &Value) -> Value {
     let (r_q, t, t_dim) = match decompose_transform(transform) {
         Some(v) => v,
@@ -410,11 +355,9 @@ pub(crate) fn transform_log(transform: &Value) -> Value {
     }
     let (tx, ty, tz) = (t[0], t[1], t[2]);
     // Compute angular = orient_log(R): rotation vector ω.
-    let (rw, rx, ry, rz) = r_q;
-    // Normalize quaternion first (1e-24 gate — see normalize_quat_input).
-    let (nw, nx, ny, nz) = match normalize_quat_input((rw, rx, ry, rz)) {
-        Some(q) => q,
-        None => return Value::Undef,
+    // Normalize quaternion first (the one rule — see vecmath::quat_normalize).
+    let Some([nw, nx, ny, nz]) = vecmath::quat_normalize(r_q.into()) else {
+        return Value::Undef;
     };
     // Canonicalize quaternion sign: q and -q represent the same SO(3)
     // rotation. Flipping when nw < 0 ensures the small-angle Taylor
@@ -816,9 +759,10 @@ pub(crate) fn eval_geometry(name: &str, args: &[Value]) -> Option<Value> {
                 return Some(Value::Undef);
             };
             // Rotation-matrix columns = R applied to each basis vector.
-            let (c0x, c0y, c0z) = quat_rotate(q, 1.0, 0.0, 0.0);
-            let (c1x, c1y, c1z) = quat_rotate(q, 0.0, 1.0, 0.0);
-            let (c2x, c2y, c2z) = quat_rotate(q, 0.0, 0.0, 1.0);
+            let q = q.into();
+            let [c0x, c0y, c0z] = quat_rotate(q, [1.0, 0.0, 0.0]);
+            let [c1x, c1y, c1z] = quat_rotate(q, [0.0, 1.0, 0.0]);
+            let [c2x, c2y, c2z] = quat_rotate(q, [0.0, 0.0, 1.0]);
             // Store row-major: linear[row][col], where col_i is the i-th column.
             let linear = [[c0x, c1x, c2x], [c0y, c1y, c2y], [c0z, c1z, c2z]];
             Value::AffineMap {
@@ -857,8 +801,8 @@ pub(crate) fn eval_geometry(name: &str, args: &[Value]) -> Option<Value> {
                 None => return Some(Value::Undef),
             };
             // R = R_to * conj(R_from)
-            let r = quat_mul(q_to, quat_conj(q_from));
-            match normalize_quaternion(r.0, r.1, r.2, r.3) {
+            let [rw, rx, ry, rz] = quat_mul(q_to.into(), quat_conj(q_from.into()));
+            match normalize_quaternion(rw, rx, ry, rz) {
                 Some(rot_val) => {
                     // t = origin_to - R * origin_from
                     if f_dim != t_dim {
@@ -866,10 +810,10 @@ pub(crate) fn eval_geometry(name: &str, args: &[Value]) -> Option<Value> {
                     }
                     let dim = f_dim;
                     let r_norm = match &rot_val {
-                        Value::Orientation { w, x, y, z } => (*w, *x, *y, *z),
+                        Value::Orientation { w, x, y, z } => [*w, *x, *y, *z],
                         _ => unreachable!(),
                     };
-                    let (rfx, rfy, rfz) = quat_rotate(r_norm, fx, fy, fz);
+                    let [rfx, rfy, rfz] = quat_rotate(r_norm, [fx, fy, fz]);
                     let trans = Value::Vector(vec![
                         Value::Scalar {
                             si_value: tx - rfx,
@@ -1218,8 +1162,9 @@ pub(crate) fn eval_geometry(name: &str, args: &[Value]) -> Option<Value> {
                 Value::Orientation { w, x, y, z } => (*w, *x, *y, *z),
                 _ => return Some(Value::Undef),
             };
-            // Compute inverse basis: normalize (1e-24 gate) then conjugate.
-            let q_inv = match normalize_quat_input((bw, bx, by, bz)) {
+            // Compute inverse basis: normalize (the one rule — see
+            // vecmath::quat_normalize) then conjugate.
+            let q_inv = match vecmath::quat_normalize([bw, bx, by, bz]) {
                 Some(qn) => quat_conj(qn),
                 None => return Some(Value::Undef),
             };
@@ -1241,7 +1186,7 @@ pub(crate) fn eval_geometry(name: &str, args: &[Value]) -> Option<Value> {
                     }
                     // Translate then inverse-rotate.
                     let d = [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
-                    let (rx, ry, rz) = quat_rotate(q_inv, d[0], d[1], d[2]);
+                    let [rx, ry, rz] = quat_rotate(q_inv, d);
                     if !rx.is_finite() || !ry.is_finite() || !rz.is_finite() {
                         return Some(Value::Undef);
                     }
@@ -1257,7 +1202,7 @@ pub(crate) fn eval_geometry(name: &str, args: &[Value]) -> Option<Value> {
                         Some(d) => d,
                         None => return Some(Value::Undef),
                     };
-                    let (rx, ry, rz) = quat_rotate(q_inv, v[0], v[1], v[2]);
+                    let [rx, ry, rz] = quat_rotate(q_inv, v);
                     if !rx.is_finite() || !ry.is_finite() || !rz.is_finite() {
                         return Some(Value::Undef);
                     }
@@ -1498,34 +1443,13 @@ fn make_axis(args: &[Value], direction: [f64; 3]) -> Value {
 // `datum_constructor_result_type` family; `offset` is the arity-2 datum constructor
 // (the arity-3 `offset` is the γ relation, compiled, never eval'd here).
 
-/// 3-vector cross product.
-fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-/// Mint a datum direction or normal: the one path every construction datum in
-/// this module takes to a `Value::Direction`. `None` for a degenerate or
-/// non-finite vector, which each caller maps to the family's `Value::Undef`.
+/// Mint a datum direction or normal for the constructors whose direction is
+/// fixed by the builtin (`make_plane`, `make_axis`). `None` for a degenerate or
+/// non-finite vector, which each caller maps to the family's `Value::Undef`. The datum
+/// constructors that DERIVE a direction from their operands take it from their
+/// classifier instead (see [`derived_direction`]).
 fn direction_value(v: [f64; 3]) -> Option<Value> {
     UnitVec3::from_vector(v).ok().map(Value::Direction)
-}
-
-/// Normalize a 3-vector to unit length; `None` for a zero-length or non-finite vector.
-fn normalize3(a: [f64; 3]) -> Option<[f64; 3]> {
-    let norm = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
-    if !norm.is_finite() || norm == 0.0 {
-        return None;
-    }
-    let r = [a[0] / norm, a[1] / norm, a[2] / norm];
-    if r.iter().all(|v| v.is_finite()) {
-        Some(r)
-    } else {
-        None
-    }
 }
 
 /// Wrap an SI value in the appropriate numeric `Value` for `dim` (`Real` when
@@ -1586,19 +1510,19 @@ fn decode_plane(v: &Value) -> Option<([f64; 3], DimensionVector, UnitVec3)> {
 /// fault is a malformed normal.
 ///
 /// The same vocabulary serves [`classify_transform_operand`] (RULING
-/// #6089), whose one diagnosable fault is likewise a non-LENGTH displacement
-/// operand.
+/// #6089), whose one diagnosable fault is a non-LENGTH displacement operand.
+///
+/// Two faults speak: `NotLength` and `Degenerate`. `Shape` stays silent.
 enum DatumFault {
     /// Every SHAPE / CONSISTENCY cause: wrong arity, the wrong `Value` variant,
     /// a component count other than three, a non-numeric or non-finite
     /// component, MIXED component dimensions, or a plane whose NORMAL cannot be
-    /// decoded. A shape failure is never blamed on a dimension, so [`diagnose`]
-    /// stays SILENT for all of it — matching the `transform3` / `bbox`
-    /// convention. Carries no parameter name because none of these causes
-    /// belongs to one argument.
+    /// decoded. A shape failure is never blamed on a dimension or on a
+    /// degeneracy, so [`diagnose`] stays SILENT for all of it — matching the
+    /// `transform3` / `bbox` convention. Carries no parameter name because none
+    /// of these causes belongs to one argument.
     Shape,
-    /// A POSITION operand is well-formed and its dimension is not LENGTH. The
-    /// ONE fault this family diagnoses.
+    /// A POSITION operand is well-formed and its dimension is not LENGTH.
     NotLength {
         /// The offending parameter as the author wrote it, taken from the
         /// datum-constructor signature block in `reify-compiler/src/units.rs`
@@ -1607,6 +1531,23 @@ enum DatumFault {
         /// Minted by the shared owner, so the wording is never re-rendered here
         /// (Contract C1 invariant (i)).
         rejection: ArgRejection,
+    },
+    /// Every operand is well-formed and LENGTH, but the direction the builtin
+    /// derives from them has no unit direction: collinear or coincident
+    /// points, antiparallel normals, or x ∥ z. Judged only AFTER every
+    /// operand's dimension, so a call that is both bare and degenerate is
+    /// blamed on its dimension.
+    Degenerate {
+        /// Names the operands, in the author's parameter names, whose
+        /// arrangement leaves no direction (e.g. "a and b are coincident").
+        cause: &'static str,
+        /// Why the derived direction was refused: [`UnitVec3::from_vector`]'s
+        /// floor for a single derived vector (`axis_through`'s `b - a`,
+        /// `midplane`'s `na + nb`), or [`UnitVec3::from_cross`]'s parallel
+        /// rule for a cross product (`plane_through`, `frame_at`). Its
+        /// `Display` supplies the wording, so no degeneracy text is rendered
+        /// here.
+        fault: DirectionFault,
     },
 }
 
@@ -1690,16 +1631,37 @@ fn classify_datum_delta(arg_name: &'static str, v: &Value) -> Result<f64, DatumF
 /// A decoded plane: its origin components and its unit normal.
 type PlaneParts = ([f64; 3], UnitVec3);
 
-/// Three decoded `Point3<Length>` positions, in argument order — what
-/// [`classify_plane_through_args`] yields.
-type PointTriple = ([f64; 3], [f64; 3], [f64; 3]);
+/// A decoded `midplane`: both origins' components, then the bisector's unit
+/// normal — what [`classify_midplane_args`] yields.
+type MidplaneParts = ([f64; 3], [f64; 3], UnitVec3);
 
-/// A decoded frame specification: the origin's components, then the x and z
-/// direction components — what [`classify_frame_at_args`] yields. The same
-/// SHAPE as [`PointTriple`] and a deliberately different NAME: only the first
-/// member is a gated position, and the other two are unit vectors that carry no
-/// dimension (decision D3).
-type FrameParts = ([f64; 3], [f64; 3], [f64; 3]);
+/// A decoded frame specification: its unit y axis (ẑ × x̂) and its unit z axis
+/// — what [`classify_frame_at_args`] yields. The origin is gated but not
+/// returned: the eval clones the accepted operand verbatim.
+type FrameAxes = (UnitVec3, UnitVec3);
+
+/// The unit direction a datum constructor derives from its accepted operands,
+/// or the `Degenerate` fault naming `cause` when it has none.
+///
+/// Every classifier calls it AFTER its per-operand decode, so guard order
+/// blames a dimension before a degeneracy. It judges a SINGLE derived vector
+/// by [`UnitVec3::from_vector`]'s floor; a direction derived from a pair is
+/// [`derived_cross_direction`]'s, under `reify_core::vecmath::unit_cross`.
+fn derived_direction(v: [f64; 3], cause: &'static str) -> Result<UnitVec3, DatumFault> {
+    UnitVec3::from_vector(v).map_err(|fault| DatumFault::Degenerate { cause, fault })
+}
+
+/// The unit direction of `a × b`, or the `Degenerate` fault naming `cause`
+/// when `a` and `b` are parallel by the one dimensionless rule
+/// ([`UnitVec3::from_cross`]). Called after every operand decodes, as
+/// [`derived_direction`] is.
+fn derived_cross_direction(
+    a: [f64; 3],
+    b: [f64; 3],
+    cause: &'static str,
+) -> Result<UnitVec3, DatumFault> {
+    UnitVec3::from_cross(a, b).map_err(|fault| DatumFault::Degenerate { cause, fault })
+}
 
 /// Decode `midplane(a, b)`'s two planes, or say why they cannot be decoded.
 ///
@@ -1709,37 +1671,74 @@ type FrameParts = ([f64; 3], [f64; 3], [f64; 3]);
 /// rather than a convention restated at each reader: `a` is classified before
 /// `b`, and a both-wrong call therefore names `a` deterministically at both
 /// readers (the [`diagnose_bbox_corners`] `min`-before-`max` precedent).
-fn classify_midplane_args(args: &[Value]) -> Result<(PlaneParts, PlaneParts), DatumFault> {
+///
+/// After both planes decode, the bisector's normal `na + nb` is derived here
+/// too, so antiparallel normals are this classifier's `Degenerate` fault.
+fn classify_midplane_args(args: &[Value]) -> Result<MidplaneParts, DatumFault> {
     if args.len() != 2 {
         return Err(DatumFault::Shape);
     }
-    let a = classify_datum_plane("a", &args[0])?;
-    let b = classify_datum_plane("b", &args[1])?;
-    Ok((a, b))
+    let (oa, na) = classify_datum_plane("a", &args[0])?;
+    let (ob, nb) = classify_datum_plane("b", &args[1])?;
+    let ([ax, ay, az], [bx, by, bz]) = (na.components(), nb.components());
+    let normal = derived_direction(
+        [ax + bx, ay + by, az + bz],
+        "the normals of a and b are antiparallel",
+    )?;
+    Ok((oa, ob, normal))
 }
 
-/// Decode `axis_through(a, b)`'s two points. See [`classify_midplane_args`] for
-/// the shared-classifier and guard-order rationale.
-fn classify_axis_through_args(args: &[Value]) -> Result<([f64; 3], [f64; 3]), DatumFault> {
+/// Decode `axis_through(a, b)`'s two points and derive the axis direction
+/// `b - a`; coincident points are the `Degenerate` fault. See
+/// [`classify_midplane_args`] for the shared-classifier and guard-order
+/// rationale.
+fn classify_axis_through_args(args: &[Value]) -> Result<UnitVec3, DatumFault> {
     if args.len() != 2 {
         return Err(DatumFault::Shape);
     }
     let a = classify_datum_point("a", &args[0])?;
     let b = classify_datum_point("b", &args[1])?;
-    Ok((a, b))
+    derived_direction(
+        [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+        "a and b are coincident",
+    )
 }
 
-/// Decode `plane_through(a, b, c)`'s three points. See
-/// [`classify_midplane_args`] for the shared-classifier and guard-order
-/// rationale.
-fn classify_plane_through_args(args: &[Value]) -> Result<PointTriple, DatumFault> {
+/// Decode `plane_through(a, b, c)`'s three points and derive the plane normal,
+/// oriented as `(b - a) × (c - a)`; collinear points are the `Degenerate`
+/// fault. See [`classify_midplane_args`] for the shared-classifier and
+/// guard-order rationale.
+fn classify_plane_through_args(args: &[Value]) -> Result<UnitVec3, DatumFault> {
     if args.len() != 3 {
         return Err(DatumFault::Shape);
     }
     let a = classify_datum_point("a", &args[0])?;
     let b = classify_datum_point("b", &args[1])?;
     let c = classify_datum_point("c", &args[2])?;
-    Ok((a, b, c))
+    let (u, v) = smallest_angle_edges(a, b, c);
+    derived_cross_direction(u, v, "a, b and c are collinear")
+}
+
+/// The two edges of triangle `a b c` that meet at its smallest angle (the
+/// vertex opposite its shortest edge), in cyclic order. Every cyclic pair
+/// has the cross product `(b - a) × (c - a)`, so the normal's orientation is
+/// unchanged.
+///
+/// The smallest angle has the smallest sine of the three, so the parallel
+/// rule judges the point set rather than the argument order: a cyclic
+/// permutation gets the same verdict, and a needle (two near-coincident
+/// points) is refused, because its normal is set by their tiny offset.
+fn smallest_angle_edges(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    let opposite_a = vecmath::norm3(vecmath::sub3(c, b));
+    let opposite_b = vecmath::norm3(vecmath::sub3(a, c));
+    let opposite_c = vecmath::norm3(vecmath::sub3(b, a));
+    if opposite_a <= opposite_b && opposite_a <= opposite_c {
+        (vecmath::sub3(b, a), vecmath::sub3(c, a))
+    } else if opposite_b <= opposite_c {
+        (vecmath::sub3(c, b), vecmath::sub3(a, b))
+    } else {
+        (vecmath::sub3(a, c), vecmath::sub3(b, c))
+    }
 }
 
 /// Decode the arity-2 `offset(p, delta)`. See [`classify_midplane_args`] for the
@@ -1768,18 +1767,18 @@ fn classify_offset_plane_args(args: &[Value]) -> Result<(PlaneParts, f64), Datum
 /// and are decoded for SHAPE alone, because a unit vector legitimately has bare
 /// components (decision D3). See [`classify_midplane_args`] for the rest of the
 /// rationale.
-fn classify_frame_at_args(args: &[Value]) -> Result<FrameParts, DatumFault> {
+///
+/// After all three decode, the frame's y axis `ẑ × x̂` is derived here, so
+/// x ∥ z is this classifier's `Degenerate` fault.
+fn classify_frame_at_args(args: &[Value]) -> Result<FrameAxes, DatumFault> {
     if args.len() != 3 {
         return Err(DatumFault::Shape);
     }
-    let o = classify_datum_point("o", &args[0])?;
-    let x = decode_direction(&args[1])
-        .map_err(|_| DatumFault::Shape)?
-        .components();
-    let z = decode_direction(&args[2])
-        .map_err(|_| DatumFault::Shape)?
-        .components();
-    Ok((o, x, z))
+    classify_datum_point("o", &args[0])?;
+    let x = decode_direction(&args[1]).map_err(|_| DatumFault::Shape)?;
+    let z = decode_direction(&args[2]).map_err(|_| DatumFault::Shape)?;
+    let y = derived_cross_direction(z.components(), x.components(), "x is parallel to z")?;
+    Ok((y, z))
 }
 
 /// Decode the one `Transform` operand of `affine_from_transform(t)` and
@@ -1847,18 +1846,16 @@ fn classify_transform_operand_args(
 /// duplicated predicate one line away.
 ///
 /// The verdict is reached through [`classify_midplane_args`], the SAME predicate
-/// [`diagnose`]'s `midplane` arm reads; the degeneracy guard is ordered AFTER
-/// it, so a bare-origin call is attributed to its dimension rather than to a
-/// degeneracy. The two input NORMALS are `Value::Direction`s, dimensionless by
-/// type (decision D3); the bisector's normal is a `Value::Direction` minted by
-/// [`direction_value`], and its origin is minted at LENGTH because both inputs
-/// now are.
+/// [`diagnose`]'s `midplane` arm reads, and that classifier also derives the
+/// bisector's normal. Its degeneracy guard is ordered AFTER the origin gate,
+/// so a bare-origin call is attributed to its dimension rather than to a
+/// degeneracy, and [`diagnose`] reports the antiparallel case as the coded
+/// `E_DegenerateDirection` error. The two input NORMALS are
+/// `Value::Direction`s, dimensionless by type (decision D3); the bisector's
+/// normal is the classifier's `Value::Direction`, and its origin is minted at
+/// LENGTH because both inputs now are.
 fn eval_midplane(args: &[Value]) -> Value {
-    let Ok(((oa, na), (ob, nb))) = classify_midplane_args(args) else {
-        return Value::Undef;
-    };
-    let ([ax, ay, az], [bx, by, bz]) = (na.components(), nb.components());
-    let Some(normal) = direction_value([ax + bx, ay + by, az + bz]) else {
+    let Ok((oa, ob, normal)) = classify_midplane_args(args) else {
         return Value::Undef;
     };
     let mid = [
@@ -1868,7 +1865,7 @@ fn eval_midplane(args: &[Value]) -> Value {
     ];
     Value::Plane {
         origin: Box::new(make_point3(mid, DimensionVector::LENGTH)),
-        normal: Box::new(normal),
+        normal: Box::new(Value::Direction(normal)),
     }
 }
 
@@ -1876,24 +1873,22 @@ fn eval_midplane(args: &[Value]) -> Value {
 ///
 /// BOTH points are REQUIRED to be `Point3<Length>` — units-length η (task 6591).
 /// `Undef` if either is not LENGTH, if either cannot be decoded, or if the two
-/// are coincident. See [`eval_midplane`] for why the dimension-AGREEMENT
-/// comparison this replaces is deleted rather than kept beside it, and
-/// [`classify_axis_through_args`] for the predicate this gate and
+/// are coincident; [`diagnose`] reports the coincident case as the coded
+/// `E_DegenerateDirection` error. See [`eval_midplane`] for why the
+/// dimension-AGREEMENT comparison this replaces is deleted rather than kept
+/// beside it, and [`classify_axis_through_args`] for the predicate this gate and
 /// [`diagnose`]'s arm share.
 ///
 /// The accepted origin is cloned VERBATIM so a `Point3<Length>` round-trips
-/// byte-identically; the synthesized direction is a `Value::Direction` minted by
-/// [`direction_value`], dimensionless by type (decision D3).
+/// byte-identically; the synthesized direction is the classifier's
+/// `Value::Direction`, dimensionless by type (decision D3).
 fn eval_axis_through(args: &[Value]) -> Value {
-    let Ok((pa, pb)) = classify_axis_through_args(args) else {
-        return Value::Undef;
-    };
-    let Some(direction) = direction_value([pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]]) else {
+    let Ok(direction) = classify_axis_through_args(args) else {
         return Value::Undef;
     };
     Value::Axis {
         origin: Box::new(args[0].clone()),
-        direction: Box::new(direction),
+        direction: Box::new(Value::Direction(direction)),
     }
 }
 
@@ -1902,27 +1897,23 @@ fn eval_axis_through(args: &[Value]) -> Value {
 ///
 /// ALL THREE points are REQUIRED to be `Point3<Length>` — units-length η (task
 /// 6591). `Undef` if any is not LENGTH, if any cannot be decoded, or if the
-/// three are collinear. See [`eval_midplane`] for why the dimension-AGREEMENT
-/// comparison this replaces is deleted rather than kept beside it, and
-/// [`classify_plane_through_args`] for the predicate this gate and
-/// [`diagnose`]'s arm share.
+/// three are collinear; [`diagnose`] reports the collinear case as the coded
+/// `E_DegenerateDirection` error. See [`eval_midplane`] for why the
+/// dimension-AGREEMENT comparison this replaces is deleted rather than kept
+/// beside it, and [`classify_plane_through_args`] for the predicate this gate
+/// and [`diagnose`]'s arm share.
 ///
 /// The parameters are `a`/`b`/`c` — the spelling
 /// `reify-compiler/src/units.rs`'s signature block and this family's
 /// diagnostics use. The accepted origin is cloned VERBATIM; the synthesized
-/// normal is a `Value::Direction` minted by [`direction_value`] (decision D3).
+/// normal is the classifier's `Value::Direction` (decision D3).
 fn eval_plane_through(args: &[Value]) -> Value {
-    let Ok((a, b, c)) = classify_plane_through_args(args) else {
-        return Value::Undef;
-    };
-    let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-    let Some(normal) = direction_value(cross3(u, v)) else {
+    let Ok(normal) = classify_plane_through_args(args) else {
         return Value::Undef;
     };
     Value::Plane {
         origin: Box::new(args[0].clone()),
-        normal: Box::new(normal),
+        normal: Box::new(Value::Direction(normal)),
     }
 }
 
@@ -1965,7 +1956,8 @@ fn eval_offset_plane(args: &[Value]) -> Value {
 /// This function previously did not check the origin's dimension at all, not
 /// even for agreement, so a wholly bare `frame_at` built a bare-origin Frame at
 /// exit 0. `Undef` on bad arity / a non-LENGTH or undecodable origin /
-/// non-Direction axes / x ∥ z.
+/// non-Direction axes / x ∥ z; [`diagnose`] reports x ∥ z as the coded
+/// `E_DegenerateDirection` error.
 ///
 /// The x and z operands stay UNGATED: they arrive as `Value::Direction`, which
 /// is three plain `f64` fields with no dimension to gate, and a unit vector
@@ -1973,18 +1965,11 @@ fn eval_offset_plane(args: &[Value]) -> Value {
 /// [`classify_frame_at_args`] for the predicate this gate and [`diagnose`]'s arm
 /// share. The accepted origin is cloned VERBATIM.
 fn eval_frame_at(args: &[Value]) -> Value {
-    let Ok((_, x_in, z_in)) = classify_frame_at_args(args) else {
+    let Ok((y_hat, z_hat)) = classify_frame_at_args(args) else {
         return Value::Undef;
     };
-    let z_hat = match normalize3(z_in) {
-        Some(z) => z,
-        None => return Value::Undef,
-    };
-    let y_hat = match normalize3(cross3(z_hat, x_in)) {
-        Some(y) => y,
-        None => return Value::Undef,
-    };
-    let x_hat = cross3(y_hat, z_hat);
+    let (y_hat, z_hat) = (y_hat.components(), z_hat.components());
+    let x_hat = vecmath::cross3(y_hat, z_hat);
     let Some(basis) = crate::orientation::orientation_from_basis(x_hat, y_hat, z_hat) else {
         return Value::Undef;
     };
@@ -1994,8 +1979,10 @@ fn eval_frame_at(args: &[Value]) -> Value {
     }
 }
 
-// Quaternion helpers used by frame_to_frame — re-imported from orientation module.
-use crate::orientation::{normalize_quaternion, quat_conj, quat_mul, quat_rotate};
+// Quaternion helpers used by frame_to_frame and the transform family: the shared
+// [w, x, y, z] arithmetic from reify_core::vecmath, and orientation's Value adapter.
+use crate::orientation::normalize_quaternion;
+use reify_core::vecmath::{self, quat_conj, quat_mul, quat_rotate};
 
 // The `E_RotationVectorDimension` message is built by ONE shared constructor (#6080) so
 // this module's `transform_exp` angular arm and `orientation::diagnose`'s `orient_exp`
@@ -2240,6 +2227,13 @@ fn classify_affine_map_args(args: &[Value]) -> Result<([[f64; 3]; 3], [f64; 3]),
 /// failure to a dimension problem. Concretely: only emit when the decomposition
 /// SUCCEEDS and the recovered dimension differs from the admitted one.
 ///
+/// One exception: η's datum arms that DERIVE a direction (`midplane`,
+/// `axis_through`, `plane_through`, `frame_at`) also speak when that derived
+/// direction is degenerate (`DatumFault::Degenerate`, coded
+/// `DegenerateDirection`). The degeneracy is judged only after every operand's
+/// dimension, so a dimension fault is still the one blamed when both apply; see
+/// [`datum_fault_diagnostic`] for how it is rendered.
+///
 /// Severity is split by fault class, and the split is deliberate:
 ///
 /// - The `affine_scale` arms are `Warning`, mirroring the existing degenerate-scale
@@ -2270,7 +2264,9 @@ fn classify_affine_map_args(args: &[Value]) -> Result<([[f64; 3]; 3], [f64; 3]),
 /// `Severity::Error` runtime dimension rejection of a positional argument). The
 /// `angular` half reaches it through `orientation::rotation_vector_dimension_error`,
 /// the shared constructor it splits with `orientation::diagnose`'s `orient_exp`
-/// arm, so the code cannot drift between those two either.
+/// arm, so the code cannot drift between those two either. The η degeneracy
+/// exception above is not a dimension fault and carries the pre-existing
+/// `DegenerateDirection` code instead, the one the `dir` builtin uses.
 ///
 /// The convergence an earlier revision of this comment DEFERRED — waiting on a
 /// `DiagnosticCode::ArgDimensionMismatch` that
@@ -2501,18 +2497,25 @@ pub fn diagnose(name: &str, args: &[Value]) -> Option<reify_core::Diagnostic> {
 /// The ONE place η's five arms turn a [`DatumFault`] into a `Diagnostic`, so
 /// severity, code and wording are chosen once rather than five times.
 ///
-/// `NotLength` is the only fault that speaks, and it speaks with the message
-/// MINTED by the shared owner — Contract C1 invariant (i): the wording is
+/// `NotLength` speaks with the message MINTED by the shared owner — Contract
+/// C1 invariant (i): the wording is
 /// produced only by `ArgRejection::message`, so there is no hand-rolled
 /// rejection string here to fork. `Severity::Error` plus the pre-existing
 /// `DimensionedArgRejected` code is ruling A7: one rejection REASON gets one
 /// code, which is how η joins the landed dimension arms rather than opening
 /// another way to report the same fault class.
 ///
+/// `Degenerate` speaks at `Severity::Error` with the pre-existing
+/// `DegenerateDirection` code, the reason the `dir` builtin already codes
+/// (ruling A7 again). Its message embeds the `E_DegenerateDirection` mnemonic,
+/// as `dir`'s does, because the CLI does not print codes; the degeneracy
+/// wording itself is [`DirectionFault`]'s `Display`.
+///
 /// `Shape` and acceptance are both SILENT, and that silence is the
 /// no-mis-attribution guard rather than a swallowed fault: a shape failure is
-/// never blamed on a dimension, and an unresolved cell is not a wrong one
-/// (decision D10). The gate still rejects every one of them on its own grounds.
+/// never blamed on a dimension or a degeneracy, and an unresolved cell is not a
+/// wrong one (decision D10). The gate still rejects every one of them on its
+/// own grounds.
 fn datum_fault_diagnostic(name: &str, fault: Option<DatumFault>) -> Option<reify_core::Diagnostic> {
     match fault? {
         DatumFault::NotLength {
@@ -2521,6 +2524,13 @@ fn datum_fault_diagnostic(name: &str, fault: Option<DatumFault>) -> Option<reify
         } => Some(
             reify_core::Diagnostic::error(rejection.message(name, arg_name))
                 .with_code(reify_core::DiagnosticCode::DimensionedArgRejected),
+        ),
+        DatumFault::Degenerate { cause, fault } => Some(
+            reify_core::Diagnostic::error(format!(
+                "E_DegenerateDirection: {name}: {cause}, so the derived direction is \
+                 undefined: {fault}"
+            ))
+            .with_code(reify_core::DiagnosticCode::DegenerateDirection),
         ),
         DatumFault::Shape => None,
     }
@@ -5336,10 +5346,10 @@ mod tests {
         let q1_t = (0.5, 0.5, 0.5, 0.5);
         let q2_t = (0.5, -0.5, 0.5, 0.5);
         // q1 already has norm 1 → no-op.
-        let (rw, rx, ry, rz) = super::quat_mul(q1_t, q2_t);
+        let [rw, rx, ry, rz] = reify_core::vecmath::quat_mul(q1_t.into(), q2_t.into());
         let norm = (rw * rw + rx * rx + ry * ry + rz * rz).sqrt();
         let (rw, rx, ry, rz) = (rw / norm, rx / norm, ry / norm, rz / norm);
-        let (rt2x, rt2y, rt2z) = super::quat_rotate(q1_t, 4.0, 5.0, 6.0);
+        let [rt2x, rt2y, rt2z] = reify_core::vecmath::quat_rotate(q1_t.into(), [4.0, 5.0, 6.0]);
         match composed {
             Value::Transform {
                 rotation,
@@ -5418,7 +5428,7 @@ mod tests {
     ///
     /// Overflow trace:
     /// - `decompose_transform` accepts: every component (1e200, 0, 0, 0) is finite.
-    /// - `normalize_quat_input`: `norm_sq = 1e200² = ∞`. The gate `!norm_sq.is_finite()`
+    /// - `vecmath::quat_normalize`: `norm_sq = 1e200² = ∞`. The gate `!norm_sq.is_finite()`
     ///   fires for the first operand, returning `None`.
     /// - `transform_compose` returns `Undef` immediately, before `quat_mul` is called.
     #[test]
@@ -5438,7 +5448,7 @@ mod tests {
 
     /// Same overflow corner as above but with a non-zero translation `(1.0, 2.0, 3.0)`.
     ///
-    /// Confirms the rotation gate in `normalize_quat_input` (not coincidental zero
+    /// Confirms the rotation gate in `vecmath::quat_normalize` (not coincidental zero
     /// translation) is what produces Undef. The gate fires before `quat_mul` ever
     /// sees the quaternion, so translation magnitude is irrelevant.
     #[test]
@@ -5605,7 +5615,7 @@ mod tests {
     ///
     /// Overflow trace:
     /// - `decompose_transform` accepts: every component (1e200, 0, 0, 0) is finite.
-    /// - `normalize_quat_input`: `norm_sq = 1e200² = ∞`. The gate `!norm_sq.is_finite()`
+    /// - `vecmath::quat_normalize`: `norm_sq = 1e200² = ∞`. The gate `!norm_sq.is_finite()`
     ///   fires, returning `None`.
     /// - `transform_inverse` returns `Undef` immediately, before `quat_conj` is called.
     #[test]
@@ -5625,7 +5635,7 @@ mod tests {
 
     /// Same overflow corner as above but with a non-zero translation `(1.0, 2.0, 3.0)`.
     ///
-    /// Confirms the rotation gate in `normalize_quat_input` (not coincidental zero
+    /// Confirms the rotation gate in `vecmath::quat_normalize` (not coincidental zero
     /// translation) is what produces Undef. The gate fires before `quat_rotate` ever
     /// sees the quaternion, so translation magnitude is irrelevant.
     #[test]
@@ -5909,13 +5919,13 @@ mod tests {
     ///
     /// Overflow trace (pre-fix):
     /// - `decompose_transform` accepts: every component (1e200, 0, 0, 0) is finite.
-    /// - `normalize_quat_input`: `norm_sq = 1e200² = ∞`, which is NOT `< 1e-24`, so the gate
-    ///   accepts and returns `(1e200/∞, 0/∞, 0/∞, 0/∞) = (0, 0, 0, 0)`.
+    /// - the quaternion normaliser: `norm_sq = 1e200² = ∞`, which is NOT `< 1e-24`, so the
+    ///   gate accepts and returns `(1e200/∞, 0/∞, 0/∞, 0/∞) = (0, 0, 0, 0)`.
     /// - `v_norm = 0 < EPS=1e-12` → Taylor branch → `(wx,wy,wz) = (0,0,0)`, finite.
     /// - `theta = 0` → small-angle alpha branch → `lx,ly,lz = tx,ty,tz`, finite.
     /// - Emits `Map { angular=[0,0,0], linear=t }` — a non-Undef result (BUG).
     ///
-    /// After fix: `normalize_quat_input` additionally rejects non-finite `norm_sq` via
+    /// After fix: `vecmath::quat_normalize` additionally rejects non-finite `norm_sq` via
     /// `!norm_sq.is_finite()`, so the helper returns `None` and `transform_log` returns Undef.
     #[test]
     fn transform_log_overflow_quaternion_returns_undef() {
@@ -5936,7 +5946,7 @@ mod tests {
     ///
     /// With zero translation the zero-norm rotation cannot independently produce
     /// non-finite output via the linear part. This sibling test confirms that the
-    /// rotation-side gate in `normalize_quat_input` short-circuits before any linear
+    /// rotation-side gate in `vecmath::quat_normalize` short-circuits before any linear
     /// computation sees the collapsed `(0,0,0,0)` rotation — it is the rotation gate
     /// that produces Undef, not coincidental zero translation.
     #[test]
@@ -9829,11 +9839,6 @@ mod tests {
                 "frame_at",
                 vec![good_point.clone(), Value::Real(1.0), Value::Real(2.0)],
             ),
-            (
-                "frame_at parallel axes",
-                "frame_at",
-                vec![good_point.clone(), zdir.clone(), zdir.clone()],
-            ),
             // Wrong arity in every family.
             ("midplane arity 1", "midplane", vec![good_plane.clone()]),
             (
@@ -9876,6 +9881,73 @@ mod tests {
                 super::diagnose(name, &args)
             );
         }
+    }
+
+    /// A DEGENERATE construction — every operand well-formed and LENGTH, but
+    /// the direction the builtin derives from them has no unit direction — is
+    /// diagnosed as the coded `E_DegenerateDirection` error, the reason the
+    /// `dir` builtin already codes (ruling A7: one reason, one code). It used to
+    /// be a silent `Undef` at exit 0.
+    ///
+    /// The ORDER row pins that degeneracy is judged only AFTER every operand's
+    /// dimension: three BARE collinear points are blamed on their dimension.
+    #[test]
+    fn diagnose_datum_family_degenerate_direction_is_the_coded_error() {
+        let p = point3_len(0.001, 0.002, 0.003);
+        let (_, zdir) = unit_x_z_directions();
+        let flipped_plane = Value::Plane {
+            origin: Box::new(point3_len(0.0, 0.0, 0.010)),
+            normal: Box::new(unit_dir(0.0, 0.0, -1.0)),
+        };
+        for (name, args, cause) in [
+            (
+                "plane_through",
+                vec![
+                    point3_len(0.0, 0.0, 0.0),
+                    point3_len(0.001, 0.0, 0.0),
+                    point3_len(0.002, 0.0, 0.0),
+                ],
+                "collinear",
+            ),
+            ("axis_through", vec![p.clone(), p.clone()], "coincident"),
+            (
+                "midplane",
+                vec![plane_at_z(0.0), flipped_plane],
+                "antiparallel",
+            ),
+            ("frame_at", vec![p, zdir.clone(), zdir], "parallel"),
+        ] {
+            assert!(
+                eval_builtin(name, &args).is_undef(),
+                "{name}: a degenerate construction still evaluates to Undef"
+            );
+            let diag = super::diagnose(name, &args)
+                .unwrap_or_else(|| panic!("{name} ({cause}): must be diagnosed, not silent"));
+            assert_eq!(diag.severity, reify_core::Severity::Error, "{diag:?}");
+            assert_eq!(
+                diag.code,
+                Some(reify_core::DiagnosticCode::DegenerateDirection),
+                "{diag:?}"
+            );
+            for needle in ["E_DegenerateDirection", name, cause] {
+                assert!(
+                    diag.message.contains(needle),
+                    "{name}: the message must contain {needle:?}; got {:?}",
+                    diag.message
+                );
+            }
+        }
+
+        // ORDER: the dimension is judged before degeneracy.
+        let bare = |x: f64| super::make_point3([x, 0.0, 0.0], DimensionVector::DIMENSIONLESS);
+        let args = [bare(0.0), bare(1.0), bare(2.0)];
+        let diag = super::diagnose("plane_through", &args)
+            .expect("bare collinear points: must be diagnosed");
+        assert_eq!(
+            diag.code,
+            Some(reify_core::DiagnosticCode::DimensionedArgRejected),
+            "bare collinear points are blamed on their dimension first; got {diag:?}"
+        );
     }
 
     /// The ARITY-3 `offset` is the γ RELATION and must NEVER be given a

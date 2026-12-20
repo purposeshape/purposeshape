@@ -1,0 +1,77 @@
+//! The builders the tests of the second output's `TableAffects` share
+//! (`can_affect`'s and `gap_places`'s): a source compiled with no error, a
+//! definition's table and what its sources affect, a sub's braces table,
+//! and the sources a table lists for a place where a gap can start.
+
+use std::path::Path;
+
+use reify_core::{DefinitionName, PathName, Severity};
+
+use crate::member_table::MemberTable;
+use crate::table_affects::{GapPlace, Source, TableAffects};
+use crate::{SourceOutput, compile_entry};
+
+/// `source` compiled, with no error.
+pub(crate) fn accepted(source: &str) -> SourceOutput {
+    let output = compile_entry(Path::new("affects.ri"), source)
+        .unwrap_or_else(|refusal| panic!("the source was refused: {refusal:?}\n{source}"));
+    let errors: Vec<_> = output
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "the source has errors: {errors:#?}\n{source}"
+    );
+    output
+}
+
+pub(crate) fn name(text: &str) -> PathName {
+    PathName::new(text).expect("an identifier")
+}
+
+/// The member table of `definition`.
+pub(crate) fn table<'o>(output: &'o SourceOutput, definition: &str) -> &'o MemberTable {
+    &output
+        .definitions
+        .get(&DefinitionName::new(None, name(definition)))
+        .unwrap_or_else(|| panic!("the source defines `{definition}`"))
+        .members
+}
+
+/// What the sources of `definition`'s own table affect.
+pub(crate) fn affects<'o>(output: &'o SourceOutput, definition: &str) -> &'o TableAffects {
+    &table(output, definition).reads().affects
+}
+
+/// The braces table of the sub `sub` of `definition`.
+pub(crate) fn braces_affects<'o>(
+    output: &'o SourceOutput,
+    definition: &str,
+    sub: &str,
+) -> &'o TableAffects {
+    let sub = name(sub);
+    let member = table(output, definition)
+        .iter()
+        .find(|member| member.name.as_ref() == Some(&sub))
+        .unwrap_or_else(|| panic!("`{definition}` declares `{}`", sub.as_str()));
+    &member
+        .braces
+        .as_ref()
+        .expect("the sub is written with braces")
+        .reads()
+        .affects
+}
+
+/// The sources that can affect `place`, where `affects` lists it.
+pub(crate) fn place_sources<'a>(
+    affects: &'a TableAffects,
+    place: &GapPlace,
+) -> Option<&'a [Source]> {
+    affects
+        .places
+        .iter()
+        .find(|held| &held.place == place)
+        .map(|held| held.sources.as_slice())
+}

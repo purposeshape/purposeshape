@@ -37,6 +37,7 @@ use crate::failure::{InstanceFailure, Unbuilt};
 use crate::guards::{self, GuardReading};
 use crate::kind_ids;
 use crate::step_map;
+use crate::subject_bindings::SubjectNames;
 use crate::verdict::{Verdict, VerdictState};
 
 pub(crate) struct ArgumentsVerdictKind;
@@ -160,6 +161,7 @@ impl Judged {
             return Verdict {
                 state: VerdictState::Violated,
                 about: self.absent,
+                subjects: SubjectNames::default(),
             };
         }
         let state = match Undefined::read(self.undetermined) {
@@ -169,6 +171,7 @@ impl Judged {
         Verdict {
             state,
             about: cells,
+            subjects: SubjectNames::default(),
         }
     }
 }

@@ -39,7 +39,9 @@
 //! here, so `lib.rs` re-exports it by name, and `reify_test_support::mesh_aabb`
 //! is its canonical path outside this crate.
 
-use reify_ir::Mesh;
+use std::collections::BTreeMap;
+
+use reify_ir::{BoundaryTopology, EdgeKind, EdgePath, Mesh, TessellatedBody};
 
 // --- Shared tolerance -------------------------------------------------------
 
@@ -97,6 +99,50 @@ pub fn prismatic_box_mesh(lx: f32, ly: f32, lz: f32) -> Mesh {
         ],
         indices: include!("../../reify-ir/src/box_triangle_indices.rs").to_vec(),
         normals: None,
+    }
+}
+
+/// [`prismatic_box_mesh`] with the B-rep identity of its parts: this crate's
+/// stand-in for an OCCT `tessellate_with_topology` body, which only
+/// `reify-kernel-occt` can make. Built from `reify-ir` types alone, so the
+/// gmsh crate's tests can mesh a topological body with no OCCT behind them.
+///
+/// Ordinals:
+/// - faces in the index block's order, two consecutive triangles each:
+///   0 = -Z, 1 = +Z, 2 = -Y, 3 = +Y, 4 = -X, 5 = +X;
+/// - edges are the box's 12 corner-to-corner segments, each a regular 2-node
+///   path listing its two faces, ordered by their (lower, higher) corner
+///   pair and running from the lower corner;
+/// - vertex `v` is corner node `v`;
+/// - one solid, bounded by all six faces.
+pub fn tessellated_box_body(lx: f32, ly: f32, lz: f32) -> TessellatedBody {
+    let mesh = prismatic_box_mesh(lx, ly, lz);
+    let face_of_triangle: Vec<u32> = (0..12).map(|triangle| triangle / 2).collect();
+    let mut faces_of_segment: BTreeMap<(u32, u32), Vec<u32>> = BTreeMap::new();
+    for (corners, &face) in mesh.indices.chunks_exact(3).zip(&face_of_triangle) {
+        for k in 0..3 {
+            let (a, b) = (corners[k], corners[(k + 1) % 3]);
+            faces_of_segment
+                .entry((a.min(b), a.max(b)))
+                .or_default()
+                .push(face);
+        }
+    }
+    // Every segment is met twice: a face's diagonal twice by that face, a box
+    // edge once by each of its two faces.
+    let edges = faces_of_segment
+        .into_iter()
+        .filter(|(_, faces)| faces[0] != faces[1])
+        .map(|((a, b), faces)| EdgePath::new(vec![a, b], faces, EdgeKind::Regular))
+        .collect();
+    TessellatedBody {
+        mesh,
+        topology: BoundaryTopology {
+            face_of_triangle,
+            edges,
+            vertices: (0..8).collect(),
+            solids: vec![(0..6).collect()],
+        },
     }
 }
 
@@ -270,6 +316,36 @@ pub fn mesh_aabb(mesh: &reify_ir::Mesh) -> ([f32; 3], [f32; 3]) {
 
 #[cfg(test)]
 mod tests {
+    use reify_ir::EdgeKind;
+
+    /// The tessellated box is `prismatic_box_mesh` with a topology that
+    /// validates against it: 6 faces of 2 consecutive triangles each, 12
+    /// regular 2-node edges on two faces each, 8 vertices (one node per
+    /// corner) and one solid over every face.
+    #[test]
+    fn the_tessellated_box_validates_with_six_faces_twelve_edges_and_eight_vertices() {
+        let body = super::tessellated_box_body(1.0, 2.0, 3.0);
+        let mesh = super::prismatic_box_mesh(1.0, 2.0, 3.0);
+        assert_eq!(body.mesh.vertices, mesh.vertices);
+        assert_eq!(body.mesh.indices, mesh.indices);
+
+        let topology = &body.topology;
+        assert_eq!(topology.validate(&body.mesh), Ok(()));
+        assert_eq!(topology.face_count(), 6);
+        assert_eq!(
+            topology.face_of_triangle,
+            vec![0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5]
+        );
+        assert_eq!(topology.edges.len(), 12);
+        for (edge, path) in topology.edges.iter().enumerate() {
+            assert_eq!(path.kind, EdgeKind::Regular, "edge {edge}");
+            assert_eq!(path.nodes.len(), 2, "edge {edge}");
+            assert_eq!(path.faces.len(), 2, "edge {edge}");
+        }
+        assert_eq!(topology.vertices, (0..8).collect::<Vec<u32>>());
+        assert_eq!(topology.solids, vec![(0..6).collect::<Vec<u32>>()]);
+    }
+
     /// mesh_aabb: computes the correct (min, max) AABB over a known flat
     /// vertex buffer.
     #[test]

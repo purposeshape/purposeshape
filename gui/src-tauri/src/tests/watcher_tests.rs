@@ -1550,3 +1550,27 @@ fn a_repoint_at_a_path_naming_no_file_leaves_the_slot_empty() {
         "a re-point at a path naming no file must leave the slot empty, so the previous file is no longer watched"
     );
 }
+
+// ── Task 12415: stop_watcher empties the slot ──
+
+#[test]
+fn stopping_a_repointed_watcher_empties_its_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = written_and_canonical(dir.path(), "a.ri");
+    let slot = Mutex::new(None::<FileWatcher>);
+
+    if !repoint_or_skip(&slot, &a) {
+        return;
+    }
+    assert!(
+        slot.lock().unwrap().is_some(),
+        "the re-point fills the slot"
+    );
+
+    crate::watcher::stop_watcher(&slot);
+
+    assert!(
+        slot.lock().unwrap().is_none(),
+        "a stopped watcher leaves the slot empty, so no file is watched"
+    );
+}

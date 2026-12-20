@@ -45,11 +45,12 @@ use crate::affect_sources::{
 use crate::constructor_sites::definition_text;
 use crate::definition_list::Definition;
 use crate::forall_range::{CollectionRoot, ForallOver};
+use crate::let_frame::LetFrame;
 use crate::link_groups::link_groups;
 use crate::made_reads::{MadeDefinition, made_value, read_steps, references_in};
 use crate::member_kind::MemberKind;
 use crate::member_table::{CollectionMember, DeclaredType, Member, MemberTable};
-use crate::objective_terms::{self, Located, Term, TermFrame, TermUnits};
+use crate::objective_terms::{self, Located, Term, TermUnits};
 use crate::reference_table::{Reference, ReferenceRead, ReferenceRoot};
 use crate::sub_placement::At;
 use crate::table_affects::Source;
@@ -455,6 +456,43 @@ impl<'d> AffectClosures<'d> {
             }
         }
         lifted
+    }
+
+    /// What can affect the named member `name` of `definition`: its value
+    /// and whether it is present; a sub's or a collection's, whether it
+    /// exists and its count.
+    ///
+    /// # Panics
+    ///
+    /// If the settled closures hold no value closure for `name`: every
+    /// named member of a definition the pass settled has one, since
+    /// `closures_of_new` walks the same table, so its absence is a defect
+    /// of the pass, and an empty set would answer that nothing can affect
+    /// the member. An absent presence closure is an unguarded, uncounted
+    /// member, which nothing but its value can make absent.
+    pub(crate) fn member_sources(&self, definition: &Definition, name: &PathName) -> Sources {
+        let closures = self.closures(&definition.name);
+        let mut sources = closures.members.get(name).cloned().unwrap_or_else(|| {
+            panic!(
+                "the settled closures of `{:?}` hold no closure for its member `{}`: every \
+                 named member of a settled definition has one",
+                definition.name,
+                name.as_str()
+            )
+        });
+        sources.extend(closures.presence.get(name).into_iter().flatten().cloned());
+        sources
+    }
+
+    /// What can affect whether an element of the list collection `name` of
+    /// `definition` exists, whichever index is read: the collection's
+    /// presence and its count.
+    pub(crate) fn element_sources(&self, definition: &Definition, name: &PathName) -> Sources {
+        self.closures(&definition.name)
+            .presence
+            .get(name)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// `read`, in `target`'s terms, with each unknown of `target` it holds
@@ -1079,7 +1117,7 @@ impl<'d> AffectClosures<'d> {
                 continue;
             };
             let frame = Frame::braces(target, definition, Some(table));
-            let term_frame = TermFrame::braces(target, table, definition);
+            let term_frame = LetFrame::braces(target, table, definition);
             let key = BelowKey::Written(written.holder.clone());
             let mut links: Vec<(Sources, Sources)> = Vec::new();
             walk(table, &mut Vec::new(), &mut |member, enclosing| {
@@ -1134,7 +1172,7 @@ impl<'d> AffectClosures<'d> {
                 if member.objective.is_some() {
                     let terms = self.objective_terms(
                         frame,
-                        TermFrame::own(definition),
+                        LetFrame::own(definition),
                         member,
                         enclosing,
                         None,
@@ -1180,7 +1218,7 @@ impl<'d> AffectClosures<'d> {
                 continue;
             };
             let frame = Frame::braces(target, definition, Some(table));
-            let term_frame = TermFrame::braces(target, table, definition);
+            let term_frame = LetFrame::braces(target, table, definition);
             let key = BelowKey::Written(written.holder.clone());
             walk(table, &mut Vec::new(), &mut |member, enclosing| {
                 if member.objective.is_some() {
@@ -1208,7 +1246,7 @@ impl<'d> AffectClosures<'d> {
     pub(crate) fn objective_terms(
         &self,
         frame: Frame<'d>,
-        term_frame: TermFrame<'d>,
+        term_frame: LetFrame<'d>,
         member: &Member,
         enclosing: &[UnitId],
         lift: Option<&BelowKey>,
@@ -1248,7 +1286,7 @@ impl<'d> AffectClosures<'d> {
     fn located_sources(
         &self,
         frame: Frame<'d>,
-        term_frame: TermFrame<'d>,
+        term_frame: LetFrame<'d>,
         at: &Located,
         lift: Option<&BelowKey>,
     ) -> Sources {

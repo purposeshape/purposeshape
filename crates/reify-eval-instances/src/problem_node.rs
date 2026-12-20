@@ -20,7 +20,11 @@
 //! sub name built from several declarations is listed once per
 //! declaration, each under its own tests. A sub's `at auto` and a
 //! connector's `auto` arguments are listed, as the arguments a table writes
-//! are.
+//! are. For following a cause through the instance
+//! ([`crate::cause_follow`]), it also records the collection each forall
+//! block ranges over and each parameter whose cell reads its unit's names
+//! at the writer, as the instance's cell is evaluated
+//! ([`crate::member_evaluation::read_at_writer`]).
 //!
 //! An instance made by an expression lists its problem as any instance
 //! does: each parameter it was made with is given, under no guard, so it is
@@ -55,6 +59,7 @@ use crate::failure::{InstanceFailure, Unbuilt};
 use crate::given_arguments::GivenArguments;
 use crate::kind_ids;
 use crate::made_arguments::MadeArguments;
+use crate::member_evaluation;
 use crate::name_declarations;
 use crate::placement::{Placement, each_member};
 use crate::port_members;
@@ -73,7 +78,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 11;
+    const VERSION: u32 = 12;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -97,7 +102,10 @@ impl Kind for ProblemKind {
             + std::mem::size_of_val(out.relation.inputs.as_slice())
             + std::mem::size_of_val(out.relation.objectives.as_slice())
             + std::mem::size_of_val(out.relation.groups.as_slice())
-            + std::mem::size_of_val(out.relation.arguments.as_slice());
+            + std::mem::size_of_val(out.relation.arguments.as_slice())
+            + std::mem::size_of_val(out.relation.places.as_slice())
+            + std::mem::size_of_val(out.relation.instances_below.as_slice())
+            + std::mem::size_of_val(out.read_at_writer.as_slice());
         u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 }
@@ -152,6 +160,7 @@ pub(crate) fn problem_of(
         )?;
     }
     listing.problem.outside = outside(table, arguments, braces);
+    listing.problem.read_at_writer = read_at_writer(arguments);
     listing.problem.relation =
         problem_relations::relation_of(&listing.problem, table, arguments, braces);
     Ok(listing.problem)
@@ -378,6 +387,23 @@ fn argument_unknown(written: &ArgumentUnknown) -> ProblemUnknown {
     }
 }
 
+/// Each parameter `arguments` give a call-form argument, in the order
+/// given, whose cell reads its unit's names at the writer.
+fn read_at_writer(arguments: Option<GivenArguments<'_>>) -> Vec<PathName> {
+    let Some(written) = arguments.and_then(GivenArguments::written) else {
+        return Vec::new();
+    };
+    written
+        .parameters()
+        .into_iter()
+        .filter(|parameter| {
+            written
+                .for_parameter(parameter)
+                .is_some_and(|argument| member_evaluation::read_at_writer(&argument))
+        })
+        .collect()
+}
+
 /// What the constraints of an instance with `table` and `braces` can read
 /// from outside: each parameter `arguments` give that they read, and the
 /// names of the braces' writer they read.
@@ -415,9 +441,10 @@ mod unit_tests {
     use reify_eval_core::Step;
     use reify_eval_source::{Argument, BranchCondition, MemberKind, Sense};
 
-    use self::models::{name, problem};
+    use self::models::{SOURCE, name, problem};
     use super::problem_of;
     use crate::auto_sites::AutosAt;
+    use crate::declarations::CollectionAt;
     use crate::failure::{InstanceFailure, Unbuilt};
     use crate::given_arguments::GivenArguments;
     use crate::made_arguments::{MadeArgument, MadeArguments};
@@ -430,23 +457,6 @@ mod unit_tests {
     };
     use crate::unit_key;
     use crate::{Host, HostAnswer, MemberKinds, Settings};
-
-    /// Scenario S1's model, with declarers that give `gap` unguarded,
-    /// `auto`, and `auto` under a guard, and a guarded constraint.
-    const SOURCE: &str = "structure def Vent { param w : Length   constraint w >= 2mm }\n\
-         structure def Beam { param len : Length   param k : Length = auto   constraint len + k \
-         == 50mm }\n\
-         structure def Asm {\n    param thick : Bool = true   param n : Int = 2   param span : \
-         Length = 40mm\n    param note : Length = 1mm   param gap : Length = auto\n    let base \
-         : Length = auto\n    sub b : Beam where thick { len = auto }\n    sub vents : \
-         List<Vent>\n    constraint vents.count == n\n    constraint base >= span\n    \
-         constraint gap >= 1mm\n    minimize base\n    constraint base <= 100mm where thick\n}\n\
-         structure def Top {\n    param s : Length = 30mm\n    sub asm : Asm { span = self.s   \
-         note = self.s   gap = 3mm where self.s > 10mm   constraint base <= self.s * 2 }\n}\n\
-         structure def Given { sub asm : Asm { gap = 3mm } }\n\
-         structure def GivenAuto { sub asm : Asm { gap = auto } }\n\
-         structure def GuardedAuto { param c : Bool = true   sub asm : Asm { gap = auto where \
-         self.c } }\n";
 
     /// `Holder`, applying a purpose with `applications` written last: one
     /// application's value argument reads its own unknown `w`, another's
@@ -953,13 +963,15 @@ mod unit_tests {
             .expect("Asm lists its problem")
             .constraints
             .iter()
-            .map(|constraint| constraint.shape)
+            .map(|constraint| constraint.shape.clone())
             .collect();
         assert_eq!(
             shapes,
             [
                 ConstraintShape::Verdict,
-                ConstraintShape::OverCollection,
+                ConstraintShape::OverCollection(Some(CollectionAt::Instance(vec![
+                    step_map::member(&name("vents"))
+                ]))),
                 ConstraintShape::OverValues,
                 ConstraintShape::OverValues,
             ]

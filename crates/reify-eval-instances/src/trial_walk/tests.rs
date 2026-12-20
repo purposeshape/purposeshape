@@ -1,0 +1,858 @@
+use std::str::FromStr;
+
+use reify_core::{InstancePath, PathElement, PathName, PathStep};
+use reify_eval_core::Ref;
+use reify_ir::Value;
+
+use super::{DecisionSeen, Measure, Reading, Seen, VerdictCause, VerdictSeen};
+use crate::before_trial::{self, Presence};
+use crate::cause::{Cause, Class};
+use crate::cell_result::CellResult;
+use crate::constraint_name::{TermValue, UnknownName};
+use crate::decision::Decision;
+use crate::host::{Host, HostAnswer, Loaded, Registration, Settings};
+use crate::member_kinds::MemberKinds;
+use crate::solve_probe::{
+    GapProbeAnswer, GapProbeKind, GapTrial, GapVerdict, ProbeAnswer, ProbeDecisionKind, ProbeSeen,
+    Probed, TermProbeAnswer, TermProbeKind, WalkProbeKind, decision_for,
+};
+use crate::solve_reason::{Reason, StoppedBy};
+use crate::test_support::{compiled, in_entry, member_step};
+
+use reify_eval_core::Kind;
+use reify_expr::kleene::KBool;
+
+/// A definition with no unknown, so that an instance with a sub of it
+/// lists a child, and the probe walks it under a trial.
+const EMPTY: &str = "structure def E { param p : Int = 1 }\n";
+
+/// A host with the walk probe at every `solves`, and `source` loaded
+/// with `Asm` its root.
+fn loaded(source: &str) -> (Host, Loaded) {
+    let mut host = Host::with_registration(
+        Registration::new()
+            .kind::<WalkProbeKind>()
+            .kind::<ProbeDecisionKind>(),
+    );
+    let loaded = host.load(
+        &compiled(source),
+        &MemberKinds::built().with_solves(WalkProbeKind::ID),
+        &[in_entry("Asm")],
+        &Settings::default(),
+    );
+    (host, loaded)
+}
+
+fn path(at: &str) -> InstancePath {
+    InstancePath::from_str(at).expect("a test path parses")
+}
+
+/// What the probe at `Asm/solves` answers over `source`.
+fn probed(source: &str) -> ProbeAnswer {
+    let (mut host, loaded) = loaded(source);
+    let solves = path("Asm/solves");
+    match host.value_at::<ProbeAnswer>(&loaded, &solves) {
+        Some(answer) => (*answer).clone(),
+        None => panic!(
+            "the probe answers at Asm/solves, not {:?}",
+            host.answer(&loaded, &solves)
+        ),
+    }
+}
+
+/// What the probe saw under its trials over `source`, whose `Asm`
+/// lists a child.
+fn seen(source: &str) -> ProbeSeen {
+    match probed(source).probed {
+        Probed::Seen(seen) => seen,
+        Probed::Decided(decided) => panic!("Asm lists a child, so it walks: {decided:?}"),
+    }
+}
+
+fn member(name: &str) -> PathStep {
+    PathStep::Member(PathName::new(name).expect("an identifier"))
+}
+
+fn named<'a, T>(named: &'a [(UnknownName, T)], unknown: &str) -> &'a T {
+    named
+        .iter()
+        .find(|(name, _)| name.typed() == [member(unknown)])
+        .map(|(_, value)| value)
+        .unwrap_or_else(|| panic!("{unknown} is named"))
+}
+
+fn verdicts(readings: &[Reading]) -> Vec<&VerdictSeen> {
+    readings
+        .iter()
+        .filter_map(|reading| match reading {
+            Reading::Verdict(verdict) => Some(verdict),
+            Reading::Structure(_) => None,
+        })
+        .collect()
+}
+
+/// Leo's ruling of 2026-12-15 (esc-11425-3), as behaviour: what a trial
+/// supposes of an own unknown is what its cell holds once its decision
+/// node holds that decision, decided or not.
+#[test]
+fn a_trial_supposes_exactly_what_the_unknown_s_cell_will_hold() {
+    let in_trial = seen(&format!(
+        "{EMPTY}structure def Asm {{ param n : Int = auto   param none_m : Int = auto   \
+         sub e : E }}\n"
+    ));
+    let (mut host, loaded) =
+        loaded("structure def Asm { param n : Int = auto   param none_m : Int = auto }\n");
+    for unknown in ["n", "none_m"] {
+        let supposed = named(&in_trial.own_cells, unknown);
+        let held = host
+            .value_at::<CellResult>(&loaded, &path(&format!("Asm.{unknown}")))
+            .unwrap_or_else(|| panic!("Asm.{unknown} is a cell"));
+        assert_eq!(*supposed, *held, "{unknown}");
+        assert_eq!(supposed.content(), held.content(), "{unknown}");
+        assert_eq!(*held, decision_for(unknown).cell_result(), "{unknown}");
+    }
+    assert!(!named(&in_trial.own_cells, "n").value.is_undef());
+    assert!(named(&in_trial.own_cells, "none_m").value.is_undef());
+}
+
+#[test]
+fn an_unknown_supposed_not_assigned_is_undefined_with_that_cause() {
+    let seen = seen(&format!(
+        "{EMPTY}structure def Asm {{ param unassigned_n : Int = auto   sub e : E   \
+         constraint unassigned_n > 0 }}\n"
+    ));
+    let cell = named(&seen.own_cells, "unassigned_n");
+    assert!(cell.value.is_undef());
+    let undefined = cell
+        .undefined
+        .as_ref()
+        .expect("an undefined cell has a cause");
+    assert_eq!(*undefined.cause(), Cause::NotAssignedInTrial);
+    assert_eq!(undefined.class(), Class::Other);
+    let [verdict] = verdicts(&seen.readings)[..] else {
+        panic!("one verdict: {:?}", seen.readings)
+    };
+    assert_eq!(verdict.constraint.typed(), [PathStep::Constraint(0)]);
+    assert!(verdict.depended, "the verdict reads the supposed cell");
+    assert_eq!(
+        verdict.seen,
+        Seen::Undetermined {
+            class: Class::Other,
+            cause: VerdictCause(Cause::Read(vec![
+                Ref::binding(before_trial::INSTANCE).step(member_step("unassigned_n"))
+            ])),
+        }
+    );
+}
+
+/// The trial refuses the second supposition of one unknown, naming it.
+/// The refusal is a panic in the solve's body, which the core answers
+/// as given up, with the panic's message.
+#[test]
+fn an_own_unknown_supposed_twice_in_one_trial_is_refused_naming_it() {
+    let (mut host, loaded) = loaded(&format!(
+        "{EMPTY}structure def Asm {{ param twice_n : Int = auto   sub e : E }}\n"
+    ));
+    let answer = host
+        .answer(&loaded, &path("Asm/solves"))
+        .expect("Asm/solves can be asked");
+    let HostAnswer::Pending(given_up) = &answer else {
+        panic!("the solve's body is refused, not {answer:?}")
+    };
+    assert!(given_up.contains("BodyPanicked"), "{given_up}");
+    assert!(given_up.contains("twice_n"), "{given_up}");
+}
+
+#[test]
+fn the_walk_reads_every_verdict_past_one_that_fails() {
+    let seen = seen(&format!(
+        "{EMPTY}structure def Asm {{ param n : Int = auto   sub e : E   constraint n > n   \
+         constraint n == n   constraint n < n }}\n"
+    ));
+    let read = verdicts(&seen.readings);
+    let states: Vec<(Vec<PathStep>, &Seen)> = read
+        .iter()
+        .map(|verdict| (verdict.constraint.typed(), &verdict.seen))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (vec![PathStep::Constraint(0)], &Seen::Violated),
+            (vec![PathStep::Constraint(1)], &Seen::Satisfied),
+            (vec![PathStep::Constraint(2)], &Seen::Violated),
+        ]
+    );
+    assert!(read.iter().all(|verdict| verdict.measure.is_none()));
+    assert!(read.iter().all(|verdict| verdict.depended));
+    assert!(!seen.stopped);
+    let [Reading::Verdict(first)] = &seen.to_first_violated[..] else {
+        panic!(
+            "the walk stops at the first violated verdict: {:?}",
+            seen.to_first_violated
+        )
+    };
+    assert_eq!(first.constraint.typed(), [PathStep::Constraint(0)]);
+    assert!(seen.stopped_at_violated);
+}
+
+#[test]
+fn the_walk_visits_children_and_each_forall_element() {
+    let seen = seen(
+        "structure def Vent { param w : Int = 2 }\nstructure def S { param q : Int = 3   \
+         constraint q > 1 }\nstructure def Asm { param n : Int = auto   sub s : S   sub \
+         vents : List<Vent>   constraint vents.count == 1   forall v in vents : constraint \
+         v.w > 1 }\n",
+    );
+    let named: Vec<Vec<PathStep>> = verdicts(&seen.readings)
+        .iter()
+        .map(|verdict| verdict.constraint.typed())
+        .collect();
+    // The count's constraint sets the count and gives no verdict, so
+    // the forall block is the owner's first constraint.
+    assert_eq!(
+        named,
+        [
+            vec![
+                PathStep::Constraint(0),
+                PathStep::Element(PathElement::Index(0)),
+            ],
+            vec![member("s"), PathStep::Constraint(0)],
+        ]
+    );
+    assert!(
+        verdicts(&seen.readings)
+            .iter()
+            .all(|verdict| verdict.seen == Seen::Satisfied && !verdict.depended),
+        "{:?}",
+        seen.readings
+    );
+}
+
+#[test]
+fn inner_decisions_tell_none_found_from_no_value_fits() {
+    let seen = seen(
+        "structure def A { param none_a : Int = auto }\nstructure def B { param unfit_b : \
+         Int = auto }\nstructure def Asm { param n : Int = auto   sub a : A   sub b : B }\n",
+    );
+    let inner: Vec<(Vec<PathStep>, &DecisionSeen)> = seen
+        .inner
+        .iter()
+        .map(|decision| (decision.unknown.typed(), &decision.read))
+        .collect();
+    let of = |sub: &str, unknown: &str| {
+        inner
+            .iter()
+            .find(|(name, _)| *name == [member(sub), member(unknown)])
+            .map(|(_, read)| *read)
+            .unwrap_or_else(|| panic!("{sub}.{unknown} in {inner:?}"))
+    };
+    assert_eq!(
+        *of("a", "none_a"),
+        DecisionSeen::Decision(Decision::NotDecided(Reason::NoneFound {
+            stopped_by: StoppedBy::NoCandidates,
+            tie: Vec::new(),
+        }))
+    );
+    assert_eq!(
+        *of("b", "unfit_b"),
+        DecisionSeen::Decision(Decision::NotDecided(Reason::NoValueFits {
+            turned_down: Vec::new(),
+            inner: None,
+        }))
+    );
+    assert_eq!(
+        inner.len(),
+        2,
+        "only the instances below the owner: {inner:?}"
+    );
+}
+
+#[test]
+fn presence_reads_an_unknown_s_guards_before_the_first_trial() {
+    let answer = probed(
+        "structure def Asm { param flag : Bool = false   param on : Bool   param n : Int = \
+         auto   where flag { param hidden : Int = auto }   where on { param maybe : Int = \
+         auto } }\n",
+    );
+    assert_eq!(*named(&answer.presences, "n"), Presence::Own);
+    assert_eq!(*named(&answer.presences, "hidden"), Presence::NotOwn);
+    let Presence::Undetermined { guard, class } = named(&answer.presences, "maybe") else {
+        panic!("an undefined guard: {:?}", answer.presences)
+    };
+    assert_eq!(*class, Class::Partial, "a root's parameter with no value");
+    assert!(
+        matches!(guard.typed()[..], [PathStep::Guard(_)]),
+        "the guard cell's own step: {guard:?}"
+    );
+}
+
+/// The corpus entry `gap-cause-followed-through-let`, whose four roots
+/// the gap probe walks: each own unknown at each candidate the entry
+/// lists.
+const GAP_ENTRY: &str =
+    include_str!("../../tests/corpus/solve-answers/gap-cause-followed-through-let.ri");
+
+/// What the gap probe at `<root>/solves` answers over `source`, loaded
+/// with `roots` its roots, for each of `roots`.
+fn gap_probed(source: &str, roots: &[&str]) -> Vec<(String, GapProbeAnswer)> {
+    let mut host = Host::with_registration(
+        Registration::new()
+            .kind::<GapProbeKind>()
+            .kind::<ProbeDecisionKind>(),
+    );
+    let loaded = host.load(
+        &compiled(source),
+        &MemberKinds::built().with_solves(GapProbeKind::ID),
+        &roots.iter().map(|root| in_entry(root)).collect::<Vec<_>>(),
+        &Settings::default(),
+    );
+    let answers = roots
+        .iter()
+        .map(|root| {
+            let solves = path(&format!("{root}/solves"));
+            match host.value_at::<GapProbeAnswer>(&loaded, &solves) {
+                Some(answer) => ((*root).to_owned(), (*answer).clone()),
+                None => panic!(
+                    "the gap probe answers at {root}/solves, not {:?}",
+                    host.answer(&loaded, &solves)
+                ),
+            }
+        })
+        .collect();
+    assert!(host.take_reports().is_empty());
+    answers
+}
+
+/// The trials of `root` among `answers`, each with no place the walk
+/// reached that the relation does not list: such a place is a defect of
+/// the relation, named here.
+fn trials<'a>(answers: &'a [(String, GapProbeAnswer)], root: &str) -> &'a [GapTrial] {
+    let (_, answer) = answers
+        .iter()
+        .find(|(probed, _)| probed == root)
+        .unwrap_or_else(|| panic!("{root} is probed"));
+    for trial in &answer.trials {
+        assert!(
+            trial.unlisted.is_empty(),
+            "{root} at {:?}: the walk reached places the relation does not list: {:?}",
+            trial.candidate,
+            trial.unlisted
+        );
+    }
+    &answer.trials
+}
+
+/// The verdict of the constraint at `constraint` in the trial of `root`
+/// at `candidate`.
+fn verdict<'a>(
+    trials: &'a [GapTrial],
+    candidate: &Value,
+    constraint: &[PathStep],
+) -> &'a GapVerdict {
+    let trial = trials
+        .iter()
+        .find(|trial| trial.candidate == *candidate)
+        .unwrap_or_else(|| panic!("a trial at {candidate:?}"));
+    trial
+        .verdicts
+        .iter()
+        .find(|verdict| verdict.constraint == constraint)
+        .unwrap_or_else(|| {
+            panic!(
+                "the trial at {candidate:?} reads {constraint:?}: {:?}",
+                trial.verdicts
+            )
+        })
+}
+
+fn starts_of(verdict: &GapVerdict) -> Vec<Vec<PathStep>> {
+    verdict.starts.iter().map(|(at, _)| at.clone()).collect()
+}
+
+/// The leaf's signal (PRD solve-on-the-core 12.2): under a trial, the
+/// walk follows an undetermined verdict's cause past its first hop to
+/// where its gap starts, and the part is asked whether it can affect it.
+#[test]
+fn gap_followed_through_let() {
+    let answers = gap_probed(
+        GAP_ENTRY,
+        &["LetForm", "InlineForm", "BracketLet", "BracketInline"],
+    );
+    let load = vec![member("load")];
+    let stress = vec![PathStep::Constraint(1)];
+    let five = Value::length(0.005);
+    for root in ["BracketLet", "BracketInline"] {
+        let at = verdict(trials(&answers, root), &five, &stress);
+        assert!(
+            matches!(at.seen, Seen::Undetermined { .. }),
+            "{root}/constraint[1] at t = 5 mm is undetermined: {at:?}"
+        );
+        assert_eq!(
+            at.starts,
+            vec![(load.clone(), false)],
+            "{root}: the gap starts at `load`, which `t` cannot affect"
+        );
+    }
+    let through_let = verdict(trials(&answers, "BracketLet"), &five, &stress);
+    assert_eq!(
+        through_let.first_hop,
+        vec![(vec![member("stress")], true)],
+        "BracketLet's first hop is the cell `stress`, which `t` can affect"
+    );
+    for (let_form, inline_form) in [("BracketLet", "BracketInline"), ("LetForm", "InlineForm")] {
+        let constraint = if let_form == "BracketLet" {
+            stress.clone()
+        } else {
+            vec![PathStep::Constraint(2)]
+        };
+        for trial in trials(&answers, let_form) {
+            assert_eq!(
+                starts_of(verdict(
+                    trials(&answers, let_form),
+                    &trial.candidate,
+                    &constraint
+                )),
+                starts_of(verdict(
+                    trials(&answers, inline_form),
+                    &trial.candidate,
+                    &constraint
+                )),
+                "{let_form} and {inline_form} at {:?}",
+                trial.candidate
+            );
+        }
+    }
+    let missing = vec![member("xs"), PathStep::Element(PathElement::Index(3))];
+    let count = vec![PathStep::Constraint(2)];
+    for root in ["LetForm", "InlineForm"] {
+        let trials = trials(&answers, root);
+        for n in 1..=3 {
+            let at = verdict(trials, &Value::Int(n), &count);
+            assert!(
+                at.starts.contains(&(missing.clone(), true)),
+                "{root} at n = {n}: the gap starts at xs[3], which `n` can affect: {at:?}"
+            );
+        }
+        let at = verdict(trials, &Value::Int(4), &count);
+        assert_eq!(
+            at.starts,
+            vec![(vec![member("p")], false)],
+            "{root} at n = 4: the gap starts at `p` alone, which `n` cannot affect"
+        );
+    }
+}
+
+/// The constraints each of `source`'s `Asm` trials read, by the unknown
+/// it supposed.
+fn read_by_part(source: &str) -> Vec<(Vec<PathStep>, Vec<Vec<PathStep>>)> {
+    let answers = gap_probed(source, &["Asm"]);
+    trials(&answers, "Asm")
+        .iter()
+        .map(|trial| {
+            (
+                trial.unknown.clone(),
+                trial
+                    .verdicts
+                    .iter()
+                    .map(|verdict| verdict.constraint.clone())
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// The constraints the trials supposing `unknown` read.
+fn read_for(read: &[(Vec<PathStep>, Vec<Vec<PathStep>>)], unknown: &str) -> Vec<Vec<PathStep>> {
+    read.iter()
+        .filter(|(supposed, _)| *supposed == [member(unknown)])
+        .flat_map(|(_, constraints)| constraints.iter().cloned())
+        .collect()
+}
+
+#[test]
+fn the_part_walk_reads_no_constraint_the_part_cannot_affect() {
+    let read = read_by_part(
+        "structure def Asm { param u : Length = auto   param v : Length = auto   constraint u \
+         >= 1mm   constraint v >= 1mm }\n",
+    );
+    for (unknown, own) in [("u", 0), ("v", 1)] {
+        let constraints = read_for(&read, unknown);
+        assert!(
+            !constraints.is_empty()
+                && constraints
+                    .iter()
+                    .all(|at| *at == [PathStep::Constraint(own)]),
+            "{unknown}'s trials read its own constraint alone: {constraints:?}"
+        );
+    }
+}
+
+#[test]
+fn the_part_walk_visits_an_instance_a_let_makes_that_no_constraint_reads() {
+    let read = read_by_part(
+        "structure def Plate { param t : Length   constraint t >= 2mm }\nstructure def Asm { \
+         param u : Length = auto   let d = Plate(t: u) }\n",
+    );
+    let for_u = read_for(&read, "u");
+    assert!(
+        for_u.iter().any(|at| matches!(
+            at.as_slice(),
+            [PathStep::Member(d), PathStep::Made(_), PathStep::Constraint(0)] if d.as_str() == "d"
+        )),
+        "u's trials read the constraint of the instance `d` makes: {for_u:?}"
+    );
+}
+
+/// Reproduces defect `review:11837:19d830ff9f60`: below an instance the
+/// part reaches whole, the walk visits the instance a `let` makes, though
+/// no source reaches it. Each element of `xs` exists only by `n`'s count,
+/// so the constraint of the Plate each element's `d` makes counts for
+/// `n`, and is violated (t = w = 2 mm < 3 mm).
+#[test]
+fn the_part_walk_visits_a_let_made_instance_below_an_instance_reached_whole() {
+    let answers = gap_probed(
+        "structure def Plate { param t : Length   constraint t >= 3mm }\nstructure def Vent { \
+         param w : Length = 2mm   let d = Plate(t: w) }\nstructure def Asm { param n : Int = \
+         auto   sub xs : List<Vent>   constraint xs.count == n }\n",
+        &["Asm"],
+    );
+    let trials = trials(&answers, "Asm");
+    assert!(!trials.is_empty(), "the probe tries n");
+    for trial in trials {
+        let Value::Int(n) = trial.candidate else {
+            panic!("n's candidates are integers: {:?}", trial.candidate)
+        };
+        let made: Vec<(u64, &Seen)> = trial
+            .verdicts
+            .iter()
+            .filter_map(|verdict| match verdict.constraint.as_slice() {
+                [
+                    PathStep::Member(xs),
+                    PathStep::Element(PathElement::Index(i)),
+                    PathStep::Member(d),
+                    PathStep::Made(_),
+                    PathStep::Constraint(0),
+                ] if xs.as_str() == "xs" && d.as_str() == "d" => Some((*i, &verdict.seen)),
+                _ => None,
+            })
+            .collect();
+        let read: Vec<(&Vec<PathStep>, &Seen)> = trial
+            .verdicts
+            .iter()
+            .map(|verdict| (&verdict.constraint, &verdict.seen))
+            .collect();
+        // The walk visits what it found last first: compare as a set.
+        let mut indices: Vec<u64> = made.iter().map(|(i, _)| *i).collect();
+        indices.sort_unstable();
+        let expected: Vec<u64> = (0..u64::try_from(n).expect("a count")).collect();
+        assert_eq!(
+            indices, expected,
+            "the trial at n = {n} reads the constraint of each element's `d`; it read {read:?}"
+        );
+        assert!(
+            made.iter().all(|(_, seen)| **seen == Seen::Violated),
+            "at n = {n} each element's `d` is a Plate with t = 2 mm < 3 mm; it read {read:?}"
+        );
+    }
+}
+
+#[test]
+fn the_part_walk_visits_no_sub_the_part_does_not_reach() {
+    let read = read_by_part(
+        "structure def Beam { param len : Length   constraint len >= 1mm }\nstructure def Asm { \
+         param u : Length = auto   param v : Length = auto   sub b = Beam(len: u)   sub c = \
+         Beam(len: v) }\n",
+    );
+    let for_u = read_for(&read, "u");
+    assert!(
+        for_u.contains(&vec![member("b"), PathStep::Constraint(0)]),
+        "u's trials read b's constraint: {for_u:?}"
+    );
+    assert!(
+        !for_u.iter().any(|at| at.first() == Some(&member("c"))),
+        "u's trials visit nothing of c, which u cannot reach: {for_u:?}"
+    );
+}
+
+#[test]
+fn the_part_walk_reads_the_decisions_of_the_instances_it_visits() {
+    let answers = gap_probed(
+        "structure def Inner { param len : Length   param decided_k : Length = auto   \
+         constraint decided_k >= len }\nstructure def Asm { param u : Length = auto   sub b = \
+         Inner(len: u) }\n",
+        &["Asm"],
+    );
+    for trial in trials(&answers, "Asm") {
+        let inner: Vec<Vec<PathStep>> = trial
+            .inner
+            .iter()
+            .map(|decision| decision.unknown.typed())
+            .collect();
+        assert_eq!(
+            inner,
+            [vec![member("b"), member("decided_k")]],
+            "the trial at {:?} reads the decision of b's unknown",
+            trial.candidate
+        );
+    }
+}
+
+/// When `stop_at` stops a walk of a part before it enters an instance
+/// below, the walk still answers, for a place of a gap inside that
+/// instance, whether the part can affect it, and does not report it as a
+/// place the relation fails to list. `r` divides by zero, so `b.r` and
+/// `c.r` are undefined at their own cells; the part reaches `b` through its
+/// input `len` and nothing of `c`. Asm's walk stops at its first verdict,
+/// before it enters `b`; Full's reads on. Stopping changes how the walk
+/// knows, not what the part can affect.
+#[test]
+fn a_stopped_part_walk_answers_for_a_place_in_an_instance_it_never_entered() {
+    let answers = gap_probed(
+        "structure def Beam { param len : Length   param q : Length = 0mm   let r = len / q }\n\
+         structure def Asm { param stopped_u : Length = auto   sub b = Beam(len: stopped_u)   sub \
+         c = Beam(len: 2mm)   constraint b.r + c.r > stopped_u / 1mm }\nstructure def Full { \
+         param u : Length = auto   sub b = Beam(len: u)   sub c = Beam(len: 2mm)   constraint b.r \
+         + c.r > u / 1mm }\n",
+        &["Asm", "Full"],
+    );
+    let constraint = vec![PathStep::Constraint(0)];
+    let expected = [
+        (vec![member("b"), member("r")], true),
+        (vec![member("c"), member("r")], false),
+    ];
+    for (root, stopped) in [("Asm", true), ("Full", false)] {
+        let trials = trials(&answers, root);
+        assert!(!trials.is_empty(), "the probe tries {root}'s unknown");
+        for trial in trials {
+            let read: Vec<&GapVerdict> = trial.verdicts.iter().collect();
+            assert_eq!(
+                trial.stopped, stopped,
+                "{root} at {:?}: whether stop_at stopped the walk; it read {read:?}",
+                trial.candidate
+            );
+            if stopped {
+                assert_eq!(
+                    trial
+                        .verdicts
+                        .iter()
+                        .map(|verdict| &verdict.constraint)
+                        .collect::<Vec<_>>(),
+                    [&constraint],
+                    "{root} at {:?}: the walk stopped at its first verdict; it read {read:?}",
+                    trial.candidate
+                );
+            }
+            let at = verdict(trials, &trial.candidate, &constraint);
+            assert!(
+                matches!(at.seen, Seen::Undetermined { .. }),
+                "{root}/constraint[0] at {:?} is undetermined; it read {read:?}",
+                trial.candidate
+            );
+            // Compare as a set: the follower gives each place once.
+            for (what, places) in [("starts", &at.starts), ("first hop", &at.first_hop)] {
+                assert!(
+                    places.len() == expected.len()
+                        && expected.iter().all(|place| places.contains(place)),
+                    "{root} at {:?}: its gap's {what}, each with whether the part can affect \
+                     it, are {expected:?}; it read {read:?}",
+                    trial.candidate
+                );
+            }
+        }
+    }
+}
+
+/// The corpus entry scenario I8 reads (leaf ε₁ #11838): one objective
+/// written as a sum, through a `let`, and as two objectives.
+const TERM_ENTRY: &str =
+    include_str!("../../tests/corpus/solve-objectives/objective-term-links-only-what-it-reads.ri");
+
+/// A model with a conjunction of numeric comparisons, and a disjunction
+/// with an enum comparison, which has no measure; both read `x`.
+const MEASURED: &str = "enum Mode { A, B }\nstructure def Asm { param x : Length = auto  param \
+                        mode : Mode = Mode.A  constraint x >= 3mm and x <= 9mm  constraint x > \
+                        1mm or mode == Mode.A }\n";
+
+const MEASURE_KIND: &str = "instances.measure";
+
+/// What the term probe at `<root>/solves` answers over `source`, loaded
+/// with `roots` its roots, for each of `roots`.
+fn term_probed(source: &str, roots: &[&str]) -> Vec<(String, TermProbeAnswer)> {
+    let mut host = Host::with_registration(Registration::new().kind::<TermProbeKind>());
+    let loaded = host.load(
+        &compiled(source),
+        &MemberKinds::built().with_solves(TermProbeKind::ID),
+        &roots.iter().map(|root| in_entry(root)).collect::<Vec<_>>(),
+        &Settings::default(),
+    );
+    let answers = roots
+        .iter()
+        .map(|root| {
+            let solves = path(&format!("{root}/solves"));
+            match host.value_at::<TermProbeAnswer>(&loaded, &solves) {
+                Some(answer) => ((*root).to_owned(), (*answer).clone()),
+                None => panic!(
+                    "the term probe answers at {root}/solves, not {:?}",
+                    host.answer(&loaded, &solves)
+                ),
+            }
+        })
+        .collect();
+    assert!(host.take_reports().is_empty());
+    answers
+}
+
+fn millimetres(value: f64) -> Value {
+    Value::length(value / 1000.0)
+}
+
+/// Whether a verdict seen as `seen` is in the state `state` implies.
+fn state_is(seen: &Seen, state: KBool) -> bool {
+    matches!(
+        (seen, state),
+        (Seen::Satisfied, KBool::True)
+            | (Seen::Violated, KBool::False)
+            | (Seen::Undetermined { .. }, KBool::Undef)
+    )
+}
+
+#[test]
+fn a_part_walk_asked_for_measures_reads_one_beside_each_verdict_with_a_value() {
+    let answers = term_probed(MEASURED, &["Asm"]);
+    let [(_, answer)] = answers.as_slice() else {
+        unreachable!("one root")
+    };
+    for trial in &answer.trials {
+        let constraints: Vec<&Vec<PathStep>> = trial.verdicts.iter().map(|(at, ..)| at).collect();
+        assert_eq!(
+            constraints,
+            [
+                &vec![PathStep::Constraint(0)],
+                &vec![PathStep::Constraint(1)]
+            ],
+            "the part of `x` reads both constraints"
+        );
+        let (_, seen, measure) = &trial.verdicts[0];
+        match measure {
+            Some(Measure::Of(tree)) => {
+                assert_eq!(tree.comparisons().len(), 2);
+                assert!(
+                    state_is(seen, tree.state()),
+                    "{seen:?} is {:?}",
+                    tree.state()
+                );
+            }
+            other => panic!("x >= 3mm and x <= 9mm has a measure, not {other:?}"),
+        }
+        assert_eq!(
+            trial.verdicts[1].2,
+            Some(Measure::None),
+            "a disjunction with an enum comparison is no combination of numeric comparisons"
+        );
+    }
+}
+
+#[test]
+fn a_part_walk_asked_nothing_reads_no_measure() {
+    let mut host = Host::with_registration(
+        Registration::new()
+            .kind::<GapProbeKind>()
+            .kind::<ProbeDecisionKind>(),
+    );
+    let loaded = host.load(
+        &compiled(MEASURED),
+        &MemberKinds::built().with_solves(GapProbeKind::ID),
+        &[in_entry("Asm")],
+        &Settings::default(),
+    );
+    let answer = host
+        .value_at::<GapProbeAnswer>(&loaded, &path("Asm/solves"))
+        .expect("the gap probe answers at Asm/solves");
+    let verdicts: Vec<&GapVerdict> = answer
+        .trials
+        .iter()
+        .flat_map(|trial| &trial.verdicts)
+        .collect();
+    assert!(!verdicts.is_empty(), "the walk reads verdicts");
+    assert!(
+        verdicts.iter().all(|verdict| !verdict.measured),
+        "a walk not asked for measures leaves every slot empty: {verdicts:?}"
+    );
+    assert_eq!(host.body_runs().of_kind(MEASURE_KIND), 0);
+    assert!(host.take_reports().is_empty());
+}
+
+/// Scenario I8 (PRD solve-on-the-core 5.6, leaf ε₁ #11838): a term is one
+/// cell whatever form its objective is written in, its value under a trial
+/// the term's own, and an unassigned unknown leaves undefined only the
+/// terms that read it.
+#[test]
+fn scenario_i8() {
+    let answers = term_probed(TERM_ENTRY, &["Frame", "FrameLet", "FrameTwo"]);
+    for (root, answer) in &answers {
+        let [first, second] = answer.trials.as_slice() else {
+            panic!("{root}: the probe opens two trials: {answer:?}")
+        };
+        let positions: Vec<(usize, usize)> = first
+            .terms
+            .iter()
+            .map(|(term, _)| (term.objective(), term.term()))
+            .collect();
+        let expected = if root == "FrameTwo" {
+            vec![(0, 0), (1, 0)]
+        } else {
+            vec![(0, 0), (0, 1)]
+        };
+        assert_eq!(positions, expected, "{root}: each term by its positions");
+        for (term, _) in first.terms.iter().chain(&second.terms) {
+            assert!(term.typed().is_empty(), "{root}: a term of the owner's own");
+        }
+        let values: Vec<&TermValue> = first.terms.iter().map(|(_, value)| value).collect();
+        assert_eq!(
+            values,
+            [
+                &TermValue::Value(millimetres(4.0)),
+                &TermValue::Value(millimetres(6.0))
+            ],
+            "{root}: rail 4 mm, post 6 mm"
+        );
+        assert_eq!(second.terms.len(), 2, "{root}: {:?}", second.terms);
+        assert!(
+            matches!(
+                second.terms[0].1,
+                TermValue::Undefined {
+                    class: Class::Other,
+                    ..
+                }
+            ),
+            "{root}: rail's term, rail not assigned, is undefined of class other: {:?}",
+            second.terms[0]
+        );
+        assert_eq!(
+            second.terms[1].1,
+            TermValue::Value(millimetres(2.0)),
+            "{root}: post's term has its value"
+        );
+        for trial in [first, second] {
+            for (constraint, seen, measure) in &trial.verdicts {
+                match measure {
+                    Some(Measure::Of(tree)) => assert!(
+                        state_is(seen, tree.state()),
+                        "{root} {constraint:?}: {seen:?} is {:?}",
+                        tree.state()
+                    ),
+                    other => panic!("{root} {constraint:?} has a measure, not {other:?}"),
+                }
+            }
+        }
+    }
+    let (_, frame_let) = answers
+        .iter()
+        .find(|(root, _)| root == "FrameLet")
+        .expect("FrameLet is probed");
+    assert!(
+        matches!(frame_let.trials[1].total, TermValue::Undefined { .. }),
+        "FrameLet's `total` reads the unassigned rail: {:?}",
+        frame_let.trials[1].total
+    );
+}

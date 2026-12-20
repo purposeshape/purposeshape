@@ -2380,6 +2380,103 @@ fn open_file_engine_impl_opens_a_rejected_source_with_its_diagnostics() {
         .expect_err("an unreadable file still fails the open");
 }
 
+// --- close_document_impl (task 12415) ---
+//
+// The backend half of abandoning a Start-view open whose engine load was in
+// flight: after the close the session holds no document, so nothing of the
+// abandoned file is published, read back, or reloadable.
+
+/// The session's open file, as `canonical_file_path` reports it.
+fn session_file(engine: &Mutex<EngineSession>) -> Option<std::path::PathBuf> {
+    crate::engine_lock::with_engine_lock(engine, |s| {
+        s.canonical_file_path().map(std::path::Path::to_path_buf)
+    })
+    .expect("with_engine_lock should not panic")
+}
+
+/// Asserts `state` is the empty one a session with no document builds.
+fn assert_no_document(state: &crate::types::GuiState, context: &str) {
+    assert!(state.files.is_empty(), "{context}: files {:?}", state.files);
+    assert!(
+        state.meshes.is_empty(),
+        "{context}: {} meshes",
+        state.meshes.len()
+    );
+    assert!(
+        state.values.is_empty(),
+        "{context}: {} values",
+        state.values.len()
+    );
+    assert!(
+        state.constraints.is_empty(),
+        "{context}: {} constraints",
+        state.constraints.len()
+    );
+    assert!(
+        state.compile_diagnostics.is_empty(),
+        "{context}: compile diagnostics {:?}",
+        state.compile_diagnostics
+    );
+}
+
+#[test]
+fn closing_an_open_document_leaves_the_session_with_no_document() {
+    use crate::commands::{close_document_impl, get_initial_state_impl, open_file_engine_impl};
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("bracket.ri");
+    std::fs::write(&file, bracket_source()).unwrap();
+    let engine = Mutex::new(make_session());
+
+    let opened = open_file_engine_impl(&engine, file.to_str().unwrap()).expect("bracket.ri opens");
+    assert!(!opened.files.is_empty(), "the open loads the file");
+    assert!(
+        !opened.meshes.is_empty(),
+        "the open evaluates the bracket's geometry"
+    );
+
+    let closed = close_document_impl(&engine).expect("the close succeeds");
+
+    assert_no_document(&closed, "the close's state");
+    assert_no_document(
+        &get_initial_state_impl(&engine).expect("the state reads back"),
+        "the state read back after the close",
+    );
+    assert_eq!(session_file(&engine), None, "the session holds no file");
+}
+
+#[test]
+fn closing_a_rejected_document_drops_its_buffer_and_diagnostics() {
+    use crate::commands::{close_document_impl, get_initial_state_impl, open_file_engine_impl};
+
+    let dir = tempfile::tempdir().unwrap();
+    let broken = dir.path().join("broken.ri");
+    std::fs::write(&broken, UNPARSEABLE_SRC).unwrap();
+    let engine = Mutex::new(make_session());
+
+    let opened = open_file_engine_impl(&engine, broken.to_str().unwrap())
+        .expect("a rejected source still opens for repair");
+    assert_eq!(opened.files.len(), 1, "the rejected buffer is open");
+    assert!(
+        !opened.compile_diagnostics.is_empty()
+            && opened
+                .compile_diagnostics
+                .iter()
+                .all(|d| d.severity == "Error"),
+        "the open carries the rejection's errors, got {:?}",
+        opened.compile_diagnostics
+    );
+
+    let closed = close_document_impl(&engine).expect("the close succeeds");
+
+    assert_no_document(&closed, "the close's state");
+    assert_no_document(
+        &get_initial_state_impl(&engine).expect("the state reads back"),
+        "the state read back after the close",
+    );
+    assert_eq!(session_file(&engine), None, "the session holds no file");
+}
+
 // ── Queued engine-call payloads (task 7442) ──────────────────────────────────
 
 /// Compile-time proof that `T` satisfies the bound a queued request's reply
@@ -2963,10 +3060,12 @@ fn reload_for_watch_if_changed_impl_skips_the_sessions_own_source() {
     // preview/commit split exists to keep to one.
     use crate::commands::reload_for_watch_if_changed_impl;
 
-    let engine = make_test_engine_for_commands();
+    // The watcher only ever reloads an OPEN file, so the session is file-backed.
+    let (_dir, path, engine) = make_test_engine_on_disk();
+    let path = path.to_string_lossy();
 
     assert!(
-        reload_for_watch_if_changed_impl(&engine, "bracket.ri", bracket_source())
+        reload_for_watch_if_changed_impl(&engine, &path, bracket_source())
             .expect("the echo must not be an error")
             .is_none(),
         "content the session already holds must be recognised as its own echo"
@@ -2976,7 +3075,7 @@ fn reload_for_watch_if_changed_impl_skips_the_sessions_own_source() {
     // for, and must still recompile.
     let changed = bracket_source().replace("80mm", "120mm");
     assert_ne!(changed, bracket_source(), "fixture must actually differ");
-    let reloaded = reload_for_watch_if_changed_impl(&engine, "bracket.ri", &changed)
+    let reloaded = reload_for_watch_if_changed_impl(&engine, &path, &changed)
         .expect("a real external edit must not be an error")
         .expect("a real external edit must be recompiled, not skipped");
     assert!(
@@ -2998,11 +3097,13 @@ fn reload_for_watch_if_changed_impl_still_reloads_identical_text_for_a_stale_ses
     // standing with no later event to clear it.
     use crate::commands::reload_for_watch_if_changed_impl;
 
-    let engine = make_test_engine_for_commands();
+    // The watcher only ever reloads an OPEN file, so the session is file-backed.
+    let (_dir, path, engine) = make_test_engine_on_disk();
+    let path = path.to_string_lossy();
     crate::engine_lock::with_engine_lock(&engine, |s| s.record_reload_error("boom".to_string()))
         .expect("with_engine_lock should not panic");
 
-    let reloaded = reload_for_watch_if_changed_impl(&engine, "bracket.ri", bracket_source())
+    let reloaded = reload_for_watch_if_changed_impl(&engine, &path, bracket_source())
         .expect("a stale session's reload must not be an error")
         .expect("a stale session must recompile even byte-identical text");
     assert!(
@@ -4366,8 +4467,9 @@ mod queued_requests {
     };
     use crate::commands::{
         InitialFileLoadFailure, InitialFileLoadFailureSlot, active_fea_case_evaluation,
-        commit_parameter_edit, disk_reload_edit, editor_source_edit, initial_file_evaluation,
-        initial_state_evaluation, open_file_evaluation, preview_parameter_edit,
+        close_document_evaluation, commit_parameter_edit, disk_reload_edit, editor_source_edit,
+        initial_file_evaluation, initial_state_evaluation, open_file_evaluation,
+        preview_parameter_edit,
     };
     use crate::engine::EngineSession;
     use crate::eval_queue::{EditOrder, EvalQueue, EvalRequest};
@@ -4711,8 +4813,8 @@ mod queued_requests {
         let canonical = std::fs::canonicalize(&path).expect("canonicalize");
         let rig = ManualQueue::new();
 
-        let (_, request) =
-            open_file_evaluation(fresh_engine(), path.to_string_lossy().into_owned());
+        let request =
+            open_file_evaluation(fresh_engine(), path.to_string_lossy().into_owned(), |_| {});
         let ticket = rig.queue.submit(request);
         rig.executor.run_pending();
 
@@ -4732,34 +4834,187 @@ mod queued_requests {
     }
 
     #[test]
-    fn a_queued_file_open_names_the_canonical_path_the_session_holds() {
+    fn a_queued_file_open_follows_the_canonical_path_the_session_holds() {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir(dir.path().join("sub")).expect("create sub/");
         bracket_file(&dir);
         let spelled = dir.path().join("sub").join("..").join("bracket.ri");
         let engine = fresh_engine();
         let rig = ManualQueue::new();
+        let log = Arc::new(Mutex::new(Vec::new()));
 
-        let (watched, request) =
-            open_file_evaluation(Arc::clone(&engine), spelled.to_string_lossy().into_owned());
+        let request = open_file_evaluation(
+            Arc::clone(&engine),
+            spelled.to_string_lossy().into_owned(),
+            following(&log),
+        );
         let ticket = rig.queue.submit(request);
         rig.executor.run_pending();
         settled(ticket).expect("the open should succeed");
 
+        let canonical = std::fs::canonicalize(&spelled).expect("canonicalize");
+        assert_eq!(*log.lock().unwrap(), [Watch::Followed(canonical.clone())]);
         assert_eq!(
-            watched,
-            std::fs::canonicalize(&spelled).expect("canonicalize")
+            super::session_file(&engine),
+            Some(canonical),
+            "the followed path must be the one the opened session holds"
         );
-        let held = crate::engine_lock::with_engine_lock(&engine, |session| {
-            session
-                .canonical_file_path()
-                .map(std::path::Path::to_path_buf)
-        })
-        .expect("engine lock");
+    }
+
+    /// What the queued open and close did to the file watcher, in order.
+    #[derive(Debug, PartialEq)]
+    enum Watch {
+        Followed(std::path::PathBuf),
+        Stopped,
+    }
+
+    /// An open's follow that records the file it is handed in `log`.
+    fn following(log: &Arc<Mutex<Vec<Watch>>>) -> impl FnOnce(&std::path::Path) + Send + 'static {
+        let log = Arc::clone(log);
+        move |file: &std::path::Path| {
+            log.lock()
+                .unwrap()
+                .push(Watch::Followed(file.to_path_buf()))
+        }
+    }
+
+    /// A close's stop that records itself in `log`.
+    fn stopping(log: &Arc<Mutex<Vec<Watch>>>) -> impl FnOnce() + Send + 'static {
+        let log = Arc::clone(log);
+        move || log.lock().unwrap().push(Watch::Stopped)
+    }
+
+    #[test]
+    fn a_close_queued_behind_an_open_stops_watching_after_the_open_followed_its_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = bracket_file(&dir);
+        let canonical = std::fs::canonicalize(&path).expect("canonicalize");
+        let engine = fresh_engine();
+        let rig = ManualQueue::new();
+        let log = Arc::new(Mutex::new(Vec::new()));
+
+        let open = rig.queue.submit(open_file_evaluation(
+            Arc::clone(&engine),
+            path.to_string_lossy().into_owned(),
+            following(&log),
+        ));
+        let close = rig.queue.submit(close_document_evaluation(
+            Arc::clone(&engine),
+            stopping(&log),
+        ));
+        rig.executor.run_pending();
+
+        let opened = settled(open).expect("the open should succeed");
+        let closed = settled(close).expect("the close should succeed");
         assert_eq!(
-            Some(watched),
-            held,
-            "the returned path must be the one the opened session holds"
+            *log.lock().unwrap(),
+            [Watch::Followed(canonical), Watch::Stopped],
+            "the open follows its file before the close stops watching"
+        );
+        assert!(!opened.state().files.is_empty(), "the open loads the file");
+        assert!(closed.state().files.is_empty(), "the close leaves no file");
+        assert!(
+            closed.state().meshes.is_empty(),
+            "the close leaves no geometry"
+        );
+        assert!(
+            closed.generation() > opened.generation(),
+            "the close runs after the open"
+        );
+        assert_eq!(
+            rig.observer.started_generations().last(),
+            Some(&closed.generation()),
+            "the last publication is the close's"
+        );
+        let last = rig
+            .observer
+            .deltas()
+            .pop()
+            .expect("the close publishes a delta");
+        assert!(
+            !last.removed_mesh_paths.is_empty(),
+            "the close's delta removes the open's geometry from the frontend"
+        );
+        assert_eq!(
+            super::session_file(&engine),
+            None,
+            "the session holds no file"
+        );
+    }
+
+    #[test]
+    fn a_queued_open_that_fails_follows_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("missing.ri");
+        let rig = ManualQueue::new();
+        let log = Arc::new(Mutex::new(Vec::new()));
+
+        let open = rig.queue.submit(open_file_evaluation(
+            fresh_engine(),
+            missing.to_string_lossy().into_owned(),
+            following(&log),
+        ));
+        rig.executor.run_pending();
+
+        settled(open).expect_err("a missing file fails the open");
+        assert!(
+            log.lock().unwrap().is_empty(),
+            "a failed open follows nothing, got {:?}",
+            log.lock().unwrap()
+        );
+    }
+
+    /// A watcher event still in flight from the closed file — submitted by a
+    /// callback that ran while the close was joining the watcher — must not
+    /// compile the abandoned file back into a session that holds no document.
+    #[test]
+    fn a_disk_reload_queued_behind_a_close_reloads_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = std::fs::canonicalize(bracket_file(&dir)).expect("canonicalize");
+        let engine = fresh_engine();
+        let rig = ManualQueue::new();
+
+        let open = rig.queue.submit(open_file_evaluation(
+            Arc::clone(&engine),
+            path.to_string_lossy().into_owned(),
+            |_| {},
+        ));
+        let close = rig
+            .queue
+            .submit(close_document_evaluation(Arc::clone(&engine), || {}));
+        rig.executor.run_pending();
+        settled(open).expect("the open should succeed");
+        settled(close).expect("the close should succeed");
+        let published_before_reload = rig.observer.deltas().len();
+
+        std::fs::write(&path, bracket_source().replace("80mm", "95mm"))
+            .expect("rewrite should succeed");
+        let reload = rig
+            .queue
+            .submit(disk_reload_edit(Arc::clone(&engine), path.clone()));
+        rig.executor.run_pending();
+
+        let refusal = settled(reload).expect_err("a reload with no document open must be refused");
+        assert!(
+            refusal.contains("no document is open"),
+            "the refusal must say no document is open, got: {refusal}"
+        );
+        assert_eq!(
+            rig.observer.deltas().len(),
+            published_before_reload,
+            "a refused reload publishes nothing"
+        );
+        assert_eq!(
+            super::session_file(&engine),
+            None,
+            "the session still holds no file"
+        );
+        let state = crate::commands::get_initial_state_impl(&engine)
+            .expect("the session's state should build");
+        assert!(
+            state.files.is_empty(),
+            "the abandoned file must not come back, got: {:?}",
+            state.files
         );
     }
 
@@ -4939,8 +5194,8 @@ mod queued_requests {
         let observer = Arc::new(RecordingObserver::default());
         let queue = EvalQueue::on_engine_lane(Arc::new(Mutex::new(None)), observer.clone());
 
-        let (_, request) =
-            open_file_evaluation(fresh_engine(), path.to_string_lossy().into_owned());
+        let request =
+            open_file_evaluation(fresh_engine(), path.to_string_lossy().into_owned(), |_| {});
         let published = queue
             .submit(request)
             .await

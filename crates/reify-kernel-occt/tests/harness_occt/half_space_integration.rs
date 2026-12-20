@@ -9,7 +9,7 @@
 //! `OcctKernel::make_half_space_for_test` does not exist until step-6 adds:
 //!   - `ffi::ffi::make_half_space` to the cxx bridge (`ffi.rs`)
 //!   - `fn make_half_space_for_test` to the `test-fixtures` impl of `OcctKernel` (`lib.rs`)
-//!   - `make_half_space` in `cpp/occt_wrapper.cpp`
+//!   - `make_half_space` in `cpp/shape_construction.cpp`
 //!
 //! Tests here:
 //!   (a) A valid unit-+Z half_space builds without error and is a non-null shape.

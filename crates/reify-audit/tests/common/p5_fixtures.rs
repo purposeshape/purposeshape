@@ -17,7 +17,7 @@ pub const MERGED_NO_EVENT: &str = "metadata.status=done but no task_completed ev
 #[allow(dead_code)]
 pub fn pre_done_meta(task_id: &str, status: &str, files: &[&str]) -> TaskMetadata {
     TaskMetadata {
-        status: status.to_string(),
+        status: status.into(),
         files: files.iter().map(|s| s.to_string()).collect(),
         done_provenance: None,
         title: format!("Task {}", task_id),

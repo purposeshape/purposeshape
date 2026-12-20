@@ -15,6 +15,7 @@ mod cli_check_fn_body_module_units;
 mod cli_check_import_units;
 mod cli_check_joint_dof_gates;
 mod cli_check_kernel_free_measurements;
+mod cli_check_meta_constraint;
 mod cli_check_parametric_rate;
 mod cli_check_parametric_vec3;
 mod cli_check_purpose_application;

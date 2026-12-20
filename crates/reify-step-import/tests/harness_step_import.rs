@@ -157,7 +157,7 @@ fn the_small_fixture_materializes_a_current_module() {
     let module = GeneratedModule::parse(&text).expect("a generated module");
     assert_eq!(module.integrity(), Integrity::Intact);
     assert!(module.is_current_for(&request));
-    let soname = reify_kernel_occt::occt_soname().expect("an OCCT build links a SONAME");
+    let soname: &'static str = reify_kernel_occt::occt_soname();
     assert_eq!(module.header().occt_soname, soname);
     let linked: ReaderVersion = soname.parse().expect("the SONAME starts with major.minor");
     assert_eq!(provider.reader_version(), linked);

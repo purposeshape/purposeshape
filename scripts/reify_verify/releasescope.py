@@ -1,8 +1,8 @@
 """releasescope — the release pass's load-time facts: the release-sensitive crates release-sensitive-crates.txt declares, and whether the merge's delta skips the pass (PRD D15).
 
-bash computes both at load for every action, before it knows whether the
-plan holds a release pass. scripts/release-scope-lib.sh answers both; neither
-is reimplemented here.
+Both are decided at load for every action, before the plan knows whether it
+holds a release pass. scripts/release-scope-lib.sh answers both; neither is
+reimplemented here.
 """
 
 from collections.abc import Mapping
@@ -30,12 +30,10 @@ class PredicateStatus(IntEnum):
 def release_declared(repo_root: Path, planning: Mapping[str, str]) -> tuple[str, ...] | Refused:
     """The release-sensitive crates release-sensitive-crates.txt declares.
 
-    bash assigns the list under `set -e`, so a failing call ends the run with
-    the lib's own stderr and status. bash sources the lib at top level under
-    `set -e` too, so a function that never ran ends the run with the shell's
-    stderr and status. Where that status is 0, bash's run ends as a success
-    having planned nothing, so this refuses with 1 (PRD D8 listed
-    divergence): a refusal never exits 0.
+    A failing call refuses with the lib's own stderr and status. A function
+    that never ran, because sourcing the lib ended the shell, refuses with that
+    shell's stderr and status, except that a status of 0 refuses with 1 (PRD
+    D8 listed divergence): a refusal never exits 0.
     """
     match bashcall.ask(RELEASE_DECLARED_SET, (), repo_root, planning):
         case CallResult(returncode=0) as declared:
@@ -98,7 +96,7 @@ def _merge_delta(repo_root: Path, planning: Mapping[str, str]) -> tuple[str, ...
 
     A merge in progress diffs HEAD against MERGE_HEAD; a merge commit at HEAD
     diffs against its first parent; anything else, or any git failure, is
-    underivable. git's stderr is dropped, as bash's `2>/dev/null` drops it.
+    underivable. git's stderr is dropped.
     """
     if scope.merge_in_progress(repo_root, planning):
         diff = gitcall.run(repo_root, planning, "diff", "--name-only", "HEAD", "MERGE_HEAD")

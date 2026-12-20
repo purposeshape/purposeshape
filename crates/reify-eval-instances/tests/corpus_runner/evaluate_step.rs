@@ -26,14 +26,19 @@
 //! compared with the file's default roots; an `open` row is asked and not
 //! compared. Each declared root's summary is
 //! asked too, after the rows' paths, where no row names it: it is compared
-//! between the two orders alone (step 3).
+//! between the two orders alone (step 3). What a `gap` row and a `measure`
+//! row are compared with is asked beside the paths, after them, in the
+//! same session ([`Beside`]): where the verdict's gap starts
+//! (gap_check.rs) and the constraint's measure (measure_check.rs, leaf ε₁
+//! #11838).
 
 use std::collections::HashMap;
 use std::convert::Infallible;
 
 use reify_core::{DefinitionName, InstancePath, PathStep};
 use reify_eval_instances::{
-    CoreReport, DemandError, Host, HostAnswer, Loaded, Settings, TestCandidates,
+    CoreReport, DemandError, GapAnswer, Host, HostAnswer, Loaded, MeasureAnswer, Settings,
+    TestCandidates,
 };
 use reify_eval_kind_checks::{Answered, FreshMismatch, order_check};
 use reify_eval_source::DefinitionList;
@@ -45,13 +50,15 @@ use crate::corpus_tree::{LoadedEntry, Problem};
 use crate::debug_mode::report_problems;
 use crate::declared_roots::{declared_roots, has_roots_row, roots_row_problems};
 use crate::expectation::Form;
+use crate::gap_check;
+use crate::measure_check;
 use crate::needs::Need;
 use crate::ready::{ReadyEntry, ready_entries, run_entry};
 use crate::relation_check;
 use crate::row_placement::{BuiltGates, Comparison, ReadyRun, Run, comparison, runs_for};
 use crate::runs::runs_of;
 use crate::seeded::seeded;
-use crate::solving::{entry_candidates, load, solving_host_and_kinds};
+use crate::solving::{Solver, entry_candidates, load};
 
 /// What asking one path gave.
 pub type Asked = Result<HostAnswer, DemandError>;
@@ -59,9 +66,34 @@ pub type Asked = Result<HostAnswer, DemandError>;
 /// What asking each of some paths gave, by path.
 pub type Answers = HashMap<InstancePath, Asked>;
 
+/// What the host answered beside the paths asked, after them in the same
+/// session, by path: where the gap of the verdict at each `gap` row's path
+/// starts (`Host::gap`), and the measure of the constraint at each
+/// `measure` row's path (`Host::measure`).
+#[derive(Debug, Default)]
+pub struct Beside {
+    pub gaps: HashMap<InstancePath, Result<Option<GapAnswer>, DemandError>>,
+    pub measures: HashMap<InstancePath, Result<MeasureAnswer, DemandError>>,
+}
+
+/// The paths of the rows whose comparison is asked beside the paths: each
+/// `gap` row's and each `measure` row's, each once, in row order.
+#[derive(Debug, Default)]
+pub struct BesidePaths<'r> {
+    pub gaps: Vec<&'r InstancePath>,
+    pub measures: Vec<&'r InstancePath>,
+}
+
 /// Every way `entry`'s answers differ from what its path rows expect, or
 /// differ between two orders of asking, each naming the entry.
 pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
+    evaluate_problems_on(entry, run, Solver::of(entry))
+}
+
+/// As [`evaluate_problems`], on `solver` whatever the entry needs: a seeded
+/// test of how rows are compared runs an entry needing a word of
+/// solve-on-the-core on the test solver, which takes its candidates.
+fn evaluate_problems_on(entry: &LoadedEntry, run: ReadyRun, solver: Solver) -> Vec<Problem> {
     let as_run = run_entry(entry, run);
     let entry = &as_run;
     let problem = |what: String| Problem::new(&entry.id, what);
@@ -81,7 +113,7 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
             return problems;
         }
     };
-    let candidates = match entry_candidates(entry) {
+    let candidates = match entry_candidates(entry, solver) {
         Ok(candidates) => candidates,
         Err(refused) => {
             problems.push(refused);
@@ -103,12 +135,15 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
     let paths: Vec<&InstancePath> = rows_paths.into_iter().chain(&summaries).collect();
     let settings = settings(entry);
     let solving = candidates.as_ref();
-    let (forward, forward_reports) = asked_fresh(
+    let beside_rows = beside_paths(&rows);
+    let (forward, beside, forward_reports) = asked_fresh_on(
         &definitions,
         &roots,
         &settings,
+        solver,
         solving,
         paths.iter().copied(),
+        &beside_rows,
     );
     let answered: Vec<Answered<InstancePath, Asked>> = paths
         .iter()
@@ -117,7 +152,7 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
             seen: forward[*path].clone(),
         })
         .collect();
-    let (mut reverse, loaded) = fresh_host(&definitions, &roots, &settings, solving);
+    let (mut reverse, loaded) = fresh_host(&definitions, &roots, &settings, solver, solving);
     let in_reverse = order_check(&answered, |path| {
         Ok::<_, Infallible>(reverse.answer(&loaded, path))
     });
@@ -149,7 +184,7 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
         )));
     }
     problems.extend(
-        answer_problems(&paths, &compared, &forward)
+        answer_problems(&paths, &compared, &forward, &beside)
             .into_iter()
             .map(problem),
     );
@@ -195,12 +230,14 @@ fn unread_settings(entry: &LoadedEntry) -> Vec<String> {
         .collect()
 }
 
-/// Each way the answers to `paths`, asked in row order, miss `rows`: a
-/// path that cannot be asked, and a row the answers miss.
+/// Each way the answers to `paths`, asked in row order, and what was asked
+/// `beside` them after them in the same session, miss `rows`: a path that
+/// cannot be asked, and a row the answers miss.
 pub fn answer_problems(
     paths: &[&InstancePath],
     rows: &[(&InstancePath, &Form)],
     forward: &Answers,
+    beside: &Beside,
 ) -> Vec<String> {
     let mut problems = Vec::new();
     for path in paths {
@@ -209,9 +246,27 @@ pub fn answer_problems(
         }
     }
     for (path, form) in rows {
-        problems.extend(row_mismatch(path, form, forward));
+        problems.extend(row_mismatch(path, form, forward, beside));
     }
     problems
+}
+
+/// The path of each `gap` row of `rows`, where the host is asked where a
+/// verdict's gap starts, and of each `measure` row, where it is asked the
+/// constraint's measure, each once, in row order.
+pub fn beside_paths<'r>(rows: &[(&'r InstancePath, &Form)]) -> BesidePaths<'r> {
+    let mut paths = BesidePaths::default();
+    for (path, form) in rows {
+        let listed = match form {
+            Form::Gap(_) => &mut paths.gaps,
+            Form::Measure(_) => &mut paths.measures,
+            _ => continue,
+        };
+        if !listed.contains(path) {
+            listed.push(path);
+        }
+    }
+    paths
 }
 
 /// The problem of `path`, answered `first` asked in row order but `again`
@@ -266,9 +321,9 @@ pub fn rows_at(
     (rows, problems)
 }
 
-/// Each row's path, then its `same_as` path, or for a `counts` or `ties`
-/// row the `problem` paths its relation is read from, each once, in row
-/// order.
+/// Each row's path, then its `same_as` path, or for a `counts`, `ties` or
+/// `affected_by` row the `problem` paths its relation is read from, each
+/// once, in row order.
 pub fn demanded(rows: &[(&InstancePath, &Form)]) -> Vec<InstancePath> {
     let mut paths = Vec::new();
     for (path, form) in rows {
@@ -282,6 +337,7 @@ pub fn demanded(rows: &[(&InstancePath, &Form)]) -> Vec<InstancePath> {
             Form::Ties(ties) => {
                 relation_check::problem_paths(path, &ties.by.iter().collect::<Vec<_>>())
             }
+            Form::AffectedBy(_) => gap_check::problem_path(path).into_iter().collect(),
             _ => Vec::new(),
         };
         for path in [(*path).clone()].into_iter().chain(also) {
@@ -311,30 +367,65 @@ pub fn settings(entry: &LoadedEntry) -> Settings {
     }
 }
 
-/// Each of `paths` asked in the order given, on a fresh solving host
-/// loaded under `settings` with `candidates`, and what the host's core
-/// reported of itself meanwhile.
+/// [`asked_fresh_on`] the test solver.
 pub fn asked_fresh<'p>(
     definitions: &DefinitionList,
     roots: &[DefinitionName],
     settings: &Settings,
     candidates: Option<&TestCandidates>,
     paths: impl Iterator<Item = &'p InstancePath>,
-) -> (Answers, Vec<CoreReport>) {
-    let (mut host, loaded) = fresh_host(definitions, roots, settings, candidates);
-    let answers = ask(&mut host, &loaded, paths);
-    (answers, host.take_reports())
+    beside: &BesidePaths<'_>,
+) -> (Answers, Beside, Vec<CoreReport>) {
+    asked_fresh_on(
+        definitions,
+        roots,
+        settings,
+        Solver::TestSolver,
+        candidates,
+        paths,
+        beside,
+    )
 }
 
-/// A fresh solving host, and `definitions` loaded on it with `roots` under
-/// `settings` with `candidates`.
+/// Each of `paths` asked in the order given, on a fresh host of `solver`
+/// loaded under `settings` with `candidates`, then what is asked `beside`
+/// them: where the gap of the verdict at each of its gap paths starts, and
+/// the measure of the constraint at each of its measure paths; and what
+/// the host's core reported of itself meanwhile.
+pub fn asked_fresh_on<'p>(
+    definitions: &DefinitionList,
+    roots: &[DefinitionName],
+    settings: &Settings,
+    solver: Solver,
+    candidates: Option<&TestCandidates>,
+    paths: impl Iterator<Item = &'p InstancePath>,
+    beside: &BesidePaths<'_>,
+) -> (Answers, Beside, Vec<CoreReport>) {
+    let (mut host, loaded) = fresh_host(definitions, roots, settings, solver, candidates);
+    let answers = ask(&mut host, &loaded, paths);
+    let gaps = beside
+        .gaps
+        .iter()
+        .map(|path| ((*path).clone(), host.gap(&loaded, path)))
+        .collect();
+    let measures = beside
+        .measures
+        .iter()
+        .map(|path| ((*path).clone(), host.measure(&loaded, path)))
+        .collect();
+    (answers, Beside { gaps, measures }, host.take_reports())
+}
+
+/// A fresh host of `solver`, and `definitions` loaded on it with `roots`
+/// under `settings` with `candidates`.
 fn fresh_host(
     definitions: &DefinitionList,
     roots: &[DefinitionName],
     settings: &Settings,
+    solver: Solver,
     candidates: Option<&TestCandidates>,
 ) -> (Host, Loaded) {
-    let (mut host, kinds) = solving_host_and_kinds();
+    let (mut host, kinds) = solver.host_and_kinds();
     let loaded = load(&mut host, definitions, &kinds, roots, settings, candidates);
     (host, loaded)
 }
@@ -350,12 +441,30 @@ pub fn ask<'p>(
         .collect()
 }
 
-/// How the answers miss the row at `path`; none where they meet it, or
-/// where a path could not be asked, which is its own problem.
-fn row_mismatch(path: &InstancePath, form: &Form, answers: &Answers) -> Option<String> {
+/// How the answers, and what was asked `beside` them, miss the row at
+/// `path`; none where they meet it, or where a path could not be asked,
+/// which is its own problem. A `gap` or `measure` row whose run asked no
+/// gap or measure is a miss.
+fn row_mismatch(
+    path: &InstancePath,
+    form: &Form,
+    answers: &Answers,
+    beside: &Beside,
+) -> Option<String> {
     let relation = match form {
         Form::Counts(counts) => Some(relation_check::counts_mismatch(path, counts, answers)),
         Form::Ties(ties) => Some(relation_check::ties_mismatch(path, ties, answers)),
+        Form::AffectedBy(unknowns) => {
+            Some(gap_check::affected_by_mismatch(path, unknowns, answers))
+        }
+        Form::Gap(gap) => Some(match beside.gaps.get(path) {
+            Some(answer) => gap_check::gap_mismatch(path, gap, answer),
+            None => Some("its run asked the host no gap; only the reference run's does".into()),
+        }),
+        Form::Measure(measure) => Some(match beside.measures.get(path) {
+            Some(answer) => measure_check::measure_mismatch(path, measure, answer),
+            None => Some("its run asked the host no measure".into()),
+        }),
         _ => None,
     };
     if let Some(missed) = relation {
@@ -376,6 +485,8 @@ fn row_mismatch(path: &InstancePath, form: &Form, answers: &Answers) -> Option<S
                 )
             })
         }
+        Form::Groups(groups) => answer_check::groups_mismatch(path, groups, answer)
+            .map(|what| format!("`{path}`: {what}")),
         form => answer_check::mismatch(form, answer).map(|what| format!("`{path}`: {what}")),
     }
 }
@@ -922,6 +1033,9 @@ fn an_entry_with_candidates_and_no_search_word_passes_in_its_reference_run() {
     assert!(problems.is_empty(), "unexpected problems: {problems:#?}");
 }
 
+/// Run on the test solver: the entry needs `real-search`, a word of
+/// solve-on-the-core, so the runner itself loads it on the solve crate's
+/// kinds (`solving::Solver`), which decide nothing until leaf ε₂ (#11840).
 #[test]
 fn the_search_run_ignores_the_candidates_and_leaves_a_value_to_leaf_lambda() {
     let entry = forced_entry(
@@ -938,7 +1052,7 @@ fn the_search_run_ignores_the_candidates_and_leaves_a_value_to_leaf_lambda() {
         .copied()
         .find(|ready| ready.run == Run::Searches)
         .unwrap_or_else(|| panic!("the search run is ready, got {runs:?}"));
-    let problems: Vec<String> = evaluate_problems(&entry, searches)
+    let problems: Vec<String> = evaluate_problems_on(&entry, searches, Solver::TestSolver)
         .iter()
         .map(ToString::to_string)
         .collect();
@@ -1056,6 +1170,10 @@ fn with_a_search_that_states_a_tolerance_a_number_waits_for_the_real_search() {
     }
 }
 
+/// Run on the test solver, which takes the candidates: the entry needs
+/// `objective`, a word of solve-on-the-core, so the runner itself loads it
+/// on the solve crate's kinds, which refuse candidates until leaf ε₂
+/// (#11840) gives them to the reference.
 #[test]
 fn in_the_reference_a_number_about_a_halved_root_waits_for_leaf_zeta() {
     let expectations = format!(
@@ -1092,7 +1210,7 @@ presence = "present"
         runs.iter().map(|ready| ready.run).collect::<Vec<_>>(),
         [Run::Reference]
     );
-    let problems: Vec<String> = evaluate_problems(&entry, runs[0])
+    let problems: Vec<String> = evaluate_problems_on(&entry, runs[0], Solver::TestSolver)
         .iter()
         .map(ToString::to_string)
         .collect();
@@ -1100,6 +1218,14 @@ presence = "present"
         problems.len(),
         1,
         "only the number about the halved root waits; the presence is compared: {problems:#?}"
+    );
+    let refused: Vec<String> = evaluate_problems(&entry, runs[0])
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        refused.len() == 1 && refused[0].contains("#11840"),
+        "on the solve crate the candidates are refused, naming ε₂: {refused:#?}"
     );
     assert!(
         problems[0].contains("`Asm.a.t`")

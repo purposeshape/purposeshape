@@ -4,13 +4,11 @@ The stages, each a function of the one before: resolve_scope settles the
 effective scope, gather_changed reads the changed paths, gather_facts reads
 what the classifier needs to know about them, and the pure decide_scope maps
 those facts to check families. decide runs the stages and returns the
-ScopeDecision and the scope stage's stderr lines, in the order bash prints
-them. decide_resolved runs every stage after resolve_scope, for a planner that
+ScopeDecision and the scope stage's stderr lines, in the order they print. decide_resolved runs every stage after resolve_scope, for a planner that
 must print other lines between the scope notices and the gather warnings.
 
-A changed-path git call that fails returns git's own stderr with its warning,
-as bash leaves it on the terminal; resolve_scope drops it, as bash's
-`2>/dev/null` does.
+A changed-path git call that fails returns git's own stderr with its warning;
+resolve_scope drops git's stderr.
 """
 
 import json
@@ -41,6 +39,10 @@ REVIEWED_MARKER = "pg-drift:allow"
 GUI_PINS = DataFile("gui/src/__tests__/reifyGrammarCorpus.expected-clean.json")
 
 MERGE_HEAD_NOTICE = "verify.sh: MERGE_HEAD present — forcing --scope all (merge in progress)"
+NARROW_MERGE_GATE_NOTICE = (
+    "verify.sh: --narrow-merge-gate — the branch delta's infra checks only, no gui step and no "
+    "cargo step but the reify-audit pre-build (the one sanctioned exception to contract C2)"
+)
 MERGE_BASE_WARNING = (
     f"{WARNING}--scope branch could not resolve 'git merge-base main HEAD' "
     "(detached HEAD / missing local main ref / merge-base failure) — failing WIDE to "
@@ -59,23 +61,37 @@ class Widening(Enum):
 
 @dataclass(frozen=True)
 class ResolvedScope:
-    """The scope a run actually uses, why it widened (None: it did not), and the notices saying so."""
+    """The scope a run actually uses, why it widened (None: it did not), and the notices saying so.
+
+    narrow_merge_gate: the run is the narrow merge gate over a branch delta;
+    held only while the scope stayed branch.
+    """
 
     mode: Scope
     merge_base: str | None
     widened: Widening | None
     notices: tuple[str, ...]
+    narrow_merge_gate: bool = False
+
+    def __post_init__(self):
+        if self.narrow_merge_gate and (self.mode is not Scope.BRANCH or self.widened is not None):
+            raise ValueError(f"ResolvedScope: a narrow merge gate runs an unwidened branch scope ({self!r})")
 
 
 def resolve_scope(invocation: Invocation, repo_root: Path, env: Mapping[str, str]) -> ResolvedScope:
-    """A merge in progress, then a force_scope_all role, force scope all; branch needs a merge base."""
+    """A merge in progress, then a force_scope_all role, force scope all; branch needs a merge base.
+
+    --narrow-merge-gate is the one exception to the role's widening (C2); a
+    merge in progress and a missing merge base still fail wide (C5), so a
+    narrow run that cannot read its delta is the full gate.
+    """
     mode = invocation.scope
     widened = None
     notices = []
     if mode is not Scope.ALL and merge_in_progress(repo_root, env):
         notices.append(MERGE_HEAD_NOTICE)
         mode, widened = Scope.ALL, Widening.MERGE_IN_PROGRESS
-    if mode is not Scope.ALL and ROLE_TABLE[invocation.role].force_scope_all:
+    if mode is not Scope.ALL and ROLE_TABLE[invocation.role].force_scope_all and not invocation.narrow_merge_gate:
         notices.append(
             f"verify.sh: DF_VERIFY_ROLE={invocation.role.value} — forcing --scope all "
             "(integrity gate never narrows, contract C2)"
@@ -89,7 +105,10 @@ def resolve_scope(invocation: Invocation, repo_root: Path, env: Mapping[str, str
         else:
             notices.append(MERGE_BASE_WARNING)
             mode, widened = Scope.ALL, Widening.NO_MERGE_BASE
-    return ResolvedScope(mode, merge_base, widened, tuple(notices))
+    narrow_merge_gate = invocation.narrow_merge_gate and mode is Scope.BRANCH
+    if narrow_merge_gate:
+        notices.append(NARROW_MERGE_GATE_NOTICE)
+    return ResolvedScope(mode, merge_base, widened, tuple(notices), narrow_merge_gate)
 
 
 def merge_in_progress(repo_root: Path, env: Mapping[str, str]) -> bool:
@@ -111,6 +130,7 @@ class ScopeDecision:
     gui_path_signal: bool
     changed_paths: tuple[str, ...]
     rename_sources: tuple[str, ...]
+    narrow_merge_gate: bool = False
 
     def __post_init__(self):
         if self.run_rust and not self.run_gui:
@@ -135,6 +155,13 @@ class ScopeDecision:
                 f"ScopeDecision: a request widened by {self.widened.value} runs every family "
                 f"over no paths ({self!r})"
             )
+        if self.narrow_merge_gate and (
+            self.mode is not Scope.BRANCH or self.widened is not None or any(families)
+        ):
+            raise ValueError(
+                f"ScopeDecision: a narrow merge gate runs no check family over an unwidened "
+                f"branch delta ({self!r})"
+            )
 
     @classmethod
     def wide(cls, resolved: ResolvedScope, widened: Widening | None) -> "ScopeDecision":
@@ -151,6 +178,23 @@ class ScopeDecision:
             rename_sources=(),
         )
 
+    @classmethod
+    def narrow_merge_gate_over(cls, resolved: ResolvedScope, changed: "ChangedSet") -> "ScopeDecision":
+        """The narrow merge gate: every check family off whatever the delta holds; the delta's
+        paths stay, for the infra selection."""
+        return cls(
+            mode=resolved.mode,
+            merge_base=resolved.merge_base,
+            widened=None,
+            run_rust=False,
+            run_gui=False,
+            run_occt_gate=False,
+            gui_path_signal=False,
+            changed_paths=changed.files,
+            rename_sources=changed.rename_sources,
+            narrow_merge_gate=True,
+        )
+
     def to_json(self) -> dict:
         return {
             "mode": self.mode.value,
@@ -162,6 +206,7 @@ class ScopeDecision:
             "gui_path_signal": int(self.gui_path_signal),
             "changed_paths": list(self.changed_paths),
             "rename_sources": list(self.rename_sources),
+            "narrow_merge_gate": int(self.narrow_merge_gate),
         }
 
 
@@ -179,7 +224,7 @@ class ChangedSet:
 
 @dataclass(frozen=True)
 class GatherFailure:
-    """git's own stderr lines, then the fail-wide warning: bash's order."""
+    """git's own stderr lines, then the fail-wide warning, in that order."""
 
     warnings: tuple[str, ...]
 
@@ -448,5 +493,7 @@ def decide_resolved(
     changed = gather_changed(resolved, repo_root, env)
     if isinstance(changed, GatherFailure):
         return ScopeDecision.wide(resolved, Widening.CHANGED_PATHS_UNREAD), changed.warnings
+    if resolved.narrow_merge_gate:
+        return ScopeDecision.narrow_merge_gate_over(resolved, changed), ()
     facts, warnings = gather_facts(resolved.mode, changed, repo_root, env)
     return decide_scope(resolved, changed, facts), warnings

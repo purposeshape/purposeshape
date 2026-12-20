@@ -146,6 +146,9 @@ mod core_state {
     /// - `adopt_uncompiled_file` — the session's file with no module compiled (used by
     ///   `EngineSession::open_document_even_if_rejected` for a source the engine
     ///   rejected)
+    /// - `forget_document` — no document at all (used by
+    ///   `EngineSession::close_document`, and by `adopt_uncompiled_file` before it
+    ///   sets the new file)
     ///
     /// `engine_mut()` exposes `&mut Engine` for method dispatch and does not touch the
     /// invariant-bearing fields.  The `#[cfg(test)]` mutators (`break_module_name`,
@@ -301,17 +304,25 @@ mod core_state {
             }
         }
 
-        /// Make `path` the session's file with no module compiled: the open
-        /// of a file whose source the engine rejected.
-        ///
-        /// Clears `compiled`, `last_check`, `module_name` and `source_map`, so
-        /// nothing of the previous document survives, and sets `file_path` so
-        /// the next compile is anchored at — and named after — `path`.
-        pub(crate) fn adopt_uncompiled_file(&mut self, path: PathBuf) {
+        /// Drop the session's document: clears `compiled`, `last_check`,
+        /// `module_name`, `file_path` and `source_map`, so the session holds
+        /// no document. The one home of that list.
+        pub(crate) fn forget_document(&mut self) {
             self.compiled = None;
             self.last_check = None;
             self.module_name = None;
+            self.file_path = None;
             self.source_map.clear();
+        }
+
+        /// Make `path` the session's file with no module compiled: the open
+        /// of a file whose source the engine rejected.
+        ///
+        /// Forgets the previous document ([`Self::forget_document`]), so
+        /// nothing of it survives, and sets `file_path` so the next compile is
+        /// anchored at — and named after — `path`.
+        pub(crate) fn adopt_uncompiled_file(&mut self, path: PathBuf) {
+            self.forget_document();
             self.file_path = Some(path);
         }
 
@@ -3210,6 +3221,17 @@ impl EngineSession {
         }
     }
 
+    /// Close the session's document: nothing of it survives, and the returned
+    /// state is the empty one a session with no document builds.
+    ///
+    /// The backend half of abandoning a GUI open whose engine load was in
+    /// flight (task 12415).
+    pub fn close_document(&mut self) -> Result<GuiState, String> {
+        self.core.forget_document();
+        self.reset_document_state();
+        self.build_gui_state()
+    }
+
     /// Update source code and re-evaluate from scratch.
     ///
     /// Source changes can alter topology, so we create a fresh parse/compile/eval cycle.
@@ -3478,9 +3500,9 @@ impl EngineSession {
     }
 
     /// Forget everything the session derived from its previous document: the
-    /// one reset list every document change runs — [`Self::commit_state`] and
+    /// one reset list every document change runs — [`Self::commit_state`],
     /// [`Self::open_document_even_if_rejected`]'s adoption of a rejected file
-    /// alike.
+    /// and [`Self::close_document`] alike.
     fn reset_document_state(&mut self) {
         // Invalidate def preview cache — new module may have different content hashes.
         self.def_preview_cache.clear();

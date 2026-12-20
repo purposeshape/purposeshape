@@ -781,13 +781,15 @@ fn sweep_solid_path_returns_error() {
         profile: profile_id,
         path: box_h.id,
     });
-    // `make_pipe` downcasts only the path to a wire, so this names the path.
+    // `make_pipe_with_history` downcasts only the path to a wire, so this names the path.
     match result {
         Err(GeometryError::KernelFailure { op, detail }) => {
-            assert_eq!(op, "make_pipe");
+            assert_eq!(op, "make_pipe_with_history");
             assert!(detail.contains("TopoDS::Wire"), "got: {detail}");
         }
-        other => panic!("expected make_pipe's KernelFailure naming TopoDS::Wire, got {other:?}"),
+        other => panic!(
+            "expected make_pipe_with_history's KernelFailure naming TopoDS::Wire, got {other:?}"
+        ),
     }
 }
 

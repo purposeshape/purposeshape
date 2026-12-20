@@ -4,14 +4,16 @@
 //! snapshot's index or a running body holds stays. Every count of live
 //! boxes is read after a drain.
 
+use std::ops::RangeInclusive;
+
 use reify_eval_core::{
-    Budget, Core, Cx, Declaration, Event, Failure, Hash128, Input, InputKey, Kind, KindId, Outcome,
-    Path, Produced, Ref, Request, Snapshot, Turn,
+    Answer, Budget, Core, Cx, Declaration, Event, Failure, Hash128, Input, InputKey, Kind, KindId,
+    Outcome, Path, Produced, Ref, Request, Snapshot, Turn,
 };
 
 use crate::toy::{
-    self, BoxShape, Cell, Contented, Measure, NondetShape, Scope, Shape, ToyKernel, Watch, Work,
-    World,
+    self, BoxShape, Cell, Contented, Measure, NondetShape, Scope, Shape, Solve, ToyKernel, Watch,
+    Work, World,
 };
 use crate::trim_kinds::{self, Referring, Refers, ShapeFrom, Weighed};
 
@@ -264,16 +266,37 @@ fn a_trim_removes_nothing_a_held_snapshot_answered() {
     }
 }
 
+/// A root "q" that is a cell of the input x, set to `x`, divided by the
+/// input zero, set to 0: the cell's own failure, `DIVISION_BY_ZERO`, at a
+/// key that holds x's content.
+fn divided_by_zero(x: i64) -> Vec<(InputKey, Input)> {
+    vec![
+        toy::named("x", x),
+        toy::named("zero", 0_i64),
+        toy::root("q", toy::divided(toy::cell(&["x"]), toy::input("zero"))),
+    ]
+}
+
+/// The failure a request for `at` alone on `snapshot` is told, run until
+/// no section is and then ended, with the body runs of `kind` it took;
+/// the debug mode must agree with what was told.
+fn failed_again(core: &mut Core, snapshot: &Snapshot, at: &Path, kind: KindId) -> (Failure, u64) {
+    let runs = core.counters().body_runs(kind);
+    let (request, events) = toy::evaluate_to_idle(core, snapshot, &[at]);
+    let failure = toy::failed(toy::the_answer(&events, &request, at));
+    assert!(
+        toy::disagreements(&events).is_empty(),
+        "{at:?} re-derived in agreement"
+    );
+    core.end(request);
+    (failure, core.counters().body_runs(kind) - runs)
+}
+
 #[test]
 fn a_failure_a_held_snapshot_answered_survives_a_trim() {
     let mut core = toy::with_cell().debug_mode().build();
     let q = toy::at("q");
-    let inputs = vec![
-        toy::named("x", 6_i64),
-        toy::named("zero", 0_i64),
-        toy::root("q", toy::divided(toy::cell(&["x"]), toy::input("zero"))),
-    ];
-    let held = core.snapshot(inputs.clone());
+    let held = core.snapshot(divided_by_zero(6));
     let failure = toy::failed(toy::answer_alone_and_end(&mut core, &held, &q));
     assert_eq!(
         failure,
@@ -287,15 +310,305 @@ fn a_failure_a_held_snapshot_answered_survives_a_trim() {
     core.trim();
 
     assert_eq!(core.counters().results_trimmed(), trimmed);
-    let made_again = core.snapshot(inputs);
+    let made_again = core.snapshot(divided_by_zero(6));
     for snapshot in [&held, &made_again] {
-        let runs = core.counters().body_runs(Cell::ID);
-        let (request, events) = toy::evaluate_to_idle(&mut core, snapshot, &[&q]);
-        assert_eq!(toy::failed(toy::the_answer(&events, &request, &q)), failure);
-        assert!(toy::disagreements(&events).is_empty());
-        assert_eq!(core.counters().body_runs(Cell::ID), runs, "found, not run");
-        core.end(request);
+        assert_eq!(
+            failed_again(&mut core, snapshot, &q, Cell::ID),
+            (failure.clone(), 0),
+            "found, not run"
+        );
     }
+}
+
+/// Contract 5.5, as ruled (Leo, 2026-12-14, esc-10573-3, R4: "#11996
+/// keeps such results by place instead of by content"): a failure is kept
+/// from a trim by the entries that were answered from it, not by another
+/// that answers with an equal failure. The model: a held snapshot of q
+/// over x = 6 and a let-go one over x = 7 each answer q with the cell's
+/// division by zero, at keys that differ by x. One trim removes the let-go
+/// snapshot's failure alone. The held snapshot asked again finds its own
+/// with no body run; a snapshot over x = 7 made again runs the cell once
+/// more.
+#[test]
+fn equal_failures_at_unrelated_keys_do_not_keep_one_another() {
+    let mut core = toy::with_cell().debug_mode().build();
+    let q = toy::at("q");
+    let division_by_zero = Failure::OfKind {
+        kind: Cell::ID,
+        code: toy::DIVISION_BY_ZERO,
+    };
+    let held = core.snapshot(divided_by_zero(6));
+    let answered = toy::answer_alone_and_end(&mut core, &held, &q);
+    assert_eq!(toy::failed(answered), division_by_zero);
+    let let_go = core.snapshot(divided_by_zero(7));
+    let answered = toy::answer_alone_and_end(&mut core, &let_go, &q);
+    assert_eq!(toy::failed(answered), division_by_zero);
+    drop(let_go);
+    assert_eq!(
+        trim_kinds::stored(&core, &[Cell::ID]),
+        2,
+        "one failure at each key"
+    );
+    let trimmed = core.counters().results_trimmed();
+
+    core.trim();
+
+    assert_eq!(
+        core.counters().results_trimmed() - trimmed,
+        1,
+        "the let-go snapshot's failure, which no live entry was answered from"
+    );
+    assert_eq!(trim_kinds::stored(&core, &[Cell::ID]), 1);
+    let made_again = core.snapshot(divided_by_zero(7));
+    for (snapshot, ran) in [(&held, 0), (&made_again, 1)] {
+        assert_eq!(
+            failed_again(&mut core, snapshot, &q, Cell::ID),
+            (division_by_zero.clone(), ran),
+            "the held snapshot's failure is found; the let-go one's was trimmed, so the cell runs again"
+        );
+    }
+}
+
+/// Root scope "root" with a toy solve over t whose one constraint is c, a
+/// cell over t; t is the solution's first part. The problem at the input
+/// "problem" offers `candidates`, each an int; where none is zero or more,
+/// no candidate holds. The solve reads the problem, then reads c through
+/// each trial's view, so it is filed after the record of what its trials
+/// rested on, at a key that holds the problem's content.
+fn solved_among(candidates: RangeInclusive<i64>) -> Vec<(InputKey, Input)> {
+    let mut inputs = Vec::from(toy::root_scope(
+        "root",
+        toy::members([
+            ("solve", toy::solve_over(&["t"], &[&["c"]])),
+            ("t", toy::solved_int(toy::sibling(&["solve"]), 0)),
+            ("c", toy::cell_over([toy::sibling(&["t"])])),
+        ]),
+    ));
+    inputs.push(toy::named("problem", toy::ints(candidates, 1)));
+    inputs
+}
+
+/// Contract 5.5, as ruled (Leo, 2026-12-14, esc-10573-3, R4: "#11996
+/// keeps such results by place instead of by content"), for a
+/// view-opener's failure, which is filed after the record of what its
+/// trials rested on: the entry its filing run made keeps it, and so does
+/// the entry of a lookup whose check of that record held; an equal failure
+/// another solve filed after a record of its own keeps nothing. The model:
+/// a solve among -3..=-1 on a held snapshot, and one among -5..=-4 on a
+/// let-go one, each told that no candidate holds. One trim keeps the held
+/// snapshot's failure, by its filing run's entry alone. A second snapshot
+/// among -3..=-1, held, with an input nothing reads beside, so that it has
+/// an index of its own (a snapshot is its inputs' content), finds that
+/// failure through the record; the first is let go, and the solve among
+/// -5..=-4 runs and is let go again. A second trim keeps the failure by
+/// the second snapshot's entry alone.
+#[test]
+fn a_solve_s_failure_is_kept_by_the_entries_answered_from_it_after_its_record() {
+    let mut core = toy::with_solve().debug_mode().build();
+    let solve = toy::member("solve");
+    let no_candidate_holds = Failure::OfKind {
+        kind: Solve::ID,
+        code: toy::NO_CANDIDATE_HOLDS,
+    };
+    let held_by_its_run = core.snapshot(solved_among(-3..=-1));
+    assert_eq!(
+        failed_again(&mut core, &held_by_its_run, &solve, Solve::ID),
+        (no_candidate_holds.clone(), 1)
+    );
+    let let_go = core.snapshot(solved_among(-5..=-4));
+    assert_eq!(
+        failed_again(&mut core, &let_go, &solve, Solve::ID),
+        (no_candidate_holds.clone(), 1)
+    );
+    drop(let_go);
+    assert_eq!(
+        trim_kinds::stored(&core, &[Solve::ID]),
+        2,
+        "one failure after each record"
+    );
+
+    core.trim();
+
+    assert_eq!(
+        trim_kinds::stored(&core, &[Solve::ID]),
+        1,
+        "the failure the held snapshot's run filed stays, kept by that run's entry"
+    );
+    let mut beside_an_unread_input = solved_among(-3..=-1);
+    beside_an_unread_input.push(toy::named("unread", 1_i64));
+    let held_by_its_check = core.snapshot(beside_an_unread_input);
+    assert_eq!(
+        failed_again(&mut core, &held_by_its_check, &solve, Solve::ID),
+        (no_candidate_holds.clone(), 0),
+        "found after the record its check held"
+    );
+    drop(held_by_its_run);
+    let let_go = core.snapshot(solved_among(-5..=-4));
+    assert_eq!(
+        failed_again(&mut core, &let_go, &solve, Solve::ID),
+        (no_candidate_holds.clone(), 1),
+        "the let-go snapshot's failure was trimmed, so the solve runs again"
+    );
+    drop(let_go);
+    assert_eq!(trim_kinds::stored(&core, &[Solve::ID]), 2);
+
+    core.trim();
+
+    assert_eq!(
+        trim_kinds::stored(&core, &[Solve::ID]),
+        1,
+        "the failure stays, kept by the entry of the lookup whose check held"
+    );
+    let made_again = core.snapshot(solved_among(-3..=-1));
+    assert_eq!(
+        failed_again(&mut core, &made_again, &solve, Solve::ID),
+        (no_candidate_holds, 0),
+        "the failure kept is the one among -3..=-1"
+    );
+}
+
+/// Reads the i64 at "side", makes a box of that side in a section on the
+/// toy kernel, keeps the box beside its result, and answers absent: an
+/// absent result whose trim releases a box. Reading no i64, it answers
+/// absent with no box.
+struct AbsentBesideABox;
+
+impl Kind for AbsentBesideABox {
+    type Out = i64;
+    const ID: KindId = KindId("trim.absent_beside_a_box");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let Outcome::Value(side) = cx.read::<i64>(&Ref::binding("side")).await else {
+            return Produced::Deterministic(Outcome::Absent);
+        };
+        let side = *side;
+        let (handle, built_on) = cx
+            .exclusive(move |kernel: &mut ToyKernel, section| kernel.make_box(side, section))
+            .await;
+        let made = BoxShape {
+            handle,
+            volume: side * side * side,
+            built_on,
+        };
+        cx.keep(made, 1);
+        Produced::Deterministic(Outcome::Absent)
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// A core with the toy kinds and `AbsentBesideABox`, in the debug mode,
+/// whose toy kernel `watch` sees and makes boxes without waiting.
+fn with_absent_beside_a_box(watch: &Watch) -> Core {
+    let builder = toy::with_toys()
+        .kind::<AbsentBesideABox>()
+        .expect("distinct kinds")
+        .debug_mode();
+    toy::ungated(builder, watch)
+}
+
+/// A root "a" that is an `AbsentBesideABox` of the input side, set to
+/// `side`: its key holds side's content.
+fn absent_beside_a_box(side: i64) -> Vec<(InputKey, Input)> {
+    let made = Declaration::new(AbsentBesideABox::ID).bind("side", toy::input("side"));
+    vec![toy::named("side", side), toy::root("a", made)]
+}
+
+/// Asks for `at` alone on `snapshot`, runs until no section is, checks
+/// that it was told absent with no disagreement, and ends the request,
+/// dropping what was told; returns the body runs of `AbsentBesideABox` it
+/// took.
+fn told_absent_and_ended(core: &mut Core, snapshot: &Snapshot, at: &Path) -> u64 {
+    let runs = core.counters().body_runs(AbsentBesideABox::ID);
+    let (request, events) = toy::evaluate_to_rest(core, snapshot, &[at]);
+    assert!(
+        matches!(
+            toy::the_answer(&events, &request, at),
+            Answer::Final(Outcome::Absent)
+        ),
+        "{at:?} is told absent"
+    );
+    assert!(toy::disagreements(&events).is_empty());
+    drop(events);
+    core.end(request);
+    core.counters().body_runs(AbsentBesideABox::ID) - runs
+}
+
+/// Contract 5.5, as ruled (Leo, 2026-12-14, esc-10573-3, R4: "#11996
+/// keeps such results by place instead of by content"): an absent result
+/// is kept from a trim by the entries that were answered from it, not by
+/// another that answers absent too. The model: a held snapshot over
+/// side = 2 and a let-go one over side = 3 each answer a absent, each
+/// result keeping its own box beside it, at keys that differ by side. One
+/// trim removes the let-go snapshot's result and releases its box alone;
+/// the held snapshot asked again is answered with no body run.
+#[test]
+fn an_absent_answer_a_held_snapshot_shows_keeps_only_the_result_it_was_answered_from() {
+    let watch = Watch::default();
+    let mut core = with_absent_beside_a_box(&watch);
+    let a = toy::at("a");
+    let held = core.snapshot(absent_beside_a_box(2));
+    assert_eq!(told_absent_and_ended(&mut core, &held, &a), 1);
+    let let_go = core.snapshot(absent_beside_a_box(3));
+    assert_eq!(told_absent_and_ended(&mut core, &let_go, &a), 1);
+    drop(let_go);
+    core.drain();
+    assert_eq!(trim_kinds::stored(&core, &[AbsentBesideABox::ID]), 2);
+    assert_eq!(watch.live_boxes(), 2, "one box beside each absent result");
+    let trimmed = core.counters().results_trimmed();
+
+    core.trim();
+    core.drain();
+
+    assert_eq!(
+        core.counters().results_trimmed() - trimmed,
+        1,
+        "the let-go snapshot's absent result, which no live entry was answered from"
+    );
+    assert_eq!(trim_kinds::stored(&core, &[AbsentBesideABox::ID]), 1);
+    assert_eq!(watch.live_boxes(), 1, "the held snapshot's box");
+    assert_eq!(
+        told_absent_and_ended(&mut core, &held, &a),
+        0,
+        "the result the held snapshot was answered from stayed"
+    );
+}
+
+/// Contract 5.5, as ruled (Leo, 2026-12-14, esc-10573-3, R4: "#11996
+/// keeps such results by place instead of by content"): an absent answer
+/// no body produced keeps no stored result. The model: a held snapshot
+/// with no input "nothing" answers it absent, settled with no run; a
+/// let-go snapshot over side = 3 leaves a's absent result with its box in
+/// the store. One trim removes that result, and once drained the kernel
+/// holds no box.
+#[test]
+fn an_absent_answer_no_body_produced_keeps_no_stored_absent_result() {
+    let watch = Watch::default();
+    let mut core = with_absent_beside_a_box(&watch);
+    let nothing = toy::at("nothing");
+    let held = core.snapshot(Vec::<(InputKey, Input)>::new());
+    assert_eq!(told_absent_and_ended(&mut core, &held, &nothing), 0);
+    let let_go = core.snapshot(absent_beside_a_box(3));
+    assert_eq!(told_absent_and_ended(&mut core, &let_go, &toy::at("a")), 1);
+    drop(let_go);
+    core.drain();
+    assert_eq!(trim_kinds::stored(&core, &[AbsentBesideABox::ID]), 1);
+    assert_eq!(watch.live_boxes(), 1, "the box beside a's absent result");
+    let trimmed = core.counters().results_trimmed();
+
+    core.trim();
+    core.drain();
+
+    assert_eq!(
+        core.counters().results_trimmed() - trimmed,
+        1,
+        "a's absent result, which no live entry was answered from"
+    );
+    assert_eq!(trim_kinds::stored(&core, &[AbsentBesideABox::ID]), 0);
+    assert_eq!(watch.live_boxes(), 0);
 }
 
 /// Reads the box at "shape", then, holding it, the box at "then", and

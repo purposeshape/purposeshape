@@ -5,7 +5,11 @@
 //! of this crate's failures under that code, `type-argument-unresolved`
 //! by the failure of that code, and a bare `not-built-yet` by a solve's
 //! failure "not built yet", whatever it names (leaf β, #11835, compares
-//! the bare code). A verdict row is met by the
+//! the bare code); one pinning its `task` or `kind` only by the kind whose
+//! task and text, through `UnbuiltSolve::task` and `text`, are the row's
+//! (leaf δ, #11839). A `groups` row is met by the planning node's groups
+//! as a set of sets, each unknown below the row's instance, which
+//! `groups_mismatch` compares where the row's path is known. A verdict row is met by the
 //! verdict's state, `undetermined` by either class; a `presence =
 //! "undetermined"` row by a member whose presence is undetermined, of
 //! either class; an `undetermined_because` row by an undetermined verdict
@@ -20,9 +24,15 @@
 //! its form's arm with the comparison in the change that builds the
 //! answer. The words an entry must need for the form are the loader's
 //! (expectation.rs, `Form::required_words`), and that leaf leaves them be.
+//! A form a leaf compares against more than one answer is not one answer's
+//! to meet: `counts` and `ties` rows are compared in `relation_check`
+//! (leaf γ₁, #11836), `gap` and `affected_by` rows in `gap_check` (leaf
+//! γ₂, #11837), and `measure` rows in `measure_check` (leaf ε₁, #11838).
 
+use reify_core::{InstancePath, PathStep};
 use reify_eval_instances::{
-    AnswerFailure, Class, HostAnswer, InstanceFailure, SolveFailure, Totals, VerdictAnswer,
+    AnswerFailure, Class, GroupAnswer, HostAnswer, InstanceFailure, SolveFailure, Totals,
+    VerdictAnswer,
 };
 
 use crate::expectation::{Failure, FailureCode, Form, Presence, UndeterminedClass, Verdict};
@@ -38,7 +48,7 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
         Form::Presence(Presence::Absent) => matches!(answer, HostAnswer::Absent),
         Form::Failure(failure) => match failure_not_compared_by(failure) {
             Some(leaf) => return not_yet(leaf),
-            None => failure_met(failure.code, answer),
+            None => failure_met(failure, answer),
         },
         Form::Open { .. } => true,
         Form::Value(expected) => match answer {
@@ -93,9 +103,25 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
                  the relation its owner's `problem` carries"
             ));
         }
-        Form::Gap(_) | Form::AffectedBy(_) => return not_yet(Need::GapOrigins.owner()),
-        Form::Groups(_) => return not_yet(Need::Groups.owner()),
-        Form::Measure(_) => return not_yet(Need::Measure.owner()),
+        Form::Gap(_) | Form::AffectedBy(_) => {
+            return Some(format!(
+                "a {form:?} row is not one answer's to meet: gap_check compares it against \
+                 where the host finds the gap starts, or the relation of the instance holding \
+                 its place"
+            ));
+        }
+        Form::Groups(_) => {
+            return Some(format!(
+                "a {form:?} row is not one answer's to meet without its path: groups_mismatch \
+                 compares it below the row's instance"
+            ));
+        }
+        Form::Measure(_) => {
+            return Some(format!(
+                "a {form:?} row is not one answer's to meet: measure_check compares it against \
+                 the measure the host finds beside the constraint's verdict"
+            ));
+        }
         Form::Report(_) | Form::CountsFailure(_) | Form::Check(_) => {
             return not_yet(Need::SolveReport.owner());
         }
@@ -118,17 +144,13 @@ fn not_compared_yet(form: &Form, answer: &HostAnswer, leaf: Owner) -> Option<Str
     ))
 }
 
-/// The leaf that compares what a failure pins beyond a code compared today,
-/// until it writes that comparison: the first of objective, groups and
-/// solve-report whose part the row pins. None for a bare code, every one
-/// of which is compared today.
+/// The leaf that compares what a failure pins beyond what is compared
+/// today, until it writes that comparison: the first of objective and
+/// solve-report whose part the row pins. None for a code, a task and a
+/// kind, each of which is compared today.
 fn failure_not_compared_by(failure: &Failure) -> Option<Owner> {
     let parts = [
         (!failure.objectives.is_empty(), Need::Objective),
-        (
-            failure.task.is_some() || failure.kind.is_some(),
-            Need::Groups,
-        ),
         (failure.blocked_by.is_some(), Need::SolveReport),
     ];
     parts
@@ -137,7 +159,25 @@ fn failure_not_compared_by(failure: &Failure) -> Option<Owner> {
         .map(|(_, word)| word.owner())
 }
 
-fn failure_met(code: FailureCode, answer: &HostAnswer) -> bool {
+fn failure_met(row: &Failure, answer: &HostAnswer) -> bool {
+    code_met(row.code, answer) && unbuilt_kind_met(row, answer)
+}
+
+/// Whether the task and kind `row` pins, where it pins either, are those
+/// of the kind of "not built yet" `answer` names.
+fn unbuilt_kind_met(row: &Failure, answer: &HostAnswer) -> bool {
+    if row.task.is_none() && row.kind.is_none() {
+        return true;
+    }
+    let HostAnswer::Failed(AnswerFailure::Solve(SolveFailure::NotBuiltYet { kind })) = answer
+    else {
+        return false;
+    };
+    row.task.is_none_or(|task| task.0 == kind.task())
+        && row.kind.as_deref().is_none_or(|text| text == kind.text())
+}
+
+fn code_met(code: FailureCode, answer: &HostAnswer) -> bool {
     let HostAnswer::Failed(failure) = answer else {
         return false;
     };
@@ -167,6 +207,74 @@ fn failure_met(code: FailureCode, answer: &HostAnswer) -> bool {
     }
 }
 
+/// How `answer` misses the `groups` row at `at`, the path of an
+/// instance's `solves`; none where it meets it. Each unknown of the row is
+/// taken below the row's instance, `at` without its last step, as the
+/// planning node's answer names them; the groups are compared as a set of
+/// sets, since no row was written against the order of either.
+pub fn groups_mismatch(
+    at: &InstancePath,
+    groups: &[Vec<InstancePath>],
+    answer: &HostAnswer,
+) -> Option<String> {
+    let missed = || {
+        Some(format!(
+            "expected the groups {groups:?}, answered {answer:?}"
+        ))
+    };
+    let HostAnswer::Planning(planning) = answer else {
+        return missed();
+    };
+    let instance = at.steps().split_last().map_or(&[][..], |(_, above)| above);
+    let expected: Option<Vec<Vec<Vec<PathStep>>>> = groups
+        .iter()
+        .map(|group| {
+            group
+                .iter()
+                .map(|unknown| below(at, instance, unknown))
+                .collect()
+        })
+        .collect();
+    let Some(expected) = expected else {
+        return Some(format!(
+            "an unknown of the groups {groups:?} is not below `{at}`'s instance"
+        ));
+    };
+    let answered: Vec<&[Vec<PathStep>]> = planning
+        .groups
+        .iter()
+        .map(|GroupAnswer { unknowns }| unknowns.as_slice())
+        .collect();
+    let met = expected.len() == answered.len()
+        && expected
+            .iter()
+            .all(|group| answered.iter().any(|other| same_members(group, other)))
+        && answered
+            .iter()
+            .all(|group| expected.iter().any(|other| same_members(group, other)));
+    if met { None } else { missed() }
+}
+
+/// The steps of `unknown` below the instance at `instance` below `at`'s
+/// root; none where it is not below it.
+fn below(
+    at: &InstancePath,
+    instance: &[PathStep],
+    unknown: &InstancePath,
+) -> Option<Vec<PathStep>> {
+    if unknown.root() != at.root() {
+        return None;
+    }
+    unknown
+        .steps()
+        .strip_prefix(instance)
+        .map(<[PathStep]>::to_vec)
+}
+
+fn same_members(one: &[Vec<PathStep>], other: &[Vec<PathStep>]) -> bool {
+    one.len() == other.len() && one.iter().all(|unknown| other.contains(unknown))
+}
+
 fn verdict_met(expected: Verdict, answered: VerdictAnswer) -> bool {
     match expected {
         Verdict::Satisfied => answered == VerdictAnswer::Satisfied,
@@ -184,14 +292,17 @@ fn host_class(class: UndeterminedClass) -> Class {
 
 #[cfg(test)]
 mod tests {
+    use reify_core::{InstancePath, PathName, PathStep};
     use reify_eval_instances::{
-        AnswerFailure, HostAnswer, InstanceFailure, SolveFailure, UnbuiltSolve,
+        AnswerFailure, GroupAnswer, HostAnswer, InstanceFailure, PlanningAnswer, SolveFailure,
+        UnbuiltSolve,
     };
     use reify_eval_source::MemberKind;
     use serde::Deserialize;
 
-    use super::mismatch;
+    use super::{groups_mismatch, mismatch};
     use crate::expectation::{Expectation, Form};
+    use crate::scenario_builders::path;
 
     #[derive(Deserialize)]
     struct Rows {
@@ -268,6 +379,28 @@ mod tests {
         }
     }
 
+    /// Leaf γ₂ (#11837) compares a `gap` row against `Host::gap` and an
+    /// `affected_by` row against the relation, in `gap_check`, as
+    /// `relation_check` compares `counts` and `ties`: neither is one
+    /// answer's to meet. Nor is a `measure` row, which leaf ε₁ (#11838)
+    /// compares against `Host::measure` in `measure_check`.
+    #[test]
+    fn a_gap_or_affected_by_row_is_compared_elsewhere_not_by_one_answer() {
+        for body in [
+            r#"gap = { starts_at = ["Asm.load"] }"#,
+            r#"affected_by = ["Asm.t"]"#,
+            r#"measure = "none""#,
+        ] {
+            let message = mismatch(&form(body), &HostAnswer::Present)
+                .unwrap_or_else(|| panic!("one answer never meets {body}"));
+            assert!(
+                message.contains("not one answer's to meet"),
+                "{body}: {message}"
+            );
+            assert!(!message.contains("compares this form"), "{body}: {message}");
+        }
+    }
+
     #[test]
     fn a_bare_not_built_yet_row_is_met_by_a_solve_s_not_built_yet() {
         let row = form(r#"failure = "not-built-yet""#);
@@ -289,13 +422,104 @@ mod tests {
         }
     }
 
+    fn not_built_yet(kind: UnbuiltSolve) -> HostAnswer {
+        HostAnswer::Failed(AnswerFailure::Solve(SolveFailure::NotBuiltYet { kind }))
+    }
+
+    /// A row pinning the task and kind of a "not built yet" is met only by
+    /// the failure of that kind, its task and text both compared through
+    /// the one home of who owns a kind, `UnbuiltSolve::task` and `text`.
+    #[test]
+    fn a_not_built_yet_row_pinning_its_task_and_kind_is_met_by_that_kind_alone() {
+        let structure = form(
+            r#"failure = { code = "not-built-yet", task = 11864, kind = "an unknown inside structure that another unknown of the same solve controls" }"#,
+        );
+        assert_eq!(
+            mismatch(
+                &structure,
+                &not_built_yet(UnbuiltSolve::StructureControlledBySameSolve)
+            ),
+            None
+        );
+        for missed in [UnbuiltSolve::Solve, UnbuiltSolve::PresenceAffectedInGroup] {
+            assert!(
+                mismatch(&structure, &not_built_yet(missed)).is_some(),
+                "the row is not met by {missed:?}"
+            );
+        }
+        let task_only = form(r#"failure = { code = "not-built-yet", task = 11840 }"#);
+        assert_eq!(
+            mismatch(&task_only, &not_built_yet(UnbuiltSolve::Solve)),
+            None
+        );
+        for missed in [
+            UnbuiltSolve::StructureControlledBySameSolve,
+            UnbuiltSolve::PresenceAffectedInGroup,
+            UnbuiltSolve::PoseAndRealInOnePart,
+        ] {
+            assert!(
+                mismatch(&task_only, &not_built_yet(missed)).is_some(),
+                "a row pinning #11840 is not met by {missed:?}"
+            );
+        }
+    }
+
+    fn planning(groups: &[&[&str]]) -> HostAnswer {
+        HostAnswer::Planning(PlanningAnswer {
+            groups: groups
+                .iter()
+                .map(|unknowns| GroupAnswer {
+                    unknowns: unknowns
+                        .iter()
+                        .map(|name| {
+                            vec![PathStep::Member(
+                                PathName::new(*name).expect("a test name is an identifier"),
+                            )]
+                        })
+                        .collect(),
+                })
+                .collect(),
+        })
+    }
+
+    fn groups_row(groups: &[&[&str]]) -> Vec<Vec<InstancePath>> {
+        groups
+            .iter()
+            .map(|unknowns| unknowns.iter().map(|at| path(at)).collect())
+            .collect()
+    }
+
+    /// A `groups` row is met by the planning node's groups as a set of
+    /// sets, each unknown taken below the row's instance, the row's path
+    /// without its last step.
+    #[test]
+    fn a_groups_row_is_met_by_the_same_groups_in_any_order() {
+        let at = path("S/solves");
+        let row = groups_row(&[&["S.a", "S.b"], &["S.c"]]);
+        for met in [
+            planning(&[&["a", "b"], &["c"]]),
+            planning(&[&["b", "a"], &["c"]]),
+            planning(&[&["c"], &["b", "a"]]),
+        ] {
+            assert_eq!(groups_mismatch(&at, &row, &met), None, "{met:?}");
+        }
+        for missed in [
+            planning(&[&["a"], &["b", "c"]]),
+            planning(&[&["a", "b", "c"]]),
+            planning(&[&["a", "b"]]),
+            HostAnswer::Present,
+        ] {
+            assert!(groups_mismatch(&at, &row, &missed).is_some(), "{missed:?}");
+        }
+        let below = path("S.k/solves");
+        let row = groups_row(&[&["S.k.a"]]);
+        assert_eq!(groups_mismatch(&below, &row, &planning(&[&["a"]])), None);
+        assert!(groups_mismatch(&below, &row, &planning(&[&["k"]])).is_some());
+    }
+
     #[test]
     fn a_failure_row_pinning_more_than_its_code_names_the_leaf_that_compares_it() {
         for (body, leaf) in [
-            (
-                r#"failure = { code = "not-built-yet", task = 11864, kind = "an unknown whose presence another unknown of its own group can affect" }"#,
-                "#11839",
-            ),
             (
                 r#"failure = { code = "not-built-yet", objectives = ["minimize self.t"] }"#,
                 "#11842",

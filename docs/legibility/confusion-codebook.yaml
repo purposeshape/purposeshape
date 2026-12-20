@@ -1299,6 +1299,13 @@ entries:
     manifested_phase: ops
     note: t3_background_wait was called with a background task ID that was not in the live registry. The tool is a different one from TaskOutput, but the failure mechanism is the same.
     evidence_quote: 'mcp__t3-code__t3_background_wait({"taskIds": ["a43b8e227c2f26bd3"]}) -> {"_tag":"OrchestratorMcpFailure","code":"task_not_found","message":"None of these IDs is running background work on this thread'
+  - date: '2026-12-18'
+    project: reify
+    session: d76f44b0-6380-4359-80f4-966c534aab73
+    origin_phase: review
+    manifested_phase: review
+    note: The agent waited on a background task ID that is no longer in the live registry for this thread. The tool here is t3_background_wait rather than TaskOutput, but the mechanism matches the entry title.
+    evidence_quote: None of these IDs is running background work on this thread, so this request registers no wait for them.
   last_seen_runs:
   - census-reify-20261106
   - census-reify-20261218
@@ -1917,6 +1924,13 @@ entries:
     manifested_phase: unknown
     note: Agent chained sleep 60 with cat of a background task output file and was blocked by the guard, which directs to Monitor/run_in_background.
     evidence_quote: 'Bash({"command": "sleep 60; cat /tmp/claude-1000/-home-leo-src-reify/1986e5a9-fe7c-47e4-abb2-4fff769b8956/tasks/blw7t1cgt.output | head -80; uptime", "description": "Check registry env! scan output"}) -> <tool_use_error>Blocked: sleep 60 followed by: cat'
+  - date: '2026-12-18'
+    project: reify
+    session: d76f44b0-6380-4359-80f4-966c534aab73/subagents/agent-a3c122ddb424de6ed
+    origin_phase: review
+    manifested_phase: review
+    note: The agent chained sleep 60 with cat and grep to poll a background task's output file, and the sandbox guard blocked it. The digest's own guard message points to Monitor or run_in_background as the alternative.
+    evidence_quote: 'Blocked: sleep 60 followed by: cat /tmp/claude-1000/-home-leo-src-reify/d76f44b0-6380-4359-80f4-966c534aab73/tasks/bv3njl8dl.output'
   last_seen_runs:
   - census-reify-20261218
 - id: entry-cand-20260728-5
@@ -7792,6 +7806,13 @@ entries:
     manifested_phase: unknown
     note: The sed line-range is built by piping a grep result through cut into a sed address. grep matches two lines (7002 and 7673), so the substitution yields a multi-line value and sed fails to parse the address.
     evidence_quote: 'sed: -e expression #1, char 5: unknown command: `'
+  - date: '2026-12-18'
+    project: reify
+    session: d76f44b0-6380-4359-80f4-966c534aab73/subagents/agent-afdbf450d9d638a5d
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The agent built a sed line-range from a grep-derived variable (n=$(grep -n ...)). When the grep matched nothing, n was empty and sed received a bare ',' range, failing with 'unknown command'. This is the fragile grep-into-sed line-range construction the entry names.
+    evidence_quote: 'sed: -e expression #1, char 1: unknown command: `,'''
   last_seen_runs:
   - census-reify-20261022
 - id: entry-cand-20260703-4
@@ -9761,6 +9782,13 @@ entries:
     manifested_phase: unknown
     note: The agent tailed a per-lane iterations.jsonl at .task/iterations.jsonl, which does not exist in the warm lane. The digest does not show which phase it was in.
     evidence_quote: 'tail: cannot open ''.task/iterations.jsonl'' for reading: No such file or directory'
+  - date: '2026-12-19'
+    project: reify
+    session: b6971a9a-f063-4c5b-8aa5-190e6f96a431
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The per-lane task-meta iterations file is missing at the expected warm-lane path (.task/iterations.jsonl), and the agent's cat fails with no such file.
+    evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -10544,6 +10572,13 @@ entries:
     manifested_phase: unknown
     note: The session's first reads hit a missing .task/plan.json in a warm-lane worktree at bootstrap.
     evidence_quote: 'cat: .task/plan.json: No such file or directory'
+  - date: '2026-12-18'
+    project: reify
+    session: 3aa39f07-07f9-448a-8c56-0bfe4fd0fa39
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The warm-lane task's .task/plan.json is missing at bootstrap, matching the 'missing plan.json' mechanism in this entry's title.
+    evidence_quote: '(record 27) Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_iact-integrate-main-11516/.task/plan.json"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_iact-integrate-main-11516.'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -11511,6 +11546,13 @@ entries:
     manifested_phase: unknown
     note: The agent called a tool name that does not exist in its toolset instead of the harness's real Read tool.
     evidence_quote: 'surge_Read_placeholder({}) -> <tool_use_error>Error: No such tool available: surge_Read_placeholder</tool_use_error>'
+  - date: '2026-12-18'
+    project: reify
+    session: 70a11b89-e260-4492-9400-94804bdcfb0c/subagents/agent-a4b95a052e1fb2736
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: 'The agent called a Grep tool that is not in this session''s toolset, and the harness rejected it as ''No such tool available''. This is the same mechanism as the entry''s title: invoking a tool name the harness does not provide instead of its actual search tool.'
+    evidence_quote: '<tool_use_error>Error: No such tool available: Grep. Grep is not available in this session — search file contents with `grep` via the Bash tool instead.</tool_use_error>'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261030
@@ -14670,6 +14712,20 @@ entries:
     manifested_phase: unknown
     note: The warm-lane .task/plan.json is a symlink whose target under .task-meta/task-6584/ does not exist, so the plan.json artifact is missing at bootstrap.
     evidence_quote: 'FileNotFoundError: [Errno 2] No such file or directory: ''/home/leo/src/warm-lanes/worktrees/.task-meta/task-6584/plan.json'''
+  - date: '2026-12-18'
+    project: reify
+    session: 3aa39f07-07f9-448a-8c56-0bfe4fd0fa39
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Both the plan.json and the iterations.jsonl task-meta artifact are read at bootstrap in a warm-lane worktree and return 'File does not exist', which is the missing-at-bootstrap mechanism the entry names.
+    evidence_quote: '(record 27) Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_iact-integrate-main-11516/.task/plan.json"}) -> File does not exist. (record 29) Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_iact-integrate-main-11516/.task/iterations.jsonl"}) -> File does not exist.'
+  - date: '2026-12-18'
+    project: reify
+    session: 70a11b89-e260-4492-9400-94804bdcfb0c/subagents/agent-ab18416cd02e7f132
+    origin_phase: unknown
+    manifested_phase: architect
+    note: Task-meta plan.json and iterations.jsonl are both absent at bootstrap for warm lane _lane-12, so the architect cannot write a plan and the worktree has no diff against main.
+    evidence_quote: 'The architect correctly refused to write a plan: .task-meta/_lane-12/plan.json does not exist, iterations.jsonl does not exist, and reviews/ and verdicts/ are empty'
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -15296,6 +15352,13 @@ entries:
     manifested_phase: unknown
     note: The git grep failed with exit 128 because the context flag was not parsed as an option. Git reported the flag as an unresolvable revision, which matches the entry's mechanism of a context flag after the pathspec causing exit 128.
     evidence_quote: 'fatal: unable to resolve revision: -A8'
+  - date: '2026-12-19'
+    project: reify
+    session: b6971a9a-f063-4c5b-8aa5-190e6f96a431
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: git grep was given a context flag (-A30) after the pattern and before `--`, so git parsed it as a revision and exited 128. This is the flag-ordering failure the entry names.
+    evidence_quote: 'fatal: unable to resolve revision: -A30'
   filing: filed
   sighting_fits:
   - session: e011020f-147a-4fef-8454-1deaa9720d0b/subagents/agent-ab615e0b5b99a0839
@@ -15497,6 +15560,20 @@ entries:
     manifested_phase: merge
     note: 'The digest shows a test file referenced for the merge check was deleted by an earlier refactor commit on this base, so the reference no longer resolves. This is the same mechanism the entry names: a path that no longer exists after a refactor folded it elsewhere.'
     evidence_quote: 'tests/infra/test_verify_nextest_absent_suites.sh does not exist on this base. It was deleted by ad90d39720 "feat(11182 step-2): an absent cargo-nextest refuses; the absent-host simulations go".'
+  - date: '2026-12-18'
+    project: reify
+    session: 70a11b89-e260-4492-9400-94804bdcfb0c/subagents/agent-a5a91c4e5728c7723
+    origin_phase: unknown
+    manifested_phase: implement
+    note: The task spec declares references.rs, which does not exist on main; the module is now references/mod.rs. The task is blocked pending a re-spec, with no code change made.
+    evidence_quote: references.rs does not exist (the module is `references/mod.rs`). The new `crates/reify-syntax/src/keywords.rs` is also not declared.
+  - date: '2026-12-18'
+    project: reify
+    session: 57315329-edb3-40fe-a99a-5a58ff5dc7dc
+    origin_phase: unknown
+    manifested_phase: implement
+    note: The task spec points at a code location (test_solver/trial.rs::Walk::holds) that no longer exists, and the agent had to replace it with the public walk and the solver's own rejects check. The digest does not show whether the task was blocked or left with an empty branch, and it does not show where the stale reference originated, so origin_phase is unknown.
+    evidence_quote: '**Premise correction:** the task points at `test_solver/trial.rs::Walk::holds`, which no longer exists. β replaced it with the public walk and the test solver''s own `rejects` check.'
   filing: filed
   sighting_fits:
   - session: c5eeba71-ba47-4491-a0cd-2112e221427d
@@ -36795,6 +36872,136 @@ candidates:
   finding_anchor: slug:df-auto-dismiss-merge-restart-ordering
   finding_tags:
   - kind:confusion
+- id: cand-20261218-1
+  title: Background job killed at shutdown leaves its completion marker absent, read as an unknown state rather than an incomplete run
+  cause: A backgrounded seed/pool test run was killed when the harness shut down, so it never wrote its exit-code file. The agent then tried to read that missing marker and proceeded without establishing whether the run passed, failed, or was incomplete.
+  area: tooling/background-jobs
+  first_seen: '2026-12-18'
+  disposition: pending
+  sightings:
+  - date: '2026-12-18'
+    project: reify
+    session: ad697a31-17d8-40fc-ad72-f92ee4f109ae
+    origin_phase: implement
+    manifested_phase: implement
+    evidence_quote: 'This command was cut off: it was killed while Claude Code was shutting down, so any exit code comes from the kill, not from the command. ... cat: /tmp/t12423-seed2.rc: No such file or directory'
+- id: cand-20261218-2
+  title: Scripted multi-anchor text edit assumes each replacement anchor is unique in the target file
+  cause: A Python edit script applied replacement anchors with an assert that each matched exactly once. One anchor matched twice in the target file, so the edit aborted. The agent had assumed uniqueness without checking the file first.
+  area: tooling/scripted-edits
+  first_seen: '2026-12-18'
+  disposition: pending
+  sightings:
+  - date: '2026-12-18'
+    project: reify
+    session: ad697a31-17d8-40fc-ad72-f92ee4f109ae
+    origin_phase: implement
+    manifested_phase: implement
+    evidence_quote: 'assert n == 1, (path, n, old) ... AssertionError: (''/tmp/t12423-work/gccopy/warm-lane-gc.sh'', 2, ''non-zero α exit'')'
+- id: cand-20261218-3
+  title: Stale TDD 'RED / does not exist yet' doc markers persist in test comments after the named functions are implemented
+  cause: 'Doc comments written during a red phase (''RED: ... does not exist yet'', ''(not implemented yet)'') are not removed when the implementation lands, so they falsely assert that existing, tested functions are missing and mislead later readers and agents about the code''s state.'
+  area: tests/doc-comments (result_topology.rs)
+  first_seen: '2026-12-18'
+  disposition: pending
+  sightings:
+  - date: '2026-12-18'
+    project: reify
+    session: a4fd2f11-35f2-461f-b7b8-413195a501a4
+    origin_phase: implement
+    manifested_phase: unknown
+    evidence_quote: 'result_topology.rs''s tests carry five ''RED: … does not exist yet'' / ''(not implemented yet)'' doc lines. They cover all_finite, is_empty, from_realized_mesh, and from_value''s non-finite rejection, all of which exist and are tested in the same file.'
+- id: cand-20261218-4
+  title: Python infra tests lacking a .sh wrapper are silently excluded from the run_all.sh glob
+  cause: run_all.sh globs only test_*.sh, so a test_*.py file with no matching .sh wrapper takes no manifest row, reads as covered, and asserts nothing. The NO WRAPPER check found three such files.
+  area: verify/test harness
+  first_seen: '2026-12-18'
+  disposition: pending
+  sightings:
+  - date: '2026-12-18'
+    project: reify
+    session: d76f44b0-6380-4359-80f4-966c534aab73/subagents/agent-a3c122ddb424de6ed
+    origin_phase: verify
+    manifested_phase: verify
+    evidence_quote: run_all.sh globs test_*.sh only; a bare .py takes no manifest row and reads as coverage while asserting nothing
+- id: cand-20261218-5
+  title: Stale test doc comments say features are unimplemented while the same file tests them as working
+  cause: 'Doc lines in result_topology.rs tests still carry ''RED: ... does not exist yet'' and ''(not implemented yet)'' for all_finite, is_empty, from_realized_mesh, and from_value''s non-finite rejection, though all of these exist and are tested in the same file. An agent reading the file may treat implemented behavior as absent and re-implement it or route around it.'
+  area: tests/comments
+  first_seen: '2026-12-18'
+  disposition: pending
+  sightings:
+  - date: '2026-12-18'
+    project: reify
+    session: d76f44b0-6380-4359-80f4-966c534aab73/subagents/agent-a33295dfc59917a47
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: 'result_topology.rs''s tests carry five ''RED: … does not exist yet'' / ''(not implemented yet)'' doc lines. They cover all_finite, is_empty, from_realized_mesh, and from_value''s non-finite rejection, all of which exist and are tested in the same file.'
+- id: cand-20261218-6
+  title: Unquoted heredoc expands backticks in plan text as command substitution and silently drops the text
+  cause: A plan or spec written through an unquoted heredoc had backtick-delimited text executed as a command substitution. The shell printed a 'No such file or directory' error and the intended text was lost, so the artifact an agent writes can differ from what it intended without a clear failure.
+  area: tooling/shell
+  first_seen: '2026-12-18'
+  disposition: pending
+  sightings:
+  - date: '2026-12-18'
+    project: reify
+    session: d76f44b0-6380-4359-80f4-966c534aab73/subagents/agent-a33295dfc59917a47
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: 't` as a command substitution in its unquoted heredoc, printing ''line 316: lane: No such file or directory'' and losing the text. The plan escapes them'
+- id: cand-20261218-7
+  title: Verify planner exits 0 while a script it depends on is missing
+  cause: verify.py planned and exited 0 even though a sourced helper library (lib_slot_acquire.sh) was absent. The missing dependency surfaced only later as a bash error inside the test semaphore script. A verification gate that reports success on a broken dependency lets a wrong change pass before it is caught.
+  area: verify tooling
+  first_seen: '2026-12-18'
+  disposition: pending
+  sightings:
+  - date: '2026-12-18'
+    project: reify
+    session: d76f44b0-6380-4359-80f4-966c534aab73/subagents/agent-a33295dfc59917a47
+    origin_phase: unknown
+    manifested_phase: verify
+    evidence_quote: 'scripts/lib_test_semaphore.sh: line 74: <abs path>/scripts/lib_slot_acquire.sh: No such file or directory`. verify.py plans and exits 0.'
+- id: cand-20261218-8
+  title: Docs and comments claim a shared mechanism across ratchet ledgers that does not exist in code
+  cause: Documentation describes a sharing relationship (every ratchet ledger's baseline-gen binary shares a driver) that the code does not implement, so an agent relying on the prose would search for or assume a nonexistent shared component.
+  area: docs
+  first_seen: '2026-12-18'
+  disposition: pending
+  sightings:
+  - date: '2026-12-18'
+    project: reify
+    session: 70a11b89-e260-4492-9400-94804bdcfb0c/subagents/agent-a10d4e9bc3e5b397f
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: ratchet_ledger says it is 'What every committed-ratchet ledger shares', and regenerator calls itself 'The driver every ratchet ledger's `*-baseline-gen` binary shares'.
+- id: cand-20261218-9
+  title: Planning premise assumed bundle availability from a stale status read, so most proposed items could not be added
+  cause: The agent planned a sitting on the premise that most bundles were free. Four of six were already claimed and in progress, and the status data had changed since it was read, so nine of eleven items were unaddable and several dependent questions broke.
+  area: bundle-planning-state
+  first_seen: '2026-12-18'
+  disposition: pending
+  sightings:
+  - date: '2026-12-18'
+    project: reify
+    session: 70a11b89-e260-4492-9400-94804bdcfb0c/subagents/agent-a835aaffaff529bcc
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: 'Q3''s premise is false: four of the six bundles are claimed. #12421, #12423, #12424 and #12427 are `in-progress`'
+- id: cand-20261218-10
+  title: Transient rm race in warm-lane reseed is treated as a hard acquire fault, blocking the task instead of retrying
+  cause: A background rm races the reseed step's move into target.reseed-trash.<pid>, producing a non-zero exit that the acquire path raises as a FAULT and marks the task BLOCKED, though a clean retry succeeds minutes later.
+  area: warm-lane reseed / acquire
+  first_seen: '2026-12-18'
+  disposition: pending
+  sightings:
+  - date: '2026-12-18'
+    project: reify
+    session: 70a11b89-e260-4492-9400-94804bdcfb0c/subagents/agent-ab9ed497e475d00fb
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: 's into target.reseed-trash.<pid>, races the bg rm, hits "failed to remove ...: No such file or directory", exits non-zero -> DF raises -> acquire FAULT -> task BLOCKED. Proven transient: a clean retry re-acquired the same _lane-23 minutes later.'
 historical_backfill:
   run_id: census-reify-20261022
   unmatched_task_ids:

@@ -81,6 +81,7 @@ pub(crate) fn tots_kind(type_name: &str) -> Option<TotsKind> {
 
 #[cfg(test)]
 mod shaper_family_guard {
+    use reify_core::DimensionVector;
     use reify_ir::{PersistentMap, StructureInstanceData, StructureTypeId, Value};
 
     use super::{TotsKind, tots_kind};
@@ -181,15 +182,32 @@ mod shaper_family_guard {
         None
     }
 
-    /// A field-less `Shaper` instance carrying `type_name`, exactly the shape
-    /// the eval path routes on (both dispatch sites read the nominal tag; the
-    /// impulse arms fall back to their `.ri` defaults for absent fields).
-    fn bare_shaper_instance(type_name: &str) -> Value {
+    /// A `Shaper` instance carrying `type_name` and a valid value for every
+    /// field an impulse arm requires (`target_frequency`, `damping_ratio`,
+    /// `vibration_tolerance`), so the only thing it can fail on is the nominal
+    /// tag both dispatch sites route on. An arm ignores the fields its type
+    /// does not declare, and a required field absent or unresolved builds no
+    /// train, so a field-less instance would test the fields, not the name.
+    fn recognisable_shaper_instance(type_name: &str) -> Value {
+        let fields: PersistentMap<String, Value> = [
+            (
+                "target_frequency",
+                Value::Scalar {
+                    si_value: 10.0,
+                    dimension: DimensionVector::FREQUENCY,
+                },
+            ),
+            ("damping_ratio", Value::Real(0.0)),
+            ("vibration_tolerance", Value::Real(0.05)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
         Value::StructureInstance(Box::new(StructureInstanceData {
             type_id: StructureTypeId(u32::MAX),
             type_name: type_name.to_string(),
             version: 0,
-            fields: PersistentMap::new(),
+            fields,
         }))
     }
 
@@ -244,7 +262,7 @@ mod shaper_family_guard {
         for name in &declared {
             let by_tots = tots_kind(name).is_some();
             let by_impulse = matches!(
-                build_train_for_shaper(&bare_shaper_instance(name)),
+                build_train_for_shaper(&recognisable_shaper_instance(name)),
                 Ok(Some(_))
             );
             assert!(

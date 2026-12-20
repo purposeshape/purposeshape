@@ -1,11 +1,11 @@
-"""admission — psi-gate and compile-gate: one cpu_admit call with the _ca_* set verify.sh's wrapper assigns (PRD D3 Q3, D10 Admission, D15).
+"""admission — psi-gate and compile-gate: one cpu_admit call with its _ca_* parameter set (PRD D3 Q3, D10 Admission, D15).
 
-Each gate resolves its knobs into exactly the parameters psi_gate() or
-compile_gate() assigns, plus _ca_exempt from the role table, and makes one
+Each gate resolves its knobs into its own cpu_admit parameters, plus
+_ca_exempt from the role table's admission_exempt, and makes one
 cpu_admit call under the raw env with DF_VERIFY_ROLE normalised. cpu_admit's
 lines and clock markers stream on verify's own stderr. Nothing of scope, cwd,
 MERGE_HEAD or the step environment is read, and --print-plan is ignored: the
-gate always runs, as bash's early dispatch does. A TERM, INT or HUP verify
+gate always runs, dispatched before any planning. A TERM, INT or HUP verify
 receives during the call ends cpu_admit too, and the gate's status is 128+N,
 so no poll loop outlives verify.
 """
@@ -84,9 +84,9 @@ GATES: Mapping[Action, Gate] = {
 def run(invocation: Invocation, env: Mapping[str, str], repo_root: Path) -> tuple[int, tuple[str, ...]]:
     """(exit status, diagnostic lines to print) of the invocation's gate.
 
-    A missing load-time lib refuses as verify.sh's load would; a cpu_admit
-    that never ran is an error with status 1, and one a signal killed exits
-    128+N, as bash's `$?` reports it.
+    A missing load-time lib refuses as build.load_time_refusal does; a
+    cpu_admit that never ran is an error with status 1, and one a signal
+    killed exits 128+N (stepproc.shell_status).
     """
     gate = GATES[invocation.action]
     missing = build.load_time_refusal(repo_root)

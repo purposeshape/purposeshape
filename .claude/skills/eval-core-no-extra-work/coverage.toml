@@ -5,7 +5,7 @@
 
 [[file]]
 path = 'crates/reify-eval-core/src/in_progress.rs'
-blob = '6a5371aa6b026f73e185b43f00c9ecee785d3bb9'
+blob = '7bb148757de92036fb26a5ac6232bc3b7bfb4062'
 what = '''
 `InProgress`: `stands`, `asks`, `ended`, `asked`, `joinable`, `join`, `left`:
 where a run stands, which lookups follow or join it, and when they are
@@ -13,7 +13,7 @@ released'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'aa70430fa560b3f5fa0182b5dd877b3a6dc3387f'
+blob = '44788e5ea87f0e461996bf5a02043a3f495bb2eb'
 what = '''
 `look_up`, `step_lookup`, `follow` (a filed request, then one a run in flight
 made, then a standing run), `join_or_miss`, `miss`, `start` (where bodies are
@@ -24,20 +24,20 @@ counted), `found`, `step_check`, `reply_to_body`, `release_joined`,
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '0168d3f44acfc2b537e64f2106ea22044f2cdab1'
+blob = '45275adb9db309878a6407f335f04be9109ad9b3'
 what = '''
 `finish::filed` (what a finished body files, and where; since #10576 it keeps
 a view-opener's members beside its outside set, which files nothing more)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '2b3b2981b402731b0deffb1663ddeb00fd360775'
+blob = '09879c43ce35aab6a2ec82c43a736de9caa27ab3'
 what = '''
 `Store::file`, `file_rested_on`, `probe`, `selected`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/key.rs'
-blob = '1e9d41782f35915ca7e3eb1828a6180e552c2891'
+blob = '5f850fc50a0330e668da1aae1f656affbb3e1b25'
 what = '''
 what enters a key, so what makes two nodes one computation: the recipe's key,
 then one step per read request, over its items and the contents they read, in
@@ -53,7 +53,7 @@ body'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/lookup.rs'
-blob = '31ff8ab413573b0a6632ff6cb2da1e756e1f1338'
+blob = 'bd4c55aa9a17b49173902fdc0f71c7e26d2ccfc1'
 what = '''
 what makes two nodes one computation: a lookup following the store from its
 recipe's key through the contents of what each stored request reads, to a
@@ -61,7 +61,7 @@ result or a key where nothing is filed (`Lookup`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/content.rs'
-blob = '51e7f4c7c11a74ae8482b623b9ee7954ee4f53ec'
+blob = 'd7f658ffabdf28518d2b61175e623353e845970e'
 what = '''
 what enters a key, so what makes two nodes one computation: the content of an
 outcome, what a reader sees of it, hashed (`Content`)'''
@@ -74,14 +74,14 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirm.rs'
-blob = 'd0bbdf71010d453a74366d9974aefb636617573c'
+blob = '4a8e661be6fb5e9706d7a8b77a53c913427d58b5'
 what = '''
 `Walk::decide` (reader-first; a kept reader that declared the entry, by
 `Entry::declared_child` in `index.rs` since #10576)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
-blob = '175622a92291d5908dcc99fab56b295a266f33ad'
+blob = 'c9d511034f7581ba3d222c38d503cc8e4359fc1f'
 what = '''
 `Entry::declared_child`, which `Walk::decide` calls for its reader-first test
 since #10576: a node one step below an answer, at a step its run declared, is
@@ -97,13 +97,17 @@ since #10574), `sections`, `results_trimmed`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = 'c76b2d0d11551990941dfd15a87e0cce565156c2'
+blob = 'de38a370ec379193242de0ae3ed646f71923f044'
 what = '''
 `Core::selected_store`, `Core::trim` (a cause, since #10573); `Core::reads` and
 `readers` (since #10576), host queries that only read a snapshot's index, so
 run no body and move no counter; the walks call them at each step (P9 of
 `eval-core-snapshot-function`) and judge the runs around them;
-`Core::last_final` (since #10574), a host query that reads only'''
+`Core::last_final` (since #10574), a host query that reads only;
+`Core::state_fingerprint` (since #11516), a host query that reads only, which
+no gate walk calls while merging is off and which
+`eval-core-snapshot-function`'s soundness test calls once per session it
+groups'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/display.rs'

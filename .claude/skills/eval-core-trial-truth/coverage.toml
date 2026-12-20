@@ -17,7 +17,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/mailbox.rs'
-blob = '2a57fe2826eefe1f99516f9cdb1665ffa5175eff'
+blob = '924a6a9f268634ec97d30559fc720e8f4b9474d5'
 what = '''
 `Mailbox::open_view` and `drop_view`, `Ask::ViewRead`, `Viewed`'''
 
@@ -50,13 +50,13 @@ the level of a declared child'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/dependence.rs'
-blob = '937b9a1b433f4a4d3f57bf79adb68aed42bee359'
+blob = 'f7bc4668a2db08c22c4d7f6fc9c0e40f90f23ead'
 what = '''
 `Dependence`: `NONE`, `inside`, `is_own`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/record.rs'
-blob = 'bbbcacc0cc37dc335bc74b1c8c42dbcebe950405'
+blob = '54f0d56b2c44a84344af37b852868c111a9cbd59'
 what = '''
 `Reading::settled`, `awaits`, `reply`; `Answers::depended`, `dependence`,
 `into_viewed`'''
@@ -70,7 +70,7 @@ answer), `recorded`, `declaration_of`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
-blob = '175622a92291d5908dcc99fab56b295a266f33ad'
+blob = 'c9d511034f7581ba3d222c38d503cc8e4359fc1f'
 what = '''
 `Indexes::open_view` (a view's index, its level, what it supposes),
 `Index::supposed`, `level`, `parent`, `opener`, `Entry::supposed`,
@@ -80,7 +80,7 @@ members of its record in a `Trials` (`Views::Opened`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'aa70430fa560b3f5fa0182b5dd877b3a6dc3387f'
+blob = '44788e5ea87f0e461996bf5a02043a3f495bb2eb'
 what = '''
 `read_through_view`, `open_view`, `close`, `ensure`, `resolve`, `work_out` (the
 depth limit, the opener's own path, the supposed outcome, the lookup, an absent
@@ -92,14 +92,14 @@ defers or misses and a stored opener is found again'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = 'f3e40770d04ba4a3bfa15f634c43025a399cb2d9'
+blob = 'cabfb4aedab11d34cb1e7e7b9462e3d66ec4495a'
 what = '''
 `Task::start`, `answer_read`, `dependence`, `view`, `opened`, `views`,
 `finish`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/lookup.rs'
-blob = '31ff8ab413573b0a6632ff6cb2da1e756e1f1338'
+blob = 'bd4c55aa9a17b49173902fdc0f71c7e26d2ccfc1'
 what = '''
 `Lookup::new`, `advance`, `found`, `dependence` (a result found in the store
 gets the level of the lookup that found it; the store holds no level); since
@@ -108,13 +108,13 @@ its check's view read outside it (`Check::trials`), which adds no level'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/key.rs'
-blob = '1e9d41782f35915ca7e3eb1828a6180e552c2891'
+blob = '5f850fc50a0330e668da1aae1f656affbb3e1b25'
 what = '''
 `Key::through_view`, `read_viewed`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/content.rs'
-blob = '51e7f4c7c11a74ae8482b623b9ee7954ee4f53ec'
+blob = 'd7f658ffabdf28518d2b61175e623353e845970e'
 what = '''
 `Content::of_supposed` (a supposed outcome's content is in the key of whatever
 reads it)'''
@@ -127,7 +127,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '0168d3f44acfc2b537e64f2106ea22044f2cdab1'
+blob = '45275adb9db309878a6407f335f04be9109ad9b3'
 what = '''
 `finish::filed` (the level of a finished answer)'''
 

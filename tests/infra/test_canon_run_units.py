@@ -56,6 +56,7 @@ STATUS_KEYS = {
     "build_dir",
     "build_dir_mode",
     "reason",
+    "fix",
     "store_reachable",
 }
 CACHE_KEYS = (
@@ -85,6 +86,16 @@ def stamp(build_dir, text):
     Path(build_dir, ".reify-build-root").write_text(text + "\n")
 
 
+def record_out_dir(build_dir, unit, out_dir, *, triple=None):
+    """A build-script run's root-output as cargo writes it (no trailing newline), in a built dir."""
+    profile = Path(build_dir, triple, "debug") if triple else Path(build_dir, "debug")
+    run = profile / "build" / unit
+    run.mkdir(parents=True, exist_ok=True)
+    (profile / ".fingerprint").mkdir(exist_ok=True)
+    (run / "root-output").write_text(out_dir)
+    return run / "root-output"
+
+
 def mountinfo_line(mount_point):
     escaped = mount_point.replace("\\", "\\134").replace(" ", "\\040")
     return f"36 35 0:51 / {escaped} rw,relatime shared:1 - ext4 /dev/vda1 rw\n"
@@ -96,6 +107,10 @@ def never_probed():
 
 def never_read_host():
     raise AssertionError("host.toml was read for a row that does not need it")
+
+
+def never_read_mountinfo():
+    raise AssertionError("mountinfo was read for a row that does not need it")
 
 
 class HostConfig(unittest.TestCase):
@@ -191,6 +206,64 @@ class BuildDirState(unittest.TestCase):
         (self.build / ".rustc_info.json").write_text("{}\n")
         self.assertFalse(canon_run.read_build_dir_state(self.build).built_in)
 
+    def test_recorded_out_dirs_are_read_from_both_layouts_sorted(self):
+        record_out_dir(self.build, "zz-1", "/b/target/debug/build/zz-1/out")
+        record_out_dir(self.build, "aa-2", "/a/target/x/debug/build/aa-2/out", triple="x86_64-unknown-linux-gnu")
+        state = canon_run.read_build_dir_state(self.build)
+        self.assertTrue(state.built_in)
+        self.assertEqual(
+            state.recorded_out_dirs,
+            ("/a/target/x/debug/build/aa-2/out", "/b/target/debug/build/zz-1/out"),
+        )
+
+    def test_fresh_or_missing_dir_records_no_out_dirs(self):
+        self.assertEqual(canon_run.read_build_dir_state(self.build).recorded_out_dirs, ())
+        self.build.mkdir()
+        self.assertEqual(canon_run.read_build_dir_state(self.build).recorded_out_dirs, ())
+
+    def test_built_dir_without_build_scripts_records_no_out_dirs(self):
+        (self.build / "debug" / ".fingerprint").mkdir(parents=True)
+        state = canon_run.read_build_dir_state(self.build)
+        self.assertTrue(state.built_in)
+        self.assertEqual(state.recorded_out_dirs, ())
+
+    def test_unreadable_root_output_refuses_naming_it(self):
+        unreadable = self.build / "debug" / "build" / "x-1" / "root-output"
+        unreadable.mkdir(parents=True)
+        with self.assertRaises(canon_run.Refusal) as caught:
+            canon_run.read_build_dir_state(self.build)
+        self.assertIn(str(unreadable), str(caught.exception))
+
+    def test_empty_or_relative_record_is_unwritten_and_skipped(self):
+        """cargo truncates root-output before writing it, so a concurrent read can see it empty."""
+        record_out_dir(self.build, "written-1", "/a/target/debug/build/written-1/out")
+        record_out_dir(self.build, "empty-2", "")
+        record_out_dir(self.build, "relative-3", "target/debug/build/relative-3/out")
+        state = canon_run.read_build_dir_state(self.build)
+        self.assertEqual(state.recorded_out_dirs, ("/a/target/debug/build/written-1/out",))
+
+    def test_reading_lists_no_profiles_deps_or_fingerprint_dir(self):
+        """A long-lived target's deps and .fingerprint dirs hold tens of thousands of entries."""
+        crowded = []
+        for triple in (None, "x86_64-unknown-linux-gnu"):
+            record_out_dir(self.build, "x-1", f"/a/{triple}/debug/build/x-1/out", triple=triple)
+            profile = Path(self.build, triple or "", "debug")
+            for name in ("deps", ".fingerprint", "incremental"):
+                (profile / name / "entry").mkdir(parents=True)
+                crowded.append(str(profile / name))
+        listed = []
+        real_scandir = os.scandir
+
+        def spy(path="."):
+            listed.append(os.path.normpath(os.fspath(path)))
+            return real_scandir(path)
+
+        with mock.patch.object(os, "scandir", spy):
+            state = canon_run.read_build_dir_state(self.build)
+        self.assertTrue(state.built_in)
+        self.assertEqual(len(state.recorded_out_dirs), 2)
+        self.assertEqual([path for path in listed if path in crowded], [])
+
 
 class DecideMode(unittest.TestCase):
     CANON = "/opt/reify-canon/ws"
@@ -265,6 +338,45 @@ class DecideMode(unittest.TestCase):
             with self.subTest(row=row):
                 self.assertIs(self.decide(**row).cache_reason, canon_cache.Reason.NONE)
 
+    def test_each_refused_row_names_deleting_the_build_directory_as_its_fix(self):
+        for row in ({"stamp": "/somewhere/else"}, {"stamp": self.CANON, "route": canon_run.Route.NONE}):
+            with self.subTest(row=row):
+                decision = self.decide(**row)
+                self.assertIs(decision.mode, canon_run.Mode.REFUSED)
+                self.assertIs(decision.fix, canon_run.Fix.DELETE_BUILD_DIR)
+
+    def test_every_row_that_runs_has_no_fix(self):
+        for row in (
+            {"stamp": self.CANON, "route": canon_run.Route.BOUND},
+            {"stamp": self.CANON, "route": canon_run.Route.NAMESPACE},
+            {"built_in": True},
+            {"enabled": False},
+            {"enabled": True, "route": canon_run.Route.NONE},
+            {"enabled": True, "route": canon_run.Route.BOUND},
+            {"enabled": True, "route": canon_run.Route.NAMESPACE},
+        ):
+            with self.subTest(row=row):
+                self.assertIs(self.decide(**row).fix, canon_run.Fix.NONE)
+
+    def test_a_decision_that_runs_rejects_a_fix(self):
+        for mode in (canon_run.Mode.REAL_PATH, canon_run.Mode.CANON):
+            with self.subTest(mode=mode):
+                with self.assertRaises(ValueError) as caught:
+                    canon_run.Decision(mode, "x", fix=canon_run.Fix.DELETE_BUILD_DIR)
+                self.assertIn("delete_build_dir", str(caught.exception))
+                self.assertIn(mode.value, str(caught.exception))
+
+    def test_a_recorded_root_conflict_names_deleting_the_build_directory_as_its_fix(self):
+        """The conflict row reads neither host.toml nor mountinfo."""
+        tmp = scratch(self)
+        tree = canon_run.find_tree(fx.make_tree(tmp, "tree"), {})
+        canon = os.path.join(tmp, "canon")
+        build_dir = tree.root / "target"
+        record_out_dir(build_dir, "tauri-x", os.path.join(canon, "target/debug/build/tauri-x/out"))
+        decision = canon_run.build_dir_decision(tree, build_dir, canon, never_read_host, never_read_mountinfo)
+        self.assertIs(decision.mode, canon_run.Mode.REFUSED)
+        self.assertIs(decision.fix, canon_run.Fix.DELETE_BUILD_DIR)
+
 
 class CanonBoundTo(unittest.TestCase):
     def setUp(self):
@@ -318,12 +430,14 @@ class Status(unittest.TestCase):
         self.assertEqual(report["build_dir_mode"], "real_path")
         self.assertEqual(report["tree_root"], self.tree)
         self.assertEqual(report["build_dir"], str(self.target))
+        self.assertIsNone(report["fix"])
 
     def test_stamp_with_other_text_is_refused(self):
         stamp(self.target, "/somewhere/else")
         report = self.status()
         self.assertEqual(report["build_dir_mode"], "refused")
         self.assertTrue(report["reason"])
+        self.assertEqual(report["fix"], "delete_build_dir")
 
     def test_fresh_target_on_enabled_host_with_unprovisioned_canon_is_real_path(self):
         fx.write_host_config(self.host, enabled=True, policy="incremental")
@@ -332,10 +446,21 @@ class Status(unittest.TestCase):
         self.assertIs(report["canon_provisioned"], False)
         self.assertIs(report["host_enabled"], True)
         self.assertFalse(Path(self.target, ".reify-build-root").exists())
+        self.assertIsNone(report["fix"])
 
     def test_stamp_equal_to_unprovisioned_canon_is_refused(self):
         stamp(self.target, self.canon)
-        self.assertEqual(self.status()["build_dir_mode"], "refused")
+        report = self.status()
+        self.assertEqual(report["build_dir_mode"], "refused")
+        self.assertEqual(report["fix"], "delete_build_dir")
+
+    def test_unstamped_built_target_with_a_run_recorded_under_canon_is_refused(self):
+        out_dir = os.path.join(self.canon, "target/debug/build/tauri-x/out")
+        record_out_dir(self.target, "tauri-x", out_dir)
+        report = self.status()
+        self.assertEqual(report["build_dir_mode"], "refused")
+        self.assertIn(out_dir, report["reason"])
+        self.assertEqual(report["fix"], "delete_build_dir")
 
     def test_policy_echoes_host_config(self):
         fx.write_host_config(self.host, enabled=False, policy="mixed")
@@ -349,6 +474,7 @@ class Status(unittest.TestCase):
         report = self.status(cwd=outside)
         self.assertIsNone(report["tree_root"])
         self.assertEqual(report["build_dir_mode"], "real_path")
+        self.assertIsNone(report["fix"])
 
     def test_store_reachable_is_null_without_store_url(self):
         fx.write_host_config(self.host, enabled=True)
@@ -578,6 +704,12 @@ class BoundRoute(CliCase):
     def bound(self, *args):
         return fx.run_bound(self.tree, self.sub, *args, env=self.env, runner_dir=self.tmp)
 
+    def without_a_real_sccache(self):
+        """Drop the fake sccache from PATH, skipping where /usr/bin or /bin would supply a real one."""
+        if shutil.which("sccache", path="/usr/bin:/bin"):
+            self.skipTest("a real sccache is installed in /usr/bin or /bin")
+        self.env["PATH"] = f"{self.tree}/scripts/canon-bin:{self.fake}:/usr/bin:/bin"
+
     def one_call(self, result, status=0):
         self.assertEqual(result.returncode, status, result.stderr)
         [call] = fx.read_calls(self.fake)
@@ -609,6 +741,37 @@ class BoundRoute(CliCase):
         self.assertEqual(Path(self.target, ".reify-build-root").read_text(), self.tree + "\n")
         self.assertEqual(self.leftovers(), [])
 
+    def test_target_stamped_for_the_tree_with_runs_recorded_in_it_runs_on_the_bound_route(self):
+        """CANON is the tree here, so an in-tree record agrees with the stamp."""
+        stamp(self.target, self.tree)
+        record_out_dir(self.target, "x", os.path.join(self.target, "debug/build/x/out"))
+        call = self.one_call(self.bound("cargo", "build"))
+        self.assertEqual(call["argv"], [self.fake_cargo, "build"])
+        supervisor = canon_run.parse_active(call["env"]["REIFY_CANON_ACTIVE"]).supervisor
+        self.assertEqual(supervisor.mode, canon_run.Mode.CANON)
+        [row] = journal_rows(self.target)
+        self.assertEqual(row["mode"], "canon")
+
+    def test_target_stamped_for_the_tree_with_a_record_cargo_has_not_written_yet_runs(self):
+        """A root-output a concurrent cargo has truncated but not yet written is no conflict."""
+        stamp(self.target, self.tree)
+        record_out_dir(self.target, "x", os.path.join(self.target, "debug/build/x/out"))
+        record_out_dir(self.target, "y", "")
+        call = self.one_call(self.bound("cargo", "build"))
+        self.assertEqual(call["argv"], [self.fake_cargo, "build"])
+        [row] = journal_rows(self.target)
+        self.assertEqual(row["mode"], "canon")
+
+    def test_unstamped_target_with_runs_recorded_in_the_tree_is_a_legacy_build_dir(self):
+        """In-tree records never conflict, even where CANON is the tree."""
+        record_out_dir(self.target, "x", os.path.join(self.target, "debug/build/x/out"))
+        call = self.one_call(self.bound("cargo", "build"))
+        self.assertEqual(call["argv"], [self.fake_cargo, "build"])
+        self.assertNotIn("SCCACHE_SERVER_UDS", call["env"])
+        [row] = journal_rows(self.target)
+        self.assertEqual((row["mode"], row["reason"]), ("real_path", "legacy_build_dir"))
+        self.assertFalse(os.path.exists(os.path.join(self.target, ".reify-build-root")))
+
     def test_status_on_the_bound_route_reports_canon(self):
         """status, too, reads mountinfo from the reader main is given."""
         result = self.bound("status")
@@ -617,6 +780,17 @@ class BoundRoute(CliCase):
         self.assertEqual(report["build_dir_mode"], "canon")
         self.assertIn("is already this tree", report["reason"])
         self.assertIsNone(report["store_reachable"])
+        self.assertIsNone(report["fix"])
+
+    def test_status_reports_a_cache_policy_refusal_with_no_fix(self):
+        """A fresh build directory meets the same refusal, so deleting this one fixes nothing."""
+        self.without_a_real_sccache()
+        result = self.bound("status")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["build_dir_mode"], "refused")
+        self.assertIn("sccache", report["reason"])
+        self.assertIsNone(report["fix"])
 
     def test_command_status_passes_through(self):
         self.env["FAKE_CARGO_EXIT"] = "5"
@@ -731,9 +905,7 @@ class BoundRoute(CliCase):
                 self.assertEqual(STARTUP_IGNORED & fx.ignored_signals(out), set())
 
     def test_sharing_without_a_real_sccache_is_refused_before_anything_runs(self):
-        if shutil.which("sccache", path="/usr/bin:/bin"):
-            self.skipTest("a real sccache is installed in /usr/bin or /bin")
-        self.env["PATH"] = f"{self.tree}/scripts/canon-bin:{self.fake}:/usr/bin:/bin"
+        self.without_a_real_sccache()
         self.assert_refused(self.bound("cargo", "build"), "sccache")
         self.assertFalse(os.path.exists(os.path.join(self.target, ".reify-build-root")))
 
@@ -842,6 +1014,26 @@ class Refusals(CliCase):
     def test_stamp_naming_unprovisioned_canon_names_both_fixes(self):
         stamp(self.target, self.env["REIFY_CANON_ROOT"])
         self.assert_exec_refused("mount namespace", "delete the build directory")
+
+    def test_unstamped_target_with_a_run_recorded_under_canon_is_refused_naming_it(self):
+        canon = self.env["REIFY_CANON_ROOT"]
+        out_dir = os.path.join(canon, "target/debug/build/tauri-x/out")
+        record_out_dir(self.target, "tauri-x", out_dir)
+        self.assert_exec_refused("unstamped", canon, out_dir, "delete the build directory")
+
+    def test_canon_stamped_target_with_a_run_recorded_outside_canon_is_refused_before_reachability(self):
+        stamp(self.target, self.env["REIFY_CANON_ROOT"])
+        out_dir = os.path.join(self.tree, "target/debug/build/x/out")
+        record_out_dir(self.target, "x", out_dir)
+        stderr = self.assert_exec_refused("stamped", out_dir, "delete the build directory")
+        self.assertNotIn("unstamped", stderr)
+        self.assertNotIn("mount namespace", stderr)
+
+    def test_stamp_naming_another_path_keeps_its_reason_whatever_runs_it_records(self):
+        stamp(self.target, "/somewhere/else")
+        record_out_dir(self.target, "x", os.path.join(self.env["REIFY_CANON_ROOT"], "target/debug/build/x/out"))
+        stderr = self.assert_exec_refused("stamped for '/somewhere/else'", "delete the build directory")
+        self.assertNotIn("namespace", stderr)
 
 
 class ResolveCase(CliCase):

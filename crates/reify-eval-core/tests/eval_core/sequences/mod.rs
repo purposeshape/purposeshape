@@ -18,6 +18,7 @@ mod flag_shapes;
 mod g0;
 mod generator;
 mod inherited_shapes;
+mod kernel_census;
 mod limit_chain;
 mod limit_shapes;
 mod mismatch;
