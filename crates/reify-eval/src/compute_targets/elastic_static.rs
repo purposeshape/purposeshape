@@ -8812,7 +8812,7 @@ mod tests {
     /// honestly falls back to a single-shot non-adaptive solve — the trivial
     /// aposteriori fields — while emitting a visible Warning naming the
     /// isotropic-only limitation (mirrors the existing shell-route
-    /// material-compatibility policy at elastic_static.rs:~570).
+    /// material-compatibility policy, `refuse_unsupported_shell_route`).
     #[test]
     fn adaptive_requested_on_anisotropic_material_falls_back_with_warning() {
         // TransverseIsotropicMaterial StructureInstance (simpler 5-field
