@@ -11,7 +11,7 @@ use reify_eval::LoadedProgram;
 use crate::args::split_cfg_args_or_usage;
 use crate::check_verdict::has_error_diagnostic;
 use crate::constraint_report::format_undef_cause;
-use crate::design_report::DesignReport;
+use crate::design_report::{DesignReport, DiagnosticCounts};
 use crate::geometry_routing::{FrontEnd, geometry_routed_front_end};
 use crate::help::EVAL_USAGE;
 use crate::{configured_eval_engine, parse_and_prepare_program};
@@ -296,6 +296,7 @@ fn emit_report(front_end: &FrontEnd, program: &CompiledProgram) {
         entry_module: program.entry().path.to_dotted(),
         realized: front_end.realized,
         kernel: front_end.engine.default_kernel_name().map(str::to_owned),
+        diagnostic_counts: DiagnosticCounts::of(&front_end.diagnostics),
     };
     let document = serde_json::to_string_pretty(&report.to_json())
         .expect("a serde_json::Value always serializes");

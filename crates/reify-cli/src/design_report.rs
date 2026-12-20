@@ -5,6 +5,9 @@
 //! is built from sorted collections so two runs over the same design print
 //! byte-identical output.
 
+use std::collections::BTreeMap;
+
+use reify_core::{Diagnostic, DiagnosticCode, Severity};
 use serde_json::{Value as Json, json};
 
 /// The schema id every report carries under `schema`.
@@ -19,6 +22,8 @@ pub(crate) struct DesignReport {
     pub(crate) realized: bool,
     /// The engine's default geometry kernel, when one is registered.
     pub(crate) kernel: Option<String>,
+    /// The diagnostics `reify eval` printed to stderr, counted.
+    pub(crate) diagnostic_counts: DiagnosticCounts,
 }
 
 impl DesignReport {
@@ -33,7 +38,67 @@ impl DesignReport {
             "census": [],
             "undef_cells": [],
             "constraints": [],
+            "diagnostic_counts": self.diagnostic_counts.to_json(),
         })
+    }
+}
+
+/// Diagnostics counted per severity: by wire code, plus the uncoded ones.
+pub(crate) struct DiagnosticCounts {
+    /// Keyed by [`Severity::as_wire_str`]; every severity is present, so a
+    /// count moving off zero is a value change, never a new key.
+    by_severity: BTreeMap<&'static str, SeverityCounts>,
+}
+
+#[derive(Default)]
+struct SeverityCounts {
+    /// Keyed by the code's serde (PascalCase) wire name.
+    by_code: BTreeMap<String, usize>,
+    uncoded: usize,
+}
+
+impl DiagnosticCounts {
+    pub(crate) fn of(diagnostics: &[Diagnostic]) -> Self {
+        let mut by_severity: BTreeMap<&'static str, SeverityCounts> =
+            [Severity::Error, Severity::Warning, Severity::Info]
+                .into_iter()
+                .map(|severity| (severity.as_wire_str(), SeverityCounts::default()))
+                .collect();
+        for diagnostic in diagnostics {
+            let counts = by_severity
+                .entry(diagnostic.severity.as_wire_str())
+                .or_default();
+            match diagnostic.code {
+                Some(code) => *counts.by_code.entry(code_wire_name(code)).or_default() += 1,
+                None => counts.uncoded += 1,
+            }
+        }
+        Self { by_severity }
+    }
+
+    pub(crate) fn to_json(&self) -> Json {
+        Json::Object(
+            self.by_severity
+                .iter()
+                .map(|(severity, counts)| {
+                    let by_code: serde_json::Map<String, Json> = counts
+                        .by_code
+                        .iter()
+                        .map(|(code, n)| (code.clone(), json!(n)))
+                        .collect();
+                    let counts = json!({"by_code": by_code, "uncoded": counts.uncoded});
+                    ((*severity).to_owned(), counts)
+                })
+                .collect(),
+        )
+    }
+}
+
+/// A code's serde wire name (`DiagnosticCode` renames to PascalCase).
+fn code_wire_name(code: DiagnosticCode) -> String {
+    match serde_json::to_value(code) {
+        Ok(Json::String(name)) => name,
+        other => unreachable!("DiagnosticCode is unit-only, so serde renders a string: {other:?}"),
     }
 }
 
