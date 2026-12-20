@@ -157,3 +157,155 @@ fn an_unknown_under_an_undefined_guard_is_presence_undetermined_naming_it() {
         })]
     );
 }
+
+// What is read before the first trial, and parts (plan step-17 of #11840).
+
+fn blocked_by(by: Vec<PathStep>) -> HostAnswer {
+    HostAnswer::Failed(AnswerFailure::Solve(SolveFailure::Blocked { by }))
+}
+
+fn member(name: &str) -> PathStep {
+    PathStep::Member(reify_core::PathName::new(name).expect("an identifier"))
+}
+
+fn no_value_fits_word(answer: &HostAnswer) -> bool {
+    matches!(
+        answer,
+        HostAnswer::Decision(DecisionAnswer::NotDecided(ReasonAnswer::NoValueFits { .. }))
+    )
+}
+
+/// D6 (specification Part 5 point 11): a group is given what its own
+/// constraints read. `note`, which only `y`'s group reads, is given
+/// `self.b.x`, which reads `x`'s solve: given per instance, `x`'s solve
+/// would read itself, a cycle.
+#[test]
+fn a_group_is_given_only_what_its_own_constraints_read() {
+    let answered = answers(
+        "structure def Plate { param note : Length = 0mm   pub let x : Length = auto   \
+         constraint x == 3mm   let y : Length = auto   constraint y >= note   \
+         constraint y <= 9mm }\n\
+         structure def Asm { sub b : Plate { note = self.b.x } }\n",
+        "Asm",
+        &[("Asm.b.x", mms(&[2.0, 3.0])), ("Asm.b.y", mms(&[2.0, 5.0]))],
+        &["Asm.b/solves.x", "Asm.b/solves.y", "Asm.b.x", "Asm.b.y"],
+    );
+    assert_eq!(
+        answered,
+        vec![
+            decided(mm(3.0)),
+            decided(mm(5.0)),
+            HostAnswer::Value(mm(3.0)),
+            HostAnswer::Value(mm(5.0)),
+        ]
+    );
+}
+
+/// A given argument whose cell fails blocks the solve, naming it by its
+/// typed steps below the solve's instance.
+#[test]
+fn a_given_argument_that_fails_blocks_the_solve_naming_it() {
+    let answered = answers(
+        "structure def Beam { param len : Length   let k : Length = auto   constraint k >= len }\n\
+         structure def Asm { let blank = box(10mm, 10mm, 10mm)   \
+         sub a : Beam { len = volume(self.blank) / 1mm / 1mm } }\n",
+        "Asm",
+        &[("Asm.a.k", mms(&[5.0]))],
+        &["Asm.a.k"],
+    );
+    assert_eq!(answered, vec![blocked_by(vec![member("len")])]);
+}
+
+/// `solve-braces/writer-flange-read-by-braces-constraint-is-cycle`: the
+/// braces constraint reads `f`, which reads the solved `shaft_d`.
+#[test]
+fn a_braces_constraint_reading_a_cell_that_reads_the_unknown_is_a_cycle() {
+    let answered = answers(
+        "structure def Flange { param d : Length   constraint d >= 5mm }\n\
+         structure def Motor { param shaft_d : Length = auto   constraint shaft_d >= 4mm   \
+         constraint shaft_d <= 4mm   param mount : Flange }\n\
+         structure def Rig { let f = Flange(d: self.m.shaft_d)   \
+         sub m : Motor { mount = f   constraint f.d >= 5mm } }\n",
+        "Rig",
+        &[("Rig.m.shaft_d", mms(&[4.0]))],
+        &["Rig.m.shaft_d", "Rig.f"],
+    );
+    let cycle = HostAnswer::Failed(AnswerFailure::Cycle);
+    assert_eq!(answered, vec![cycle.clone(), cycle]);
+}
+
+/// `solve-nesting/absent-link-splits-unknowns-into-parts`: the only link
+/// between `a` and `b` is absent, so they are two parts, and `a`'s having
+/// no value takes nothing from `b`. With the link present, one part.
+#[test]
+fn an_absent_link_splits_a_group_into_parts() {
+    let model = |link: &str| {
+        format!(
+            "structure def S {{ param link : Bool = {link}   let a : Length = auto   \
+             let b : Length = auto   constraint a >= 5mm   constraint a <= 3mm   \
+             constraint b == 7mm   constraint a + b <= 100mm where link }}\n"
+        )
+    };
+    let lists = [("S.a", mms(&[2.0, 4.0, 6.0])), ("S.b", mms(&[6.0, 7.0]))];
+    let split = answers(&model("false"), "S", &lists, &["S/solves.a", "S/solves.b"]);
+    assert!(no_value_fits_word(&split[0]), "{:?}", split[0]);
+    assert_eq!(split[1], decided(mm(7.0)));
+    let tied = answers(&model("true"), "S", &lists, &["S/solves.a", "S/solves.b"]);
+    assert!(no_value_fits_word(&tied[0]), "{:?}", tied[0]);
+    assert!(no_value_fits_word(&tied[1]), "{:?}", tied[1]);
+}
+
+/// `solve-answers/candidate-that-makes-the-gap-is-turned-down` and
+/// `solve-answers/gap-cause-followed-through-let`: a candidate whose trial
+/// leaves a constraint undetermined for a cause it can affect is turned
+/// down; one whose gap starts at a cause it cannot affect is left out.
+#[test]
+fn a_gap_the_part_can_affect_turns_down_and_one_it_cannot_is_left_out() {
+    const MAKES_GAP: &str = "structure def Vent { param area : Length = 2mm }\n\
+        structure def M { param n : Int = auto   sub vents : List<Vent>   \
+        constraint n >= 1   constraint n <= 3   constraint vents[2].area >= 1mm   \
+        constraint vents.count == n }\n\
+        structure def S { param n : Int = auto   constraint n >= 1   constraint n <= 3   \
+        constraint 6 / (n - 2) >= 3 }\n";
+    const THROUGH_LET: &str = "structure def Vent { param w : Length = 2mm }\n\
+        structure def LetForm { param p : Length   param n : Int = auto   sub xs : List<Vent>   \
+        constraint n >= 1   constraint n <= 4   constraint xs.count == n   \
+        let y = xs[3].w + p   constraint y > 0mm }\n\
+        structure def InlineForm { param p : Length   param n : Int = auto   \
+        sub xs : List<Vent>   constraint n >= 1   constraint n <= 4   \
+        constraint xs.count == n   constraint xs[3].w + p > 0mm }\n\
+        structure def BracketLet { param load : Force   param t : Length = auto   \
+        constraint t == 5mm   let stress = load / (t * 20mm)   constraint stress <= 200MPa }\n\
+        structure def BracketInline { param load : Force   param t : Length = auto   \
+        constraint t == 5mm   constraint load / (t * 20mm) <= 200MPa }\n";
+    let ints = |values: &[i64]| values.iter().copied().map(Value::Int).collect::<Vec<_>>();
+    for (source, root, unknown, list, expected) in [
+        (MAKES_GAP, "M", "n", ints(&[1, 2, 3]), Value::Int(3)),
+        (MAKES_GAP, "S", "n", ints(&[1, 2, 3]), Value::Int(3)),
+        (THROUGH_LET, "LetForm", "n", ints(&[1, 2, 3, 4]), Value::Int(4)),
+        (THROUGH_LET, "InlineForm", "n", ints(&[1, 2, 3, 4]), Value::Int(4)),
+        (THROUGH_LET, "BracketLet", "t", mms(&[4.0, 5.0]), mm(5.0)),
+        (THROUGH_LET, "BracketInline", "t", mms(&[4.0, 5.0]), mm(5.0)),
+    ] {
+        let at = format!("{root}.{unknown}");
+        let asked = format!("{root}/solves.{unknown}");
+        let answered = answers(source, root, &[(at.as_str(), list)], &[asked.as_str()]);
+        assert_eq!(answered, vec![decided(expected)], "{root}");
+    }
+}
+
+/// D10 (`solve-left-out/counting-constraint-that-fails-blocks-the-solve`):
+/// a counting constraint that fails for a cause no unknown of the part can
+/// affect blocks the solve, naming where the failure starts.
+#[test]
+fn a_counting_constraint_failing_for_a_cause_the_part_cannot_affect_blocks_the_solve() {
+    let answered = answers(
+        "structure def S { param x : Length = auto   let blank = box(10mm, 10mm, 10mm)   \
+         constraint x >= 3mm   constraint x <= 9mm   \
+         constraint x * 100mm * 1mm <= volume(blank) }\n",
+        "S",
+        &[("S.x", mms(&[4.0, 6.0]))],
+        &["S.x"],
+    );
+    assert_eq!(answered, vec![blocked_by(vec![member("blank")])]);
+}
