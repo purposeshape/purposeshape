@@ -618,7 +618,7 @@ mod tests {
     fn a_solve_s_described_failure_is_answered_as_the_solve_s() {
         let kind = KindId("instances.test.solve");
         let solve = SolveFailure::NotBuiltYet {
-            kind: UnbuiltSolve::RealSearch,
+            kind: UnbuiltSolve::Solve,
         };
         let described = Failure::Described {
             kind,

@@ -25,6 +25,11 @@ pub enum SolveFailure {
 /// A kind of problem a solve answers "not built yet" for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UnbuiltSolve {
+    /// Every solve, before the reference was built. Retired: no body
+    /// answers it since the reference (introduced by #11840). It stays only
+    /// because a unit test of `host/core_calls.rs`, a file another task
+    /// holds, names it.
+    Solve,
     /// An unknown inside structure that another unknown of the same solve
     /// controls (#11864).
     StructureControlledBySameSolve,
@@ -97,6 +102,7 @@ impl UnbuiltSolve {
     // G-allow: the corpus runner's answer_check compares a failure's pinned `kind` by it
     pub fn text(self) -> &'static str {
         match self {
+            UnbuiltSolve::Solve => "a solve before the reference",
             UnbuiltSolve::StructureControlledBySameSolve => {
                 "an unknown inside structure that another unknown of the same solve controls"
             }
@@ -120,6 +126,7 @@ impl UnbuiltSolve {
     /// The task that builds the kind.
     pub fn task(self) -> u32 {
         match self {
+            UnbuiltSolve::Solve => 11840,
             UnbuiltSolve::StructureControlledBySameSolve
             | UnbuiltSolve::PresenceAffectedInGroup
             | UnbuiltSolve::PoseAndRealInOnePart => 11864,
