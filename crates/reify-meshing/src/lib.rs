@@ -5,15 +5,20 @@
 //! depends on neither, so the kernel's own error (`GmshMeshError` in
 //! `reify-kernel-gmsh`) converts into [`MeshError`] variant for variant in the
 //! worker. Each type, field and variant is added by the leaf that first
-//! produces it (the meshing plan's C3 rule): the client's lost-worker failure
-//! and the reply type arrive with the protocol. Contract:
+//! produces it (the meshing plan's C3 rule). The wire forms ([`wire`]) mirror
+//! these types for the protocol, which reify-ir's types are not serialised
+//! for. Contract:
 //! `docs/prds/fea-on-the-core.md` §6 and `docs/prds/v0_6/meshing-service.md`
 //! §5 C3.
 
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
-use reify_ir::{ElementOrderTag, IdentityBuildError, MeshStage, TessellatedBody};
+use reify_ir::{
+    ElementOrderTag, IdentityBuildError, MeshIdentity, MeshStage, TessellatedBody, VolumeMesh,
+};
 
 pub mod wire;
 
@@ -43,6 +48,36 @@ pub struct MeshRequest {
     /// The host's element budget: a request estimated to make more
     /// tetrahedra than this is refused before the volume is generated.
     pub budget: u64,
+    /// A fault the worker injects in place of meshing, honoured only by a
+    /// worker built with `fault-injection`. Carried in the request, not in
+    /// the worker's environment, so a respawned worker is healthy (PRD 5.7).
+    pub fault: Option<Fault>,
+}
+
+/// A fault a `fault-injection` worker injects in place of meshing; a shipped
+/// worker ignores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Fault {
+    /// The worker dies of SIGSEGV, as a crash inside gmsh would.
+    Segv,
+    /// The worker never answers.
+    Hang,
+    /// The worker refuses the body as gmsh would refuse a bad one.
+    Geometry,
+}
+
+/// What a worker answers for a request it meshed.
+#[derive(Debug, Clone)]
+pub struct MeshReport {
+    /// The volume mesh; its `boundary` attribution is always `None`, since
+    /// [`Self::identity`] carries the body's identity.
+    pub volume: VolumeMesh,
+    /// Which body ordinal each boundary node lies on.
+    pub identity: MeshIdentity,
+    /// The element size the mesher was given.
+    pub h: f64,
+    /// The tetrahedron count the element budget was checked against.
+    pub estimated_tets: u64,
 }
 
 /// What a refused mesh request explains.
@@ -58,7 +93,98 @@ pub enum MeshError {
     BudgetExceeded { estimated: u64, budget: u64 },
     /// The element size is not a finite positive length.
     InvalidSize { h: f64 },
+    /// The worker was lost before it answered: Q20's passing fault, never
+    /// stored. Only the client says this; no worker answers it.
+    WorkerLost { why: WorkerLoss },
 }
+
+/// How a worker was lost before it answered a request.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WorkerLoss {
+    /// The worker exited with `code` without answering.
+    Exited { code: i32 },
+    /// The worker was killed by `signal`.
+    Signalled { signal: i32 },
+    /// The worker did not answer within the deadline `after`, and was killed.
+    Deadline { after: Duration },
+    /// The request was cancelled, which killed its worker.
+    Cancelled,
+    /// No worker could be started to answer it.
+    Unstarted(StartError),
+    /// The worker's answer could not be read as a reply.
+    Garbled { reason: String },
+}
+
+impl fmt::Display for WorkerLoss {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exited { code } => write!(f, "the worker exited with code {code}"),
+            Self::Signalled { signal } => write!(f, "the worker was killed by signal {signal}"),
+            Self::Deadline { after } => {
+                write!(
+                    f,
+                    "the worker did not answer within {after:?} and was killed"
+                )
+            }
+            Self::Cancelled => f.write_str("the request was cancelled, which killed its worker"),
+            Self::Unstarted(error) => write!(f, "no worker could be started: {error}"),
+            Self::Garbled { reason } => write!(f, "the worker's reply was unreadable: {reason}"),
+        }
+    }
+}
+
+/// Why a worker could not be started.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StartError {
+    /// No worker binary was found at any of the paths `tried`.
+    NotFound { tried: Vec<PathBuf> },
+    /// The operating system would not start `program`.
+    Spawn { program: PathBuf, reason: String },
+    /// `program` started but was lost before it finished the handshake.
+    Handshake {
+        program: PathBuf,
+        loss: Box<WorkerLoss>,
+    },
+    /// The worker speaks protocol `theirs`; this client speaks `ours`.
+    ProtocolMismatch { ours: u32, theirs: u32 },
+    /// The worker started but could not initialise gmsh.
+    GmshUnavailable { reason: String },
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound { tried } => {
+                f.write_str("no mesh worker was found; tried")?;
+                for path in tried {
+                    write!(f, " {}", path.display())?;
+                }
+                Ok(())
+            }
+            Self::Spawn { program, reason } => {
+                write!(
+                    f,
+                    "the mesh worker {} would not start: {reason}",
+                    program.display()
+                )
+            }
+            Self::Handshake { program, loss } => write!(
+                f,
+                "the mesh worker {} did not finish its handshake: {loss}",
+                program.display()
+            ),
+            Self::ProtocolMismatch { ours, theirs } => write!(
+                f,
+                "the mesh worker speaks protocol {theirs}, and this client protocol {ours}"
+            ),
+            Self::GmshUnavailable { reason } => {
+                write!(f, "the mesh worker could not initialise gmsh: {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for StartError {}
 
 impl fmt::Display for MeshError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -80,6 +206,7 @@ impl fmt::Display for MeshError {
             Self::InvalidSize { h } => {
                 write!(f, "the element size {h} is not a finite positive length")
             }
+            Self::WorkerLost { why } => write!(f, "the mesh worker was lost: {why}"),
         }
     }
 }

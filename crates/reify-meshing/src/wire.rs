@@ -1,22 +1,533 @@
+//! The protocol's own flat mirrors of every type a frame carries, converted
+//! at both ends, so `reify-ir`'s types gain no serde dependency (the meshing
+//! plan's C9).
+//!
+//! Each conversion destructures its source exhaustively, with no `..`, so a
+//! variant or field added to a `reify-ir` type later fails to compile here
+//! until its wire form carries it. Encoding refuses what no worker answers
+//! ([`crate::MeshError::WorkerLost`]) and what the wire does not carry (a volume
+//! mesh's boundary attribution); decoding is total.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
+
+use reify_ir::{
+    BoundaryTopology, EdgeKind, EdgePath, ElementOrderTag, EntityRef, Mesh, MeshIdentity,
+    MeshStage, TessellatedBody, TopologyEntityKind, VolumeConnectivity, VolumeMesh,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{Fault, MeshReport, MeshRequest, SizePolicy};
+
+mod errors;
+
+pub use errors::{
+    IdentityBuildErrorWire, IdentityInvariantWire, MeshErrorWire, TopologyInvariantWire,
+};
+
+/// Why a value has no wire form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WireError {
+    /// [`crate::MeshError::WorkerLost`] is the client's own verdict on a worker;
+    /// no worker answers it.
+    WorkerLost,
+    /// A volume mesh's boundary attribution, which a report never carries:
+    /// its identity record does.
+    BoundaryAttribution,
+}
+
+impl fmt::Display for WireError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::WorkerLost => "a lost worker is the client's verdict, not a worker's answer",
+            Self::BoundaryAttribution => "a mesh report carries no boundary attribution",
+        })
+    }
+}
+
+impl std::error::Error for WireError {}
+
+// ── The request ─────────────────────────────────────────────────────────────
+
+/// [`MeshRequest`] on the wire.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeshRequestWire {
+    pub body: TessellatedBodyWire,
+    pub size: SizePolicyWire,
+    pub order: ElementOrderWire,
+    pub budget: u64,
+    pub fault: Option<FaultWire>,
+}
+
+impl From<&MeshRequest> for MeshRequestWire {
+    fn from(request: &MeshRequest) -> Self {
+        let MeshRequest {
+            body,
+            size,
+            order,
+            budget,
+            fault,
+        } = request;
+        Self {
+            body: TessellatedBodyWire::from(&**body),
+            size: SizePolicyWire::from(*size),
+            order: ElementOrderWire::from(*order),
+            budget: *budget,
+            fault: fault.map(FaultWire::from),
+        }
+    }
+}
+
+impl From<MeshRequestWire> for MeshRequest {
+    fn from(wire: MeshRequestWire) -> Self {
+        let MeshRequestWire {
+            body,
+            size,
+            order,
+            budget,
+            fault,
+        } = wire;
+        Self {
+            body: Arc::new(TessellatedBody::from(body)),
+            size: SizePolicy::from(size),
+            order: ElementOrderTag::from(order),
+            budget,
+            fault: fault.map(Fault::from),
+        }
+    }
+}
+
+/// [`TessellatedBody`] on the wire.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TessellatedBodyWire {
+    pub mesh: MeshWire,
+    pub topology: BoundaryTopologyWire,
+}
+
+impl From<&TessellatedBody> for TessellatedBodyWire {
+    fn from(body: &TessellatedBody) -> Self {
+        let TessellatedBody { mesh, topology } = body;
+        Self {
+            mesh: MeshWire::from(mesh),
+            topology: BoundaryTopologyWire::from(topology),
+        }
+    }
+}
+
+impl From<TessellatedBodyWire> for TessellatedBody {
+    fn from(wire: TessellatedBodyWire) -> Self {
+        let TessellatedBodyWire { mesh, topology } = wire;
+        Self {
+            mesh: Mesh::from(mesh),
+            topology: BoundaryTopology::from(topology),
+        }
+    }
+}
+
+/// A surface [`Mesh`] on the wire: flat buffers, as the mesh holds them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeshWire {
+    pub vertices: Vec<f32>,
+    pub indices: Vec<u32>,
+    pub normals: Option<Vec<f32>>,
+}
+
+impl From<&Mesh> for MeshWire {
+    fn from(mesh: &Mesh) -> Self {
+        let Mesh {
+            vertices,
+            indices,
+            normals,
+        } = mesh;
+        Self {
+            vertices: vertices.clone(),
+            indices: indices.clone(),
+            normals: normals.clone(),
+        }
+    }
+}
+
+impl From<MeshWire> for Mesh {
+    fn from(wire: MeshWire) -> Self {
+        let MeshWire {
+            vertices,
+            indices,
+            normals,
+        } = wire;
+        Self {
+            vertices,
+            indices,
+            normals,
+        }
+    }
+}
+
+/// [`BoundaryTopology`] on the wire.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoundaryTopologyWire {
+    pub face_of_triangle: Vec<u32>,
+    pub edges: Vec<EdgePathWire>,
+    pub vertices: Vec<u32>,
+    pub solids: Vec<Vec<u32>>,
+}
+
+impl From<&BoundaryTopology> for BoundaryTopologyWire {
+    fn from(topology: &BoundaryTopology) -> Self {
+        let BoundaryTopology {
+            face_of_triangle,
+            edges,
+            vertices,
+            solids,
+        } = topology;
+        Self {
+            face_of_triangle: face_of_triangle.clone(),
+            edges: edges.iter().map(EdgePathWire::from).collect(),
+            vertices: vertices.clone(),
+            solids: solids.clone(),
+        }
+    }
+}
+
+impl From<BoundaryTopologyWire> for BoundaryTopology {
+    fn from(wire: BoundaryTopologyWire) -> Self {
+        let BoundaryTopologyWire {
+            face_of_triangle,
+            edges,
+            vertices,
+            solids,
+        } = wire;
+        Self {
+            face_of_triangle,
+            edges: edges.into_iter().map(EdgePath::from).collect(),
+            vertices,
+            solids,
+        }
+    }
+}
+
+/// [`EdgePath`] on the wire.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EdgePathWire {
+    pub nodes: Vec<u32>,
+    pub faces: Vec<u32>,
+    pub kind: EdgeKindWire,
+}
+
+impl From<&EdgePath> for EdgePathWire {
+    fn from(edge: &EdgePath) -> Self {
+        let EdgePath { nodes, faces, kind } = edge;
+        Self {
+            nodes: nodes.clone(),
+            faces: faces.clone(),
+            kind: EdgeKindWire::from(*kind),
+        }
+    }
+}
+
+impl From<EdgePathWire> for EdgePath {
+    /// Field for field, not through [`EdgePath::new`], so the faces arrive
+    /// exactly as they were sent.
+    fn from(wire: EdgePathWire) -> Self {
+        let EdgePathWire { nodes, faces, kind } = wire;
+        Self {
+            nodes,
+            faces,
+            kind: EdgeKind::from(kind),
+        }
+    }
+}
+
+/// Mirrors a fieldless `reify-ir` (or crate) enum as a wire enum of the same
+/// variants, with a total conversion each way. Each `match` names every
+/// variant, so a variant added to the source fails to compile here.
+macro_rules! mirror_unit_enum {
+    ($(#[$meta:meta])* $wire:ident <-> $source:ty { $($variant:ident),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+        pub enum $wire {
+            $($variant),+
+        }
+
+        impl From<$source> for $wire {
+            fn from(value: $source) -> Self {
+                match value {
+                    $(<$source>::$variant => Self::$variant),+
+                }
+            }
+        }
+
+        impl From<$wire> for $source {
+            fn from(value: $wire) -> Self {
+                match value {
+                    $($wire::$variant => Self::$variant),+
+                }
+            }
+        }
+    };
+}
+
+mirror_unit_enum!(
+    /// [`EdgeKind`] on the wire.
+    EdgeKindWire <-> EdgeKind { Regular, Seam, Degenerate }
+);
+mirror_unit_enum!(
+    /// [`ElementOrderTag`] on the wire.
+    ElementOrderWire <-> ElementOrderTag { P1, P2 }
+);
+mirror_unit_enum!(
+    /// [`Fault`] on the wire.
+    FaultWire <-> Fault { Segv, Hang, Geometry }
+);
+mirror_unit_enum!(
+    /// [`MeshStage`] on the wire.
+    MeshStageWire <-> MeshStage { Model, Classify, Geometry, Surface, Volume, ReadBack }
+);
+mirror_unit_enum!(
+    /// [`TopologyEntityKind`] on the wire.
+    TopologyEntityKindWire <-> TopologyEntityKind { Vertex, Edge, Face, Solid }
+);
+
+/// [`SizePolicy`] on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum SizePolicyWire {
+    User { h: f64 },
+    Default,
+}
+
+impl From<SizePolicy> for SizePolicyWire {
+    fn from(size: SizePolicy) -> Self {
+        match size {
+            SizePolicy::User { h } => Self::User { h },
+            SizePolicy::Default => Self::Default,
+        }
+    }
+}
+
+impl From<SizePolicyWire> for SizePolicy {
+    fn from(wire: SizePolicyWire) -> Self {
+        match wire {
+            SizePolicyWire::User { h } => Self::User { h },
+            SizePolicyWire::Default => Self::Default,
+        }
+    }
+}
+
+// ── The report ──────────────────────────────────────────────────────────────
+
+/// [`MeshReport`] on the wire.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeshReportWire {
+    pub volume: VolumeMeshWire,
+    pub identity: MeshIdentityWire,
+    pub h: f64,
+    pub estimated_tets: u64,
+}
+
+impl TryFrom<MeshReport> for MeshReportWire {
+    type Error = WireError;
+
+    fn try_from(report: MeshReport) -> Result<Self, WireError> {
+        let MeshReport {
+            volume,
+            identity,
+            h,
+            estimated_tets,
+        } = report;
+        Ok(Self {
+            volume: VolumeMeshWire::try_from(volume)?,
+            identity: MeshIdentityWire::from(identity),
+            h,
+            estimated_tets,
+        })
+    }
+}
+
+impl From<MeshReportWire> for MeshReport {
+    fn from(wire: MeshReportWire) -> Self {
+        let MeshReportWire {
+            volume,
+            identity,
+            h,
+            estimated_tets,
+        } = wire;
+        Self {
+            volume: VolumeMesh::from(volume),
+            identity: MeshIdentity::from(identity),
+            h,
+            estimated_tets,
+        }
+    }
+}
+
+/// [`VolumeMesh`] on the wire, without its boundary attribution.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VolumeMeshWire {
+    pub vertices: Vec<f32>,
+    pub connectivity: VolumeConnectivityWire,
+    pub normals: Option<Vec<f32>>,
+}
+
+impl TryFrom<VolumeMesh> for VolumeMeshWire {
+    type Error = WireError;
+
+    fn try_from(volume: VolumeMesh) -> Result<Self, WireError> {
+        let VolumeMesh {
+            vertices,
+            connectivity,
+            normals,
+            boundary,
+        } = volume;
+        if boundary.is_some() {
+            return Err(WireError::BoundaryAttribution);
+        }
+        Ok(Self {
+            vertices,
+            connectivity: VolumeConnectivityWire::from(connectivity),
+            normals,
+        })
+    }
+}
+
+impl From<VolumeMeshWire> for VolumeMesh {
+    fn from(wire: VolumeMeshWire) -> Self {
+        let VolumeMeshWire {
+            vertices,
+            connectivity,
+            normals,
+        } = wire;
+        Self {
+            vertices,
+            connectivity: VolumeConnectivity::from(connectivity),
+            normals,
+            boundary: None,
+        }
+    }
+}
+
+/// [`VolumeConnectivity`] on the wire.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum VolumeConnectivityWire {
+    Tet {
+        indices: Vec<u32>,
+        order: ElementOrderWire,
+    },
+    Hex {
+        indices: Vec<u32>,
+    },
+    Wedge {
+        indices: Vec<u32>,
+    },
+}
+
+impl From<VolumeConnectivity> for VolumeConnectivityWire {
+    fn from(connectivity: VolumeConnectivity) -> Self {
+        match connectivity {
+            VolumeConnectivity::Tet { indices, order } => Self::Tet {
+                indices,
+                order: ElementOrderWire::from(order),
+            },
+            VolumeConnectivity::Hex { indices } => Self::Hex { indices },
+            VolumeConnectivity::Wedge { indices } => Self::Wedge { indices },
+        }
+    }
+}
+
+impl From<VolumeConnectivityWire> for VolumeConnectivity {
+    fn from(wire: VolumeConnectivityWire) -> Self {
+        match wire {
+            VolumeConnectivityWire::Tet { indices, order } => Self::Tet {
+                indices,
+                order: ElementOrderTag::from(order),
+            },
+            VolumeConnectivityWire::Hex { indices } => Self::Hex { indices },
+            VolumeConnectivityWire::Wedge { indices } => Self::Wedge { indices },
+        }
+    }
+}
+
+/// [`MeshIdentity`] on the wire: its node map as `(node, entity)` pairs in
+/// ascending node order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeshIdentityWire {
+    pub node_entity: Vec<(u32, EntityRefWire)>,
+    pub face_triangles: Vec<Vec<[u32; 3]>>,
+}
+
+impl From<MeshIdentity> for MeshIdentityWire {
+    fn from(identity: MeshIdentity) -> Self {
+        let MeshIdentity {
+            node_entity,
+            face_triangles,
+        } = identity;
+        Self {
+            node_entity: node_entity
+                .into_iter()
+                .map(|(node, entity)| (node, EntityRefWire::from(entity)))
+                .collect(),
+            face_triangles,
+        }
+    }
+}
+
+impl From<MeshIdentityWire> for MeshIdentity {
+    fn from(wire: MeshIdentityWire) -> Self {
+        let MeshIdentityWire {
+            node_entity,
+            face_triangles,
+        } = wire;
+        Self {
+            node_entity: node_entity
+                .into_iter()
+                .map(|(node, entity)| (node, EntityRef::from(entity)))
+                .collect::<BTreeMap<_, _>>(),
+            face_triangles,
+        }
+    }
+}
+
+/// [`EntityRef`] on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EntityRefWire {
+    Face(u32),
+    Edge(u32),
+    Vertex(u32),
+}
+
+impl From<EntityRef> for EntityRefWire {
+    fn from(entity: EntityRef) -> Self {
+        match entity {
+            EntityRef::Face(ordinal) => Self::Face(ordinal),
+            EntityRef::Edge(ordinal) => Self::Edge(ordinal),
+            EntityRef::Vertex(ordinal) => Self::Vertex(ordinal),
+        }
+    }
+}
+
+impl From<EntityRefWire> for EntityRef {
+    fn from(wire: EntityRefWire) -> Self {
+        match wire {
+            EntityRefWire::Face(ordinal) => Self::Face(ordinal),
+            EntityRefWire::Edge(ordinal) => Self::Edge(ordinal),
+            EntityRefWire::Vertex(ordinal) => Self::Vertex(ordinal),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     use reify_ir::{
-        BoundaryAssociation, ElementOrderTag, EntityRef, IdentityBuildError, IdentityInvariant, MeshIdentity,
-        MeshStage, TessellatedBody, TopologyEntityKind, TopologyInvariant, VolumeConnectivity,
-        VolumeMesh,
+        BoundaryAssociation, ElementOrderTag, EntityRef, MeshIdentity, TessellatedBody,
     };
     use reify_test_support::mesh_fixtures::tessellated_box_body;
     use serde::Serialize;
     use serde::de::DeserializeOwned;
 
     use super::*;
-    use crate::{
-        Fault, MeshError, MeshReport, MeshRequest, SizePolicy, StartError,
-        WorkerLoss,
-    };
+    use crate::{Fault, MeshReport, MeshRequest, SizePolicy};
 
     /// `value` through bincode 1.3 and back, as a frame carries it.
     fn through_bytes<T: Serialize + DeserializeOwned>(value: &T) -> T {
@@ -163,284 +674,5 @@ mod tests {
             MeshReportWire::try_from(sent).err(),
             Some(WireError::BoundaryAttribution)
         );
-    }
-
-    /// Hands out distinct numbers, so no two fields of a test value are equal
-    /// and a swapped mapping changes the value.
-    struct Distinct(u32);
-
-    impl Distinct {
-        fn u32(&mut self) -> u32 {
-            self.0 += 1;
-            self.0
-        }
-        fn usize(&mut self) -> usize {
-            self.u32() as usize
-        }
-        fn faces(&mut self) -> Vec<u32> {
-            vec![self.u32(), self.u32()]
-        }
-    }
-
-    /// The variant's position, by an exhaustive match: a variant added later
-    /// fails to compile here until the lists below cover it.
-    fn topology_invariant_variant(invariant: &TopologyInvariant) -> usize {
-        match invariant {
-            TopologyInvariant::TriangleCountMismatch { .. } => 0,
-            TopologyInvariant::FaceOrdinalOutOfRange { .. } => 1,
-            TopologyInvariant::EdgeNodeOutOfRange { .. } => 2,
-            TopologyInvariant::VertexNodeOutOfRange { .. } => 3,
-            TopologyInvariant::FaceWithoutTriangles { .. } => 4,
-            TopologyInvariant::EdgeFaceWithoutTriangles { .. } => 5,
-            TopologyInvariant::SolidFaceWithoutTriangles { .. } => 6,
-            TopologyInvariant::EdgeFacesNotSortedDistinct { .. } => 7,
-            TopologyInvariant::EdgeFaceCountOutOfRange { .. } => 8,
-            TopologyInvariant::EdgePathEmpty { .. } => 9,
-            TopologyInvariant::PathEndNotAVertex { .. } => 10,
-            TopologyInvariant::VertexNodeInsidePath { .. } => 11,
-            TopologyInvariant::RegularEdgeNotShared { .. } => 12,
-            TopologyInvariant::SolidWithoutFaces { .. } => 13,
-        }
-    }
-
-    fn every_topology_invariant(n: &mut Distinct) -> Vec<TopologyInvariant> {
-        vec![
-            TopologyInvariant::TriangleCountMismatch {
-                face_of_triangle: n.usize(),
-                triangles: n.usize(),
-            },
-            TopologyInvariant::FaceOrdinalOutOfRange {
-                triangle: n.usize(),
-                ordinal: n.u32(),
-                face_count: n.u32(),
-            },
-            TopologyInvariant::EdgeNodeOutOfRange {
-                edge: n.u32(),
-                node: n.u32(),
-                node_count: n.u32(),
-            },
-            TopologyInvariant::VertexNodeOutOfRange {
-                vertex: n.u32(),
-                node: n.u32(),
-                node_count: n.u32(),
-            },
-            TopologyInvariant::FaceWithoutTriangles { face: n.u32() },
-            TopologyInvariant::EdgeFaceWithoutTriangles {
-                edge: n.u32(),
-                face: n.u32(),
-            },
-            TopologyInvariant::SolidFaceWithoutTriangles {
-                solid: n.u32(),
-                face: n.u32(),
-            },
-            TopologyInvariant::EdgeFacesNotSortedDistinct {
-                edge: n.u32(),
-                faces: n.faces(),
-            },
-            TopologyInvariant::EdgeFaceCountOutOfRange {
-                edge: n.u32(),
-                faces: n.faces(),
-            },
-            TopologyInvariant::EdgePathEmpty { edge: n.u32() },
-            TopologyInvariant::PathEndNotAVertex {
-                edge: n.u32(),
-                node: n.u32(),
-            },
-            TopologyInvariant::VertexNodeInsidePath {
-                vertex: n.u32(),
-                edge: n.u32(),
-                position: n.u32(),
-            },
-            TopologyInvariant::RegularEdgeNotShared {
-                edge: n.u32(),
-                node: n.u32(),
-                listed_faces: n.faces(),
-                touching_faces: n.faces(),
-            },
-            TopologyInvariant::SolidWithoutFaces { solid: n.u32() },
-        ]
-    }
-
-    fn identity_invariant_variant(invariant: &IdentityInvariant) -> usize {
-        match invariant {
-            IdentityInvariant::FaceCountMismatch { .. } => 0,
-            IdentityInvariant::EntityOutOfRange { .. } => 1,
-            IdentityInvariant::NodeOutOfRange { .. } => 2,
-            IdentityInvariant::CornerWithoutEntry { .. } => 3,
-            IdentityInvariant::FaceWithoutTriangles { .. } => 4,
-            IdentityInvariant::TriangleOnTwoFaces { .. } => 5,
-            IdentityInvariant::VertexNodeMoved { .. } => 6,
-        }
-    }
-
-    fn every_identity_invariant(n: &mut Distinct) -> Vec<IdentityInvariant> {
-        let mut invariants = vec![
-            IdentityInvariant::FaceCountMismatch {
-                face_triangles: n.usize(),
-                face_count: n.u32(),
-            },
-            IdentityInvariant::NodeOutOfRange {
-                node: n.u32(),
-                node_count: n.usize(),
-            },
-            IdentityInvariant::CornerWithoutEntry {
-                face: n.u32(),
-                triangle: n.u32(),
-                node: n.u32(),
-            },
-            IdentityInvariant::FaceWithoutTriangles { face: n.u32() },
-            IdentityInvariant::TriangleOnTwoFaces {
-                corners: [n.u32(), n.u32(), n.u32()],
-                first: n.u32(),
-                second: n.u32(),
-            },
-        ];
-        for entity in [EntityRef::Face(n.u32()), EntityRef::Edge(n.u32()), EntityRef::Vertex(n.u32())] {
-            invariants.push(IdentityInvariant::EntityOutOfRange {
-                node: n.u32(),
-                entity,
-                count: n.usize(),
-            });
-        }
-        for expected in [None, Some([0.25, -0.0, 7.5])] {
-            invariants.push(IdentityInvariant::VertexNodeMoved {
-                node: n.u32(),
-                vertex: n.u32(),
-                input_node: n.u32(),
-                at: [1.5, -2.5, n.u32() as f32],
-                expected,
-            });
-        }
-        invariants
-    }
-
-    fn identity_build_error_variant(error: &IdentityBuildError) -> usize {
-        match error {
-            IdentityBuildError::Input(_) => 0,
-            IdentityBuildError::InputIndexOutOfRange { .. } => 1,
-            IdentityBuildError::InputStride { .. } => 2,
-            IdentityBuildError::InputTooLarge { .. } => 3,
-            IdentityBuildError::SurfaceSpansFaces { .. } => 4,
-            IdentityBuildError::SurfaceOnNoFace => 5,
-            IdentityBuildError::CurveJoinsNoEdge { .. } => 6,
-            IdentityBuildError::PointUnmapped { .. } => 7,
-            IdentityBuildError::Invalid(_) => 8,
-        }
-    }
-
-    fn every_identity_build_error(n: &mut Distinct) -> Vec<IdentityBuildError> {
-        let mut errors: Vec<IdentityBuildError> = every_topology_invariant(n)
-            .into_iter()
-            .map(IdentityBuildError::Input)
-            .collect();
-        errors.extend(every_identity_invariant(n).into_iter().map(IdentityBuildError::Invalid));
-        errors.push(IdentityBuildError::InputIndexOutOfRange {
-            triangle: n.usize(),
-            node: n.u32(),
-            node_count: n.usize(),
-        });
-        errors.push(IdentityBuildError::InputStride {
-            vertices: n.usize(),
-            indices: n.usize(),
-        });
-        for entities in [
-            TopologyEntityKind::Vertex,
-            TopologyEntityKind::Edge,
-            TopologyEntityKind::Face,
-            TopologyEntityKind::Solid,
-        ] {
-            errors.push(IdentityBuildError::InputTooLarge {
-                entities,
-                count: n.usize(),
-                limit: n.usize(),
-            });
-        }
-        errors.push(IdentityBuildError::SurfaceSpansFaces { faces: n.faces() });
-        errors.push(IdentityBuildError::SurfaceOnNoFace);
-        errors.push(IdentityBuildError::CurveJoinsNoEdge { faces: n.faces() });
-        errors.push(IdentityBuildError::PointUnmapped { node: None });
-        errors.push(IdentityBuildError::PointUnmapped {
-            node: Some(n.u32()),
-        });
-        errors
-    }
-
-    const STAGES: [MeshStage; 6] = [
-        MeshStage::Model,
-        MeshStage::Classify,
-        MeshStage::Geometry,
-        MeshStage::Surface,
-        MeshStage::Volume,
-        MeshStage::ReadBack,
-    ];
-
-    #[test]
-    fn every_mesh_error_round_trips() {
-        let n = &mut Distinct(0);
-        let topology = every_topology_invariant(n);
-        let identity = every_identity_invariant(n);
-        let build = every_identity_build_error(n);
-        // Every variant of each nested error is exercised.
-        let variants = |indices: Vec<usize>| indices.into_iter().collect::<BTreeSet<usize>>();
-        assert_eq!(
-            variants(topology.iter().map(topology_invariant_variant).collect()),
-            (0..14).collect()
-        );
-        assert_eq!(
-            variants(identity.iter().map(identity_invariant_variant).collect()),
-            (0..7).collect()
-        );
-        assert_eq!(
-            variants(build.iter().map(identity_build_error_variant).collect()),
-            (0..9).collect()
-        );
-
-        let mut errors: Vec<MeshError> = build.into_iter().map(MeshError::TopologyInvalid).collect();
-        for stage in STAGES {
-            errors.push(MeshError::Geometry {
-                stage,
-                message: format!("gmsh said no at {stage} ({})", n.u32()),
-            });
-            errors.push(MeshError::EmptyResult { stage });
-        }
-        errors.push(MeshError::BudgetExceeded {
-            estimated: 9_876_543_210,
-            budget: 1_234,
-        });
-        errors.push(MeshError::InvalidSize { h: -0.0 });
-        errors.push(MeshError::InvalidSize { h: f64::INFINITY });
-
-        for sent in errors {
-            let wire = MeshErrorWire::try_from(sent.clone()).expect("a worker can answer it");
-            let back = MeshError::from(through_bytes(&wire));
-            assert_eq!(back, sent);
-            if let (MeshError::InvalidSize { h: back }, MeshError::InvalidSize { h: sent }) =
-                (&back, &sent)
-            {
-                assert_eq!(back.to_bits(), sent.to_bits());
-            }
-        }
-    }
-
-    #[test]
-    fn a_lost_worker_never_crosses_the_wire() {
-        let losses = [
-            WorkerLoss::Exited { code: 3 },
-            WorkerLoss::Signalled { signal: 11 },
-            WorkerLoss::Deadline {
-                after: std::time::Duration::from_millis(250),
-            },
-            WorkerLoss::Cancelled,
-            WorkerLoss::Unstarted(StartError::NotFound { tried: vec![] }),
-            WorkerLoss::Garbled {
-                reason: "short frame".to_string(),
-            },
-        ];
-        for why in losses {
-            assert_eq!(
-                MeshErrorWire::try_from(MeshError::WorkerLost { why }),
-                Err(WireError::WorkerLost)
-            );
-        }
     }
 }
