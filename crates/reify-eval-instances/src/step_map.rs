@@ -34,7 +34,14 @@
 //! `/solves`, is a fixed child; an unknown with no name of its own,
 //! `/auto[site]`, a cell of the instance that wrote it, is in space `auto`,
 //! keyed by its site's rule-F text, which reify-core prints and parses back
-//! ([`auto`], [`auto_site`]). The test solver's candidates,
+//! ([`auto`], [`auto_site`]). Below `/solves`, a decision node sits at
+//! its unknown's own step; a group's solve and report node sit in spaces of
+//! their own, `solve-member` and `report-member` where the group's first
+//! unknown is a member, `solve-auto` and `report-auto` where it is at an
+//! `/auto` site, keyed by that first unknown's own key, so groups never
+//! share a step and a group keeps its steps when another group appears
+//! ([`group_solve`], [`group_report`]); no typed step names them, so a
+//! host cannot ask for one. The test solver's candidates,
 //! `/test-candidates`, a child its body declares, is a fixed child no
 //! typed step names. Whether a member is constrained, `/constrained[name]`,
 //! is in space `constrained`, keyed by the member's name, apart from the
@@ -89,6 +96,10 @@ const PURPOSE: Space = Space::Named("purpose");
 const AT: Space = Space::Named("at");
 const CONNECT: Space = Space::Named("connect");
 const BRACES_CONNECT: Space = Space::Named("braces-connect");
+const SOLVE_MEMBER: Space = Space::Named("solve-member");
+const REPORT_MEMBER: Space = Space::Named("report-member");
+const SOLVE_AUTO: Space = Space::Named("solve-auto");
+const REPORT_AUTO: Space = Space::Named("report-auto");
 const TERM: Space = Space::Named("term");
 
 /// The fixed child holding the definition table, by the word a typed path
@@ -238,6 +249,30 @@ fn links(chain: &CallChain) -> impl Iterator<Item = Link> + '_ {
 /// decision below.
 pub(crate) fn solves() -> Step {
     Step::new(FIXED, StepKey::Name(SOLVES_WORD.into()))
+}
+
+/// The solve of the group whose first unknown is at `first` below its
+/// instance, below the instance's `solves`, keyed by `first`'s own key.
+/// Panics on a step no unknown is at.
+pub(crate) fn group_solve(first: &Step) -> Step {
+    below_solves(first, SOLVE_MEMBER, SOLVE_AUTO)
+}
+
+/// The report node of the group whose first unknown is at `first`, as
+/// [`group_solve`] keys its solve.
+pub(crate) fn group_report(first: &Step) -> Step {
+    below_solves(first, REPORT_MEMBER, REPORT_AUTO)
+}
+
+/// `first`'s key in `of_member` where it is a member, in `of_auto` where
+/// it is an unknown with no name of its own.
+fn below_solves(first: &Step, of_member: Space, of_auto: Space) -> Step {
+    let space = match first.space() {
+        MEMBER => of_member,
+        AUTO => of_auto,
+        _ => panic!("an unknown is at a member or an `/auto` site, not {first:?}"),
+    };
+    Step::new(space, first.key().clone())
 }
 
 /// The measure of a constraint, a child of its node.

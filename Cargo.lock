@@ -4908,6 +4908,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "reify-meshing"
+version = "0.1.0"
+dependencies = [
+ "reify-ir",
+ "workspace-feature-union",
+]
+
+[[package]]
 name = "reify-runtime"
 version = "0.1.0"
 dependencies = [

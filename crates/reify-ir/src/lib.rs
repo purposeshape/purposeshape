@@ -79,6 +79,9 @@ pub use boundary_attachment::{BoundaryAssociation, NodeAttachment};
 pub use geometry::boundary_topology::{
     BoundaryTopology, EdgeKind, EdgePath, TessellatedBody, TopologyBuildError, TopologyInvariant,
 };
+pub use geometry::mesh_identity::{
+    EntityRef, IdentityBuildError, IdentityInvariant, MeshIdentity, TopologyEntityKind,
+};
 pub use constraint::{
     AutoParam, ComputeDispatch, ComputeDispatchFailure, ComputeDispatchOutcome,
     ConstraintChecker, ConstraintDiagnostics, ConstraintDomain,
@@ -110,7 +113,7 @@ pub use geometry::{
     FeatureId, GeometryError, GeometryHandle, GeometryHandleId,
     GeometryKernel, GeometryOp, GeometryQuery, HistoryRecord, KernelAttributeHook, KernelFault,
     KernelAttributeOutcome, KernelHandle, KernelId, KernelRegistration, LocalFeatureOpHistoryRecords,
-    LoftOpHistoryRecords, Mesh, ModEntry, Operation, ThreeMfOptions, ThreeMfWarning, write_3mf, write_stl_ascii, write_stl_binary,
+    LoftOpHistoryRecords, Mesh, MeshStage, ModEntry, Operation, ThreeMfOptions, ThreeMfWarning, write_3mf, write_stl_ascii, write_stl_binary,
     require_triangles_for_export,
     QueryCapability, QueryError, ReprKind, ResultFaceDescriptor, Role, StepSchema, SweepOpHistoryRecords, TessError,
     TopologyAttribute, TopologyAttributeTable, VolumeConnectivity, VolumeMesh, VoxelResolution, debug_assert_query_many_invariant,

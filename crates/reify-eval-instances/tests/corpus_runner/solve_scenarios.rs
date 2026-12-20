@@ -75,8 +75,9 @@ fn scenario_s7() {
 /// of the instance that wrote it, at `/auto[site]`, blocked with no solve
 /// supplied; the parameter it is written for reads it there and is blocked
 /// too. The summary counts each failure once, where it is: the three
-/// unknowns at `Asm`, and in each Beam its `len`, its constraint and the
-/// verdict on its arguments, which read `len`.
+/// unknowns at `Asm` and `Asm/solves`, which it reads since `Asm` writes an
+/// unknown (PRD solve-on-the-core 5.4), and in each Beam its `len`, its
+/// constraint and the verdict on its arguments, which read `len`.
 #[test]
 fn scenario_s7_unnamed() {
     const SOURCE: &str = "structure def Beam { param len : Length = 50mm   constraint len <= \
@@ -103,10 +104,11 @@ fn scenario_s7_unnamed() {
         let answers = answers(SOURCE, "Asm", &MemberKinds::built(), None, asked);
         assert_eq!(
             summary_totals(answers.last().expect("the summary is asked")),
+            // 12, and `Asm/solves` since PRD solve-on-the-core 5.4.
             Totals {
                 violated: 0,
                 undetermined: 0,
-                failed: 12,
+                failed: 13,
             },
             "asked {asked:?}"
         );

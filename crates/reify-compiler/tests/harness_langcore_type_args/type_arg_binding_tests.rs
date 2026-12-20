@@ -288,6 +288,130 @@ fn parametric_alias_body_arity_is_reported_when_the_inner_body_resolves_whole() 
     assert_eq!(cell_type(&module, "S", "w"), &Type::Error);
 }
 
+// (d''') A parametric alias whose body names no parameter is still instantiated
+// at its use, so the binder decides its count: the body the alias DFS resolved
+// whole is never the answer for a wrong count or a bare use.
+const PHANTOM_PARAMETRIC_ALIAS: &str = "type P<T> = List<Length>\n";
+
+#[test]
+fn phantom_parametric_alias_given_too_many_args_is_an_arity_error() {
+    let source = format!("{PHANTOM_PARAMETRIC_ALIAS}structure def S {{ param a : P<Int, Int> }}\n");
+    let module = compile_source(&source);
+    assert_sole_arity_error(
+        &module,
+        "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 2",
+    );
+    assert_eq!(cell_type(&module, "S", "a"), &Type::Error);
+}
+
+#[test]
+fn phantom_parametric_alias_nested_in_a_builtin_is_an_arity_error() {
+    let source =
+        format!("{PHANTOM_PARAMETRIC_ALIAS}structure def S {{ param a : Option<P<Int, Int>> }}\n");
+    let module = compile_source(&source);
+    assert_sole_arity_error(
+        &module,
+        "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 2",
+    );
+    let cell = cell_type(&module, "S", "a");
+    assert!(
+        cell.any_descendant(&|t| matches!(t, Type::Error)),
+        "the cell must be poisoned: {cell:?}"
+    );
+}
+
+#[test]
+fn bare_phantom_parametric_alias_is_an_arity_error() {
+    let source = format!("{PHANTOM_PARAMETRIC_ALIAS}structure def S {{ param a : P }}\n");
+    let module = compile_source(&source);
+    assert_sole_arity_error(
+        &module,
+        "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 0",
+    );
+    assert_eq!(cell_type(&module, "S", "a"), &Type::Error);
+}
+
+// Hiding the alias from the simple-name step hides ONLY the alias: a type
+// parameter or a structure that shares the parametric alias's name still wins
+// there, so the bare name is never handed to the alias arm as a 0-argument use.
+#[test]
+fn type_param_named_like_a_phantom_parametric_alias_still_resolves_as_the_param() {
+    let source = format!("{PHANTOM_PARAMETRIC_ALIAS}structure def D<P> {{ param a : P }}\n");
+    let module = compile_source(&source);
+    let errs = errors(&module);
+    assert!(errs.is_empty(), "{:?}", messages(&errs));
+    assert_eq!(cell_type(&module, "D", "a"), &Type::TypeParam("P".into()));
+}
+
+#[test]
+fn structure_named_like_a_phantom_parametric_alias_still_resolves_as_the_structure() {
+    let source = format!(
+        "{PHANTOM_PARAMETRIC_ALIAS}structure def P {{}}\nstructure def S {{ param a : P }}\n"
+    );
+    let module = compile_source(&source);
+    let errs = errors(&module);
+    assert!(errs.is_empty(), "{:?}", messages(&errs));
+    assert_eq!(cell_type(&module, "S", "a"), &sref("P"));
+}
+
+// A bare phantom parametric alias inside a NON-parametric alias body is the
+// coded 0-argument error at that definition, not a silently stored
+// `Option<List<Length>>`.
+#[test]
+fn bare_phantom_parametric_alias_in_a_non_parametric_alias_body_is_an_arity_error() {
+    let source = format!("{PHANTOM_PARAMETRIC_ALIAS}type W = Option<P>\n");
+    let module = compile_source(&source);
+    assert_sole_arity_error(
+        &module,
+        "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 0",
+    );
+}
+
+// A wrong-count phantom parametric alias nested in a builtin inside a
+// PARAMETRIC alias body reports the coded error, never `unresolved type`, and
+// reports exactly what the same body does when `P` names its parameter.
+#[test]
+fn phantom_parametric_alias_nested_in_a_parametric_alias_body_matches_its_control() {
+    let arity_messages = |p_body: &str| -> Vec<String> {
+        let source = format!(
+            "type P<T> = {p_body}\n\
+             type W<U> = Option<P<Int, Int>>\n\
+             structure def S {{ param w : W<Real> }}\n"
+        );
+        let module = compile_source(&source);
+        assert!(
+            !module
+                .diagnostics
+                .iter()
+                .any(|d| d.code == Some(DiagnosticCode::UnresolvedType)),
+            "`P` = `{p_body}`: an arity error must not cascade into `unresolved type`: {:?}",
+            module
+                .diagnostics
+                .iter()
+                .map(|d| &d.message)
+                .collect::<Vec<_>>()
+        );
+        let errs = errors(&module);
+        assert!(
+            !errs.is_empty(),
+            "`P` = `{p_body}`: the wrong count must be reported"
+        );
+        for err in &errs {
+            assert_eq!(
+                err.code,
+                Some(DiagnosticCode::TypeArgArity),
+                "`P` = `{p_body}`"
+            );
+            assert_eq!(
+                err.message, "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 2",
+                "`P` = `{p_body}`"
+            );
+        }
+        messages(&errs)
+    };
+    assert_eq!(arity_messages("List<Length>"), arity_messages("List<T>"));
+}
+
 // ─── Builtin, type-parameter, bare-alias and trait arity (#7337, R9, D4, D5) ──
 
 const NONGENERIC_BUILTIN_ARGS: &str =
@@ -381,6 +505,61 @@ fn parametric_alias_with_a_parameter_free_body_is_not_a_builtin() {
         cell_type(&module, "S", "g"),
         &Type::List(Box::new(Type::length()))
     );
+}
+
+// An unknown name given type arguments is not an arity error; the caller
+// reports it unresolved, from an annotation, an alias body and a fn signature.
+#[test]
+fn unknown_name_given_args_is_unresolved_not_an_arity_error() {
+    // (source, message, whether the value cell `S.x` is poisoned)
+    let cases: [(&str, &str, bool); 3] = [
+        (
+            "structure def S { param x : Nope<Int> }\n",
+            "unresolved type: Nope<Int>",
+            true,
+        ),
+        (
+            "type W<T> = Nope<T>\nstructure def S { param x : W<Int> }\n",
+            "unresolved type: W<Int>",
+            true,
+        ),
+        (
+            "fn f(h: Nope<Int>) -> Real = 1.0\n",
+            "unresolved type: Nope<Int>",
+            false,
+        ),
+    ];
+    for (source, message, poisons_cell) in cases {
+        let module = compile_source(source);
+        let errs = errors(&module);
+        assert_eq!(
+            errs.len(),
+            1,
+            "`{source}`: expected exactly one error, got {:?}",
+            messages(&errs)
+        );
+        assert_eq!(
+            errs[0].code,
+            Some(DiagnosticCode::UnresolvedType),
+            "`{source}`"
+        );
+        assert_eq!(errs[0].message, message, "`{source}`");
+        assert!(
+            !module
+                .diagnostics
+                .iter()
+                .any(|d| d.code == Some(DiagnosticCode::TypeArgArity)),
+            "`{source}`: an unknown name is not an arity error: {:?}",
+            module
+                .diagnostics
+                .iter()
+                .map(|d| &d.message)
+                .collect::<Vec<_>>()
+        );
+        if poisons_cell {
+            assert_eq!(cell_type(&module, "S", "x"), &Type::Error, "`{source}`");
+        }
+    }
 }
 
 // (e) D5: a parameterized builtin given the wrong count.

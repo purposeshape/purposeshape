@@ -2,10 +2,12 @@
 //! #11838): a constraint's measure implies the state its verdict has.
 //!
 //! Over every entry a whole-corpus scenario compiles
-//! (scenario_corpus.rs), on the host and inputs the entry's own evaluation
-//! uses (solving.rs, with the entry's candidates), every constraint each
-//! declared root's `problem` lists, recursively through each single sub,
-//! and each element constraint of a forall block that answers, is asked
+//! (scenario_corpus.rs), on the test solver with the entry's candidates
+//! (solving.rs), the one solver that gives every entry's unknowns values
+//! before leaf ε₂ (#11840), since the solve crate decides none, every
+//! constraint each declared root's `problem` lists, recursively through
+//! each single sub, and each element constraint of a forall block that
+//! answers, is asked
 //! its verdict and its measure (`Host::measure`). Where the verdict has a
 //! state, the measure's implied state, the Kleene fold of the language's
 //! comparison table over the connectives as written, is that state; where
@@ -40,7 +42,7 @@ use crate::corpus_tree::LoadedEntry;
 use crate::declared_roots::declared_roots;
 use crate::evaluate_step::{path_rows, settings};
 use crate::scenario_corpus::scenario_corpus;
-use crate::solving::{entry_candidates, load, solving_host_and_kinds};
+use crate::solving::{Solver, entry_candidates, load};
 
 /// How deep a chain of single subs, or of `let`s looked through, is
 /// followed: deeper than any corpus entry writes.
@@ -100,7 +102,7 @@ fn entry_met(entry: &LoadedEntry, met: &mut Met) {
         return;
     };
     let definitions = output.definitions;
-    let Ok(candidates) = entry_candidates(entry) else {
+    let Ok(candidates) = entry_candidates(entry, Solver::TestSolver) else {
         return;
     };
     let (rows, _) = path_rows(entry);
@@ -109,7 +111,7 @@ fn entry_met(entry: &LoadedEntry, met: &mut Met) {
     if roots.is_empty() {
         roots = default_roots(&definitions);
     }
-    let (mut host, kinds) = solving_host_and_kinds();
+    let (mut host, kinds) = Solver::TestSolver.host_and_kinds();
     let loaded = load(
         &mut host,
         &definitions,

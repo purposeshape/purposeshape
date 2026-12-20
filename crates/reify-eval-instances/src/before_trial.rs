@@ -108,7 +108,7 @@ impl OwnProblem {
     /// What its unknowns and inputs can affect (PRD 5.3): the constraints
     /// that count for each, the terms of its objectives and what reads each
     /// directly, and what its written arguments read.
-    // G-allow: the planning node groups by it (#11839), the walk under a trial and acceptance read it (ε₁ #11838, ε₂ #11840), a part's formulas (κ₁ #11846), the default (η #11843), the reports on an objective (ψ₅ #12089)
+    // G-allow: the planning node of reify-eval-solve reads its groups from it, acceptance reads it (ε₂ #11840), a part's formulas (κ₁ #11846), the default (η #11843), the reports on an objective (ψ₅ #12089)
     pub fn relation(&self) -> &ProblemRelation {
         &self.0.relation
     }
@@ -150,7 +150,7 @@ impl<'p> OwnUnknown<'p> {
 
     /// What it can affect: the constraints that count for it, own and one
     /// level below, and each instance below it reaches.
-    // G-allow: a solve judges a trial by the constraints that count (ε₂ #11840), and the planning node groups by them (#11839)
+    // G-allow: a solve judges a trial by the constraints that count (ε₂ #11840)
     pub fn reach(&self) -> &'p Reach {
         self.relation
             .of_unknown(&self.unknown.name())

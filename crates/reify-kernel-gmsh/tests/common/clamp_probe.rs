@@ -19,7 +19,7 @@
 //! probe outline or a defaults pair corrected in one copy and not the other
 //! leaves one of the two guards measuring something weaker than it claims
 //! instead of failing. That is the same argument the production side uses for
-//! sharing `mesh_size_scope::MeshSizeScope` between its consumers.
+//! sharing `option_scope::OptionScope` between its consumers.
 //!
 //! Declared by `#[path]` from each binary rather than as a submodule of
 //! `common/mod.rs`, so each binary compiles only the shared helpers it uses;
@@ -36,7 +36,7 @@
 
 use std::sync::Mutex;
 
-use reify_kernel_gmsh::mesh_size_scope::{
+use reify_kernel_gmsh::option_scope::{
     GMSH_MESH_SIZE_MAX_DEFAULT, GMSH_MESH_SIZE_MIN_DEFAULT, GMSH_SIZE_OPTION_DEFAULTS,
 };
 use reify_kernel_gmsh::{ffi, init, mesh_plane_2d};
@@ -249,7 +249,7 @@ pub fn poison_global_mesh_size_clamp(size: f64) {
 /// `ExtendFromBoundary = 0` was overwritten before the probe ever measured it,
 /// so an unfixed build read 162 and passed. Measured: with the pinning in
 /// place, `mesh_size_option_hermeticity.rs`'s both-orders test is green against
-/// a `refine_volume` whose `MeshSizeScope` is commented out.
+/// a `refine_volume` whose `OptionScope` is commented out.
 ///
 /// Removing it makes this probe a detector of a size-option leak by ANY route,
 /// which is what a hermeticity instrument should be. Callers that need a known

@@ -67,7 +67,7 @@ impl ProblemRelation {
     }
 
     /// The group `unknown` is in, where the problem lists it.
-    // G-allow: the planning node declares a solve per group (#11839), and a solve supposes its group's unknowns (ε₂ #11840)
+    // G-allow: the planning node of reify-eval-solve finds a solve's group by it, and a solve supposes its group's unknowns (ε₂ #11840)
     pub fn group_of(&self, unknown: &UnknownName) -> Option<&UnknownGroup> {
         self.groups
             .iter()

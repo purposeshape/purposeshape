@@ -1,4 +1,4 @@
-//! `MeshSizeScope::entered` refuses an uninitialized gmsh library.
+//! `OptionScope::entered` refuses an uninitialized gmsh library.
 //!
 //! Lives in its OWN integration-test binary, and holds exactly one test, for
 //! the reason the test needs: it must run against a process in which
@@ -10,7 +10,7 @@
 //!
 //! # What it is worth
 //!
-//! `MeshSizeScope::entered` is fallible, and its docstring argues that the
+//! `OptionScope::entered` is fallible, and its docstring argues that the
 //! `Result` must be REACHABLE: "a type whose whole claim is that its numbers
 //! are measured cannot carry a failure path nothing can take". Every
 //! production call site initialises first, so without this binary that
@@ -26,7 +26,7 @@
 //! # Measured RED
 //!
 //! Not green on arrival by argument — by measurement. With the read-back
-//! removed from `MeshSizeScope::entered` (`let observed = default;` in place of
+//! removed from `OptionScope::entered` (`let observed = default;` in place of
 //! the `option_get_number` call), leaving the writes and the `Result` intact,
 //! this test FAILS on the `Ok(_)` arm: libgmsh 4.15.2 accepted all five
 //! pre-init writes with `ierr = 0` and the scope reported a table it had not
@@ -37,7 +37,7 @@
 //! that fires.
 
 use reify_kernel_gmsh::init;
-use reify_kernel_gmsh::mesh_size_scope::MeshSizeScope;
+use reify_kernel_gmsh::option_scope::OptionScope;
 
 /// Entering a scope without `init::ensure_initialized()` fails, with a
 /// diagnostic that names the cause.
@@ -48,7 +48,7 @@ use reify_kernel_gmsh::mesh_size_scope::MeshSizeScope;
 /// read-back arm rather than a propagated FFI failure, because a pre-init
 /// `gmshOptionSetNumber` reports success; if this assertion ever fails on the
 /// message rather than on the `Err`, the library's pre-init behaviour has
-/// changed and `MeshSizeScope::entered`'s "Why each write is read back"
+/// changed and `OptionScope::entered`'s "Why each write is read back"
 /// docstring is the thing to re-measure.
 #[test]
 fn entered_refuses_an_uninitialized_gmsh_rather_than_reporting_a_table_it_never_established() {
@@ -56,21 +56,21 @@ fn entered_refuses_an_uninitialized_gmsh_rather_than_reporting_a_table_it_never_
         .lock()
         .expect("GMSH_LOCK poisoned — a prior test panicked while holding it");
 
-    let refused = MeshSizeScope::entered(&guard);
+    let refused = OptionScope::entered(&guard);
 
     let message = match refused {
         Err(e) => format!("{e:?}"),
         Ok(_) => panic!(
-            "MeshSizeScope::entered must not report success against an uninitialized gmsh: \
+            "OptionScope::entered must not report success against an uninitialized gmsh: \
              it writes gmsh's size defaults and reads each one back precisely so a table it \
              failed to establish is reported rather than assumed. A pass here means either \
              the read-back was dropped, or gmsh now initialises itself on first option \
-             write — re-measure `MeshSizeScope::entered`'s \"Why each write is read back\"",
+             write — re-measure `OptionScope::entered`'s \"Why each write is read back\"",
         ),
     };
 
     assert!(
-        message.contains("MeshSizeScope::entered"),
+        message.contains("OptionScope::entered"),
         "the refusal must come from the scope's own read-back rather than from a \
          propagated FFI error: a pre-init gmshOptionSetNumber reports ierr = 0, so an \
          Err from the WRITE would mean the measured basis for reading each value back \

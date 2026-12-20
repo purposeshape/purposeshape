@@ -8,22 +8,24 @@
 //! would couple test ordering to gmsh's process-wide initialisation
 //! semantics (see that file's module doc for the failure modes).
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use reify_ir::{ElementOrderTag, VolumeConnectivity, VolumeMesh};
 use reify_kernel_gmsh::BackgroundSizeField;
 use reify_kernel_gmsh::ffi;
 use reify_kernel_gmsh::init;
-use reify_kernel_gmsh::mesh_size_scope::{GMSH_MESH_SIZE_MAX_DEFAULT, MeshSizeScope};
+use reify_kernel_gmsh::option_scope::{GMSH_MESH_SIZE_MAX_DEFAULT, OptionScope};
 
 /// RAII reset of the process-global gmsh diagnostics state this file's
-/// logger and census tests perturb: `Mesh.ElementOrder`, `General.Terminal`,
+/// logger, census and node-readback tests perturb: `Mesh.ElementOrder`, `General.Terminal`,
 /// and the logger-capture buffer. Mirrors
-/// `reify_kernel_gmsh::mesh_size_scope::MeshSizeScope`'s shape —
+/// `reify_kernel_gmsh::option_scope::OptionScope`'s shape —
 /// [`Self::armed`] borrows the live `GMSH_LOCK` guard so `drop`'s restore
 /// FFI writes land on every exit path (assertion failure or panic included)
 /// while the lock is still held, not just the success path a trailing
 /// statement would cover.
 ///
-/// One guard type serves both tests: restoring `Mesh.ElementOrder` /
+/// One guard type serves every test that arms it: restoring `Mesh.ElementOrder` /
 /// `General.Terminal` to `1.0` when a test never changed them, and calling
 /// `logger_stop()` when a test never started the logger, are each no-ops
 /// this type ignores the result of — matching `drop`'s existing best-effort
@@ -505,6 +507,81 @@ fn gmsh_get_element_types_censuses_p1_then_p2_tets_on_a_meshed_box() {
     ffi::clear().expect("ffi::clear failed (teardown)");
 }
 
+/// `get_nodes_all` returns every node of a meshed model exactly once: the
+/// nodes gmsh classifies on each entity, no fewer and none repeated.
+///
+/// The box is the census test's geo box above, so it has a node on every
+/// dimension: 8 corner points, 12 edge curves, 6 face surfaces, 1 volume. A
+/// read that also returned each entity's boundary nodes would repeat a corner
+/// once per entity whose closure holds it (point, 3 curves, 3 surfaces,
+/// volume: 8 times). Every mesher in this crate builds its vertex buffer from
+/// this read, so each repeat became an orphan duplicate vertex no element
+/// references (#12559).
+///
+/// The union leg reads each entity with [`ffi::get_nodes_at_entity`], which
+/// returns only the nodes classified on that entity, so it pins the returned
+/// set as well as its multiplicity.
+#[test]
+fn gmsh_get_nodes_all_returns_each_node_of_a_meshed_box_once() {
+    let _guard = init::GMSH_LOCK
+        .lock()
+        .expect("GMSH_LOCK poisoned — a prior test panicked while holding it");
+    // Declared after `_guard` so it drops first, restoring General.Terminal
+    // while GMSH_LOCK is still held on every exit path.
+    let _diag_reset = DiagnosticsTestReset::armed(&_guard);
+
+    init::ensure_initialized();
+    ffi::option_set_number("General.Terminal", 0.0)
+        .expect("ffi::option_set_number(General.Terminal=0) failed");
+    ffi::clear().expect("ffi::clear failed (setup)");
+    ffi::model_add("nodes_once").expect("ffi::model_add failed");
+    build_geo_unit_box();
+    ffi::mesh_generate(3).expect("ffi::mesh_generate(3) failed");
+
+    let (tags, coords) = ffi::get_nodes_all().expect("ffi::get_nodes_all failed");
+    assert_eq!(
+        coords.len(),
+        3 * tags.len(),
+        "get_nodes_all must return three coordinates per node tag",
+    );
+
+    let mut multiplicity: BTreeMap<u64, usize> = BTreeMap::new();
+    for &tag in &tags {
+        *multiplicity.entry(tag).or_insert(0) += 1;
+    }
+    if let Some((tag, count)) = multiplicity.iter().find(|(_, count)| **count > 1) {
+        panic!(
+            "get_nodes_all returned node tag {tag} {count} times; it returned {} tags \
+             of which {} are distinct",
+            tags.len(),
+            multiplicity.len(),
+        );
+    }
+
+    let mut classified: BTreeSet<u64> = BTreeSet::new();
+    for dim in 0..=3 {
+        let entities = ffi::get_entity_tags(dim)
+            .unwrap_or_else(|e| panic!("ffi::get_entity_tags({dim}) failed: {e:?}"));
+        for entity in entities {
+            let (entity_tags, _) = ffi::get_nodes_at_entity(dim, entity).unwrap_or_else(|e| {
+                panic!("ffi::get_nodes_at_entity({dim}, {entity}) failed: {e:?}")
+            });
+            classified.extend(entity_tags);
+        }
+    }
+    let returned: BTreeSet<u64> = multiplicity.keys().copied().collect();
+    assert_eq!(
+        returned,
+        classified,
+        "get_nodes_all must return exactly the nodes classified on the model's entities \
+         ({} returned, {} classified)",
+        returned.len(),
+        classified.len(),
+    );
+
+    ffi::clear().expect("ffi::clear failed (teardown)");
+}
+
 /// `option_get_number` round-trips a written value, and reports an unknown
 /// option name as an error rather than a plausible-looking number.
 ///
@@ -541,8 +618,8 @@ fn option_get_number_round_trips_a_written_value_and_errors_on_an_unknown_name()
     // the write below and the explicit restore. Reuses the production guard
     // rather than a test-local copy, so the default this test leaves behind
     // cannot drift from the one production writes.
-    let _size_scope = MeshSizeScope::entered(&_guard)
-        .expect("MeshSizeScope::entered must establish gmsh's size defaults");
+    let _size_scope = OptionScope::entered(&_guard)
+        .expect("OptionScope::entered must establish gmsh's size defaults");
 
     // A value no production path writes, so a table left dirty by a sibling
     // cannot make the round-trip pass by accident.

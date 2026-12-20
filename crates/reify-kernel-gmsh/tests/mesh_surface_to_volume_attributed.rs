@@ -343,8 +343,8 @@ fn gmsh_mesh_surface_to_volume_attributed_threads_boundary_onto_volume_mesh() {
 /// ranging 1187..1258 and every rep distinct. With `deterministic: true`
 /// pinned there it is GREEN in 3/3 processes, all reps identical at verts=889
 /// tets=1212 and identical ACROSS processes too. `MeshingOptions`'
-/// `deterministic` field is deliberately excluded from the mesh cache key (see
-/// its own doc, and `cache_key`), so the pin cannot alter cache-hit behaviour.
+/// `deterministic` field is deliberately not a mesh identity input (see its
+/// own doc), so the pin cannot alter cache-hit behaviour.
 ///
 /// Deliberately takes no `MeshingOptions` parameter: the trait method has
 /// none, which is the point. This exercises the production frame exactly as
@@ -463,7 +463,7 @@ fn attributed_producer_output_is_reproducible_across_repeated_calls() {
 /// One of the four per-entry-point outbound guards task #6968 added — all four
 /// now share one read-back loop,
 /// [`clamp_probe::assert_all_size_options_at_gmsh_defaults`], which iterates
-/// the production `mesh_size_scope::GMSH_SIZE_OPTION_DEFAULTS` rather than
+/// the production `option_scope::GMSH_SIZE_OPTION_DEFAULTS` rather than
 /// naming options, so a sixth process-global added to the production list is
 /// asserted against every writer on the day it lands.
 ///
@@ -523,6 +523,6 @@ fn mesh_surface_to_volume_with_attribution_leaves_every_size_option_at_gmsh_defa
 
     clamp_probe::assert_all_size_options_at_gmsh_defaults(
         &format!("mesh_surface_to_volume_with_attribution(mesh_size: Some({REQUESTED}))"),
-        "`MeshSizeScope` in mesh_boundary.rs",
+        "`OptionScope` in mesh_boundary.rs",
     );
 }
