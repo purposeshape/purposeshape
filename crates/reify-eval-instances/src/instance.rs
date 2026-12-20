@@ -1222,7 +1222,7 @@ mod tests {
 
     #[test]
     fn a_sub_s_solve_is_passed_its_declarer_s_solve_and_a_root_s_is_not() {
-        const SOLVE: KindId = KindId("instances.test.solve");
+        const SOLVE: KindId = KindId("instances.probe.solve");
         let solves_row = MemberKinds::built().with_solves(SOLVE);
         let present = |given_solves: bool| {
             let definitions = compiled(UNKNOWNS);

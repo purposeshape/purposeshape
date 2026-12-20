@@ -128,16 +128,12 @@ mod tests {
     use super::*;
 
     /// A table filled `with_solves` names that kind at every instance's
-    /// `solves`; the test solver's table is one so filled.
+    /// `solves`; the built table names none.
     #[test]
     fn with_solves_names_the_kind_of_every_solve() {
-        let kind = KindId("instances.test.solve");
+        let kind = KindId("instances.probe.solve");
         assert_eq!(MemberKinds::built().solves(), None);
         assert_eq!(MemberKinds::built().with_solves(kind).solves(), Some(kind));
-        assert_eq!(
-            MemberKinds::built().with_test_solver(),
-            MemberKinds::built().with_solves(kind_ids::TEST_SOLVE)
-        );
     }
 
     /// An applied constraint definition is one verdict, which the
