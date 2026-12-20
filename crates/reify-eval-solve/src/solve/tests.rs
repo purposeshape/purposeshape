@@ -3,11 +3,13 @@
 
 use reify_core::PathStep;
 use reify_eval_instances::{
-    AnswerFailure, Class, DecisionAnswer, HostAnswer, ReasonAnswer, SolveFailure, UnbuiltSolve,
+    AnswerFailure, Class, DecisionAnswer, HostAnswer, ReasonAnswer, Registration, SolveFailure,
+    UnbuiltSolve,
 };
 use reify_ir::Value;
 
-use crate::test_host::{answers, mm};
+use crate::search::Search;
+use crate::test_host::{answers, answers_registered, mm};
 
 fn decided(value: Value) -> HostAnswer {
     HostAnswer::Decision(DecisionAnswer::Decided {
@@ -352,5 +354,62 @@ fn nested_solves_decide_and_the_last_trial_agrees() {
             HostAnswer::Value(mm(20.0)),
             HostAnswer::Value(mm(90.0)),
         ]
+    );
+}
+
+// Scenario V1 (plan step-21 of #11840): a proposal a trial turns down is
+// not the answer.
+
+const BOUNDED: &str =
+    "structure def S { param t : Length = auto   constraint t >= 3mm   constraint t <= 9mm }";
+
+/// A stub search proposing 12 mm, outside `t <= 9mm`, then 5 mm, whatever
+/// is listed.
+struct TwelveThenFive;
+
+impl Search for TwelveThenFive {
+    fn proposals(_lists: &[Vec<Value>]) -> Vec<Vec<Value>> {
+        vec![vec![mm(12.0)], vec![mm(5.0)]]
+    }
+}
+
+/// A stub search proposing 12 mm alone.
+struct TwelveAlone;
+
+impl Search for TwelveAlone {
+    fn proposals(_lists: &[Vec<Value>]) -> Vec<Vec<Value>> {
+        vec![vec![mm(12.0)]]
+    }
+}
+
+/// This crate's kinds, the solve's candidates proposed by `S`.
+fn stubbed<S: Search>() -> Registration {
+    crate::kinds_with::<S>(Registration::new())
+}
+
+/// V1: the stub's 12 mm is tried and turned down by `t <= 9mm`; only a
+/// trial accepts, so 5 mm is the decision, never 12 mm. Proposing 12 mm
+/// alone, nothing fits, naming the constraint that turned it down (the
+/// reference, over the same list, would have decided 5 mm).
+#[test]
+fn scenario_v1() {
+    let listed = [("S.t", mms(&[12.0, 5.0]))];
+    let answered = answers_registered(
+        stubbed::<TwelveThenFive>,
+        BOUNDED,
+        "S",
+        &listed,
+        &["S/solves.t", "S.t"],
+    );
+    assert_eq!(answered, vec![decided(mm(5.0)), HostAnswer::Value(mm(5.0))]);
+
+    let answered =
+        answers_registered(stubbed::<TwelveAlone>, BOUNDED, "S", &listed, &["S/solves.t"]);
+    assert_eq!(
+        answered,
+        vec![not_decided(ReasonAnswer::NoValueFits {
+            turned_down: vec![vec![PathStep::Constraint(1)]],
+            inner: None,
+        })]
     );
 }
