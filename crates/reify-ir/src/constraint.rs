@@ -949,11 +949,11 @@ mod tests {
     #[test]
     fn solve_result_no_progress() {
         let result = SolveResult::NoProgress {
-            reason: "iteration limit reached".to_string(),
+            reason: crate::NoProgressReason::NoBestParam,
         };
         match &result {
             SolveResult::NoProgress { reason } => {
-                assert_eq!(reason, "iteration limit reached");
+                assert_eq!(reason, &crate::NoProgressReason::NoBestParam);
             }
             _ => panic!("expected NoProgress"),
         }
@@ -962,7 +962,7 @@ mod tests {
     #[test]
     fn solve_result_clone() {
         let result = SolveResult::NoProgress {
-            reason: "test".to_string(),
+            reason: crate::NoProgressReason::ExecutorError("test".into()),
         };
         let result2 = result.clone();
         let d1 = format!("{:?}", result);
@@ -975,7 +975,7 @@ mod tests {
     impl ConstraintSolver for MockSolver {
         fn solve(&self, _problem: &ResolutionProblem) -> SolveResult {
             SolveResult::NoProgress {
-                reason: "mock".to_string(),
+                reason: crate::NoProgressReason::ExecutorError("mock".into()),
             }
         }
     }
@@ -993,7 +993,9 @@ mod tests {
         };
         let result = solver.solve(&problem);
         match result {
-            SolveResult::NoProgress { reason } => assert_eq!(reason, "mock"),
+            SolveResult::NoProgress { reason } => {
+                assert_eq!(reason, crate::NoProgressReason::ExecutorError("mock".into()))
+            }
             _ => panic!("expected NoProgress"),
         }
     }
@@ -1097,7 +1099,7 @@ mod tests {
     }
 
     struct MockNoProgressReasonSolver {
-        reason: String,
+        reason: crate::NoProgressReason,
     }
 
     impl ConstraintSolver for MockNoProgressReasonSolver {
@@ -1305,7 +1307,7 @@ mod tests {
         use crate::ranked::RankedSolveResult;
 
         let solver = MockNoProgressReasonSolver {
-            reason: "iteration limit, no feasible point".to_string(),
+            reason: crate::NoProgressReason::NoBestParam,
         };
         let problem = ResolutionProblem {
             dependent_cells: Vec::new(),
@@ -1319,7 +1321,11 @@ mod tests {
         let ranked = solver.solve_ranked(&problem);
         match &ranked {
             RankedSolveResult::NoProgress { reason } => {
-                assert_eq!(reason, "iteration limit, no feasible point", "reason must be preserved");
+                assert_eq!(
+                    reason,
+                    &crate::NoProgressReason::NoBestParam,
+                    "the typed reason must be preserved"
+                );
             }
             _ => panic!("expected NoProgress, got {:?}", ranked),
         }

@@ -298,12 +298,13 @@ mod tests {
 
     #[test]
     fn mock_constraint_solver_no_progress() {
-        let solver = MockConstraintSolver::new_no_progress("iteration limit reached");
+        let expected = reify_ir::NoProgressReason::ExecutorError("iteration limit reached".into());
+        let solver = MockConstraintSolver::new_no_progress(expected.clone());
         let problem = empty_problem();
 
         match solver.solve(&problem) {
             SolveResult::NoProgress { reason } => {
-                assert_eq!(reason, "iteration limit reached");
+                assert_eq!(reason, expected);
             }
             other => panic!("expected NoProgress, got {:?}", other),
         }
@@ -315,7 +316,9 @@ mod tests {
         assert_send_sync::<MockConstraintSolver>();
 
         let _boxed: Box<dyn ConstraintSolver> =
-            Box::new(MockConstraintSolver::new_no_progress("test"));
+            Box::new(MockConstraintSolver::new_no_progress(
+                reify_ir::NoProgressReason::ExecutorError("test".into()),
+            ));
     }
 
     /// Verify that `MockConstraintSolver` counts invocations correctly via both

@@ -1313,7 +1313,7 @@ mod tests {
     /// this same outcome.
     #[test]
     fn non_finite_objective_fold_at_feasible_initial_returns_no_progress() {
-        use reify_ir::ObjectiveAbstention;
+        use reify_ir::{AbstentionPoint, NoProgressReason, ObjectiveAbstention};
         use reify_core::{ConstraintNodeId, DimensionVector, Type, ValueCellId};
         use reify_ir::{AutoParam, BinOp, CompiledExpr, ObjectiveSense, ObjectiveSet, Value};
 
@@ -1373,19 +1373,15 @@ mod tests {
         .0
         {
             SolveResult::NoProgress { reason } => {
-                // Whole-string, so the assertion covers BOTH halves the site
-                // composes: which cause fired, and where it was measured.
+                // Whole-value, so the assertion covers BOTH halves: which cause
+                // fired, and where it was measured.
                 assert_eq!(
                     reason,
-                    format!("{} at solution point", ObjectiveAbstention::NonFiniteFold),
-                    "the reason must name the FOLD specifically. Every term here \
-                     is well defined (so not `Undefined`) and every term VALUE \
-                     is finite (so not `NonFiniteTerm`) — only the weight makes \
-                     the accumulator non-finite, and each of the three causes \
-                     renders its own sentence. Comparing the whole string rather \
-                     than a substring is what makes that three-way, since \
-                     `NonFiniteTerm`'s sentence would satisfy a loose \
-                     \"non-finite\" match. Got: {reason}"
+                    NoProgressReason::ObjectiveAbstained {
+                        cause: ObjectiveAbstention::NonFiniteFold,
+                        at: AbstentionPoint::SolutionPoint,
+                    },
+                    "the reason must name the FOLD specifically: every term is well defined (not `Undefined`) and every term VALUE is finite (not `NonFiniteTerm`), so only the NaN weight makes the accumulator non-finite. Got: {reason:?}"
                 );
             }
             other => panic!(

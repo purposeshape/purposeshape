@@ -982,8 +982,18 @@ mod tests {
 
         match result {
             SolveResult::NoProgress { reason } => assert!(
-                reason.contains("after 1 assignments"),
-                "the walk visited one failing leaf before the budget cut it off; got {reason:?}",
+                matches!(
+                    reason,
+                    reify_ir::NoProgressReason::Mixed(
+                        reify_ir::MixedNoProgress::EnumerationBudgetExhausted {
+                            leaves_tried: 1,
+                            node_budget: 2,
+                            ..
+                        }
+                    )
+                ),
+                "the walk visited one failing leaf before the budget of 2 cut it off; got \
+                 {reason:?}",
             ),
             other => panic!(
                 "a walk stopped by its node budget has not shown the model unsatisfiable, \

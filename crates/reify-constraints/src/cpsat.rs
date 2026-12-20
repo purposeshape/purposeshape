@@ -3225,10 +3225,14 @@ mod solve_all_enumeration_tests {
 
         match cut_short {
             SolveResult::NoProgress { reason } => assert!(
-                reason.contains("budget"),
-                "the reason a user reads must NAME the exhausted enumeration \
-                 budget — otherwise `NoProgress` is indistinguishable from \
-                 every other reason the solver declines to answer; got {reason:?}",
+                matches!(
+                    reason,
+                    reify_ir::NoProgressReason::EnumerationBudgetExhausted { node_budget, .. }
+                        if node_budget == BUDGET_BELOW_THE_ONLY_SOLUTION
+                ),
+                "the reason must be the exhausted enumeration budget, carrying the \
+                 budget that ran out — otherwise `NoProgress` is indistinguishable \
+                 from every other reason the solver declines to answer; got {reason:?}",
             ),
             SolveResult::Infeasible { diagnostics } => panic!(
                 "a budget-truncated search NEVER proved `n == 5` unsatisfiable \
@@ -4271,8 +4275,12 @@ mod solve_ranked_override_tests {
 
         match CpSatSolver.solve_ranked(&p) {
             RankedSolveResult::NoProgress { reason } => assert!(
-                reason.contains("S.n"),
-                "the rejection must name the param it could not enumerate; got {reason:?}",
+                matches!(
+                    &reason,
+                    reify_ir::NoProgressReason::NotEnumerable(msg) if msg.contains("S.n")
+                ),
+                "the rejection must be NotEnumerable, naming the param it could not \
+                 enumerate; got {reason:?}",
             ),
             other => panic!(
                 "an unbuildable domain has no candidates to rank, and I2 forbids \

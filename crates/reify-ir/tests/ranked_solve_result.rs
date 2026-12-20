@@ -9,7 +9,7 @@ use reify_ir::OptimalityStatus;
 use reify_ir::{BestFoundReason, RankedCandidate, RankedSolveResult, Value};
 use reify_ir::{Completeness, PartialReason};
 use reify_core::diagnostics::{Diagnostic, DiagnosticCode};
-use reify_ir::SolveResult;
+use reify_ir::{AbstentionPoint, NoProgressReason, ObjectiveAbstention, SolveResult};
 use reify_core::identity::ValueCellId;
 use std::collections::HashMap;
 
@@ -194,12 +194,12 @@ fn ranked_solve_result_infeasible_variant() {
 #[test]
 fn ranked_solve_result_no_progress_variant() {
     let result = RankedSolveResult::NoProgress {
-        reason: "iteration limit, no feasible point".into(),
+        reason: NoProgressReason::NoBestParam,
     };
 
     match result {
         RankedSolveResult::NoProgress { reason } => {
-            assert_eq!(reason, "iteration limit, no feasible point");
+            assert_eq!(reason, NoProgressReason::NoBestParam);
         }
         _ => panic!("expected NoProgress"),
     }
@@ -338,10 +338,14 @@ fn into_winner_passes_infeasible_through() {
 /// (b) `NoProgress` passes through with the same reason.
 #[test]
 fn into_winner_passes_no_progress_through() {
-    let ranked = RankedSolveResult::NoProgress { reason: "iteration limit, no feasible point".into() };
+    let reason = NoProgressReason::ObjectiveAbstained {
+        cause: ObjectiveAbstention::Undefined,
+        at: AbstentionPoint::SolutionPoint,
+    };
+    let ranked = RankedSolveResult::NoProgress { reason: reason.clone() };
     match ranked.into_winner() {
-        SolveResult::NoProgress { reason } => {
-            assert_eq!(reason, "iteration limit, no feasible point");
+        SolveResult::NoProgress { reason: got } => {
+            assert_eq!(got, reason, "the typed reason must pass through unchanged");
         }
         other => panic!("expected NoProgress, got {other:?}"),
     }
@@ -362,7 +366,7 @@ fn winner_is_candidate_zero_or_none() {
 
     let infeasible = RankedSolveResult::Infeasible { diagnostics: vec![] };
     assert!(infeasible.winner().is_none());
-    let no_progress = RankedSolveResult::NoProgress { reason: "stalled".into() };
+    let no_progress = RankedSolveResult::NoProgress { reason: NoProgressReason::NoBestParam };
     assert!(no_progress.winner().is_none());
 }
 
@@ -381,7 +385,7 @@ fn optimality_is_the_ranked_status_or_none() {
 
     let infeasible = RankedSolveResult::Infeasible { diagnostics: vec![] };
     assert!(infeasible.optimality().is_none());
-    let no_progress = RankedSolveResult::NoProgress { reason: "stalled".into() };
+    let no_progress = RankedSolveResult::NoProgress { reason: NoProgressReason::NoBestParam };
     assert!(no_progress.optimality().is_none());
 }
 
