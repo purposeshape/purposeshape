@@ -5470,15 +5470,13 @@ mod tests {
         assert!(ehi.iter().all(|v| v.is_infinite() && v.is_sign_negative()));
     }
 
-    // ── task 4091: volume_mesh_to_solver_mesh (step-1 RED) ────────────────────
+    // ── task 4091: volume_mesh_to_solver_mesh ────────────────────
 
-    /// step-1 RED (task 4091): `volume_mesh_to_solver_mesh` widens a P1 tet
+    /// Task 4091: `volume_mesh_to_solver_mesh` widens a P1 tet
     /// `VolumeMesh` into the solver's `(coords, tet_connectivity)` representation,
     /// and rejects (returns `None` for) any mesh that the P1 solve cannot honour:
     /// a P2 (stride-10) mesh, an empty / non-stride-4 `tet_indices`, or a tet
     /// index out of range. Honest degradation per realization-read-api §3.2-5.
-    ///
-    /// RED: `volume_mesh_to_solver_mesh` does not exist yet (fails to compile).
     #[test]
     fn volume_mesh_to_solver_mesh_widens_p1_and_rejects_unusable() {
         use reify_ir::{ElementOrderTag, VolumeConnectivity, VolumeMesh};
@@ -5572,14 +5570,12 @@ mod tests {
         );
     }
 
-    // ── task 4091: realized_solver_mesh (step-3 RED) ──────────────────────────
+    // ── task 4091: realized_solver_mesh ──────────────────────────
 
-    /// step-3 RED (task 4091): `realized_solver_mesh` selects the first usable
+    /// Task 4091: `realized_solver_mesh` selects the first usable
     /// realized P1 tet mesh from a slice of `RealizationReadHandle`s, returning
     /// `None` when none carries one (empty slice, content-None / BRep-only).
     /// First-usable-wins: an earlier handle with no VolumeMesh is skipped.
-    ///
-    /// RED: `realized_solver_mesh` does not exist yet (fails to compile).
     #[test]
     fn realized_solver_mesh_selects_first_usable_volume_mesh() {
         let dims = [2.0, 0.5, 0.5];
@@ -5638,16 +5634,13 @@ mod tests {
         );
     }
 
-    // ── task 4091: solve_cantilever_fea provided-mesh path (step-5 RED) ─────────
+    // ── task 4091: solve_cantilever_fea provided-mesh path ─────────
 
-    /// step-5 RED (task 4091): `solve_cantilever_fea` with `provided_mesh =
+    /// Task 4091: `solve_cantilever_fea` with `provided_mesh =
     /// Some(realized)` solves on the realized tet mesh — its node/tet counts (NOT
     /// the synthetic `nx×1×6` box's for the same dims), the x_max face as the tip
     /// node set, a converged solve, and a finite positive max von Mises. A `None`
     /// `provided_mesh` keeps the synthetic counts.
-    ///
-    /// RED: `solve_cantilever_fea` has no `provided_mesh` parameter yet (the new
-    /// call's argument count does not match the 11-param signature).
     #[test]
     fn solve_cantilever_fea_runs_on_provided_realized_mesh() {
         let iso = IsotropicElastic {
@@ -5987,9 +5980,9 @@ mod tests {
         }
     }
 
-    // ── task 5008 GAP B: orphan-vertex compaction (step-3 RED) ────────────────
+    // ── task 5008 GAP B: orphan-vertex compaction ────────────────
 
-    /// step-3 RED (task 5008 GAP B): `volume_mesh_to_solver_mesh` must
+    /// Task 5008 GAP B: `volume_mesh_to_solver_mesh` must
     /// COMPACT tet-unreferenced ("orphan") vertices out of the widened mesh
     /// (renumbering `tet_connectivity`), not retain them.
     ///
@@ -6010,13 +6003,6 @@ mod tests {
     /// Fixture: a box tet `VolumeMesh` (`make_box_tet_volume_mesh`) with ONE
     /// extra vertex appended on the x_min face (`[0.0, 0.25, 0.25]`) that no
     /// tet references.
-    ///
-    /// RED before step-4: `volume_mesh_to_solver_mesh` widens ALL vertices
-    /// unconditionally, so the orphan is retained (`coords.len() ==
-    /// original_nodes + 1`, assertion (a) below fails) and, were the solve
-    /// exercised on that uncompacted mesh, the coordinate-selected orphan
-    /// clamp node would panic the Jacobi preconditioner / Dirichlet
-    /// row-elimination instead of converging.
     #[test]
     fn volume_mesh_to_solver_mesh_drops_orphan_vertex_and_realized_solve_converges() {
         let dims = [2.0, 0.5, 0.5];
@@ -6213,7 +6199,7 @@ mod tests {
         );
     }
 
-    /// step-9 RED (task 4902): a new `grid_override: Option<(usize, usize,
+    /// Task 4902: a new `grid_override: Option<(usize, usize,
     /// usize)>` parameter to `solve_cantilever_fea` lets the synthetic
     /// (`provided_mesh = None`) arm replace `synthetic_grid_counts(length,
     /// height)` with an explicit resolution — the seam
@@ -6224,10 +6210,6 @@ mod tests {
     /// `nx/ny/nz`; `Some(coarser-than-default-doubled)` must produce strictly
     /// more nodes AND more tets for the SAME `L/W/H` + isotropic material +
     /// tip load.
-    ///
-    /// RED: `solve_cantilever_fea` has no `grid_override` parameter yet (the
-    /// new call's argument count does not match the current signature) →
-    /// compile-fail until step-10.
     #[test]
     fn solve_cantilever_fea_grid_override_refines_mesh() {
         let iso = IsotropicElastic {
@@ -6306,7 +6288,7 @@ mod tests {
         );
     }
 
-    /// step-11 RED (task 4902): `CantileverAdaptiveProblem::solve_and_estimate`
+    /// Task 4902: `CantileverAdaptiveProblem::solve_and_estimate`
     /// solves the coarse isotropic cantilever (tip load) at its current grid
     /// resolution and reports a Z-Z `AdaptiveEstimate`:
     /// - `relative_error` finite and in `[0, 1)` — this MEASURES the
@@ -6320,9 +6302,6 @@ mod tests {
     /// - the problem records `last_global_indicator` == the returned
     ///   `relative_error` (threaded into the tet arm's `AposterioriParts` even
     ///   on a budget-capped `NotConverged` outcome — see step-7/8).
-    ///
-    /// RED: `CantileverAdaptiveProblem` does not exist yet → compile-fail
-    /// until step-12.
     #[test]
     fn cantilever_adaptive_problem_solve_and_estimate_reports_zz() {
         let iso = IsotropicElastic {
@@ -6374,7 +6353,7 @@ mod tests {
         );
     }
 
-    /// step-13 RED (task 4902): drive [`run_adaptive_refinement`] over a real
+    /// Task 4902: drive [`run_adaptive_refinement`] over a real
     /// [`CantileverAdaptiveProblem`] with a deliberately unreachable
     /// `target_accuracy` (1e-6) so the loop is forced to exhaust a budget
     /// cap. Robust to refinement dynamics: accepts any of the three
@@ -6456,9 +6435,9 @@ mod tests {
         );
     }
 
-    // ── task 4091: trampoline realized path (step-7 RED) ──────────────────────
+    // ── task 4091: trampoline realized path ──────────────────────
 
-    /// step-7 RED (task 4091): `solve_elastic_static_trampoline` consumes the
+    /// Task 4091: `solve_elastic_static_trampoline` consumes the
     /// realized P1 tet `VolumeMesh` from `realization_inputs` and solves on it
     /// instead of the synthetic `nx×1×6` box built from the scalar dims.
     ///
@@ -6472,9 +6451,6 @@ mod tests {
     /// `Value::Field{Sampled}` whose `bounds_max ≈ [2.0,0.5,0.5]` (NOT the
     /// scalar dims), and that `max_von_mises` is a finite `Scalar[PRESSURE] > 0`.
     /// `shell_force=Off` forces the tet/solid path deterministically.
-    ///
-    /// RED: the trampoline still ignores `_realization_inputs`, so it solves the
-    /// synthetic `[1.0,0.1,0.1]` box and `bounds_max` is the scalar dims.
     #[test]
     fn trampoline_consumes_realized_volume_mesh() {
         // Scalar dims [1.0, 0.1, 0.1] — deliberately distinct from the realized AABB.
@@ -6555,9 +6531,9 @@ mod tests {
         }
     }
 
-    // ── task 4870: body-overload realized path (step-1 RED) ───────────────────
+    // ── task 4870: body-overload realized path ───────────────────
 
-    /// step-1 RED (task 4870): the `body : Solid` overload of
+    /// Task 4870: the `body : Solid` overload of
     /// `solve_elastic_static` presents its arg list to the shared trampoline as
     ///   `[material, body(GeometryHandle), loads, supports, options]`
     /// — the realized solid replaces the three scalar dims, and (being
@@ -6573,11 +6549,6 @@ mod tests {
     ///   - misread-as-dims path → the GeometryHandle read as `length` via
     ///     `read_positional` and the loads/supports `List`s read as
     ///     width/height, which never reaches a well-formed solve on this mesh.
-    ///
-    /// RED today: the trampoline reads `value_inputs[1]` (the GeometryHandle) as
-    /// `length` and `value_inputs[2]`/`[3]` (the loads/supports Lists) as
-    /// width/height, and then indexes `value_inputs[5]` (out of bounds for the
-    /// 5-element body layout) — so it never solves on the realized mesh.
     #[test]
     fn trampoline_body_overload_consumes_realized_volume_mesh() {
         // BODY layout: [material, body(GeometryHandle), loads, supports, options].
@@ -6973,9 +6944,9 @@ mod tests {
         }
     }
 
-    // ── task 4092: Load/Support `target` → BC node sets (step-13 RED) ──────────
+    // ── task 4092: Load/Support `target` → BC node sets ──────────
 
-    /// step-13 RED (task 4092): a typed Load/Support carrying a resolved `target`
+    /// Task 4092: a typed Load/Support carrying a resolved `target`
     /// (a `Value::List` of `Value::GeometryHandle`) drives the solve's clamp/load
     /// node sets from the realized mesh's per-node `BoundaryAssociation`, SUPER-
     /// SEDING the coordinate-based cantilever selection; a Load/Support with NO
@@ -6987,11 +6958,6 @@ mod tests {
     /// (which always clamps x_min and loads x_max). This makes "the override
     /// actually drove the BC" assertable: the load node set becomes the x_min face
     /// and the clamped (≈zero-displacement) nodes become the x_max face.
-    ///
-    /// RED: `loads_supports_to_bc_node_sets` does not exist and `solve_cantilever_fea`
-    /// has no `bc_override` parameter yet — the test fails to compile (E0425 +
-    /// arity mismatch) until step-14 adds the helper, the override param, and the
-    /// trampoline wiring.
     #[test]
     fn face_selector_targets_drive_bc_node_sets() {
         use reify_ir::{
@@ -7314,7 +7280,7 @@ mod tests {
     /// `loads_supports_to_bc_node_sets` used to pass the literal `"FixedSupport"`
     /// as a hard-coded `kind` label, so a `PinnedSupport` whose target resolves
     /// to zero boundary nodes was reported as a `FixedSupport` — the wrong
-    /// support type in the only message the author sees. RED until
+    /// support type in the only message the author sees, until
     /// `target_node_set` derived the label from the item's own
     /// `StructureInstance.type_name`; that parameter has since been dropped
     /// entirely (its only remaining use was an unreachable fallback arm), so
@@ -7378,21 +7344,17 @@ mod tests {
         assert_eq!(clamp_of("PinnedSupport"), clamp_of("FixedSupport"));
     }
 
-    // ── task 4092: present-but-empty target → SelectorNoMatch (step-15 RED) ────
+    // ── task 4092: present-but-empty target → SelectorNoMatch ────
 
-    /// step-15 RED (task 4092): a Load/Support carrying a PRESENT-but-empty
+    /// Task 4092: a Load/Support carrying a PRESENT-but-empty
     /// `target` — either an empty handle list OR a handle that matches ZERO
     /// boundary nodes on the realized mesh — must surface a
     /// `FeaFailure::SelectorNoMatch`-derived diagnostic (an Error → `Failed`) and
     /// must NOT panic and must NOT silently apply an empty boundary condition.
     ///
     /// The empty target is on the LOAD side; the support has no target (coordinate
-    /// clamp at x_min), so under the pre-step-16 code the solve is well-posed
-    /// (clamped, zero effective tip load) and Completes SILENTLY — the RED.
-    ///
-    /// RED: step-14 maps the empty target to `Some(empty)` and applies it with NO
-    /// diagnostic, so the trampoline returns `Completed`. step-16 emits the
-    /// SelectorNoMatch Error and routes it to `Failed`.
+    /// clamp at x_min), so without the SelectorNoMatch Error the solve would be
+    /// well-posed (clamped, zero effective tip load) and Complete SILENTLY.
     #[test]
     fn face_selector_empty_target_emits_selector_no_match() {
         use reify_ir::{
@@ -7908,7 +7870,7 @@ mod tests {
         }
     }
 
-    /// step-5 RED (task 4264): solve_cantilever_fea_with_x_max_pressure_compresses_inward.
+    /// Task 4264: solve_cantilever_fea_with_x_max_pressure_compresses_inward.
     ///
     /// Geometry: length=1.0 m, width=0.1 m, height=0.1 m, isotropic steel
     /// (E=200 GPa, ν=0.3). tip_force=0.0, pressures=[PressureSpec{magnitude:1e6,
@@ -7918,8 +7880,6 @@ mod tests {
     /// - result.converged == true
     /// - mean of result.u[3*n+0] over tip_nodes < 0  (inward -x displacement)
     /// - result.max_von_mises is finite and > 0
-    ///
-    /// RED: solve_cantilever_fea does not yet accept a `pressures` parameter.
     #[test]
     fn solve_cantilever_fea_with_x_max_pressure_compresses_inward() {
         let iso = IsotropicElastic {
@@ -8085,7 +8045,7 @@ mod tests {
         );
     }
 
-    /// step-3 RED (task δ/3780): orthotropic ConstantField cantilever tip-deflection
+    /// Task δ/3780: orthotropic ConstantField cantilever tip-deflection
     /// band test at L/h = 8.
     ///
     /// Fixture: L=0.8 m, b=h=0.1 m, P=1000 N; strongly anisotropic material
@@ -8095,8 +8055,6 @@ mod tests {
     /// Reference: Euler–Bernoulli δ_ref = P·L³/(3·E1·I), I = b·h³/12.
     /// Band: ±50% of δ_ref (P1-tet method-error budget; achievability survey §4.2,
     /// 2026-05-29; deflection converges better than stress for P1 tets).
-    ///
-    /// RED: MaterialModel enum and solve_cantilever_fea don't exist yet.
     #[test]
     fn orthotropic_cantilever_tip_deflection_within_euler_bernoulli_band() {
         // Build Rust OrthotropicMaterial: E1 >> E2 = E3 (strongly transverse-stiff)
@@ -8121,7 +8079,7 @@ mod tests {
         let height = 0.1_f64; // m — cross-section height (z-axis, bending direction)
         let tip_force = 1000.0_f64; // N — scalar kept for Euler–Bernoulli reference below
 
-        // Call the new pub(crate) helper (doesn't exist yet → compile-fail RED).
+        // Call the pub(crate) helper directly.
         let (result, _fresh_warm) = solve_cantilever_fea(
             &MaterialModel::Anisotropic(aniso_mat),
             length,
@@ -8384,7 +8342,7 @@ mod tests {
         );
     }
 
-    // ── step-3 RED (task α/4084): element_stress_anisotropic + extended CantileverFeaSolve ──
+    // ── Task α/4084: element_stress_anisotropic + extended CantileverFeaSolve ──
 
     /// element_stress_anisotropic vM must match element_von_mises_anisotropic
     /// (same D_global·ε computation, just different output shape).
@@ -8557,7 +8515,7 @@ mod tests {
         );
     }
 
-    // ── step-9 RED (task δ/3594): shell-route trampoline contract ─────────────
+    // ── Task δ/3594: shell-route trampoline contract ─────────────
     //
     // Drive `solve_elastic_static_trampoline` directly with hand-built
     // value_inputs and pin BOTH routing branches:
@@ -8574,10 +8532,6 @@ mod tests {
     //       preserved — `shell_channels` and `frame` stay Undef, but `stress` is a
     //       POPULATED Regular3D Sampled Field (4084/α populates displacement+stress
     //       for tets; this is NOT Undef).
-    //
-    // RED: the current trampoline ignores shell_force and always runs the tet
-    // path, so it always emits shell_channels=Undef — branch (1) fails until
-    // step-10 adds the shell route. Branch (2) already holds today.
     //
     // (All of Value / FieldSourceKind / PersistentMap / SampledGridKind /
     // StructureInstanceData / StructureTypeId / DimensionVector are already in
@@ -8689,7 +8643,7 @@ mod tests {
         }
     }
 
-    /// step-17 RED (task 4902): setting an adaptive budget knob to a
+    /// Task 4902: setting an adaptive budget knob to a
     /// NON-DEFAULT value WITHOUT opting into `adaptive: true` is a silent
     /// no-op footgun — the knob has no effect on a non-adaptive solve.
     /// Assert the trampoline still returns the trivial non-adaptive
@@ -8698,7 +8652,6 @@ mod tests {
     /// (adaptive false) must emit NO such warning — the RATIFIED silent-no-op
     /// guard fires only on a non-default value (`knobs_are_nondefault`).
     ///
-    /// RED: the step-16 wiring does not push this warning yet → fails until
     /// step-18.
     #[test]
     fn knobs_set_without_adaptive_emits_warning() {
@@ -8852,7 +8805,7 @@ mod tests {
         }
     }
 
-    /// step-19 RED (task 4902): `adaptive: true` requested on an anisotropic
+    /// Task 4902: `adaptive: true` requested on an anisotropic
     /// material must NOT silently drop the request (the a-posteriori loop
     /// simply never running would look like a bug, not a documented
     /// limitation). `compute_zz_indicator` is P1-isotropic-only, so v0.4
@@ -8860,10 +8813,6 @@ mod tests {
     /// aposteriori fields — while emitting a visible Warning naming the
     /// isotropic-only limitation (mirrors the existing shell-route
     /// material-compatibility policy at elastic_static.rs:~570).
-    ///
-    /// RED: the step-16/18 wiring only distinguishes `adaptive && isotropic`
-    /// from everything else — it does not yet warn on the `adaptive &&
-    /// !isotropic` sub-case → fails until step-20.
     #[test]
     fn adaptive_requested_on_anisotropic_material_falls_back_with_warning() {
         // TransverseIsotropicMaterial StructureInstance (simpler 5-field
@@ -8949,8 +8898,6 @@ mod tests {
 
     /// (1) shell route: shell_force=On + thin steel flexure → real ShellStress
     /// shell_channels, I-2 stress alias, in-band top von Mises.
-    ///
-    /// RED today: the trampoline always emits shell_channels=Undef.
     #[test]
     fn shell_route_trampoline_populates_shell_channels() {
         // Fixture: 50mm × 10mm × 1mm steel flexure, 10 N tip load.
@@ -9664,16 +9611,13 @@ mod tests {
 
     // ── task 4366: cancel short-circuit + cadence ─────────────────────────────
 
-    /// step-1 RED (task 4366): when the progress closure returns
+    /// Task 4366: when the progress closure returns
     /// `CgIterationControl::Cancel` on its first call, `solve_cantilever_fea`
     /// must NOT run the stress-recovery loop: `nodal_stress` must be empty and
     /// `max_von_mises` must be 0.0.
     ///
     /// Contrast case: the same fixture solved with `None` progress (no cancel)
     /// must converge, populate `nodal_stress`, and have `max_von_mises > 0`.
-    ///
-    /// RED on base: the cancel branch does not exist yet — stress recovery
-    /// always runs, so `nodal_stress.is_empty()` fails.
     #[test]
     fn solve_cantilever_fea_cancelled_skips_stress_recovery() {
         let iso = IsotropicElastic {
@@ -9766,16 +9710,13 @@ mod tests {
         );
     }
 
-    /// step-3 RED (task 4245): `solve_cantilever_fea` honours a -Y tip_force.
+    /// Task 4245: `solve_cantilever_fea` honours a -Y tip_force.
     ///
     /// tip_force = [0.0, -1000.0, 0.0] on a 1 m × 0.1 m × 0.1 m beam.
     /// Expected (sign/dominance only — ny=1 mesh is coarse in Y):
     ///   - result.converged
     ///   - mean tip u_y < 0   (load applied in −Y)
     ///   - |mean u_y| > 2 × |mean u_z|  (direction is honoured, not hardcoded -Z)
-    ///
-    /// RED: `solve_cantilever_fea` currently takes `tip_force: f64`; passing
-    /// `[f64;3]` is a compile-fail until step-4.
     #[test]
     fn solve_cantilever_fea_directional_y_load() {
         let iso = IsotropicElastic {
@@ -10106,9 +10047,6 @@ mod tests {
     //
     // Tests A and B are in-module so they can call `classify_material` and
     // `solve_cantilever_fea` directly.
-    //
-    // RED: both reference `MaterialModel::Heterogeneous(_)` which does not
-    // exist until step-4.
 
     // ── Test A: classify_material returns Heterogeneous for AsPrintedZones ──
 
@@ -10118,8 +10056,6 @@ mod tests {
     /// Also verifies the DiscreteCellField's spatial sampling: a point near a
     /// perimeter face (x=0) falls in the wall zone (stiff), and a point at the
     /// box centre falls in the infill zone (soft).
-    ///
-    /// RED: `MaterialModel::Heterogeneous` does not exist until step-4.
     #[test]
     fn classify_material_as_printed_zones_returns_heterogeneous() {
         // Unit cube, build_z=[0,0,1].  walls=1, line_width=0.1 → wall_thickness=0.1.
@@ -10136,7 +10072,6 @@ mod tests {
 
         let model = classify_material(&field)
             .expect("classify_material should accept a well-formed AsPrintedZones field");
-        // RED: MaterialModel::Heterogeneous does not exist yet.
         assert!(
             matches!(model, MaterialModel::Heterogeneous(_)),
             "classify_material should return Heterogeneous for AsPrintedZones field, got {:?}",
@@ -10172,10 +10107,6 @@ mod tests {
     /// not derive `Debug` (its `Heterogeneous` variant holds a boxed
     /// closure), so the assert message stays descriptive-only (mirrors
     /// `classify_material_as_printed_zones_rejects_wrong_arity`).
-    ///
-    /// RED: `classify_material` currently returns a bare `MaterialModel`, so
-    /// matching `Err(..)` fails to type-check until step-2 converts it to
-    /// a `Result`.
     #[test]
     fn classify_material_rejects_non_structure_instance() {
         let res = classify_material(&Value::Real(1.0));
@@ -10256,8 +10187,6 @@ mod tests {
     /// along x=[0,0.8], the two end blocks (x centroid ≈ 0.067 < 0.08) fall in
     /// the skin zone (stiff), and the 4 middle blocks fall in the infill zone
     /// (soft) — giving a proper two-zone mix for Loewner.
-    ///
-    /// RED: `MaterialModel::Heterogeneous` does not exist until step-4.
     #[test]
     fn solve_cantilever_fea_two_zone_deflection_between_stiff_and_soft() {
         const L: f64 = 0.8;
@@ -10278,7 +10207,6 @@ mod tests {
             E_STIFF, E_SOFT,  // mat_skin=stiff, mat_infill=soft
         );
 
-        // RED: MaterialModel::Heterogeneous does not exist yet.
         let two_zone_model = classify_material(&two_zone_field)
             .expect("classify_material should accept a well-formed AsPrintedZones field");
         let field = match two_zone_model {
@@ -10498,8 +10426,6 @@ mod tests {
             .expect("2x2 fixture within declared dims")
     }
 
-    // step-1 RED: `warm_start_beneficial` is not yet defined → compile error.
-
     /// (a) u_warm = u* (exact solution) → residual ≈ 0 ≪ ‖f‖ → true.
     #[test]
     fn warm_start_beneficial_exact_solution_returns_true() {
@@ -10551,7 +10477,7 @@ mod tests {
 
     // ── task 4877: synthetic_grid_counts DOF cap (steps pre-1 / step-1 / step-2) ─
 
-    /// step-1 RED (task #4877): the thin-body fixture geometry must produce a
+    /// Task #4877: the thin-body fixture geometry must produce a
     /// synthetic mesh small enough to take the load-independent serial
     /// (Deterministic) path — i.e. n_dofs STRICTLY below `PARALLEL_DOF_THRESHOLD`.
     ///
@@ -10559,8 +10485,8 @@ mod tests {
     /// (a) Thin-plate invariant: for the thin-body fixture geometry in SI metres
     ///     `synthetic_grid_counts(1.0, 0.01)`, the resulting synthetic mesh
     ///     DOF count `n_dofs = 3*(nx+1)*(ny+1)*(nz+1)` must be strictly less than
-    ///     `PARALLEL_DOF_THRESHOLD`.  Before step-2 the unbounded heuristic gives
-    ///     nx=600 → n_dofs=25,242 ≥ 10,000, so this assertion FAILS RED.
+    ///     `PARALLEL_DOF_THRESHOLD` (an unbounded heuristic would give
+    ///     nx=600 → n_dofs=25,242 ≥ 10,000).
     ///
     /// (b) Regression guard: the standard cantilever geometry (L/h=10, which is
     ///     within the cap) must be UNCHANGED.  `synthetic_grid_counts(1.0, 0.1)`
@@ -10574,7 +10500,7 @@ mod tests {
         use reify_solver_elastic::PARALLEL_DOF_THRESHOLD;
 
         // (a) Thin-body fixture: 1000mm × 1000mm × 10mm → SI: 1.0 × 1.0 × 0.01 m.
-        // Aspect ratio L/h = 100 → today nx = round(1.0/0.01*6) = 600 (FAILS RED).
+        // Aspect ratio L/h = 100 → an unbounded nx = round(1.0/0.01*6) would be 600.
         let (nx, ny, nz) = synthetic_grid_counts(1.0, 0.01);
         let n_dofs = 3 * (nx + 1) * (ny + 1) * (nz + 1);
         assert!(
@@ -10685,7 +10611,7 @@ mod tests {
         );
     }
 
-    // ── task 4089 step-7 RED: first_instance_source_span helper ─────────────
+    // ── task 4089: first_instance_source_span helper ─────────────
     //
     // `first_instance_source_span` finds the first `Value::StructureInstance`
     // element of a `Value::List` and returns ITS `source_span()` overlay (task
@@ -10831,14 +10757,14 @@ mod tests {
     }
 
     // ── task 5080 (PRD compute-fea-hardening D2): Result-ify SI/Real leaf
-    // extractors — each RED test feeds a malformed `Value` and asserts `Err`
+    // extractors — each test feeds a malformed `Value` and asserts `Err`
     // instead of a panic. At the time, external behavior was unchanged (call
     // sites still panicked via the transitional `FeaShimExt::fea_shim`
     // bridging shim); only the internal signature became `Result`. D9 (task
     // 5087) later replaced every production call site with the
     // validate-all-inputs gate and removed the shim. ───────────────────────
 
-    /// step-7 RED: `extract_point3_si` must reject a non-Point `Value` with
+    /// `extract_point3_si` must reject a non-Point `Value` with
     /// a `WrongShape` instead of panicking.
     #[test]
     fn extract_point3_si_rejects_non_point() {
@@ -10948,7 +10874,7 @@ mod tests {
         );
     }
 
-    /// step-1 RED (task #5082, D4): `extract_zone_process_params` must
+    /// Task #5082, D4: `extract_zone_process_params` must
     /// reject a non-List `Value` with a `WrongShape` instead of panicking.
     #[test]
     fn extract_zone_process_params_rejects_non_list() {
@@ -10960,7 +10886,7 @@ mod tests {
         );
     }
 
-    /// step-1 RED (task #5082, D4): a `Value::List` with fewer than 7
+    /// Task #5082, D4: a `Value::List` with fewer than 7
     /// elements is the right shape but the wrong arity — must still report
     /// a `WrongShape` (the arity guard shares the same variant as the
     /// non-List case above, mirroring `extract_point3_si_rejects_wrong_arity`).
@@ -10983,7 +10909,7 @@ mod tests {
         );
     }
 
-    /// step-1 RED (task #5082, D4): a 7-element `Value::List` with a
+    /// Task #5082, D4: a 7-element `Value::List` with a
     /// non-`Real` element must report a `WrongShape` naming `Real` from the
     /// per-index check.
     ///
@@ -11132,7 +11058,7 @@ mod tests {
         );
     }
 
-    /// step-1 RED (task #5082, D4): `extract_zone_process_params` must
+    /// Task #5082, D4: `extract_zone_process_params` must
     /// return `Ok` with the mapped `ZoneProcessParams` for a well-formed
     /// 7-element `Value::List`, locking the success/field-mapping path
     /// alongside the error paths above.
@@ -11265,11 +11191,7 @@ mod tests {
     // ── task #5084 (PRD compute-fea-hardening D5): anisotropic_material_from_value
     // Result-ify ──────────────────────────────────────────────────────────────
     //
-    // RED: `anisotropic_material_from_value` currently returns a bare
-    // `AnisotropicMaterial`, so matching `Err(..)` below fails to type-check
-    // until step-2 converts its signature to
-    // a `Result`, mirroring D2's
-    // compile-RED convention.
+    // `anisotropic_material_from_value` returns a `Result`, mirroring D2.
 
     /// `anisotropic_material_from_value` must reject a LENGTH `e1` on an
     /// `OrthotropicMaterial` law with a `Rejected`
@@ -11287,8 +11209,6 @@ mod tests {
     /// rejection and cannot be satisfied by an incidental `MissingField` on
     /// a later field — it no longer depends on the `OrthotropicMaterial
     /// { .. }` construction's struct-literal field evaluation order.
-    ///
-    /// RED: see module-section comment above.
     #[test]
     fn anisotropic_material_from_value_rejects_malformed_orthotropic_law() {
         use reify_ir::{PersistentMap, StructureInstanceData, StructureTypeId};
@@ -11351,8 +11271,6 @@ mod tests {
     /// for the sibling law arm — an independent code path in the same
     /// `match law_data.type_name.as_str()` — guarding against a partial
     /// implementation that only threads one arm.
-    ///
-    /// RED: see module-section comment above.
     #[test]
     fn anisotropic_material_from_value_rejects_malformed_transverse_isotropic_law() {
         use reify_ir::{PersistentMap, StructureInstanceData, StructureTypeId};
@@ -12193,7 +12111,7 @@ mod tests {
         }
     }
 
-    /// step-1 RED: a malformed `material` arg ([0] = `Value::Real`, not a
+    /// A malformed `material` arg ([0] = `Value::Real`, not a
     /// `StructureInstance`) must produce `ComputeOutcome::Failed` with an
     /// Error diagnostic naming "material" — not panic.
     #[test]
@@ -12203,7 +12121,7 @@ mod tests {
         assert_gate_rejects(value_inputs, "material");
     }
 
-    /// step-1 RED: a malformed `length` arg ([1] = `Value::Real`, not a
+    /// A malformed `length` arg ([1] = `Value::Real`, not a
     /// `Value::Scalar`) must produce `ComputeOutcome::Failed` with an Error
     /// diagnostic naming "length" — not panic. [2] stays a well-formed
     /// scalar (from `shell9_valid_inputs()`) so `body_path` (which keys on
@@ -12239,7 +12157,7 @@ mod tests {
         assert_gate_rejects(value_inputs, "height");
     }
 
-    /// step-1 RED: a malformed `loads` arg ([4] = `Value::Real`, not a
+    /// A malformed `loads` arg ([4] = `Value::Real`, not a
     /// `Value::List`) must produce `ComputeOutcome::Failed` with an Error
     /// diagnostic naming "loads" — not panic.
     #[test]
@@ -12249,7 +12167,7 @@ mod tests {
         assert_gate_rejects(value_inputs, "loads");
     }
 
-    /// step-1 RED: when BOTH `material` ([0]) and `length` ([1]) are
+    /// When BOTH `material` ([0]) and `length` ([1]) are
     /// malformed, the gate must name the FIRST offending arg in check order
     /// (material before length) — not the last, and not both. Also pins the
     /// middle of the chain: when BOTH `width` ([2]) and `height` ([3]) are
@@ -12797,7 +12715,7 @@ mod tests {
 
     // ── task 4909: RealizedAdaptiveProblem ───────────────────────────────────
 
-    /// step-11 RED (task 4909):
+    /// Task 4909:
     /// `RealizedAdaptiveProblem::solve_and_estimate` solves on the REALIZED
     /// tet mesh it was handed — not on a synthetic box — and reports a Z-Z
     /// `AdaptiveEstimate` sized by that mesh.
@@ -12814,7 +12732,6 @@ mod tests {
     /// No gmsh: `solve_and_estimate` never touches `surface` (only `refine`
     /// does), so this runs unconditionally in every build.
     ///
-    /// RED: `RealizedAdaptiveProblem` does not exist yet → compile-fail until
     /// step-12.
     #[test]
     fn realized_adaptive_problem_solve_and_estimate_reports_per_element_and_dofs_of_the_realized_mesh()
@@ -12970,7 +12887,7 @@ mod tests {
         .expect("a widenable P1 tet mesh seeds a RealizedAdaptiveProblem")
     }
 
-    /// step-13 RED (task 4909): `refine` genuinely CONSUMES the Dörfler-marked
+    /// Task 4909: `refine` genuinely CONSUMES the Dörfler-marked
     /// element set — it drives a real gmsh size-field remesh that grows the
     /// mesh and shrinks the elements in the marked region.
     ///
@@ -12991,9 +12908,6 @@ mod tests {
     /// Gated on the RUNTIME const, not `cfg(has_gmsh)`: a cfg emitted by the
     /// gmsh crate's build.rs does not propagate to dependents, so a cfg gate
     /// here would compile to false on every host including ones with libgmsh.
-    ///
-    /// RED: `impl AdaptiveProblem for RealizedAdaptiveProblem` does not exist
-    /// yet, so `refine` is not a method → compile-fail until step-14.
     #[test]
     fn realized_adaptive_problem_refine_consumes_marks_and_shrinks_the_marked_region() {
         if !reify_solver_elastic::GMSH_AVAILABLE {
@@ -13375,7 +13289,7 @@ mod tests {
     /// Substring the 4902 UNIFORM post-loop diagnostic carries.
     const UNIFORM_LANE_MARKER: &str = "grid";
 
-    /// step-15 RED (task 4909): the adaptive branch must SELECT the
+    /// Task 4909: the adaptive branch must SELECT the
     /// gmsh-realized localized lane when a realized mesh is present, and must
     /// leave 4902's uniform lane byte-preserved when it is not.
     ///
@@ -13386,9 +13300,6 @@ mod tests {
     ///
     /// Case A's localized assertion is gated on the runtime
     /// `GMSH_AVAILABLE`; case B is unconditional.
-    ///
-    /// RED: the branch only ever constructs `CantileverAdaptiveProblem`, so no
-    /// localized diagnostic exists and case A sees the uniform one.
     #[test]
     fn adaptive_branch_selects_the_gmsh_realized_lane_when_a_realized_mesh_is_present() {
         // ── Case B: no realized mesh → 4902's uniform lane, unchanged. ──
@@ -13570,7 +13481,7 @@ mod tests {
         }
     }
 
-    /// step-17 RED (task 4909): when the gmsh-realized lane cannot run, the
+    /// Task 4909: when the gmsh-realized lane cannot run, the
     /// solve must FALL BACK to 4902's uniform lane — never fail.
     ///
     /// The load-bearing claim: an `adaptive: true` request must NEVER regress
@@ -13822,7 +13733,7 @@ mod tests {
         (fields, diagnostics)
     }
 
-    /// step-17 RED, trigger (c): a `RefineError` raised at RUNTIME (libgmsh
+    /// Trigger (c): a `RefineError` raised at RUNTIME (libgmsh
     /// linked, but this remesh cannot be performed) must propagate out of
     /// `refine` so the wiring site can catch it and re-run the uniform lane.
     ///

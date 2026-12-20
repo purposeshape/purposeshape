@@ -757,14 +757,12 @@ mod tests {
     use crate::Engine;
     use reify_test_support::mocks::MockConstraintChecker;
 
-    /// step-5 RED (task 4910): `sampled_error_indicator_field` wraps a
+    /// Task 4910: `sampled_error_indicator_field` wraps a
     /// [`reify_ir::SampledField`] as a `Value::Field` with domain
     /// `Point3<Length>` and codomain `Pressure` (Pa) — the type contract for
     /// `ElasticResult.error_indicator : Option<Field<Point3<Length>, Pressure>>`
     /// in `solver_elastic.ri`. Mirrors [`super::sampled_divergence_field`] but
     /// with a dimensioned (not dimensionless) scalar codomain.
-    ///
-    /// RED: `sampled_error_indicator_field` does not exist yet.
     #[test]
     fn sampled_error_indicator_field_wraps_pressure_scalar_field() {
         use reify_core::DimensionVector;
@@ -814,7 +812,7 @@ mod tests {
         }
     }
 
-    /// step-11 RED (task 4091): `register_compute_fns` registers the producer-side
+    /// Task 4091: `register_compute_fns` registers the producer-side
     /// VolumeMesh demand for `solver::elastic_static`, so that once a geometry
     /// argument is wired to FEA (downstream — 2930 / P2=4092) its realization is
     /// demanded as a tet `VolumeMesh` (not a surface `Mesh`). A sibling trampoline
@@ -822,9 +820,6 @@ mod tests {
     ///
     /// Mirrors the engine_admin.rs `register_volume_mesh_demand` registry unit
     /// test, asserting through the `demands_volume_mesh` reader.
-    ///
-    /// RED: `register_compute_fns` does not yet call `register_volume_mesh_demand`,
-    /// so `demands_volume_mesh("solver::elastic_static")` is `false` (step-12 wires it).
     #[test]
     fn register_compute_fns_marks_elastic_static_volume_mesh_demand() {
         let mut engine = Engine::new(crate::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);
@@ -853,7 +848,7 @@ mod tests {
         );
     }
 
-    /// step-5 RED (task 4870): `register_compute_fns` must ALSO register the
+    /// Task 4870: `register_compute_fns` must ALSO register the
     /// producer-side VolumeMesh demand for `solver::multi_case`, so that once a
     /// `body : Solid` argument is wired to `solve_load_cases` its realization is
     /// demanded as a tet `VolumeMesh` (mirroring the `solver::elastic_static`
@@ -863,10 +858,6 @@ mod tests {
     /// NOT boundary demand: face-selector BC attribution (task 4092) is out of
     /// scope for 4870, and boundary demand would spuriously route the body
     /// surface through the attributed gmsh producer.
-    ///
-    /// RED: `register_compute_fns` does not yet call
-    /// `register_volume_mesh_demand("solver::multi_case")`, so
-    /// `demands_volume_mesh("solver::multi_case")` is `false` (step-6a wires it).
     #[test]
     fn register_compute_fns_marks_multi_case_volume_mesh_demand() {
         let mut engine = Engine::new(crate::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);
@@ -916,14 +907,11 @@ mod tests {
         e.register_morph_producer(Box::new(NoopTestProducer));
     }
 
-    /// RED (task 5072): the `Enabled(f)` arm must invoke `f` (installing the
+    /// Task 5072: the `Enabled(f)` arm must invoke `f` (installing the
     /// morph producer) AND run the shared bundle body (registering the compute
     /// trampolines). Asserts both observables: `morph_producer().is_some()`
     /// (f ran) and `compute_dispatch("solver::elastic_static").is_some()`
     /// (the `register_compute_fns` half ran).
-    ///
-    /// RED: `MorphRegistration` and `register_production_compute_fns` do not
-    /// exist yet — this `mod tests` fails to compile until step-2 defines them.
     #[test]
     fn register_production_compute_fns_enabled_invokes_f() {
         let mut engine = Engine::new(crate::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);
@@ -941,14 +929,11 @@ mod tests {
         );
     }
 
-    /// RED (task 5072): the `Unavailable { reason }` arm must NOT install a morph
+    /// Task 5072: the `Unavailable { reason }` arm must NOT install a morph
     /// producer (the `Enabled` arm is not taken) yet must STILL run the shared
     /// bundle body — both `register_compute_fns` and
     /// `register_shell_extract_compute_fns`. This is the `test_runner` shape
     /// (reify-mesh-morph is dev-dep-only, so it cannot supply a producer fn).
-    ///
-    /// RED: `MorphRegistration` and `register_production_compute_fns` do not
-    /// exist yet.
     #[test]
     fn register_production_compute_fns_unavailable_does_not_install_morph() {
         let mut engine = Engine::new(crate::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);
@@ -970,14 +955,12 @@ mod tests {
         );
     }
 
-    /// RED (task 5072): calling the bundler twice on one engine must panic — the
+    /// Task 5072: calling the bundler twice on one engine must panic — the
     /// inherited duplicate-registration guard. The 2nd call re-runs
     /// `register_compute_fns`, which re-registers `solver::elastic_static`
     /// unconditionally, tripping `Engine::register_compute_fn`'s `Entry::Occupied`
     /// panic (`"register_compute_fn: duplicate target ..."`). No new guard is
     /// written by this task — the contract is structural.
-    ///
-    /// RED: `register_production_compute_fns` does not exist yet.
     #[test]
     #[should_panic(expected = "duplicate target")]
     fn register_production_compute_fns_twice_panics() {
