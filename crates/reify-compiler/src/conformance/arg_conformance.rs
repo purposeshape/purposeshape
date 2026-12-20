@@ -1,4 +1,5 @@
-//! The three conformance entry points: ctor args, fn-call args, param defaults.
+//! The conformance entry points: ctor args (by type, and by name then type for
+//! a connector block), fn-call args, param defaults.
 
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, Severity, SourceSpan, Type};
 use reify_ir::CompiledExpr;
@@ -136,8 +137,7 @@ pub(crate) fn check_ctor_named_arg(
 /// diagnostic silent; it can never make it assert a falsehood. Every ambiguous
 /// `Auto` cell is included, so neither `priv param x : T = auto` nor an auto
 /// let can produce a false "has no parameter with that name" — the one failure
-/// mode an unknown-field diagnostic must never have. This is the same predicate
-/// `connect.rs` and `traits.rs` use.
+/// mode an unknown-field diagnostic must never have.
 ///
 /// Callers evaluate it LAZILY, only for a named argument that already failed
 /// to bind, rather than materializing a settable-member `Vec`: a hoisted view
@@ -449,3 +449,6 @@ pub(crate) fn check_param_default_conformance(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod ctor_named_arg_tests;

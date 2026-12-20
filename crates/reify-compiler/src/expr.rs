@@ -2311,16 +2311,10 @@ fn compile_expr_guarded_with_expected_inner(
                 // Because no single predicate is right for every shape, the two
                 // diagnostics take the view that is SAFE IN THEIR OWN DIRECTION.
 
-                // (a) The externally-settable member set — WIDE on purpose, and
-                // evaluated LAZILY at its single use site rather than materialized
-                // here (see `is_settable_ctor_member` below). Used only to SUPPRESS
-                // `CtorUnknownField`, so over-inclusion can only make the
-                // diagnostic stay silent; it can never make it assert a falsehood.
-                // Every ambiguous `Auto` cell is included, so neither
-                // `priv param x : T = auto` nor an auto let can produce a false
-                // "has no parameter with that name". This is the same predicate
-                // already used by `connect.rs` and `traits.rs`. Matching on the
-                // VARIANT, not on `free`, covers strict `auto` and `auto(free)`.
+                // (a) The externally-settable member set: every `Param` and every
+                // `Auto` cell, WIDE where (b) is narrow, because it only ever
+                // SUPPRESSES `CtorUnknownField`. Why wide and why lazy:
+                // `conformance::arg_conformance::is_settable_ctor_member`.
 
                 // (b) The declared-param COUNT — the number `CtorArity` prints as
                 // its ceiling, so unlike (a) it must be a number the source

@@ -349,4 +349,76 @@ mod tests {
         assert_eq!(diags[1].labels[0].span, s3);
         assert_eq!(diags[1].labels[1].span, s1);
     }
+
+    /// The diagnostic every `same_diagnostic` case starts from.
+    fn base_diagnostic() -> Diagnostic {
+        Diagnostic::error("bad argument")
+            .with_code(DiagnosticCode::ArgTypeMismatch)
+            .with_candidates(["length"])
+            .with_label(DiagnosticLabel::new(SourceSpan::new(10, 13), "here"))
+    }
+
+    #[test]
+    fn same_diagnostic_holds_only_when_every_field_matches() {
+        assert!(same_diagnostic(&base_diagnostic(), &base_diagnostic()));
+
+        let differing = [
+            (
+                "severity",
+                Diagnostic::warning("bad argument")
+                    .with_code(DiagnosticCode::ArgTypeMismatch)
+                    .with_candidates(["length"])
+                    .with_label(DiagnosticLabel::new(SourceSpan::new(10, 13), "here")),
+            ),
+            (
+                "message",
+                Diagnostic::error("other argument")
+                    .with_code(DiagnosticCode::ArgTypeMismatch)
+                    .with_candidates(["length"])
+                    .with_label(DiagnosticLabel::new(SourceSpan::new(10, 13), "here")),
+            ),
+            (
+                "code",
+                Diagnostic::error("bad argument")
+                    .with_code(DiagnosticCode::CtorUnknownField)
+                    .with_candidates(["length"])
+                    .with_label(DiagnosticLabel::new(SourceSpan::new(10, 13), "here")),
+            ),
+            (
+                "candidates",
+                Diagnostic::error("bad argument")
+                    .with_code(DiagnosticCode::ArgTypeMismatch)
+                    .with_candidates(["grade"])
+                    .with_label(DiagnosticLabel::new(SourceSpan::new(10, 13), "here")),
+            ),
+            (
+                "label span",
+                Diagnostic::error("bad argument")
+                    .with_code(DiagnosticCode::ArgTypeMismatch)
+                    .with_candidates(["length"])
+                    .with_label(DiagnosticLabel::new(SourceSpan::new(20, 23), "here")),
+            ),
+            (
+                "label message",
+                Diagnostic::error("bad argument")
+                    .with_code(DiagnosticCode::ArgTypeMismatch)
+                    .with_candidates(["length"])
+                    .with_label(DiagnosticLabel::new(SourceSpan::new(10, 13), "there")),
+            ),
+            (
+                "label count",
+                base_diagnostic().with_label(DiagnosticLabel::new(SourceSpan::new(10, 13), "here")),
+            ),
+        ];
+        for (field, other) in differing {
+            assert!(
+                !same_diagnostic(&base_diagnostic(), &other),
+                "diagnostics differing only by {field} must not be the same"
+            );
+            assert!(
+                !same_diagnostic(&other, &base_diagnostic()),
+                "same_diagnostic must be symmetric when differing by {field}"
+            );
+        }
+    }
 }
