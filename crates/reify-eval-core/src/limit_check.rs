@@ -9,7 +9,7 @@
 //! check may come out otherwise is answered afresh (`changed_by_settings`).
 
 use crate::content::Content;
-use crate::failure::Failure;
+use crate::failure::{Failure, Panicked};
 use crate::index::{Entry, Index};
 use crate::kinds::Kinds;
 use crate::limits::Limits;
@@ -34,21 +34,22 @@ pub(crate) fn depth(depth: usize, limits: &Limits) -> Option<Failure> {
 /// setting. A failure, an absent answer, or a value no body produced (by
 /// its own run, or by the run a lookup found) comes back unchanged. The
 /// failure answers with no stored result, so it was answered from no key
-/// (`Entry::stored_at`).
-pub(crate) fn children(entry: Entry, limits: &Limits, kinds: &Kinds) -> Entry {
+/// (`Entry::stored_at`). The panic, where the kind's `steps` panicked as
+/// they were counted (task #12076).
+pub(crate) fn children(entry: Entry, limits: &Limits, kinds: &Kinds) -> Result<Entry, Panicked> {
     let Some(limit) = limits.children_per_node() else {
-        return entry;
+        return Ok(entry);
     };
-    if !declares_more_than(&entry, limit, kinds) {
-        return entry;
+    if !declares_more_than(&entry, limit, kinds)? {
+        return Ok(entry);
     }
     let failure = Failure::TooManyChildren { limit };
-    Entry {
+    Ok(Entry {
         content: Content::of_failure(&failure),
         outcome: Outcome::Failure(failure),
         stored_at: None,
         ..entry
-    }
+    })
 }
 
 /// The entries `inherited`, a new snapshot's index, took over from the
@@ -86,7 +87,9 @@ pub(crate) fn changed_by_settings(
 /// the new children setting allows, now fail. A node that opened a view
 /// is counted whenever a setting changes: the nodes answered in its views
 /// were checked against the settings, which its views read as snapshot
-/// inputs (contract 3.1, 4.4, 6).
+/// inputs (contract 3.1, 4.4, 6). A count that meets a panic in the kind's
+/// `steps` may come out otherwise: the path is answered afresh, and meets
+/// it there (task #12076).
 fn comes_out_otherwise(
     depth_of: usize,
     entry: &Entry,
@@ -106,7 +109,7 @@ fn comes_out_otherwise(
     };
     let many_now = || {
         to.children_per_node()
-            .is_some_and(|limit| declares_more_than(entry, limit, kinds))
+            .is_some_and(|limit| declares_more_than(entry, limit, kinds).unwrap_or(true))
     };
     (depth_changed && (too_deep() || deep_now()))
         || (children_changed && (too_many() || many_now()))
@@ -117,26 +120,35 @@ fn comes_out_otherwise(
 /// declares more than `limit` distinct children, by its run or its value.
 /// A kind's steps are distinct, so a step of the value's is counted unless
 /// the run declared it too. A supposed value not of the kind's `Out`
-/// declares none.
-fn declares_more_than(entry: &Entry, limit: u64, kinds: &Kinds) -> bool {
+/// declares none. The panic, where the kind's `steps` panicked before the
+/// count was done: it is never counted as a step.
+fn declares_more_than(entry: &Entry, limit: u64, kinds: &Kinds) -> Result<bool, Panicked> {
     let (Outcome::Value(value), Some(declaration)) = (&entry.outcome, &entry.declaration) else {
-        return false;
+        return Ok(false);
     };
     let Ok(first_past) = usize::try_from(limit) else {
-        return false;
+        return Ok(false);
     };
     let kind = kinds
         .get(declaration.kind())
         .expect("a node with a declaration has a kind the core was built with");
     if !kind.is_out(&**value) {
-        return false;
+        return Ok(false);
     }
     let by_run = &entry.children_declared;
     let Some(past_the_run) = first_past.checked_sub(by_run.len()) else {
-        return true;
+        return Ok(true);
     };
-    kind.steps(&**value)
-        .filter(|step| !by_run.contains(step))
-        .nth(past_the_run)
-        .is_some()
+    let mut counted = 0;
+    for step in kind.steps(&**value) {
+        let step = step?;
+        if by_run.contains(&step) {
+            continue;
+        }
+        if counted == past_the_run {
+            return Ok(true);
+        }
+        counted += 1;
+    }
+    Ok(false)
 }

@@ -37,8 +37,9 @@ pub(crate) trait ErasedKind: Send + Sync {
     fn declares(&self, out: &Erased, step: &Step) -> Result<Option<Declaration>, Panicked>;
 
     /// The steps at which `out`, a value this kind produced, declares
-    /// children.
-    fn steps<'a>(&self, out: &'a Erased) -> Box<dyn Iterator<Item = Step> + 'a>;
+    /// children. A panic in the kind's `steps`, or in the iterator it gave,
+    /// is the last item, and nothing follows it.
+    fn steps<'a>(&self, out: &'a Erased) -> Box<dyn Iterator<Item = Result<Step, Panicked>> + 'a>;
 
     /// Whether `out` is of this kind's `Out`: a value a body produced is,
     /// and a value a view supposes may not be.
@@ -82,8 +83,12 @@ impl<K: Kind> ErasedKind for Of<K> {
         caught(BesideBody::Declares, || K::declares(out, step))
     }
 
-    fn steps<'a>(&self, out: &'a Erased) -> Box<dyn Iterator<Item = Step> + 'a> {
-        Box::new(K::steps(typed::<K>(out)))
+    fn steps<'a>(&self, out: &'a Erased) -> Box<dyn Iterator<Item = Result<Step, Panicked>> + 'a> {
+        let out = typed::<K>(out);
+        match caught(BesideBody::Steps, || K::steps(out)) {
+            Ok(steps) => Box::new(CaughtSteps { steps: Some(steps) }),
+            Err(panicked) => Box::new(std::iter::once(Err(panicked))),
+        }
     }
 
     fn is_out(&self, out: &Erased) -> bool {
@@ -98,6 +103,43 @@ impl<K: Kind> ErasedKind for Of<K> {
     fn size(&self, out: &Erased) -> Result<u64, Panicked> {
         let out = typed::<K>(out);
         caught(BesideBody::Size, || K::size(out))
+    }
+}
+
+/// A kind's steps, each taken under a catch: a panic in the iterator is
+/// given once, as the last item, and the iterator is dropped then. It is
+/// dropped under a catch, here or when this is dropped, so a panic in its
+/// drop does not leave the core either.
+struct CaughtSteps<I: Iterator<Item = Step>> {
+    steps: Option<I>,
+}
+
+impl<I: Iterator<Item = Step>> CaughtSteps<I> {
+    /// Drops the iterator, if it is still held, under a catch.
+    fn discard(&mut self) {
+        let steps = self.steps.take();
+        let _ = catch_unwind(AssertUnwindSafe(move || drop(steps)));
+    }
+}
+
+impl<I: Iterator<Item = Step>> Iterator for CaughtSteps<I> {
+    type Item = Result<Step, Panicked>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let steps = self.steps.as_mut()?;
+        match caught(BesideBody::Steps, || steps.next()) {
+            Ok(step) => step.map(Ok),
+            Err(panicked) => {
+                self.discard();
+                Some(Err(panicked))
+            }
+        }
+    }
+}
+
+impl<I: Iterator<Item = Step>> Drop for CaughtSteps<I> {
+    fn drop(&mut self) {
+        self.discard();
     }
 }
 

@@ -46,7 +46,8 @@ pub trait Kind: 'static {
     /// The steps at which a node whose value is `out` declares children
     /// (contract 2.2): exactly those `declares` gives a declaration for and
     /// no other, each once, in a fixed order. A kind whose values declare
-    /// no children keeps this.
+    /// no children keeps this. A panic in it, or in the iterator it gives,
+    /// is contained and reported as one in `content` is.
     fn steps(_out: &Self::Out) -> impl Iterator<Item = Step> {
         std::iter::empty()
     }

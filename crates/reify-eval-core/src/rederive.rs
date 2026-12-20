@@ -91,7 +91,8 @@ fn declared(
 
 /// Follows `store` from the recipe of the node at `key`, declared
 /// `declaration`, to the result filed at the chain's end, and compares it,
-/// after the children setting, with `entry`.
+/// after the children setting, with `entry`; no verdict where counting its
+/// children meets a panic in its kind's `steps`.
 fn follow(
     key: NodeKey,
     entry: &Entry,
@@ -118,7 +119,9 @@ fn follow(
                     asked_last_time: result.asked_last_time,
                     ..Entry::settled(result.outcome.clone(), result.content, entry.dependence)
                 };
-                let found = limit_check::children(found, index.limits(), kinds);
+                let Ok(found) = limit_check::children(found, index.limits(), kinds) else {
+                    return Verdict::Unchecked;
+                };
                 return compare(entry, found.outcome, found.content);
             }
             Some(Stored::Next(wanted)) => Arc::clone(wanted),

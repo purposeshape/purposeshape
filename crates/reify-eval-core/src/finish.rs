@@ -36,12 +36,12 @@ pub(crate) struct Place<'a> {
     pub alternatives: Option<usize>,
 }
 
-/// What a finished run's outcome is to the store, as its kind's functions
-/// beside its body give it: `leaf`, the content the kind hashes a value by
-/// (`Content::leaf_of`), and `value_bytes`, what the value costs. A failure
-/// or absent has neither.
-#[derive(Debug, Clone, Copy)]
+/// A finished run's `outcome`, with what it is to the store as its kind's
+/// functions beside its body give it: `leaf`, the content the kind hashes
+/// a value by (`Content::leaf_of`), and `value_bytes`, what the value
+/// costs. A failure or absent has neither.
 pub(crate) struct Measured {
+    pub outcome: Outcome<Erased>,
     pub leaf: Option<Hash128>,
     pub value_bytes: u64,
 }
@@ -52,19 +52,23 @@ pub(crate) struct Measured {
 /// body that panics does, and nothing is filed for it (contract 9, task
 /// #12076).
 pub(crate) fn measured(
-    outcome: &Outcome<Erased>,
+    outcome: Outcome<Erased>,
     kind: &dyn ErasedKind,
 ) -> Result<Measured, Panicked> {
-    let leaf = Content::leaf_of(outcome, kind)?;
-    let value_bytes = match outcome {
+    let leaf = Content::leaf_of(&outcome, kind)?;
+    let value_bytes = match &outcome {
         Outcome::Value(value) => kind.size(&**value)?,
         Outcome::Failure(_) | Outcome::Absent => 0,
     };
-    Ok(Measured { leaf, value_bytes })
+    Ok(Measured {
+        outcome,
+        leaf,
+        value_bytes,
+    })
 }
 
-/// Files `outcome`, which the body `finished` left produced at `place`
-/// and `measured`, with `claim`, the claim its run stands by (`stood_by`),
+/// Files the outcome of `measured`, which the body `finished` left produced
+/// at `place`, with `claim`, the claim its run stands by (`stood_by`),
 /// in `store` at the end of the chain its reads took it
 /// through, and returns
 /// the node's final answer with its content, the children its run
@@ -98,7 +102,6 @@ pub(crate) fn measured(
 /// wherever what it reads has those contents.
 pub(crate) fn filed(
     finished: Finished,
-    outcome: Outcome<Erased>,
     measured: Measured,
     claim: Claim,
     nonces: &mut Nonces,
@@ -129,7 +132,11 @@ pub(crate) fn filed(
         claim
     };
     let key = chain.key().hash();
-    let Measured { leaf, value_bytes } = measured;
+    let Measured {
+        outcome,
+        leaf,
+        value_bytes,
+    } = measured;
     let (content, kept_state, nonce) = content_and_state(
         &outcome,
         kept_state,

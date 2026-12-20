@@ -675,7 +675,16 @@ impl Executor {
                 Work::Answered(key, entry) => {
                     self.intermediates.forget(key);
                     let limits = self.indexes.of(key.state).limits();
-                    let entry = limit_check::children(entry, limits, &self.kinds);
+                    let entry = match limit_check::children(entry, limits, &self.kinds) {
+                        Ok(entry) => entry,
+                        // The kind's `steps` panicked as the node's children
+                        // were counted: the node ends as a body that panics
+                        // does, its stored value kept (task #12076).
+                        Err(panicked) => {
+                            self.end_outside(key, panicked.into());
+                            continue;
+                        }
+                    };
                     let (kinds, indexes, paths) = (&self.kinds, &self.indexes, &self.paths);
                     let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
                     recorder::answered(key, &entry, kinds, indexes, paths, openers);
@@ -2137,7 +2146,7 @@ impl Executor {
             .kinds
             .get(task.declaration().kind())
             .expect("a body runs only for a kind the core was built with");
-        let measured = match finish::measured(&outcome, kind) {
+        let measured = match finish::measured(outcome, kind) {
             Ok(measured) => measured,
             Err(panicked) => return self.end_outside(key, panicked.into()),
         };
@@ -2159,7 +2168,7 @@ impl Executor {
             node: key,
             kind,
             key: finished.chain.key().hash(),
-            outcome: &outcome,
+            outcome: &measured.outcome,
             leaf: measured.leaf,
             claim,
         };
@@ -2176,7 +2185,6 @@ impl Executor {
             .rerun(first, transcript, kinds, paths, sections, told);
         let filed = finish::filed(
             finished,
-            outcome,
             measured,
             claim,
             &mut self.nonces,
