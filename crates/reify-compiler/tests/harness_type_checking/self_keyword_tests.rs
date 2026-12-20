@@ -1028,8 +1028,9 @@ fn collection_sub_fallback_forward_ref_uses_type_name() {
     // A Bolt declared after S used to reach this branch. Since task 6960 the
     // unified pass compiles a structure's local sub targets first, so the
     // fixture names a structure the module does not define (the unknown-sub
-    // error is expected and not asserted on); a recursive pair's back edge is
-    // the only other shape that still gets here.
+    // error is expected and not asserted on); a target sharing a sub cycle
+    // with S and declared after it is the only other shape that still gets
+    // here.
     let source = r#"structure S {
     sub bolts : List<Blot>
     let x = self.bolts

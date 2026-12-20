@@ -16,7 +16,9 @@
 //!   it and is declared after it, as in a source-order compile, or the target
 //!   is not a local entity. With no forward reference the order is source
 //!   order. An entity compiles after one declared below it only while it waits
-//!   for a sub target.
+//!   for a sub target, and is then absent from that entity's constructor view
+//!   (`name_env::overlay_local_templates`), as a later-declared entity is in a
+//!   source-order compile.
 //! * **Every other declaration keeps its source position**, so a fn body still
 //!   compiles where it is declared (PRD stdlib-namespace D-8) and
 //!   `fn_decl_index` stays aligned. One residual: a fn declared between the

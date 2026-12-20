@@ -2474,8 +2474,9 @@ pub(crate) fn compile_entity(
                 //
                 // Absent-member validation (task 4694, step-6): mirrors the three-case
                 // lookup used by the auto path below (the sub record's member types):
-                //   Case 1 — forward-declared child (None; the back edge of a
-                //     recursive sub cycle, see `compile_builder/pass_schedule.rs`):
+                //   Case 1 — forward-declared child (None; a target sharing a
+                //     sub cycle with this structure and declared after it, or
+                //     not a local structure, see `compile_builder/pass_schedule.rs`):
                 //     inject optimistically.
                 //     Typo diagnostics for forward-declared non-auto overrides are
                 //     out of scope — the runtime EFFECT is correct; only the typo
@@ -4847,8 +4848,9 @@ pub(crate) struct AutoClause {
 
 /// A deferred sub-instance-override `auto` / `auto(free)` registration raised
 /// when the **child structure is forward-declared** (parent compiled before
-/// child — since the unified pass compiles a local sub target first, only on
-/// the back edge of a recursive sub cycle; see `compile_builder/pass_schedule.rs`).
+/// child — only when the child shares a sub cycle with the parent and is
+/// declared after it, or is not a local structure; see
+/// `compile_builder/pass_schedule.rs`).
 ///
 /// During `compile_entity`, a sub's member types are only recorded when the
 /// child template is already in `compiled_templates`.  When the child is

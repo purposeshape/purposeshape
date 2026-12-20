@@ -220,8 +220,9 @@ pub(crate) struct ConnectInput<'a> {
 /// resolve to `None` today and are left as silent passes deliberately:
 ///   * A sub whose child was not compiled when the parent was, so the Sub
 ///     pre-pass never recorded its ports: a target that is not a template, or
-///     the back edge of a recursive sub cycle. A child merely declared later is
-///     compiled first (`compile_builder/pass_schedule.rs`), and
+///     one that shares a sub cycle with the parent and is declared after it.
+///     Any other child declared later is compiled first
+///     (`compile_builder/pass_schedule.rs`), and
 ///     `compile_connect_dotted_child_declared_later_is_checked` pins that.
 ///   * A dotted endpoint naming a NON-port member (measured: `connect e1.w ->
 ///     e2.w` where `w` is a param) compiles clean today. Diagnosing it is a
@@ -422,8 +423,9 @@ fn denotes_one_occurrence(
 /// * a bare collection name, which `chain_hops` has already refused — checked
 ///   again here so this function never infers for one on its own;
 /// * a sub with no port facts (`SubFacts::port_directions` is `None`) — "not
-///   resolvable at this point in the compile", covering a typo and the back
-///   edge of a recursive sub cycle (`compile_builder/pass_schedule.rs`), where
+///   resolvable at this point in the compile", covering a typo and a target
+///   that shares a sub cycle with the structure and is declared after it
+///   (`compile_builder/pass_schedule.rs`), where
 ///   the silent pass is deliberate.
 ///
 /// Usability is TIERED, not a union: a port declared in `needed` wins

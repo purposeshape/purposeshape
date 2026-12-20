@@ -1,6 +1,6 @@
-//! The unified pass's compile order: a structure's local sub targets, and every
-//! local entity declared above them, compile before it; every other
-//! declaration keeps its source position.
+//! The unified pass's compile order: a structure's local sub targets outside
+//! its own sub cycle compile before it, a sub cycle keeps source order, and
+//! every other declaration keeps its source position.
 
 use reify_ast::{Declaration, ParsedModule};
 use reify_core::SourceSpan;

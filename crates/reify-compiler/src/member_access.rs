@@ -217,9 +217,10 @@ pub(crate) fn try_emit_cross_sub_geometry(
 /// When the parent template is compiled before the child template (i.e., the sub's
 /// `structure_name` was not yet in `compiled_templates` at the time the parent's
 /// scope was built), the sub's record is forward-declared: it has no member
-/// types and no realization names. The unified pass compiles a local sub target
-/// first (`compile_builder/pass_schedule.rs`), so this is the back edge of a
-/// recursive sub cycle.
+/// types and no realization names. Under the unified pass's order
+/// (`compile_builder/pass_schedule.rs`) that happens only when the target
+/// shares a sub cycle with the parent and is declared after it, or is not a
+/// local structure.
 ///
 /// The two cases are handled differently to avoid a panic in eval:
 ///
