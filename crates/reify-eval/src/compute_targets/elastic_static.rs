@@ -12464,6 +12464,126 @@ mod tests {
         assert!(drops.is_empty(), "{drops:?}");
     }
 
+    // ── The trampoline's diagnostic order ────────────────────────────────────
+    //
+    // One call can raise several diagnostics, from several of the
+    // trampoline's phases. These pin the order they reach the caller in.
+
+    /// `(severity, code)` of each of `diagnostics`, in order.
+    fn severities_and_codes(
+        diagnostics: &[Diagnostic],
+    ) -> Vec<(reify_core::Severity, Option<DiagnosticCode>)> {
+        diagnostics.iter().map(|d| (d.severity, d.code)).collect()
+    }
+
+    /// A tet-routed solve raising one diagnostic from each of the load
+    /// decode, the pre-solve advisories and the adaptive branch reports them
+    /// in that order, and carries the under-constrained advisory's
+    /// rigid-body detail.
+    #[test]
+    fn a_tet_route_reports_its_load_advisory_and_adaptive_diagnostics_in_phase_order() {
+        use reify_core::Severity::Warning;
+        let value_inputs = [
+            shell9_make_isotropic_material(205e9, 0.29),
+            shell9_make_len(1.0),
+            shell9_make_len(0.05),
+            shell9_make_len(0.05),
+            one_pressure_on(named_face("nonexistent")),
+            Value::List(vec![]),
+            elastic_options_with(&[
+                ("shell_force", Value::enum_unit("ShellForce", "Off")),
+                ("adaptive", Value::Bool(false)),
+                ("max_dofs", Value::Int(1000)),
+            ]),
+        ];
+
+        let outcome = solve_elastic_static_trampoline(
+            &value_inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+
+        let ComputeOutcome::Completed {
+            diagnostics,
+            structured_detail,
+            ..
+        } = &outcome
+        else {
+            panic!("the advisories must not fail the solve, got {outcome:?}");
+        };
+        assert_eq!(
+            severities_and_codes(diagnostics),
+            vec![
+                (Warning, Some(DiagnosticCode::FeaPressureFaceUnresolved)),
+                (Warning, Some(DiagnosticCode::FeaNoLoads)),
+                (Warning, Some(DiagnosticCode::FeaUnderConstrained)),
+                (Warning, Some(DiagnosticCode::FeaThinBody)),
+                (Warning, None),
+            ],
+            "{diagnostics:#?}"
+        );
+        let knobs = &diagnostics[4].message;
+        assert!(
+            knobs.starts_with(
+                "adaptive refinement knobs (target_accuracy / max_refinement_iterations / \
+                 max_dofs) were set but adaptive is false"
+            ),
+            "{knobs:?}"
+        );
+        assert_eq!(
+            structured_detail,
+            &vec![StructuredComputeDetail::Fea(
+                reify_compute_contract::FeaDetail::Unconstrained {
+                    rigid_body_modes: reify_compute_contract::RigidBodyMode::ALL.to_vec(),
+                }
+            )]
+        );
+    }
+
+    /// A forced shell route on a point-supported body too thick for shells
+    /// fails with the point-support Error first, then the too-thick one.
+    #[test]
+    fn a_forced_shell_route_reports_the_point_support_error_before_the_too_thick_one() {
+        use crate::compute_targets::stdlib_inputs::test_support::point_support;
+        use reify_core::Severity::Error;
+        let value_inputs = [
+            shell9_make_isotropic_material(205e9, 0.29),
+            shell9_make_len(0.1),
+            shell9_make_len(0.1),
+            shell9_make_len(0.1),
+            shell9_make_point_loads(1000.0),
+            Value::List(vec![point_support([0.05, 0.05, 0.05], 0.01)]),
+            shell9_make_options("On"),
+        ];
+
+        let outcome = solve_elastic_static_trampoline(
+            &value_inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+
+        let ComputeOutcome::Failed {
+            diagnostics,
+            structured_detail,
+        } = &outcome
+        else {
+            panic!("a forced shell route on a thick point-supported body fails, got {outcome:?}");
+        };
+        assert_eq!(
+            severities_and_codes(diagnostics),
+            vec![
+                (Error, Some(DiagnosticCode::FeaPointTargetRequiresTet)),
+                (Error, Some(DiagnosticCode::ShellTooThick)),
+            ],
+            "{diagnostics:#?}"
+        );
+        assert!(structured_detail.is_empty(), "{structured_detail:?}");
+    }
+
     // ── task 4909: RealizedAdaptiveProblem ───────────────────────────────────
 
     /// step-11 RED (task 4909):
