@@ -41,6 +41,8 @@ mod step_transfer_status_ffi_tests;
 mod export_step_empty_input_ffi_tests;
 #[cfg(test)]
 mod occt_messages_tests;
+#[cfg(test)]
+mod runtime_version_tests;
 mod ffi_fault;
 mod occt_messages;
 pub use ffi::ffi::TopologyCacheBuildCounts;
