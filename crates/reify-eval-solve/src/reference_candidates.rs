@@ -51,10 +51,10 @@ pub enum Refused {
     /// no unknown.
     NotAnUnknown(InstancePath),
     ListedTwice(InstancePath),
-    /// Two lists at one step hold values of different kinds: the first
-    /// path listed, then the second. A solve is given every list at its
+    /// Two lists at one step hold values of different kinds: the path
+    /// listed first, then the other. A solve is given every list at its
     /// step, so it would suppose a value of the wrong type.
-    KindsDiffer(InstancePath, InstancePath),
+    KindsDiffer(Box<[InstancePath; 2]>),
 }
 
 /// A value's kind, as far as a merge of lists must keep it: a number with
@@ -97,7 +97,7 @@ impl ReferenceCandidates {
                 .iter()
                 .find(|listed| listed.step == step && kinds_differ(&listed.values, &values));
             if let Some(listed) = differing {
-                return Err(Refused::KindsDiffer(listed.path.clone(), path));
+                return Err(Refused::KindsDiffer(Box::new([listed.path.clone(), path])));
             }
             taken.push(Listed {
                 path,
@@ -301,7 +301,7 @@ mod tests {
             ]);
             assert_eq!(
                 refused.err(),
-                Some(Refused::KindsDiffer(path("A.x"), path("B.s.x"))),
+                Some(Refused::KindsDiffer(Box::new([path("A.x"), path("B.s.x")]))),
                 "{first:?} then {second:?}"
             );
         }
