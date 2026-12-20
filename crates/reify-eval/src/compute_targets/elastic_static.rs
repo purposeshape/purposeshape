@@ -134,9 +134,10 @@
 //!
 //!   A PRISMATIC body does **not** exempt `displacement` from that sentinel.
 //!   All-finite requires the solve MESH to tile the AABB the grid spans — a
-//!   property of that mesh, not a consequence of the geometry being a box: §7a
-//!   spans the grid over `aabb(&fea.coords)`, i.e. the realized tet mesh's own
-//!   AABB, so a mesh that under-fills its AABB emits sentinels even for a box.
+//!   property of that mesh, not a consequence of the geometry being a box:
+//!   `seed_grid` spans the grid over `aabb(&fea.coords)`, i.e. the realized
+//!   tet mesh's own AABB, so a mesh that under-fills its AABB emits sentinels
+//!   even for a box.
 //!   The realized path DID under-fill when #6154 measured it — about a third of
 //!   a prismatic box's grid points carried the sentinel, and the sentinel was
 //!   behaving correctly throughout. That under-coverage was a defect in the gmsh
@@ -456,7 +457,7 @@ fn route_with_point_supports(
 ///     Regular3D Sampled `Value::Field`s; `frame` + `shell_channels` are `Undef`
 ///     (no per-element local frame / through-thickness data for solid elements —
 ///     `solver_elastic.ri` field-semantics doc, PRD DR-3 / #4067 I-3).
-///   - **Shell path** (task 3594/δ, the §3b early return below): `shell_channels`
+///   - **Shell path** (task 3594/δ, `solve_shell_route`'s early return): `shell_channels`
 ///     is a real `ShellStress` value (`shell_channels_to_value(Some(_), mid)`),
 ///     `stress` aliases `shell_channels.mid` (I-2), and `displacement` + `frame`
 ///     are `Undef` (per-element shell displacement + global-frame surfacing is
@@ -2087,8 +2088,8 @@ const MIN_SOLVE_X_EXTENT: f64 = 1e-9;
 ///
 /// Single source of truth for the INFINITY/NEG_INFINITY min/max reduction that
 /// would otherwise be open-coded in three places (task 4091 review #4): the
-/// realized mesh-acquisition branch in `solve_cantilever_fea`, the §7a resample
-/// grid-bounds computation in `solve_elastic_static_trampoline`, and the
+/// realized mesh-acquisition branch in `solve_cantilever_fea`, the resample
+/// grid-bounds computation in `seed_grid`, and the
 /// degenerate-x guard in `realized_solver_mesh`. An empty slice yields
 /// `([+∞; 3], [-∞; 3])` (no coords to bound) — every caller passes a non-empty
 /// mesh, so that sentinel never reaches a grid.
@@ -3257,7 +3258,7 @@ pub(crate) fn solve_cantilever_fea(
         // x_min face (Dirichlet) and load the x_max face (tip), selecting both
         // by COORDINATE rather than structured index (task 4091 design_dec[2]).
         // Box-face pressure loads are box-specific and deferred to P2 (gated off
-        // via `realized` below). `nx/ny/nz` feed ONLY the §7a resample grid.
+        // via `realized` below). `nx/ny/nz` feed ONLY the resample grid (`seed_grid`).
         Some((coords, tet_connectivity)) => {
             // AABB of the realized mesh (per-axis min/max), via the shared `aabb`
             // helper (single source of truth for the min/max reduction).
@@ -3516,8 +3517,8 @@ pub(crate) fn solve_cantilever_fea(
     // so it only reaches non-converged at iterations == max_iter: always the
     // cap exhaustion below, never this short-circuit.
     //
-    // On the cancelled path the §6b post-solve cancel check in
-    // `solve_elastic_static_trampoline` returns ComputeOutcome::Cancelled and
+    // On the cancelled path the post-solve cancel check in
+    // `solve_tet_route` returns ComputeOutcome::Cancelled and
     // never reads stress fields, so a stress-less struct is correct.
     let converged = cg_result.converged;
     let iterations = cg_result.iterations;
@@ -4039,7 +4040,7 @@ struct AdaptiveLaneOutcome {
 /// entry point exactly as before.
 ///
 /// Why both adaptive lanes need one (reviewer_comprehensive/performance
-/// amendment): the trampoline's §6b cancel check fires ONCE, before the
+/// amendment): `solve_tet_route`'s post-solve cancel check fires ONCE, before the
 /// adaptive branch, so without this a single `adaptive: true` request runs its
 /// whole refinement budget — up to `max_refinement_iterations`
 /// refinements plus that many + 1 full CG solves, each on a strictly larger
@@ -5456,7 +5457,7 @@ mod tests {
     // ── task 4091 (review #4): aabb helper ────────────────────────────────────
 
     /// `aabb` is the single source of truth for the per-axis min/max reduction
-    /// shared by the §7a grid-bounds block, the realized mesh-acquisition branch,
+    /// shared by `seed_grid`'s grid bounds, the realized mesh-acquisition branch,
     /// and the degenerate-x guard. Pin the reduction and the empty-slice sentinel.
     #[test]
     fn aabb_reduces_per_axis_and_handles_empty() {
@@ -6544,7 +6545,7 @@ mod tests {
     /// GeometryHandle), remap loads/supports/options to [2]/[3]/[4], force the
     /// tet/solid route, and solve on the realized mesh. The realized AABB
     /// ([0,2]×[0,0.5]×[0,0.5]) differs from any plausible scalar-dims misread, so
-    /// the resampled §7a bounds_max reveal which mesh drove the solve:
+    /// the resampled bounds_max (`seed_grid`) reveal which mesh drove the solve:
     ///   - body path (correct)  → `bounds_max ≈ [2.0, 0.5, 0.5]`
     ///   - misread-as-dims path → the GeometryHandle read as `length` via
     ///     `read_positional` and the loads/supports `List`s read as
