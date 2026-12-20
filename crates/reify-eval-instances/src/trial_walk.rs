@@ -87,7 +87,7 @@ use crate::measured::{MeasureTree, Measured};
 use crate::affect::Place as RelationPlace;
 use crate::part_reach::{self, Affects, PartReach};
 use crate::problem::{ChildInstances, ConstraintShape, Problem, UnknownAt};
-use crate::solve_failure::SolveFailure;
+use crate::solve_failure::{SolveFailure, SolvesOwn};
 use crate::step_map;
 use crate::verdict::{Verdict, VerdictState};
 
@@ -232,30 +232,16 @@ pub enum Seen {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedSeen {
     starts: Vec<PlaceName>,
-    own: Option<OwnFailure>,
-}
-
-/// A solve's own failure where a failure starts: the core's cycle, kept
-/// apart, or one a solve described.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum OwnFailure {
-    Cycle,
-    Solve(SolveFailure),
+    /// A solve's own failure where the failure starts.
+    own: Option<SolvesOwn>,
 }
 
 impl FailedSeen {
     /// The failure `failure`, starting at `start`.
     fn of(start: PlaceName, failure: &Failure) -> Self {
-        let own = match failure {
-            Failure::Cycle => Some(OwnFailure::Cycle),
-            Failure::Described { description, .. } => description
-                .read::<SolveFailure>()
-                .map(|failure| OwnFailure::Solve(failure.clone())),
-            _ => None,
-        };
         Self {
             starts: vec![start],
-            own,
+            own: SolveFailure::own_of(failure),
         }
     }
 
@@ -273,15 +259,15 @@ impl FailedSeen {
     // G-allow: a solve's acceptance tells an inner solve's own failure by it
     pub fn solves_own(&self) -> Option<SolveFailure> {
         match &self.own {
-            Some(OwnFailure::Solve(failure)) => Some(failure.clone()),
-            Some(OwnFailure::Cycle) | None => None,
+            Some(SolvesOwn::Solve(failure)) => Some(failure.clone()),
+            Some(SolvesOwn::Cycle) | None => None,
         }
     }
 
     /// Whether the failure where it starts is the core's cycle.
     // G-allow: a solve's acceptance tells a cycle by it
     pub fn is_cycle(&self) -> bool {
-        self.own == Some(OwnFailure::Cycle)
+        self.own == Some(SolvesOwn::Cycle)
     }
 }
 
@@ -678,18 +664,13 @@ pub async fn inner_decisions(trial: &Trial<'_>, walked: &Walked) -> Vec<InnerDec
                 (Read::PresenceUndetermined(class), _, _) => {
                     DecisionSeen::PresenceUndetermined(class)
                 }
-                (Read::Failed, Some(Failure::Cycle), _) => DecisionSeen::Cycle,
-                (Read::Failed, Some(Failure::Described { description, .. }), _)
-                    if description.read::<SolveFailure>().is_some() =>
-                {
-                    DecisionSeen::SolvesOwn(
-                        description
-                            .read::<SolveFailure>()
-                            .expect("checked above")
-                            .clone(),
-                    )
+                (Read::Failed, failure, _) => {
+                    match failure.as_ref().and_then(SolveFailure::own_of) {
+                        Some(SolvesOwn::Cycle) => DecisionSeen::Cycle,
+                        Some(SolvesOwn::Solve(failure)) => DecisionSeen::SolvesOwn(failure),
+                        None => DecisionSeen::Failed,
+                    }
                 }
-                (Read::Failed, _, _) => DecisionSeen::Failed,
             };
             decisions.push(InnerDecision {
                 unknown: UnknownName::below_owner(joined(at, [&step])),

@@ -79,17 +79,33 @@ impl SolveFailure {
         content_of(self)
     }
 
-    /// Whether `failure` is a solve's own, which a node reading the solve
-    /// answers as its own rather than blocked by it: the core's cycle, or a
-    /// failure a solve described as a `SolveFailure`. The one home of the
-    /// rule, for this crate's unknown cell and the solve crate's nodes.
-    pub fn is_solves_own(failure: &Failure) -> bool {
+    /// `failure` as a solve's own, which a node reading the solve answers
+    /// as its own rather than blocked by it: the core's cycle, or a failure
+    /// a solve described as a `SolveFailure`; none for every other failure.
+    /// The one home of the rule, for this crate's unknown cell and trial
+    /// walk ([`crate::trial_walk`]) and the solve crate's nodes.
+    pub(crate) fn own_of(failure: &Failure) -> Option<SolvesOwn> {
         match failure {
-            Failure::Cycle => true,
-            Failure::Described { description, .. } => description.read::<SolveFailure>().is_some(),
-            _ => false,
+            Failure::Cycle => Some(SolvesOwn::Cycle),
+            Failure::Described { description, .. } => description
+                .read::<SolveFailure>()
+                .map(|failure| SolvesOwn::Solve(failure.clone())),
+            _ => None,
         }
     }
+
+    /// Whether `failure` is a solve's own ([`SolveFailure::own_of`]).
+    pub fn is_solves_own(failure: &Failure) -> bool {
+        Self::own_of(failure).is_some()
+    }
+}
+
+/// A solve's own failure ([`SolveFailure::own_of`]): the core's cycle,
+/// kept apart, or one a solve described.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SolvesOwn {
+    Cycle,
+    Solve(SolveFailure),
 }
 
 impl UnbuiltSolve {

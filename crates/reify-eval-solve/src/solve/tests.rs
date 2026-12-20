@@ -324,6 +324,31 @@ fn a_counting_constraint_failing_for_a_cause_the_part_cannot_affect_blocks_the_s
     assert_eq!(answered, vec![blocked_by(vec![member("blank")])]);
 }
 
+/// D10 does not depend on the order the constraints are written in: with
+/// a candidate (1 mm) that an earlier constraint turns down, the
+/// constraint failing for a cause the part cannot affect is still read,
+/// and blocks the solve whether it is written first or last.
+#[test]
+fn a_blocking_failure_read_after_a_violation_still_blocks_in_either_order() {
+    let blocking = "constraint x * 100mm * 1mm <= volume(blank)";
+    let bounds = "constraint x >= 3mm   constraint x <= 9mm";
+    for body in [
+        format!("{bounds}   {blocking}"),
+        format!("{blocking}   {bounds}"),
+    ] {
+        let source = format!(
+            "structure def S {{ param x : Length = auto   let blank = box(10mm, 10mm, 10mm)   \
+             {body} }}\n"
+        );
+        let answered = answers(&source, "S", &[("S.x", mms(&[1.0]))], &["S.x"]);
+        assert_eq!(
+            answered,
+            vec![blocked_by(vec![member("blank")])],
+            "constraints written as: {body}"
+        );
+    }
+}
+
 // The last trial and C4 (plan step-19 of #11840).
 
 const NESTED: &str = "structure def Beam { param len : Length   pub let k : Length = auto   \

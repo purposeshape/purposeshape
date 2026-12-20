@@ -2,9 +2,11 @@
 //! specification 2.1): the one module that judges a trial. Every search's
 //! proposal and the last trial are judged here and nowhere else.
 //!
-//! One walk of the part through the trial reads each constraint that
-//! counts, with its measure, stopping at the first that is violated. Each
-//! is one of five things:
+//! One walk of the part through the trial reads every constraint that
+//! counts, with its measure, never stopping early: a blocking failure or a
+//! cycle outranks a violation and may be read after one, and the order the
+//! constraints are written in never enters specification 2.1. Each is one
+//! of five things:
 //! - absent or satisfied: no objection (a satisfied one's measure gives the
 //!   candidate's closeness);
 //! - left out: undetermined, or of undetermined presence, where the part
@@ -69,7 +71,11 @@ pub(crate) async fn judge(
         problem,
         part,
         asks,
-        |reading| matches!(reading, Reading::Verdict(verdict) if verdict.seen == Seen::Violated),
+        // Every counting verdict is read: a failure that blocks the solve
+        // (D10) or a cycle outranks a violation, and either may be read
+        // after one, so stopping at a violation would make the answer
+        // depend on the order the constraints are written in.
+        |_| false,
     )
     .await;
     let mut judged = Judged::default();
