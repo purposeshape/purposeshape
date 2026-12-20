@@ -57,6 +57,15 @@ impl StoredResult {
     pub fn deterministic(&self) -> bool {
         self.claim == Claim::Deterministic
     }
+
+    /// The result's value, borrowed for the call that shows it; none for a
+    /// failure or an absent outcome, which hold nothing.
+    pub fn value(&self) -> Option<&Erased> {
+        match &self.outcome {
+            Outcome::Value(value) => Some(&**value),
+            Outcome::Failure(_) | Outcome::Absent => None,
+        }
+    }
 }
 
 #[derive(Clone)]
