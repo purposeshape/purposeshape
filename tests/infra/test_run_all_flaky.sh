@@ -13,9 +13,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# The preamble shared with test_run_all.sh: RUN_ALL, LOAD_TOLERANCE_LIB,
-# VERIFY_EVENTS, the _TMPDIRS/cleanup EXIT trap, the flaky-ledger isolation
-# export, mk_test_mock and events_count.
+# The shared preamble (see run_all_test_preamble_lib.sh's header for what it provides).
 [ -f "$SCRIPT_DIR/run_all_test_preamble_lib.sh" ] || { echo "ERROR: run_all_test_preamble_lib.sh not found at $SCRIPT_DIR/run_all_test_preamble_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/run_all_test_preamble_lib.sh"
 run_all_test_require_inputs

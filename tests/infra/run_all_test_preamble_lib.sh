@@ -63,7 +63,7 @@ run_all_test_require_inputs() {
     fi
 }
 
-# mk_test_mock <path> <exit_code>: writes an executable test_*.sh mock exiting <exit_code>.
+# mk_test_mock <path> [exit_code]: writes an executable test_*.sh mock exiting [exit_code] (default 0).
 mk_test_mock() {
     local _path="$1" _exit_code="${2:-0}"
     printf '#!/usr/bin/env bash\nexit %s\n' "$_exit_code" > "$_path"
