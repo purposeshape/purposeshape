@@ -365,7 +365,7 @@ pub fn asked_at(path: &InstancePath, form: &Form) -> InstancePath {
 
 /// The decision node of the unknown at `path`: its owner's `solves`, then
 /// the unknown's own step, a member or an `/auto[...]`.
-fn decision_node(path: &InstancePath) -> Option<InstancePath> {
+pub fn decision_node(path: &InstancePath) -> Option<InstancePath> {
     let (last, owner) = path.steps().split_last()?;
     if !matches!(last, PathStep::Member(_) | PathStep::Auto(_)) {
         return None;
