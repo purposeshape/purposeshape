@@ -7,7 +7,7 @@
 
 use reify_eval_core::{
     Budget, Builder, Core, Cx, Declaration, Event, Fingerprint, Hash128, Input, InputKey, Kind,
-    KindId, Outcome, OutsideFailure, Path, Produced, Request, Snapshot, Store, Turn,
+    KindId, Outcome, OutsideFailure, Path, Produced, Ref, Request, Snapshot, Store, Turn,
 };
 
 use crate::toy::{self, Contented, ToyKernel, Watch};
@@ -587,4 +587,106 @@ fn asked<const ASKS: bool>() -> Host {
 #[test]
 fn a_result_whose_run_asked_for_last_time_has_a_fingerprint_other_than_one_whose_run_did_not() {
     assert_ne!(described(&asked::<true>()), described(&asked::<false>()));
+}
+
+/// Reads the constant at "tag", which tells two of its declarations apart
+/// in the store's keys, then answers the value its read at "n" gave, the
+/// very value: its stored result holds the allocation of the input it
+/// read. So two nodes of it, tagged apart, read one input at two keys.
+struct Passing;
+
+impl Kind for Passing {
+    type Out = i64;
+    const ID: KindId = KindId("fingerprint.passing");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let _tag = cx.read::<i64>(&Ref::binding("tag")).await;
+        Produced::Deterministic(cx.read::<i64>(&Ref::binding("n")).await)
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// `top { p = passing[n, tag 1], q = passing[n, tag 2] }`, n = 3, each
+/// call making n's value anew.
+fn two_passing() -> Vec<(InputKey, Input)> {
+    let passing = |tag: i64| {
+        Declaration::new(Passing::ID)
+            .bind("n", toy::input("n"))
+            .bind("tag", toy::constant(tag))
+    };
+    let members = toy::members([("p", passing(1)), ("q", passing(2))]);
+    let mut inputs = vec![toy::named("n", 3_i64)];
+    inputs.extend(toy::root_scope("top", members));
+    inputs
+}
+
+/// [p] answered on the first snapshot, then [q] and [p] on its edit by
+/// u := 1, then [q] and [p] on its edit by n := 4, each request ended. The
+/// edit by u := 1 is made from the host's value of the first snapshot,
+/// whose n it shares, or, where `apart`, from a value of the same snapshot
+/// made anew, whose n is another allocation. So q passes n through as that
+/// edit holds it, and p is found in the store as it was filed on the
+/// first. The answers on the edit by n := 4, which share its n in either
+/// history, are the last answers at p and q: a last answer's value is
+/// described as the stored result that first holds it (`Pointer`), so last
+/// answers over the results that share otherwise would tell the two apart
+/// too. Either way the same results are filed, ranked and reached in the
+/// same order, and the host holds the same snapshots.
+fn passed_through(apart: bool) -> Host {
+    let mut host = Host::with_kind::<Passing>(two_passing());
+    let (p, q) = (toy::below("top", &["p"]), toy::below("top", &["q"]));
+    let first = host.answered(&[&p]);
+    host.core.end(first);
+    host.run();
+    let source = match apart {
+        true => host.core.snapshot(two_passing()),
+        false => host
+            .first
+            .clone()
+            .expect("the host holds the first snapshot"),
+    };
+    let first = host
+        .first
+        .as_ref()
+        .expect("the host holds the first snapshot");
+    let (u, one) = toy::named("u", 1_i64);
+    let (n, four) = toy::named("n", 4_i64);
+    let edits = [source.edit([(u, Some(one))]), first.edit([(n, Some(four))])];
+    for edited in &edits {
+        for path in [&q, &p] {
+            let request = host
+                .core
+                .evaluate(edited, toy::demand([path]), Budget::unlimited());
+            host.run();
+            host.core.end(request);
+            host.run();
+        }
+    }
+    host.edited.extend(edits);
+    host
+}
+
+/// Which stored results share a value's allocation, which the store
+/// charges once (`Charge`), and so what the store's size is. No walk
+/// reaches two states that differ in it alone: every snapshot of a walk is
+/// its first or an edit of one, which keeps the allocation of each input
+/// it does not change, and of the toy kinds only a scope (`Scope`,
+/// `ScopeDeclaringByRun`, `Guard`) answers with a value it read, its
+/// `members` input, which no edit changes. So within a walk the stored
+/// results that share an allocation are those of the scopes over one
+/// `members` input, whatever the history. Here two nodes pass one input
+/// through, and the store holds the same results, by content, in both.
+#[test]
+fn which_stored_results_share_a_value_s_allocation_is_in_the_fingerprint() {
+    let (shared, apart) = (passed_through(false), passed_through(true));
+    assert_ne!(described(&shared), described(&apart));
+    assert_eq!(shared.core.store_size() + 1, apart.core.store_size());
 }
