@@ -14,10 +14,10 @@
 //!   β, #11835);
 //! - `refused`: what a read before the first trial that failed gives a
 //!   solve: "blocked", naming what failed by its typed steps, or the
-//!   core's blocked-by where no typed step names it (ε₂);
+//!   core's blocked-by where no typed step names it (introduced by #11840);
 //! - `optional`: the value of a binding the body's declarer bound to a
-//!   snapshot input, none where the snapshot has no such input (ε₂: a
-//!   solve's reference candidates);
+//!   snapshot input, none where the snapshot has no such input (introduced
+//!   by #11840: a solve's reference candidates);
 //! - `value`: the body answers a value it made (δ, #11839);
 //! - `absent`: the body answers that nothing is there (δ);
 //! - `blocked_by`: the body answers that what it read at a ref failed

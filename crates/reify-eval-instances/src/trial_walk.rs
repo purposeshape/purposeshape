@@ -193,7 +193,7 @@ pub struct Gap {
 
 impl Gap {
     /// What the verdict itself read that was undefined.
-    // G-allow: a solve's acceptance reads a gap through it
+    // G-allow: the gap probe's tests read a verdict's first hop through it (solve_probe, test-only); acceptance reads only the starts
     pub fn first_hop(&self) -> &[PlaceName] {
         &self.first_hop
     }
@@ -326,7 +326,7 @@ pub struct Asks {
 
 impl Asks {
     /// Nothing beside the verdicts and structure.
-    // G-allow: a solve's walk that reads no measure and no term asks it
+    // G-allow: this crate's `walk` (the test solver's) and the test-only walk probe (solve_probe) ask it
     pub const NOTHING: Asks = Asks {
         measures: false,
         terms: false,
@@ -432,7 +432,7 @@ impl Walked {
     }
 
     /// Whether `stop_at` stopped the walk.
-    // G-allow: a solve's body judges a trial by it (reify-eval-solve)
+    // G-allow: the test solver's trial reads it (test_solver/trial.rs), until ε₃ (#11841) deletes it; and the test-only walk probe (solve_probe)
     pub fn stopped(&self) -> bool {
         self.stopped
     }
@@ -440,7 +440,7 @@ impl Walked {
     /// Each term cell a walk of a part asked for terms read, at each
     /// instance it entered, in the order read: the terms the part uses
     /// there ([`Asks::terms`]).
-    // G-allow: a solve compares its candidates by them
+    // G-allow: leaf ζ's comparison reads the terms it compares candidates by through it (reify-eval-solve, #11842)
     pub fn terms(&self) -> &[TermSeen] {
         &self.terms
     }
@@ -474,7 +474,7 @@ impl Walked {
     /// answers it true without listing it, whether `stop_at` stopped the
     /// walk first or that instance's problem gave no value through the
     /// trial.
-    // G-allow: a solve's tests require it empty, naming each place
+    // G-allow: the walk probe's tests (solve_probe, test-only) require it empty, naming each place
     pub fn unlisted(&self) -> &[PlaceName] {
         &self.unlisted
     }
@@ -622,7 +622,7 @@ pub enum DecisionSeen {
 /// The walk of the owner, whose problem is `owner`, and of every instance
 /// found below it, through `trial`, until `stop_at` says to stop at a
 /// reading it was just shown.
-// G-allow: a solve's body judges each trial through it (reify-eval-solve)
+// G-allow: the test solver judges each trial through it (test_solver/trial.rs), until ε₃ (#11841) deletes both
 pub async fn walk(
     trial: &Trial<'_>,
     owner: &OwnProblem,

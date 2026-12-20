@@ -6,10 +6,10 @@
 //!
 //! The **best** candidates are the fitting ones no fitting one is better
 //! than, by closeness alone (2.2, "First"); the objectives' ranks are leaf
-//! ζ's. An unknown with one value across the best is decided; a discrete
-//! one, or one of another sort, that differs is not unique, judged unknown
-//! by unknown; a real one that differs is the default's to choose (2.2,
-//! "Third"), which is not built yet.
+//! ζ's (#11842). An unknown with one value across the best is decided; a
+//! discrete one, or one of another sort, that differs is not unique, judged
+//! unknown by unknown; a real one that differs is the default's to choose
+//! (2.2, "Third"), which is not built yet.
 //!
 //! C4 is judged first: where any trial showed nothing, the part answers
 //! what the first such trial showed, "none found" or the inner solve's own

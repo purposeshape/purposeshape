@@ -108,7 +108,7 @@ impl OwnProblem {
     /// What its unknowns and inputs can affect (PRD 5.3): the constraints
     /// that count for each, the terms of its objectives and what reads each
     /// directly, and what its written arguments read.
-    // G-allow: the planning node of reify-eval-solve reads its groups from it, acceptance reads it, a part's formulas (κ₁ #11846), the default (η #11843), the reports on an objective (ψ₅ #12089)
+    // G-allow: the planning node of reify-eval-solve reads its groups from it and its solve body a part's links and objectives; a part's formulas (κ₁ #11846), the default (η #11843), the reports on an objective (ψ₅ #12089)
     pub fn relation(&self) -> &ProblemRelation {
         &self.0.relation
     }
@@ -122,8 +122,7 @@ impl OwnProblem {
     /// writer's cells is the writer's, which the problem cannot tell, and
     /// where the source cannot tell, it counts (specification 1,
     /// "Counts"); in the relation's order.
-    // G-allow: reify-eval-solve's before_first_trial reads what a group is given by it
-    pub fn inputs_given_to(&self, unknowns: &[UnknownName]) -> Vec<Input> {
+    pub(crate) fn inputs_given_to(&self, unknowns: &[UnknownName]) -> Vec<Input> {
         let reaches: Vec<&Reach> = unknowns
             .iter()
             .filter_map(|unknown| self.0.relation.of_unknown(unknown))
@@ -170,8 +169,7 @@ impl OwnProblem {
     /// second output records. A link whose guards an unknown of the group
     /// can affect, or whose guards' sources are not recorded, ties, and is
     /// not read.
-    // G-allow: reify-eval-solve's before_first_trial splits a group into parts by it
-    pub fn links_read_before_trial(&self, unknowns: &[UnknownName]) -> Vec<LinkRead> {
+    pub(crate) fn links_read_before_trial(&self, unknowns: &[UnknownName]) -> Vec<LinkRead> {
         let counts = |constraint: &ConstraintName| {
             unknowns.iter().any(|unknown| {
                 self.0
@@ -203,28 +201,12 @@ impl OwnProblem {
 }
 
 /// A link of a group read before its first trial: a constraint of the
-/// problem's own, and the guards it is listed under.
+/// problem's own, below the owner, and the guard cells it is listed under,
+/// outermost first.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LinkRead {
-    constraint: ConstraintName,
-    guards: Vec<GuardAt>,
-}
-
-impl LinkRead {
-    /// The constraint, below the owner.
-    // G-allow: reify-eval-solve's parts name a link by it
-    pub fn constraint(&self) -> &ConstraintName {
-        &self.constraint
-    }
-
-    /// Its guard cells below the owner, outermost first.
-    // G-allow: reify-eval-solve's before_first_trial names what it read
-    pub fn guards(&self) -> Vec<GuardName> {
-        self.guards
-            .iter()
-            .map(|guard| GuardName::below_owner(guard.steps.clone()))
-            .collect()
-    }
+pub(crate) struct LinkRead {
+    pub(crate) constraint: ConstraintName,
+    pub(crate) guards: Vec<GuardAt>,
 }
 
 /// Whether a link read before the first trial is there.
@@ -249,7 +231,7 @@ pub struct OwnUnknown<'p> {
 impl<'p> OwnUnknown<'p> {
     /// Its step below its instance, which is also its decision node's step
     /// below the instance's `solves`.
-    // G-allow: a solve's body declares its decision nodes at it (reify-eval-solve)
+    // G-allow: a solve's body finds each unknown's listed candidates by it (reify-eval-solve)
     pub fn step(&self) -> Step {
         self.unknown.step()
     }
@@ -269,14 +251,14 @@ impl<'p> OwnUnknown<'p> {
 
     /// What it is solved as, from its declared type: a sub's argument
     /// `auto` by the parameter that receives it, a placement other.
-    // G-allow: reify-eval-solve's answers say by it which search derives a part's candidates and when the default would choose
+    // G-allow: reify-eval-solve's solve body reads it for its answers (a real unknown that differs across the best) and its part-level not-built kinds (which search would derive the candidates)
     pub fn sort(&self) -> UnknownSort {
         self.unknown.sort
     }
 
     /// What it can affect: the constraints that count for it, own and one
     /// level below, and each instance below it reaches.
-    // G-allow: a solve judges a trial by the constraints that count
+    // G-allow: a part's formulas read the constraints that count for each of its unknowns through it (κ₁ #11846)
     pub fn reach(&self) -> &'p Reach {
         self.relation
             .of_unknown(&self.unknown.name())
@@ -321,7 +303,7 @@ pub async fn problem(cx: &Cx) -> Result<OwnProblem, ReadFailed> {
 /// them failed. So under a trial of its writer's solve, a solve takes in
 /// what that trial supposes of those names before it opens a view of its
 /// own, and nests inside that view (instance plan 5.6).
-// G-allow: a solve's body reads what it is given through it (reify-eval-solve)
+// G-allow: the test solver reads what it is given through it (test_solver/solve.rs), until ε₃ (#11841) deletes it; reify-eval-solve reads `given_to`
 pub async fn given(cx: &Cx, problem: &OwnProblem) -> Result<(), ReadFailed> {
     let outside = &problem.0.outside;
     read_given(cx, problem, outside.arguments.iter(), outside.writer.iter()).await
@@ -362,7 +344,7 @@ async fn read_given<'n>(
 }
 
 /// Reads, in one request, what the group of `unknowns` is given
-/// ([`OwnProblem::inputs_given_to`]), as [`given`] reads what the whole
+/// (`OwnProblem::inputs_given_to`), as [`given`] reads what the whole
 /// instance is: an argument's cell at the instance, but that of an unknown
 /// of the problem, and a writer's name at the writer. Failed where the
 /// first of them failed.
@@ -385,7 +367,7 @@ pub async fn given_to(
 }
 
 /// Whether each link of the group of `unknowns` read before its first
-/// trial ([`OwnProblem::links_read_before_trial`]) is there: its guards
+/// trial (`OwnProblem::links_read_before_trial`) is there: its guards
 /// read outermost first, one per request, as [`presence`] reads an
 /// unknown's, stopping at the first that does not hold or is undefined.
 /// Failed where a guard failed, naming it: that blocks the solve.
@@ -724,7 +706,14 @@ mod tests {
         let read: Vec<(ConstraintName, Vec<GuardName>)> = own
             .links_read_before_trial(&group)
             .iter()
-            .map(|link| (link.constraint().clone(), link.guards()))
+            .map(|link| {
+                let guards = link
+                    .guards
+                    .iter()
+                    .map(|guard| GuardName::below_owner(guard.steps.clone()))
+                    .collect();
+                (link.constraint.clone(), guards)
+            })
             .collect();
         assert_eq!(
             read,

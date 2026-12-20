@@ -3,8 +3,8 @@
 //! search's claim is never an answer: the body tries each proposal once,
 //! in the order given, and acceptance alone judges it (5.5 step 5). The
 //! reference ([`crate::reference::Reference`]) is the one search built;
-//! leaf λ widens the interface for searches that are told what each trial
-//! showed (PRD section 15, point 4).
+//! leaf λ (#11848) widens the interface for searches that are told what
+//! each trial showed (PRD section 15, point 4).
 
 use reify_ir::Value;
 
