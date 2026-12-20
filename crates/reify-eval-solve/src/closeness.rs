@@ -37,6 +37,14 @@ impl Closeness {
         Self { misses }
     }
 
+    /// A closeness with `misses`, in any order.
+    #[cfg(test)]
+    pub(crate) fn missing(misses: &[f64]) -> Self {
+        let mut misses = misses.to_vec();
+        misses.sort_by(|a: &f64, b: &f64| b.total_cmp(a));
+        Self { misses }
+    }
+
     /// Its misses, largest first, each a fraction of its own tolerance.
     #[cfg(test)]
     pub(crate) fn misses(&self) -> &[f64] {

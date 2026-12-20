@@ -4,9 +4,12 @@
 //! relation (structure another unknown of the same solve controls) and
 //! pose unknowns. "Pose and real" is judged on the group, as PRD 12.5
 //! states, since only ε₂ splits a group into parts. Leaves ζ/μ₂ add several
-//! tied unknowns and ε₂ the part-level kinds, each in this one function.
+//! tied unknowns, each in this one function. The kinds of a part, which the
+//! solve answers once it has split its group (ε₂, #11840), are
+//! [`unbuilt_part`]'s: a used objective, and a part with an unknown that no
+//! candidates are listed for.
 
-use reify_eval_instances::UnbuiltSolve;
+use reify_eval_instances::{UnbuiltSolve, UnknownSort};
 
 /// The facts about one unknown of a group that decide its kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +36,39 @@ pub(crate) fn unbuilt(unknowns: &[GroupMember]) -> Option<UnbuiltSolve> {
     } else {
         None
     }
+}
+
+/// The facts about one unknown of a part that decide the part's kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PartMember {
+    pub(crate) sort: UnknownSort,
+    /// Candidates are listed for it.
+    pub(crate) listed: bool,
+    /// A used objective's term can affect it.
+    pub(crate) objective: bool,
+}
+
+/// The kind of problem a part with these unknowns is not solved for yet,
+/// or none where the reference can solve it. An objective a part uses is
+/// leaf ζ's whatever is listed (#11842). Otherwise, where any unknown has
+/// no listed candidates, the search that would derive them: the real one
+/// (λ, #11848) for a part all of whose unknowns are real, the discrete one
+/// (κ₂, #11847) for a part none of whose are, and both in one part (ξ,
+/// #11851) for a part holding both sorts.
+pub(crate) fn unbuilt_part(unknowns: &[PartMember]) -> Option<UnbuiltSolve> {
+    if unknowns.iter().any(|u| u.objective) {
+        return Some(UnbuiltSolve::WrittenObjectiveOrDefault);
+    }
+    if unknowns.iter().all(|u| u.listed) {
+        return None;
+    }
+    let any_real = unknowns.iter().any(|u| u.sort == UnknownSort::Real);
+    let any_discrete = unknowns.iter().any(|u| u.sort != UnknownSort::Real);
+    Some(match (any_real, any_discrete) {
+        (true, true) => UnbuiltSolve::DiscreteAndRealInOnePart,
+        (true, false) => UnbuiltSolve::RealSearch,
+        (false, _) => UnbuiltSolve::DiscreteSearch,
+    })
 }
 
 #[cfg(test)]

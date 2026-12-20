@@ -1,3 +1,124 @@
+//! A part's answer (specification 2.3; docs/prds/solve-on-the-core.md
+//! section 5.5 step 6), from what acceptance made of each candidate tried:
+//! the fitting candidates with their closeness, the constraints that turned
+//! candidates down, the inner solve's reason where one was the cause, and
+//! whether a trial showed nothing. Pure.
+//!
+//! The **best** candidates are the fitting ones no fitting one is better
+//! than, by closeness alone (2.2, "First"); the objectives' ranks are leaf
+//! ζ's. An unknown with one value across the best is decided; a discrete
+//! one, or one of another sort, that differs is not unique, judged unknown
+//! by unknown; a real one that differs is the default's to choose (2.2,
+//! "Third"), which is not built yet. No fitting candidate: where a trial
+//! showed nothing (C4), the part answers "none found" or the inner solve's
+//! own failure, else each unknown "no value fits", a value and never a
+//! failure (2.7).
+
+use reify_eval_instances::{
+    ConstraintName, Decision, InnerReason, Reason, SolveFailure, StoppedBy, UnbuiltSolve,
+    UnknownSort,
+};
+use reify_ir::Value;
+
+use crate::closeness::Closeness;
+
+/// What acceptance made of a part's candidates.
+#[derive(Debug, Clone)]
+pub(crate) struct PartOutcome<U> {
+    /// The part's unknowns, in the order of each candidate's values, each
+    /// with its sort.
+    pub(crate) unknowns: Vec<(U, UnknownSort)>,
+    /// Each candidate that fits, in the order tried.
+    pub(crate) fitting: Vec<Fitting>,
+    /// The constraints that turned a candidate down, in first-read order,
+    /// each once.
+    pub(crate) turned_down: Vec<ConstraintName>,
+    /// The inner solve that decided nothing, where it turned one down.
+    pub(crate) inner: Option<InnerReason>,
+    /// What the first trial that showed nothing showed.
+    pub(crate) shows_nothing: Option<ShowsNothing>,
+}
+
+/// A fitting candidate: its values in the part's order, and how close it
+/// meets its `==`s.
+#[derive(Debug, Clone)]
+pub(crate) struct Fitting {
+    pub(crate) values: Vec<Value>,
+    pub(crate) closeness: Closeness,
+}
+
+/// Why a trial showed nothing about its candidate (specification 2.1, C4).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ShowsNothing {
+    /// A solve inside answered "none found".
+    NoneFound {
+        stopped_by: StoppedBy,
+        tie: Vec<ConstraintName>,
+    },
+    /// A solve inside answered a failure of its own, the cycle aside.
+    Failure(SolveFailure),
+}
+
+/// A part's answer: a decision for each of its unknowns, in its order; or
+/// a failure that covers the solve.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum PartAnswer<U> {
+    Decisions(Vec<(U, Decision)>),
+    Failure(SolveFailure),
+}
+
+/// The answer `outcome` gives its part.
+pub(crate) fn answer<U: Clone>(outcome: PartOutcome<U>) -> PartAnswer<U> {
+    let PartOutcome {
+        unknowns,
+        fitting,
+        turned_down,
+        inner,
+        shows_nothing,
+    } = outcome;
+    let Some(closest) = fitting.iter().map(|fit| &fit.closeness).min() else {
+        let reason = match shows_nothing {
+            Some(ShowsNothing::Failure(failure)) => return PartAnswer::Failure(failure),
+            Some(ShowsNothing::NoneFound { stopped_by, tie }) => {
+                Reason::NoneFound { stopped_by, tie }
+            }
+            None => Reason::NoValueFits { turned_down, inner },
+        };
+        return PartAnswer::Decisions(
+            unknowns
+                .into_iter()
+                .map(|(unknown, _)| (unknown, Decision::NotDecided(reason.clone())))
+                .collect(),
+        );
+    };
+    let best: Vec<&[Value]> = fitting
+        .iter()
+        .filter(|fit| fit.closeness == *closest)
+        .map(|fit| fit.values.as_slice())
+        .collect();
+    let mut decisions = Vec::with_capacity(unknowns.len());
+    for (at, (unknown, sort)) in unknowns.into_iter().enumerate() {
+        let first = &best[0][at];
+        let differing = best[1..]
+            .iter()
+            .map(|values| &values[at])
+            .find(|value| value.content_hash() != first.content_hash());
+        let decision = match differing {
+            None => Decision::decided(first.clone()),
+            Some(_) if sort == UnknownSort::Real => {
+                return PartAnswer::Failure(SolveFailure::NotBuiltYet {
+                    kind: UnbuiltSolve::WrittenObjectiveOrDefault,
+                });
+            }
+            Some(other) => Decision::NotDecided(Reason::NotUnique {
+                shown: Box::new([first.clone(), other.clone()]),
+            }),
+        };
+        decisions.push((unknown, decision));
+    }
+    PartAnswer::Decisions(decisions)
+}
+
 #[cfg(test)]
 mod tests {
     use reify_eval_instances::{
