@@ -35,7 +35,8 @@ pub(crate) mod eval_guard;
 pub struct EvalState {
     engine: reify_eval::Engine,
     version_counter: u64,
-    /// The last evaluated document's eval-cache key.
+    /// The eval-cache key of the document `engine` holds a completed
+    /// evaluation of. Written only by `eval_stage`.
     last_eval_cache_key: Option<ContentHash>,
 }
 
@@ -168,9 +169,10 @@ pub fn compute_diagnostics_with_state(
 /// a fresh cold-start `eval` (when it changed), then `check_snapshot` for
 /// constraint results, and convert to LSP diagnostics. Each of those steps is
 /// a private stage function — `parse_stage`, `compile_stage`, `guard_stage`,
-/// `eval_stage`, `check_stage`, then the stages that each return the
-/// diagnostics they own — and this function is their sequence. Only the
-/// evaluation runs on `state`'s warm engine.
+/// `eval_stage` (which runs `check_stage` on the engine it evaluated), then the
+/// stages that each return the diagnostics they own, ending with
+/// `freshness::freshness_diagnostics` — and this function is their sequence.
+/// Only `eval_stage` touches `state`.
 ///
 /// ## Compile-time checker: real `SimpleConstraintChecker`, not a stub (task #6798)
 ///
@@ -287,51 +289,36 @@ pub fn compute_document_diagnostics(
     // above, so the editor still reports NoCandidate/Ambiguous; we simply never
     // feed such a graph to the engine. Same containment idiom and same reasoning
     // as the parse-error early return above: a graph we know is malformed
-    // produces misleading (here: fatal) secondary results.
-    //
-    // Placement before `eval_stage`, the first state mutation, is LOAD-BEARING.
-    // `state.version_counter` and `state.last_eval_cache_key` both stay
-    // unadvanced, leaving `EvalState` exactly as it was, so the next keystroke
-    // evaluates `content_unchanged` to false and takes the cold-start branch.
-    // Advancing `last_eval_cache_key` here would create precisely the
-    // stale-cache bug the `content_unchanged` comment in `eval_stage` warns
-    // about: `eval_cached` returns empty diagnostics by construction, so a
-    // module that was never evaluated would silently report none.
+    // produces misleading (here: fatal) secondary results. It returns before
+    // `eval_stage`, so `state` is left as the last evaluated pass left it.
     if let Some(skip_warning) = guard_stage(&analysis) {
         diagnostics.push(skip_warning);
         return DiagnosticsResult::stopped(diagnostics);
     }
 
-    let Evaluated {
+    let EvalOutcome {
+        engine,
         document,
-        eval_diagnostics,
-        mut log_messages,
-    } = eval_stage(state, analysis.document());
-    let Checked {
         check_result,
         eval_diagnostics,
-        log_messages: check_log_messages,
-    } = check_stage(&mut state.engine, document.module(), eval_diagnostics);
-    log_messages.extend(check_log_messages);
+        log_messages,
+    } = eval_stage(state, analysis.document());
 
     diagnostics.extend(check_diagnostics(&check_result, source, uri));
     diagnostics.extend(eval_time_diagnostics(&eval_diagnostics, source, uri));
     diagnostics.extend(violation_diagnostics(&check_result, &document, source));
     diagnostics.extend(fea_hint::fea_not_evaluated_hints(
-        &state.engine,
+        engine,
         &document,
         &check_result,
         source,
     ));
     diagnostics.extend(freshness::freshness_diagnostics(
-        &state.engine,
+        engine,
         &document,
         &check_result.values,
         source,
     ));
-
-    // Record the eval-cache key so the next call can choose incremental vs cold-start.
-    state.last_eval_cache_key = Some(document.eval_cache_key());
 
     DiagnosticsResult {
         diagnostics,
@@ -389,62 +376,39 @@ fn guard_stage(analysis: &Analysis) -> Option<lsp_types::Diagnostic> {
     eval_guard::skip_reason(analysis).map(|skipped| skipped.diagnostic())
 }
 
-/// A compiled document after the engine evaluated it.
-struct Evaluated {
-    /// The document, loaded into the engine that evaluated it.
+/// What [`eval_stage`] hands the pure stages: the evaluated document, its
+/// constraint results and eval-time diagnostics, with read-only access to the
+/// engine that evaluated it.
+struct EvalOutcome<'s> {
+    /// The engine that evaluated `document`, borrowed from the [`EvalState`]
+    /// that holds it.
+    engine: &'s reify_eval::Engine,
+    /// The document, loaded into `engine`.
     document: CompiledDocument,
-    /// Eval-time diagnostics captured from `eval()` / `eval_cached()`.
+    check_result: reify_eval::CheckResult,
+    /// Eval-time diagnostics captured from `eval()` / `eval_cached()`, or none
+    /// when the full-check fallback already carries them in `check_result`.
     eval_diagnostics: Vec<Diagnostic>,
     log_messages: Vec<LogLine>,
 }
 
-/// Evaluate `document` on `state`'s engine: incremental `eval_cached` when
-/// structure is unchanged, else cold-start `eval`.
+/// Evaluate and check `document` on `state`'s engine: incremental
+/// `eval_cached` when the eval-cache key is unchanged, else cold-start `eval`.
 ///
-/// The one stage that advances `state.version_counter` and may replace
-/// `state.engine`; [`check_stage`]'s full-check fallback also mutates that
-/// engine. It leaves `state.last_eval_cache_key` for the caller to advance once
-/// the later stages have run — see the final statement of
-/// [`compute_document_diagnostics`].
-fn eval_stage(state: &mut EvalState, document: &CompiledDocument) -> Evaluated {
-    state.version_counter += 1;
+/// The only stage that writes `state`. It records the version and the
+/// eval-cache key only after evaluation and check finish, so a pass that stops
+/// or panics earlier leaves the next one to cold-start; the outcome's engine
+/// borrow keeps every later stage read-only.
+fn eval_stage<'s>(state: &'s mut EvalState, document: &CompiledDocument) -> EvalOutcome<'s> {
+    let key = document.eval_cache_key();
+    // Warm only when the engine holds a completed evaluation of this key. The
+    // recorded key is taken out until the commit below, and `is_initialized()`
+    // re-checks the invariant at use: `eval_cached` on an engine that never
+    // evaluated would report no eval-time diagnostics at all.
+    let warm = state.last_eval_cache_key.take() == Some(key) && state.engine.is_initialized();
+    let version = VersionId(state.version_counter + 1);
 
-    // Use the incremental eval_cached path only when content is unchanged AND
-    // the engine has already been initialized by a prior eval(). An uninitialized
-    // engine must always take the cold-start branch regardless of last_eval_cache_key:
-    // eval_cached returns empty diagnostics by construction, so routing an
-    // uninitialized engine through it would silently drop eval-time errors.
-    let content_unchanged = state
-        .last_eval_cache_key
-        .map(|key| key == document.eval_cache_key())
-        .unwrap_or(false)
-        && state.is_engine_initialized();
-
-    // Observability: if the key *did* match but the engine was uninitialized,
-    // that is the specific invariant violation the engine-init guard (above) was
-    // added to catch — last_eval_cache_key was set without a preceding eval().
-    // Log a warning in debug builds so the decoupling is not silent. Not a
-    // debug_assert!: the state is reachable, if only through a panic inside
-    // eval after the engine replacement below followed by the server's Mutex
-    // poison recovery, and the right response is to handle it correctly
-    // (which we do below) and warn.
-    let log_messages: Vec<LogLine> = Vec::new();
-    #[cfg(debug_assertions)]
-    let log_messages: Vec<LogLine> = if state.last_eval_cache_key == Some(document.eval_cache_key())
-        && !state.is_engine_initialized()
-    {
-        vec![LogLine {
-            typ: lsp_types::MessageType::WARNING,
-            message: "[reify-lsp] WARNING: eval-cache key matched but engine was uninitialized \
-                      — last_eval_cache_key was set without a preceding eval(); \
-                      cold-start forced to prevent silent diagnostic loss (engine-init guard)"
-                .to_string(),
-        }]
-    } else {
-        log_messages
-    };
-
-    if !content_unchanged {
+    if !warm {
         state.engine = crate::analysis::new_engine(EngineMode::Untraced);
     }
     let document = document.loaded_into(&mut state.engine);
@@ -458,18 +422,28 @@ fn eval_stage(state: &mut EvalState, document: &CompiledDocument) -> Evaluated {
     // These are NOT reflected in check_snapshot()'s CheckResult and would be
     // silently dropped without this capture. `check_stage` drops the captured
     // copy on its full-check fallback, where keeping it would double-emit them.
-    let eval_diagnostics: Vec<Diagnostic> = if content_unchanged {
+    let eval_diagnostics: Vec<Diagnostic> = if warm {
         state
             .engine
-            .eval_cached(compiled, VersionId(state.version_counter))
+            .eval_cached(compiled, version)
             .eval_result
             .diagnostics
     } else {
         state.engine.eval(compiled).diagnostics
     };
+    let Checked {
+        check_result,
+        eval_diagnostics,
+        log_messages,
+    } = check_stage(&mut state.engine, compiled, eval_diagnostics);
 
-    Evaluated {
+    state.version_counter = version.0;
+    state.last_eval_cache_key = Some(key);
+
+    EvalOutcome {
+        engine: &state.engine,
         document,
+        check_result,
         eval_diagnostics,
         log_messages,
     }
@@ -486,7 +460,7 @@ struct Checked {
 }
 
 /// Check constraints from the engine's snapshot, falling back to full `check()`
-/// if the snapshot is absent.
+/// if the snapshot is absent. Run by [`eval_stage`] on the engine it evaluated.
 ///
 /// `check()` re-runs eval() internally and includes its diagnostics in
 /// `CheckResult.diagnostics`, so on the fallback the independently captured
@@ -586,7 +560,7 @@ fn check_diagnostics(
 /// `crates/reify-compiler/stdlib/determinacy_purposes.ri` and
 /// `examples/m5_guarded_enum.ri` — would show a spurious warning that
 /// flickers in and out as the user types, appearing only on the keystrokes
-/// that take the `content_unchanged` warm path of [`eval_stage`].
+/// that take the warm path of [`eval_stage`].
 ///
 /// Matched by CODE, not by message substring, per this crate's
 /// [`LspDiagnosticCode`](crate::lsp_diagnostic::LspDiagnosticCode) precedent: a copy-edit to the engine's

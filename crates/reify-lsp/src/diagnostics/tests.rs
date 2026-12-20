@@ -1161,17 +1161,6 @@ fn a_pass_stopped_before_eval_leaves_eval_state_unadvanced() {
 /// and again on an unchanged repeat: both calls report the circular
 /// let-binding ERROR and a CheckResult, report the same set of those
 /// ERRORs, and return no log line.
-///
-/// Replaces two pins that wrote a matching eval-cache key into a
-/// fresh `EvalState` to force the engine-init guard's precondition (key
-/// matches, engine uninitialized), then asserted that the cold-start
-/// branch ran and that the guard's warning came back in `log_messages`.
-/// Recorded limitation: that precondition is not constructible through
-/// the public API. It arises only from a panic inside eval after the
-/// cold-start engine replacement, followed by the server's Mutex poison
-/// recovery. So the guard's `&& is_engine_initialized()` conjunct and its
-/// log line are pinned here on their reachable arms only: on every
-/// publicly reachable call sequence the guard stays quiet.
 #[test]
 fn eval_diagnostics_reported_on_first_and_repeat_calls() {
     let uri = test_uri();
