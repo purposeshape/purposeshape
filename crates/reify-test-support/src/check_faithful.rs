@@ -108,6 +108,13 @@ pub fn check_file(path: &Path) -> FaithfulCheck {
     check_at(path, &source)
 }
 
+/// [`check_file`] for a caller that has already read the file: `source` is
+/// compiled as the file at `path` (its module identity and the directory its
+/// user imports resolve from), so the file is not read again.
+pub fn check_file_source(path: &Path, source: &str) -> FaithfulCheck {
+    check_at(path, source)
+}
+
 fn check_at(path: &Path, source: &str) -> FaithfulCheck {
     match compile_as_check(path, source, &SimpleConstraintChecker) {
         Err(parse_errors) => FaithfulCheck {

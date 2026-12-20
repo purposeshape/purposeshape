@@ -101,7 +101,7 @@ fn empty() -> BaselineFile {
 fn an_unbuilt_binary_is_an_unprovable_reason() {
     let (_dir, observer) = repo();
     let reason = observer
-        .observe(FIXTURE)
+        .resolve()
         .expect_err("no target/{release,debug}/reify is built");
     assert!(reason.contains("not built"), "{reason}");
     assert_eq!(
@@ -116,7 +116,7 @@ fn a_stale_binary_is_unprovable_and_never_run() {
     let marker = stub_binary(dir.path());
     sidecar(dir.path(), &"0".repeat(40));
     let reason = observer
-        .observe(FIXTURE)
+        .resolve()
         .expect_err("a sidecar that is not HEAD vouches for nothing");
     for needle in [".reify-bin-sha", "HEAD"] {
         assert!(reason.contains(needle), "missing {needle}: {reason}");
@@ -133,6 +133,8 @@ fn a_vouched_binary_is_still_unprovable_until_structured_egress() {
     let marker = stub_binary(dir.path());
     sidecar(dir.path(), &git(dir.path(), &["rev-parse", "HEAD"]));
     let reason = observer
+        .resolve()
+        .expect("a sidecar recording HEAD vouches for the binary")
         .observe(FIXTURE)
         .expect_err("reify check has no structured diagnostic egress");
     assert!(reason.contains("#6800"), "{reason}");
@@ -159,7 +161,8 @@ fn the_real_fast_tier_has_no_unbaselined_parity_divergence() {
     assert!(!fast.is_empty(), "the manifest selects no fast-tier case");
     let text = std::fs::read_to_string(layout.baseline_path()).expect("baseline readable");
     let baseline = BaselineFile::parse(&text).expect("baseline parses");
-    let binary = TrustedReifyCheck::from_env(&root);
+    // One resolver run for the whole tier: trust does not depend on the fixture.
+    let binary = TrustedReifyCheck::from_env(&root).resolve();
     let mut stale = Vec::new();
     for case in fast {
         let check = check_faithful::check_file(&root.join(&case.fixture));
@@ -171,7 +174,10 @@ fn the_real_fast_tier_has_no_unbaselined_parity_divergence() {
         let outcome = compare(
             &case.fixture,
             &library,
-            binary.observe(&case.fixture),
+            match &binary {
+                Ok(trusted) => trusted.observe(&case.fixture),
+                Err(reason) => Err(reason.clone()),
+            },
             &baseline,
         );
         stale.extend(

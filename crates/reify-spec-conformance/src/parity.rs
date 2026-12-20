@@ -161,9 +161,9 @@ pub fn compare(
 /// not vouched for is never executed, so its stale output can never become a
 /// verdict.
 ///
-/// Even a vouched binary is not run today: `reify check` prints each
-/// diagnostic as `<severity>: <message>` only, with no code, phase or span,
-/// so there is nothing to compare a [`ParityKey`] against. The follow-up
+/// Even a vouched binary ([`TrustedBinary`]) is not run today: `reify check`
+/// prints each diagnostic as `<severity>: <message>` only, with no code, phase
+/// or span, so there is nothing to compare a [`ParityKey`] against. The follow-up
 /// #12143 parses the structured `--json` envelope of #6800 into keys once it
 /// lands; until then every real-tree parity case is UNPROVABLE with a reason.
 #[derive(Debug, Clone)]
@@ -191,13 +191,13 @@ impl TrustedReifyCheck {
         }
     }
 
-    /// What the trusted binary reports for the fixture at repo-relative
-    /// `fixture`, or why it cannot be observed: the resolver's reason when
-    /// the binary is not built (exit 2) or not vouched for (exit 1), the
-    /// resolver's own failure, or — for a trusted binary — the missing
-    /// structured egress.
-    // G-allow: the parity gate's binary side (sole external caller: tests/parity_gate.rs); #12143 parses #6800's envelope here
-    pub fn observe(&self, fixture: &str) -> Result<Vec<ParityKey>, String> {
+    /// The vouched binary, or why there is none: the resolver's reason when
+    /// the binary is not built (exit 2) or not vouched for (exit 1), or the
+    /// resolver's own failure. One resolver run (it runs git), whatever the
+    /// fixture, so a gate resolves once and observes every fixture through
+    /// the result.
+    // G-allow: the parity gate's binary side (sole external caller: tests/parity_gate.rs)
+    pub fn resolve(&self) -> Result<TrustedBinary, String> {
         let mut resolve = Command::new("bash");
         resolve
             .arg(&self.script)
@@ -212,10 +212,7 @@ impl TrustedReifyCheck {
             .map_err(|e| format!("freshness resolver failed to start: {e}"))?;
         let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
         match out.status.code() {
-            Some(0) => Err(format!(
-                "`reify check` ({line}) emits no diagnostic code, phase or span for {fixture} \
-                 (only `<severity>: <message>` lines); the structured `--json` egress is #6800"
-            )),
+            Some(0) => Ok(TrustedBinary { resolved: line }),
             Some(1) | Some(2) => Err(line),
             code => Err(format!(
                 "freshness resolver failed: exit {}: {}",
@@ -223,6 +220,27 @@ impl TrustedReifyCheck {
                 String::from_utf8_lossy(&out.stderr).trim()
             )),
         }
+    }
+}
+
+/// A `reify check` binary [`TrustedReifyCheck::resolve`] vouched for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedBinary {
+    /// The resolver's line naming the binary.
+    pub resolved: String,
+}
+
+impl TrustedBinary {
+    /// What the binary reports for the fixture at repo-relative `fixture`.
+    /// Today always the reason it cannot: `reify check` has no structured
+    /// diagnostic egress, so the binary is not run.
+    // G-allow: the parity gate's binary side (sole external caller: tests/parity_gate.rs); #12143 parses #6800's envelope here
+    pub fn observe(&self, fixture: &str) -> Result<Vec<ParityKey>, String> {
+        Err(format!(
+            "`reify check` ({}) emits no diagnostic code, phase or span for {fixture} \
+             (only `<severity>: <message>` lines); the structured `--json` egress is #6800",
+            self.resolved
+        ))
     }
 }
 

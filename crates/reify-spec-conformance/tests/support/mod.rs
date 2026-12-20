@@ -39,13 +39,14 @@ impl Runner for FaithfulRunner {
         let path = self.repo_root.join(&fixture.path);
         let source = std::fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let check = catch_unwind(AssertUnwindSafe(|| check_faithful::check_file(&path))).map_err(
-            |panic| {
-                let what = reify_core::panic_payload_str(panic.as_ref())
-                    .unwrap_or("a payload that is neither &str nor String");
-                format!("the compiler panicked checking {}: {what}", fixture.path)
-            },
-        )?;
+        let check = catch_unwind(AssertUnwindSafe(|| {
+            check_faithful::check_file_source(&path, &source)
+        }))
+        .map_err(|panic| {
+            let what = reify_core::panic_payload_str(panic.as_ref())
+                .unwrap_or("a payload that is neither &str nor String");
+            format!("the compiler panicked checking {}: {what}", fixture.path)
+        })?;
         Ok(Observation {
             diagnostics: check
                 .diagnostics

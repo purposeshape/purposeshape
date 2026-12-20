@@ -16,7 +16,7 @@
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
 use reify_test_support::check_faithful::{
-    FaithfulCheck, FaithfulPhase, check_file, check_source_as,
+    FaithfulCheck, FaithfulPhase, check_file, check_file_source, check_source_as,
 };
 use reify_test_support::temp_dirs::prefixed_tempdir;
 
@@ -268,5 +268,43 @@ fn a_user_import_resolves_only_beside_a_real_file() {
         beside_errors.is_empty(),
         "check_file resolves `import sibling` from rig.ri's own directory, got: \
          {beside_errors:?}"
+    );
+}
+
+/// A caller that has already read a file hands its text over: that text is
+/// what is compiled, at the file's own path (its stem and its directory).
+#[test]
+fn check_file_source_compiles_the_given_text_at_the_files_path() {
+    let dir = prefixed_tempdir("check-faithful-given-");
+    let entry = dir.path().join("rig.ri");
+    std::fs::write(&entry, ENTRY).expect("write rig.ri");
+    std::fs::write(dir.path().join("sibling.ri"), SIBLING).expect("write sibling.ri");
+
+    let given = check_file_source(&entry, ENTRY);
+    assert!(
+        given.errors().is_empty(),
+        "`import sibling` resolves from the path's directory, got: {:?}",
+        given.diagnostics
+    );
+    assert_eq!(
+        format!("{:?}", given.diagnostics),
+        format!("{:?}", check_file(&entry).diagnostics),
+        "the file's own text gives exactly check_file's report"
+    );
+
+    // Text that differs from the file on disk is what is checked.
+    let broken = check_file_source(&entry, "structure def {\n");
+    assert!(
+        broken.program.is_none() && !broken.diagnostics.is_empty(),
+        "the given text, not the file's, is parsed: {:?}",
+        broken.diagnostics
+    );
+    assert!(
+        broken
+            .diagnostics
+            .iter()
+            .all(|d| d.phase == FaithfulPhase::Parse),
+        "{:?}",
+        broken.diagnostics
     );
 }
