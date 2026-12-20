@@ -48,11 +48,11 @@ pub enum IdentityInvariant {
     EntityOutOfRange {
         node: u32,
         entity: EntityRef,
-        count: u32,
+        count: usize,
     },
     NodeOutOfRange {
         node: u32,
-        node_count: u32,
+        node_count: usize,
     },
     CornerWithoutEntry {
         face: u32,
@@ -81,24 +81,31 @@ pub enum IdentityInvariant {
 }
 
 /// Why a mesher could not build a valid [`MeshIdentity`] for a body, naming
-/// ordinals only, never a mesher's own entity tag. `Input` and the two
-/// `Input*` shapes are the body the mesher was given; `Invalid` is a built
-/// record that failed [`MeshIdentity::validate`]; the rest are what the
-/// mesher's classification did that no ordinal can name.
+/// ordinals only, never a mesher's own entity tag. `Input` and the `Input*`
+/// shapes are the body the mesher was given; `Invalid` is a built record that
+/// failed [`MeshIdentity::validate`]; the rest are what the mesher's
+/// classification did that no ordinal can name.
 #[derive(Debug, Clone, PartialEq)]
 pub enum IdentityBuildError {
     /// The input body failed [`BoundaryTopology::validate`].
     Input(TopologyInvariant),
     /// A body mesh triangle names a node the body mesh does not have.
     InputIndexOutOfRange {
-        triangle: u32,
+        triangle: usize,
         node: u32,
-        node_count: u32,
+        node_count: usize,
     },
     /// The body mesh's flat buffers are not whole triples.
     InputStride {
         vertices: usize,
         indices: usize,
+    },
+    /// The body holds more entities of one kind than the mesher can number.
+    InputTooLarge {
+        /// The kind, plural: `"vertices"`, `"edges"`, `"faces"` or `"solids"`.
+        entities: &'static str,
+        count: usize,
+        limit: usize,
     },
     /// A region the mesher split out holds triangles of these faces.
     SurfaceSpansFaces {
@@ -109,9 +116,10 @@ pub enum IdentityBuildError {
     CurveJoinsNoEdge {
         faces: Vec<u32>,
     },
-    /// A point holding this body node, whose curves map to no entity.
+    /// A point holding this body node, whose curves map to no entity; `None`
+    /// when the node it holds is not one of the body's.
     PointUnmapped {
-        node: u32,
+        node: Option<u32>,
     },
     Invalid(IdentityInvariant),
 }
@@ -125,6 +133,43 @@ impl From<IdentityInvariant> for IdentityBuildError {
 impl From<TopologyInvariant> for IdentityBuildError {
     fn from(invariant: TopologyInvariant) -> Self {
         Self::Input(invariant)
+    }
+}
+
+impl TessellatedBody {
+    /// The checks a mesher makes of a body before it builds anything from it
+    /// (C4 step 0), each refused as the input it is: the body mesh's flat
+    /// buffers are whole triples, every triangle names a node the mesh has,
+    /// and then [`BoundaryTopology::validate`].
+    ///
+    /// The one home of these checks, so a later consumer of a body (the
+    /// engine's check before dispatch, another mesher) calls this rather than
+    /// restating it. A limit of a mesher's own numbering, such as gmsh's
+    /// `i32` entity tags, is that mesher's check, answered as
+    /// [`IdentityBuildError::InputTooLarge`].
+    pub fn validate_for_meshing(&self) -> Result<(), IdentityBuildError> {
+        let mesh = &self.mesh;
+        if !mesh.vertices.len().is_multiple_of(3) || !mesh.indices.len().is_multiple_of(3) {
+            return Err(IdentityBuildError::InputStride {
+                vertices: mesh.vertices.len(),
+                indices: mesh.indices.len(),
+            });
+        }
+        let node_count = mesh.vertices.len() / 3;
+        let stray = mesh
+            .indices
+            .iter()
+            .enumerate()
+            .find(|&(_, &node)| node as usize >= node_count);
+        if let Some((position, &node)) = stray {
+            return Err(IdentityBuildError::InputIndexOutOfRange {
+                triangle: position / 3,
+                node,
+                node_count,
+            });
+        }
+        self.topology.validate(mesh)?;
+        Ok(())
     }
 }
 
@@ -182,7 +227,7 @@ impl MeshIdentity {
         let topology = &body.topology;
         self.check_face_count(topology.face_count())?;
         self.check_entity_ranges(topology)?;
-        self.check_node_ranges(volume_node_count(volume))?;
+        self.check_node_ranges(volume.vertices.len() / 3)?;
         self.check_corners_have_entries()?;
         self.check_faces_own_triangles()?;
         self.check_triangles_on_one_face()?;
@@ -200,16 +245,16 @@ impl MeshIdentity {
     }
 
     fn check_entity_ranges(&self, topology: &BoundaryTopology) -> Result<(), IdentityInvariant> {
-        let face_count = topology.face_count();
-        let edge_count = count(topology.edges.len());
-        let vertex_count = count(topology.vertices.len());
+        let face_count = topology.face_count() as usize;
+        let edge_count = topology.edges.len();
+        let vertex_count = topology.vertices.len();
         for (&node, &entity) in &self.node_entity {
             let (ordinal, count) = match entity {
                 EntityRef::Face(face) => (face, face_count),
                 EntityRef::Edge(edge) => (edge, edge_count),
                 EntityRef::Vertex(vertex) => (vertex, vertex_count),
             };
-            if ordinal >= count {
+            if ordinal as usize >= count {
                 return Err(IdentityInvariant::EntityOutOfRange {
                     node,
                     entity,
@@ -220,13 +265,13 @@ impl MeshIdentity {
         Ok(())
     }
 
-    fn check_node_ranges(&self, node_count: u32) -> Result<(), IdentityInvariant> {
+    fn check_node_ranges(&self, node_count: usize) -> Result<(), IdentityInvariant> {
         let corners = self.face_triangles.iter().flatten().flatten();
         let stray = self
             .node_entity
             .keys()
             .chain(corners)
-            .find(|&&node| node >= node_count);
+            .find(|&&node| node as usize >= node_count);
         match stray {
             None => Ok(()),
             Some(&node) => Err(IdentityInvariant::NodeOutOfRange { node, node_count }),
@@ -306,14 +351,6 @@ impl MeshIdentity {
         }
         Ok(())
     }
-}
-
-fn count(len: usize) -> u32 {
-    u32::try_from(len).unwrap_or(u32::MAX)
-}
-
-fn volume_node_count(volume: &VolumeMesh) -> u32 {
-    count(volume.vertices.len() / 3)
 }
 
 fn mesh_point(vertices: &[f32], node: u32) -> Option<[f32; 3]> {
@@ -424,6 +461,15 @@ impl fmt::Display for IdentityBuildError {
                 "input buffers whole triples: the body mesh has {vertices} vertex floats and \
                  {indices} indices"
             ),
+            Self::InputTooLarge {
+                entities,
+                count,
+                limit,
+            } => write!(
+                f,
+                "input within the mesher's numbering: the body has {count} {entities}, over \
+                 the {limit} the mesher can number"
+            ),
             Self::SurfaceSpansFaces { faces } => write!(
                 f,
                 "every split region lies on one face: a region holds triangles of faces \
@@ -434,10 +480,15 @@ impl fmt::Display for IdentityBuildError {
                 "every curve maps to one edge: a curve between faces {faces:?} names no \
                  single edge"
             ),
-            Self::PointUnmapped { node } => write!(
+            Self::PointUnmapped { node: Some(node) } => write!(
                 f,
                 "every point maps to an entity: the point at body node {node} lies on no \
                  mapped curve"
+            ),
+            Self::PointUnmapped { node: None } => write!(
+                f,
+                "every point maps to an entity: a point holding a node the body does not \
+                 have lies on no mapped curve"
             ),
             Self::Invalid(invariant) => write!(f, "{invariant}"),
         }
@@ -595,6 +646,62 @@ mod tests {
             identity
                 .face_closure_nodes(&faces(&[]), &body.topology)
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_well_formed_body_is_ready_for_meshing() {
+        assert_eq!(sheet_body().validate_for_meshing(), Ok(()));
+    }
+
+    #[test]
+    fn a_body_whose_buffers_are_not_whole_triples_is_refused_as_input() {
+        let mut body = sheet_body();
+        body.mesh.vertices.pop();
+        assert_eq!(
+            body.validate_for_meshing(),
+            Err(IdentityBuildError::InputStride {
+                vertices: 20,
+                indices: 18,
+            })
+        );
+        let mut body = sheet_body();
+        body.mesh.indices.pop();
+        assert_eq!(
+            body.validate_for_meshing(),
+            Err(IdentityBuildError::InputStride {
+                vertices: 21,
+                indices: 17,
+            })
+        );
+    }
+
+    #[test]
+    fn a_triangle_naming_a_node_the_mesh_lacks_is_refused_as_input() {
+        let mut body = sheet_body();
+        body.mesh.indices[10] = 7;
+        assert_eq!(
+            body.validate_for_meshing(),
+            Err(IdentityBuildError::InputIndexOutOfRange {
+                triangle: 3,
+                node: 7,
+                node_count: 7,
+            })
+        );
+    }
+
+    #[test]
+    fn a_topology_failing_its_own_validate_is_refused_as_input() {
+        let mut body = sheet_body();
+        body.topology.face_of_triangle.pop();
+        assert_eq!(
+            body.validate_for_meshing(),
+            Err(IdentityBuildError::Input(
+                TopologyInvariant::TriangleCountMismatch {
+                    face_of_triangle: 5,
+                    triangles: 6,
+                }
+            ))
         );
     }
 
@@ -850,7 +957,22 @@ mod tests {
             },
             &[&18, &19],
         );
-        assert_names(&IdentityBuildError::PointUnmapped { node: 20 }, &[&20]);
+        let too_large = IdentityBuildError::InputTooLarge {
+            entities: "faces",
+            count: 23,
+            limit: 24,
+        };
+        assert_names(&too_large, &[&23, &24]);
+        assert!(too_large.to_string().contains("faces"), "{too_large}");
+        assert_names(
+            &IdentityBuildError::PointUnmapped { node: Some(20) },
+            &[&20],
+        );
+        let no_body_node = IdentityBuildError::PointUnmapped { node: None }.to_string();
+        assert!(
+            !no_body_node.chars().any(|c| c.is_ascii_digit()),
+            "a point holding no body node names no node number: {no_body_node}"
+        );
         let invariant = IdentityInvariant::FaceWithoutTriangles { face: 21 };
         assert_eq!(
             IdentityBuildError::from(invariant.clone()),

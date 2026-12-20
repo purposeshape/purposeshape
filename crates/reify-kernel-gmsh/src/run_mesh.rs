@@ -163,8 +163,12 @@ fn run_sequence(
     budget: u64,
     hook: Hook,
 ) -> Result<(VolumeMesh, MeshIdentity, MeshDiagnostics), GmshMeshError> {
-    check_input(body)?;
+    body.validate_for_meshing()?;
     let h = resolve_size(body, size)?;
+    let mut plan = discrete_model::plan_discrete_model(body)?;
+    if hook.omits_volume() {
+        plan.entities.retain(|entity| entity.dim < 3);
+    }
 
     let guard = init::lock().map_err(library_unavailable)?;
     init::try_ensure_initialized().map_err(library_unavailable)?;
@@ -187,10 +191,6 @@ fn run_sequence(
     }
 
     ffi::model_add("reify_topological_mesh").map_err(at(MeshStage::Model))?;
-    let mut plan = discrete_model::plan_discrete_model(body);
-    if hook.omits_volume() {
-        plan.entities.retain(|entity| entity.dim < 3);
-    }
     discrete_model::push_discrete_model(&guard, body, &plan).map_err(at(MeshStage::Model))?;
     ffi::classify_surfaces(PI, 1, 1, PI, 0).map_err(at(MeshStage::Classify))?;
     ffi::create_geometry(&[]).map_err(at(MeshStage::Geometry))?;
@@ -230,33 +230,6 @@ fn run_sequence(
             fill,
         },
     ))
-}
-
-/// C4 step 0: the body mesh's buffer shape and index range, then its
-/// topology, each refused as the input it is.
-fn check_input(body: &TessellatedBody) -> Result<(), IdentityBuildError> {
-    let mesh = &body.mesh;
-    if !mesh.vertices.len().is_multiple_of(3) || !mesh.indices.len().is_multiple_of(3) {
-        return Err(IdentityBuildError::InputStride {
-            vertices: mesh.vertices.len(),
-            indices: mesh.indices.len(),
-        });
-    }
-    let node_count = u32::try_from(mesh.vertices.len() / 3).unwrap_or(u32::MAX);
-    if let Some((position, &node)) = mesh
-        .indices
-        .iter()
-        .enumerate()
-        .find(|&(_, &node)| node >= node_count)
-    {
-        return Err(IdentityBuildError::InputIndexOutOfRange {
-            triangle: (position / 3) as u32,
-            node,
-            node_count,
-        });
-    }
-    body.topology.validate(mesh)?;
-    Ok(())
 }
 
 /// The element size the request names, refused unless it is a finite

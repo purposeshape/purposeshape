@@ -54,9 +54,13 @@ pub(crate) struct DiscreteModelPlan {
 }
 
 /// Lays out the discrete model for `body`, which must already have passed
-/// its input checks (whole triples, indices in range, a valid topology).
-pub(crate) fn plan_discrete_model(body: &TessellatedBody) -> DiscreteModelPlan {
+/// [`TessellatedBody::validate_for_meshing`]. Refuses a body with more
+/// entities of a kind than gmsh's `i32` tags number.
+pub(crate) fn plan_discrete_model(
+    body: &TessellatedBody,
+) -> Result<DiscreteModelPlan, IdentityBuildError> {
     let topology = &body.topology;
+    check_tag_range(topology)?;
     let node_count = body.mesh.vertices.len() / 3;
     let mut placed = vec![false; node_count];
     let mut place = |node: u32| -> Option<u64> {
@@ -160,12 +164,36 @@ pub(crate) fn plan_discrete_model(body: &TessellatedBody) -> DiscreteModelPlan {
             elements: None,
         });
     }
-    DiscreteModelPlan { entities }
+    Ok(DiscreteModelPlan { entities })
+}
+
+/// The most entities of one kind gmsh can tag: tags are `i32`, and an
+/// entity's tag is its ordinal + 1.
+const MAX_ENTITIES: usize = i32::MAX as usize;
+
+/// Refuses a topology with more vertices, edges, faces or solids than
+/// [`MAX_ENTITIES`], so [`tag_of`] never meets an ordinal it cannot tag.
+fn check_tag_range(topology: &BoundaryTopology) -> Result<(), IdentityBuildError> {
+    let counts = [
+        ("vertices", topology.vertices.len()),
+        ("edges", topology.edges.len()),
+        ("faces", topology.face_count() as usize),
+        ("solids", topology.solids.len()),
+    ];
+    match counts.into_iter().find(|&(_, count)| count > MAX_ENTITIES) {
+        None => Ok(()),
+        Some((entities, count)) => Err(IdentityBuildError::InputTooLarge {
+            entities,
+            count,
+            limit: MAX_ENTITIES,
+        }),
+    }
 }
 
 /// An entity's gmsh tag: its ordinal + 1.
 fn tag_of(ordinal: usize) -> i32 {
-    i32::try_from(ordinal + 1).unwrap_or(i32::MAX)
+    i32::try_from(ordinal + 1)
+        .expect("check_tag_range bounds every entity count by i32::MAX, so ordinal + 1 fits")
 }
 
 /// The first vertex ordinal naming each node.
@@ -342,8 +370,9 @@ pub(crate) fn map_ordinals(
     }
     let vertex_of_node = vertex_of_node(topology);
     for point in &model.points {
+        // `Some(None)`: the point holds a node, but not one of the body's.
         let node = point.node_tags.first().map(|&tag| input_node(tag));
-        if let Some(&vertex) = node.and_then(|node| vertex_of_node.get(&node)) {
+        if let Some(&vertex) = node.flatten().and_then(|node| vertex_of_node.get(&node)) {
             map.points.insert(point.tag, EntityRef::Vertex(vertex));
             continue;
         }
@@ -396,7 +425,10 @@ fn map_curve(
         [edge] => Some(*edge),
         [] => None,
         _ => {
-            let nodes: Vec<u32> = curve.node_tags.iter().map(|&tag| input_node(tag)).collect();
+            // A curve holding a node that is not the body's lies on no path.
+            let nodes: Option<Vec<u32>> =
+                curve.node_tags.iter().map(|&tag| input_node(tag)).collect();
+            let nodes = nodes.unwrap_or_default();
             let on_path: Vec<usize> = candidates
                 .into_iter()
                 .filter(|&edge| {
@@ -415,9 +447,10 @@ fn map_curve(
         .ok_or_else(no_edge)
 }
 
-/// Input node tag `n` is node `n - 1`.
-fn input_node(tag: u64) -> u32 {
-    u32::try_from(tag.saturating_sub(1)).unwrap_or(u32::MAX)
+/// Input node tag `n` is node `n - 1`; `None` for a tag no body node has
+/// (0, or past `u32`'s range).
+fn input_node(tag: u64) -> Option<u32> {
+    u32::try_from(tag.checked_sub(1)?).ok()
 }
 
 fn dimension(entity: EntityRef) -> u8 {
@@ -573,6 +606,11 @@ mod tests {
             map_curves(vec![curve(25, &[10, 11], &[1, 6])]),
             Err(IdentityBuildError::CurveJoinsNoEdge { faces: vec![0, 1] })
         );
+        assert_eq!(
+            map_curves(vec![curve(27, &[10, 11], &[0, 2])]),
+            Err(IdentityBuildError::CurveJoinsNoEdge { faces: vec![0, 1] }),
+            "a curve holding a node the body does not have lies on no edge's path"
+        );
     }
 
     #[test]
@@ -610,7 +648,44 @@ mod tests {
         };
         assert_eq!(
             map_ordinals(&model, &topology()),
-            Err(IdentityBuildError::PointUnmapped { node: 5 })
+            Err(IdentityBuildError::PointUnmapped { node: Some(5) })
+        );
+    }
+
+    #[test]
+    fn a_point_holding_no_body_node_whose_curves_map_nowhere_is_unmapped() {
+        let model = ClassifiedModel {
+            surfaces: surfaces(),
+            curves: vec![],
+            points: vec![point(34, &[0], &[99])],
+        };
+        assert_eq!(
+            map_ordinals(&model, &topology()),
+            Err(IdentityBuildError::PointUnmapped { node: None })
+        );
+    }
+
+    /// One edge naming face `face` makes the face count `face + 1`.
+    fn topology_with_face(face: u32) -> BoundaryTopology {
+        BoundaryTopology {
+            face_of_triangle: vec![],
+            edges: vec![regular(&[0, 1], &[face])],
+            vertices: vec![],
+            solids: vec![],
+        }
+    }
+
+    #[test]
+    fn a_topology_gmsh_cannot_tag_is_refused_and_the_largest_it_can_is_not() {
+        let largest = MAX_ENTITIES as u32 - 1;
+        assert_eq!(check_tag_range(&topology_with_face(largest)), Ok(()));
+        assert_eq!(
+            check_tag_range(&topology_with_face(largest + 1)),
+            Err(IdentityBuildError::InputTooLarge {
+                entities: "faces",
+                count: MAX_ENTITIES + 1,
+                limit: MAX_ENTITIES,
+            })
         );
     }
 
@@ -624,7 +699,7 @@ mod tests {
     fn the_box_plan_tags_ordinals_and_places_each_node_once_on_its_lowest_entity() {
         let body = tessellated_box_body(1.0, 1.0, 1.0);
         let topology = &body.topology;
-        let plan = plan_discrete_model(&body);
+        let plan = plan_discrete_model(&body).expect("the box is within gmsh's tag range");
 
         let dims: Vec<i32> = plan.entities.iter().map(|entity| entity.dim).collect();
         assert_eq!(
