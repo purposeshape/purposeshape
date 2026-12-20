@@ -31,8 +31,8 @@ pub(super) struct LoadCaseSweep {
 
 /// Solves every case of `cases_val` with `sweep.solve_case`, in order, each on
 /// the inputs `per_case_inputs` builds from it and on the shared
-/// `realization_inputs`. Every sub-solve is cold: cross-case warm-state reuse
-/// is task 4152.
+/// `realization_inputs`. Every sub-solve is cold: no warm state carries
+/// across cases.
 ///
 /// `cases_val` and each case decode through the shared input-decode layer
 /// (`stdlib_inputs`), so a decode fault reports its own code and an
