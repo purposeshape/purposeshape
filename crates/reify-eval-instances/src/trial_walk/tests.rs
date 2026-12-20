@@ -467,7 +467,6 @@ fn a_failed_verdict_is_followed_to_where_its_failure_starts() {
     let blank = PlaceName::new(vec![member_step("blank")], Located::Below);
     assert_eq!(failed.starts(), [blank]);
     assert_eq!(failed.solves_own(), None);
-    assert!(!failed.is_limit());
     assert_eq!(at.starts, vec![(vec![member("blank")], false)]);
 }
 

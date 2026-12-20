@@ -12,7 +12,9 @@
 //! - turning the candidate down: violated; undetermined where the part can
 //!   affect a place its gap starts at, an inner unknown whose solve decided
 //!   nothing included (2.1); failed where the part can affect where the
-//!   failure starts, a limit or a fault the candidate causes;
+//!   failure starts, a fault the candidate causes; a structure read the
+//!   part depends on that failed, a level too deep for the depth limit
+//!   included (2.1's ruled limit rule);
 //! - showing nothing (C4): its gap starts at an inner unknown whose solve
 //!   found none, or it failed for a solve's own failure inside;
 //! - blocking the solve: it failed for a cause no unknown of the part can

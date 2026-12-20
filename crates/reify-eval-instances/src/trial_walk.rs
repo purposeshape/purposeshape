@@ -233,7 +233,6 @@ pub enum Seen {
 pub struct FailedSeen {
     starts: Vec<PlaceName>,
     own: Option<OwnFailure>,
-    limit: bool,
 }
 
 /// A solve's own failure where a failure starts: the core's cycle, kept
@@ -257,10 +256,6 @@ impl FailedSeen {
         Self {
             starts: vec![start],
             own,
-            limit: matches!(
-                failure,
-                Failure::TooDeep { .. } | Failure::TooManyChildren { .. }
-            ),
         }
     }
 
@@ -287,14 +282,6 @@ impl FailedSeen {
     // G-allow: a solve's acceptance tells a cycle by it
     pub fn is_cycle(&self) -> bool {
         self.own == Some(OwnFailure::Cycle)
-    }
-
-    /// Whether the failure where it starts is a limit of the core's
-    /// settings (depth or children), which a candidate that reaches it is
-    /// turned down for (specification 2.1).
-    // G-allow: a solve's acceptance turns a candidate down by it
-    pub fn is_limit(&self) -> bool {
-        self.limit
     }
 }
 
