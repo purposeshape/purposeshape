@@ -19,8 +19,6 @@
 # Not in that window (task 11181 pooled it after): one local run's wall at load ~125-210, until re-measured.
 test_tree_sitter_build_rs.sh 550
 test_verify_scope.sh 524
-# Not in that window (task 8696 split it out of test_run_all.sh): one local run's wall at load ~140-190, until re-measured.
-test_run_all_pool.sh 373
 test_verify_narrowing_selection.sh 328
 test_verify_scope_record.sh 290
 test_verify_print_gates.sh 271
@@ -30,26 +28,18 @@ test_tree_sitter_parse_isolation.sh 255
 test_verify_plan_cases.sh 254
 test_warm_lane_gc.sh 244
 test_run_all_ambient_isolation.sh 217
-# Re-measured after task 8696 split test_run_all.sh: one local run's wall at load ~155-230, until re-measured.
-test_run_all.sh 215
 test_seed_warm_lane.sh 212
 test_affected_crates_lib.sh 205
-# Not in that window (task 8696 split it out of test_run_all.sh): one local run's wall at load ~200-230, until re-measured.
-test_run_all_subset.sh 199
 test_with_jcodemunch_serve.sh 170
 # Not in that window (task 11181 pooled it after): one local run's wall at load ~185-210, until re-measured.
 test_tree_sitter_generate_stamp.sh 168
 test_proc_reaper.sh 164
 test_verify_executor_contract.sh 152
-# Not in that window (task 8696 split it out of test_run_all.sh): one local run's wall at load ~125-200, until re-measured.
-test_run_all_markers.sh 142
 test_compute_trampoline_registration_wired.sh 140
 test_task_branch_contamination_sweep.sh 121
 test_trampoline_decode_ratchet.sh 120
 test_verify_policy.sh 120
 test_verify_selector_copies.sh 119
-# Not in that window (task 8696 split it out of test_run_all.sh): one local run's wall at load ~225, until re-measured.
-test_run_all_host_infra.sh 111
 # Not in that window (task 7383 added it after): one local run's wall at load ~111, until re-measured.
 test_printer_v01_check_clean.sh 110
 # Re-measured after task 8694 deleted Sections D-G: one local run's wall at load ~190, until re-measured.
@@ -65,6 +55,12 @@ test_run_gui_scripts.sh 80
 test_agent_cargo_shim.sh 79
 test_verify_pipeline_guard.sh 79
 test_lib_task_citation.sh 71
+# Not in that window (task 8696 split it out of test_run_all.sh): test_run_all.sh's
+# window median 207 shared out by the six split suites' standalone walls at load
+# ~125-230 (pool 373 of a 1089 sum, so 373 * 207 / 1089), until re-measured. The
+# other five scale under 60 and have no row: test_run_all.sh 41, subset 38,
+# markers 27, host_infra 21, flaky 9.
+test_run_all_pool.sh 71
 test_verify_background_sweep_ledger.sh 61
 test_cited_test_paths_resolve.sh 60
 test_tree_sitter_abi_pin.sh 60
