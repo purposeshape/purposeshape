@@ -11,8 +11,7 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 use reify_ir::Value;
 use reify_ir::honored_set::HonoredSetDeclaration;
 
-pub(super) use super::stdlib_inputs::LoadCaseParts;
-use super::stdlib_inputs::{NamedLoadCase, check_honored_set, decode_load_cases};
+use super::stdlib_inputs::{LoadCaseParts, NamedLoadCase, check_honored_set, decode_load_cases};
 use crate::{
     CancellationHandle, ComputeFn, ComputeOutcome, RealizationReadHandle, StructuredComputeDetail,
 };
@@ -223,7 +222,8 @@ mod tests {
     use reify_ir::honored_set::{HonoredSetDeclaration, IgnoredParam, InapplicableParam};
     use reify_ir::{OpaqueState, PersistentMap, StructureInstanceData, StructureTypeId, Value};
 
-    use super::{LoadCaseParts, LoadCaseSweep, run_load_cases};
+    use super::{LoadCaseSweep, run_load_cases};
+    use crate::compute_targets::stdlib_inputs::LoadCaseParts;
     use crate::{
         CancellationHandle, ComputeOutcome, RealizationReadHandle, StructuredComputeDetail,
     };
