@@ -88,6 +88,15 @@ fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
     norm3(sub3(a, b))
 }
 
+/// `v` scaled to unit length, or `v` unchanged when [`vecmath::normalize3`]
+/// refuses it (too small to normalise, or non-finite), so the predicates
+/// below degrade predictably rather than producing NaN. Datum directions
+/// arriving from the analytic FFI are already unit, so this is defensive.
+#[inline]
+fn unit_or_unchanged(v: [f64; 3]) -> [f64; 3] {
+    vecmath::normalize3(v).unwrap_or(v)
+}
+
 /// Scale-aware angular tolerance for a comparison whose reference points are
 /// `separation` apart — see [`ANGULAR_REFERENCE_LENGTH_M`].
 #[inline]
@@ -102,13 +111,9 @@ fn angular_tol(separation: f64, lin_tol: f64) -> f64 {
 /// Sign-insensitive by construction — `|da × db|` ignores the relative sense —
 /// which is the property B8 relies on (a revolved rectangle's two end-arc
 /// circles carry opposite-sense axis directions on one shared line).
-///
-/// Here and in the predicates below, a direction too small to normalise is
-/// used unchanged, so the checks degrade predictably rather than producing
-/// NaN. Datum directions arriving from the analytic FFI are already unit.
 pub(crate) fn axes_coaxial(a: AxisGeom, b: AxisGeom, lin_tol: f64) -> bool {
-    let da = vecmath::normalize3(a.direction).unwrap_or(a.direction);
-    let db = vecmath::normalize3(b.direction).unwrap_or(b.direction);
+    let da = unit_or_unchanged(a.direction);
+    let db = unit_or_unchanged(b.direction);
     // (1) Directions parallel up to sign: |da × db| = sin(angle) for unit dirs.
     let separation = dist3(a.origin, b.origin);
     if norm3(cross3(da, db)) > angular_tol(separation, lin_tol) {
@@ -126,8 +131,8 @@ pub(crate) fn axes_coaxial(a: AxisGeom, b: AxisGeom, lin_tol: f64) -> bool {
 /// reference point of one lies on the other within `lin_tol` (the perpendicular
 /// point-to-plane distance `|Δ · n|`, itself sign-insensitive).
 pub(crate) fn planes_coplanar(a: PlaneGeom, b: PlaneGeom, lin_tol: f64) -> bool {
-    let na = vecmath::normalize3(a.normal).unwrap_or(a.normal);
-    let nb = vecmath::normalize3(b.normal).unwrap_or(b.normal);
+    let na = unit_or_unchanged(a.normal);
+    let nb = unit_or_unchanged(b.normal);
     let separation = dist3(a.origin, b.origin);
     if norm3(cross3(na, nb)) > angular_tol(separation, lin_tol) {
         return false;
@@ -145,8 +150,8 @@ pub(crate) fn points_coincident(a: [f64; 3], b: [f64; 3], lin_tol: f64) -> bool 
 /// extrusion direction). Positionless, so the angular tolerance falls back to
 /// the [`ANGULAR_REFERENCE_LENGTH_M`] floor.
 pub(crate) fn directions_parallel(a: [f64; 3], b: [f64; 3], lin_tol: f64) -> bool {
-    let na = vecmath::normalize3(a).unwrap_or(a);
-    let nb = vecmath::normalize3(b).unwrap_or(b);
+    let na = unit_or_unchanged(a);
+    let nb = unit_or_unchanged(b);
     norm3(cross3(na, nb)) <= angular_tol(0.0, lin_tol)
 }
 
