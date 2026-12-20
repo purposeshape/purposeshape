@@ -521,8 +521,8 @@ there rather than silently turning a PINNED row into a false claim. A wrapped pa
 invisible to that check, so keep one cite per line when editing this block.
 
   trap 1 (build/eval catches it) — PINNED by
-    crates/reify-cli/tests/harness_cli/cli_vc_clearance.rs::build_vc_bolt_pattern_clearance_satisfied
-    crates/reify-cli/tests/harness_cli/cli_vc_clearance.rs::build_vc_bolt_pattern_interference_violated
+    crates/reify-cli/tests/harness_cli_gdt/cli_vc_clearance.rs::build_vc_bolt_pattern_clearance_satisfied
+    crates/reify-cli/tests/harness_cli_gdt/cli_vc_clearance.rs::build_vc_bolt_pattern_interference_violated
   trap 1 (`check` exits 0) — UNPINNED, prose only.
   trap 2 (inline arg -> undef) — PINNED by
     crates/reify-eval/tests/harness_kernel_realization/kernel_queries_intersects_smoke.rs::intersects_smoke_evals_expected_booleans

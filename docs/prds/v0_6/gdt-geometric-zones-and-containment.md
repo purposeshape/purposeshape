@@ -9,12 +9,12 @@ implementing).
 
 **Rungs 0–3 delivered (2026-06-15):** α/4474 · β/4475 · γ/4476 · δ/4477 · ε/4478 · ζ/4479 ·
 η/4480 · **θ/4481** (critical leaf) all done. §9 boundary-test matrix gated as one CI suite
-(`crates/reify-cli/tests/harness_cli/cli_gdt_integration_gate.rs`: B4 regression + B5 oracle cross-check +
+(`crates/reify-cli/tests/harness_cli_gdt/cli_gdt_integration_gate.rs`: B4 regression + B5 oracle cross-check +
 B9 pass-weave); engine-integration-norm §3.11 entry committed (cites §3.8, DFM walk, 4408
 landed first). **ι/4482 delivered (2026-12-15):** zones anchor to projected datums through
 the Axis form `line_segment(axis, start, end)`, the one datum→wire bridge into γ's unchanged
 constructors. Example `examples/tolerancing/datum_anchored_position_zone.ri`, gated by
-`crates/reify-cli/tests/harness_cli/cli_datum_anchored_zones.rs` (CLI) and
+`crates/reify-cli/tests/harness_cli_gdt/cli_datum_anchored_zones.rs` (CLI) and
 `crates/reify-eval/tests/harness_geometry/datum_anchored_zone_e2e.rs` (numeric oracles).
 Remaining rung: κ (DRF diagnostics, dep 4388 pending).
 
@@ -244,7 +244,7 @@ Intra-batch deps by letter; out-of-batch by ID. All tasks `grammar_confirmed=tru
 - **θ — Integration gate + norm entry** (**critical leaf**). Full §9 matrix as one CI suite
   (incl. B4 regression, B5 boolean-oracle cross-check, B9 weave); authors the GD&T pass's
   engine-integration-norm §3.11 entry (citing §3.8, 4408/DFM walk, which landed first); PRD/doc
-  reconcile. **Signal: DELIVERED (2026-06-15)** — `crates/reify-cli/tests/harness_cli/cli_gdt_integration_gate.rs`
+  reconcile. **Signal: DELIVERED (2026-06-15)** — `crates/reify-cli/tests/harness_cli_gdt/cli_gdt_integration_gate.rs`
   green in CI (B4/B5/B9 direct; B1–B3/B6–B8 mapped); §3.11 entry committed and cross-referenced
   to §3.8. Task θ/4481 done. Deps: γ, δ, ε, η.
 - **ι — Datum-anchored zones**. Position/orientation/runout zones anchored to projected datum
@@ -256,7 +256,7 @@ Intra-batch deps by letter; out-of-batch by ID. All tasks `grammar_confirmed=tru
   datum-taking zone constructor). `examples/tolerancing/datum_anchored_position_zone.ri`
   anchors a position zone, a runout annulus and a perpendicularity zone on datums A (a journal
   axis) and B (its shoulder plane), and prints `pilot_in_position = true`. It is gated by
-  `crates/reify-cli/tests/harness_cli/cli_datum_anchored_zones.rs`; volumes, centroids on the
+  `crates/reify-cli/tests/harness_cli_gdt/cli_datum_anchored_zones.rs`; volumes, centroids on the
   datum and containment both ways are in
   `crates/reify-eval/tests/harness_geometry/datum_anchored_zone_e2e.rs`. `datum_refs` accepting
   lattice datums is pinned per callout family in
