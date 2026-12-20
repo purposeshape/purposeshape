@@ -507,6 +507,65 @@ fn parametric_alias_with_a_parameter_free_body_is_not_a_builtin() {
     );
 }
 
+// An unknown name given type arguments is not an arity error; the caller
+// reports it unresolved, from an annotation, an alias body and a fn signature.
+#[test]
+fn unknown_name_given_args_is_unresolved_not_an_arity_error() {
+    // (source, message, the poisoned `(template, member)` cell, if any)
+    let cases: [(&str, &str, Option<(&str, &str)>); 3] = [
+        (
+            "structure def S { param x : Nope<Int> }\n",
+            "unresolved type: Nope<Int>",
+            Some(("S", "x")),
+        ),
+        (
+            "type W<T> = Nope<T>\nstructure def S { param x : W<Int> }\n",
+            "unresolved type: W<Int>",
+            Some(("S", "x")),
+        ),
+        (
+            "fn f(h: Nope<Int>) -> Real = 1.0\n",
+            "unresolved type: Nope<Int>",
+            None,
+        ),
+    ];
+    for (source, message, cell) in cases {
+        let module = compile_source(source);
+        let errs = errors(&module);
+        assert_eq!(
+            errs.len(),
+            1,
+            "`{source}`: expected exactly one error, got {:?}",
+            messages(&errs)
+        );
+        assert_eq!(
+            errs[0].code,
+            Some(DiagnosticCode::UnresolvedType),
+            "`{source}`"
+        );
+        assert_eq!(errs[0].message, message, "`{source}`");
+        assert!(
+            !module
+                .diagnostics
+                .iter()
+                .any(|d| d.code == Some(DiagnosticCode::TypeArgArity)),
+            "`{source}`: an unknown name is not an arity error: {:?}",
+            module
+                .diagnostics
+                .iter()
+                .map(|d| &d.message)
+                .collect::<Vec<_>>()
+        );
+        if let Some((template, member)) = cell {
+            assert_eq!(
+                cell_type(&module, template, member),
+                &Type::Error,
+                "`{source}`"
+            );
+        }
+    }
+}
+
 // (e) D5: a parameterized builtin given the wrong count.
 #[test]
 fn parameterized_builtin_wrong_count_is_an_arity_error() {
