@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use reify_meshing::protocol::ProbeReport;
 use reify_meshing::wire::MeshReportWire;
-use reify_meshing::{Fault, MeshError, MeshReport, StartError, WorkerMeshService, WorkerProcess};
+use reify_meshing::{
+    Fault, MeshError, MeshReport, StartError, WorkerLoss, WorkerMeshService, WorkerProcess,
+};
 
 #[test]
 fn a_program_that_does_not_exist_cannot_start() {
@@ -185,4 +187,132 @@ fn dropping_a_worker_ends_and_reaps_it() {
     assert!(exists(pid));
     drop(worker);
     assert!(!exists(pid), "the dropped worker {pid} was not reaped");
+}
+
+/// A service of up to `workers` of the binary `REIFY_MESH_WORKER` names,
+/// each request bounded by `deadline`.
+fn service(workers: usize, deadline: Duration) -> WorkerMeshService {
+    let program = common::worker_program();
+    let service = WorkerMeshService::start(common::config(program.clone(), workers, deadline))
+        .unwrap_or_else(|error| {
+            panic!(
+                "the service at {} did not start: {error}",
+                program.display()
+            )
+        });
+    assert!(
+        service.fault_injection(),
+        "the worker at REIFY_MESH_WORKER ({}) was built without fault-injection; the gate's \
+         prebuild enables it",
+        program.display()
+    );
+    service
+}
+
+fn with_fault(fault: Fault) -> reify_meshing::MeshRequest {
+    let mut request = common::box_request(COARSE_H);
+    request.fault = Some(fault);
+    request
+}
+
+fn always() -> bool {
+    true
+}
+
+/// A service deadline a fault-free coarse box meets with a wide margin,
+/// short enough that a hung request does not hold a test for long.
+const SERVICE_DEADLINE: Duration = Duration::from_secs(5);
+
+#[test]
+fn an_injected_segv_is_a_lost_worker_and_asking_again_meshes_on_a_fresh_worker() {
+    let service = service(1, GENEROUS);
+    match service.mesh(&with_fault(Fault::Segv), &never) {
+        Err(MeshError::WorkerLost {
+            why: WorkerLoss::Signalled { signal },
+        }) => assert_eq!(signal, libc::SIGSEGV),
+        other => panic!("expected a worker lost to SIGSEGV, got {other:?}"),
+    }
+    service
+        .mesh(&common::box_request(COARSE_H), &never)
+        .expect("asking again meshes on a fresh worker");
+}
+
+#[test]
+fn an_injected_hang_past_the_deadline_is_a_lost_worker_and_the_worker_is_ended() {
+    let mut worker = fault_injection_worker();
+    let pid = worker.id();
+    let deadline = Duration::from_millis(250);
+    match worker.mesh(&with_fault(Fault::Hang), deadline, &never) {
+        Err(MeshError::WorkerLost {
+            why: WorkerLoss::Deadline { after },
+        }) => assert_eq!(after, deadline),
+        other => panic!("expected a deadline loss, got {other:?}"),
+    }
+    assert!(
+        !exists(pid),
+        "the hung worker {pid} was not killed and reaped"
+    );
+
+    let service = service(1, SERVICE_DEADLINE);
+    match service.mesh(&with_fault(Fault::Hang), &never) {
+        Err(MeshError::WorkerLost {
+            why: WorkerLoss::Deadline { after },
+        }) => assert_eq!(after, SERVICE_DEADLINE),
+        other => panic!("expected a deadline loss, got {other:?}"),
+    }
+    service
+        .mesh(&common::box_request(COARSE_H), &never)
+        .expect("the next request meshes on a fresh worker");
+}
+
+#[test]
+fn a_cancelled_request_ends_its_worker() {
+    let mut worker = fault_injection_worker();
+    let pid = worker.id();
+    match worker.mesh(&with_fault(Fault::Hang), GENEROUS, &always) {
+        Err(MeshError::WorkerLost {
+            why: WorkerLoss::Cancelled,
+        }) => {}
+        other => panic!("expected a cancelled loss, got {other:?}"),
+    }
+    assert!(
+        !exists(pid),
+        "the cancelled worker {pid} was not killed and reaped"
+    );
+
+    let service = service(1, GENEROUS);
+    match service.mesh(&with_fault(Fault::Hang), &always) {
+        Err(MeshError::WorkerLost {
+            why: WorkerLoss::Cancelled,
+        }) => {}
+        other => panic!("expected a cancelled loss, got {other:?}"),
+    }
+    service
+        .mesh(&common::box_request(COARSE_H), &never)
+        .expect("the service answers the next request");
+}
+
+#[test]
+fn at_most_n_workers_run_and_each_answers_as_alone() {
+    let service = service(2, GENEROUS);
+    let request = common::box_request(COARSE_H);
+    let encoded = |report: MeshReport| {
+        bincode::serialize(&MeshReportWire::try_from(report).expect("no boundary attribution"))
+            .expect("a report encodes")
+    };
+    let alone = encoded(service.mesh(&request, &never).expect("the box meshes"));
+    let answers: Vec<Vec<u8>> = std::thread::scope(|scope| {
+        let asks: Vec<_> = (0..2)
+            .map(|_| scope.spawn(|| service.mesh(&request, &never)))
+            .collect();
+        asks.into_iter()
+            .map(|ask| encoded(ask.join().expect("no panic").expect("the box meshes")))
+            .collect()
+    });
+    for answer in answers {
+        assert!(
+            answer == alone,
+            "a concurrent answer differs from the lone one"
+        );
+    }
 }
