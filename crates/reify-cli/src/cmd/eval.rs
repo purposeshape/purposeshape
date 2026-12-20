@@ -22,6 +22,9 @@ use crate::{configured_eval_engine, parse_and_prepare_program};
 /// them), evaluate, and print every top-level value cell as
 /// `entity.member = value`.
 ///
+/// `--report json` prints the design-health manifest instead of the value
+/// cells; its schema and limits are in `docs/design-health-report.md`.
+///
 /// This is the SIR-α user-observable signal (task 3540): structure
 /// constructors evaluate to inspectable `Value::StructureInstance` values
 /// (`TypeName { field: value, ... }` via `Value`'s `Display`) instead of
