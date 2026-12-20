@@ -7,7 +7,12 @@ The lib resolves RUN_ALL, LOAD_TOLERANCE_LIB and VERIFY_EVENTS beside
 itself, installs the suite's _TMPDIRS/cleanup EXIT trap, exports a private
 REIFY_RUN_ALL_FLAKY_LEDGER so no suite appends to the real flaky ledger, and
 provides run_all_test_require_inputs, which refuses a tree missing run_all.sh
-or load_tolerance_lib.sh.
+or load_tolerance_lib.sh. Its source guard makes a second `source` a no-op:
+the ledger and the suite's _TMPDIRS survive it. The lib is also the one home
+of two helpers the suites share: mk_test_mock writes an executable mock that
+exits with the given code (0 by default), and events_count counts a verify
+event channel's records of one event, optionally narrowed by FIELD=VALUE
+clauses.
 
 Each case sources the lib in `bash -c` from an unrelated cwd, with TMPDIR
 pointed at a per-test directory. It never runs run_all.sh.
@@ -18,6 +23,7 @@ run_all.sh discovers `test_*.sh` only; the gate runs this file through its
 thin wrapper tests/infra/test_run_all_test_preamble_lib.sh.
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -53,9 +59,10 @@ class PreambleLib(unittest.TestCase):
         env.update(overrides)
         return env
 
-    def source_and_run(self, body, lib=LIB, **overrides):
+    def source_and_run(self, body, *args, lib=LIB, **overrides):
+        """Source `lib` ($1) in bash, then run `body` with `args` as $2...."""
         return subprocess.run(
-            ["bash", "-c", 'set -euo pipefail; source "$1"; ' + body, "_", str(lib)],
+            ["bash", "-c", 'set -euo pipefail; source "$1"; ' + body, "_", str(lib), *args],
             cwd=self.cwd,
             env=self.env(**overrides),
             capture_output=True,
@@ -133,6 +140,65 @@ class PreambleLib(unittest.TestCase):
         self.assertNotIn("reached", proc.stdout)
         self.assertIn(str(lone / "run_all.sh"), output)
         self.assertIn(str(lone / "load_tolerance_lib.sh"), output)
+
+    def test_a_second_source_keeps_the_ledger_and_the_suites_tmpdirs(self):
+        proc = self.source_and_run(
+            'first="$REIFY_RUN_ALL_FLAKY_LEDGER"; '
+            'extra="$(mktemp -d)"; _TMPDIRS+=("$extra"); '
+            'source "$1"; '
+            'printf "%s\\n" "$first" "$REIFY_RUN_ALL_FLAKY_LEDGER" "${#_TMPDIRS[@]}"; '
+            'find "$TMPDIR" -mindepth 1 -maxdepth 1 | wc -l'
+        )
+        self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
+        first, second, tmpdirs, entries = proc.stdout.split("\n")[:4]
+        self.assertNotEqual(first, "")
+        self.assertEqual(second, first, "a second source replaced the suite's ledger")
+        self.assertEqual(tmpdirs, "2", "a second source reset the suite's _TMPDIRS")
+        self.assertEqual(entries.strip(), "2", "a second source made another ledger dir")
+
+    def run_mock(self, *args):
+        """mk_test_mock <mock> args...; the mock's mode and the rc of running it."""
+        mock = self.base / "test_mock.sh"
+        proc = self.source_and_run(
+            'mk_test_mock "$2" "${@:3}"; rc=0; "$2" || rc=$?; echo "rc=$rc"',
+            str(mock),
+            *args,
+        )
+        self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
+        return mock.stat().st_mode, proc.stdout.splitlines()[-1:]
+
+    def test_mk_test_mock_writes_an_executable_that_exits_0_by_default(self):
+        mode, last = self.run_mock()
+        self.assertTrue(mode & 0o100, f"mock mode {oct(mode)} is not executable")
+        self.assertEqual(last, ["rc=0"])
+
+    def test_mk_test_mock_exits_with_the_given_code(self):
+        mode, last = self.run_mock("3")
+        self.assertTrue(mode & 0o100, f"mock mode {oct(mode)} is not executable")
+        self.assertEqual(last, ["rc=3"])
+
+    def events_count(self, *args):
+        channel = self.base / "events.jsonl"
+        records = [
+            {"v": 1, "event": "member_start", "member": "test_a.sh"},
+            {"v": 1, "event": "member_finish", "member": "test_a.sh", "rc": 0},
+            {"v": 1, "event": "member_finish", "member": "test_b.sh", "rc": 1},
+            {"v": 1, "event": "member_finish", "member": "test_c.sh", "rc": 1},
+        ]
+        channel.write_text("".join(json.dumps(r) + "\n" for r in records))
+        proc = self.source_and_run('events_count "${@:2}"', str(channel), *args)
+        self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
+        return proc.stdout.strip()
+
+    def test_events_count_counts_one_events_records(self):
+        self.assertEqual(self.events_count("member_finish"), "3")
+        self.assertEqual(self.events_count("member_start"), "1")
+        self.assertEqual(self.events_count("run_finish"), "0")
+
+    def test_events_count_narrows_by_each_where_clause(self):
+        self.assertEqual(self.events_count("member_finish", "rc=1"), "2")
+        self.assertEqual(self.events_count("member_finish", "rc=1", "member=test_c.sh"), "1")
+        self.assertEqual(self.events_count("member_finish", "rc=0", "member=test_c.sh"), "0")
 
 
 if __name__ == "__main__":
