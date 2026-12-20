@@ -1,7 +1,7 @@
 use std::env;
 use std::path::PathBuf;
 
-use reify_build_utils::{LibLoc, NativeDep, read_soname_version};
+use reify_build_utils::{LibLoc, NativeDep, occt_compiled_version, read_soname_version};
 
 // Pull in the shared constants so build.rs can emit every generated C++ floor
 // (the `CPP_*` constants) from its authoritative value. Using #[path] here
@@ -67,6 +67,9 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/occt_message_routing.cpp");
     println!("cargo:rerun-if-changed=src/ffi.rs");
     println!("cargo:rerun-if-changed=src/occt_messages.rs");
+    println!("cargo:rerun-if-changed=cpp/occt_runtime_probe.h");
+    println!("cargo:rerun-if-changed=cpp/occt_runtime_probe.cpp");
+    println!("cargo:rerun-if-changed=src/runtime_version.rs");
 
     // `test-fixtures` gates the bridge's test-only block (src/ffi.rs) and the
     // fixtures TU below. cxx-build 1.0.194 evaluates a bridge's
@@ -83,10 +86,15 @@ fn main() {
     }
 
     // Build the cxx bridges + C++ wrapper. src/occt_messages.rs is its own
-    // small bridge (the OCCT messenger -> `tracing` routing), compiled into the
-    // same static library.
+    // small bridge (the OCCT messenger -> `tracing` routing), and
+    // src/runtime_version.rs another (the OCCT version probes); both compile
+    // into the same static library.
     let crate_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let mut build = cxx_build::bridges(["src/ffi.rs", "src/occt_messages.rs"]);
+    let mut build = cxx_build::bridges([
+        "src/ffi.rs",
+        "src/occt_messages.rs",
+        "src/runtime_version.rs",
+    ]);
     build
         .file("cpp/occt_wrapper.cpp")
         .file("cpp/tessellation.cpp")
@@ -101,6 +109,7 @@ fn main() {
         .file("cpp/boolean_safe_frame.cpp")
         .file("cpp/boolean_progress_indicator.cpp")
         .file("cpp/occt_message_routing.cpp")
+        .file("cpp/occt_runtime_probe.cpp")
         .include(&include_dir)
         .include(crate_dir.join("cpp"))
         .include(&out_dir)
@@ -191,6 +200,14 @@ fn main() {
     });
     // The one record of the linked SONAME for Rust code: `occt_soname()`.
     println!("cargo:rustc-env=REIFY_OCCT_SONAME={so_version}");
+    // The version the wrapper compiles against, proven to be the linked
+    // library's at major.minor: the crate's OCCT_KERNEL_VERSION stamp and
+    // the runtime binding check's expectation (src/runtime_version.rs).
+    let version_header = include_dir.join("Standard_Version.hxx");
+    println!("cargo:rerun-if-changed={}", version_header.display());
+    let compiled_version =
+        occt_compiled_version(&include_dir, &so_version).unwrap_or_else(|err| panic!("{err}"));
+    println!("cargo:rustc-env=REIFY_OCCT_VERSION={compiled_version}");
     let xde_toolkits = NativeDep::Occt.xde_toolkits().iter().map(String::as_str);
     for lib in occt_libs.into_iter().chain(xde_toolkits) {
         // `dylib:+verbatim` passes the literal name to the linker without the

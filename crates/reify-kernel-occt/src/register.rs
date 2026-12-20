@@ -53,14 +53,14 @@ pub const OCCT_KERNEL_NAME: &str = reify_core::KernelId::Occt.as_registry_name()
 
 /// Compiled-in OCCT native library version (task #4679).
 ///
-/// Stamped against the prebuilt OCCT 7.9.3 in `/opt/reify-deps` (see
-/// `crates/reify-kernel-occt/src/handle.rs` "verified against linked OCCT 7.9.3"
-/// and CLAUDE.md "Manifold prebuilt C++ libs" for the prebuilt-deps pinning
-/// rationale). Plain numeric form (no leading `"v"`) matches the natural form
-/// users write in `reify.toml` `[kernels]`.
+/// Never a literal: it is the `OCC_VERSION_COMPLETE` that build.rs read from
+/// the `Standard_Version.hxx` the C++ wrapper compiles against, after checking
+/// it against the linked SONAME at major.minor (task #7440; see
+/// `runtime_version`). Plain numeric form (no leading `"v"`) matches the
+/// natural form users write in `reify.toml` `[kernels]`.
 ///
 /// Consumed by `KernelRegistration::version` and `kernel_pin_diagnostics` arm-3.
-pub const OCCT_KERNEL_VERSION: &str = "7.9.3";
+pub const OCCT_KERNEL_VERSION: &str = crate::runtime_version::COMPILED_OCCT_VERSION;
 
 /// Construct the OCCT [`CapabilityDescriptor`].
 ///

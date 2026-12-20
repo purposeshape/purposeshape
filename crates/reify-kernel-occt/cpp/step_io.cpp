@@ -1568,9 +1568,9 @@ static StepExportLockedResult export_step_locked(const OcctShape& shape,
     if (want_ap242) {
         // Honest AP242 degradation: if the linked OCCT rejected AP242DIS
         // (SetCVal failed, or the static did not actually take the value),
-        // fall back to AP214DIS and report it. The linked OCCT 7.9.3 DOES
-        // support AP242DIS, so this branch is a guard for builds that
-        // don't — it is intentionally not exercised in-tree.
+        // fall back to AP214DIS and report it. The linked OCCT (7.8.1 as of
+        // 2026-12) DOES support AP242DIS, so this branch is a guard for
+        // builds that don't — it is intentionally not exercised in-tree.
         const char* current = Interface_Static::CVal("write.step.schema");
         bool accepted = set_ok && current != nullptr &&
                         std::string(current) == "AP242DIS";

@@ -45,6 +45,7 @@ mod occt_messages_tests;
 mod runtime_version_tests;
 mod ffi_fault;
 mod occt_messages;
+mod runtime_version;
 pub use ffi::ffi::TopologyCacheBuildCounts;
 
 /// Zero the calling thread's boolean-op-pass count (task 5213).
