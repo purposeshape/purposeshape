@@ -300,12 +300,17 @@ mod tests {
 
     use std::sync::Arc;
 
+    use reify_eval_source::DefinitionList;
+
     use super::{INSTANCE, OwnProblem, ReadFailed, WRITER};
+    use crate::affect::Input;
+    use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
+    use crate::given_arguments::GivenArguments;
     use crate::problem::UnknownSort;
     use crate::problem_node::problem_of;
     use crate::solve_failure::SolveFailure;
     use crate::step_map;
-    use crate::test_support::{compiled, in_entry, member_step};
+    use crate::test_support::{compiled, in_entry, member_step, written_by};
 
     /// A given argument's cell and a guard's are named by their typed steps
     /// below the instance, so a body of the solve crate can answer
@@ -419,5 +424,110 @@ mod tests {
                 UnknownSort::Real,
             ]
         );
+    }
+
+    fn name(text: &str) -> PathName {
+        PathName::new(text).expect("an identifier")
+    }
+
+    /// The problem of the instance of `definition` the sub `sub` of
+    /// `declarer` declares, with what `declarer` writes for it.
+    fn written_problem(
+        definitions: &DefinitionList,
+        definition: &str,
+        declarer: &str,
+        sub: &str,
+    ) -> OwnProblem {
+        let table = &definitions
+            .get(&in_entry(definition))
+            .unwrap_or_else(|| panic!("{definition} is defined"))
+            .members;
+        let (arguments, braces) = written_by(definitions, declarer, sub);
+        let problem = problem_of(
+            &in_entry(definition),
+            table,
+            Some(GivenArguments::Written(&arguments)),
+            braces.as_ref(),
+        )
+        .unwrap_or_else(|failure| panic!("{definition} lists its problem: {failure:?}"));
+        OwnProblem(Arc::new(problem))
+    }
+
+    /// The problem of a root of `definition`, written in `source`.
+    fn root_problem(source: &str, definition: &str) -> OwnProblem {
+        let definitions = compiled(source);
+        let table = &definitions
+            .get(&in_entry(definition))
+            .unwrap_or_else(|| panic!("{definition} is defined"))
+            .members;
+        let problem = problem_of(&in_entry(definition), table, None, None)
+            .unwrap_or_else(|failure| panic!("{definition} lists its problem: {failure:?}"));
+        OwnProblem(Arc::new(problem))
+    }
+
+    /// The name of the unknown of `problem` at the member `member`.
+    fn unknown_named(problem: &OwnProblem, member: &str) -> UnknownName {
+        problem
+            .unknowns()
+            .find(|unknown| unknown.step() == member_step(member))
+            .unwrap_or_else(|| panic!("{member} is an unknown"))
+            .name()
+    }
+
+    /// What a group is given is only what its own constraints read
+    /// (decision D6; specification Part 5 point 11, per group): an argument
+    /// only another group's constraint reads is not given to it, and a
+    /// name of the braces' writer that a braces constraint counting for
+    /// the group reads is.
+    #[test]
+    fn a_group_is_given_only_what_its_constraints_read() {
+        let definitions = compiled(
+            "structure def Plate { param note : Length = 0mm   let x : Length = auto   \
+             constraint x == 3mm   let y : Length = auto   constraint y >= note   \
+             constraint y <= 9mm }\n\
+             structure def Asm { param s : Length = 4mm   sub p : Plate { note = 2mm   \
+             constraint y >= self.s } }\n",
+        );
+        let own = written_problem(&definitions, "Plate", "Asm", "p");
+        let x = [unknown_named(&own, "x")];
+        let y = [unknown_named(&own, "y")];
+        assert_eq!(own.inputs_given_to(&x), Vec::<Input>::new());
+        assert_eq!(
+            own.inputs_given_to(&y),
+            [Input::Parameter(name("note")), Input::Writer(name("s"))]
+        );
+    }
+
+    /// A link whose guard no unknown of the group can affect is read
+    /// before the first trial, so an absent one splits the group into
+    /// parts; one an unknown of the group can affect ties, and is not
+    /// (specification 1, "Link"; solve-nesting/absent-link-splits-unknowns-
+    /// into-parts).
+    #[test]
+    fn a_link_no_unknown_of_the_group_can_affect_is_read_before_the_first_trial() {
+        let model = |guard: &str| {
+            format!(
+                "structure def S {{ param link : Bool = false   let a : Length = auto   let b \
+                 : Length = auto   constraint a >= 5mm   constraint a <= 3mm   constraint b == \
+                 7mm   constraint a + b <= 100mm where {guard} }}\n"
+            )
+        };
+        let own = root_problem(&model("link"), "S");
+        let group = [unknown_named(&own, "a"), unknown_named(&own, "b")];
+        let read: Vec<(ConstraintName, Vec<GuardName>)> = own
+            .links_read_before_trial(&group)
+            .iter()
+            .map(|link| (link.constraint().clone(), link.guards()))
+            .collect();
+        assert_eq!(
+            read,
+            [(
+                ConstraintName::below_owner(vec![step_map::constraint(3)]),
+                vec![GuardName::below_owner(vec![step_map::guard(0)])],
+            )]
+        );
+        let tied = root_problem(&model("b > 10mm"), "S");
+        let group = [unknown_named(&tied, "a"), unknown_named(&tied, "b")];
+        assert!(tied.links_read_before_trial(&group).is_empty());
     }
 }
