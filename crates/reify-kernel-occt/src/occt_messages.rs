@@ -7,7 +7,7 @@
 //! JSON-RPC of reify-mcp and reify-lsp. Two things reach it in practice: the
 //! STEP writer's per-export transfer statistics ("Statistics on Transfer
 //! (Write)", "Step File Name : … Write Done"), and reify's own
-//! `Message_Warning` from the revolve face-record synthesis in occt_wrapper.cpp.
+//! `Message_Warning` from the revolve face-record synthesis in sweep_ops.cpp.
 //!
 //! [`route_occt_messages_to_tracing`] replaces that printer, once per process,
 //! with one that hands every message to [`forward_occt_message`], which emits it

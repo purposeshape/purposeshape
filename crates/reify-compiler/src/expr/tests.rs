@@ -133,17 +133,17 @@ fn compile_expr_recursion_cap_reports_once_for_wide_boundary_node() {
 }
 
 /// Verify the `unwrap_or_else` safety fallback in `resolve_collection_sub_to_list`:
-/// when `sub_component_types` has no entry for the sub name (as in a manually-constructed
+/// when the scope holds no sub record for the sub name (as in a manually-constructed
 /// CompilationScope used in unit tests), the field name is used as the StructureRef name.
 ///
 /// This path cannot be triggered by the full compilation pipeline (entity.rs always
-/// populates `sub_component_types` for every sub declaration), but it must not panic —
+/// records every sub declaration), but it must not panic —
 /// and this test documents and guards that contract.
 #[test]
-fn collection_sub_fallback_missing_sub_component_types_uses_field_name() {
+fn collection_sub_fallback_without_a_sub_record_uses_field_name() {
     let mut scope = CompilationScope::new("S");
     // Populate collection_sub_names so the name is recognised as a collection sub,
-    // but leave sub_component_types and sub_member_types empty.
+    // but record no sub facts for it.
     scope.collection_sub_names.insert("parts".to_string());
 
     let result = resolve_collection_sub_to_list(&scope, "parts");
@@ -176,17 +176,15 @@ fn collection_sub_fallback_missing_sub_component_types_uses_field_name() {
 ///
 /// Concretely: given `sub bolts : List<Bolt>`, the diagnostic for the still-
 /// unsupported collection-sub geometry access must say "compose geometry
-/// inside 'Bolt'" — not "inside 'bolts'".  The distinction is the
-/// `sub_realization_names ⊂ sub_component_types` invariant (task-3420):
-/// `sub_component_types` maps the instance name ("bolts") to the structure type
-/// name ("Bolt"), and the lookup in `try_emit_cross_sub_geometry` uses that
-/// mapping.  If the mapping were absent the fallback would silently produce
-/// "inside 'bolts'" (lower-case instance name), which is the bug this invariant
-/// exists to prevent.
+/// inside 'Bolt'" — not "inside 'bolts'".  The sub's record holds both the
+/// realization names and the structure type name ("Bolt") the instance name
+/// ("bolts") was declared as, and `try_emit_cross_sub_geometry` names the
+/// latter.  Naming the instance instead would produce "inside 'bolts'"
+/// (lower-case instance name), which is the bug this test exists to prevent.
 ///
 /// This is an end-to-end test using the full compile pipeline so it exercises
-/// the production code path through `entity.rs` (which populates both maps) and
-/// through `try_emit_cross_sub_geometry` (which consumes them).
+/// the production code path through `entity.rs` (which records the sub) and
+/// through `try_emit_cross_sub_geometry` (which reads the record).
 ///
 /// **Task 3441 note.**  The original test used `sub inner = Inner()` +
 /// `let copy = self.inner.body` to exercise the diagnostic path.  Task 3441
@@ -227,9 +225,7 @@ pub structure Rack {
     );
 
     // (b) The "compose geometry inside '...'" phrase must name 'Bolt' (capital-B
-    //     structure type name from sub_component_types), not 'bolts' (instance name).
-    //     This directly pins the behavior the sub_realization_names ⊂ sub_component_types
-    //     invariant exists to preserve.
+    //     structure type name from the sub's record), not 'bolts' (instance name).
     let msg = &geometry_diagnostic.unwrap().message;
     assert!(
         msg.contains("inside 'Bolt'"),

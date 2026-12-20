@@ -4,7 +4,7 @@
 
 use reify_core::Type;
 use reify_core::{DiagnosticCode, Severity, ty::SelectorKind};
-use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only, get_let_expr};
 
 // ── Test sources ─────────────────────────────────────────────────────────────
 
@@ -57,27 +57,6 @@ structure def DifferenceSameKind {
     let sel = difference(faces(b), faces_by_normal(b, dir(0, 0, 1), 1deg))
 }
 "#;
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-/// Locate the `default_expr` of the named value cell in the first template.
-fn cell_default_expr<'a>(
-    compiled: &'a reify_compiler::CompiledModule,
-    member: &str,
-) -> &'a reify_ir::CompiledExpr {
-    let template = compiled
-        .templates
-        .first()
-        .expect("expected at least one template");
-    template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("expected '{member}' value cell"))
-        .default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("expected '{member}' cell to have a default_expr"))
-}
 
 // ── (a) Mixed-kind: exactly one E_SELECTOR_KIND_MISMATCH per composition ─────
 
@@ -188,7 +167,7 @@ fn union_same_kind_compiles_clean_with_face_selector_type() {
         "union(faces, faces): must compile without errors; got: {errors:#?}"
     );
 
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -208,7 +187,7 @@ fn intersect_same_kind_compiles_clean_with_face_selector_type() {
         "intersect(faces, faces): must compile without errors; got: {errors:#?}"
     );
 
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -228,7 +207,7 @@ fn difference_same_kind_compiles_clean_with_face_selector_type() {
         "difference(faces, faces_by_normal): must compile without errors; got: {errors:#?}"
     );
 
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -278,7 +257,7 @@ fn face_named_ctor_types_as_face_selector() {
         errors.is_empty(),
         "face(b, \"top\"): must compile without errors; got: {errors:#?}"
     );
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -296,7 +275,7 @@ fn edge_named_ctor_types_as_edge_selector() {
         errors.is_empty(),
         "edge(b, \"rim\"): must compile without errors; got: {errors:#?}"
     );
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Edge),
@@ -316,7 +295,7 @@ fn solid_body_named_ctor_types_as_body_selector() {
         errors.is_empty(),
         "solid_body(b, \"core\"): must compile without errors; got: {errors:#?}"
     );
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Body),
@@ -346,7 +325,7 @@ fn union_mixed_kind_sel_still_types_as_selector_after_mismatch() {
         "prerequisite: expected 1 mismatch diagnostic"
     );
     // The cell must still have type Selector(Face) — the first-kind anti-cascade.
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -376,7 +355,7 @@ fn union_three_operands_same_kind_compiles_clean() {
         errors.is_empty(),
         "union(3 face selectors): must compile without errors; got: {errors:#?}"
     );
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -407,7 +386,7 @@ fn nested_union_compiles_clean_with_face_selector_type() {
         errors.is_empty(),
         "union(union(faces,faces), faces): must compile without errors; got: {errors:#?}"
     );
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -440,7 +419,7 @@ fn union_single_arg_no_compile_time_arity_error() {
         "union(single arg): no compile-time arity error expected (arity is eval-side); \
          got: {errors:#?}"
     );
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -500,7 +479,7 @@ fn difference_three_args_emits_compile_time_arity_error() {
     );
 
     // Anti-cascade: the binding must still infer Selector(Face).
-    let sel_expr = cell_default_expr(&compiled, "sel");
+    let sel_expr = get_let_expr(&compiled, "sel");
     assert_eq!(
         sel_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -565,7 +544,7 @@ fn union_all_ident_operands_compiles_clean_with_face_selector_type() {
         "union(top, big) with ident selector operands: must compile without errors; got: {errors:#?}"
     );
 
-    let u_expr = cell_default_expr(&compiled, "u");
+    let u_expr = get_let_expr(&compiled, "u");
     assert_eq!(
         u_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -585,7 +564,7 @@ fn difference_all_ident_operands_compiles_clean_with_face_selector_type() {
         "difference(top, big) with ident selector operands: must compile without errors; got: {errors:#?}"
     );
 
-    let u_expr = cell_default_expr(&compiled, "u");
+    let u_expr = get_let_expr(&compiled, "u");
     assert_eq!(
         u_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -649,7 +628,7 @@ fn chained_all_ident_operands_compiles_clean_with_face_selector_type() {
         "chained all-ident composition: must compile without errors; got: {errors:#?}"
     );
 
-    let u_expr = cell_default_expr(&compiled, "u");
+    let u_expr = get_let_expr(&compiled, "u");
     assert_eq!(
         u_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -657,7 +636,7 @@ fn chained_all_ident_operands_compiles_clean_with_face_selector_type() {
         u_expr.result_type
     );
 
-    let v_expr = cell_default_expr(&compiled, "v");
+    let v_expr = get_let_expr(&compiled, "v");
     assert_eq!(
         v_expr.result_type,
         Type::Selector(SelectorKind::Face),
@@ -721,7 +700,7 @@ fn per_decl_guarded_both_selector_lets_union_compiles_clean() {
     );
 
     // `u` is an unguarded let → in value_cells on the authoritative path.
-    let u_expr = cell_default_expr(&compiled, "u");
+    let u_expr = get_let_expr(&compiled, "u");
     assert_eq!(
         u_expr.result_type,
         Type::Selector(SelectorKind::Face),

@@ -18,6 +18,7 @@ mod dual_env;
 mod dual_eval;
 mod dual_seeds;
 mod field_reductions;
+mod geometry_description;
 pub mod interp;
 pub mod kleene;
 mod making;
@@ -67,6 +68,7 @@ use reify_core::overload::{
     slot_matches_exact_tier, slot_matches_head_tier, slot_matches_wildcard_tier,
 };
 use reify_core::scalar_tolerance::scalars_equal;
+use reify_core::vecmath::{quat_mul, quat_rotate};
 use reify_ir::datum_projection::{FeatureDatumMember, ReceiverKind};
 use reify_ir::realized_query::{RealizedQueryKind, SelectorCoercion};
 use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledPattern, CtorGeometryLet, DeterminacyPredicateKind, DeterminacyState, FieldSourceKind, InterpolationKind, PersistentMap, SampledField, SampledGridKind, SelectorKind, StructureInstanceData, StructureTypeId, UnOp, UndefCause, Value, ValueMap, quaternion_is_finite};
@@ -476,6 +478,11 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             // Strict Undef propagation: if any arg is Undef, short-circuit
             if evaluated_args.iter().any(|v| v.is_undef()) {
                 return Value::Undef;
+            }
+            if let Some(described) =
+                geometry_description::describe_call(expr, &function.name, &evaluated_args, ctx)
+            {
+                return described;
             }
             if let Some(element) = probe_single_of_selector(&function.name, &evaluated_args, ctx) {
                 return element;
@@ -1297,7 +1304,7 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
 /// (`unwrap_or`, `ok_or`, ...), do run on the stand-in; the evaluation is then
 /// pending, so their value is discarded.
 ///
-/// Two ways the outcome can differ from [`eval_expr`]'s over the same cells:
+/// Three ways the outcome can differ from [`eval_expr`]'s over the same cells:
 /// - An operand evaluated only for the cells it reads (the right operand of a
 ///   logical operator its left decides, a method call's arguments, the
 ///   argument of `map_or` or `map_err` that the subject does not use) pushes
@@ -1306,12 +1313,18 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
 ///   cause the old engine never produces. The instances adapter
 ///   (`reify_eval_instances`' `adapter::rounds`) does not detach them: each
 ///   round gets fresh sinks and only the last round's are kept.
-/// - An attached [`SymbolicSelectorCtorFn`] is handed the local binders in
-///   scope but no store cell: the new engine's store is not a map. A hook
-///   that reads store cells from that map, as reify-eval's does to evaluate
-///   the call's arguments, sees none, so such a selector call can give Undef
-///   here where `eval_expr` builds a selector. The instances adapter attaches
-///   no hook; there a selector answers `no-kind-supplied` (see #10611).
+/// - A geometry builtin's call, or a selector call over a shape description,
+///   answers the geometry description of what it makes (`Value::Geometry`,
+///   chosen by the call's compiled result type; PRD
+///   `docs/prds/geometry-on-the-core.md` 5.4), where `eval_expr` gives the old
+///   engine's answer.
+/// - Any other selector call meets an attached [`SymbolicSelectorCtorFn`],
+///   which is handed the local binders in scope but no store cell: the new
+///   engine's store is not a map. A hook that reads store cells from that
+///   map, as reify-eval's does to evaluate the call's arguments, sees none,
+///   so such a selector call can give Undef here where `eval_expr` builds a
+///   selector. The instances adapter attaches no hook; there such a selector
+///   answers `no-kind-supplied` (see #10611).
 pub fn eval_expr_or_pending(
     expr: &CompiledExpr,
     ctx: &EvalContext,
@@ -4695,30 +4708,6 @@ pub(crate) fn eval_sub(lv: &Value, rv: &Value) -> Value {
     }
 }
 
-// ── Quaternion math helpers (private, for Transform evaluation) ──────────────
-
-/// Hamilton product of two quaternions (w, x, y, z).
-fn quat_mul_t(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
-    (
-        a.0 * b.0 - a.1 * b.1 - a.2 * b.2 - a.3 * b.3,
-        a.0 * b.1 + a.1 * b.0 + a.2 * b.3 - a.3 * b.2,
-        a.0 * b.2 - a.1 * b.3 + a.2 * b.0 + a.3 * b.1,
-        a.0 * b.3 + a.1 * b.2 - a.2 * b.1 + a.3 * b.0,
-    )
-}
-
-/// Quaternion conjugate (inverse for unit quaternions).
-fn quat_conj(q: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
-    (q.0, -q.1, -q.2, -q.3)
-}
-
-/// Rotate a 3D vector (vx, vy, vz) by unit quaternion q: q * (0,v) * conj(q).
-fn quat_rotate(q: (f64, f64, f64, f64), vx: f64, vy: f64, vz: f64) -> (f64, f64, f64) {
-    let v_quat = (0.0, vx, vy, vz);
-    let result = quat_mul_t(quat_mul_t(q, v_quat), quat_conj(q));
-    (result.1, result.2, result.3)
-}
-
 /// Extract (f64, f64, f64) triple and DimensionVector from a 3-element Value slice.
 /// Returns None if the slice has wrong length or contains non-numeric values.
 fn vec3_components(items: &[Value]) -> Option<(f64, f64, f64, DimensionVector)> {
@@ -4918,9 +4907,9 @@ pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
                 if norm < f64::EPSILON {
                     return Value::Undef;
                 }
-                let q = (w / norm, x / norm, y / norm, z / norm);
+                let q = [w / norm, x / norm, y / norm, z / norm];
                 if let Some((vx, vy, vz, dim)) = vec3_components(components) {
-                    let (rx, ry, rz) = quat_rotate(q, vx, vy, vz);
+                    let [rx, ry, rz] = quat_rotate(q, [vx, vy, vz]);
                     Value::Vector(make_components_3(rx, ry, rz, dim))
                 } else {
                     Value::Undef
@@ -4945,7 +4934,7 @@ pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
                 if norm < f64::EPSILON {
                     return Value::Undef;
                 }
-                let q = (w / norm, x / norm, y / norm, z / norm);
+                let q = [w / norm, x / norm, y / norm, z / norm];
                 if let Some((px, py, pz, p_dim)) = vec3_components(components) {
                     if let Value::Vector(t_items) = translation.as_ref() {
                         if let Some((tx, ty, tz, t_dim)) = vec3_components(t_items) {
@@ -4953,7 +4942,7 @@ pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
                             if p_dim != t_dim {
                                 return Value::Undef;
                             }
-                            let (rx, ry, rz) = quat_rotate(q, px, py, pz);
+                            let [rx, ry, rz] = quat_rotate(q, [px, py, pz]);
                             Value::Point(make_components_3(rx + tx, ry + ty, rz + tz, p_dim))
                         } else {
                             Value::Undef
@@ -5012,9 +5001,9 @@ pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
                         if q1_norm < f64::EPSILON {
                             return Value::Undef;
                         }
-                        let q1_n = (w1 / q1_norm, x1 / q1_norm, y1 / q1_norm, z1 / q1_norm);
+                        let q1_n = [w1 / q1_norm, x1 / q1_norm, y1 / q1_norm, z1 / q1_norm];
                         // Compose rotations: R = R1 * R2
-                        let (rw, rx, ry, rz) = quat_mul_t(q1_n, (*w2, *x2, *y2, *z2));
+                        let [rw, rx, ry, rz] = quat_mul(q1_n, [*w2, *x2, *y2, *z2]);
                         // Normalize result quaternion (reject NaN/Inf/zero-length)
                         if !quaternion_is_finite(rw, rx, ry, rz) {
                             return Value::Undef;
@@ -5025,7 +5014,7 @@ pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
                         }
                         let (rw, rx, ry, rz) = (rw / norm, rx / norm, ry / norm, rz / norm);
                         // Compose translations: t = R1 * t2 + t1
-                        let (rt2x, rt2y, rt2z) = quat_rotate(q1_n, t2x, t2y, t2z);
+                        let [rt2x, rt2y, rt2z] = quat_rotate(q1_n, [t2x, t2y, t2z]);
                         Value::Transform {
                             rotation: Box::new(Value::Orientation {
                                 w: rw,

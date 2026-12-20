@@ -951,3 +951,68 @@ fn process_module_has_exactly_six_dfm_constraint_defs() {
         );
     }
 }
+
+// ─── task-11885: `fits_build_volume` is typed `Bool` ─────────────────────────
+
+/// Reproduces defect `followup:10663:esc-10663-3-fitsbuildvolume-notbool` at
+/// the existing compile: a `fits_build_volume` call, with or without its
+/// `DFMSeverity` argument, is a `Bool`
+/// (docs/prds/v0_6/process-dfm-completion.md section 2.1), the type its kernel
+/// in `reify-stdlib/src/dfm.rs` answers when it does not answer `Undef`. It
+/// was typed as its first argument, a `BoundingBox`.
+#[test]
+fn fits_build_volume_call_is_typed_bool() {
+    let source = format!(
+        r#"{}
+structure def SmallPart {{
+    let proc = FdmPrinter()
+    param part : Solid = box(50mm, 50mm, 50mm)
+    let fits = fits_build_volume(bounding_box(part), bounding_box(proc.build_volume))
+    let fits_rule = fits_build_volume(
+        bounding_box(part),
+        bounding_box(proc.build_volume),
+        DFMSeverity.Error
+    )
+}}"#,
+        FDMPRINTER_ALL_PARAMS_SOURCE
+    );
+
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
+
+    let errors: Vec<_> = compiled
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "fits_build_volume calls should compile clean; errors: {:?}",
+        errors
+    );
+
+    let part = compiled
+        .templates
+        .iter()
+        .find(|t| t.name == "SmallPart")
+        .expect("SmallPart template should be present after clean compile");
+    for member in ["fits", "fits_rule"] {
+        let cell = part
+            .value_cells
+            .iter()
+            .find(|vc| vc.id.member == member)
+            .unwrap_or_else(|| {
+                panic!(
+                    "SmallPart should have a '{member}' value cell; found: {:?}",
+                    part.value_cells
+                        .iter()
+                        .map(|vc| &vc.id.member)
+                        .collect::<Vec<_>>()
+                )
+            });
+        assert_eq!(
+            cell.cell_type,
+            Type::Bool,
+            "SmallPart.{member} cell_type should be Type::Bool"
+        );
+    }
+}

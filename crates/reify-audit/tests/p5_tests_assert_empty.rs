@@ -64,7 +64,7 @@ mod tests {
             task_id.to_string(),
             TaskMetadata {
                 task_id: task_id.to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![path.to_string()],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -195,7 +195,7 @@ mod tests {
             "H1T1".to_string(),
             TaskMetadata {
                 task_id: "H1T1".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![
                     "crates/reify-eval/src/expander.rs".to_string(),
                     "crates/reify-eval/tests/expander_tests.rs".to_string(),
@@ -308,7 +308,7 @@ mod tests {
             "H1FP1".to_string(),
             TaskMetadata {
                 task_id: "H1FP1".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![
                     "crates/reify-lint/src/checker.rs".to_string(),
                     "crates/reify-lint/tests/checker_tests.rs".to_string(),
@@ -397,7 +397,7 @@ mod tests {
             "H1FP2".to_string(),
             TaskMetadata {
                 task_id: "H1FP2".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![
                     "crates/reify-eval/src/evaluator.rs".to_string(),
                     "crates/reify-eval/tests/eval_tests.rs".to_string(),

@@ -24,6 +24,7 @@
         "reify-exec-lookup",
         "reify-git-env",
         "reify-ir",
+        "reify-meshing",
         "reify-syntax",
         "reify-version",
         "tree-sitter-reify"
@@ -269,8 +270,8 @@
     {
       "from": "reify-solver-elastic",
       "to": "reify-kernel-gmsh",
-      "task": 8289,
-      "note": "meshing-service ζ drops this edge"
+      "task": 10551,
+      "note": "the switch (#10551) drops this edge"
     }
   ]
 }

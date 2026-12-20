@@ -1,4 +1,5 @@
-//! The three conformance entry points: ctor args, fn-call args, param defaults.
+//! The conformance entry points: ctor args (by type, and by name then type for
+//! a connector block), fn-call args, param defaults.
 
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, Severity, SourceSpan, Type};
 use reify_ir::CompiledExpr;
@@ -80,6 +81,97 @@ pub(crate) fn check_trait_arg_conformance(
         severity: CTOR_FIELD_CONFORMANCE_SEVERITY,
     };
     walk_param_against_arg(&cell.cell_type, compiled_arg, &mut ctx);
+}
+
+/// The full per-argument constructor check, field NAME then field TYPE, for a
+/// construction surface whose argument names nothing else validates: today the
+/// `connect` connector block, `connect a -> b : T { field = v }`, drained from
+/// `PendingBoundCheck::CtorNamedArg`.
+///
+/// In order:
+/// * `target_name` is not in `registries.templates`: return silently. An
+///   undefined connector type is reported by `check_sub_structure_existence`.
+/// * `arg_name` is not an externally settable member
+///   ([`is_settable_ctor_member`]): push [`ctor_unknown_field_error`] and
+///   return. There is no `Type::Error` anti-cascade on this half, matching the
+///   expression-form binder: a name is decidable without the argument's type.
+///   Returning keeps each argument to at most one diagnostic (struct-ctor PRD
+///   §6 C2(ii)), even when the name matches a `let` cell that
+///   [`check_trait_arg_conformance`]'s any-cell lookup would otherwise
+///   type-check.
+/// * otherwise: [`check_trait_arg_conformance`], unchanged. A bare
+///   trait-typed field IS checked, with no expression-position D6 exemption:
+///   a connector is a synthetic sub, and both `sub` forms check it.
+pub(crate) fn check_ctor_named_arg(
+    target_name: &str,
+    arg_name: &str,
+    compiled_arg: &CompiledExpr,
+    span: SourceSpan,
+    registries: ConformanceRegistries<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Some(template) = registries.templates.get(target_name) else {
+        return;
+    };
+    if !is_settable_ctor_member(template, arg_name) {
+        diagnostics.push(ctor_unknown_field_error(arg_name, target_name, span));
+        return;
+    }
+    check_trait_arg_conformance(
+        target_name,
+        arg_name,
+        compiled_arg,
+        span,
+        registries,
+        diagnostics,
+    );
+}
+
+/// Whether `name` is an externally settable member of `template`: a value cell
+/// named `name` whose kind is `Param` or `Auto { .. }` (strict `auto` and
+/// `auto(free)` alike, since the match is on the variant, not on `free`).
+///
+/// This is the WIDE view (a) of the structure-ctor by-name binder in
+/// `expr.rs`, and it is wide on purpose. It is used only to SUPPRESS
+/// [`ctor_unknown_field_error`], so over-inclusion can only keep that
+/// diagnostic silent; it can never make it assert a falsehood. Every ambiguous
+/// `Auto` cell is included, so neither `priv param x : T = auto` nor an auto
+/// let can produce a false "has no parameter with that name" — the one failure
+/// mode an unknown-field diagnostic must never have.
+///
+/// Callers evaluate it LAZILY, only for a named argument that already failed
+/// to bind, rather than materializing a settable-member `Vec`: a hoisted view
+/// would allocate on every well-formed ctor call to serve a lookup that almost
+/// never happens. The scan is O(cells) against an O(cells) `Vec` build plus an
+/// O(cells) `contains`, so the lazy form is never slower even when it fires.
+pub(crate) fn is_settable_ctor_member(template: &TopologyTemplate, name: &str) -> bool {
+    template.value_cells.iter().any(|vc| {
+        vc.id.member == name && matches!(vc.kind, ValueCellKind::Param | ValueCellKind::Auto { .. })
+    })
+}
+
+/// Build the `E_CTOR_UNKNOWN_FIELD` diagnostic for a named argument `arg_name`
+/// that names no externally settable member (see [`is_settable_ctor_member`])
+/// of the constructed structure `ctor_name`, labelled at the argument's `span`.
+///
+/// Severity is [`CTOR_FIELD_CONFORMANCE_SEVERITY`]. One builder serves every
+/// construction surface, so the message shape spec §4.9 defines for
+/// `CtorUnknownField` lives in one place.
+pub(crate) fn ctor_unknown_field_error(
+    arg_name: &str,
+    ctor_name: &str,
+    span: SourceSpan,
+) -> Diagnostic {
+    diag_at(
+        CTOR_FIELD_CONFORMANCE_SEVERITY,
+        format!(
+            "E_CTOR_UNKNOWN_FIELD: unknown named argument '{}' \
+             in call to '{}'; '{}' has no parameter with that name",
+            arg_name, ctor_name, ctor_name
+        ),
+    )
+    .with_code(DiagnosticCode::CtorUnknownField)
+    .with_label(DiagnosticLabel::new(span, "unknown named argument"))
 }
 
 /// Verify that a compiled function-call argument conforms to a declared function
@@ -357,3 +449,6 @@ pub(crate) fn check_param_default_conformance(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod ctor_named_arg_tests;

@@ -18,8 +18,9 @@ use reify_core::{ContentHash, Diagnostic, DiagnosticLabel, SourceSpan};
 
 use crate::call_table::PendingDefaults;
 use crate::connect::PendingConnectAutoParam;
-use crate::entity::{AutoResolutionRequest, PendingBoundCheck, PendingSubOverrideAuto};
+use crate::entity::{AutoResolutionRequest, PendingSubOverrideAuto};
 use crate::functions::{FnParamDefaults, FnSignature};
+use crate::pending_bound_check::PendingBoundCheck;
 use crate::type_ctor_table::TypeCtorTable;
 use crate::type_resolution::{EnumShadow, EnumTable, TypeAliasRegistry};
 use crate::types::{

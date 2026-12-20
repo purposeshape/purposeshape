@@ -36,6 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::content::Content;
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::hash::{Encoder, Hash128};
 use crate::input::{Input, InputKey};
 use crate::key::Key;
@@ -633,4 +634,68 @@ fn hash(frame: &Frame, members: &[(Member, Content)], substitution: &Substitutio
         encoder.hash(Content::of_supposed(supposed).hash());
     });
     encoder.finish()
+}
+
+impl Fingerprinted for Read {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        match self {
+            Read::Node(path) => canon.tag("node").item(path),
+            Read::Declaration(path) => canon.tag("declaration").item(path),
+            Read::Input(key) => canon.tag("input").item(key),
+        }
+    }
+}
+
+impl Fingerprinted for Site {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        match self {
+            Site::Read(read) => canon.tag("read").item(read),
+            Site::Children(path) => canon.tag("children").item(path),
+        }
+    }
+}
+
+/// A record, by its content.
+impl Fingerprinted for RestedOn {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let RestedOn {
+            frame: _,
+            members: _,
+            substitution: _,
+            hash,
+        } = self;
+        canon.item(hash)
+    }
+}
+
+/// What a view-opener's trials rested on, in the order the host is told it.
+impl Fingerprinted for Trials {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Trials { members, outside } = self;
+        canon.item(members)?;
+        canon.item(outside)
+    }
+}
+
+/// What a run's views rested on: nothing, for a run the fingerprint
+/// describes; a run that opened a view is never described.
+impl<N> Fingerprinted for Recording<N> {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Recording {
+            reads,
+            pending,
+            members,
+            outside,
+            supposed,
+            depths,
+            recipes,
+            declared_by_independent_runs,
+            unfileable,
+            took_nondeterministic,
+        } = self;
+        let read = *reads > 0 || !pending.is_empty() || !members.is_empty();
+        let viewed = !outside.is_empty() || !supposed.is_empty() || depths.is_some();
+        let noted = !recipes.is_empty() || !declared_by_independent_runs.is_empty();
+        canon.quiet(!(read || viewed || noted || *unfileable || *took_nondeterministic))
+    }
 }

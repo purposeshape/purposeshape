@@ -34,7 +34,14 @@
 //! `/solves`, is a fixed child; an unknown with no name of its own,
 //! `/auto[site]`, a cell of the instance that wrote it, is in space `auto`,
 //! keyed by its site's rule-F text, which reify-core prints and parses back
-//! ([`auto`], [`auto_site`]). The test solver's candidates,
+//! ([`auto`], [`auto_site`]). Below `/solves`, a decision node sits at
+//! its unknown's own step; a group's solve and report node sit in spaces of
+//! their own, `solve-member` and `report-member` where the group's first
+//! unknown is a member, `solve-auto` and `report-auto` where it is at an
+//! `/auto` site, keyed by that first unknown's own key, so groups never
+//! share a step and a group keeps its steps when another group appears
+//! ([`group_solve`], [`group_report`]); no typed step names them, so a
+//! host cannot ask for one. The test solver's candidates,
 //! `/test-candidates`, a child its body declares, is a fixed child no
 //! typed step names. Whether a member is constrained, `/constrained[name]`,
 //! is in space `constrained`, keyed by the member's name, apart from the
@@ -46,6 +53,11 @@
 //! keyed by the sub's name, apart from the member. A connector sub is in
 //! space `connect`, keyed by its connect's position `k` among the table's
 //! connects; one written in a sub's braces in space `braces-connect`.
+//! A constraint's measure, `/measure`, is its fixed child (leaf ε₁ #11838).
+//! An objective term's cell, `/term[o,j]`, is in space `term`, keyed by two
+//! site links: the objective's position `o` in the problem's order and the
+//! term's `j` among its terms. No typed step names either: the host reads
+//! them through the constraint's path, and the instance's and positions.
 //! There is no `/braces` node: a typed `/braces` and the step after it are one core
 //! step, so the typed steps are mapped as a list.
 //! So a typed `/defs[Name]` is two core steps, `fixed:defs` then
@@ -84,6 +96,11 @@ const PURPOSE: Space = Space::Named("purpose");
 const AT: Space = Space::Named("at");
 const CONNECT: Space = Space::Named("connect");
 const BRACES_CONNECT: Space = Space::Named("braces-connect");
+const SOLVE_MEMBER: Space = Space::Named("solve-member");
+const REPORT_MEMBER: Space = Space::Named("report-member");
+const SOLVE_AUTO: Space = Space::Named("solve-auto");
+const REPORT_AUTO: Space = Space::Named("report-auto");
+const TERM: Space = Space::Named("term");
 
 /// The fixed child holding the definition table, by the word a typed path
 /// prints for it.
@@ -102,6 +119,8 @@ const MADE_LIST_WORD: &str = "made";
 const OPEN_WORD: &str = "open";
 /// The fixed child holding the solve of an instance's unknowns.
 const SOLVES_WORD: &str = "solves";
+/// The fixed child of a constraint holding its measure.
+const MEASURE_WORD: &str = "measure";
 /// The test solver's candidates, a child its body declares.
 #[cfg(any(test, feature = "test-solver"))]
 const TEST_CANDIDATES_WORD: &str = "test-candidates";
@@ -211,6 +230,12 @@ pub(crate) fn open_chain(chain: &CallChain) -> Step {
     Step::chain(OPEN, links(chain))
 }
 
+/// Whether `step` is that of an instance a node made or opened, which no
+/// declarer wrote: `/made[c]`, `/open` or `/open[c]`.
+pub(crate) fn is_made_or_opened(step: &Step) -> bool {
+    matches!(step.space(), MADE | OPEN) || *step == open()
+}
+
 /// The core links of `chain`, the one mapping of a made, an opened and an
 /// auto site's chain: a number is a site link, an element an element link.
 fn links(chain: &CallChain) -> impl Iterator<Item = Link> + '_ {
@@ -224,6 +249,59 @@ fn links(chain: &CallChain) -> impl Iterator<Item = Link> + '_ {
 /// decision below.
 pub(crate) fn solves() -> Step {
     Step::new(FIXED, StepKey::Name(SOLVES_WORD.into()))
+}
+
+/// The solve of the group whose first unknown is at `first` below its
+/// instance, below the instance's `solves`, keyed by `first`'s own key.
+/// Panics on a step no unknown is at.
+pub(crate) fn group_solve(first: &Step) -> Step {
+    below_solves(first, SOLVE_MEMBER, SOLVE_AUTO)
+}
+
+/// The report node of the group whose first unknown is at `first`, as
+/// [`group_solve`] keys its solve.
+pub(crate) fn group_report(first: &Step) -> Step {
+    below_solves(first, REPORT_MEMBER, REPORT_AUTO)
+}
+
+/// `first`'s key in `of_member` where it is a member, in `of_auto` where
+/// it is an unknown with no name of its own.
+fn below_solves(first: &Step, of_member: Space, of_auto: Space) -> Step {
+    let space = match first.space() {
+        MEMBER => of_member,
+        AUTO => of_auto,
+        _ => panic!("an unknown is at a member or an `/auto` site, not {first:?}"),
+    };
+    Step::new(space, first.key().clone())
+}
+
+/// The measure of a constraint, a child of its node.
+pub(crate) fn measure() -> Step {
+    Step::new(FIXED, StepKey::Name(MEASURE_WORD.into()))
+}
+
+/// The cell of the term at position `term` of the objective at position
+/// `objective` among an instance's objectives, in the problem's order.
+pub(crate) fn term(objective: usize, term: usize) -> Step {
+    let link = |position: usize| {
+        Link::Site(u64::try_from(position).expect("a position is fewer than u64::MAX"))
+    };
+    Step::chain(TERM, [link(objective), link(term)])
+}
+
+/// The objective's and the term's positions `step` is the term cell of;
+/// none for a step of another space.
+pub(crate) fn term_of(step: &Step) -> Option<(usize, usize)> {
+    match (step.space(), step.key()) {
+        (TERM, StepKey::Chain(links)) => match **links {
+            [Link::Site(objective), Link::Site(term)] => Some((
+                usize::try_from(objective).ok()?,
+                usize::try_from(term).ok()?,
+            )),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The test solver's candidates, a child its body declares, which no
@@ -495,6 +573,12 @@ pub(crate) fn braces_constraint_index(step: &Step) -> Option<u64> {
         (BRACES_CONSTRAINT, StepKey::Index(k)) => Some(*k),
         _ => None,
     }
+}
+
+/// Whether `step` is the step of a constraint, an instance's own or one
+/// written in a sub's braces.
+pub(crate) fn is_constraint(step: &Step) -> bool {
+    constraint_index(step).is_some() || braces_constraint_index(step).is_some()
 }
 
 /// The guard cell `k` among the guards written in a sub's braces, an
@@ -1431,5 +1515,19 @@ mod tests {
                 "{d:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_term_step_reads_back_as_its_two_positions_and_no_other_step_does() {
+        for (objective, term) in [(0, 0), (0, 1), (1, 0), (7, 3)] {
+            assert_eq!(
+                super::term_of(&super::term(objective, term)),
+                Some((objective, term))
+            );
+        }
+        assert_ne!(super::term(0, 1), super::term(1, 0));
+        assert_eq!(super::term_of(&constraint(0)), None);
+        assert_eq!(super::term_of(&super::measure()), None);
+        assert_ne!(super::measure(), summary());
     }
 }

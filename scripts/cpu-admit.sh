@@ -310,8 +310,8 @@ cpu_admit() {
     fi
 
     # (2) Exempt bypass: skip wait + touch dispatch (if set) so the next task backs off.
-    # The DF_VERIFY_ROLE=merge bypass is enforced here; callers (psi_gate/compile_gate)
-    # document this delegation with a comment referencing DF_VERIFY_ROLE=merge.
+    # The DF_VERIFY_ROLE=merge bypass is enforced here; verify's caller passes _ca_exempt
+    # (scripts/reify_verify/admission.py, from policy.py::ROLE_TABLE's admission_exempt).
     if [ "$_exempt" = "1" ]; then
         if [ -n "${_ca_dispatch:-}" ]; then
             touch "$_ca_dispatch"

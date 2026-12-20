@@ -796,3 +796,199 @@ fn execute_translate_neg_infinity_dz_returns_error() {
         Ok(_) => panic!("expected error for neg-infinity dz in translate"),
     }
 }
+
+// --- Every execute arm's rejection names the offending values (task 12421) ---
+
+/// One bad input per `execute` arm that validates through op_args' shared
+/// finite / axis / non-negative / non-zero helpers. Each refusal must be an
+/// `OperationFailed` whose message carries the arm's `"{op} {field}
+/// {predicate}"` fragment and the rendered offending values.
+///
+/// The arms that look their target up before validating (Translate, Rotate,
+/// RotateAround, Scale, ScaleNonUniform, AffineApply, LinearPattern2D) get a
+/// real box, so the refusal under test is the validation, not the lookup.
+#[test]
+fn every_execute_arm_rejection_names_the_offending_values() {
+    let mut kernel = OcctKernel::new();
+    let target = kernel
+        .execute(&GeometryOp::Box {
+            size_x: Value::Real(10.0),
+            size_y: Value::Real(10.0),
+            size_z: Value::Real(10.0),
+        })
+        .expect("10 m box should build")
+        .id;
+    let nan = f64::NAN;
+    let cone = |bottom: f64, top: f64| GeometryOp::Cone {
+        bottom_radius: Value::length(bottom),
+        top_radius: Value::length(top),
+        height: Value::length(1.0),
+    };
+    let pattern_2d = |direction1: [f64; 3], direction2: [f64; 3]| GeometryOp::LinearPattern2D {
+        target,
+        direction1,
+        count1: 2,
+        spacing1: Value::length(20.0),
+        direction2,
+        count2: 2,
+        spacing2: Value::length(20.0),
+    };
+    let half_space_normal = |nx: f64, ny: f64, nz: f64| GeometryOp::HalfSpace {
+        px: Value::length(0.0),
+        py: Value::length(0.0),
+        pz: Value::length(0.0),
+        nx: Value::Real(nx),
+        ny: Value::Real(ny),
+        nz: Value::Real(nz),
+    };
+    let mut nan_linear = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    nan_linear[0][0] = nan;
+
+    let cases: Vec<(&str, GeometryOp, &[&str])> = vec![
+        (
+            "arc NaN axis",
+            GeometryOp::Arc {
+                center: [0.0; 3],
+                radius: 1.0,
+                start_angle: 0.0,
+                end_angle: 1.0,
+                axis: [nan, 0.0, 1.0],
+            },
+            &["arc axis must be finite", "NaN"],
+        ),
+        (
+            "rotate zero axis",
+            GeometryOp::Rotate {
+                target,
+                axis: [0.0, 0.0, 0.0],
+                angle_rad: 1.0,
+            },
+            &["rotate axis must not be zero-length", "[0, 0, 0]"],
+        ),
+        (
+            "rotate_around NaN point",
+            GeometryOp::RotateAround {
+                target,
+                point: [nan, 0.0, 0.0],
+                axis: [0.0, 0.0, 1.0],
+                angle_rad: 1.0,
+            },
+            &["rotate_around point must be finite", "[NaN, 0, 0]"],
+        ),
+        (
+            "extrude_infinite zero axis",
+            GeometryOp::ExtrudeInfinite {
+                profile: target,
+                axis: [0.0, 0.0, 0.0],
+                both: false,
+            },
+            &["extrude_infinite axis must not be zero-length", "[0, 0, 0]"],
+        ),
+        (
+            "translate NaN dx",
+            GeometryOp::Translate {
+                target,
+                dx: nan,
+                dy: 0.0,
+                dz: 0.0,
+            },
+            &["translate offset must be finite", "[NaN, 0, 0]"],
+        ),
+        (
+            "apply_transform NaN rotation",
+            GeometryOp::ApplyTransform {
+                target,
+                rotation: [nan, 0.0, 0.0, 0.0],
+                translation: [0.0; 3],
+            },
+            &["apply_transform rotation must be finite", "[NaN, 0, 0, 0]"],
+        ),
+        (
+            "affine_apply NaN linear",
+            GeometryOp::AffineApply {
+                target,
+                linear: nan_linear,
+                translation: [0.0; 3],
+            },
+            &[
+                "affine_apply linear must be finite",
+                "[NaN, 0, 0, 0, 1, 0, 0, 0, 1]",
+            ],
+        ),
+        (
+            "scale zero factor",
+            GeometryOp::Scale {
+                target,
+                factor: 0.0,
+            },
+            &["scale factor must be finite and non-zero", ": 0"],
+        ),
+        (
+            "scale_non_uniform zero sy",
+            GeometryOp::ScaleNonUniform {
+                target,
+                sx: 1.0,
+                sy: 0.0,
+                sz: 1.0,
+            },
+            &[
+                "scale_non_uniform factors must be finite and non-zero",
+                "[1, 0, 1]",
+            ],
+        ),
+        (
+            "linear_pattern_2d NaN direction1",
+            pattern_2d([nan, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            &["linear_pattern_2d direction1 must be finite", "[NaN, 0, 0]"],
+        ),
+        (
+            "linear_pattern_2d NaN direction2",
+            pattern_2d([1.0, 0.0, 0.0], [0.0, nan, 0.0]),
+            &["linear_pattern_2d direction2 must be finite", "[0, NaN, 0]"],
+        ),
+        (
+            "cone negative bottom_radius",
+            cone(-0.001, 1.0),
+            &[
+                "cone bottom_radius must be finite and non-negative",
+                "-0.001",
+            ],
+        ),
+        (
+            "cone negative top_radius",
+            cone(1.0, -0.001),
+            &["cone top_radius must be finite and non-negative", "-0.001"],
+        ),
+        (
+            "wedge negative top_width",
+            GeometryOp::Wedge {
+                width: Value::length(1.0),
+                depth: Value::length(1.0),
+                height: Value::length(1.0),
+                top_width: Value::length(-0.001),
+            },
+            &["wedge top_width must be finite and non-negative", "-0.001"],
+        ),
+        (
+            "half_space zero normal",
+            half_space_normal(0.0, 0.0, 0.0),
+            &["half_space normal must not be zero-length", "[0, 0, 0]"],
+        ),
+    ];
+
+    let mut failures = Vec::new();
+    for (case, op, fragments) in &cases {
+        match kernel.execute(op) {
+            Err(GeometryError::OperationFailed(msg)) => {
+                for fragment in *fragments {
+                    if !msg.contains(fragment) {
+                        failures.push(format!("{case}: expected {fragment:?} in {msg:?}"));
+                    }
+                }
+            }
+            Ok(_) => failures.push(format!("{case}: expected OperationFailed, got Ok")),
+            Err(other) => failures.push(format!("{case}: expected OperationFailed, got {other:?}")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

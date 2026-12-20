@@ -1,6 +1,6 @@
 //! Whether OCCT boolean (BOP) algorithms run in OCCT's parallel mode (task 7439).
 //!
-//! One policy point governs it: `build_bop_algorithm` in `cpp/occt_wrapper.cpp`
+//! One policy point governs it: `build_bop_algorithm` in `cpp/boolean_ops.cpp`
 //! is the only place a BOP algorithm is `Build()`-ed. That covers every binary
 //! boolean and its `*_with_history` sibling, the single-pass `fuse_shape_list`
 //! behind `fuse_all` and the pattern realizers, and the `BRepAlgoAPI_Splitter`

@@ -363,11 +363,14 @@ class SessionFiles:
     """The supervisor's files in the build directory, named by its pid."""
 
     socket: str
+    socket_lock: str
     err: str
     uncached_log: str
 
     NAMES_AROUND_PID = (
         ("socket", ".reify-sccache.", ".sock"),
+        # sccache (0.21.0, the pin) keeps <SCCACHE_SERVER_UDS>.lock beside the socket.
+        ("socket_lock", ".reify-sccache.", ".sock.lock"),
         ("err", ".reify-sccache.", ".err"),
         ("uncached_log", ".reify-canon-uncached.", ".log"),
     )
@@ -389,6 +392,11 @@ class SessionFiles:
         if spelled is None:
             return None
         return int(next(pid for pid in spelled.groups() if pid is not None))
+
+    @property
+    def server_files(self) -> tuple[str, ...]:
+        """What a server start leaves in the build directory, which teardown unlinks once the server is gone."""
+        return self.socket, self.socket_lock, self.err
 
 
 def with_parent_death_signal(argv: list[str], signal_name: str) -> list[str]:
@@ -612,8 +620,8 @@ class CacheSession:
         finally:
             if self._relay is not None:
                 self._relay.close()
-            unlink_quietly(self._files.socket)
-            unlink_quietly(self._files.err)
+            for path in self._files.server_files:
+                unlink_quietly(path)
         self._outcome = SessionOutcome(
             self.backend, self._closing_reason(read_only), *counters, detached, self.store_attempts
         )
@@ -707,8 +715,8 @@ def open_session(
             relay.close()
         if process is not None and process.poll() is None:
             stop_now(process, knobs.stop_wait)
-        unlink_quietly(files.socket)
-        unlink_quietly(files.err)
+        for path in files.server_files:
+            unlink_quietly(path)
         raise
     address = ServerAddress(files.socket, sccache, files.uncached_log, fallback_dir, settings.fallback_cap)
     environment = CacheEnvironment(policy, address)

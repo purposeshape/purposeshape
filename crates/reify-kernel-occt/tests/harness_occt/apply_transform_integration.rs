@@ -473,6 +473,37 @@ fn apply_transform_to_handle_non_unit_quaternion_returns_err() {
     }
 }
 
+/// `GeometryOp::ApplyTransform` through `execute` refuses the same non-unit
+/// quaternion in Rust, before the C++ `build_trsf` floor, with the one shared
+/// text (`reify_core::vecmath::check_unit_quaternion`) the OpenVDB arm also
+/// emits.
+#[test]
+fn execute_apply_transform_non_unit_quaternion_is_the_shared_operation_failed() {
+    let mut kernel = OcctKernel::new();
+
+    let source = kernel
+        .execute(&GeometryOp::Box {
+            size_x: Value::Real(10.0),
+            size_y: Value::Real(10.0),
+            size_z: Value::Real(10.0),
+        })
+        .expect("box creation should succeed");
+
+    let rotation = [2.0, 0.0, 0.0, 0.0];
+    let expected = reify_core::vecmath::check_unit_quaternion(rotation)
+        .expect_err("|q|^2 = 4 is not a unit quaternion")
+        .to_string();
+
+    match kernel.execute(&GeometryOp::ApplyTransform {
+        target: source.id,
+        rotation,
+        translation: [0.0; 3],
+    }) {
+        Err(GeometryError::OperationFailed(msg)) => assert_eq!(msg, expected),
+        other => panic!("expected OperationFailed({expected:?}), got {other:?}"),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // (g) apply_transform_to_shape stays on the location-only (Standard_False) path
 // ---------------------------------------------------------------------------

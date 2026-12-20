@@ -91,6 +91,16 @@ previous jsdom's values over the new environment.
   (`feaDiagnosticOverlay.overlay.test.ts`, task 12234). To reproduce, merge
   `vitest.config.ts` with a scratch `enforce: 'pre'` plugin whose `transform`
   awaits a timer longer than `testTimeout` for the subject.
+- **Never resolve a test from inside a Solid root's async callback**, as in
+  `await new Promise((done) => createRoot(async (dispose) => { …expect…; done(); }))`.
+  `createRoot` does not await its callback, so a failing `expect` there is an
+  unhandled rejection, `done()` is never reached, and vitest reports a
+  `testTimeout` timeout instead of the assertion, which the flake ledger cannot
+  tell from a host-load flake (task 12561). Either `await createRoot(async
+  (dispose) => { … })`, or mount the subject in a synchronous `createRoot` that
+  registers `onTestFinished(dispose)` and returns its handles, then await and
+  assert in the test body (`mountActivation` in
+  `useDefPreviewActivation.test.ts`).
 - **Keep host IO out of test bodies.** Read on-disk fixtures, such as
   `gui/src-tauri` sources via `gui/src/__tests__/tauriSource.ts`, at
   collection (module scope or a `describe` body), never in a test or hook

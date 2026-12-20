@@ -5,6 +5,7 @@
 use std::any::Any;
 use std::sync::{Arc, Weak};
 
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::outcome::{Erased, Outcome, Value};
 
 /// The last final result at a body's path, typed as a read types one, and
@@ -98,6 +99,60 @@ impl Pointer {
             })
         });
         Some(Given { outcome, state })
+    }
+
+    /// Whether the answer it points to can still be given: its value, if
+    /// it has one, is not gone. Asked without taking a hold on the value.
+    pub fn resolves(&self) -> bool {
+        match &self.outcome {
+            WeakOutcome::Value(value) => value.strong_count() > 0,
+            WeakOutcome::Settled(_) => true,
+        }
+    }
+}
+
+/// An outcome given or pointed to as last time's: a value as the stored
+/// result that holds it; a failure or an absent outcome by the content of
+/// the answer it is given with, which names it.
+fn describe_last_value(canon: &mut Canon, value: Option<*const Erased>) -> Described {
+    match value {
+        Some(value) => canon.tag("value").stored_value(value),
+        None => {
+            canon.tag("settled");
+            Ok(())
+        }
+    }
+}
+
+/// What a run is given: its outcome; state kept beside it is never
+/// described.
+impl Fingerprinted for Given {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Given { outcome, state } = self;
+        canon.quiet(state.is_none())?;
+        let value = match outcome {
+            Outcome::Value(value) => Some(Arc::as_ptr(value)),
+            Outcome::Failure(_) | Outcome::Absent => None,
+        };
+        describe_last_value(canon, value)
+    }
+}
+
+/// A pointer that resolves (`resolves`): its outcome, and its state where
+/// that is gone or there is none; a pointer to state still held is never
+/// described.
+impl Fingerprinted for Pointer {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Pointer { outcome, state } = self;
+        let state_gone = state
+            .as_ref()
+            .is_none_or(|(state, _)| state.strong_count() == 0);
+        canon.quiet(self.resolves() && state_gone)?;
+        let value = match outcome {
+            WeakOutcome::Value(value) => Some(Weak::as_ptr(value)),
+            WeakOutcome::Settled(_) => None,
+        };
+        describe_last_value(canon, value)
     }
 }
 

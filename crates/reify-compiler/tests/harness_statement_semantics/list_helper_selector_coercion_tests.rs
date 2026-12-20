@@ -15,8 +15,8 @@
 //! inserts the coercion at the list-helper call site.
 
 use reify_core::Type;
-use reify_ir::{CompiledExpr, CompiledExprKind};
-use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
+use reify_ir::CompiledExprKind;
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only, get_let_expr};
 
 /// `single(faces_by_normal(b, dir(0, 0, 1), 1deg))` — a `Selector(Face)` arg fed to
 /// the `single` list-helper. After step-10 this compiles cleanly, the argument
@@ -27,25 +27,6 @@ structure def SingleFaceByNormal {
     let top = single(faces_by_normal(b, dir(0, 0, 1), 1deg))
 }
 "#;
-
-/// Locate the `default_expr` of the named value cell in the first template.
-fn cell_default_expr<'a>(
-    compiled: &'a reify_compiler::CompiledModule,
-    member: &str,
-) -> &'a CompiledExpr {
-    let template = compiled
-        .templates
-        .first()
-        .expect("expected at least one template");
-    template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("expected '{member}' value cell"))
-        .default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("expected '{member}' cell to have a default_expr"))
-}
 
 /// (a) `single(selector)` compiles WITHOUT any error-severity diagnostic.
 #[test]
@@ -64,7 +45,7 @@ fn single_face_selector_arg_compiles_without_errors() {
 #[test]
 fn single_face_selector_arg_is_wrapped_and_returns_geometry() {
     let compiled = bootstrap_compile_source_with_stdlib(SOURCE_SINGLE_FACE_SELECTOR);
-    let top_expr = cell_default_expr(&compiled, "top");
+    let top_expr = get_let_expr(&compiled, "top");
 
     let CompiledExprKind::FunctionCall { function, args } = &top_expr.kind else {
         panic!(
@@ -116,7 +97,7 @@ structure def SingleNonSelector {
 #[test]
 fn single_non_selector_arg_is_not_wrapped() {
     let compiled = bootstrap_compile_source_with_stdlib(SOURCE_SINGLE_NON_SELECTOR);
-    let only_expr = cell_default_expr(&compiled, "only");
+    let only_expr = get_let_expr(&compiled, "only");
 
     let CompiledExprKind::FunctionCall { function, args } = &only_expr.kind else {
         panic!(

@@ -39,9 +39,9 @@
 use std::f64::consts::PI;
 
 use reify_ir::arg_acceptance::{
-    ArgSpec, FieldRejection, acceleration_spec, angular_acceleration_spec, angular_velocity_spec,
-    dimensionless_spec, force_spec, frequency_spec, read_field, read_field_or_bare, torque_spec,
-    velocity_spec,
+    ArgSpec, FieldAcceptance, FieldRejection, acceleration_spec, accept_field,
+    angular_acceleration_spec, angular_velocity_spec, dimensionless_spec, force_spec,
+    frequency_spec, read_field, read_field_or_bare, torque_spec, velocity_spec,
 };
 use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration};
 use reify_ir::{StructureInstanceData, Value};
@@ -55,9 +55,16 @@ use super::tots::{
 use crate::dynamics::spatial::{Frame3, SpatialTransform6, SpatialVector6};
 
 /// The design damping ratio ζ of a `Shaper` `Value` — its `damping_ratio` field,
-/// a dimensionless ratio (0 when absent, unresolved, or not a
-/// `StructureInstance`). `Err` names a present `damping_ratio` that is not a
+/// a dimensionless ratio. `Err` names a present `damping_ratio` that is not a
 /// ratio.
+///
+/// A declared default applies only to an ABSENT field (reify-ir's
+/// `FieldAcceptance` contract: `Absent` falls back to a declared default,
+/// `Undefined` degrades). Only `ZVShaper` declares one — `damping_ratio : Real
+/// = 0.0` in `trajectory.ri` — so its absent field reads 0. Every other case
+/// with no ratio to read is `Ok(None)`: an unresolved (`Undef`) field on any
+/// type, an absent field on a type that requires it (`ZVDShaper`, `EIShaper`),
+/// a type that declares no ζ (`CascadedShaper`), and a non-`StructureInstance`.
 ///
 /// This is the **single source of truth** for a shaper's ζ. `build_train_for_shaper`
 /// constructs each impulse train with it, and `reify-eval`'s band-sweep robustness
@@ -65,15 +72,26 @@ use crate::dynamics::spatial::{Frame3, SpatialTransform6, SpatialVector6};
 /// value (via the `reify_stdlib::shaper_damping_ratio` re-export) — so the train is
 /// always swept at the very ζ it was built from, and the reading contract cannot
 /// drift between the two call sites.
-pub fn shaper_damping_ratio(shaper: &Value) -> Result<f64, FieldRejection> {
+pub fn shaper_damping_ratio(shaper: &Value) -> Result<Option<f64>, FieldRejection> {
     let Value::StructureInstance(data) = shaper else {
-        return Ok(0.0);
+        return Ok(None);
     };
-    Ok(read_field(data, "damping_ratio", &dimensionless_spec())?.unwrap_or(0.0))
+    let spec = dimensionless_spec();
+    if matches!(
+        accept_field(data, "damping_ratio", &spec),
+        FieldAcceptance::Absent
+    ) {
+        return Ok(match data.type_name.as_str() {
+            "ZVShaper" => Some(0.0),
+            _ => None,
+        });
+    }
+    read_field(data, "damping_ratio", &spec)
 }
 
 /// `ω_n = 2π·f` (rad/s) of an impulse shaper's `target_frequency` `f`, a
-/// FREQUENCY in Hz (0 when absent or unresolved).
+/// FREQUENCY in Hz. `Ok(None)` when the field is absent or unresolved: every
+/// impulse shaper declares it required, so there is no default to read.
 ///
 /// This is a **D4 rad/cycle crossing**: 2π rad·cycle⁻¹ is its own crossing
 /// class in the angle-dimension doctrine, distinct from the η = 1 rad
@@ -83,9 +101,24 @@ pub fn shaper_damping_ratio(shaper: &Value) -> Result<f64, FieldRejection> {
 /// distinction is dropped. The inverse crossing is
 /// `modal::free_vibration::eigenvalue_to_frequency_hz`. See
 /// `docs/prds/v0_6/angle-dimension-completion.md` D4 (#6184).
-fn natural_frequency_rad_s(data: &StructureInstanceData) -> Result<f64, FieldRejection> {
-    let hz = read_field(data, "target_frequency", &frequency_spec())?.unwrap_or(0.0);
-    Ok(2.0 * PI * hz)
+fn natural_frequency_rad_s(data: &StructureInstanceData) -> Result<Option<f64>, FieldRejection> {
+    Ok(read_field(data, "target_frequency", &frequency_spec())?.map(|hz| 2.0 * PI * hz))
+}
+
+/// The `(ω_n, ζ)` design pair every impulse shaper (ZV, ZVD, EI) is built
+/// from: [`natural_frequency_rad_s`] and [`shaper_damping_ratio`].
+///
+/// Reads BOTH fields before checking that either is present, so a refusal of
+/// `damping_ratio` outranks an unresolved `target_frequency`. This is the one
+/// place [`build_train_for_shaper`]'s read-all-then-check-presence policy is
+/// applied to the pair; `Ok(None)` when either is absent or unresolved.
+fn impulse_design(
+    shaper: &Value,
+    data: &StructureInstanceData,
+) -> Result<Option<(f64, f64)>, FieldRejection> {
+    let omega = natural_frequency_rad_s(data)?;
+    let zeta = shaper_damping_ratio(shaper)?;
+    Ok(omega.zip(zeta))
 }
 
 /// Build the [`ImpulseTrain`] for a `Shaper` `Value::StructureInstance`.
@@ -93,8 +126,9 @@ fn natural_frequency_rad_s(data: &StructureInstanceData) -> Result<f64, FieldRej
 /// Dispatches on the structure `type_name` (the eval path has no
 /// `StructureRegistry`, so the nominal tag is read directly):
 ///
-/// - `ZVShaper`  → [`ImpulseTrain::zv`]`(2π·f, ζ)` — ζ defaults to 0 (ZVShaper's
-///   `.ri` default) when the `damping_ratio` field is absent.
+/// - `ZVShaper`  → [`ImpulseTrain::zv`]`(2π·f, ζ)` — ζ reads 0 (ZVShaper's
+///   declared `.ri` default) when the `damping_ratio` field is absent, but an
+///   unresolved one builds no train.
 /// - `ZVDShaper` → [`ImpulseTrain::zvd`]`(2π·f, ζ)`.
 /// - `EIShaper`  → [`ImpulseTrain::ei`]`(2π·f, ζ, v_tol)`.
 /// - `CascadedShaper` → recurse over the `shapers` `List<Shaper>`, build each
@@ -107,45 +141,56 @@ fn natural_frequency_rad_s(data: &StructureInstanceData) -> Result<f64, FieldRej
 ///
 /// Every field is read in its declared dimension ([`natural_frequency_rad_s`]
 /// for `target_frequency`, a dimensionless ratio for `damping_ratio` and
-/// `vibration_tolerance`); an absent or unresolved field reads its default,
-/// and a present one its dimension refuses is the `Err` — a child's refusal
-/// included.
+/// `vibration_tolerance`), and a present one its dimension refuses is the
+/// `Err` — a child's refusal included. A required field that is absent or
+/// unresolved builds no train (`Ok(None)`); ZVShaper's absent `damping_ratio`
+/// reads its declared 0 ([`shaper_damping_ratio`]). Every field of an arm is
+/// read before presence is checked, so a refusal outranks an unresolved
+/// sibling: the loud fault wins.
 ///
-/// Returns `Ok(None)` for a non-`StructureInstance` argument or an
-/// unrecognised `type_name`. `pub` (re-exported at the crate root as
-/// `reify_stdlib::build_train_for_shaper`) so `reify-eval/src/trajectory_ops.rs`
-/// can reach it across the crate boundary.
+/// Returns `Ok(None)` for a non-`StructureInstance` argument, an
+/// unrecognised `type_name`, or a required field absent or unresolved. `pub`
+/// (re-exported at the crate root as `reify_stdlib::build_train_for_shaper`)
+/// so `reify-eval/src/trajectory_ops.rs` can reach it across the crate
+/// boundary.
 pub fn build_train_for_shaper(shaper: &Value) -> Result<Option<ImpulseTrain>, FieldRejection> {
     let Value::StructureInstance(data) = shaper else {
         return Ok(None);
     };
 
     let train = match data.type_name.as_str() {
-        "ZVShaper" => ImpulseTrain::zv(
-            natural_frequency_rad_s(data)?,
-            shaper_damping_ratio(shaper)?,
-        ),
-        "ZVDShaper" => ImpulseTrain::zvd(
-            natural_frequency_rad_s(data)?,
-            shaper_damping_ratio(shaper)?,
-        ),
+        "ZVShaper" => {
+            let Some((omega, zeta)) = impulse_design(shaper, data)? else {
+                return Ok(None);
+            };
+            ImpulseTrain::zv(omega, zeta)
+        }
+        "ZVDShaper" => {
+            let Some((omega, zeta)) = impulse_design(shaper, data)? else {
+                return Ok(None);
+            };
+            ImpulseTrain::zvd(omega, zeta)
+        }
         "EIShaper" => {
-            let v_tol =
-                read_field(data, "vibration_tolerance", &dimensionless_spec())?.unwrap_or(0.0);
-            ImpulseTrain::ei(
-                natural_frequency_rad_s(data)?,
-                shaper_damping_ratio(shaper)?,
-                v_tol,
-            )
+            // The pair and the third field are all read before presence is
+            // checked, as `impulse_design` does within the pair.
+            let design = impulse_design(shaper, data)?;
+            let v_tol = read_field(data, "vibration_tolerance", &dimensionless_spec())?;
+            let (Some((omega, zeta)), Some(v_tol)) = (design, v_tol) else {
+                return Ok(None);
+            };
+            ImpulseTrain::ei(omega, zeta, v_tol)
         }
         "CascadedShaper" => {
             let trains = match data.fields.get("shapers") {
                 Some(Value::List(items)) => {
-                    let children: Option<Vec<ImpulseTrain>> = items
+                    // Build EVERY child before checking that each resolved, so
+                    // a refused child outranks an unresolved sibling.
+                    let children = items
                         .iter()
                         .map(build_train_for_shaper)
-                        .collect::<Result<_, _>>()?;
-                    let Some(trains) = children else {
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let Some(trains) = children.into_iter().collect::<Option<Vec<_>>>() else {
                         return Ok(None);
                     };
                     trains
@@ -861,6 +906,233 @@ mod tests {
         for s in [zv, cascade] {
             let rejection = build_train_for_shaper(&s).expect_err("a rad/s frequency is refused");
             assert_eq!(rejection.path, "ZVShaper.target_frequency");
+        }
+    }
+
+    // ── required fields: absent or unresolved → no train ─────────────────────
+
+    /// A required shaper field that is absent or unresolved builds NO train
+    /// (`Ok(None)`, surfacing as `Value::Undef`) rather than a train built from
+    /// a substituted 0 — an Undef `target_frequency` would otherwise give
+    /// ω_n = 0 and a ZV impulse at t = π/0 = ∞.
+    ///
+    /// trajectory.ri requires `target_frequency` on ZV/ZVD/EI,
+    /// `vibration_tolerance` on EI, and `damping_ratio` on ZVD/EI. ZVShaper
+    /// alone declares `damping_ratio = 0.0`, and that default covers only an
+    /// ABSENT field: an unresolved (`Undef`) value is not an absent one.
+    #[test]
+    fn required_shaper_field_absent_or_unresolved_builds_no_train() {
+        let zeta = || ("damping_ratio", Value::Real(0.05));
+        let v_tol = || ("vibration_tolerance", Value::Real(0.05));
+        let undef_freq = || ("target_frequency", Value::Undef);
+        let rows: Vec<(&str, Value)> = vec![
+            (
+                "ZV target_frequency absent",
+                shaper("ZVShaper", vec![zeta()]),
+            ),
+            (
+                "ZVD target_frequency absent",
+                shaper("ZVDShaper", vec![zeta()]),
+            ),
+            (
+                "EI target_frequency absent",
+                shaper("EIShaper", vec![zeta(), v_tol()]),
+            ),
+            (
+                "ZV target_frequency Undef",
+                shaper("ZVShaper", vec![undef_freq(), zeta()]),
+            ),
+            (
+                "ZVD target_frequency Undef",
+                shaper("ZVDShaper", vec![undef_freq(), zeta()]),
+            ),
+            (
+                "EI target_frequency Undef",
+                shaper("EIShaper", vec![undef_freq(), zeta(), v_tol()]),
+            ),
+            (
+                "ZVD damping_ratio absent",
+                shaper("ZVDShaper", vec![freq(10.0)]),
+            ),
+            (
+                "EI damping_ratio absent",
+                shaper("EIShaper", vec![freq(10.0), v_tol()]),
+            ),
+            (
+                "ZVD damping_ratio Undef",
+                shaper(
+                    "ZVDShaper",
+                    vec![freq(10.0), ("damping_ratio", Value::Undef)],
+                ),
+            ),
+            (
+                "EI damping_ratio Undef",
+                shaper(
+                    "EIShaper",
+                    vec![freq(10.0), ("damping_ratio", Value::Undef), v_tol()],
+                ),
+            ),
+            (
+                "ZV damping_ratio Undef (not absent: no default)",
+                shaper(
+                    "ZVShaper",
+                    vec![freq(10.0), ("damping_ratio", Value::Undef)],
+                ),
+            ),
+            (
+                "EI vibration_tolerance absent",
+                shaper("EIShaper", vec![freq(10.0), zeta()]),
+            ),
+            (
+                "EI vibration_tolerance Undef",
+                shaper(
+                    "EIShaper",
+                    vec![freq(10.0), zeta(), ("vibration_tolerance", Value::Undef)],
+                ),
+            ),
+            (
+                "Cascaded over a ZV with Undef target_frequency",
+                shaper(
+                    "CascadedShaper",
+                    vec![(
+                        "shapers",
+                        Value::List(vec![shaper("ZVShaper", vec![undef_freq()])]),
+                    )],
+                ),
+            ),
+        ];
+        for (label, s) in &rows {
+            assert!(
+                matches!(build_train_for_shaper(s), Ok(None)),
+                "{label}: a required field absent or unresolved → Ok(None), got {:?}",
+                build_train_for_shaper(s).map(|t| t.map(|t| t.points()))
+            );
+        }
+
+        // The dispatch surface the finding names: Undef, not a shaped profile.
+        let zv_undef_freq = shaper("ZVShaper", vec![undef_freq(), zeta()]);
+        assert_eq!(
+            eval_input_shape(&[profile(), zv_undef_freq]),
+            Value::Undef,
+            "input_shape over a ZVShaper with an Undef target_frequency → Value::Undef"
+        );
+
+        // Positive control: ZVShaper's ABSENT damping_ratio reads its declared 0.
+        let zv_absent_zeta = shaper("ZVShaper", vec![freq(10.0)]);
+        assert!(
+            matches!(build_train_for_shaper(&zv_absent_zeta), Ok(Some(_))),
+            "ZVShaper(10 Hz) with damping_ratio absent still builds a train"
+        );
+    }
+
+    /// `shaper_damping_ratio` falls back to a DECLARED default only, and only
+    /// when the field is absent (reify-ir's FieldAcceptance contract: Absent
+    /// takes a declared default, Undefined degrades). Only ZVShaper declares
+    /// one (`damping_ratio : Real = 0.0` in trajectory.ri).
+    #[test]
+    fn shaper_damping_ratio_falls_back_only_to_a_declared_default() {
+        let rows: Vec<(&str, Value, Option<f64>)> = vec![
+            ("not a StructureInstance", Value::Real(1.0), None),
+            (
+                "ZV absent → declared 0",
+                shaper("ZVShaper", vec![freq(10.0)]),
+                Some(0.0),
+            ),
+            (
+                "ZV Undef → no default",
+                shaper(
+                    "ZVShaper",
+                    vec![freq(10.0), ("damping_ratio", Value::Undef)],
+                ),
+                None,
+            ),
+            (
+                "ZVD absent → required",
+                shaper("ZVDShaper", vec![freq(10.0)]),
+                None,
+            ),
+            (
+                "EI absent → required",
+                shaper("EIShaper", vec![freq(10.0)]),
+                None,
+            ),
+            (
+                "Cascaded declares no ζ",
+                shaper("CascadedShaper", vec![("shapers", Value::List(vec![]))]),
+                None,
+            ),
+            (
+                "ZVD present 0.1",
+                shaper(
+                    "ZVDShaper",
+                    vec![freq(10.0), ("damping_ratio", Value::Real(0.1))],
+                ),
+                Some(0.1),
+            ),
+        ];
+        for (label, s, want) in rows {
+            assert_eq!(shaper_damping_ratio(&s), Ok(want), "{label}");
+        }
+    }
+
+    /// A present field its dimension refuses is named even when a sibling
+    /// field — or a sibling child of a cascade — is unresolved: every field is
+    /// read before presence is checked, so the loud fault wins over the quiet
+    /// `Ok(None)`.
+    ///
+    /// In every impulse row the refused field is read AFTER the unresolved one
+    /// (`target_frequency` is read first), so an arm that stopped at the first
+    /// unresolved field would return `Ok(None)` and red this test.
+    #[test]
+    fn a_refused_field_outranks_an_unresolved_sibling() {
+        let rad_per_s = Value::Scalar {
+            si_value: 50.0,
+            dimension: DimensionVector::ANGULAR_VELOCITY,
+        };
+        let length = || Value::Scalar {
+            si_value: 0.05,
+            dimension: DimensionVector::LENGTH,
+        };
+        let zv_refused_zeta = shaper(
+            "ZVShaper",
+            vec![
+                ("target_frequency", Value::Undef),
+                ("damping_ratio", length()),
+            ],
+        );
+        let zvd_refused_zeta = shaper(
+            "ZVDShaper",
+            vec![
+                ("target_frequency", Value::Undef),
+                ("damping_ratio", length()),
+            ],
+        );
+        let ei_refused_tol = shaper(
+            "EIShaper",
+            vec![
+                ("target_frequency", Value::Undef),
+                ("damping_ratio", Value::Undef),
+                ("vibration_tolerance", length()),
+            ],
+        );
+        let unresolved_child = shaper("ZVDShaper", vec![freq(10.0)]);
+        let refused_child = shaper("ZVShaper", vec![("target_frequency", rad_per_s)]);
+        let cascade = shaper(
+            "CascadedShaper",
+            vec![(
+                "shapers",
+                Value::List(vec![unresolved_child, refused_child]),
+            )],
+        );
+        for (s, path) in [
+            (zv_refused_zeta, "ZVShaper.damping_ratio"),
+            (zvd_refused_zeta, "ZVDShaper.damping_ratio"),
+            (ei_refused_tol, "EIShaper.vibration_tolerance"),
+            (cascade, "ZVShaper.target_frequency"),
+        ] {
+            let rejection =
+                build_train_for_shaper(&s).expect_err("a refused field outranks Ok(None)");
+            assert_eq!(rejection.path, path);
         }
     }
 

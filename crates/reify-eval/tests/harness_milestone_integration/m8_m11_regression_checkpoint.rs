@@ -475,6 +475,8 @@ fn assert_all_value_variants_listed(v: &reify_ir::Value) {
         Value::Selector(_) => true,
         // Feature identity token (task 4808 / P1 γ)
         Value::Feature(_) => true,
+        // Geometry description (geometry-on-the-core β, task 12294)
+        Value::Geometry(_) => true,
         // Undefined
         Value::Undef => true,
     };

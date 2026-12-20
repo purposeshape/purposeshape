@@ -24,8 +24,8 @@ mod common;
 mod pdoccover {
     mod tests {
         use crate::common::pdoccover_tree::{
-            ALPHA_CHUNK, FIX_BASELINE, FIX_CENSUS, FIX_CHUNK, SILENT_CHUNK, finding_category,
-            finding_name,
+            ALPHA_CHUNK, FIX_BASELINE, FIX_CENSUS, FIX_CHUNK, FIX_GEOMETRY_CENSUS, SILENT_CHUNK,
+            category_name_pairs, finding_category, finding_name,
         };
         use reify_audit::pdoccover::DegenerateInputs;
         use reify_audit::test_support::RepoFixture;
@@ -544,6 +544,136 @@ pub const DYNAMICS_QUERY_NAMES: &[&str] = &[
                 findings.iter().map(finding_category).collect::<Vec<_>>(),
                 vec!["no-chunks"],
                 "with the chunk corpus unreadable, the one finding names it; got {findings:?}"
+            );
+        }
+
+        // ─────────────────────────────────────────────────────────────────────────────
+        // geometry-on-the-core β (#12294): the second census file
+        // ─────────────────────────────────────────────────────────────────────────────
+
+        /// The geometry builtins' names, declared in reify-builtins: one documented,
+        /// one not.
+        const GEOMETRY_NAMES_CENSUS: &str = "\
+//! Fixture geometry name vocabulary.
+
+pub const FIXTURE_GEO_NAMES: &[&str] = &[\"frobnicate_solid\", \"documented_solid\"];
+";
+
+        /// The compiler catalogue, declaring one name the chunk documents.
+        const ONE_DOCUMENTED_CENSUS: &str = "\
+pub const GEOMETRY_QUERY_NAMES: &[&str] = &[
+    \"documented_solid\",
+];
+";
+
+        /// A chunk documenting `documented_solid` and nothing else.
+        const DOCUMENTED_SOLID_CHUNK: &str = "\
+# Geometry
+
+- `documented_solid(w)` — a documented solid.
+";
+
+        /// The omission census reads the geometry names file too: an undocumented
+        /// name declared there is ONE `undocumented-name:` finding that names that
+        /// file, both in its text and in its evidence.
+        #[test]
+        fn omission_lane_reads_the_geometry_names_census_file() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut fx = RepoFixture::new(dir.path());
+            fx.write(FIX_CENSUS, ONE_DOCUMENTED_CENSUS);
+            fx.write(FIX_GEOMETRY_CENSUS, GEOMETRY_NAMES_CENSUS);
+            fx.write(FIX_CHUNK, DOCUMENTED_SOLID_CHUNK);
+
+            let findings = fx.run(reify_audit::pdoccover::check);
+
+            assert_eq!(
+                category_name_pairs(&findings),
+                vec![("undocumented-name", "frobnicate_solid")],
+                "exactly the undocumented geometry name; got {findings:?}"
+            );
+            let f = &findings[0];
+            assert!(
+                f.summary().contains(FIX_GEOMETRY_CENSUS),
+                "the finding names the file the name is declared in; got {:?}",
+                f.summary()
+            );
+            assert!(
+                !f.summary().contains(FIX_CENSUS),
+                "the finding does not name the compiler catalogue; got {:?}",
+                f.summary()
+            );
+            assert!(
+                f.evidence().iter().any(
+                    |e| matches!(e, EvidenceRef::File { path } if path == FIX_GEOMETRY_CENSUS)
+                ),
+                "evidence points at {FIX_GEOMETRY_CENSUS:?}; got {:?}",
+                f.evidence()
+            );
+        }
+
+        /// A name declared in both census files is one census name: one finding.
+        #[test]
+        fn a_name_declared_in_both_census_files_yields_one_finding() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut fx = RepoFixture::new(dir.path());
+            fx.write(
+                FIX_CENSUS,
+                "pub const GEOMETRY_QUERY_NAMES: &[&str] = &[\n    \"frobnicate_solid\",\n];\n",
+            );
+            fx.write(FIX_GEOMETRY_CENSUS, GEOMETRY_NAMES_CENSUS);
+            fx.write(FIX_CHUNK, DOCUMENTED_SOLID_CHUNK);
+
+            let findings = fx.run(reify_audit::pdoccover::check);
+
+            assert_eq!(
+                findings.iter().map(finding_name).collect::<Vec<_>>(),
+                vec!["frobnicate_solid"],
+                "one finding for a name in both files; got {findings:?}"
+            );
+        }
+
+        /// A tree tracking only the geometry names file has a census; a tree
+        /// tracking neither census file is still `census-empty`, naming the
+        /// compiler catalogue.
+        #[test]
+        fn the_census_is_empty_only_when_neither_census_file_yields_a_name() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut fx = RepoFixture::new(dir.path());
+            fx.write(FIX_GEOMETRY_CENSUS, GEOMETRY_NAMES_CENSUS);
+            fx.write(FIX_CHUNK, DOCUMENTED_SOLID_CHUNK);
+            let findings = fx.run(reify_audit::pdoccover::check);
+            assert_eq!(
+                category_name_pairs(&findings),
+                vec![("undocumented-name", "frobnicate_solid")],
+                "the geometry names file alone is a census; got {findings:?}"
+            );
+
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut fx = RepoFixture::new(dir.path());
+            fx.write(FIX_CHUNK, DOCUMENTED_SOLID_CHUNK);
+            let findings = fx.run(reify_audit::pdoccover::check);
+            assert_eq!(
+                category_name_pairs(&findings),
+                vec![("census-empty", reify_audit::pdoccover::REGISTRY_CENSUS_PATH)],
+                "with neither census file, one census-empty naming the catalogue; got {findings:?}"
+            );
+        }
+
+        /// Both census files tracked and readable but declaring no registry: still
+        /// one `census-empty`, naming the compiler catalogue.
+        #[test]
+        fn census_files_without_a_registry_are_still_an_empty_census() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut fx = RepoFixture::new(dir.path());
+            for path in reify_audit::pdoccover::REGISTRY_CENSUS_PATHS {
+                fx.write(path, "//! No registry here.\n");
+            }
+            fx.write(FIX_CHUNK, DOCUMENTED_SOLID_CHUNK);
+            let findings = fx.run(reify_audit::pdoccover::check);
+            assert_eq!(
+                category_name_pairs(&findings),
+                vec![("census-empty", reify_audit::pdoccover::REGISTRY_CENSUS_PATH)],
+                "got {findings:?}"
             );
         }
     }

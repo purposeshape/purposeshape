@@ -441,6 +441,44 @@ fn never_existed_path_yields_no_finding() {
     );
 }
 
+/// A history question git does not answer is not "no history": the row is
+/// neither judged unsatisfiable nor passed as to-be-created. The lane leaves
+/// one Low run-level record naming the task and the check it could not judge.
+#[test]
+fn an_unanswered_history_question_is_an_unexamined_record() {
+    let backlog = backlog(&[(
+        "5779",
+        "pending",
+        vec![grep_row("angle-spec-is-reachable", "present", &[DEAD])],
+    )]);
+
+    let mut git = MockGitOps::new();
+    git.fail(GitMethod::LastCommitForPath);
+
+    let findings = resolve(&backlog, git, &[LIVE]);
+    assert_eq!(
+        findings.len(),
+        1,
+        "an unanswered history question must leave exactly one record; got {findings:?}"
+    );
+    let f = &findings[0];
+    assert_eq!(
+        f.kind(),
+        Kind::Unexamined {
+            pattern: Pattern::PDeliveredCheckPath
+        }
+    );
+    assert_eq!(f.severity(), Severity::Low);
+    assert_eq!(f.subject(), &Subject::Run);
+    for needle in ["#5779", "angle-spec-is-reachable", "injected failure"] {
+        assert!(
+            f.detail().contains(needle),
+            "the detail must name {needle:?}; got {:?}",
+            f.detail()
+        );
+    }
+}
+
 // -------------------------------------------------------------------------
 // Scenario 6 — the vacuous half
 // -------------------------------------------------------------------------

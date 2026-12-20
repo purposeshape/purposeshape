@@ -11,7 +11,9 @@
 //! cannot read from its children: for each instance one level below, which
 //! of its inputs some link inside it reads together at any depth; each
 //! objective's terms and what it reads directly; each guard's sources; and
-//! what each written argument reads of unknowns. What each unknown's own
+//! what each written argument reads of unknowns. Each table also records
+//! where an undetermined verdict's cause can start, and what can affect each
+//! such place ([`crate::gap_places`], leaf γ₂ #11837). What each unknown's own
 //! solve is given, and the tie classes of the definition's own inputs, stay
 //! in the settled closures: the pass reads them there when it records an
 //! owner, and nothing reads a copy.
@@ -19,8 +21,9 @@
 //! This is the top of the pass's layers, each a crate-level module that
 //! imports only those below it: `affect_sources` names a table's sources
 //! and the instances its members write, `affect_closures` settles what can
-//! affect each thing and reads over it, and `argument_reads` lists what the
-//! values a definition writes read of unknowns.
+//! affect each thing and reads over it, `argument_reads` lists what the
+//! values a definition writes read of unknowns, and `gap_places` lists
+//! where a gap can start and what can affect each such place.
 
 use std::collections::BTreeSet;
 
@@ -28,10 +31,11 @@ use crate::affect_closures::{AffectClosures, BelowInstance};
 use crate::affect_sources::{Sources, named_sources, numbers_holding, ordered, own_sources};
 use crate::argument_reads::argument_reads;
 use crate::definition_list::Definition;
+use crate::gap_places::places;
 use crate::guard::Guard;
+use crate::let_frame::LetFrame;
 use crate::member_table::{DeclaredType, MemberTable};
 use crate::names::Names;
-use crate::objective_terms::TermFrame;
 use crate::table_affects::{
     BelowReach, BelowTies, GuardAffects, InputsReached, ObjectiveAffects, Reach, Reached, Source,
     SourceAffects, TableAffects, TermAffects,
@@ -122,13 +126,20 @@ fn recorded<'d>(
         objectives: objectives_record(
             closures,
             frame,
-            TermFrame::own(definition),
+            LetFrame::own(definition),
             &definition.members,
             direct,
             &order,
         ),
         guards: guards_record(closures, frame, &definition.members, &[], &order),
         arguments: argument_reads(direct, definition, &order),
+        places: places(closures, frame, &definition.members, &order),
+        instances_below: below.iter().fold(Vec::new(), |mut listed, instance| {
+            if !listed.contains(&instance.steps) {
+                listed.push(instance.steps.clone());
+            }
+            listed
+        }),
     };
     let braces = braces_tables(&definition.members)
         .into_iter()
@@ -167,13 +178,15 @@ fn recorded<'d>(
                 objectives: objectives_record(
                     closures,
                     frame,
-                    TermFrame::braces(target, table, definition),
+                    LetFrame::braces(target, table, definition),
                     table,
                     direct,
                     &sources,
                 ),
                 guards: guards_record(closures, frame, table, written.arguments, &sources),
                 arguments: Vec::new(),
+                places: places(closures, frame, table, &sources),
+                instances_below: Vec::new(),
             }
         })
         .collect();
@@ -206,7 +219,7 @@ fn classes_record(closures: &AffectClosures<'_>, definition: &Definition) -> Vec
 fn objectives_record<'d>(
     closures: &AffectClosures<'d>,
     frame: Frame<'d>,
-    term_frame: TermFrame<'d>,
+    term_frame: LetFrame<'d>,
     table: &'d MemberTable,
     direct: &AffectClosures<'d>,
     order: &[Source],

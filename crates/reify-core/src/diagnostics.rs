@@ -2069,6 +2069,10 @@ pub enum DiagnosticCode {
     /// Canonical message form:
     /// `"unresolved function: <name>"`
     ///
+    /// In a constraint's verdict the second output may raise this report to
+    /// an error: `UnitScope::verdict` in `reify-eval-source` (`src/unit.rs`)
+    /// holds the rule.
+    ///
     /// # How this differs from [`DiagnosticCode::UnresolvedName`]
     ///
     /// They are neighbours, not synonyms, and consumers matching on the code
@@ -2119,6 +2123,10 @@ pub enum DiagnosticCode {
     /// `"builtin '<name>' does not recognise this argument shape"`, with the
     /// expected shape carried in the label. The mnemonic is
     /// `W_BUILTIN_ARG_SHAPE`.
+    ///
+    /// In a constraint's verdict the second output may raise this report to
+    /// an error: `UnitScope::verdict` in `reify-eval-source` (`src/unit.rs`)
+    /// holds the rule.
     ///
     /// # Mutually exclusive with `UnresolvedFunction`
     ///
@@ -6200,7 +6208,10 @@ pub enum DiagnosticCode {
     /// (docs/prds/instances-on-the-core.md, section 5.2).
     ///
     /// Emitted when a constraint's expression is typed neither `Bool` nor the
-    /// poison `Error`. The constraint has no unit.
+    /// poison `Error`, unless the expression is itself a call the expression
+    /// compiler typed by guess and reported; `UnitScope::verdict` in
+    /// `reify-eval-source` (`src/unit.rs`) holds the rule. The constraint has
+    /// no unit.
     ///
     /// Canonical message: ``"a constraint must be a `Bool`, but this
     /// expression is a `<type>`"``, labelled at the expression.
@@ -6285,6 +6296,21 @@ pub enum DiagnosticCode {
     /// Origin: `reify_ast::ParseErrorKind::UnattributedFault` (task #8742). A CST fault no
     /// lowering error touched, reported by the module-level backstop.
     UnattributedParseFault,
+    /// Origin: `reify_meshing::MeshError::BudgetExceeded`, answered by
+    /// `reify_kernel_gmsh::run_mesh_topological`'s element-budget check
+    /// (docs/prds/fea-on-the-core.md P18; PRD prose `E_MESH_BUDGET_EXCEEDED`).
+    ///
+    /// Emitted when a mesh request's estimated tetrahedron count, taken from
+    /// the generated surface mesh before the volume is generated, exceeds the
+    /// host's element budget. The request is refused at once, with no
+    /// regeneration. The stored failure that carries this code is made by the
+    /// gmsh-pool leaf (#12320).
+    ///
+    /// Canonical message: ``"the mesh would hold an estimated <estimated>
+    /// tetrahedra, over the budget of <budget>"``.
+    ///
+    /// Severity: Error.
+    MeshBudgetExceeded,
 }
 
 impl DiagnosticCode {
@@ -6840,6 +6866,7 @@ impl DiagnosticCode {
         ),
         (DiagnosticCode::ModulePathMismatch, "E_MODULE_PATH_MISMATCH"),
         (DiagnosticCode::ModuleDeclMissing, "W_MODULE_DECL_MISSING"),
+        (DiagnosticCode::MeshBudgetExceeded, "E_MESH_BUDGET_EXCEEDED"),
     ];
 
     /// This code's primary mnemonic (its first [`Self::MNEMONICS`] row), or

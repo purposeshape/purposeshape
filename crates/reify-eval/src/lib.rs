@@ -447,6 +447,7 @@ fn value_type_kind_matches(
             matches!(ty, Type::AnySelector) || matches!(ty, Type::Selector(k) if *k == sv.kind)
         }
         Value::Feature(_) => matches!(ty, Type::Feature), // task 4808 / P1 γ
+        Value::Geometry(description) => description.is_of_type(ty),
         // If a future `Value::TraitObjectInstance` variant is added, add a
         // matching arm here AND relax the runtime assertion so the compiler
         // enforces completeness.

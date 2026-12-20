@@ -1,7 +1,7 @@
 //! Integration test: a `helix()` wire must be a usable sweep *and* pipe spine.
 //!
 //! Root-cause discriminator for task #5342. `make_helix_wire`
-//! (crates/reify-kernel-occt/cpp/occt_wrapper.cpp) builds its edge from a
+//! (crates/reify-kernel-occt/cpp/shape_construction.cpp) builds its edge from a
 //! `Geom2d_Line` on a `Geom_CylindricalSurface`; that edge carries only a
 //! pcurve (curve-on-surface) and NO `Geom_Curve` 3D representation. Every
 //! downstream consumer that needs the 3D curve — including
@@ -84,8 +84,8 @@ fn helix_wire_sweeps_to_positive_volume_solid() {
         .expect("Helix spine should build");
 
     // (e) Sweep the posed profile along the helix. THIS is the line that
-    // fails before the fix: the helix wire has no 3D curve, so make_pipe
-    // throws and execute returns Err.
+    // fails before the fix: the helix wire has no 3D curve, so the pipe
+    // builder throws and execute returns Err.
     let swept = kernel
         .execute(&GeometryOp::Sweep {
             profile: posed.id,

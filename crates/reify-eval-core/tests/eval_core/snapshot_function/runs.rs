@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use reify_eval_core::{DisplayRuns, Kind, KindId, Turn};
 
+use super::account::{Names, RequestName, SnapshotName, Spent};
 use super::driver::{Counts, Driver, HeldDemand, Index, Played, Told, kinds_counted};
 use super::family::{Asks, EditId, Family, Rule, SnapshotNo, Sort};
 use super::fresh::{Answered, Fresh, HeldPair, held_by, pair_of};
@@ -181,6 +182,76 @@ struct SolveAsked {
     before: toy::Work,
 }
 
+impl SolveAsked {
+    /// The `Open` as an account holds it, its work before it as the work
+    /// done since.
+    fn account(&self, driver: &Driver) -> SolveAskedAccount {
+        let SolveAsked { edit, said, before } = self;
+        SolveAskedAccount {
+            edit: *edit,
+            said: *said,
+            spent: Spent::since(driver, before),
+        }
+    }
+}
+
+/// What a later rule reads of the run checks: `RunsCheck::account`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RunsAccount {
+    caused: bool,
+    quiet: bool,
+    known_idle: bool,
+    settled: bool,
+    confirmed: BTreeSet<SnapshotName>,
+    told_on: BTreeMap<SnapshotName, BTreeSet<ModelPath>>,
+    solve_asked: Option<SolveAskedAccount>,
+    need: Option<NeedAccount>,
+    /// Each kind counted's, in the order `kinds_counted` gives them.
+    tallies: Vec<TallyAccount>,
+    /// Whether the core has trimmed a result, which R1 reads.
+    trimmed: bool,
+    /// Whether R2's fault past the log was found: R2 reports it at the
+    /// rest whatever follows, and only its printing reads its numbers.
+    past_the_log: bool,
+}
+
+/// The `Open` R7 judges at the next run, as an account holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SolveAskedAccount {
+    edit: EditId,
+    said: u64,
+    spent: Spent,
+}
+
+/// One kind's runs (`KindRuns`) against the results of it ever filed, as
+/// an account holds them: of a kind not exempt, completed less filed ever
+/// and those of the completed that failed outside the inputs, which R2 and
+/// R4 read; and, until demand is taken away, started less completed, which
+/// R3 and R4 read. The bodies alive are the core's, and so are the results
+/// its store holds; those trimmed away are the driver's account's.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct TallyAccount {
+    completed_less_filed: Option<(i64, u64)>,
+    started_less_completed: Option<i64>,
+}
+
+/// The stretches of need as an account holds them (R6): each live
+/// request's demand as held at the last turn, the volumes whose stretch is
+/// open, and, for each volume, the boxes of it made less the stretches
+/// opened for it, where those differ.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct NeedAccount {
+    held_at_turn: BTreeMap<RequestName, Asks>,
+    open: BTreeSet<i64>,
+    past: BTreeMap<i64, i64>,
+}
+
+/// `count` less `less_by`.
+fn less(count: u64, less_by: u64) -> i64 {
+    let signed = |count| i64::try_from(count).expect("a count fits i64");
+    signed(count) - signed(less_by)
+}
+
 /// An `Open` from idle on an index that did not inherit: its request, the
 /// body runs before it, and, where the family has a joining group of
 /// solves, the solve results filed before it.
@@ -237,6 +308,69 @@ impl RunsCheck {
         self.known_idle = driver.known_idle();
         self.settled = driver.settled();
         Ok(())
+    }
+
+    /// What a later rule reads of the run checks of a session whose runs
+    /// are logged, named by `names`; none where a kind's log cannot give its
+    /// body counts (`KindRuns::logged`), whose numbers a later rule would
+    /// read. Each part is kept only while a rule can still read it: an
+    /// inherited index confirmed while it is open; the paths told on each
+    /// snapshot where the family says how many solve bodies an edit starts
+    /// (R7); the stretches of need on a plain design (R6); started less
+    /// completed, which only R3 and R4 read, until demand is taken away.
+    /// What only counts read is left out: the `Open` from idle on an index
+    /// that did not inherit, the pairs of demands held together and the
+    /// ticks from an inheriting source.
+    pub fn account(&self, driver: &Driver, names: &Names) -> Option<RunsAccount> {
+        let RunsCheck {
+            caused,
+            quiet,
+            known_idle,
+            settled,
+            confirmed,
+            told_on,
+            solve_asked,
+            uninherited: _,
+            need,
+            two_demands: _,
+            ticks_from_an_inheriting_source: _,
+            past_the_log,
+        } = self;
+        let family = driver.family();
+        let confirmed = confirmed.iter().filter(|snapshot| {
+            driver.index(**snapshot) == Index::Open && driver.inherited(**snapshot).is_some()
+        });
+        let told_on = told_on.iter().filter(|_| !family.solve_runs.is_empty());
+        let (counts, filed) = (driver.counts(), driver.filed_ever());
+        let tallies = kinds_counted().into_iter().map(|kind| {
+            let runs = KindRuns::of(&counts, kind).ok()?;
+            let completed_less_filed = (less(runs.completed, filed.of(kind)), runs.failed_outside);
+            Some(TallyAccount {
+                completed_less_filed: (!family.exempts(kind)).then_some(completed_less_filed),
+                started_less_completed: (!caused).then(|| less(runs.started, runs.completed)),
+            })
+        });
+        let tallies: Option<Vec<TallyAccount>> = tallies.collect();
+        Some(RunsAccount {
+            caused: *caused,
+            quiet: *quiet,
+            known_idle: *known_idle,
+            settled: *settled,
+            confirmed: confirmed
+                .map(|snapshot| names.snapshot(*snapshot))
+                .collect(),
+            told_on: told_on
+                .map(|(snapshot, told)| (names.snapshot(*snapshot), told.clone()))
+                .collect(),
+            solve_asked: solve_asked.as_ref().map(|asked| asked.account(driver)),
+            need: family
+                .design
+                .is_plain()
+                .then(|| need.account(driver, names)),
+            tallies: tallies?,
+            trimmed: counts.trimmed > 0,
+            past_the_log: past_the_log.is_some(),
+        })
     }
 
     /// At the rest that opens the closing probe, on `driver`: R0 for each
@@ -723,6 +857,37 @@ fn solve_runs_unlike_said(edit: &'static str, said: u64, started: u64) -> Option
 }
 
 impl Need {
+    /// The stretches of need as an account holds them, against the boxes
+    /// `driver`'s kernel made; the demands of requests no longer live, and
+    /// the volumes each demand needs, which follow from it, left out.
+    fn account(&self, driver: &Driver, names: &Names) -> NeedAccount {
+        let Need {
+            held_at_turn,
+            open,
+            opened,
+            needs: _,
+        } = self;
+        let live: BTreeSet<RequestNo> = driver.live().map(|live| live.request).collect();
+        let held_at_turn = held_at_turn
+            .iter()
+            .filter(|(request, _)| live.contains(request));
+        let mut past: BTreeMap<i64, i64> = BTreeMap::new();
+        for side in driver.watch().sides_in_order() {
+            *past.entry(side.pow(3)).or_default() += 1;
+        }
+        for (volume, stretches) in opened {
+            *past.entry(*volume).or_default() -= less(*stretches, 0);
+        }
+        past.retain(|_, past| *past != 0);
+        NeedAccount {
+            held_at_turn: held_at_turn
+                .map(|(request, asks)| (names.request(*request), *asks))
+                .collect(),
+            open: open.clone(),
+            past,
+        }
+    }
+
     /// Follows the stretches of need through `played`: each opens at a
     /// turn, wait or run during which a live request needs a box of its
     /// volume, and closes after the first step after which no live request

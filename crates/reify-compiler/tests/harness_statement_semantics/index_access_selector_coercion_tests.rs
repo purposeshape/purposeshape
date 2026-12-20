@@ -13,8 +13,8 @@
 //! RED until step-12 extends the IndexAccess compile arm.
 
 use reify_core::Type;
-use reify_ir::{CompiledExpr, CompiledExprKind};
-use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
+use reify_ir::CompiledExprKind;
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only, get_let_expr};
 
 /// `faces(b)[0]` (All-leaf face selector) and `faces_by_normal(b,...)[0]`
 /// (predicate face selector) — both indexed.
@@ -26,30 +26,11 @@ structure def IndexedFaceSelectors {
 }
 "#;
 
-/// Locate the `default_expr` of the named value cell in the first template.
-fn cell_default_expr<'a>(
-    compiled: &'a reify_compiler::CompiledModule,
-    member: &str,
-) -> &'a CompiledExpr {
-    let template = compiled
-        .templates
-        .first()
-        .expect("expected at least one template");
-    template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("expected '{member}' value cell"))
-        .default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("expected '{member}' cell to have a default_expr"))
-}
-
 /// Assert the named cell is an `IndexAccess` whose `object` is wrapped in
 /// `ResolveSelector` (result_type `List<Geometry>`, inner still `Selector(k)`)
 /// and whose own result_type is `Geometry`.
 fn assert_indexed_selector_coerced(compiled: &reify_compiler::CompiledModule, member: &str) {
-    let expr = cell_default_expr(compiled, member);
+    let expr = get_let_expr(compiled, member);
     let CompiledExprKind::IndexAccess { object, .. } = &expr.kind else {
         panic!(
             "expected `{member}` to compile to an IndexAccess, got {:?}",

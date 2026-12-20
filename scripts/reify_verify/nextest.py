@@ -78,9 +78,9 @@ def nextest_config_path(
 ) -> NextestConfig | Refused:
     """The --config-file every nextest pass of the plan names.
 
-    The caller's REIFY_VERIFY_NEXTEST_CONFIG wins, read from the raw env as bash
-    reads it at load. Print mode names a placeholder and runs nothing. Execute
-    mode generates the file.
+    The caller's REIFY_VERIFY_NEXTEST_CONFIG wins, read from the raw env at
+    load. Print mode names a placeholder and runs nothing. Execute mode
+    generates the file.
     """
     override = knobs.resolve(knobs.NEXTEST_CONFIG, raw_env).value
     if override:
@@ -97,8 +97,8 @@ def generate_config(
     """A new config file, which the caller removes, or the generator's refusal as verify reports it.
 
     It is generated under the planning env, the CLI --test-threads reaching
-    the generator alone, as bash's per-invocation prefix: an exported value
-    would reach every nested infra suite.
+    the generator alone: an exported value would reach every nested infra
+    suite.
     """
     generator_env = {**planning_env, CLI_TEST_THREADS: str(test_threads) if test_threads else ""}
     result = bashcall.run_script(GEN_NEXTEST_CONFIG, (), repo_root, generator_env)
@@ -188,7 +188,7 @@ class ConfirmRecording:
     def resolve(
         cls, raw_env: Mapping[str, str], profiles: tuple[Profile, ...]
     ) -> "ConfirmRecording | Refused":
-        """The paths `profiles`' passes record to, as bash reads them at load, from the raw env.
+        """The paths `profiles`' passes record to, read at load from the raw env.
 
         A path the recorder's quotes cannot hold refuses the plan.
         """
@@ -242,7 +242,7 @@ def emit_pass(spec: PassSpec, runner: TestRunner) -> Step:
     A pass names the runner's config, so a runner holding none is refused. A
     recording runner wraps a pass of a recording kind in the confirm recorder.
     The pass runs without the semaphore slot's descriptor, and a runner that
-    does not fail fast defers its failure, so the passes after it still run.
+    does not fail fast defers its failure, so the steps after it still run.
     Its tests are counted from its JUnit report.
     """
     if runner.config is None:

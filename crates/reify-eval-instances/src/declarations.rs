@@ -99,6 +99,13 @@
 //! names are read at the declarer, where it was compiled
 //! ([`CellSource::InPort`]).
 //!
+//! A constraint, own, written in braces or a forall block's, that the
+//! second output gave a measure also binds the measure's unit and, as a
+//! constant, its shape ([`MeasureSource`]); a forall block passes both on
+//! to its constraints. The measure each constraint declares is bound
+//! everything the constraint reads through, passed on, and its own place
+//! ([`measure`]), so own, braces and element constraints share one rule.
+//!
 //! A member of a kind supplied from outside this crate, a geometry
 //! member's, that has a unit is bound exactly what a cell of that unit is
 //! bound, its own unit, instance and writer, as the place it is written in
@@ -106,6 +113,7 @@
 
 use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::{Binding, Declaration, Hash128, Input, InputKey, KindId, Ref, Step};
+use reify_eval_source::MeasureShape;
 
 use crate::auto_sites::AutosAt;
 use crate::cell_result::CellResult;
@@ -143,6 +151,11 @@ pub(crate) const WRITER: &str = "writer";
 pub(crate) const ELEMENT: &str = "element";
 /// The unit of source a cell or a constraint evaluates.
 pub(crate) const UNIT: &str = "unit";
+/// The unit of a constraint's measure, the list of its comparisons' sides;
+/// bound only on a constraint the second output gave a measure.
+pub(crate) const MEASURE_UNIT: &str = "measure_unit";
+/// The shape of a constraint's measure, a constant beside its unit.
+pub(crate) const MEASURE_SHAPE: &str = "measure_shape";
 /// The unit of a braces argument written under a guard, which the cell it
 /// is given evaluates where that guard holds.
 pub(crate) const GUARDED_ARGUMENT: &str = "guarded_argument";
@@ -637,15 +650,31 @@ fn writers_unknown(declaration: Declaration, site: &AutoSite) -> Declaration {
     )
 }
 
-/// Where a constraint's verdict, or a forall block's body, comes from.
+/// Where a constraint's verdict, or a forall block's body, comes from,
+/// with its measure where the second output gave it one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum ConstraintSource {
     /// The unit at `unit`, its names read at the constraint's own instance.
-    Own { unit: InputKey },
+    Own {
+        unit: InputKey,
+        measure: Option<MeasureSource>,
+    },
     /// A constraint written in a sub's braces: the writer's unit at `unit`,
     /// a bare name read at the constraint's own instance and `self` at the
     /// writer.
-    Braces { unit: InputKey },
+    Braces {
+        unit: InputKey,
+        measure: Option<MeasureSource>,
+    },
+}
+
+/// A constraint's measure as the second output built it: the unit at
+/// `unit`, of the same definition's units as the constraint's own, and
+/// the shape that pairs its list of sides with the comparisons.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct MeasureSource {
+    pub(crate) unit: InputKey,
+    pub(crate) shape: MeasureShape,
 }
 
 /// A constraint, declared at `place` by its instance, as `source` says.
@@ -657,14 +686,51 @@ pub(crate) fn constraint(source: &ConstraintSource, place: &UnitPlace<'_>) -> De
 }
 
 /// `declaration` evaluating the unit `source` names, its names read as
-/// `source` says.
+/// `source` says, bound its measure where it has one.
 fn of_source(declaration: Declaration, source: &ConstraintSource) -> Declaration {
     match source {
-        ConstraintSource::Own { unit } => own_unit(declaration, unit),
-        ConstraintSource::Braces { unit } => {
-            own_unit(declaration, unit).bind(WRITER, Binding::Passed(Ref::binding(WRITER)))
+        ConstraintSource::Own { unit, measure } => {
+            measured(own_unit(declaration, unit), measure.as_ref())
         }
+        ConstraintSource::Braces { unit, measure } => measured(
+            own_unit(declaration, unit).bind(WRITER, Binding::Passed(Ref::binding(WRITER))),
+            measure.as_ref(),
+        ),
     }
+}
+
+/// `declaration` bound the unit and shape of `measure`, where there is
+/// one.
+fn measured(declaration: Declaration, measure: Option<&MeasureSource>) -> Declaration {
+    let Some(MeasureSource { unit, shape }) = measure else {
+        return declaration;
+    };
+    declaration
+        .bind(MEASURE_UNIT, Binding::Input(unit.clone()))
+        .bind(
+            MEASURE_SHAPE,
+            Binding::Constant(Input::of(shape.clone(), content_of(shape))),
+        )
+}
+
+/// The measure of its declarer, a constraint that gave a verdict (PRD
+/// solve-on-the-core 5.6, leaf ε₁ #11838): passed the constraint's measure
+/// unit and shape, the instance, writer and element its names are read
+/// through, the definition table, the table of member kinds and each of
+/// `subjects`, so it reads every name where its constraint does; and its
+/// own place, below which it declares each instance its unit makes.
+pub(crate) fn measure(subjects: &SubjectNames) -> Declaration {
+    let passed = |name: &str| Binding::Passed(Ref::binding(name));
+    let declaration = Declaration::new(kind_ids::MEASURE)
+        .bind(MEASURE_UNIT, passed(MEASURE_UNIT))
+        .bind(MEASURE_SHAPE, passed(MEASURE_SHAPE))
+        .bind(INSTANCE, passed(INSTANCE))
+        .bind(WRITER, passed(WRITER))
+        .bind(ELEMENT, passed(ELEMENT))
+        .bind(DEFS, passed(DEFS))
+        .bind(MEMBER_KINDS, passed(MEMBER_KINDS))
+        .bind(PLACE, Binding::Declarer(vec![step_map::measure()]));
+    subject_bindings::pass_on(declaration, subjects)
 }
 
 /// `declaration` evaluating `unit`, its names read at its declarer.
@@ -711,6 +777,10 @@ pub(crate) struct SummaryReads {
     pub(crate) non_member_cells: Vec<Step>,
     pub(crate) blocks: Vec<Step>,
     pub(crate) purposes: Vec<Step>,
+    /// Whether it reads the instance's planning node, `solves`: where the
+    /// instance writes an unknown or an objective (PRD solve-on-the-core
+    /// 5.4).
+    pub(crate) solves: bool,
 }
 
 /// The summary of its declarer, reading what `reads` says.
@@ -969,7 +1039,7 @@ pub(crate) fn value_constraint(
 }
 
 /// A constraint a forall block declares at `step`, before its element: the
-/// block's body, instance and writer passed on, and, as a node that runs a
+/// block's body, its measure, instance and writer passed on, and, as a node that runs a
 /// unit, the block's definition table, table of member kinds and
 /// `subjects`. A block not written in braces binds no writer, so on its
 /// constraints the writer names nothing, which a unit written outside
@@ -977,6 +1047,8 @@ pub(crate) fn value_constraint(
 fn block_constraint(step: &Step, subjects: &SubjectNames) -> Declaration {
     let declaration = Declaration::new(kind_ids::CONSTRAINT)
         .bind(UNIT, Binding::Passed(Ref::binding(UNIT)))
+        .bind(MEASURE_UNIT, Binding::Passed(Ref::binding(MEASURE_UNIT)))
+        .bind(MEASURE_SHAPE, Binding::Passed(Ref::binding(MEASURE_SHAPE)))
         .bind(INSTANCE, Binding::Passed(Ref::binding(INSTANCE)))
         .bind(WRITER, Binding::Passed(Ref::binding(WRITER)));
     running_a_unit(declaration, &UnitPlace::below_a_node(step, subjects))

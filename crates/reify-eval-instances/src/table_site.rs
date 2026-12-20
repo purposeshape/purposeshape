@@ -9,10 +9,10 @@
 
 use reify_core::DefinitionName;
 use reify_eval_core::{InputKey, Step};
-use reify_eval_source::UnitId;
+use reify_eval_source::{SearchReads, UnitId};
 
 use crate::auto_sites::AutosAt;
-use crate::declarations::{CellSource, ConstraintSource, OwnDefault};
+use crate::declarations::{CellSource, ConstraintSource, MeasureSource, OwnDefault};
 use crate::step_map;
 use crate::unit_key;
 
@@ -76,12 +76,19 @@ impl TableSite<'_> {
         }
     }
 
-    /// A constraint evaluating its member's own unit `unit`.
-    pub(crate) fn constraint(&self, unit: UnitId) -> ConstraintSource {
+    /// A constraint evaluating its member's own unit `unit`, with the
+    /// measure `search`, the table's record of what a search reads, gives
+    /// it, where it gives one; a measure's unit is of the units the
+    /// constraint's own is.
+    pub(crate) fn constraint(&self, unit: UnitId, search: &SearchReads) -> ConstraintSource {
+        let measure = search.measure_of(unit).map(|measure| MeasureSource {
+            unit: self.unit(measure.unit),
+            shape: measure.shape.clone(),
+        });
         let unit = self.unit(unit);
         match self {
-            TableSite::Definition(_) => ConstraintSource::Own { unit },
-            TableSite::Braces { .. } => ConstraintSource::Braces { unit },
+            TableSite::Definition(_) => ConstraintSource::Own { unit, measure },
+            TableSite::Braces { .. } => ConstraintSource::Braces { unit, measure },
         }
     }
 

@@ -64,6 +64,13 @@ impl Planning {
     }
 }
 
+impl Group {
+    // G-allow: the planning node of reify-eval-solve binds a solve's group as a constant with it
+    pub fn content(&self) -> Hash128 {
+        content_of(self)
+    }
+}
+
 impl SolveResult {
     pub fn content(&self) -> Hash128 {
         let decisions: Vec<(&UnknownName, Hash128)> = self

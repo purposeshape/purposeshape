@@ -38,6 +38,19 @@ pub struct ReferenceTable {
 }
 
 impl ReferenceTable {
+    /// The table of `references`, each id once: a unit the second output
+    /// builds from pieces of others (`crate::assembled_unit`) carries theirs.
+    pub(crate) fn new(references: Vec<Reference>) -> Self {
+        debug_assert!(
+            references
+                .iter()
+                .enumerate()
+                .all(|(k, r)| references[..k].iter().all(|before| before.id != r.id)),
+            "a unit's references have distinct ids"
+        );
+        Self { references }
+    }
+
     pub fn iter(&self) -> std::slice::Iter<'_, Reference> {
         self.references.iter()
     }

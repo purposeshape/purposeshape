@@ -13,8 +13,8 @@ description = "Test builders, fixtures, and mock implementations for Reify"
 workspace-feature-union.workspace = true
 reify-ast.workspace = true
 reify-core.workspace = true
-# Needed by the library body (not just this crate's tests): `mocks.rs`'s shared
-# `ContainmentQuery` double (`MockContainmentQuery`) implements
+# Needed by the library body (not just this crate's tests): `mocks/containment.rs`'s
+# shared `ContainmentQuery` double (`MockContainmentQuery`) implements
 # `reify_expr::ContainmentQuery` — the geometry-free trait that `EvalContext`
 # carries. Hence a [dependencies] entry rather than a [dev-dependencies] one.
 #

@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use crate::content::Content;
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::hash::{Encoder, Hash128};
 use crate::recipe::Recipe;
 use crate::substitution::Substitution;
@@ -177,5 +178,29 @@ impl Chain {
     /// Whether the body has read through a view.
     pub fn has_read_through_view(&self) -> bool {
         self.viewed_at.is_some()
+    }
+}
+
+impl Fingerprinted for Key {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        canon.hash(self.0);
+        Ok(())
+    }
+}
+
+/// Where a body stands: the key it ends at hashes its recipe and every
+/// request it passed with what each read, so the keys passed, and the
+/// contents read before the first read through a view, which that key or
+/// `viewed_at` hashes in order, follow.
+impl Fingerprinted for Chain {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Chain {
+            passed: _,
+            key,
+            viewed_at,
+            read: _,
+        } = self;
+        canon.item(key)?;
+        canon.item(viewed_at)
     }
 }

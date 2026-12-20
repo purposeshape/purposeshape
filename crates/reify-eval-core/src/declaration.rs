@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::hash::{Encoder, Hash128};
 use crate::input::{Input, InputKey};
 use crate::kind_id::KindId;
@@ -90,5 +91,13 @@ impl Binding {
                     .hash(constant.tagged_content());
             }
         }
+    }
+}
+
+/// A declaration, by its content.
+impl Fingerprinted for Declaration {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        canon.hash(self.content());
+        Ok(())
     }
 }

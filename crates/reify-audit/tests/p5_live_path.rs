@@ -80,7 +80,7 @@ mod tests {
             "9355".to_string(),
             TaskMetadata {
                 task_id: "9355".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files,
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -154,7 +154,7 @@ mod tests {
             "H2T1".to_string(),
             TaskMetadata {
                 task_id: "H2T1".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 // Two distinct crates/<name>/ roots: reify-compiler + reify-eval.
                 files: vec![
                     "crates/reify-compiler/src/compile.rs".to_string(),
@@ -265,7 +265,7 @@ mod tests {
             "H2FP1".to_string(),
             TaskMetadata {
                 task_id: "H2FP1".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![
                     "crates/reify-compiler/src/compile.rs".to_string(),
                     "crates/reify-eval/src/lib.rs".to_string(),
@@ -302,7 +302,6 @@ mod tests {
         );
         // There IS a non-test caller → symbol is not stranded.
         jc.set_find_references(
-            "crates/reify-eval/src/lib.rs",
             "compile_purpose",
             vec![reify_audit::SymbolReference {
                 file: "crates/reify-gui/src/main.rs".to_string(),
@@ -352,7 +351,7 @@ mod tests {
             "H2FP2".to_string(),
             TaskMetadata {
                 task_id: "H2FP2".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 // Both files are under crates/reify-eval/ → single crate root.
                 files: vec![
                     "crates/reify-eval/src/lib.rs".to_string(),
@@ -432,7 +431,7 @@ mod tests {
             "H2FP3".to_string(),
             TaskMetadata {
                 task_id: "H2FP3".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![
                     "crates/reify-compiler/src/compile.rs".to_string(),
                     "crates/reify-eval/src/lib.rs".to_string(),
@@ -523,7 +522,7 @@ mod tests {
             "H2FP4".to_string(),
             TaskMetadata {
                 task_id: "H2FP4".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 // Two distinct crates/<name>/ roots satisfy the cross-crate gate.
                 files: vec![
                     "crates/reify-compiler/src/compile.rs".to_string(),
@@ -612,7 +611,7 @@ mod tests {
             "H2RUN".to_string(),
             TaskMetadata {
                 task_id: "H2RUN".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![
                     "crates/reify-compiler/src/compile.rs".to_string(),
                     "crates/reify-eval/src/lib.rs".to_string(),
@@ -674,7 +673,7 @@ mod tests {
             "H2FP5".to_string(),
             TaskMetadata {
                 task_id: "H2FP5".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 // Two distinct crates/<name>/ roots satisfy the cross-crate gate.
                 files: vec![
                     "crates/reify-compiler/src/compile.rs".to_string(),
@@ -772,7 +771,7 @@ mod tests {
             "H2FP6".to_string(),
             TaskMetadata {
                 task_id: "H2FP6".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 // Two distinct crates/<name>/ roots satisfy the cross-crate gate.
                 files: vec![
                     "crates/reify-compiler/src/compile.rs".to_string(),
@@ -816,12 +815,8 @@ mod tests {
                 },
             ],
         );
-        jc.fail_find_references(
-            "crates/reify-eval/src/lib.rs",
-            "alpha",
-            "read body: timed out reading response",
-        );
-        jc.set_find_references("crates/reify-compiler/src/compile.rs", "beta", vec![]);
+        jc.fail_find_references("alpha", "read body: timed out reading response");
+        jc.set_find_references("beta", vec![]);
 
         let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_runs_db(runs_db(conn))

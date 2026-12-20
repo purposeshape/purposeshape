@@ -606,7 +606,7 @@ pub(crate) fn measure_mesh_deviation(
 /// Compose the projected datum [`Value`] from an `AnalyticSurfaceDatum` FFI
 /// record (geometric-relations ε `FaceAnalyticDatum` dispatch).
 ///
-/// The `kind` byte — set in `occt_wrapper.cpp::face_analytic_datum` — selects
+/// The `kind` byte — set in `shape_queries.cpp::face_analytic_datum` — selects
 /// the Value variant: `0` Plane → [`Value::Plane`], `1` Cylinder / `2` Cone →
 /// [`Value::Axis`], `3` Sphere → centre [`Value::Point`]. Origin components are
 /// SI-metre lengths ([`Value::length`]); the direction / normal is a
@@ -642,7 +642,7 @@ fn analytic_surface_datum_to_value(
 /// record (geometric-relations ε `EdgeAnalyticDatum` dispatch).
 ///
 /// All three analytic curve kinds — `0` Line, `1` Circle, `2` Ellipse (set in
-/// `occt_wrapper.cpp::edge_analytic_datum`) — project to a [`Value::Axis`]: the
+/// `shape_queries.cpp::edge_analytic_datum`) — project to a [`Value::Axis`]: the
 /// infinite line for a line, the centre + circle/ellipse axis for an arc.
 /// Origin components are SI-metre lengths; the direction is a dimensionless
 /// unit [`Value::Direction`]. Radius / major+minor ride in the FFI scalars and

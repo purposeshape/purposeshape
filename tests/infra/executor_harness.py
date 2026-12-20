@@ -41,6 +41,7 @@ HEAD's tree, and answer_of its stdout. nextest_reports_red_in reports those two
 failures in one profile's pass alone, and an all-pass report, or a failed
 build, in the other's. nextest_reports_per_pass plants, in every pass, an
 all-pass report of that pass's own testcase count (junit_of).
+freshness_check_fails reds the postflight tree-sitter freshness check alone.
 
 Every outcome is normalised: pids, the side's scratch root, generated temp
 names, timestamps and the seconds a slot acquire waited are replaced by
@@ -95,6 +96,7 @@ BUILD_FAILED = 101
 ADMISSION_OFF = {"REIFY_PSI_GATE_DISABLE": "1", "REIFY_COMPILE_GATE_DISABLE": "1"}
 STUB_PROGRAMS = ("cargo", "npm", "npx", "sccache")
 NODE_RUNNER = "scripts/gui-vitest-run.sh"
+FRESHNESS_SCRIPT = "scripts/tree-sitter-freshness.sh"
 PLANNING_INPUTS = frozenset(
     {
         "scripts/verify.sh",
@@ -790,6 +792,14 @@ def last_line(text: str) -> str:
     return lines[-1] if lines else ""
 
 
+FAILED_PREFIX = "verify.sh: FAILED "
+
+
+def failed_lines(outcome: Outcome) -> list[str]:
+    """The executor's `verify.sh: FAILED (exit N): <step>` lines on stderr, in the order printed."""
+    return [line for line in outcome.stderr.splitlines() if line.startswith(FAILED_PREFIX)]
+
+
 D8_FORBIDDEN = (
     re.compile(r"^FAILED "),
     re.compile(r" FAILED$"),
@@ -973,6 +983,14 @@ def combined(*setups: Setup) -> Setup:
         return env
 
     return setup
+
+
+def freshness_check_fails(inputs: Path) -> dict[str, str]:
+    """A setup making the overlay stub of scripts/tree-sitter-freshness.sh exit 1 for `check` alone, so the
+    preflight `ensure` passes and the postflight check reds."""
+    stub = inputs / "tree-sitter-freshness"
+    write_stub(stub, 'if [ "${1:-}" = check ]; then exit 1; fi\nexit 0\n')
+    return {tool_knob(FRESHNESS_SCRIPT, "EXEC"): str(stub)}
 
 
 def outcome_record(reproduced=(), cleared=(), inconclusive=()) -> dict:

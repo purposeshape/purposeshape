@@ -106,6 +106,73 @@ class RealPathOnDisabledHost(HostCase):
         self.assertFalse(self.stamp.exists())
 
 
+class RecordedRootConflicts(HostCase):
+    """A build directory whose cargo root-output records contradict its stamp is refused.
+
+    Needs no mount namespace: tree A is built at its real path on a disabled host and
+    its target is copied into tree B, so with REIFY_CANON_ROOT set to tree A, B's target
+    is a real CANON-built directory without its stamp.
+    """
+
+    def setUp(self):
+        super().setUp()
+        built = fx.run([self.trampoline, *fx.CARGO_TEST], cwd=self.tree, env=self.env)
+        self.assert_passed_at(built, self.tree)
+        self.tree_b = fx.make_rust_tree(self.tmp, "tree-b")
+        self.target_b = Path(self.tree_b, "target")
+        shutil.copytree(Path(self.tree, "target"), self.target_b, symlinks=True)
+        self.trampoline_b = os.path.join(self.tree_b, "scripts", "canon-bin", "cargo")
+
+    def test_unstamped_target_built_at_canon_is_refused(self):
+        env = fx.cargo_env(self.tmp, self.tree_b, REIFY_CANON_ROOT=self.tree)
+        result = fx.run([self.trampoline_b, *fx.CARGO_TEST], cwd=self.tree_b, env=env)
+        self.assert_refused(
+            result,
+            str(self.target_b),
+            "unstamped",
+            f"CANON {self.tree},",
+            f"{self.tree}/target/debug/build/",
+            "delete the build directory",
+        )
+        self.assertNotIn("MANIFEST_DIR=", result.stdout)
+
+    def test_status_names_the_delete_fix_and_deleting_resolves_it(self):
+        """The contract a consumer acts on: the fix status names really resolves the refusal."""
+        env = fx.cargo_env(self.tmp, self.tree_b, REIFY_CANON_ROOT=self.tree)
+
+        def status():
+            result = fx.run_canon(self.tree_b, self.tree_b, "status", env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        report = status()
+        self.assertEqual(report["build_dir_mode"], "refused", report["reason"])
+        self.assertEqual(report["fix"], "delete_build_dir")
+        shutil.rmtree(self.target_b)
+        result = fx.run([self.trampoline_b, *fx.CARGO_TEST], cwd=self.tree_b, env=env)
+        self.assert_passed_at(result, self.tree_b)
+        report = status()
+        self.assertEqual(report["build_dir_mode"], "real_path", report["reason"])
+        self.assertIsNone(report["fix"])
+
+    def test_canon_stamped_target_built_elsewhere_is_refused(self):
+        env = fx.cargo_env(self.tmp, self.tree_b)
+        Path(self.target_b, STAMP).write_text(env["REIFY_CANON_ROOT"] + "\n")
+        result = fx.run([self.trampoline_b, *fx.CARGO_TEST], cwd=self.tree_b, env=env)
+        self.assert_refused(result, str(self.target_b), "stamped", f"{self.tree}/target/debug/build/")
+        self.assertNotIn("unstamped", result.stderr)
+
+    def test_real_path_records_inside_the_tree_are_never_a_conflict(self):
+        """The premise: cargo records each build-script run's OUT_DIR, absolute, inside the tree."""
+        recorded = fx.load_canon_run().read_build_dir_state(Path(self.tree, "target")).recorded_out_dirs
+        self.assertNotEqual(recorded, ())
+        for out_dir in recorded:
+            self.assertTrue(out_dir.startswith(f"{self.tree}/target/debug/build/"), out_dir)
+        result = fx.run([self.trampoline, *fx.CARGO_TEST], cwd=self.tree, env=self.env)
+        self.assert_passed_at(result, self.tree)
+        self.assertFalse(self.stamp.exists())
+
+
 class NamespaceRows(HostCase):
     def setUp(self):
         reason = fx.namespace_unavailable_reason()

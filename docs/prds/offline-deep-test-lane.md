@@ -703,7 +703,8 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   the heavy set with no runner. Since task 10837 the offline lane is that runner: `offline` runs the
   heavy filter in debug and then in release, each under the role's 13h wall, and a debug red does not
   stop the release pass, because a role that does not fail fast defers a red test pass to the end of
-  the test region. The `background` paragraphs above record the bound the 2160s ceiling was sized
+  the run (since task 12235 a red node-lane step, the gui vitest step included, is deferred too, so it
+  stops neither heavy pass). The `background` paragraphs above record the bound the 2160s ceiling was sized
   under, and they bind again only if the sweep is switched back on. The ceiling is unchanged; the
   offline debug pass's measured start offset is in the task-10837 section of
   `docs/notes/heavy-test-per-test-duration-measurement.md`. That run also timed the pole test at

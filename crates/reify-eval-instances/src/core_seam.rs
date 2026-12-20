@@ -149,20 +149,10 @@ pub(crate) async fn optional_sharing_solve_failure<T: Value, Out: Value>(
     match cx.read::<T>(at).await {
         Outcome::Value(value) => Ok(Some(value)),
         Outcome::Absent => Ok(None),
-        Outcome::Failure(failure) if is_solve_s_own(&failure) => {
+        Outcome::Failure(failure) if SolveFailure::is_solves_own(&failure) => {
             Err(Produced::Deterministic(Outcome::Failure(failure)))
         }
         Outcome::Failure(_) => Err(blocked_by(at.clone())),
-    }
-}
-
-/// Whether `failure` is a solve's own: the core's cycle, or a failure a
-/// solve described.
-fn is_solve_s_own(failure: &Failure) -> bool {
-    match failure {
-        Failure::Cycle => true,
-        Failure::Described { description, .. } => description.read::<SolveFailure>().is_some(),
-        _ => false,
     }
 }
 

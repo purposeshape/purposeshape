@@ -12,6 +12,7 @@
 use reify_core::{PathKey, PathName};
 
 use crate::names::Names;
+use crate::search_reads::SearchReads;
 use crate::table_affects::TableAffects;
 
 /// What one member table's constraints can read. A definition's table and
@@ -44,6 +45,11 @@ pub struct TableReads {
     /// recorded after the reads above, which it never changes. Boxed, as
     /// `making` is.
     pub affects: Box<TableAffects>,
+    /// The units a search reads under a trial: a measure beside each
+    /// constraint that has one, a unit per objective term
+    /// ([`crate::search_units`], leaf ε₁ #11838). Recorded after `affects`,
+    /// which it never changes. Boxed, as `making` is.
+    pub search: Box<SearchReads>,
 }
 
 /// What one instance a table writes can read, in the writer's terms.

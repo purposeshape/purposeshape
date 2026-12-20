@@ -208,7 +208,7 @@ fn attributed_tet_count() -> usize {
 ///    extent.
 /// 4. **Re-measure.** Must equal the baseline exactly.
 ///
-/// # Measured, with `MeshSizeScope::entered` commented out of `mesh_to_volume`
+/// # Measured, with `OptionScope::entered` commented out of `mesh_to_volume`
 ///
 /// baseline = **162** triangles, after `mesh_to_volume(FINE = 0.1)` = **242**
 /// triangles — a +49% jump. That 162 → 242 difference IS the defect. It is
@@ -282,7 +282,7 @@ fn mesh_to_volume_leaves_the_default_clamp_behind_for_a_later_defaults_relying_c
          before a mesh_to_volume at size {FINE} and {after} after it. A larger count means \
          mesh_to_volume left its clamp behind and pinned an unrelated downstream mesh to a \
          size nobody requested — the producer half of task #6298, guarded by \
-         `mesh_size_scope::MeshSizeScope` entered in kernel_real.rs::mesh_to_volume",
+         `option_scope::OptionScope` entered in kernel_real.rs::mesh_to_volume",
     );
 }
 
@@ -318,7 +318,7 @@ fn mesh_to_volume_leaves_the_default_clamp_behind_for_a_later_defaults_relying_c
 /// combinations of the two halves were actually run against this test. The
 /// probed halves are the two `ffi::option_set_number("Mesh.MeshSizeMin"` /
 /// `"Mesh.MeshSizeMax", …)` calls in `refine_volume.rs` (INBOUND, #6211) and
-/// the `MeshSizeScope::entered(…)` binding in `kernel_real.rs::mesh_to_volume`
+/// the `OptionScope::entered(…)` binding in `kernel_real.rs::mesh_to_volume`
 /// (OUTBOUND, #6298 and #6968):
 ///
 /// | inbound (#6211) | outbound (#6298) | coarse | fine | this test |
@@ -397,7 +397,7 @@ fn refine_after_mesh_to_volume_honours_its_own_size_field() {
          i.e. the leak of tasks #6298 / #6211 is back. Check both halves of the clamp \
          discipline: refine_volume.rs's inbound writes at the \"Mesh-size clamp: set \
          explicitly, never inherited\" block, and \
-         mesh_size_scope::MeshSizeScope entered in kernel_real.rs::mesh_to_volume",
+         option_scope::OptionScope entered in kernel_real.rs::mesh_to_volume",
     );
 }
 
@@ -422,7 +422,7 @@ fn refine_after_mesh_to_volume_honours_its_own_size_field() {
 ///
 /// # Measured RED, and what each leg is worth
 ///
-/// With `MeshSizeScope::entered` commented out of `kernel_real::mesh_to_volume`
+/// With `OptionScope::entered` commented out of `kernel_real::mesh_to_volume`
 /// — unit cube, `deterministic: true`, P1, `clamp_probe::SIZE_OPTION_POISONS`:
 ///
 /// ```text
@@ -481,7 +481,7 @@ fn mesh_to_volume_enters_and_leaves_gmshs_size_defaults_whatever_the_table_held(
 
     assert_all_size_options_at_gmsh_defaults(
         "mesh_to_volume, handed a fully poisoned size table,",
-        "`MeshSizeScope` in kernel_real.rs — without which it is a silent CARRIER of \
+        "`OptionScope` in kernel_real.rs — without which it is a silent CARRIER of \
          another entry point's leak, damaging its successors while its own output stays put",
     );
 
@@ -491,7 +491,7 @@ fn mesh_to_volume_enters_and_leaves_gmshs_size_defaults_whatever_the_table_held(
          sibling entry point left in the process-global table: the same call gave \
          {from_defaults} tets from a defaults table and {from_poisoned} from a fully \
          poisoned one. This is the inbound direction of task #6968, closed by \
-         `MeshSizeScope::entered` in kernel_real.rs — which matters most on the \
+         `OptionScope::entered` in kernel_real.rs — which matters most on the \
          resolved_size == 0.0 path, where mesh_to_volume writes no clamp of its own and \
          used to inherit the table wholesale",
     );
@@ -528,7 +528,7 @@ fn mesh_to_volume_enters_and_leaves_gmshs_size_defaults_whatever_the_table_held(
 ///
 /// A green-on-arrival guard that cannot fail is worthless, so the scope was
 /// actually removed and the test re-run. The probed bindings are the
-/// `MeshSizeScope::entered` lines in `refine_volume.rs` (the leaking PRODUCER)
+/// `OptionScope::entered` lines in `refine_volume.rs` (the leaking PRODUCER)
 /// and in `mesh_profile_2d.rs` (the defaults-relying CONSUMER), and the pair
 /// that moves is `refine -> mesh_plane_2d(mesh_size: None)`:
 ///
@@ -560,7 +560,7 @@ fn mesh_to_volume_enters_and_leaves_gmshs_size_defaults_whatever_the_table_held(
 ///
 /// The fourth entry point was added to the sweep later (review of #6968) and
 /// was measured the same way, over the `refine -> attributed` pair and the
-/// `MeshSizeScope::entered` bindings in `refine_volume.rs` and
+/// `OptionScope::entered` bindings in `refine_volume.rs` and
 /// `mesh_boundary.rs`:
 ///
 /// ```text
@@ -652,7 +652,7 @@ fn every_entry_point_measures_the_same_whatever_ran_before_it() {
                  gmshClear(), so this means one of the two entry points left a mesh-size \
                  option behind — or failed to establish its own. Task #6968: every entry \
                  point must both ENTER at gmsh's size defaults and LEAVE them there, via \
-                 `MeshSizeScope` (mesh_size_scope.rs). Check that the scope is still armed \
+                 `OptionScope` (option_scope.rs). Check that the scope is still armed \
                  in {first_name} and in {second_name}",
                 alone[index],
             );

@@ -40,7 +40,7 @@ impl Cost {
         let own = match outcome {
             Outcome::Value(value) => {
                 shared.push(Shared {
-                    allocation: Arc::as_ptr(value).cast::<()>().addr(),
+                    allocation: allocation(value),
                     bytes: value_bytes,
                 });
                 0
@@ -56,6 +56,11 @@ impl Cost {
         }
         Self { shared, own }
     }
+}
+
+/// The address of `value`'s allocation.
+fn allocation(value: &Arc<Erased>) -> usize {
+    Arc::as_ptr(value).cast::<()>().addr()
 }
 
 /// The bytes an outcome takes as the store holds it.
@@ -116,6 +121,12 @@ impl Charge {
     /// What the results charged cost, summed.
     pub fn total(&self) -> u64 {
         self.total
+    }
+
+    /// The bytes charged for `value`'s allocation, as the first stored
+    /// result to hold it stated them; none where no stored result holds it.
+    pub fn value_bytes(&self, value: &Arc<Erased>) -> Option<u64> {
+        self.held.get(&allocation(value)).map(|held| held.bytes)
     }
 
     /// Charges a stored result of `cost`: its own bytes, and each

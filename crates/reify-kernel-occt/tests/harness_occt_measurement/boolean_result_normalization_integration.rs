@@ -7,7 +7,7 @@
 //!
 //!   1. `is_watertight` / `is_closed` return **false** on a genuinely closed
 //!      solid, because both guard on `SOLID | COMPSOLID | SHELL` and a COMPOUND
-//!      is none of those (cpp/occt_wrapper.cpp).
+//!      is none of those (cpp/shape_queries.cpp).
 //!   2. `query_distance` / `min_clearance` miss containment: OCCT's
 //!      `BRepExtrema_DistShapeShape` only runs its inner-solution /
 //!      SolidTreatment test when a top-level operand IS a `TopAbs_SOLID`, so a
@@ -18,13 +18,14 @@
 //!      real ones, and a curated fillet over that selection produces a body with
 //!      a wildly inflated face count.
 //!
-//! The fix is `normalize_boolean_result()` in cpp/occt_wrapper.cpp: unwrap the
+//! The fix is `normalize_boolean_result()` in cpp/boolean_ops.cpp: unwrap the
 //! COMPOUND to the tightest topology-preserving type (one solid → bare SOLID;
 //! many → COMPSOLID; none → untouched), then run
 //! `ShapeUpgrade_UnifySameDomain` to merge same-domain faces and edges. All four
-//! boolean entry points (`boolean_fuse`, `boolean_cut`, `boolean_common`,
-//! `fuse_shape_list`) and the shared `extract_boolean_history` chokepoint route
-//! through it.
+//! boolean entry points (`boolean_fuse_with_history`, `boolean_cut_with_history`
+//! and `boolean_common_with_history`, through the shared
+//! `extract_boolean_history` chokepoint, and `fuse_shape_list`) route through
+//! it.
 //!
 //! # Measured OCCT 7.8 baseline (architect probe, this worktree)
 //!
@@ -70,7 +71,7 @@ use reify_ir::{BRepKind, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
 
 /// Build an axis-aligned cube of side `side`, centred on the origin
-/// (`make_box` centres its output — cpp/occt_wrapper.cpp).
+/// (`make_box` centres its output — cpp/shape_construction.cpp).
 fn cube(kernel: &mut OcctKernel, side: f64) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::Box {

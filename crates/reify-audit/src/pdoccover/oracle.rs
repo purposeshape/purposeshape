@@ -12,13 +12,14 @@
 //!
 //! ### The existence oracle is deliberately asymmetric
 //!
-//! It is much BROADER than the omission census: the union of every `*_NAMES`
+//! It is much BROADER than the omission census (the registries of
+//! `pdoccover::REGISTRY_CENSUS_PATHS`): the union of every `*_NAMES`
 //! registry entry, every identifier-shaped double-quoted string literal under
-//! `crates/reify-compiler/src/**/*.rs` and `crates/reify-stdlib/src/**/*.rs`,
-//! and every `.ri` declaration in the bundled stdlib. Using the omission
-//! census as the oracle would false-flag legitimate builtins wholesale —
-//! `clamp`, `lerp` and `dot` are real and documented, but live in
-//! `math_signatures.rs`, not `builtin_families.rs`.
+//! `crates/reify-compiler/src/**/*.rs`, `crates/reify-stdlib/src/**/*.rs` and
+//! `crates/reify-builtins/src/**/*.rs`, and every `.ri` declaration in the
+//! bundled stdlib. Using the omission census as the oracle would false-flag
+//! legitimate builtins wholesale — `clamp`, `lerp` and `dot` are real and
+//! documented, but live in `math_signatures.rs`, not in a census file.
 //!
 //! The asymmetry is the design: a false NEGATIVE (a fabricated name that
 //! happens to collide with an unrelated string literal) costs one missed
@@ -180,8 +181,10 @@ fn ri_declared_name(code: &str) -> Option<&str> {
 ///
 /// ## Deliberately broader than the omission census
 ///
-/// The census is the PRD-pinned `pdoccover::REGISTRY_CENSUS_PATH` registries; the oracle is every
-/// shred of evidence across the compiler and the stdlib. It HAS to be broader:
+/// The census is the registries of `pdoccover::REGISTRY_CENSUS_PATHS` (the PRD-pinned
+/// `REGISTRY_CENSUS_PATH` and the geometry names file); the oracle is every shred
+/// of evidence across the compiler, the stdlib and the reify-builtins sources.
+/// It HAS to be broader:
 /// `clamp`, `lerp` and `dot` are legitimately documented builtins declared in
 /// `math_signatures.rs`, not in any `*_NAMES` registry, and flagging them as
 /// fabrications would make the gate unusable. The trade is one-way and

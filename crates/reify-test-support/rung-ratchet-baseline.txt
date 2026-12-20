@@ -141,6 +141,7 @@ crates/reify-compiler/tests/harness_mechanics/trajectory_stdlib_compile.rs
 crates/reify-compiler/tests/harness_mechanics/world_sentinel_typing_tests.rs
 crates/reify-compiler/tests/harness_modules_ports/chain_desugar_tests.rs
 crates/reify-compiler/tests/harness_modules_ports/connect_compile_tests.rs
+crates/reify-compiler/tests/harness_modules_ports/connect_param_conformance_tests.rs
 crates/reify-compiler/tests/harness_modules_ports/deprecated_use_tests.rs
 crates/reify-compiler/tests/harness_modules_ports/entity_overload_tests.rs
 crates/reify-compiler/tests/harness_modules_ports/occurrence_compile_tests.rs

@@ -70,7 +70,7 @@ fn prd_relative_bound_covers_only_terminal_task_ids() {
     let live: Vec<String> = covered
         .iter()
         .filter(|id| statuses.is_non_terminal(id))
-        .map(|id| format!("#{id} status={}", statuses.status(id).unwrap_or_default()))
+        .map(|id| format!("#{id} status={}", statuses.status(id).map(|s| s.as_str()).unwrap_or_default()))
         .collect();
     assert!(
         live.is_empty(),

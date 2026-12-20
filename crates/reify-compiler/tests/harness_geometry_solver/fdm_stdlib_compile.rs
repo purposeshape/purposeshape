@@ -20,7 +20,9 @@
 use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
-use reify_test_support::bootstrap_compile_source_with_stdlib;
+use reify_test_support::{
+    bootstrap_compile_source_with_stdlib, get_let_expr_in_template, get_value_cell_in_template,
+};
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -270,15 +272,7 @@ fn fdm_process_defaults_have_expected_si_values_and_provenance_constructors() {
 
     // infill_pattern = InfillPattern.Gyroid → Literal(Value::Enum { .. })
     {
-        let cell = template
-            .value_cells
-            .iter()
-            .find(|vc| vc.id.member == "infill_pattern")
-            .expect("FDMProcess missing 'infill_pattern' cell");
-        let expr = cell
-            .default_expr
-            .as_ref()
-            .expect("FDMProcess.infill_pattern missing default_expr");
+        let expr = get_let_expr_in_template(template, "infill_pattern");
         match &expr.kind {
             CompiledExprKind::Literal(Value::Enum {
                 type_name, variant, ..
@@ -300,15 +294,7 @@ fn fdm_process_defaults_have_expected_si_values_and_provenance_constructors() {
 
     // material = ABS_Plastic() → StructureInstanceCtor { type_name: "ABS_Plastic" }
     {
-        let cell = template
-            .value_cells
-            .iter()
-            .find(|vc| vc.id.member == "material")
-            .expect("FDMProcess missing 'material' cell");
-        let expr = cell
-            .default_expr
-            .as_ref()
-            .expect("FDMProcess.material missing default_expr");
+        let expr = get_let_expr_in_template(template, "material");
         match &expr.kind {
             CompiledExprKind::StructureInstanceCtor { type_name, .. } => {
                 assert_eq!(
@@ -328,20 +314,13 @@ fn fdm_process_defaults_have_expected_si_values_and_provenance_constructors() {
 
     // build_direction = dir(0, 0, 1) → FunctionCall { function.name: "dir" }
     {
-        let cell = template
-            .value_cells
-            .iter()
-            .find(|vc| vc.id.member == "build_direction")
-            .expect("FDMProcess missing 'build_direction' cell");
+        let cell = get_value_cell_in_template(template, "build_direction");
         assert_eq!(
             cell.cell_type,
             Type::Direction,
             "FDMProcess.build_direction should be a Direction"
         );
-        let expr = cell
-            .default_expr
-            .as_ref()
-            .expect("FDMProcess.build_direction missing default_expr");
+        let expr = get_let_expr_in_template(template, "build_direction");
         match &expr.kind {
             CompiledExprKind::FunctionCall { function, args } => {
                 assert_eq!(
@@ -377,11 +356,7 @@ fn fdm_process_defaults_have_expected_si_values_and_provenance_constructors() {
         "material_provenance",
     ];
     for prov_name in provenance_fields {
-        let cell = template
-            .value_cells
-            .iter()
-            .find(|vc| vc.id.member == *prov_name)
-            .unwrap_or_else(|| panic!("FDMProcess missing '{}' cell", prov_name));
+        let cell = get_value_cell_in_template(template, prov_name);
         // Cell type must be MaterialPropertyProvenance
         assert_eq!(
             cell.cell_type,
@@ -474,15 +449,7 @@ fn assert_scalar_default(
     expected_dim: DimensionVector,
     expected_si: f64,
 ) {
-    let cell = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("FDMProcess missing param '{}'", member));
-    let expr = cell
-        .default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("FDMProcess.{} missing default_expr", member));
+    let expr = get_let_expr_in_template(template, member);
 
     let actual_dim = match &expr.result_type {
         Type::Scalar { dimension } => *dimension,
@@ -512,15 +479,7 @@ fn assert_scalar_default(
 /// Assert that the named param cell on `template` carries a Real default
 /// with the expected value (1e-9 absolute tolerance for dimensionless).
 fn assert_real_default(template: &TopologyTemplate, member: &str, expected: f64) {
-    let cell = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("FDMProcess missing param '{}'", member));
-    let expr = cell
-        .default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("FDMProcess.{} missing default_expr", member));
+    let expr = get_let_expr_in_template(template, member);
 
     assert_eq!(
         expr.result_type,
@@ -545,15 +504,7 @@ fn assert_real_default(template: &TopologyTemplate, member: &str, expected: f64)
 /// Assert that the named param cell on `template` carries an Int default
 /// with the expected integer value.
 fn assert_int_default(template: &TopologyTemplate, member: &str, expected: i64) {
-    let cell = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("FDMProcess missing param '{}'", member));
-    let expr = cell
-        .default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("FDMProcess.{} missing default_expr", member));
+    let expr = get_let_expr_in_template(template, member);
 
     assert_eq!(
         expr.result_type,

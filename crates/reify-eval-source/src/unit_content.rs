@@ -40,6 +40,32 @@ impl UnitContent {
     pub fn hash(self) -> ContentHash {
         self.0
     }
+
+    /// The content of a unit the second output builds from pieces of other
+    /// units (`crate::assembled_unit`, leaf ε₁ #11838), derived from them:
+    /// `tag` says what it is built as, each piece is the content of the
+    /// unit it stands in, whose units those are and its place there, and
+    /// `structure` says how the pieces combine (signs, factor roles, a
+    /// measure's shape). Equal pieces combined the same way mean the same,
+    /// so equal content still means equal meaning; the same subexpression
+    /// reached through a `let` is a different piece, which costs only
+    /// sharing between two roots.
+    pub(crate) fn assembled<'p>(
+        tag: u64,
+        pieces: impl IntoIterator<Item = (UnitContent, u64, &'p [usize])>,
+        structure: &[u64],
+    ) -> Self {
+        let mut parts = vec![ContentHash::of_u64(tag)];
+        for (content, units, place) in pieces {
+            parts.push(content.0);
+            parts.push(ContentHash::of_u64(units));
+            parts.push(ContentHash::of_u64(place.len() as u64));
+            parts.extend(place.iter().map(|&index| ContentHash::of_u64(index as u64)));
+        }
+        parts.push(ContentHash::of_u64(structure.len() as u64));
+        parts.extend(structure.iter().map(|&word| ContentHash::of_u64(word)));
+        UnitContent(ContentHash::combine_all(parts))
+    }
 }
 
 /// What the walk of a unit's tree and of the functions it reaches finds.

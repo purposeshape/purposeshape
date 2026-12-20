@@ -27,9 +27,9 @@
 //!    [`jcodemunch_client::RealJCodemunchOps`], backed by a live jcodemunch
 //!    MCP server; tests use [`MockJCodemunchOps`] (gated behind
 //!    `feature = "test-support"`) with HashMap-backed canned answers keyed on
-//!    `(since_sha, until_sha)` for changed-symbol queries and `(file, name)`
-//!    for reference queries, enabling per-commit and declaration-site
-//!    disambiguation. Per `f-infra-design.md` §5 P1.
+//!    `(since_sha, until_sha)` for changed-symbol queries and on the symbol's
+//!    name for reference queries, as jcodemunch's own lookup is keyed. Per
+//!    `f-infra-design.md` §5 P1.
 
 pub mod kind;
 pub mod p5_phantom_done;
@@ -50,6 +50,12 @@ pub mod plinecite;
 pub mod plinecite_baseline;
 pub mod poldcore;
 pub mod pattern_flag;
+/// A task's status, parsed once at load, and the classifications the
+/// detectors read from it.
+pub mod task_status;
+/// Crate-internal: the one truncation rule for a list named in a one-line
+/// diagnostic or finding detail.
+pub(crate) mod capped_list;
 /// The run's status-source handle and the scaffolding the status lanes share.
 pub mod task_rows;
 /// The source-shape recognisers (cfg gates, test regions, G-allow markers,
@@ -74,6 +80,9 @@ pub mod mcp_wire;
 /// Crate-internal: the one rule for what counts as a completed MCP
 /// `initialize`, shared by both MCP clients.
 pub(crate) mod mcp_handshake;
+/// The MCP streamable-HTTP session both MCP clients wrap. Public only for
+/// [`mcp_session::McpError`], the transport error both clients report.
+pub mod mcp_session;
 pub mod fused_memory_client;
 pub mod jcodemunch_client;
 pub mod jcodemunch_index;

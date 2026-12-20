@@ -8,8 +8,7 @@ use reify_ir::ExportFormat;
 
 use crate::args::split_cfg_args_or_usage;
 use crate::artifact_triangles::{stl_triangle_count, threemf_triangle_count};
-use crate::check_verdict::{ConstraintOutcome, build_is_success, has_error_diagnostic};
-use crate::constraint_report::report_eval_output;
+use crate::constraint_report::{finish_build, report_eval_output};
 use crate::help::BUILD_USAGE;
 use crate::module_capabilities::module_has_isosurface;
 use crate::{configured_check_build_engine, parse_and_prepare_program};
@@ -128,17 +127,9 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         reify_eval::Engine::with_registered_kernel(posture, Box::new(checker))
     });
     let evaluated = engine.load(program);
-    // Lazily acquire the OpenVDB kernel when the module contains an
-    // `isosurface(...)` realization op (task δ/5002). Without OpenVDB
-    // registered, the operand's Mesh→Voxel voxelize stage and the terminal
-    // Voxel→Mesh marching-cubes stage (task γ/5001) have no kernel to
-    // dispatch to, so the build degrades to an Error diagnostic and exits
-    // non-zero. Mirrors cmd_check's `module_has_thickness_dfm_rule` →
-    // `ensure_openvdb_kernel()` gate: a static pre-eval detector keeps every
-    // non-isosurface build byte-identical and preserves the single-pick
-    // OCCT alloc-cost posture (engine_admin.rs). A registry that lacks
-    // "openvdb" (the kernel is not linked into this binary) → returns false →
-    // no-op (an isosurface build would still degrade in that configuration).
+    // Lazily acquire OpenVDB for an `isosurface(...)` op (task δ/5002), whose voxelize and
+    // marching-cubes stages need it; every other build stays byte-identical (as cmd_check's
+    // thickness-DFM gate). A registry without "openvdb" makes this a no-op.
     if module_has_isosurface(&evaluated) {
         engine.ensure_openvdb_kernel();
     }
@@ -150,84 +141,16 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         //       product bodies, and the bytes are written verbatim to the `-o`
         //       target. =====
         Some((path, format)) => {
-            // Export refusal (task η, PRD
-            // `docs/prds/v0_6/precision-nominal-representation-guarantee.md`
-            // §1.1 / C-SURFACE (2)): a design declaring a `RepresentationWithin`
-            // bound this path cannot demonstrate it honours must REFUSE to write
-            // the artifact rather than write it and report success.
-            //
-            // WHY THE GATE PRECEDES THE WRITE RATHER THAN RIDING THE DIAGNOSTIC
-            // STREAM: `std::fs::write(path, &data)` below runs BEFORE
-            // `has_error_diagnostic` is evaluated, so an Error diagnostic ALONE
-            // cannot withhold the file — it would exit non-zero having already
-            // created (or truncated) the `-o` target. Returning here is what
-            // makes the refusal gate the WRITE itself. (Mode B needs no such
-            // care: the engine withholds the file by emitting an empty-bytes
-            // artifact, which the writer below skips.)
-            //
-            // Refusing BEFORE `engine.build()` also skips realization and OCCT
-            // tessellation entirely, honouring PRD §6's gate-cost rule: η's
-            // refusal is a static module-shape decision taken before any
-            // measurement. The same helper backs the engine-side Mode-B refusal,
-            // so the two surfaces cannot disagree about what counts as bounded.
-            //
-            // Follow-on task θ narrows this refusal to genuinely UNACHIEVABLE
-            // bounds once the export path gains a real measurement (hard-dep on
-            // task 6085); until then it fires for any declared bound.
-            //
-            // KNOWN REPORTING ASYMMETRY WITH MODE B — deliberate, not an
-            // oversight. Returning here means a refused `-o` build prints the
-            // refusal and NOTHING ELSE: no constraint results, no
-            // "No constraints violated (N indeterminate)." summary. Mode B
-            // below prints both, because it MUST realize anyway (it needs the
-            // elaborated `StructureInstance`s to enumerate `: Output`
-            // occurrences at all) and gets the constraint results for free from
-            // the same `build_outputs_with_result` call. Mode A has no such
-            // obligation: `-o` names its destination outright, so realization
-            // buys nothing the refusal needs.
-            //
-            // The two surfaces are unified on WHAT IS REFUSED and on the
-            // diagnostic itself — one shared
-            // `unenforced_representation_bound_diagnostic`, one E_* token, one
-            // typed code, one exit gate — and that is the property η contracts
-            // for (C-SURFACE (2)). They are NOT unified on the surrounding
-            // report, and buying that symmetry costs a full realization plus
-            // OCCT tessellation (5-20 s on the PRD §2.2 measurements) on a build
-            // that is about to write nothing, which is exactly what PRD §6's
-            // gate-cost rule forbids. A user who wants the constraint state runs
-            // `reify check` — which the refusal message itself tells them to do.
+            // Export refusal (docs/prds/v0_6/precision-nominal-representation-guarantee.md §1.1 /
+            // C-SURFACE (2)) gates the WRITE: it returns before `std::fs::write`, which an Error
+            // diagnostic alone cannot stop, and before `engine.build()`, skipping realization.
             if let Some(diag) =
                 reify_eval::tolerance_combine::unenforced_representation_bound_diagnostic(
                     &evaluated,
                 )
             {
-                // Report through the EXISTING report_eval_output path rather
-                // than a bespoke stderr write, so the refusal lands in the same
-                // order as every other diagnostic (PRD INV-SF-2: "η rides
-                // `cmd_build`'s existing gate rather than adding a per-code
-                // bolt-on").
-                //
-                // THE EXIT CODE IS UNCONDITIONAL, AND THAT IS THE POINT: reaching
-                // this arm means the artifact is BEING REFUSED and the write below
-                // is being skipped outright, so write-suppression and exit code
-                // must not be able to decouple. Deriving it from
-                // `build_is_success(&outcome, has_error_diagnostic)` instead would
-                // couple them to the builder's severity — a contract pinned only
-                // by a unit test in another crate. Were
-                // `unenforced_representation_bound_diagnostic` ever to return a
-                // Warning/Info, `cmd_build` would write NO file at the `-o`
-                // target, print nothing on stdout (`report_constraint_results(&[])`
-                // writes nothing) and exit 0: a silent no-op export, the worst
-                // failure mode a build command has. This is behaviour-preserving
-                // today — the builder returns `Severity::Error` and
-                // `constraint_results` is empty, so `build_is_success` is already
-                // `false` here — and it stays correct if that ever changes.
-                //
-                // The `debug_assert` is the loud half of the same guard: a
-                // severity regression fails the test suite at this line instead of
-                // silently degrading the report (a non-Error diagnostic would print
-                // as a warning while the build still exits non-zero — accurate exit
-                // code, misleading message).
+                // Reported via report_eval_output like every other diagnostic (INV-SF-2).
+                // The exit is unconditional, so write-suppression and exit code cannot decouple.
                 debug_assert_eq!(
                     diag.severity,
                     Severity::Error,
@@ -253,26 +176,8 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                 &mut std::io::stderr(),
             );
 
-            // Under --verbose, print per-realization kernel provenance to stdout.
             if verbose {
-                let provenance = engine.realization_kernel_provenance();
-                for entry in &provenance {
-                    println!(
-                        "  {}: kernel: {}, repr: {:?}",
-                        entry.realization,
-                        entry.kernel.as_registry_name(),
-                        entry.repr,
-                    );
-                }
-                // Task 4744 β (step-22): mesh-morph activity for this build
-                // (morphed / remeshed / ineligible — the morph_stats counters,
-                // also exposed via the mesh_morph_stats debug RPC).
-                println!(
-                    "  {}",
-                    reify_mesh_morph::diagnostics::format_summary(
-                        &reify_mesh_morph::diagnostics::snapshot()
-                    )
-                );
+                print_verbose_provenance(&engine);
             }
 
             match result.geometry_output {
@@ -282,20 +187,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                     println!("Wrote {} ({} bytes)", path, data.len());
-                    // Task δ/5002: print the exported triangle count for the
-                    // mesh formats a kernel writes (Stl/ThreeMF). STEP is not a
-                    // mesh format, and no kernel writes OBJ yet, so neither has
-                    // a count to print. Both counts read `data` — the bytes actually
-                    // written to `path` — rather than re-deriving it by
-                    // tessellating again, so the printed count can never
-                    // disagree with the file on disk; see
-                    // `stl_triangle_count` / `threemf_triangle_count` for the
-                    // per-format byte layout and `triangle_count_tests` for
-                    // coverage.
-                    //
-                    // Mode-A (`-o`) only: Mode-B's declarative `: Output`
-                    // loop below prints no per-artifact count — see the note
-                    // there for the scope rationale.
+                    // Mode A only (task δ/5002): counted from the bytes written, matching the file.
                     match format {
                         ExportFormat::Stl => println!("Triangles: {}", stl_triangle_count(&data)),
                         ExportFormat::ThreeMF => {
@@ -303,24 +195,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                         }
                         ExportFormat::Step | ExportFormat::Obj => {}
                     }
-                    // Emit the per-outcome status message (unchanged from
-                    // pre-4458), then decide exit via build_is_success — which
-                    // also gates on Severity::Error diagnostics, matching
-                    // cmd_eval's Error gate (task 4458 fix (c)).
-                    match &outcome {
-                        ConstraintOutcome::AllSatisfied => {}
-                        ConstraintOutcome::SomeIndeterminate(n) => {
-                            println!("No constraints violated ({n} indeterminate).");
-                        }
-                        ConstraintOutcome::SomeViolated => {
-                            println!("Some constraints violated.");
-                        }
-                    }
-                    if build_is_success(&outcome, has_error_diagnostic(&result.diagnostics)) {
-                        ExitCode::SUCCESS
-                    } else {
-                        ExitCode::FAILURE
-                    }
+                    finish_build(&outcome, &result.diagnostics, &mut std::io::stdout())
                 }
                 None => {
                     eprintln!("No geometry output produced");
@@ -345,14 +220,8 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| std::path::Path::new("."));
 
-            // Realize the module ONCE: build_outputs_with_result runs a single
-            // realization (Phase-B product serialization DISABLED) and returns
-            // both the per-occurrence artifacts AND that realization's constraint
-            // results + diagnostics. This replaces the earlier
-            // `engine.build()` + `engine.build_outputs()` pair, which realized,
-            // constraint-checked, and serialized the discarded Phase-B STEP output
-            // twice. Kernel provenance is read from engine state below, populated
-            // by this single realization.
+            // One realization yields the artifacts plus its constraint results and diagnostics;
+            // the verbose provenance below reads the engine state it populated.
             let outputs =
                 engine.build_outputs_with_result(&evaluated, design_dir, out_dir_override);
             let artifacts = &outputs.artifacts;
@@ -372,43 +241,15 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                 &mut std::io::stderr(),
             );
 
-            // Under --verbose, print per-realization kernel provenance to stdout.
-            // Preserved for a no-`-o` build even when ZERO Output occurrences are
-            // declared, so `build bracket.ri --verbose` still reports
-            // 'kernel: occt' and exits 0 (cli_build_verbose regression guard).
+            // Printed even with ZERO Output occurrences (cli_build_verbose regression guard).
             if verbose {
-                let provenance = engine.realization_kernel_provenance();
-                for entry in &provenance {
-                    println!(
-                        "  {}: kernel: {}, repr: {:?}",
-                        entry.realization,
-                        entry.kernel.as_registry_name(),
-                        entry.repr,
-                    );
-                }
-                // Task 4744 β (step-22): mesh-morph activity for this build
-                // (morphed / remeshed / ineligible — the morph_stats counters,
-                // also exposed via the mesh_morph_stats debug RPC).
-                println!(
-                    "  {}",
-                    reify_mesh_morph::diagnostics::format_summary(
-                        &reify_mesh_morph::diagnostics::snapshot()
-                    )
-                );
+                print_verbose_provenance(&engine);
             }
 
             // Write one file per artifact. Gate on non-empty bytes (NEVER on
             // format): a DisplayOutput-deferred or failed-occurrence artifact
             // carries empty bytes and must write no file.
-            //
-            // Unlike Mode-A above, this declarative per-artifact loop does
-            // NOT print a `Triangles: N` count — task δ/5002's PRD scope is
-            // the imperative `-o` CLI path only (proven by
-            // `cli_build_voxel_to_mesh.rs`); see the Mode-A `-o` arm's
-            // comment above for the full scope rationale. Each `artifact`
-            // here does carry `format` + `bytes`, so `stl_triangle_count` /
-            // `threemf_triangle_count` are reusable directly, keyed on
-            // `artifact.format`, if Mode-B observability is ever wanted.
+            // No `Triangles: N` count here: task δ/5002 scoped it to the `-o` path.
             let mut files_written = 0usize;
             for artifact in artifacts {
                 if artifact.bytes.is_empty() {
@@ -433,13 +274,8 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                 files_written += 1;
             }
 
-            // Explain a silent zero-file success: without this, a bare
-            // `reify build f.ri` whose design declares no `: Output` occurrence
-            // (or only deferred/failed ones) exits SUCCESS having printed nothing
-            // about output — a likely "I forgot -o / forgot to declare an Output"
-            // confusion. Print one informational line so the no-write outcome is
-            // never unexplained. (Per-occurrence deferral/failure diagnostics were
-            // already surfaced above via report_eval_output.)
+            // Explain a zero-file success, so a forgotten `-o` or `: Output` never passes
+            // silently (per-occurrence diagnostics were already reported above).
             if files_written == 0 {
                 if artifacts.is_empty() {
                     println!(
@@ -457,24 +293,27 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                 }
             }
 
-            // Same status message + exit gate as the imperative path: 0 file
-            // artifacts + no Error diagnostic + no violated constraint => SUCCESS.
-            match &outcome {
-                ConstraintOutcome::AllSatisfied => {}
-                ConstraintOutcome::SomeIndeterminate(n) => {
-                    println!("No constraints violated ({n} indeterminate).");
-                }
-                ConstraintOutcome::SomeViolated => {
-                    println!("Some constraints violated.");
-                }
-            }
-            if build_is_success(&outcome, has_error_diagnostic(&all_diagnostics)) {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
+            finish_build(&outcome, &all_diagnostics, &mut std::io::stdout())
         }
     }
+}
+
+/// `--verbose`: per-realization kernel provenance, then this build's
+/// mesh-morph activity (task 4744 β: the morph_stats counters, also exposed via
+/// the mesh_morph_stats debug RPC), to stdout.
+fn print_verbose_provenance(engine: &reify_eval::Engine) {
+    for entry in &engine.realization_kernel_provenance() {
+        println!(
+            "  {}: kernel: {}, repr: {:?}",
+            entry.realization,
+            entry.kernel.as_registry_name(),
+            entry.repr,
+        );
+    }
+    println!(
+        "  {}",
+        reify_mesh_morph::diagnostics::format_summary(&reify_mesh_morph::diagnostics::snapshot())
+    );
 }
 
 /// The export format an `-o` path's suffix spells, case-insensitively, or a

@@ -16,9 +16,7 @@ import std.trajectory
 // requires it to compile with ZERO Error-severity diagnostics.
 //
 // ── single-line source note ─────────────────────────────────────────────────
-// The Reify string-literal lexer stores text verbatim — it does NOT process
-// `\n` escapes (crates/reify-syntax/src/ts_parser.rs::lower_string_literal).
-// A single G1 move is therefore used as the source: it lowers to exactly one
+// A single G1 move is used as the source: it lowers to exactly one
 // motion segment, so `imported` is a non-empty `List<GcodeMotionSegment>`.
 // Multi-segment lowering (M-code splits, G92 rebase, Klipper INPUT_SHAPER →
 // ShaperConflict) is exercised at the Rust eval layer instead — see the unit tests in
