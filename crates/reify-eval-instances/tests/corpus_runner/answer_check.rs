@@ -17,6 +17,14 @@
 //! class; a summary row by a summary whose three counts, summed over its
 //! groups, are the row's.
 //!
+//! A decision row is met by the decision the host answers at its
+//! unknown's decision node (leaf ε₂, #11840): by a decision whose word is
+//! one of the row's, any reason whatever it carries; a decided value must
+//! also meet the row's value part, where it pins one: `value` as a value
+//! row, `one_of` by any, `range` within its bounds, `near` within its
+//! distance. What a decision carries (leaf η) and the reasons a written
+//! objective leaves (leaf ζ) are still those leaves' to compare.
+//!
 //! A form of docs/prds/solve-on-the-core.md is a mismatch naming the leaf
 //! that compares it (section 12.1 rule 9) until that leaf writes the
 //! comparison: the leaf that builds an answer compares it. Each such form
@@ -29,15 +37,18 @@
 //! (leaf γ₁, #11836), `gap` and `affected_by` rows in `gap_check` (leaf
 //! γ₂, #11837), and `measure` rows in `measure_check` (leaf ε₁, #11838).
 
-use reify_core::{InstancePath, PathStep};
+use reify_core::{DimensionVector, InstancePath, PathStep};
 use reify_eval_instances::{
-    AnswerFailure, Class, GroupAnswer, HostAnswer, InstanceFailure, SolveFailure, Totals,
-    VerdictAnswer,
+    AnswerFailure, Class, DecisionAnswer, GroupAnswer, HostAnswer, InstanceFailure, ReasonAnswer,
+    SolveFailure, Totals, VerdictAnswer,
 };
+use reify_ir::Value;
 
+use crate::decision_form::{Bound, Decision, DecisionWord, Near, ValuePart};
 use crate::expectation::{Failure, FailureCode, Form, Presence, UndeterminedClass, Verdict};
+use crate::expected_value::ExpectedValue;
 use crate::needs::{Need, Owner};
-use crate::value_match::value_mismatch;
+use crate::value_match::{in_si, value_mismatch};
 
 /// How `answer` misses `form`, as text; none where it meets it. An `open`
 /// row is never missed: its answer is not pinned.
@@ -96,7 +107,10 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
         Form::Decision(decision) if !decision.objective_reasons().is_empty() => {
             return not_yet(Need::Objective.owner());
         }
-        Form::Decision(_) => return not_yet(Need::Reference.owner()),
+        Form::Decision(decision) => match answer {
+            HostAnswer::Decision(answered) => return decision_mismatch(decision, answered),
+            _ => false,
+        },
         Form::Counts(_) | Form::Ties(_) => {
             return Some(format!(
                 "a {form:?} row is not one answer's to meet: relation_check compares it against \
@@ -133,6 +147,144 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
         Form::Identity { .. } => return not_yet(Need::PathArgument.owner()),
     };
     (!met).then(|| format!("expected {form:?}, answered {answer:?}"))
+}
+
+/// How the decision `answered` misses the row `row`, as text; none where
+/// its word is one of the row's and, decided, its value meets the row's
+/// value part where it pins one.
+fn decision_mismatch(row: &Decision, answered: &DecisionAnswer) -> Option<String> {
+    let word = word_of(answered);
+    if !row.words.contains(&word) {
+        let words: Vec<String> = row.words.iter().map(ToString::to_string).collect();
+        return Some(format!(
+            "expected a decision {}, answered {answered:?}",
+            words.join(" or ")
+        ));
+    }
+    let (DecisionAnswer::Decided { value, .. }, Some(part)) = (answered, &row.value) else {
+        return None;
+    };
+    value_part_mismatch(part, value).map(|why| format!("decided {value:?}: {why}"))
+}
+
+/// The word that names `answered`.
+fn word_of(answered: &DecisionAnswer) -> DecisionWord {
+    match answered {
+        DecisionAnswer::Decided { .. } => DecisionWord::Decided,
+        DecisionAnswer::NotDecided(reason) => match reason {
+            ReasonAnswer::NoValueFits { .. } => DecisionWord::NoValueFits,
+            ReasonAnswer::NotUnique { .. } => DecisionWord::NotUnique,
+            ReasonAnswer::NoneFound { .. } => DecisionWord::NoneFound,
+            ReasonAnswer::PresenceUndetermined { .. } => DecisionWord::PresenceUndetermined,
+        },
+    }
+}
+
+/// How the decided `value` misses `part`, as text; none where it meets it.
+fn value_part_mismatch(part: &ValuePart, value: &Value) -> Option<String> {
+    match part {
+        ValuePart::Value(expected) => value_mismatch(expected, value),
+        ValuePart::OneOf(expected) => expected
+            .iter()
+            .all(|one| value_mismatch(one, value).is_some())
+            .then(|| format!("expected one of {expected:?}")),
+        ValuePart::Range(range) => [(&range.lower, Side::Lower), (&range.upper, Side::Upper)]
+            .into_iter()
+            .filter_map(|(bound, side)| bound.as_ref().map(|bound| (bound, side)))
+            .find_map(|(bound, side)| bound_missed(bound, side, value)),
+        ValuePart::Near(near) => near_missed(near, value),
+    }
+}
+
+/// Which side of a range a bound is on.
+#[derive(Clone, Copy)]
+enum Side {
+    Lower,
+    Upper,
+}
+
+/// How `value` falls outside `bound` on `side`; none where it is inside.
+/// A value equal to the bound, as a value row compares, is inside an
+/// inclusive bound and outside a strict one.
+fn bound_missed(bound: &Bound, side: Side, value: &Value) -> Option<String> {
+    let (limit, got) = match same_dimension(&bound.value, value) {
+        Ok(both) => both,
+        Err(why) => return Some(why),
+    };
+    let equal = value_mismatch(&bound.value, value).is_none();
+    let beyond = match side {
+        Side::Lower => got > limit,
+        Side::Upper => got < limit,
+    };
+    let inside = if bound.inclusive {
+        beyond || equal
+    } else {
+        beyond && !equal
+    };
+    let (word, strict) = match side {
+        Side::Lower => ("lower", "above"),
+        Side::Upper => ("upper", "below"),
+    };
+    (!inside).then(|| {
+        let how = if bound.inclusive { "at or " } else { "" };
+        format!(
+            "outside the {word} bound: expected {how}{strict} {:?}",
+            bound.value
+        )
+    })
+}
+
+/// How `value` is farther from `near`'s value than its distance; none
+/// where it is within it.
+fn near_missed(near: &Near, value: &Value) -> Option<String> {
+    let (centre, got) = match same_dimension(&near.value, value) {
+        Ok(both) => both,
+        Err(why) => return Some(why),
+    };
+    let (within, _) = match same_dimension(&near.within, value) {
+        Ok(both) => both,
+        Err(why) => return Some(format!("its distance: {why}")),
+    };
+    let met = (got - centre).abs() <= within || value_mismatch(&near.value, value).is_none();
+    (!met).then(|| format!("not within {:?} of {:?}", near.within, near.value))
+}
+
+/// The SI magnitudes of `expected` and `value`, where both are numbers of
+/// one dimension; else why not.
+fn same_dimension(expected: &ExpectedValue, value: &Value) -> Result<(f64, f64), String> {
+    let (limit, dimension) = match expected {
+        ExpectedValue::Number {
+            magnitude,
+            unit: None,
+        } => (*magnitude, DimensionVector::DIMENSIONLESS),
+        ExpectedValue::Number {
+            magnitude,
+            unit: Some(unit),
+        } => match in_si(unit) {
+            Some((factor, dimension)) => (magnitude * factor, dimension),
+            None => {
+                return Err(format!(
+                    "the unit `{unit}` is not in the built-in unit table"
+                ));
+            }
+        },
+        other => return Err(format!("{other:?} bounds no number")),
+    };
+    let (got, got_dimension) = match value {
+        Value::Scalar {
+            si_value,
+            dimension,
+        } => (*si_value, *dimension),
+        Value::Int(got) => (*got as f64, DimensionVector::DIMENSIONLESS),
+        Value::Real(got) => (*got, DimensionVector::DIMENSIONLESS),
+        _ => return Err("the decided value is not a number".to_owned()),
+    };
+    if got_dimension != dimension {
+        return Err(format!(
+            "the dimension differs: expected {dimension}, answered {got_dimension}"
+        ));
+    }
+    Ok((limit, got))
 }
 
 /// The mismatch of a row whose form `leaf` compares, until it writes the
@@ -449,7 +601,11 @@ mod tests {
         ] {
             let row = decision(&format!(r#"{{ word = "decided", {part} }}"#));
             for value in inside {
-                assert_eq!(mismatch(&row, &decided(value.clone())), None, "{part}: {value:?}");
+                assert_eq!(
+                    mismatch(&row, &decided(value.clone())),
+                    None,
+                    "{part}: {value:?}"
+                );
             }
             for value in outside {
                 assert!(

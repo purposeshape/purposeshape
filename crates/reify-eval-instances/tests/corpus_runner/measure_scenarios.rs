@@ -42,7 +42,7 @@ use crate::corpus_tree::LoadedEntry;
 use crate::declared_roots::declared_roots;
 use crate::evaluate_step::{path_rows, settings};
 use crate::scenario_corpus::scenario_corpus;
-use crate::solving::{Solver, entry_candidates, load};
+use crate::solving::{Solver, entry_candidates, load_given};
 
 /// How deep a chain of single subs, or of `let`s looked through, is
 /// followed: deeper than any corpus entry writes.
@@ -112,7 +112,7 @@ fn entry_met(entry: &LoadedEntry, met: &mut Met) {
         roots = default_roots(&definitions);
     }
     let (mut host, kinds) = Solver::TestSolver.host_and_kinds();
-    let loaded = load(
+    let loaded = load_given(
         &mut host,
         &definitions,
         &kinds,

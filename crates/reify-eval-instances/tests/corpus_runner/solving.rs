@@ -2,10 +2,11 @@
 //! core's debug mode, its table of member kinds naming that solver at
 //! `solves` ([`Solver`]). An entry that needs a word of
 //! docs/prds/solve-on-the-core.md loads on the solve crate's kinds (that
-//! PRD's 12.5, since leaf δ, #11839), which take no candidates until leaf
-//! ε₂ (#11840) gives them to the reference, so an entry giving any is a
-//! problem. Every other entry loads on the test solver of decision D8,
-//! with the entry's `[candidates]` for the solver to try, or none.
+//! PRD's 12.5, since leaf δ, #11839), whose reference tries the entry's
+//! `[candidates]` (leaf ε₂, #11840), a snapshot input
+//! (`ReferenceCandidates`). Every other entry loads on the test solver of
+//! decision D8, with the same lists for the solver to try, or none
+//! ([`Candidates`]).
 //!
 //! A candidate is written in the catalogue's notation and tried as the
 //! evaluator's value: a number with a unit as its SI scalar, through the
@@ -15,7 +16,10 @@
 //! problem.
 
 use reify_core::DefinitionName;
-use reify_eval_instances::{Host, Loaded, MemberKinds, Registration, Settings, TestCandidates};
+use reify_eval_instances::{
+    Host, Loaded, MemberKinds, Registration, Settings, SnapshotInputs, TestCandidates,
+};
+use reify_eval_solve::ReferenceCandidates;
 use reify_eval_source::DefinitionList;
 use reify_ir::Value;
 
@@ -81,19 +85,15 @@ impl Solver {
             Solver::SolveCrate => reify_eval_solve::kind_ids::SOLVE.0,
         }
     }
+}
 
-    /// Why the solver cannot be given `candidates`; none where it can.
-    pub fn candidates_refused(self, candidates: Option<&TestCandidates>) -> Option<String> {
-        match (self, candidates) {
-            (Solver::SolveCrate, Some(_)) => Some(
-                "gives candidates, but it needs a word of solve-on-the-core and so loads on the \
-                 solve crate's kinds, which take none until leaf ε₂ (#11840) gives them to the \
-                 reference"
-                    .to_owned(),
-            ),
-            _ => None,
-        }
-    }
+/// The candidates an entry gives its solver, from its `[candidates]`
+/// lists: the test solver's own, or the reference's (leaf ε₂, #11840),
+/// the same lists kept by unknown step.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Candidates {
+    Test(TestCandidates),
+    Reference(ReferenceCandidates),
 }
 
 /// The program of `definitions` loaded on `host`, with `candidates` for
@@ -114,13 +114,46 @@ pub fn load(
     }
 }
 
-/// The candidates `entry` gives the test solver, none where it gives
-/// none; or the problem, naming the entry, that keeps them from being
-/// tried, `solver` refusing any included.
+/// As [`load`], with the candidates `given` for the solver that takes
+/// them: the test solver's through its own load, the reference's as a
+/// snapshot input.
+pub fn load_given(
+    host: &mut Host,
+    definitions: &DefinitionList,
+    member_kinds: &MemberKinds,
+    roots: &[DefinitionName],
+    settings: &Settings,
+    given: Option<&Candidates>,
+) -> Loaded {
+    match given {
+        None => load(host, definitions, member_kinds, roots, settings, None),
+        Some(Candidates::Test(candidates)) => load(
+            host,
+            definitions,
+            member_kinds,
+            roots,
+            settings,
+            Some(candidates),
+        ),
+        Some(Candidates::Reference(candidates)) => {
+            let (key, input) = candidates.input();
+            host.load_with_inputs(
+                definitions,
+                member_kinds,
+                roots,
+                settings,
+                &SnapshotInputs::new().with(key, input),
+            )
+        }
+    }
+}
+
+/// The candidates `entry` gives `solver`, none where it gives none; or the
+/// problem, naming the entry, that keeps them from being tried.
 pub fn entry_candidates(
     entry: &LoadedEntry,
     solver: Solver,
-) -> Result<Option<TestCandidates>, Problem> {
+) -> Result<Option<Candidates>, Problem> {
     let Some(given) = &entry.record.candidates else {
         return Ok(None);
     };
@@ -140,16 +173,17 @@ pub fn entry_candidates(
             Ok((list.path.clone(), values))
         })
         .collect::<Result<Vec<_>, Problem>>()?;
-    let candidates = TestCandidates::new(lists).map_err(|refusal| {
-        Problem::new(
-            &entry.id,
-            format!("the test solver refuses the candidates: {refusal:?}"),
-        )
-    })?;
-    match solver.candidates_refused(Some(&candidates)) {
-        Some(why) => Err(Problem::new(&entry.id, why)),
-        None => Ok(Some(candidates)),
-    }
+    let candidates = match solver {
+        Solver::TestSolver => TestCandidates::new(lists)
+            .map(Candidates::Test)
+            .map_err(|refusal| format!("the test solver refuses the candidates: {refusal:?}")),
+        Solver::SolveCrate => ReferenceCandidates::new(lists)
+            .map(Candidates::Reference)
+            .map_err(|refused| format!("the reference refuses the candidates: {refused:?}")),
+    };
+    candidates
+        .map(Some)
+        .map_err(|why| Problem::new(&entry.id, why))
 }
 
 /// The value the test solver tries for `candidate`, or why it cannot be
@@ -240,17 +274,21 @@ values = ["3 mm", "4 mm"]
 
 [[candidates.unknown]]
 path = "Asm.n"
-values = ["2"]
+values = ["2", "5"]
+
+[[expect]]
+path = "Asm.x"
+decision = { word = "decided" }
 "#,
             "structure def Asm { let x : Length = auto   let n : Int = auto }\n",
         );
-        let lists = [("Asm.x", vec![mm(3.0), mm(4.0)]), ("Asm.n", vec![Value::Int(2)])];
-        let reference = ReferenceCandidates::new(
-            lists
-                .iter()
-                .map(|(at, values)| (path(at), values.clone())),
-        )
-        .unwrap_or_else(|refused| panic!("the lists are taken: {refused:?}"));
+        let lists = [
+            ("Asm.x", vec![mm(3.0), mm(4.0)]),
+            ("Asm.n", vec![Value::Int(2), Value::Int(5)]),
+        ];
+        let reference =
+            ReferenceCandidates::new(lists.iter().map(|(at, values)| (path(at), values.clone())))
+                .unwrap_or_else(|refused| panic!("the lists are taken: {refused:?}"));
         let given = |solver: Solver| {
             entry_candidates(&entry, solver)
                 .unwrap_or_else(|problem| panic!("{solver:?} takes the candidates: {problem}"))
@@ -263,7 +301,7 @@ values = ["2"]
             given(Solver::TestSolver),
             Some(Candidates::Test(candidates(&[
                 ("Asm.x", &[mm(3.0), mm(4.0)]),
-                ("Asm.n", &[Value::Int(2)]),
+                ("Asm.n", &[Value::Int(2), Value::Int(5)]),
             ])))
         );
     }

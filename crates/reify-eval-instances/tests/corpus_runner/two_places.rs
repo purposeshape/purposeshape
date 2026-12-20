@@ -17,9 +17,10 @@
 //! (`reify_eval_kind_checks::same_evaluation`).
 //!
 //! An entry is loaded as evaluate_step loads it, on its solver
-//! (`solving::Solver`), the test solver with its `[candidates]`; a solve
-//! asks its candidates by content, not by path, so the second place needs
-//! none of its own. An entry is eligible
+//! (`solving::Solver`) with its `[candidates]`: the test solver's, or the
+//! solve crate's reference's (leaf ε₂, #11840); a solve asks its candidates
+//! by content or by its unknown's step, not by path, so the second place
+//! needs none of its own. An entry is eligible
 //! when it has a path under a declared root, no compile-error row and no
 //! `[settings]`, and each held root is a definition of the entry module
 //! whose evaluated cells all have a unit, or are unknowns: a cell with
@@ -78,7 +79,7 @@ use crate::declared_roots::{declared_roots, named_roots};
 use crate::evaluate_step::{demanded, path_rows};
 use crate::expectation::Form;
 use crate::ready::{ReadyEntry, ready_entries};
-use crate::solving::{Solver, entry_candidates, load};
+use crate::solving::{Solver, entry_candidates, load_given};
 
 /// The sub of each holder that is the second place of its root.
 const SECOND_PLACE: &str = "r";
@@ -176,7 +177,7 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
         .into_iter()
         .chain(held.iter().map(|held| held.holder.clone()))
         .collect();
-    let loaded = load(
+    let loaded = load_given(
         &mut host,
         &definitions,
         &kinds,

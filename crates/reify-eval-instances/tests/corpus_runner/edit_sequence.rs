@@ -18,7 +18,7 @@ use std::fmt;
 use std::iter;
 
 use reify_core::{DefinitionName, Diagnostic, InstancePath};
-use reify_eval_instances::{BodyRuns, CoreReport, Settings, TestCandidates};
+use reify_eval_instances::{BodyRuns, CoreReport, Settings};
 use reify_eval_source::DefinitionList;
 
 use crate::compile_step::{compile_problems_at, compiled, entry_file, no_entry_file};
@@ -32,7 +32,7 @@ use crate::evaluate_step::{
 };
 use crate::ready::{ReadyEntry, ready_entries};
 use crate::seeded::seeded;
-use crate::solving::{Solver, entry_candidates, load};
+use crate::solving::{Candidates, Solver, entry_candidates, load_given};
 use crate::written_units::WrittenModule;
 
 /// What an entry's edits were asked, and how each step answered.
@@ -258,14 +258,14 @@ fn session(
     paths: &[InstancePath],
     settings: &Settings,
     solver: Solver,
-    candidates: Option<&TestCandidates>,
+    candidates: Option<&Candidates>,
     order: Order,
 ) -> (Vec<SessionEdit>, Vec<CoreReport>) {
     let (first, edited) = programs
         .split_first()
         .expect("a sequence starts from the source as written");
     let (mut host, kinds) = solver.host_and_kinds();
-    let mut loaded = load(
+    let mut loaded = load_given(
         &mut host,
         &first.definitions,
         &kinds,
@@ -296,7 +296,7 @@ fn fresh(
     paths: &[InstancePath],
     settings: &Settings,
     solver: Solver,
-    candidates: Option<&TestCandidates>,
+    candidates: Option<&Candidates>,
     order: Order,
 ) -> (Answers, Vec<CoreReport>) {
     let (answers, _, reports) = asked_fresh_on(
