@@ -20,11 +20,21 @@
 //!
 //! A call site is an identifier token in the adoption ratchet's code view
 //! (comments removed, string and char contents blanked), so a mention in a
-//! comment or a literal never counts. A name the file defines itself
-//! (`fn compile_source`) or reaches through another module
-//! (`common::make_engine`) is that other item, not the rung, except where it
-//! is spelt `reify_test_support::<name>` or `strict_compile::<name>`. The
-//! rungs' own home, [`DEFINING_DIR`], is never a census subject.
+//! comment or a literal never counts. A loud `bootstrap_*` name is unique to
+//! reify-test-support, so every token of it counts whatever path or crate
+//! alias reaches it; only its own `fn` definition and a `.method` do not. A
+//! quiet [`LEGACY_ALIASES`] name is common, so it is the rung only where the
+//! file could mean the rung: a path through `reify_test_support`,
+//! `strict_compile` or a `use … as` alias of either counts, any other path
+//! (`common::make_engine`) is that one other item, and a bare use counts
+//! unless the file defines the name (`fn make_engine`) or `use`s it from
+//! elsewhere (`use common::make_engine`).
+//!
+//! The census subjects are call sites, not wrappers. The rungs' own home,
+//! [`DEFINING_DIR`], is never a subject, so a reify-test-support helper that
+//! delegates to a rung (and its callers) is not counted, and a test-local
+//! helper that wraps one is counted only in the file that defines it, not in
+//! the files that call it.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -47,10 +57,11 @@ pub const LEGACY_FIELD: &str = "legacy-names";
 /// crosses directories).
 pub const CENSUS_PATHSPECS: &[&str] = &["crates/*.rs", "gui/src-tauri/*.rs"];
 
-/// The path segments a rung is reached through (the crate, and its
-/// `strict_compile` module, which the root glob does not re-export): a name
-/// qualified by one of them is the rung even where the file defines or
-/// imports a same-named item of its own.
+/// The path segments a legacy name is the rung through (the crate, and its
+/// `strict_compile` module, which the root glob does not re-export), besides
+/// any `use … as` alias a file gives one of them: a legacy name on such a path
+/// is the rung even where the file defines or imports a same-named item of
+/// its own.
 const HOME_QUALIFIERS: &[&str] = &["reify_test_support", "strict_compile"];
 
 /// One way a rung is unfaithful to `reify check`.
@@ -266,6 +277,25 @@ fn census_file(text: &str, names: &Names) -> FileCensus {
         .map(|l| l.code.as_str())
         .collect::<Vec<_>>()
         .join("\n");
+    let tokens = tokens(&code);
+    let uses = use_declarations(&tokens);
+    // The paths a legacy name is the rung through: the home segments, plus
+    // every alias the file's `use` declarations give one of them
+    // (`use reify_test_support as ts`, `use reify_test_support::{self as ts}`).
+    let mut home: Vec<&str> = HOME_QUALIFIERS.to_vec();
+    for leaf in uses.iter().flat_map(|u| &u.leaves) {
+        let aliased = if leaf.name.1 == "self" {
+            leaf.path.last().copied()
+        } else {
+            Some(leaf.name.1)
+        };
+        if let (Some(target), Some((_, alias))) = (aliased, leaf.alias)
+            && HOME_QUALIFIERS.contains(&target)
+        {
+            home.push(alias);
+        }
+    }
+    let through_home = |path: &[String]| path.iter().any(|s| home.contains(&s.as_str()));
     // One pass over the tokens: each counted name's sites.
     let mut sites: BTreeMap<&str, Vec<Site>> = names
         .loud
@@ -273,95 +303,230 @@ fn census_file(text: &str, names: &Names) -> FileCensus {
         .chain(&names.legacy)
         .map(|n| (n.as_str(), Vec::new()))
         .collect();
-    for (at, token) in identifier_tokens(&code) {
-        if let Some(list) = sites.get_mut(token) {
-            list.push(site(&code, at));
-        }
+    for (index, token) in tokens.iter().enumerate() {
+        let Tok::Ident(at, name) = *token else {
+            continue;
+        };
+        let Some(list) = sites.get_mut(name) else {
+            continue;
+        };
+        let in_use = uses.iter().find(|u| u.span.contains(&at));
+        let site = match in_use {
+            None => site(&tokens, index),
+            Some(decl) => match decl.leaves.iter().find_map(|leaf| leaf.site_of(at)) {
+                Some(site) => site,
+                // A path segment of an import, not an item it binds.
+                None => continue,
+            },
+        };
+        list.push(site);
     }
-    let count = |name: &str| -> usize {
+    // A loud name is unique to reify-test-support: every use is the rung.
+    let count_loud = |name: &str| -> usize {
+        sites[name]
+            .iter()
+            .filter(|s| !matches!(s, Site::Definition | Site::Method))
+            .count()
+    };
+    // A legacy name is the rung through a home path, or bare where the file
+    // neither defines it nor imports it from elsewhere.
+    let count_legacy = |name: &str| -> usize {
         let sites = &sites[name];
-        let home = |q: &str| HOME_QUALIFIERS.contains(&q);
         let shadowed = sites.iter().any(|s| match s {
             Site::Definition => true,
-            Site::Qualified(q) => !home(q),
+            Site::Import(path) => !through_home(path),
             _ => false,
         });
         sites
             .iter()
             .filter(|s| match s {
-                Site::Qualified(q) => home(q),
+                Site::Qualified(path) | Site::Import(path) => through_home(path),
                 Site::Bare => !shadowed,
                 Site::Definition | Site::Method => false,
             })
             .count()
     };
-    let tally = |list: &[String]| -> BTreeMap<String, usize> {
+    let tally = |list: &[String], count: &dyn Fn(&str) -> usize| -> BTreeMap<String, usize> {
         list.iter()
             .map(|n| (n.clone(), count(n)))
             .filter(|(_, c)| *c > 0)
             .collect()
     };
     FileCensus {
-        loud: tally(&names.loud),
-        legacy: tally(&names.legacy),
+        loud: tally(&names.loud, &count_loud),
+        legacy: tally(&names.legacy, &count_legacy),
         allow: allow_marker(lexed.lines.iter().map(|l| l.comment.as_str())),
     }
 }
 
-/// Every identifier token in `code`, with its byte offset.
-fn identifier_tokens(code: &str) -> Vec<(usize, &str)> {
+/// A token of the code view: an identifier with its byte offset, or one of
+/// the punctuation characters a path or a `use` tree is made of (`::` is two
+/// `:`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tok<'a> {
+    Ident(usize, &'a str),
+    Punct(char),
+}
+
+fn tokens(code: &str) -> Vec<Tok<'_>> {
     let mut out = Vec::new();
     let mut start: Option<usize> = None;
     for (at, c) in code.char_indices() {
-        match (is_ident_char(c), start) {
-            (true, None) => start = Some(at),
-            (false, Some(s)) => {
-                out.push((s, &code[s..at]));
-                start = None;
-            }
-            _ => {}
+        if is_ident_char(c) {
+            start.get_or_insert(at);
+            continue;
+        }
+        if let Some(s) = start.take() {
+            out.push(Tok::Ident(s, &code[s..at]));
+        }
+        if !c.is_whitespace() {
+            out.push(Tok::Punct(c));
         }
     }
     if let Some(s) = start {
-        out.push((s, &code[s..]));
+        out.push(Tok::Ident(s, &code[s..]));
+    }
+    out
+}
+
+/// One `use` declaration: the byte span from `use` to its `;`, and the items
+/// it binds.
+struct UseDecl<'a> {
+    span: std::ops::Range<usize>,
+    leaves: Vec<UseLeaf<'a>>,
+}
+
+/// One item a `use` tree binds: `use a::{b::c as d}` binds `c` (path
+/// `[a, b]`) under the alias `d`.
+struct UseLeaf<'a> {
+    path: Vec<&'a str>,
+    name: (usize, &'a str),
+    alias: Option<(usize, &'a str)>,
+}
+
+impl UseLeaf<'_> {
+    /// The site of the token at byte `at`, when it is this leaf's name (an
+    /// import from its path) or alias (a name the file binds itself).
+    fn site_of(&self, at: usize) -> Option<Site> {
+        if self.name.0 == at {
+            Some(Site::Import(
+                self.path.iter().map(|s| s.to_string()).collect(),
+            ))
+        } else if self.alias.is_some_and(|(a, _)| a == at) {
+            Some(Site::Definition)
+        } else {
+            None
+        }
+    }
+}
+
+/// Every `use` declaration in `tokens`, its tree flattened to leaves. A glob
+/// (`*`) binds no named leaf.
+fn use_declarations<'a>(tokens: &[Tok<'a>]) -> Vec<UseDecl<'a>> {
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < tokens.len() {
+        let Tok::Ident(start, "use") = tokens[index] else {
+            index += 1;
+            continue;
+        };
+        // Groups open a new prefix; `cur` holds the segments since the last
+        // `{` or `,`.
+        let mut prefixes: Vec<Vec<&str>> = vec![Vec::new()];
+        let mut cur: Vec<(usize, &str)> = Vec::new();
+        let mut alias: Option<(usize, &str)> = None;
+        let mut expect_alias = false;
+        let mut leaves = Vec::new();
+        let mut end = start;
+        index += 1;
+        while index < tokens.len() {
+            let token = tokens[index];
+            index += 1;
+            match token {
+                Tok::Ident(_, "as") if !cur.is_empty() => expect_alias = true,
+                Tok::Ident(at, name) if expect_alias => {
+                    alias = Some((at, name));
+                    expect_alias = false;
+                }
+                Tok::Ident(at, name) => cur.push((at, name)),
+                Tok::Punct('{') => {
+                    let mut prefix = prefixes.last().cloned().unwrap_or_default();
+                    prefix.extend(cur.drain(..).map(|(_, s)| s));
+                    prefixes.push(prefix);
+                }
+                Tok::Punct('*') => cur.clear(),
+                Tok::Punct(c @ (',' | '}' | ';')) => {
+                    if let Some((&name, rest)) = cur.split_last() {
+                        let mut path = prefixes.last().cloned().unwrap_or_default();
+                        path.extend(rest.iter().map(|(_, s)| *s));
+                        leaves.push(UseLeaf {
+                            path,
+                            name,
+                            alias: alias.take(),
+                        });
+                    }
+                    cur.clear();
+                    alias = None;
+                    expect_alias = false;
+                    if c == '}' && prefixes.len() > 1 {
+                        prefixes.pop();
+                    }
+                    if c == ';' {
+                        break;
+                    }
+                }
+                Tok::Punct(_) => {}
+            }
+            if let Tok::Ident(at, name) = token {
+                end = at + name.len();
+            }
+        }
+        out.push(UseDecl {
+            span: start..end + 1,
+            leaves,
+        });
     }
     out
 }
 
 /// How a token occurs.
+#[derive(Debug, PartialEq, Eq)]
 enum Site {
-    /// `fn <name>`: the file defines its own item of that name.
+    /// `fn <name>`, or `use … as <name>`: the file binds an item of that
+    /// name itself.
     Definition,
-    /// `<qualifier>::<name>` (the qualifier is the path segment just before).
-    Qualified(String),
+    /// `<path>::<name>` outside a `use` (the path's segments, outermost
+    /// first; empty after a non-path such as `<T as Trait>::`).
+    Qualified(Vec<String>),
+    /// The name a `use` declaration imports, with the path it imports it
+    /// from.
+    Import(Vec<String>),
     /// `.<name>`: a method of some other type.
     Method,
     Bare,
 }
 
-fn site(code: &str, at: usize) -> Site {
-    let before = code[..at].trim_end();
-    if let Some(rest) = before.strip_suffix("::") {
-        let rest = rest.trim_end();
-        let qualifier: String = rest
-            .chars()
-            .rev()
-            .take_while(|c| is_ident_char(*c))
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        return Site::Qualified(qualifier);
+/// The site of the identifier `tokens[index]`, which is outside any `use`.
+fn site(tokens: &[Tok<'_>], index: usize) -> Site {
+    let before = |back: usize| index.checked_sub(back).map(|i| tokens[i]);
+    match (before(2), before(1)) {
+        (Some(Tok::Punct(':')), Some(Tok::Punct(':'))) => {
+            let mut path = Vec::new();
+            let mut at = index - 2;
+            while let Some(Tok::Ident(_, segment)) = at.checked_sub(1).map(|i| tokens[i]) {
+                path.push(segment.to_string());
+                match at.checked_sub(3).map(|i| (tokens[i], tokens[i + 1])) {
+                    Some((Tok::Punct(':'), Tok::Punct(':'))) => at -= 3,
+                    _ => break,
+                }
+            }
+            path.reverse();
+            Site::Qualified(path)
+        }
+        (_, Some(Tok::Punct('.'))) => Site::Method,
+        (_, Some(Tok::Ident(_, "fn"))) => Site::Definition,
+        _ => Site::Bare,
     }
-    if before.ends_with('.') {
-        return Site::Method;
-    }
-    if let Some(rest) = before.strip_suffix("fn")
-        && !rest.chars().next_back().is_some_and(is_ident_char)
-    {
-        return Site::Definition;
-    }
-    Site::Bare
 }
 
 /// The file's allow marker, from its line comments: `EmptyReason` when any
@@ -876,6 +1041,75 @@ mod tests {
         let qualified = "fn t() {\n    let e = reify_test_support::make_engine();\n}\n";
         let c = census_of(&[(A, qualified)]);
         assert_eq!(legacy(&c, A, "make_engine"), 1);
+        // A grouped import from elsewhere shadows the bare uses too.
+        let grouped =
+            "use common::{make_engine, other};\n\nfn t() {\n    let e = make_engine();\n}\n";
+        let c = census_of(&[(A, grouped)]);
+        assert_eq!(legacy(&c, A, "make_engine"), 0);
+    }
+
+    #[test]
+    fn a_bare_legacy_name_is_the_alias_even_beside_another_modules_same_named_item() {
+        // `common::make_engine` is that one other item; the bare call reaches
+        // the alias through the root glob.
+        let text = "use reify_test_support::*;\nmod common;\n\nfn t() {\n    let e = make_engine();\n    let f = common::make_engine();\n}\n";
+        let c = census_of(&[(A, text)]);
+        assert_eq!(legacy(&c, A, "make_engine"), 1);
+        let report = check(&c, &baseline(&format!("{A}\n")));
+        assert_eq!(lanes(&report), [(Lane::LegacyName, A.to_string())]);
+    }
+
+    #[test]
+    fn a_legacy_name_through_a_crate_alias_or_a_renamed_import_is_the_alias() {
+        for text in [
+            "use reify_test_support as ts;\n\nfn t() {\n    let e = ts::make_engine();\n}\n",
+            "use reify_test_support::{self as rts};\n\nfn t() {\n    let e = rts::make_engine();\n}\n",
+            "use reify_test_support::{make_engine as engine};\n\nfn t() {\n    let e = engine();\n}\n",
+        ] {
+            let c = census_of(&[(A, text)]);
+            assert_eq!(legacy(&c, A, "make_engine"), 1, "{text}");
+        }
+        // Control: an alias of another crate is not the rung's path.
+        let other = "use other_crate as ts;\n\nfn t() {\n    let e = ts::make_engine();\n}\n";
+        assert_eq!(legacy(&census_of(&[(A, other)]), A, "make_engine"), 0);
+    }
+
+    #[test]
+    fn a_loud_name_counts_whatever_path_alias_or_local_item_reaches_it() {
+        for (text, n) in [
+            (
+                "use reify_test_support as ts;\n\nfn t() {\n    ts::bootstrap_compile_source(X);\n}\n",
+                1,
+            ),
+            (
+                "use reify_test_support::{self as rts};\n\nfn t() {\n    rts::bootstrap_compile_source(X);\n}\n",
+                1,
+            ),
+            (
+                "fn t() {\n    eval_helpers::bootstrap_compile_source(X);\n    common::bootstrap_compile_source(Y);\n}\n",
+                2,
+            ),
+            (
+                "use reify_test_support::compile::bootstrap_compile_source as quiet;\n\nfn t() {\n    quiet(X);\n}\n",
+                1,
+            ),
+            // Its own definition is not a call; the call beside it is.
+            (
+                "fn bootstrap_compile_source(s: &str) -> M {\n    m(s)\n}\n\nfn t() {\n    bootstrap_compile_source(X);\n}\n",
+                1,
+            ),
+        ] {
+            let c = census_of(&[(A, text)]);
+            assert_eq!(loud(&c, A, "bootstrap_compile_source"), n, "{text}");
+            let report = check(&c, &baseline(""));
+            assert_eq!(lanes(&report), [(Lane::NewFile, A.to_string())], "{text}");
+        }
+        // A method of that name on some other type is not the rung.
+        let method = "fn t(x: X) {\n    x.bootstrap_compile_source();\n}\n";
+        assert_eq!(
+            loud(&census_of(&[(A, method)]), A, "bootstrap_compile_source"),
+            0
+        );
     }
 
     #[test]
