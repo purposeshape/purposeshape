@@ -764,6 +764,16 @@ crates/reify-build-utils/src/lib.rs     tests/infra/test_occt_deps_preflight.sh
 crates/reify-build-utils/native-deps.toml  tests/infra/test_occt_deps_preflight.sh
 scripts/native_deps_table.py            tests/infra/test_occt_deps_preflight.sh
 scripts/setup-dev.sh                    tests/infra/test_occt_deps_preflight.sh
+# Task 7440: the OCCT closure arm of check-manifold-deps.sh and its walker.
+# scripts/occt_closure.py is read by both members (test_occt_deps_preflight.sh
+# derives its gmsh fixtures' pin from it); the shared ELF fixture builder feeds
+# both; the .py row is the wrapper pair shape of flake_density_report above.
+scripts/occt_closure.py                 tests/infra/test_occt_closure_guard.sh
+scripts/occt_closure.py                 tests/infra/test_occt_deps_preflight.sh
+scripts/check-manifold-deps.sh          tests/infra/test_occt_closure_guard.sh
+tests/infra/test_occt_closure_guard.py  tests/infra/test_occt_closure_guard.sh
+tests/infra/occt_closure_fixtures.py    tests/infra/test_occt_closure_guard.sh
+tests/infra/occt_closure_fixtures.py    tests/infra/test_occt_deps_preflight.sh
 # Task 8654: the runtime loader-path helper. Its class outputs are pinned in the
 # ld-scope member; its launcher consumer (lib_gui_launch.sh) in run_gui_scripts.
 # Task 11727: canon_interactive copies the helper into its GUI tree and asserts
