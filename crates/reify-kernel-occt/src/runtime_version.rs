@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::OnceLock;
 
 #[cxx::bridge(namespace = "occt")]
 mod ffi {
@@ -297,4 +298,66 @@ pub(crate) fn describe_mapped_toolkits(groups: &BTreeMap<String, BTreeSet<PathBu
     let count = groups.len();
     let noun = if count == 1 { "version" } else { "versions" };
     format!("{count} OCCT {noun} mapped; {}", per_version.join("; "))
+}
+
+/// The process's one verdict on which OCCT its OCCT calls bind into.
+static VERDICT: OnceLock<Result<BoundTkernel, OcctRuntimeVersionError>> = OnceLock::new();
+
+/// Panic, with [`OcctRuntimeVersionError`]'s Display naming expected and
+/// found, unless the wrapper's OCCT calls bind into a libTKernel of
+/// [`COMPILED_OCCT_VERSION`]'s major.minor.
+///
+/// Called at first OCCT use (`OcctKernel::new`, `StepDocument::read`). The
+/// check, and its one DEBUG event listing the mapped OCCT toolkits, run once
+/// per process; every later call repeats the stored verdict. On an
+/// `OcctKernelHandle`'s kernel thread the panic is recorded as
+/// `ActorState::Panicked`, so every request then refuses naming both versions.
+pub(crate) fn require_compiled_occt() {
+    if let Err(err) = VERDICT.get_or_init(check_runtime_occt) {
+        panic!("{err}");
+    }
+}
+
+/// Read this process's maps and probe address, verify the binding, and log
+/// what is mapped.
+fn check_runtime_occt() -> Result<BoundTkernel, OcctRuntimeVersionError> {
+    let compiled: OcctVersion = COMPILED_OCCT_VERSION.parse().unwrap_or_else(|err| {
+        panic!("build.rs stamped an OCC_VERSION_COMPLETE this crate cannot read: {err}")
+    });
+    let probe_address = occt_tkernel_probe_address();
+    let (mapped, verdict) = match std::fs::read_to_string("/proc/self/maps") {
+        Ok(maps) => (
+            describe_mapped_toolkits(&mapped_occt_toolkits(&maps)),
+            verify_bound_tkernel(&compiled, &maps, probe_address),
+        ),
+        Err(err) => (
+            "mapped OCCT toolkits unknown".to_string(),
+            Err(OcctRuntimeVersionError::Undeterminable {
+                compiled,
+                probe_address,
+                mapping: None,
+                reason: format!("/proc/self/maps is unreadable: {err}"),
+            }),
+        ),
+    };
+    log_runtime_occt(&mapped, &verdict);
+    verdict
+}
+
+/// The one startup event: what is mapped, and what the wrapper binds to.
+fn log_runtime_occt(mapped: &str, verdict: &Result<BoundTkernel, OcctRuntimeVersionError>) {
+    let headers = compiled_occt_version_from_wrapper();
+    match verdict {
+        Ok(bound) => tracing::debug!(
+            "OCCT runtime: {mapped}. reify-kernel-occt compiled against OCCT \
+             {COMPILED_OCCT_VERSION} (C++ headers: {headers}); its OCCT calls bind to \
+             OCCT {} at {}",
+            bound.version,
+            bound.path.display()
+        ),
+        Err(err) => tracing::debug!(
+            "OCCT runtime: {mapped}. reify-kernel-occt compiled against OCCT \
+             {COMPILED_OCCT_VERSION} (C++ headers: {headers}); {err}"
+        ),
+    }
 }

@@ -219,6 +219,9 @@ impl OcctKernel {
         // Keep OCCT's messenger off stdout before this kernel's first op; a
         // no-op after the first call in the process.
         occt_messages::route_occt_messages_to_tracing();
+        // Panics, naming expected and found, if the wrapper's OCCT calls bind
+        // into an OCCT of another major.minor; checked once per process.
+        runtime_version::require_compiled_occt();
         Self {
             store: ShapeStore::new(),
         }

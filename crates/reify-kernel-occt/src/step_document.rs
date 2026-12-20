@@ -116,6 +116,8 @@ impl StepDocument {
         // OCCT's messenger off stdout itself: a malformed file's parser error
         // would otherwise print there.
         crate::occt_messages::route_occt_messages_to_tracing();
+        // The same once-per-process runtime OCCT check `OcctKernel::new` runs.
+        crate::runtime_version::require_compiled_occt();
         let Some(path_text) = path.to_str() else {
             return Err(StepReadError::Unreadable {
                 path: path.to_path_buf(),
