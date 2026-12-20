@@ -163,7 +163,6 @@ NOT_A_LIVE_READ: dict[tuple[str, str], str] = {
     **_entries(MAP_ROW, ("scripts/verify-pipeline-infra-tests.txt", "*")),
     **_entries(
         SKIP_METADATA,
-        ("tests/infra/run-all-skip-closures.manifest", "*"),
         ("tests/infra/run-all-skip-literals.manifest", "*"),
     ),
     **_entries(NOT_A_GATE, ("scripts/review-readme.sh", "*")),
