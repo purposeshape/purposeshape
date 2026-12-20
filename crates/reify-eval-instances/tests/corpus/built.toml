@@ -10,6 +10,7 @@ built = [
     "gap-origins",
     "generic",
     "grammar-purpose",
+    "groups",
     "guard",
     "instance",
     "made",

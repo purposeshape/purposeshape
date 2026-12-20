@@ -8,11 +8,14 @@
 //! the block's step, or the block failed, in the constraints group; and
 //! every other member, counted failed where it failed, whether or not a
 //! verdict reads it (D13 item 1), with each cell that is no member, a guard
-//! cell or a count cell, counted only where it failed. In one more batch
+//! cell or a count cell, counted only where it failed, and, where its
+//! instance writes an unknown or an objective, the planning node at
+//! `solves`, counted only where it failed and made nothing to read (PRD
+//! solve-on-the-core 5.4, since δ #11839). In one more batch
 //! it reads the summary of each purpose instance, every entry of it merged
 //! into the purposes group below the purpose instance's step, or that
 //! purpose instance failed, in the purposes group. It never reads `defs`,
-//! `as-value`, `problem` or `solves`.
+//! `as-value` or `problem`.
 //!
 //! A node whose presence is undetermined is counted once, as undetermined
 //! of its class, in the group its failure would be counted in, and nothing
@@ -48,7 +51,7 @@ pub(crate) struct SummaryKind;
 impl Kind for SummaryKind {
     type Out = SummaryResult;
     const ID: KindId = kind_ids::SUMMARY;
-    const VERSION: u32 = 7;
+    const VERSION: u32 = 8;
 
     async fn run(cx: &Cx) -> Produced<SummaryResult> {
         let reads = match core_seam::need::<SummaryReads, _>(cx, &Ref::binding(READS)).await {
@@ -65,6 +68,7 @@ impl Kind for SummaryKind {
                 cx,
                 &reads.others,
                 &reads.non_member_cells,
+                reads.solves,
                 &mut summary.members,
             )
             .await,
@@ -210,23 +214,37 @@ async fn count_blocks(cx: &Cx, blocks: &[Step], summary: &mut SummaryResult) -> 
     answered
 }
 
-/// Reads `others` and `cells` in one batch. Counts each of `others` that
-/// failed or whose presence is undetermined, and each of `cells`, the
-/// cells that are no member, that failed; such a cell of undetermined
-/// presence is not counted, since the member that reads it is. Gives the
-/// step of each that answered.
-async fn count_others(cx: &Cx, others: &[Step], cells: &[Step], members: &mut Group) -> Vec<Step> {
-    let steps: Vec<Step> = others.iter().chain(cells).cloned().collect();
+/// Reads `others`, `cells` and, where `solves`, the planning node in one
+/// batch. Counts each of `others` that failed or whose presence is
+/// undetermined, and each of `cells`, the cells that are no member, and the
+/// planning node, that failed; such a cell of undetermined presence is not
+/// counted, since the member that reads it is. Gives the step of each of
+/// `others` and `cells` that answered.
+async fn count_others(
+    cx: &Cx,
+    others: &[Step],
+    cells: &[Step],
+    solves: bool,
+    members: &mut Group,
+) -> Vec<Step> {
+    let steps: Vec<Step> = others
+        .iter()
+        .chain(cells)
+        .cloned()
+        .chain(solves.then(step_map::solves))
+        .collect();
     let fates = core_seam::failures_at(cx, &of_instance(&steps, &[])).await;
     let mut answered = Vec::new();
     for (at, (step, fate)) in steps.into_iter().zip(fates).enumerate() {
         let is_member = at < others.len();
+        let is_solves = at >= others.len() + cells.len();
         match fate {
             Fate::Failed => members.failed.push(Below::at(step)),
             Fate::PresenceUndetermined(class) if is_member => {
                 members.undetermined.push((Below::at(step), class));
             }
             Fate::PresenceUndetermined(_) => {}
+            Fate::Answered if is_solves => {}
             Fate::Answered => answered.push(step),
         }
     }

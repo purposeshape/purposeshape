@@ -26,6 +26,7 @@ use crate::bookkeeping::{Built, Disputed, unbuilt_by_owner};
 use crate::corpus_tree::{self, LoadedEntry, Problem};
 use crate::needs::Need;
 use crate::ordered_answers::{assert_in_both_orders, assert_in_both_orders_on};
+use crate::planning_scenarios::planning;
 use crate::runs::runs_of;
 
 /// The words of the entries the test solver answers.
@@ -142,6 +143,10 @@ fn scenario_i1() {
     );
 }
 
+/// With the solve crate's kinds, the unknown answers "not built yet",
+/// naming leaf ε₂ (#11840), and what reads it is blocked. Since leaf δ
+/// (#11839) the planning node at `solves` answers the groups, and the
+/// failure is its group's solve's, which the unknown shares.
 #[test]
 fn solve_kind_answers_not_built_yet() {
     let kinds = reify_eval_solve::with_solves(MemberKinds::built());
@@ -152,7 +157,7 @@ fn solve_kind_answers_not_built_yet() {
         &kinds,
         None,
         &[
-            ("Asm/solves", not_built_yet()),
+            ("Asm/solves", planning(&[&["Asm.x"]])),
             ("Asm.x", not_built_yet()),
             ("Asm/constraint[0]", blocked()),
         ],
@@ -164,7 +169,7 @@ fn solve_kind_answers_not_built_yet() {
         &kinds,
         None,
         &[
-            ("Asm/solves", not_built_yet()),
+            ("Asm/solves", planning(&[&["Asm/auto[a.len]"]])),
             ("Asm/auto[a.len]", not_built_yet()),
         ],
     );

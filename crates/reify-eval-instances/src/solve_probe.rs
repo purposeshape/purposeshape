@@ -654,7 +654,9 @@ mod tests {
     }
 
     /// Only the unknown is the solve's: what reads it is blocked by it, and
-    /// the summary counts both as failed.
+    /// the summary counts both as failed, and the solve itself, which it
+    /// reads since the instance writes an unknown (PRD solve-on-the-core
+    /// 5.4).
     #[test]
     fn a_reader_of_that_unknown_is_blocked() {
         let kinds = MemberKinds::built().with_solves(NotBuiltSolveKind::ID);
@@ -673,12 +675,13 @@ mod tests {
             let Some(HostAnswer::Summary(summary)) = answers.last() else {
                 panic!("the summary answers a summary, asked {asked:?}: {answers:?}");
             };
+            // The unknown, its reader and `/solves` (PRD solve-on-the-core 5.4).
             assert_eq!(
                 summary.totals(),
                 Totals {
                     violated: 0,
                     undetermined: 0,
-                    failed: 2,
+                    failed: 3,
                 },
                 "asked {asked:?}"
             );
