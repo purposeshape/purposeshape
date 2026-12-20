@@ -27,9 +27,9 @@
 #   A rowed member's closure is computed at decision time from its own source:
 #   the direct path tokens of its file and .py sibling (minus the literal
 #   exemptions in tests/infra/run-all-skip-literals.manifest), the code it
-#   reaches, the tracked data files that code names, the runner's own closure
-#   (the guard's IMPLICIT and the code it reaches) and the member's own file,
-#   plus this row's extras. A statically visible dependency is covered by
+#   reaches, the paths that code names, present or deleted, the runner's own
+#   closure (the guard's IMPLICIT and the code it reaches) and the member's own
+#   file, plus this row's extras. A statically visible dependency is covered by
 #   construction, so a row never restates one.
 #
 #   The closure must be COMPLETE: every tracked file whose content could change

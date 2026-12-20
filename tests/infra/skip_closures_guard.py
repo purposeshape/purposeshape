@@ -15,28 +15,36 @@ extras its strace audit found (tests/infra/skip_closure_trace.py); a member
 without a row, or whose file is missing, gets no closure and is never skipped.
 
 A rowed member's closure is the union of:
-- DIRECT: every anchored repo path token in its direct source (its own file
-  and a tracked same-basename .py sibling), comments included, minus the
-  literal exemptions below. A token is anchored by a top-level entry of the
-  tracked tree (a path under a top-level dir, or a top-level file's name), by
-  FLOOR_DIRS / FLOOR_FILES, or is any `*.toml` name. A directory or glob
-  token is kept as written, so git matches it as a pathspec.
+- DIRECT: its direct files (its own file and a tracked same-basename .py
+  sibling) and their direct names, minus the literal exemptions below. The
+  direct names are every anchored repo path token in a direct file's whole
+  text, comments included, plus that file's NAMES (below). A token is
+  anchored by a top-level entry of the tracked tree (a path under a top-level
+  dir, or a top-level file's name), by FLOOR_DIRS / FLOOR_FILES, or is any
+  `*.toml` name. A directory or glob token of the whole text is kept as
+  written, so git matches it as a pathspec.
 - CODE WALK: every tracked code file (*.sh, *.py, or mode 100755) reachable
   from the direct files. A walked file references another code file through
   an anchored token, `$SCRIPT_DIR/<f>` or `${SCRIPT_DIR}/<f>` resolved against
   its own dir, or a Python `import X` / `from X import` resolved to X.py or
   X/__init__.py beside it. Full-line comments are skipped.
-- WALKED DATA: every tracked non-code FILE named the same way on a non-comment
-  line of a walked code file (the runner's code included). A walked file's
-  directory and glob tokens, and paths that are not tracked files, are left
-  out: a production script's sweeps and pattern strings are not this
-  member's inputs, and a sweep a trace shows is a real input is an extra.
+- WALKED NAMES: the NAMES of every walked code file (the runner's code
+  included).
 - RUNNER REACH: the code walked from the runner's own code files in IMPLICIT.
 - IMPLICIT, prefixed by the infra dir's repo-relative path, and the member's
   own file.
 - The row's declared extras.
 Every entry is normalised; one that is empty or normalises outside the repo
 (`scripts/../../x`) is dropped.
+
+A code file's NAMES are the paths named on its non-comment lines the same way
+the walk finds references: anchored tokens, `$SCRIPT_DIR` refs and import
+resolutions. A named path is kept whether it is present or absent at HEAD, so
+deleting a file a member sources, imports or reads is a delta, and a
+`<dir>/<module>.py` that would shadow an import is watched before it exists.
+A glob, `.` and every tracked directory are left out of NAMES: a production
+script's sweeps and pattern strings are not this member's inputs, and a sweep
+a trace shows is a real input is an extra.
 
 What the computation cannot see: reads through variables, git objects, the
 binaries a member executes, and directory sweeps in walked code. Those inputs
@@ -48,10 +56,10 @@ The lint (audit(), the default CLI) reports:
 - glob-in-row: a closures-row entry containing `*`, `?` or `[`. A row records
   the files and directories a trace saw, never a pattern.
 - LITERAL EXEMPTIONS (tests/infra/run-all-skip-literals.manifest) remove
-  direct tokens a member writes into its own fixtures or uses as match
-  patterns from its closure. They never remove a token naming a tracked code
-  file (literal-shadows-code) or a walked file, and a pattern that matches no
-  direct token (stale-literal) or belongs to no guarded row (orphan-literal)
+  direct names a member writes into its own fixtures or uses as match
+  patterns from its closure. They never remove a name of a tracked code file
+  (literal-shadows-code) or a walked file, and a pattern that matches no
+  direct name (stale-literal) or belongs to no guarded row (orphan-literal)
   is itself a finding.
 - EXCLUSION RECORDS (`# AUDITED-NO-ROW <member> E<1-4> <reason>` lines in the
   closures manifest): a record naming a rowed member (rowed-and-excluded) or
@@ -186,6 +194,7 @@ class Repo:
     prefix: str
     tracked: frozenset[str]
     code: frozenset[str]
+    dirs: frozenset[str]
     token_pattern: re.Pattern
 
     @classmethod
@@ -205,11 +214,16 @@ class Repo:
                 code.add(path)
         top_dirs = {path.split("/", 1)[0] for path in tracked if "/" in path}
         top_files = {path for path in tracked if "/" not in path}
+        dirs = {"."}
+        for path in tracked:
+            parts = path.split("/")[:-1]
+            dirs.update("/".join(parts[:n]) for n in range(1, len(parts) + 1))
         return cls(
             Path(toplevel),
             prefix.strip(),
             frozenset(tracked),
             frozenset(code),
+            frozenset(dirs),
             _token_pattern(top_dirs, top_files),
         )
 
@@ -225,8 +239,8 @@ class Repo:
 
 
 class CodeGraph:
-    """References from each of a Repo's code files, extracted once per file: the code files it
-    references (refs) and the tracked non-code files it names (data)."""
+    """References from each of a Repo's code files, extracted once per file: the tracked code
+    files it references (refs) and every path it names, present or absent at HEAD (names)."""
 
     def __init__(self, repo: Repo):
         self.repo = repo
@@ -235,23 +249,24 @@ class CodeGraph:
     def refs(self, path: str) -> tuple[str, ...]:
         return self._scan(path)[0]
 
-    def data(self, path: str) -> tuple[str, ...]:
+    def names(self, path: str) -> tuple[str, ...]:
         return self._scan(path)[1]
 
     def _scan_file(self, path: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
         here = posixpath.dirname(path)
         code: dict[str, None] = {}
-        data: dict[str, None] = {}
+        names: dict[str, None] = {}
         for line in self.repo.text(path).splitlines():
             if line.lstrip().startswith("#"):
                 continue
-            for candidate in (*self.repo.tokens(line), *_script_dir_refs(here, line), *_imports(here, line)):
-                if candidate in self.repo.code:
-                    if candidate != path:
-                        code[candidate] = None
-                elif candidate in self.repo.tracked:
-                    data[candidate] = None
-        return tuple(code), tuple(data)
+            for raw in (*self.repo.tokens(line), *_script_dir_refs(here, line), *_imports(here, line)):
+                candidate = _normal(raw)
+                if candidate is None or _is_glob(candidate) or candidate in self.repo.dirs:
+                    continue
+                names[candidate] = None
+                if candidate in self.repo.code and candidate != path:
+                    code[candidate] = None
+        return tuple(code), tuple(names)
 
     def reach(self, roots) -> dict[str, str]:
         """Each code file reachable from roots (roots excluded), mapped to the file referencing it."""
@@ -302,16 +317,19 @@ class RowAuditor:
         self.runner_reach = (*runner_code, *self.graph.reach(runner_code))
 
     def _direct(self, member: str) -> tuple[tuple[str, ...], list[str]]:
+        """member's direct files, and the one set of names they carry: the anchored tokens of
+        their whole text plus the names a non-comment line of each gives (CodeGraph.names)."""
         direct = _direct_files(self.repo, self.repo.prefix + member)
-        return direct, sorted({token for path in direct for token in self.repo.tokens(self.repo.text(path))})
+        tokens = {token for path in direct for token in self.repo.tokens(self.repo.text(path))}
+        return direct, sorted(tokens.union(*(self.graph.names(path) for path in direct)))
 
     def closure(self, member: str, declared, literals) -> tuple[str, ...]:
         """member's closure (see the module docstring): repo-relative pathspecs, sorted and unique."""
         direct, tokens = self._direct(member)
         kept = (t for t in tokens if t in self.repo.code or not covered(t, literals))
         walked = (*self.graph.reach(direct), *self.runner_reach)
-        data = (path for code in (*direct, *walked) for path in self.graph.data(code))
-        entries = (*kept, *direct, *walked, *data, *self.implicit, *declared)
+        named = (path for code in walked for path in self.graph.names(code))
+        entries = (*kept, *direct, *walked, *named, *self.implicit, *declared)
         return tuple(sorted({norm for entry in entries if (norm := _normal(entry))}))
 
     def findings(self, member: str, declared, literals) -> list[Finding]:
