@@ -54,6 +54,32 @@ impl Kind for Sticky {
     }
 }
 
+/// Runs as `Sticky` runs, and panics when asked whether a result given
+/// again is within its tolerance.
+struct PanicsWhenAsked;
+
+impl Kind for PanicsWhenAsked {
+    type Out = i64;
+    const ID: KindId = KindId("test.tolerance.panics_when_asked");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        <Sticky as Kind>::run(cx).await
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+
+    fn within_tolerance(_again: &i64, _cold: &Outcome<i64>, _read: &ReadAnswers<'_>) -> Option<bool> {
+        panic!("the kind panics when asked")
+    }
+}
+
 /// How many sections it has run, and the number of the section that
 /// panics, if any.
 struct Counting {
@@ -233,6 +259,44 @@ fn a_kind_that_states_no_tolerance_check_is_counted_not_judged() {
         (0, 0),
         "without the setting nothing is re-run"
     );
+}
+
+/// A kind that panics when asked cannot say: the core contains the panic,
+/// counts the re-run and does not judge it, tells nothing of it, and goes
+/// on answering.
+#[test]
+fn a_kind_that_panics_when_asked_is_counted_not_judged() {
+    let builder = Builder::new().kind::<PanicsWhenAsked>();
+    let mut core = every_result_given_again(builder.expect("a fresh builder has no kinds")).build();
+    let s = toy::at("s");
+    let s1 = core.snapshot([
+        toy::root(
+            "s",
+            Declaration::new(PanicsWhenAsked::ID).bind("x", toy::input("x")),
+        ),
+        toy::named("x", 1_i64),
+    ]);
+    assert_eq!(told(&mut core, &s1, &[&s]), (vec![Got::Int(1)], vec![]));
+    let s2 = toy::edited(&s1, [toy::named("x", 2_i64)]);
+    assert_eq!(
+        told(&mut core, &s2, &[&s]),
+        (vec![Got::Int(1)], vec![]),
+        "S2 returns S1's result again, and its re-run's panic tells nothing"
+    );
+    let counters = core.counters();
+    assert_eq!(counters.tolerance_reruns(), 1, "S2's run is re-run cold");
+    assert_eq!(
+        counters.tolerance_reruns_not_judged(),
+        1,
+        "the kind panicked when asked"
+    );
+    let s3 = toy::edited(&s2, [toy::named("x", 3_i64)]);
+    assert_eq!(
+        told(&mut core, &s3, &[&s]),
+        (vec![Got::Int(1)], vec![]),
+        "the core goes on answering"
+    );
+    assert_eq!(core.counters().tolerance_reruns_not_judged(), 2);
 }
 
 /// The sample is drawn among the runs that returned a result again: the
