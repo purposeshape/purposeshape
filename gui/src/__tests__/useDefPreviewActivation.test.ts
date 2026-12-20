@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRoot } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import type { DefInfo } from '../types';
+// Static import of the subject: see docs/notes/gui-vitest-shared-workers.md (Rules for gui test authors).
+import { createDefPreviewActivation } from '../hooks/useDefPreviewActivation';
 
 // ── Minimal mock stores ──────────────────────────────────────────────────────
 
@@ -24,12 +26,6 @@ function makeDefPreviewStore() {
   return { state, loadPreview, clearPreview };
 }
 
-// ── Lazy import ──────────────────────────────────────────────────────────────
-
-async function importHook() {
-  return import('../hooks/useDefPreviewActivation');
-}
-
 // ── Tests ────────────────────────────────────────────────────────────────────
 
 describe('createDefPreviewActivation', () => {
@@ -42,7 +38,6 @@ describe('createDefPreviewActivation', () => {
   });
 
   it('(a) when cursorPosition is null, getContainingDefinition is never called after timer', async () => {
-    const { createDefPreviewActivation } = await importHook();
     const getContainingDefinition = vi.fn();
     const getDefPreview = vi.fn();
 
@@ -70,7 +65,6 @@ describe('createDefPreviewActivation', () => {
   });
 
   it('(b) on cursor change, after 200ms, getContainingDefinition is called with (line, column)', async () => {
-    const { createDefPreviewActivation } = await importHook();
     const getContainingDefinition = vi.fn().mockResolvedValue(null);
     const getDefPreview = vi.fn();
 
@@ -107,7 +101,6 @@ describe('createDefPreviewActivation', () => {
   });
 
   it('(c) two rapid cursor changes result in exactly one getContainingDefinition call (last position)', async () => {
-    const { createDefPreviewActivation } = await importHook();
     const getContainingDefinition = vi.fn().mockResolvedValue(null);
     const getDefPreview = vi.fn();
 
@@ -141,7 +134,6 @@ describe('createDefPreviewActivation', () => {
   });
 
   it('(d) when getContainingDefinition resolves to DefInfo, setDefPath and loadPreview are called', async () => {
-    const { createDefPreviewActivation } = await importHook();
     const defInfo: DefInfo = { name: 'BoltFlange', kind: 'structure', span: { start: 0, end: 100 } };
     const getContainingDefinition = vi.fn().mockResolvedValue(defInfo);
     const getDefPreview = vi.fn();
@@ -174,7 +166,6 @@ describe('createDefPreviewActivation', () => {
   });
 
   it('(e) when getContainingDefinition resolves to null, setDefPath(null) and clearPreview are called', async () => {
-    const { createDefPreviewActivation } = await importHook();
     const getContainingDefinition = vi.fn().mockResolvedValue(null);
     const getDefPreview = vi.fn();
 
@@ -206,7 +197,6 @@ describe('createDefPreviewActivation', () => {
   });
 
   it('(f) defPreviewActive() returns true when DefInfo is set, false otherwise', async () => {
-    const { createDefPreviewActivation } = await importHook();
     const defInfo: DefInfo = { name: 'BoltFlange', kind: 'structure', span: { start: 0, end: 100 } };
     const getContainingDefinition = vi.fn().mockResolvedValue(defInfo);
     const getDefPreview = vi.fn();
@@ -244,8 +234,6 @@ describe('createDefPreviewActivation', () => {
 
   describe('race condition', () => {
     it('stale getContainingDefinition result (slow call #1) is discarded when newer (fast call #2) resolves first', async () => {
-      const { createDefPreviewActivation } = await importHook();
-
       // Create two deferred promises so we control resolution order
       let resolveSlowPromise!: (v: DefInfo | null) => void;
       let resolveFastPromise!: (v: DefInfo | null) => void;
@@ -318,8 +306,6 @@ describe('createDefPreviewActivation', () => {
     });
 
     it('cursor moving mid-flight (after timer fires, before next timer fires) invalidates the in-flight getContainingDefinition', async () => {
-      const { createDefPreviewActivation } = await importHook();
-
       // Two deferred promises: first is slow (still in-flight when cursor moves),
       // second fires only after the second debounce.
       let resolveFirstPromise!: (v: DefInfo | null) => void;
@@ -390,8 +376,6 @@ describe('createDefPreviewActivation', () => {
     });
 
     it('stale null resolution does not clear preview established by a newer call', async () => {
-      const { createDefPreviewActivation } = await importHook();
-
       let resolveSlowPromise!: (v: DefInfo | null) => void;
       let resolveFastPromise!: (v: DefInfo | null) => void;
       const slowPromise = new Promise<DefInfo | null>(r => { resolveSlowPromise = r; });
