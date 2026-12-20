@@ -115,8 +115,7 @@ pub(crate) struct GmshElementCodes {
 /// into plausible nonsense. [`read_tet_connectivity`] reads both from the same
 /// `element_order`, the code here and the stride from
 /// [`ElementOrderTag::nodes_per_tet`], so they cannot diverge per call. This
-/// is the crate's one gmsh element-type table; `cache_key.rs`'s 0/1 byte is a
-/// separate, frozen serialization discriminant.
+/// is the crate's one gmsh element-type table.
 pub(crate) fn gmsh_element_codes(element_order: ElementOrderTag) -> GmshElementCodes {
     match element_order {
         ElementOrderTag::P1 => GmshElementCodes {

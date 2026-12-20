@@ -343,8 +343,8 @@ fn gmsh_mesh_surface_to_volume_attributed_threads_boundary_onto_volume_mesh() {
 /// ranging 1187..1258 and every rep distinct. With `deterministic: true`
 /// pinned there it is GREEN in 3/3 processes, all reps identical at verts=889
 /// tets=1212 and identical ACROSS processes too. `MeshingOptions`'
-/// `deterministic` field is deliberately excluded from the mesh cache key (see
-/// its own doc, and `cache_key`), so the pin cannot alter cache-hit behaviour.
+/// `deterministic` field is deliberately not a mesh identity input (see its
+/// own doc), so the pin cannot alter cache-hit behaviour.
 ///
 /// Deliberately takes no `MeshingOptions` parameter: the trait method has
 /// none, which is the point. This exercises the production frame exactly as

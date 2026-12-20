@@ -10,7 +10,8 @@
 //! Different size fields produce byte-distinct `VolumeMesh` outputs
 //! (different tet counts and connectivity) so upstream cache keys — which are
 //! keyed on all inputs — diverge automatically. No new cache-key field is
-//! needed; the existing `volume_mesh_cache_key` derivation already covers this.
+//! needed: on the new evaluation core a mesh's identity is the volume-mesh
+//! kind's own key (#12321).
 //!
 //! # Global mesh-size options: inherits nothing, leaves nothing
 //!

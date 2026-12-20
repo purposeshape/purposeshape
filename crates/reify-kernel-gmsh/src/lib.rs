@@ -23,6 +23,15 @@
 //! against libgmsh and exposes [`GmshKernel`], backed by hand-rolled
 //! `unsafe extern "C"` bindings in [`ffi`].
 //!
+//! # The topological sequence
+//!
+//! [`run_mesh`] holds [`run_mesh_topological`], the meshing worker's one gmsh
+//! entry point: a `TessellatedBody` in, a tet mesh and the ordinal
+//! `MeshIdentity` of its boundary out (`docs/prds/v0_6/meshing-service.md`
+//! §5 C4–C5). [`option_scope`] is the one guard over every gmsh option this
+//! crate writes, which every entry point here enters, so a long-lived
+//! process carries no option from one request to the next.
+//!
 //! # Design templates
 //!
 //! `crates/reify-kernel-occt/build.rs` — native-dependency discovery via
@@ -30,7 +39,6 @@
 
 pub mod auto_size;
 pub mod background_size_field;
-pub mod cache_key;
 pub mod fill_metrics;
 #[cfg(feature = "mesh-morph")]
 pub mod mesh_boundary;
@@ -38,7 +46,6 @@ pub mod mesh_profile_2d;
 pub mod mesh_volume;
 pub mod options;
 pub mod refine_volume;
-pub mod volume_mesh_options;
 pub mod register;
 pub mod repair;
 pub mod through_thickness;
@@ -95,7 +102,6 @@ pub use run_mesh::{GmshMeshError, MeshDiagnostics, SizeSpec, run_mesh_topologica
 /// copied literal that could drift away from them (#6200).
 pub use meshable_region::{CLASSIFY_CURVE_ANGLE, CLASSIFY_FEATURE_ANGLE};
 
-pub use cache_key::volume_mesh_cache_key;
 // MeshSurfaceToVolumeReport is the return type of the orchestrator, so the
 // type and its sole constructor are reachable from the same import path.
 //
@@ -118,7 +124,6 @@ pub use mesh_boundary::EntityAttribution;
 #[cfg(feature = "mesh-morph")]
 pub use mesh_boundary::{BoundaryAttributedReport, mesh_surface_to_volume_with_attribution};
 pub use options::MeshingOptions;
-pub use volume_mesh_options::VolumeMeshOptions;
 // Task 2999: a-posteriori volume mesh refinement driven by per-element size
 // hints (PRD docs/prds/v0_4/a-posteriori-error-estimation.md task #2).
 pub use refine_volume::refine_volume_with_size_field;
