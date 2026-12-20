@@ -37,9 +37,9 @@ pub(crate) fn unbuilt(unknowns: &[GroupMember]) -> Option<UnbuiltSolve> {
 
 #[cfg(test)]
 mod tests {
-    use reify_eval_instances::UnbuiltSolve;
+    use reify_eval_instances::{UnbuiltSolve, UnknownSort};
 
-    use super::{GroupMember, unbuilt};
+    use super::{GroupMember, PartMember, unbuilt, unbuilt_part};
 
     const MARKED: GroupMember = GroupMember {
         marked: true,
@@ -100,6 +100,114 @@ mod tests {
             unbuilt(&[POSE, POSE, MARKED_POSE]),
             Some(UnbuiltSolve::StructureControlledBySameSolve)
         );
+    }
+
+    const LISTED_REAL: PartMember = PartMember {
+        sort: UnknownSort::Real,
+        listed: true,
+        objective: false,
+    };
+    const UNLISTED_REAL: PartMember = PartMember {
+        sort: UnknownSort::Real,
+        listed: false,
+        objective: false,
+    };
+    const LISTED_DISCRETE: PartMember = PartMember {
+        sort: UnknownSort::Discrete,
+        listed: true,
+        objective: false,
+    };
+    const UNLISTED_DISCRETE: PartMember = PartMember {
+        sort: UnknownSort::Discrete,
+        listed: false,
+        objective: false,
+    };
+    const UNLISTED_OTHER: PartMember = PartMember {
+        sort: UnknownSort::Other,
+        listed: false,
+        objective: false,
+    };
+    const LISTED_REAL_WITH_OBJECTIVE: PartMember = PartMember {
+        sort: UnknownSort::Real,
+        listed: true,
+        objective: true,
+    };
+    const UNLISTED_DISCRETE_WITH_OBJECTIVE: PartMember = PartMember {
+        sort: UnknownSort::Discrete,
+        listed: false,
+        objective: true,
+    };
+
+    #[test]
+    fn a_part_whose_unknowns_are_all_listed_answers_no_kind_of_its_own() {
+        assert_eq!(unbuilt_part(&[LISTED_REAL, LISTED_DISCRETE]), None);
+        assert_eq!(unbuilt_part(&[LISTED_REAL]), None);
+    }
+
+    /// A part some unknown of which no candidates are listed for is the
+    /// kind of the search that would derive them, by the part's sorts.
+    #[test]
+    fn a_part_with_an_unlisted_unknown_names_the_search_that_would_derive_its_candidates() {
+        for (part, kind, task) in [
+            (&[UNLISTED_REAL][..], UnbuiltSolve::RealSearch, 11848),
+            (&[LISTED_REAL, UNLISTED_REAL], UnbuiltSolve::RealSearch, 11848),
+            (&[UNLISTED_DISCRETE], UnbuiltSolve::DiscreteSearch, 11847),
+            (&[UNLISTED_OTHER], UnbuiltSolve::DiscreteSearch, 11847),
+            (
+                &[LISTED_DISCRETE, UNLISTED_OTHER],
+                UnbuiltSolve::DiscreteSearch,
+                11847,
+            ),
+            (
+                &[LISTED_REAL, UNLISTED_DISCRETE],
+                UnbuiltSolve::DiscreteAndRealInOnePart,
+                11851,
+            ),
+            (
+                &[UNLISTED_REAL, LISTED_DISCRETE],
+                UnbuiltSolve::DiscreteAndRealInOnePart,
+                11851,
+            ),
+        ] {
+            assert_eq!(unbuilt_part(part), Some(kind), "{part:?}");
+            assert_eq!(kind.task(), task, "{kind:?}");
+        }
+    }
+
+    /// A part one of whose unknowns a used objective's term can affect is
+    /// the written objective's (#11842), listed or not.
+    #[test]
+    fn a_part_an_objective_reaches_is_a_written_objective_or_default() {
+        for part in [
+            &[LISTED_REAL_WITH_OBJECTIVE][..],
+            &[LISTED_DISCRETE, LISTED_REAL_WITH_OBJECTIVE],
+            &[UNLISTED_DISCRETE_WITH_OBJECTIVE, LISTED_REAL],
+            &[UNLISTED_REAL, UNLISTED_DISCRETE_WITH_OBJECTIVE],
+        ] {
+            let kind = unbuilt_part(part);
+            assert_eq!(kind, Some(UnbuiltSolve::WrittenObjectiveOrDefault), "{part:?}");
+            assert_eq!(kind.map(UnbuiltSolve::task), Some(11842));
+        }
+    }
+
+    #[test]
+    fn a_part_s_answer_does_not_depend_on_the_order_of_its_unknowns() {
+        let parts: [&[PartMember]; 5] = [
+            &[LISTED_REAL, UNLISTED_DISCRETE, LISTED_DISCRETE],
+            &[UNLISTED_OTHER, LISTED_DISCRETE, UNLISTED_DISCRETE],
+            &[UNLISTED_REAL, LISTED_REAL, UNLISTED_REAL],
+            &[UNLISTED_REAL, LISTED_DISCRETE, LISTED_REAL_WITH_OBJECTIVE],
+            &[LISTED_DISCRETE, LISTED_REAL],
+        ];
+        for part in parts {
+            let forward = unbuilt_part(part);
+            let mut reversed = part.to_vec();
+            reversed.reverse();
+            assert_eq!(unbuilt_part(&reversed), forward, "{part:?}");
+            let mut rotated = part.to_vec();
+            rotated.rotate_left(1);
+            assert_eq!(unbuilt_part(&rotated), forward, "{part:?}");
+        }
     }
 
     #[test]
