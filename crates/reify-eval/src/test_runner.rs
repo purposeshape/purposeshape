@@ -171,7 +171,7 @@ fn build_test_engine(checker: Box<dyn ConstraintChecker>) -> Engine {
 ///
 /// # See also
 ///
-/// - `reify_types::ConstraintChecker` — the trait all checkers implement
+/// - `reify_ir::ConstraintChecker` — the trait all checkers implement
 /// - `reify_constraints::SimpleConstraintChecker` — the canonical stateless implementation
 pub fn run_tests<F>(module: &CompiledModule, mut make_checker: F) -> Vec<TestResult>
 where

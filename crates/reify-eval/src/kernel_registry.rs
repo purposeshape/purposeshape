@@ -15,15 +15,14 @@
 //!
 //! # Dependency-inversion rationale
 //!
-//! The registration record [`KernelRegistration`] lives in `reify-types`,
+//! The registration record [`KernelRegistration`] lives in `reify-ir`,
 //! NOT here. Co-locating the record with the trait it carries (`fn() ->
 //! Box<dyn GeometryKernel>`) lets adapter crates `inventory::submit!`
 //! without acquiring a dep on `reify-eval`. The collection consumer
 //! ([`registry`]) lives here because the dispatcher and engine —
 //! the consumers of the materialised map — also live in `reify-eval`.
-//! See `crates/reify-types/src/geometry.rs:226-230` for the documented
-//! "kernel adapters depend on reify-types but NOT on reify-eval"
-//! inversion this preserves.
+//! This preserves the documented inversion: kernel adapters depend on the
+//! crate that defines `GeometryKernel` (reify-ir), but NOT on reify-eval.
 //!
 //! # Determinism
 //!
@@ -344,7 +343,7 @@ pub(crate) fn emit_kernel_selection(name: &str, total: usize) {
 ///
 /// [`Operation`] derives `Hash + Eq` but **not** `Ord/PartialOrd`, so
 /// `BTreeSet<(Operation, ReprKind)>` would not compile without adding `Ord`
-/// to `Operation` (scope expansion into `reify-types`, not in this task's
+/// to `Operation` (scope expansion into `reify-ir`, not in this task's
 /// listed modules). `HashMap<(Operation, ReprKind), &str>` requires only the
 /// existing `Hash + Eq` and additionally records the previous claimer's name
 /// so the panic message reads `"kernels: {prev} vs {new}"` — a bare
@@ -677,12 +676,12 @@ mod tests {
     ///     making both identical). Note: a *paired* swap (NAME_A→`descriptor_b` AND
     ///     NAME_B→`descriptor_a`) produces still-distinct results and evades this `!=`.
     /// (f) NAME_A descriptor content: NAME_A's `.supports` equals `[(PrimitiveBox, BRep)]`,
-    ///     asserted using `reify_types` production constants (not cfg(test) fixture literals).
+    ///     asserted using `reify_ir` production constants (not cfg(test) fixture literals).
     ///     This catches the paired-swap blind spot of (e): a paired swap would leave
     ///     NAME_A returning `PrimitiveCylinder/BRep` instead of `PrimitiveBox/BRep`.
     ///
     /// Items (e) and (f) together cover all wiring regressions. The RHS in (f) uses
-    /// `Operation::PrimitiveBox` / `ReprKind::BRep` from `reify_types` — production
+    /// `Operation::PrimitiveBox` / `ReprKind::BRep` from `reify_ir` — production
     /// enum-variant constants independent of the cfg(test) fixture functions — so this
     /// is not the "paired-edit defeats" fragility that a fixture-vs-fixture pin would have.
     ///
@@ -746,7 +745,7 @@ mod tests {
         );
         // NAME_A content pin (paired-swap guard): NAME_A's .supports must equal
         // [(PrimitiveBox, BRep)]. Uses Operation::PrimitiveBox / ReprKind::BRep from
-        // reify_types — production constants independent of cfg(test) fixture functions.
+        // reify_ir — production constants independent of cfg(test) fixture functions.
         // A paired swap (NAME_A→descriptor_b, NAME_B→descriptor_a) satisfies the `!=`
         // above (both entries still differ) but fails here: NAME_A would return
         // PrimitiveCylinder/BRep instead of PrimitiveBox/BRep.

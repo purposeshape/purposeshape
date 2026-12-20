@@ -40,9 +40,10 @@ use reify_core::Diagnostic;
 use reify_ir::honored_set::{HonoredSetDeclaration, InapplicableParam};
 use reify_ir::{OpaqueState, Value};
 
-use super::load_cases::{LoadCaseParts, LoadCaseSweep, run_load_cases};
+use super::load_cases::{LoadCaseSweep, run_load_cases};
 use super::stdlib_inputs::{
-    BUCKLING_MULTI_CASE_OPTIONS_HONORED_SET, BucklingOptions, DecodeStdlibInput, check_honored_set,
+    BUCKLING_MULTI_CASE_OPTIONS_HONORED_SET, BucklingOptions, DecodeStdlibInput, LoadCaseParts,
+    check_honored_set,
 };
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 
