@@ -1051,7 +1051,9 @@ fn collection_sub_fallback_unknown_target_uses_type_name() {
 fn collection_sub_forward_ref_lowers_like_backward_ref() {
     // S is declared BEFORE Bolt. Since task 6960 the unified pass compiles
     // Bolt first, so `self.bolts` must lower exactly as it does with Bolt
-    // declared first: same referenced cells, same type.
+    // declared first: same referenced cells, same type. The declared-first
+    // lowering is pinned too, so a regression that mistypes both orders the
+    // same way cannot pass on the equality alone.
     const S: &str = "structure S {\n    sub bolts : List<Bolt>\n    let x = self.bolts\n}\n";
     const BOLT: &str = "structure Bolt {\n    param diameter : Length = 10mm\n}\n";
 
@@ -1067,6 +1069,19 @@ fn collection_sub_forward_ref_lowers_like_backward_ref() {
     assert_eq!(
         forward_refs, backward_refs,
         "self.bolts must reference the same cells in both declaration orders"
+    );
+
+    let expected_ty = reify_core::Type::List(Box::new(reify_core::Type::Scalar {
+        dimension: reify_core::DimensionVector::LENGTH,
+    }));
+    assert_eq!(
+        backward_ty, expected_ty,
+        "with Bolt declared first, self.bolts must lower to List(Scalar[Length]), got: {backward_ty:?}"
+    );
+    let expected_id = ValueCellId::new("S", "__list_bolts__diameter");
+    assert!(
+        backward_refs.contains(&expected_id),
+        "with Bolt declared first, self.bolts must reference S.__list_bolts__diameter, got: {backward_refs:?}"
     );
 }
 
