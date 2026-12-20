@@ -325,11 +325,13 @@ fn runout_annulus_is_coaxial_with_the_datum_axis() {
     );
 }
 
+/// Datum B is the top face of a plate tilted 30° about world Y, so a zone that
+/// ran along world Z instead of datum B's normal would miss the centroid.
 #[test]
 fn orientation_zone_is_normal_to_a_projected_datum_plane() {
     let cells = build_cells(
-        "    let plate = translate(box(40mm, 40mm, 5mm), 10mm, 0mm, 0mm)
-    let datum_b : Plane = single(faces_by_normal(plate, dir(0, 0, 1), 1deg)).plane
+        "    let plate = translate(rotate(box(40mm, 40mm, 5mm), dir(0.0, 1.0, 0.0), 30deg), 10mm, 0mm, 0mm)
+    let datum_b : Plane = single(faces_by_normal(plate, dir(0.5, 0.0, 0.8660254), 1deg)).plane
     let o = point3(15mm, 5mm, 2.5mm)
     let perp_axis = axis_through(o, o + datum_b.normal * 1mm)
     let zone = zone_cylinder(line_segment(perp_axis, 0mm, 10mm), 2mm)
@@ -337,6 +339,10 @@ fn orientation_zone_is_normal_to_a_projected_datum_plane() {
     let c = centroid(zone)",
     );
     let (_, normal) = plane(cell(&cells, "datum_b"));
+    assert!(
+        normal[2].abs() < 0.9 && normal[0].abs() > 0.4,
+        "datum B's normal must be oblique to world Z for this oracle to discriminate; got {normal:?}"
+    );
     assert_rel(
         si(cell(&cells, "v")),
         PI / 4.0 * 0.002_f64.powi(2) * 0.010,
