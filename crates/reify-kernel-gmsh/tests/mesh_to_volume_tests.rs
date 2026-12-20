@@ -409,7 +409,9 @@ fn p2_element_order_produces_stride_10_tet_indices() {
 /// set.
 ///
 /// The literals are coupled to the gmsh build in `/opt/reify-deps`; a gmsh pin
-/// bump re-captures them.
+/// bump re-captures them. #12559 re-captured the node counts when the readback
+/// stopped returning each node once per entity in its closure; the element
+/// counts did not move.
 #[test]
 fn deterministic_unit_cube_p1_and_p2_meshes_keep_their_node_and_element_counts() {
     struct PinnedCounts {
@@ -423,14 +425,14 @@ fn deterministic_unit_cube_p1_and_p2_meshes_keep_their_node_and_element_counts()
         PinnedCounts {
             order: ElementOrderTag::P1,
             stride: 4,
-            nodes: 272,
+            nodes: 80,
             tet_index_len: 744,
             elements: 186,
         },
         PinnedCounts {
             order: ElementOrderTag::P2,
             stride: 10,
-            nodes: 933,
+            nodes: 423,
             tet_index_len: 1860,
             elements: 186,
         },

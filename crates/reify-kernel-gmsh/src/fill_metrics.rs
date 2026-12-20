@@ -52,8 +52,8 @@ use reify_ir::{Mesh, VolumeMesh};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TetFillReport {
     /// Total nodes in the mesh's vertex buffer — including any that no element
-    /// references. gmsh's readback can carry such orphans; comparing this
-    /// against the tet-referenced count is how you spot them.
+    /// references. Comparing this against the tet-referenced count is how you
+    /// spot them.
     pub n_nodes: usize,
     /// Number of tetrahedral elements (P1 and P2 alike — one per element, not
     /// one per node group).
