@@ -8,6 +8,7 @@ use tower_lsp::lsp_types::{self, Url};
 use crate::analysis::{Analysis, CompiledDocument, EngineMode};
 use crate::convert;
 use crate::document::DocumentState;
+use crate::lsp_diagnostic::{LspDiagnosticCode, lsp_diagnostic};
 
 /// The `fea-not-evaluated` constraint hint the pipeline appends to its diagnostics.
 mod fea_hint;
@@ -585,7 +586,7 @@ fn check_diagnostics(
 /// that take the `content_unchanged` warm path of [`eval_stage`].
 ///
 /// Matched by CODE, not by message substring, per this crate's
-/// `fea_hint::FEA_NOT_EVALUATED_CODE` precedent: a copy-edit to the engine's
+/// [`LspDiagnosticCode`] precedent: a copy-edit to the engine's
 /// wording must never silently re-open the leak. Its presence on the engine
 /// side is locked by
 /// `crates/reify-eval/tests/harness_engine/eval_cached_guarded_groups.rs`.
@@ -644,13 +645,12 @@ fn violation_diagnostics(
                 .get(&entry.id)
                 .copied()
                 .unwrap_or_default();
-            diagnostics.push(lsp_types::Diagnostic {
+            diagnostics.push(lsp_diagnostic(
+                lsp_types::DiagnosticSeverity::ERROR,
+                None,
                 range,
-                severity: Some(lsp_types::DiagnosticSeverity::ERROR),
-                source: Some("reify".to_string()),
-                message: msg,
-                ..Default::default()
-            });
+                msg,
+            ));
         }
     }
     diagnostics
@@ -661,12 +661,12 @@ fn violation_diagnostics(
 /// Final → no emission (success state, no diagnostic by definition).
 /// Intermediate → no emission (transient progress; arch §7.2 "naturally quiets";
 ///   not actionable in an editor — LSP diagnostics are for states users can act on).
-/// Pending → WARNING with code "computation-pending" (upstream dependency failed).
+/// Pending → WARNING with code [`LspDiagnosticCode::ComputationPending`] (upstream dependency failed).
 ///   The message includes the chain-root cell name when known, e.g.
 ///   "computation pending: upstream dependency failed (because Bracket.volume failed)".
 ///   Falls back to the static string when pending_cause is None (bulk mark_pending
 ///   paths that intentionally omit a cause; see cache.rs:482-513).
-/// Failed → ERROR with code "computation-failed" (this cell's computation broke).
+/// Failed → ERROR with code [`LspDiagnosticCode::ComputationFailed`] (this cell's computation broke).
 ///
 /// A `where`/`else` member is walked while `guard_values` selects its arm.
 ///
@@ -689,16 +689,12 @@ fn freshness_diagnostics(
             match engine.freshness(&reify_eval::cache::NodeId::Value(vc.id.clone())) {
                 Freshness::Failed { error } => {
                     let range = document.template_span_range(source, template_index, vc.span);
-                    diagnostics.push(lsp_types::Diagnostic {
+                    diagnostics.push(lsp_diagnostic(
+                        lsp_types::DiagnosticSeverity::ERROR,
+                        Some(LspDiagnosticCode::ComputationFailed),
                         range,
-                        severity: Some(lsp_types::DiagnosticSeverity::ERROR),
-                        code: Some(lsp_types::NumberOrString::String(
-                            "computation-failed".to_string(),
-                        )),
-                        source: Some("reify".to_string()),
-                        message: format!("computation failed: {}", error.message()),
-                        ..Default::default()
-                    });
+                        format!("computation failed: {}", error.message()),
+                    ));
                 }
                 Freshness::Pending { .. } => {
                     let range = document.template_span_range(source, template_index, vc.span);
@@ -715,16 +711,12 @@ fn freshness_diagnostics(
                         ),
                         None => "computation pending: upstream dependency failed".to_string(),
                     };
-                    diagnostics.push(lsp_types::Diagnostic {
+                    diagnostics.push(lsp_diagnostic(
+                        lsp_types::DiagnosticSeverity::WARNING,
+                        Some(LspDiagnosticCode::ComputationPending),
                         range,
-                        severity: Some(lsp_types::DiagnosticSeverity::WARNING),
-                        code: Some(lsp_types::NumberOrString::String(
-                            "computation-pending".to_string(),
-                        )),
-                        source: Some("reify".to_string()),
                         message,
-                        ..Default::default()
-                    });
+                    ));
                 }
                 Freshness::Final | Freshness::Intermediate { .. } => {
                     // No diagnostic — Final is success, Intermediate is transient (arch §7.2).

@@ -1,10 +1,11 @@
 use crate::analysis::{Analysis, CompiledDocument, DocumentInput, EngineMode, analyse};
-use super::fea_hint::{FEA_NOT_EVALUATED_CODE, FEA_NOT_EVALUATED_HINT};
+use super::fea_hint::FEA_NOT_EVALUATED_HINT;
 use super::{
     DiagnosticsResult, EvalState, compute_diagnostics_with_state, constraint_violated_message,
     freshness_diagnostics,
 };
 use crate::convert;
+use crate::lsp_diagnostic::LspDiagnosticCode;
 use crate::test_fixtures::{FEA_BEARING_SRC, FEA_WITH_AUTO_PARAM_SRC, test_uri};
 use reify_compiler::cfg::CfgSet;
 use reify_constraints::SimpleConstraintChecker;
@@ -496,9 +497,7 @@ fn assert_contained_and_reported(shape: &str, src: &str, uri: &lsp_types::Url, c
          errors: {errors:#?}"
     );
 
-    let skip_code = Some(lsp_types::NumberOrString::String(
-        "EvalSkippedUnrepresentableCell".to_string(),
-    ));
+    let skip_code = Some(LspDiagnosticCode::EvalSkippedUnrepresentableCell.into());
     let reported: Vec<_> = diags.iter().filter(|d| d.code == skip_code).collect();
     assert_eq!(
         reported.len(),
@@ -916,9 +915,7 @@ fn check_result_is_none_when_the_eval_guard_skips() {
         DECLARED_ONLY_GENERIC_TYPEPARAM_SRC,
         &test_uri(),
     );
-    let skip_code = Some(lsp_types::NumberOrString::String(
-        "EvalSkippedUnrepresentableCell".to_string(),
-    ));
+    let skip_code = Some(LspDiagnosticCode::EvalSkippedUnrepresentableCell.into());
     assert!(
         result.diagnostics.iter().any(|d| d.code == skip_code),
         "anti-vacuity: the eval guard must still skip this fixture; got: {:#?}",
@@ -1352,12 +1349,7 @@ fn forall_per_element_constraint_violation_surfaces_element_index() {
     let computation_failed_diags: Vec<_> = result
         .diagnostics
         .iter()
-        .filter(|d| {
-            d.code
-                == Some(lsp_types::NumberOrString::String(
-                    "computation-failed".to_string(),
-                ))
-        })
+        .filter(|d| d.code == Some(LspDiagnosticCode::ComputationFailed.into()))
         .collect();
     assert!(
         computation_failed_diags.is_empty(),
@@ -1801,7 +1793,7 @@ fn freshness_diagnostics_after_eval(
 }
 
 /// (a) [`freshness_diagnostics`] must emit an ERROR diagnostic with
-/// `code == "computation-failed"` for a cell whose freshness is Failed
+/// code [`LspDiagnosticCode::ComputationFailed`] for a cell whose freshness is Failed
 /// (forced-panic via test-instrumentation).
 #[cfg(any(test, feature = "test-support"))]
 #[test]
@@ -1815,12 +1807,7 @@ fn freshness_diagnostics_emits_failed_diagnostic_for_failed_cell() {
 
     let failed_diags: Vec<_> = diagnostics
         .iter()
-        .filter(|d| {
-            d.code
-                == Some(lsp_types::NumberOrString::String(
-                    "computation-failed".to_string(),
-                ))
-        })
+        .filter(|d| d.code == Some(LspDiagnosticCode::ComputationFailed.into()))
         .collect();
 
     assert!(
@@ -1863,7 +1850,7 @@ fn freshness_diagnostics_emits_failed_diagnostic_for_failed_cell() {
 }
 
 /// (b) [`freshness_diagnostics`] must emit at least one WARNING diagnostic
-/// with `code == "computation-pending"` for a cell that is Pending because its
+/// with code [`LspDiagnosticCode::ComputationPending`] for a cell that is Pending because its
 /// upstream dependency failed (Failed leaf → Pending consumer, arch §9.2).
 ///
 /// Setup: use a custom let-chain source (`S.base` → `S.derived`) so that
@@ -1887,12 +1874,7 @@ fn freshness_diagnostics_emits_pending_diagnostic_for_pending_cell() {
 
     let pending_diags: Vec<_> = diagnostics
         .iter()
-        .filter(|d| {
-            d.code
-                == Some(lsp_types::NumberOrString::String(
-                    "computation-pending".to_string(),
-                ))
-        })
+        .filter(|d| d.code == Some(LspDiagnosticCode::ComputationPending.into()))
         .collect();
 
     assert!(
@@ -1938,12 +1920,7 @@ fn pending_diagnostic_message_includes_upstream_cell_name() {
 
     let pending_diags: Vec<_> = diagnostics
         .iter()
-        .filter(|d| {
-            d.code
-                == Some(lsp_types::NumberOrString::String(
-                    "computation-pending".to_string(),
-                ))
-        })
+        .filter(|d| d.code == Some(LspDiagnosticCode::ComputationPending.into()))
         .collect();
 
     // (i) At least one pending diagnostic must exist.
@@ -1995,10 +1972,8 @@ fn normal_eval_emits_no_freshness_diagnostics() {
         .diagnostics
         .iter()
         .filter(|d| {
-            matches!(&d.code,
-                Some(lsp_types::NumberOrString::String(s))
-                    if s == "computation-failed" || s == "computation-pending"
-            )
+            d.code == Some(LspDiagnosticCode::ComputationFailed.into())
+                || d.code == Some(LspDiagnosticCode::ComputationPending.into())
         })
         .collect();
 
@@ -2312,12 +2287,7 @@ fn constraint_violation_does_not_produce_computation_failed() {
     let computation_failed_diags: Vec<_> = result
         .diagnostics
         .iter()
-        .filter(|d| {
-            d.code
-                == Some(lsp_types::NumberOrString::String(
-                    "computation-failed".to_string(),
-                ))
-        })
+        .filter(|d| d.code == Some(LspDiagnosticCode::ComputationFailed.into()))
         .collect();
     assert!(
         computation_failed_diags.is_empty(),
@@ -2517,10 +2487,7 @@ fn fea_indeterminate_constraint_emits_info_hint() {
         .iter()
         .filter(|d| {
             d.severity == Some(DiagnosticSeverity::INFORMATION)
-                && d.code
-                    == Some(lsp_types::NumberOrString::String(
-                        FEA_NOT_EVALUATED_CODE.to_string(),
-                    ))
+                && d.code == Some(LspDiagnosticCode::FeaNotEvaluated.into())
         })
         .collect();
     for hint in &hints {
@@ -2530,8 +2497,7 @@ fn fea_indeterminate_constraint_emits_info_hint() {
             "FEA hint must carry source \"reify\"; got: {hint:#?}"
         );
         // The `hints` filter above identifies by `code` (a
-        // wording-independent handle — see `FEA_NOT_EVALUATED_CODE`'s
-        // doc comment), so it no longer pins the exact message text.
+        // wording-independent handle — see `LspDiagnosticCode::FeaNotEvaluated`), so it no longer pins the exact message text.
         // Assert it here instead, once each diagnostic is already known
         // to be the FEA hint, so the task's exact-wording requirement
         // stays locked by a real test.
@@ -2636,10 +2602,7 @@ fn fea_hint_excludes_auto_param_indeterminate_and_dedups_per_constraint() {
         .iter()
         .filter(|d| {
             d.severity == Some(DiagnosticSeverity::INFORMATION)
-                && d.code
-                    == Some(lsp_types::NumberOrString::String(
-                        FEA_NOT_EVALUATED_CODE.to_string(),
-                    ))
+                && d.code == Some(LspDiagnosticCode::FeaNotEvaluated.into())
         })
         .collect();
 
@@ -2727,10 +2690,7 @@ fn fea_hint_does_not_duplicate_as_freshness_diagnostic() {
         .iter()
         .filter(|d| {
             d.severity == Some(DiagnosticSeverity::INFORMATION)
-                && d.code
-                    == Some(lsp_types::NumberOrString::String(
-                        FEA_NOT_EVALUATED_CODE.to_string(),
-                    ))
+                && d.code == Some(LspDiagnosticCode::FeaNotEvaluated.into())
         })
         .collect();
     assert!(
@@ -2739,9 +2699,9 @@ fn fea_hint_does_not_duplicate_as_freshness_diagnostic() {
         result.diagnostics
     );
 
-    let freshness_codes = [
-        lsp_types::NumberOrString::String("computation-pending".to_string()),
-        lsp_types::NumberOrString::String("computation-failed".to_string()),
+    let freshness_codes: [lsp_types::NumberOrString; 2] = [
+        LspDiagnosticCode::ComputationPending.into(),
+        LspDiagnosticCode::ComputationFailed.into(),
     ];
     let freshness_diags: Vec<_> = result
         .diagnostics
@@ -2810,10 +2770,7 @@ fn fea_hint_two_fea_constraints_each_get_distinct_span_hint() {
         .iter()
         .filter(|d| {
             d.severity == Some(DiagnosticSeverity::INFORMATION)
-                && d.code
-                    == Some(lsp_types::NumberOrString::String(
-                        FEA_NOT_EVALUATED_CODE.to_string(),
-                    ))
+                && d.code == Some(LspDiagnosticCode::FeaNotEvaluated.into())
         })
         .collect();
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::lsp_diagnostic::LspDiagnosticCode;
 use crate::test_fixtures::test_uri;
 use reify_ast::find_named_member_span;
 use reify_core::{DiagnosticCode, DimensionVector, ModulePath, Severity};
@@ -226,10 +227,7 @@ fn compile_clean_unrepresentable_graph_yields_empty_check_result() {
             )
             .diagnostics
             .iter()
-            .any(|d| d.code
-                == Some(tower_lsp::lsp_types::NumberOrString::String(
-                    "EvalSkippedUnrepresentableCell".to_string()
-                ))),
+            .any(|d| d.code == Some(LspDiagnosticCode::EvalSkippedUnrepresentableCell.into())),
             "containment (AnalysisContext view, {shape}): hover and \
              completion show no computed values for this document, so the \
              diagnostics path over the same document must tell the user \
