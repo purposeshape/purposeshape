@@ -9761,6 +9761,13 @@ entries:
     manifested_phase: unknown
     note: The agent tailed a per-lane iterations.jsonl at .task/iterations.jsonl, which does not exist in the warm lane. The digest does not show which phase it was in.
     evidence_quote: 'tail: cannot open ''.task/iterations.jsonl'' for reading: No such file or directory'
+  - date: '2026-12-19'
+    project: reify
+    session: b6971a9a-f063-4c5b-8aa5-190e6f96a431
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The per-lane task-meta iterations file is missing at the expected warm-lane path (.task/iterations.jsonl), and the agent's cat fails with no such file.
+    evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -15296,6 +15303,13 @@ entries:
     manifested_phase: unknown
     note: The git grep failed with exit 128 because the context flag was not parsed as an option. Git reported the flag as an unresolvable revision, which matches the entry's mechanism of a context flag after the pathspec causing exit 128.
     evidence_quote: 'fatal: unable to resolve revision: -A8'
+  - date: '2026-12-19'
+    project: reify
+    session: b6971a9a-f063-4c5b-8aa5-190e6f96a431
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: git grep was given a context flag (-A30) after the pattern and before `--`, so git parsed it as a revision and exited 128. This is the flag-ordering failure the entry names.
+    evidence_quote: 'fatal: unable to resolve revision: -A30'
   filing: filed
   sighting_fits:
   - session: e011020f-147a-4fef-8454-1deaa9720d0b/subagents/agent-ab615e0b5b99a0839
