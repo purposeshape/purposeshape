@@ -951,3 +951,225 @@ fn what_a_view_opener_s_trials_rested_on_is_in_the_fingerprint() {
     });
     assert_ne!(reads[0], reads[1]);
 }
+
+/// Reads the i64 at "n", then the i64 at "w" through a view supposing "u",
+/// a node, to be 0, which w does not read: a view-opener, filed after the record of
+/// what its trial rested on, w. Handed a value from last time, it returns
+/// that very value again (contract 5.6); otherwise it answers 10 * n + w,
+/// claimed deterministic except where w is 1. It does not hash its value,
+/// so its result's content is made of its key, with a nonce where it is
+/// not claimed deterministic (contract 5.2).
+struct Opening;
+
+impl Kind for Opening {
+    type Out = i64;
+    const ID: KindId = KindId("fingerprint.opening");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let n = match cx.read::<i64>(&Ref::binding("n")).await {
+            Outcome::Value(n) => *n,
+            other => return Produced::Deterministic(other),
+        };
+        let view = cx.suppose(Substitution::of([(Ref::binding("u"), toy::supposed(0))]));
+        let w = match view.read::<i64>(&Ref::binding("w")).await.outcome {
+            Outcome::Value(w) => *w,
+            other => return Produced::Deterministic(other),
+        };
+        drop(view);
+        if let Some(Previous {
+            outcome: Outcome::Value(last),
+            ..
+        }) = cx.previous::<i64, ()>()
+        {
+            return Produced::Deterministic(Outcome::Value(last));
+        }
+        let answer = Outcome::of(10 * n + w);
+        match w {
+            1 => Produced::NotDeterministic(answer),
+            _ => Produced::Deterministic(answer),
+        }
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// Reads the i64 at "from" and answers it plus 100, claimed deterministic.
+/// It does not hash its value, so its result's content is made of its key,
+/// which holds the content it read.
+struct Reading;
+
+impl Kind for Reading {
+    type Out = i64;
+    const ID: KindId = KindId("fingerprint.reading");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        match cx.read::<i64>(&Ref::binding("from")).await {
+            Outcome::Value(from) => Produced::Deterministic(Outcome::of(*from + 100)),
+            other => Produced::Deterministic(other),
+        }
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// `top { s = cell[n], p = opening[n, w, s], q = opening[n, w, s],
+/// r = reading[p] }`, n = `n`, w = `w`. p and q read alike, so their runs
+/// share keys.
+fn opening(n: i64, w: i64) -> Vec<(InputKey, Input)> {
+    let opening = || {
+        Declaration::new(Opening::ID)
+            .bind("n", toy::input("n"))
+            .bind("w", toy::input("w"))
+            .bind("u", toy::sibling(&["s"]))
+    };
+    let reading = Declaration::new(Reading::ID).bind("from", toy::sibling(&["p"]));
+    let members = toy::members([
+        ("s", toy::cell(&["n"])),
+        ("p", opening()),
+        ("q", opening()),
+        ("r", reading),
+    ]);
+    let mut inputs = vec![toy::named("n", n), toy::named("w", w)];
+    inputs.extend(toy::root_scope("top", members));
+    inputs
+}
+
+/// A builder of every toy kind with `Opening` and `Reading`.
+fn with_opening() -> Builder {
+    let builder = toy::with_every_kind().kind::<Opening>();
+    let builder = builder.and_then(Builder::kind::<Reading>);
+    builder.expect("each kind's id is its own")
+}
+
+/// The path of the member `name` of top.
+fn of_top(name: &str) -> Path {
+    toy::below("top", &[name])
+}
+
+/// What p's answer on `opening(1, 1)` leaves in a store: its result, not
+/// claimed deterministic, so of a content unique to the run that made it
+/// (a nonce), filed after the record of what its trial rested on, w = 1.
+/// Each call gives a store of its own, both holding that one result.
+fn with_a_nonce_result() -> (Store, Store) {
+    let watch = Watch::default();
+    let mut core = toy::ungated(with_opening().on_store(Store::default()), &watch);
+    let snapshot = core.snapshot(opening(1, 1));
+    let request = core.evaluate(&snapshot, toy::demand([&of_top("p")]), Budget::unlimited());
+    core.run();
+    core.end(request);
+    core.run();
+    (core.selected_store(|_| true), core.selected_store(|_| true))
+}
+
+/// A debug core on `store` that keeps one record of what a view-opener's
+/// trials rested on for the same earlier reads, so that a second displaces
+/// the first with its result (`Builder::rested_on_alternatives`). The host
+/// holds the snapshot n, w = (1, 1) throughout. [p] on it finds the nonce
+/// result in the store, which is then p's last answer, held by that
+/// snapshot's index. [p] on (2, 2) is handed it and returns it again: its
+/// result has that unrepeatable content. [q] on (1, 3), whose trial rests
+/// on w = 3, files a record that displaces the first record and its
+/// result, the nonce result. Where `returned_first`, p's result on (2, 2)
+/// is filed while the nonce result is still stored, so its content is
+/// counted unrepeatable (its `Mark`); otherwise after, when no stored
+/// result has that content any more, so it is not. Each of those two
+/// snapshots is let go once its request ends, so that its index goes.
+/// Only then does the host make (2, 2) and (1, 3) again, which it holds:
+/// a snapshot is named by its inputs' content (`SnapshotId`), so one made
+/// while its twin was held would share its twin's index, and with it the
+/// order the two answers were filed in. Last, [p] on the new (2, 2) and
+/// [q] on the new (1, 3) find p's result and q's, in that order in both
+/// histories: the indexes the host keeps, the last answers and the order
+/// the store's results were last reached in are the same in both. Each
+/// request is ended.
+fn returned_again_around_a_displacement(store: Store, returned_first: bool) -> Host {
+    let watch = Watch::default();
+    let builder = with_opening().rested_on_alternatives(1).debug_mode();
+    let core = toy::ungated(builder.on_store(store), &watch);
+    let mut host = Host::holding(core, watch, opening(1, 1));
+    let (p, q) = (of_top("p"), of_top("q"));
+    let ask = |host: &mut Host, on: &Snapshot, at: &Path| {
+        let request = host
+            .core
+            .evaluate(on, toy::demand([at]), Budget::unlimited());
+        host.run();
+        host.core.end(request);
+        host.run();
+    };
+    let let_go = |host: &mut Host, n: i64, w: i64, at: &Path| {
+        let on = host.core.snapshot(opening(n, w));
+        ask(host, &on, at);
+    };
+    let first = host.answered(&[&p]);
+    host.core.end(first);
+    host.run();
+    if returned_first {
+        let_go(&mut host, 2, 2, &p);
+        let_go(&mut host, 1, 3, &q);
+    } else {
+        let_go(&mut host, 1, 3, &q);
+        let_go(&mut host, 2, 2, &p);
+    }
+    for (n, w, at) in [(2, 2, &p), (1, 3, &q)] {
+        let held = host.core.snapshot(opening(n, w));
+        ask(&mut host, &held, at);
+        host.edited.push(held);
+    }
+    host
+}
+
+/// A stored result's unrepeatable mark (`Mark`): whether its content is
+/// one no run can give again, and which such contents its key holds. It
+/// decides what the store removes once the last result of such a content
+/// leaves (contract 5.2, 5.5): a result whose key holds the content goes
+/// too. No walk shows it: every walk's kinds claim determinism, so no
+/// result of a walk has such a content. Nor can two cores that share no
+/// store differ in it alone: every such content comes from a nonce, which
+/// names the core that minted it (`Nonce`), so such a content in two
+/// cores comes from one store both were built on. Here two cores are
+/// built on copies of one store holding a nonce result, and a record
+/// displaced in the one before p's result returns the nonce value again,
+/// in the other after; displacement removes a result whoever holds its
+/// value, inside what the fingerprint promises (contract 2.4). The marks
+/// then part the cores: r on (2, 2) reads p, and its key holds the nonce
+/// content where p's result counts it; [q] on (2, 5), handed q's last
+/// answer, files a record that displaces p's result, and the store then
+/// removes r's in that core alone.
+#[test]
+fn a_stored_result_s_unrepeatable_mark_is_in_the_fingerprint() {
+    let (one, other) = with_a_nonce_result();
+    let mut counted = returned_again_around_a_displacement(one, true);
+    let mut uncounted = returned_again_around_a_displacement(other, false);
+    assert_ne!(described(&counted), described(&uncounted));
+    let r = of_top("r");
+    let mut sizes = Vec::new();
+    for host in [&mut counted, &mut uncounted] {
+        let fourth = host.edited[0].clone();
+        let request = host
+            .core
+            .evaluate(&fourth, toy::demand([&r]), Budget::unlimited());
+        host.run();
+        host.core.end(request);
+        host.run();
+        let sixth = host.core.snapshot(opening(2, 5));
+        let q = of_top("q");
+        let request = host
+            .core
+            .evaluate(&sixth, toy::demand([&q]), Budget::unlimited());
+        host.run();
+        host.core.end(request);
+        host.run();
+        sizes.push(host.core.store_size());
+    }
+    assert_eq!(
+        sizes[0] + 1,
+        sizes[1],
+        "r's result is removed in the first core alone"
+    );
+}
