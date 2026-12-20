@@ -1,3 +1,54 @@
+//! A group's parts (docs/prds/solve-on-the-core.md section 5.5 step 2;
+//! specification 1, "Part", and Part 5 point 2): the unknowns its present
+//! links tie together. A link is a constraint that counts for two or more
+//! unknowns of the group; one that is absent, by a guard read before the
+//! first trial, ties nothing. Absence alone splits: a link whose presence
+//! is undetermined, or that a trial leaves out of its judgement, still
+//! ties. Pure, over the caller's ids.
+
+/// The parts of `unknowns`: the connected components of the links not
+/// `absent`, each a part's unknowns in `unknowns`' order, the parts in the
+/// order of their first unknowns. A link ties only those of its unknowns
+/// that `unknowns` lists.
+pub(crate) fn parts<U: PartialEq + Clone, L: PartialEq>(
+    unknowns: &[U],
+    links: &[(L, Vec<U>)],
+    absent: &[L],
+) -> Vec<Vec<U>> {
+    let mut part_of: Vec<usize> = (0..unknowns.len()).collect();
+    for (link, tied) in links {
+        if absent.contains(link) {
+            continue;
+        }
+        let mut at = tied
+            .iter()
+            .filter_map(|unknown| unknowns.iter().position(|listed| listed == unknown));
+        let Some(first) = at.next() else {
+            continue;
+        };
+        for other in at {
+            let (kept, merged) = (part_of[first], part_of[other]);
+            for label in &mut part_of {
+                if *label == merged {
+                    *label = kept;
+                }
+            }
+        }
+    }
+    let mut labels: Vec<usize> = Vec::new();
+    let mut found: Vec<Vec<U>> = Vec::new();
+    for (unknown, label) in unknowns.iter().zip(&part_of) {
+        match labels.iter().position(|seen| seen == label) {
+            Some(at) => found[at].push(unknown.clone()),
+            None => {
+                labels.push(*label);
+                found.push(vec![unknown.clone()]);
+            }
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::parts;

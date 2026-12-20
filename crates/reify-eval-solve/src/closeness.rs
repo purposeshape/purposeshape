@@ -1,3 +1,125 @@
+//! How close a fitting candidate meets its `==`s (specification 2.2,
+//! "First"; docs/prds/solve-on-the-core.md section 5.5 step 5): among
+//! fitting candidates, one that brings the two sides of an `==` that counts
+//! closer together is better, before any objective. A part's `==`s are
+//! read from the measures of the counting constraints a trial satisfied:
+//! each comparison `==` reached from a measure's root through `and` alone,
+//! since an `==` under `or`, `not` or an implication need not hold. Each
+//! miss is a fraction of its own `==`'s tolerance, the language's band
+//! around its right side (`reify_core::scalar_tolerance::equality_band`),
+//! and an `Int` `==` is exact. Candidates compare by their misses sorted
+//! largest first, then the next (PROPOSED in 2.2, for a part with several
+//! such constraints); a candidate with fewer misses compares as if its
+//! others were exact.
+
+use std::cmp::Ordering;
+
+use reify_core::DimensionVector;
+use reify_core::scalar_tolerance::equality_band;
+use reify_eval_instances::{Comparison, MeasureTree};
+use reify_eval_source::Comparing;
+use reify_ir::Value;
+
+/// A candidate's misses, largest first. Less is closer.
+#[derive(Debug, Clone)]
+pub(crate) struct Closeness {
+    misses: Vec<f64>,
+}
+
+impl Closeness {
+    /// The closeness the satisfied constraints' measures `satisfied` show.
+    pub(crate) fn of<'m>(satisfied: impl IntoIterator<Item = &'m MeasureTree>) -> Self {
+        let mut misses = Vec::new();
+        for tree in satisfied {
+            each_eq(tree, &mut misses);
+        }
+        misses.sort_by(|a: &f64, b: &f64| b.total_cmp(a));
+        Self { misses }
+    }
+
+    /// Its misses, largest first, each a fraction of its own tolerance.
+    #[cfg(test)]
+    pub(crate) fn misses(&self) -> &[f64] {
+        &self.misses
+    }
+}
+
+/// The miss of each `==` of `tree` reached through `and` alone.
+fn each_eq(tree: &MeasureTree, misses: &mut Vec<f64>) {
+    match tree {
+        MeasureTree::Comparison(comparison) => {
+            if let Some(miss) = miss(comparison) {
+                misses.push(miss);
+            }
+        }
+        MeasureTree::And(left, right) => {
+            each_eq(left, misses);
+            each_eq(right, misses);
+        }
+        MeasureTree::Not(_) | MeasureTree::Or(..) | MeasureTree::Implies(..) => {}
+    }
+}
+
+/// How far an `==`'s sides are apart, as a fraction of its tolerance; none
+/// for any other comparison, or sides that are no numbers of one
+/// dimension. An `Int` `==` is exact: no miss where it holds.
+fn miss(comparison: &Comparison) -> Option<f64> {
+    if comparison.op != Comparing::Eq {
+        return None;
+    }
+    if let (Value::Int(left), Value::Int(right)) = (&comparison.left, &comparison.right) {
+        return Some(if left == right { 0.0 } else { f64::INFINITY });
+    }
+    let (left, left_dimension) = magnitude(&comparison.left)?;
+    let (right, dimension) = magnitude(&comparison.right)?;
+    if left_dimension != dimension || !left.is_finite() || !right.is_finite() {
+        return None;
+    }
+    if left == right {
+        return Some(0.0);
+    }
+    let (_, upper) = equality_band(right, right, dimension);
+    Some((left - right).abs() / (upper - right))
+}
+
+/// A number's SI magnitude and dimension.
+fn magnitude(value: &Value) -> Option<(f64, DimensionVector)> {
+    match value {
+        Value::Int(int) => Some((*int as f64, DimensionVector::DIMENSIONLESS)),
+        Value::Real(real) => Some((*real, DimensionVector::DIMENSIONLESS)),
+        Value::Scalar {
+            si_value,
+            dimension,
+        } => Some((*si_value, *dimension)),
+        _ => None,
+    }
+}
+
+impl Ord for Closeness {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let length = self.misses.len().max(other.misses.len());
+        let at = |misses: &[f64], index: usize| misses.get(index).copied().unwrap_or(0.0);
+        (0..length)
+            .map(|index| at(&self.misses, index).total_cmp(&at(&other.misses, index)))
+            .find(|order| order.is_ne())
+            .unwrap_or(Ordering::Equal)
+    }
+}
+
+impl PartialOrd for Closeness {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Closeness {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Closeness {}
+
 #[cfg(test)]
 mod tests {
     use std::cmp::Ordering;
