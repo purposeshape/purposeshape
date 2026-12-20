@@ -102,22 +102,17 @@ pub(crate) fn phase_traits(
     // 1. The trait_names and structure_names sets were pre-computed by
     //    names_phase::build_resolution_names (which ran before phase_fn_signatures).
     //    Move trait_names out of ctx (no other phase reads resolution_trait_names
-    //    after phase_traits, so cloning would be wasteful); borrow structure_names
-    //    in place.
+    //    after phase_traits, so cloning would be wasteful); borrow the
+    //    constructor table in place.
     let trait_names = std::mem::take(&mut ctx.resolution_trait_names);
-    let structure_names = &ctx.resolution_structure_names;
+    let ctors = &ctx.resolution_ctors;
 
     // 2. Compile each trait (depends on resolution_enums for enum type resolution in params).
     for trait_decl in trait_refs {
         let compiled_trait = compile_trait(
             trait_decl,
             &ctx.resolution_enums,
-            &ResolutionCtx::module(
-                &ctx.alias_registry,
-                structure_names,
-                &trait_names,
-                &ctx.enum_shadow,
-            ),
+            &ResolutionCtx::module(&ctx.alias_registry, ctors, &trait_names, &ctx.enum_shadow),
             &mut ctx.diagnostics,
         );
         ctx.trait_defs.push(compiled_trait);
@@ -174,7 +169,7 @@ fn register_trait_static_fns(
     }
     let declared_callables = crate::functions::declared_callable_names(
         &ctx.declared_fn_names,
-        &ctx.resolution_structure_names,
+        ctx.resolution_ctors.structure_names(),
     );
     let mut calls_above = ResolutionTable::new(ctx.fn_signature_stubs(), prelude);
     for (trait_name, fn_def) in static_fns {
@@ -198,7 +193,7 @@ fn register_trait_static_fns(
             &namespaced_fn,
             &ResolutionCtx::module(
                 &ctx.alias_registry,
-                &ctx.resolution_structure_names,
+                &ctx.resolution_ctors,
                 trait_names,
                 &ctx.enum_shadow,
             ),

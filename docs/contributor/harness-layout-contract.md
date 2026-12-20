@@ -52,6 +52,7 @@ reify-compiler's units are chosen by subsystem, never by filename stem; nothing 
 | `harness_geometry_kinds` | the `GeometryOp` kind families' public-API contracts (the `VARIANT_COUNT` registry backstops); every future kind-family public-API lock joins it. |
 | `harness_geometry_solver` | geometry, structural, solver, fdm and surface-finish compilation. |
 | `harness_langcore` | the language core: type aliases, `let`, `priv`, parametric declarations, specialization and `spec`. |
+| `harness_langcore_type_args` | type arguments: binding them to a constructor's declared parameters (arity, trailing defaults, the `E_TYPE_ARG_ARITY` diagnostic) and resolving applied structure, enum and alias types. |
 | `harness_mechanics` | what a part DOES under load or motion: motion shaping, kinematics, dynamics, modal analysis, mechanisms and joints, tensegrity, buckling, flexures, FEA conformance and constitutive models. |
 | `harness_modules_ports` | modules and namespaces, ports and entity composition, and the std-module tests that need a `tests/common/` helper. |
 | `harness_modules_ports_name_resolution` | name resolution: the name-env policy, stdlib shadowing, strict visibility, import headers, program scope and `pub import` re-export. |

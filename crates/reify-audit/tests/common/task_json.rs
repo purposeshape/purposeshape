@@ -80,6 +80,21 @@ pub fn task_fixture(
     })
 }
 
+/// An INERT one-task corpus member: a `pending` task with no files and no
+/// `done_provenance`.
+///
+/// P1, P2 and P5 refuse an empty task corpus (a skipped breadcrumb, or 125 in
+/// a run of nothing else), so a test whose subject is not the corpus but which
+/// runs one of them needs a non-empty one. This task gives each nothing to
+/// examine: P1 and P5 skip a task that is not done, and P2 has no file to
+/// read. The corpus is then the test's input, never its subject.
+#[allow(dead_code)]
+pub fn inert_task_fixture(task_id: &str) -> serde_json::Value {
+    let mut task = task_fixture(task_id, "pending", None, None);
+    task["files"] = serde_json::json!([]);
+    task
+}
+
 /// A [`task_fixture`] that P1 will actually CONSIDER: `status: "done"`, a
 /// `done_provenance.commit`, and a NON-NULL `done_at`.
 ///

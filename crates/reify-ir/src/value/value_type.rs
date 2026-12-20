@@ -14,6 +14,7 @@ use crate::persistent::PersistentMap;
 use crate::structure_type_id::StructureTypeId;
 
 use super::sampled_field::SampledField;
+use super::geometry_description::GeometryDescription;
 use super::selector::{GeometryHandleRef, SelectorValue};
 
 /// The source kind of a field value at runtime.
@@ -378,6 +379,11 @@ pub enum Value {
     /// (that is task δ); the variant exists so exhaustive matches compile and the
     /// content_hash/eq/ord contracts are pinned by the golden test.
     Feature(FeatureId),
+    /// A geometry description: what a shape or a selection is, as the tree
+    /// of the calls that make it, with that tree's content hash (PRD
+    /// `docs/prds/geometry-on-the-core.md` 5.4). Built only on the new
+    /// engine; the old engine's geometry is `GeometryHandle` and `Selector`.
+    Geometry(GeometryDescription),
     /// Undefined — not yet determined or computation failed.
     Undef,
 }
@@ -1048,6 +1054,7 @@ impl Value {
             Value::AffineMap { .. } => Some(Type::AffineMap(3)),
             Value::Selector(sv) => Some(Type::Selector(sv.kind)), // task 4116 / α
             Value::Feature(_) => Some(Type::Feature), // task 4808 / P1 γ
+            Value::Geometry(description) => Some(description.value_type()),
             Value::Undef => Some(Type::Bool),
         }
     }
@@ -1126,6 +1133,7 @@ impl Value {
             Value::AffineMap { .. } => "AffineMap",
             Value::Selector(_) => "Selector",
             Value::Feature(_) => "Feature",
+            Value::Geometry(_) => "Geometry",
             Value::Undef => "Undef",
         }
     }

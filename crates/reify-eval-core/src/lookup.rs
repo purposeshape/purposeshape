@@ -15,6 +15,7 @@ use crate::content::Content;
 use crate::declaration::Declaration;
 use crate::declared_children::{DeclaredChildren, RunDeclarers};
 use crate::dependence::Dependence;
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::index::{Declared, Entry, Index, NodeKey, Place, StateId, Views};
 use crate::key::Key;
 use crate::path_table::{PathId, PathTable};
@@ -129,14 +130,21 @@ impl Lookup {
         self.declared
     }
 
-    /// Gives up the lookup, which found `result`: the node's final answer,
-    /// with the result's claim, the node's declaration, the children it
-    /// declared with theirs, the level of the deepest substitution the
-    /// result depended on and what it read. Found after checking what a
-    /// view-opener's trials rested on, it is a view-opener's answer, with
-    /// what those trials rested on and what its check's view read outside
-    /// it (`Check::trials`), its node being at `at`.
-    pub fn found(self, result: StoredResult, at: PathId, paths: &mut PathTable) -> Entry {
+    /// Gives up the lookup, which found `result` stored at `stored_at`: the
+    /// node's final answer, with the result's claim and the key it was
+    /// found at, the node's declaration, the children it declared with
+    /// theirs, the level of the deepest substitution the result depended
+    /// on and what it read. Found after checking what a view-opener's
+    /// trials rested on, it is a view-opener's answer, with what those
+    /// trials rested on and what its check's view read outside it
+    /// (`Check::trials`), its node being at `at`.
+    pub fn found(
+        self,
+        result: StoredResult,
+        stored_at: Key,
+        at: PathId,
+        paths: &mut PathTable,
+    ) -> Entry {
         let views = match self.check {
             Some(check) => Views::Opened(check.trials(at, paths)),
             None => Views::NoneOpened,
@@ -150,6 +158,7 @@ impl Lookup {
             claim: Some(result.claim),
             kept: result.kept,
             asked_last_time: result.asked_last_time,
+            stored_at: Some(stored_at),
             ..Entry::settled(result.outcome, result.content, self.dependence)
         }
     }
@@ -242,5 +251,44 @@ impl Lookup {
     /// Whether it was queued, which from then on it is not.
     pub fn take_queued(&mut self) -> bool {
         mem::take(&mut self.queued)
+    }
+}
+
+impl Fingerprinted for Lookup {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Lookup {
+            declared,
+            dependence,
+            key,
+            children,
+            reads,
+            queued,
+            check,
+        } = self;
+        canon.item(declared)?;
+        canon.item(dependence)?;
+        canon.item(key)?;
+        canon.item(children)?;
+        canon.item(reads)?;
+        canon.flag(*queued).item(check)
+    }
+}
+
+/// A check of the records where a lookup stands, before it opens a view
+/// to check them in; one with a view open is never described.
+impl Fingerprinted for Check {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Check {
+            at,
+            records,
+            record,
+            held,
+            view,
+            recording,
+        } = self;
+        canon.quiet(view.is_none())?;
+        canon.item(at)?;
+        canon.item(records)?;
+        canon.count(*record).count(*held).item(recording)
     }
 }

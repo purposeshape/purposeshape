@@ -695,6 +695,13 @@ class PlanInputs:
     def lints_rust(self) -> bool:
         return self.families.lint and self.decision.run_rust
 
+    @property
+    def node_lane_defers_failure(self) -> bool:
+        """A role that does not fail fast defers each node-lane step's red. Node-lane steps only:
+        the test passes take theirs from testregion's runner (TestRunner.no_fail_fast), derived
+        from the same role_policy.fail_fast."""
+        return not self.role_policy.fail_fast
+
 
 @dataclass(frozen=True)
 class Emitter:
@@ -703,8 +710,10 @@ class Emitter:
     emit: Callable[[PlanInputs], tuple[Step, ...]]
 
 
-def _tool(phase: Phase, command, gate_path=None, guard_file=None, counted_by=None) -> Step:
-    return Step(StepKind.TOOL, phase, command, gate_path, guard_file, counted_by=counted_by)
+def _tool(phase: Phase, command, gate_path=None, guard_file=None, counted_by=None, defers_failure=False) -> Step:
+    return Step(
+        StepKind.TOOL, phase, command, gate_path, guard_file, defers_failure=defers_failure, counted_by=counted_by
+    )
 
 
 STATIC_GATES = (
@@ -805,7 +814,12 @@ def _gui_feature_check(inputs: PlanInputs) -> tuple[Step, ...]:
 def _node_lane_join(inputs: PlanInputs) -> tuple[Step, ...]:
     if not (inputs.lints_rust and inputs.node_lane):
         return ()
-    return (Step(StepKind.MAIN_SHELL, Phase.GUI_NODE_JOIN, NodeLaneJoin(), None, None),)
+    return (
+        Step(
+            StepKind.MAIN_SHELL, Phase.GUI_NODE_JOIN, NodeLaneJoin(), None, None,
+            defers_failure=inputs.node_lane_defers_failure,
+        ),
+    )
 
 
 def _node_lane_plain(inputs: PlanInputs) -> tuple[Step, ...]:
@@ -813,10 +827,11 @@ def _node_lane_plain(inputs: PlanInputs) -> tuple[Step, ...]:
     lane = inputs.node_lane
     if lane is None or inputs.lints_rust:
         return ()
+    defers = inputs.node_lane_defers_failure
     return (
-        _tool(Phase.GUI_NODE, lane.gui, lane.gui_gate_path, counted_by=lane.counted_by),
-        _tool(Phase.GUI_NODE, lane.sidecar),
-        _tool(Phase.GUI_NODE, lane.tree_sitter),
+        _tool(Phase.GUI_NODE, lane.gui, lane.gui_gate_path, counted_by=lane.counted_by, defers_failure=defers),
+        _tool(Phase.GUI_NODE, lane.sidecar, defers_failure=defers),
+        _tool(Phase.GUI_NODE, lane.tree_sitter, defers_failure=defers),
     )
 
 

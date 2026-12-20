@@ -7,9 +7,10 @@
 
 use reify_core::{CallChain, InstancePath, PathName, PathStep};
 
-use super::SOURCE;
-use super::models::{frames, name, problem, root_problem};
-use crate::affect::{ArgumentRead, Input, ObjectiveRelation, ProblemRelation, Reach, Reached};
+use super::models::{GAP_MODELS, SOURCE, answered_relation, frames, name, problem, root_problem};
+use crate::affect::{
+    Affectors, ArgumentRead, Input, ObjectiveRelation, Place, ProblemRelation, Reach, Reached,
+};
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::step_map;
 use crate::test_support::{compiled, in_entry};
@@ -285,4 +286,103 @@ fn the_host_answers_the_relation_with_the_problem() {
         counted(reach_of(&answer.relation, "u")),
         [at("/constraint[0]"), at("/constraint[1]")]
     );
+}
+
+/// What can affect `place` of `relation`, panicking where it is not listed.
+fn place_of<'r>(relation: &'r ProblemRelation, place: &Place) -> &'r Affectors {
+    relation.place(place).unwrap_or_else(|| {
+        let listed: Vec<_> = relation.places.iter().map(|held| &held.place).collect();
+        panic!("the relation lists no place {place:?}; it lists {listed:#?}")
+    })
+}
+
+fn affected_by(unknowns: &[&str], inputs: &[&str]) -> Affectors {
+    Affectors {
+        unknowns: unknowns
+            .iter()
+            .map(|member| member_unknown(member))
+            .collect(),
+        inputs: inputs
+            .iter()
+            .map(|parameter| Input::Parameter(name(parameter)))
+            .collect(),
+    }
+}
+
+fn own_constraint(k: u64) -> Place {
+    Place::Constraint(ConstraintName::below_owner(vec![step_map::constraint(k)]))
+}
+
+/// gap-cause-followed-through-let, at a root given nothing: `stress` and
+/// the verdict on it are affected by the unknown `t`, the parameter `load`
+/// by nothing the root's solve moves (PRD 5.3, γ₂ #11837).
+#[test]
+fn a_roots_places_are_affected_by_its_unknowns_alone() {
+    let relation = answered_relation(GAP_MODELS, &["BracketLet"], "BracketLet/problem");
+    assert_eq!(
+        place_of(&relation, &Place::Member(name("stress"))),
+        &affected_by(&["t"], &[])
+    );
+    assert_eq!(
+        place_of(&relation, &Place::Member(name("load"))),
+        &affected_by(&[], &[])
+    );
+    assert_eq!(
+        place_of(&relation, &own_constraint(1)),
+        &affected_by(&["t"], &[])
+    );
+
+    let relation = answered_relation(GAP_MODELS, &["LetForm"], "LetForm/problem");
+    assert_eq!(
+        place_of(&relation, &Place::Element(name("xs"))),
+        &affected_by(&["n"], &[])
+    );
+    assert_eq!(
+        place_of(&relation, &Place::Member(name("y"))),
+        &affected_by(&["n"], &[])
+    );
+    assert_eq!(
+        place_of(&relation, &Place::Member(name("p"))),
+        &affected_by(&[], &[])
+    );
+}
+
+/// A sub given an argument: in its own problem, `k` is affected by its own
+/// unknown and, through what `k`'s solve is given, by the input `len`.
+#[test]
+fn a_subs_places_list_the_inputs_it_is_given() {
+    let relation = answered_relation(GAP_MODELS, &["Asm"], "Asm.b/problem");
+    assert_eq!(
+        place_of(&relation, &Place::Member(name("k"))),
+        &affected_by(&["k"], &["len"])
+    );
+    assert_eq!(
+        place_of(&relation, &Place::Member(name("len"))),
+        &affected_by(&[], &["len"])
+    );
+}
+
+/// A parameter given under a braces guard is both an unknown and an input,
+/// and a place it affects lists both.
+#[test]
+fn a_parameter_given_under_a_guard_affects_a_place_as_both() {
+    let guarded = problem(&compiled(SOURCE), "Asm", Some(("Top", "asm"))).expect("Asm's problem");
+    let both = Affectors {
+        unknowns: vec![member_unknown("gap")],
+        inputs: vec![Input::Parameter(name("gap"))],
+    };
+    assert_eq!(
+        place_of(&guarded.relation, &Place::Member(name("gap"))),
+        &both
+    );
+    assert_eq!(place_of(&guarded.relation, &own_constraint(1)), &both);
+}
+
+/// `place` finds a listed place, and gives none for one not listed.
+#[test]
+fn a_place_not_listed_is_none() {
+    let relation = answered_relation(GAP_MODELS, &["BracketLet"], "BracketLet/problem");
+    assert!(relation.place(&Place::Member(name("stress"))).is_some());
+    assert_eq!(relation.place(&Place::Member(name("nowhere"))), None);
+    assert_eq!(relation.place(&Place::Element(name("stress"))), None);
 }

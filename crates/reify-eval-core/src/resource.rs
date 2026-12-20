@@ -13,6 +13,7 @@ use std::thread::{self, JoinHandle};
 
 use crate::cancel::Cancel;
 use crate::core_id::CoreId;
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::failure::{ResourceDeath, panic_message};
 use crate::held::{ReleaseHome, ThingsMade};
 use crate::job::{Job, Report, SectionFault, SectionRun};
@@ -302,4 +303,31 @@ fn serve<R: 'static>(
 /// Runs `work`, turning a panic into its message.
 fn guarded<T>(work: impl FnOnce() -> T) -> Result<T, String> {
     catch_unwind(AssertUnwindSafe(work)).map_err(|payload| panic_message(&*payload))
+}
+
+/// The resources the core has, by type, and those dead, with how each
+/// died. A resource's reach is fixed when it is added, and what its thread
+/// has made, released, finished or sent as a section's partial or note is
+/// its own progress. A turn takes the reports in without blocking, so two
+/// cores with one fingerprint differ there only as one core differs from
+/// itself.
+impl Fingerprinted for Resources {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Resources {
+            core: _,
+            threads,
+            dead,
+            reports_in: _,
+            reports: _,
+            pending_releases: _,
+            serial: _,
+        } = self;
+        canon.sequence(threads.keys(), |canon, resource| {
+            canon.type_id(*resource);
+            Ok(())
+        })?;
+        canon.sequence(dead.iter(), |canon, (resource, death)| {
+            canon.type_id(*resource).item(death)
+        })
+    }
 }

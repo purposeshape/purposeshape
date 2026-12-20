@@ -12,8 +12,9 @@
  * naming that path. Pending is cleared by the attempt's own settling or by
  * abandonDocumentAttempt, not by the store's reset. Abandoning resolves the
  * attempt's action at once and aborts the signal its stages were given. The
- * attempt then loads nothing further, and the action ignores how the attempt
- * settles. Abandoning a create does not undo a template write that has landed
+ * attempt then loads nothing further, and loadDocument also closes, in the
+ * backend, a document whose engine load the abandon interrupted. The action
+ * ignores how the attempt settles. Abandoning a create does not undo a template write that has landed
  * or still lands: that file stays on disk, unloaded and out of Recent, and
  * opens like any other.
  */
@@ -46,8 +47,9 @@ export interface LauncherDeps {
    * Read `path` into the editor and engine stores (App's one open funnel).
    * Rejects only before writing any store, so a failure reaches a caller that
    * can still present it. Once `signal` is aborted it sends no further engine
-   * request and writes no further store, so an abandoned attempt never writes
-   * over a document opened since.
+   * request, except the close that undoes an engine open the abort
+   * interrupted, and writes no further store, so an abandoned attempt never
+   * writes over a document opened since.
    */
   loadDocument(path: string, signal: AbortSignal): Promise<void>;
   createNewFile(path: string): Promise<FileData>;

@@ -4,61 +4,6 @@ use std::collections::HashSet;
 
 use reify_core::Severity;
 
-/// `try_emit_cross_sub_geometry` must panic (not silently fall back) when
-/// `sub_realization_names` contains an entry for a sub but `sub_component_types`
-/// does not — in **all** build modes (debug and release).
-///
-/// ## What this test pins
-///
-/// The `sub_component_types.get(sub_name)` lookup enforces the
-/// `sub_realization_names ⊂ sub_component_types` invariant in both debug and
-/// release builds (task-3431), unlike the previous `debug_assert!` +
-/// `.unwrap_or(sub_name)` combination which only caught violations in debug
-/// builds and silently mis-named the child structure in release.  The panic
-/// message dynamically names the offending sub instance (task-3439), so
-/// `expected = "'inner'"` proves both that the correct enforcement site fired
-/// **and** that the runtime sub name reached the panic message.
-///
-/// ## Why this test is NOT `#[cfg(debug_assertions)]`-gated
-///
-/// The explicit goal of task-3431 is to make the enforcement active in **release**
-/// builds too. Gating the test on `debug_assertions` would only verify debug-only
-/// behavior — exactly the gap this task closes. Omitting the gate ensures the
-/// `#[should_panic]` assertion is checked in both profiles.
-///
-/// ## Why this test calls `try_emit_cross_sub_geometry` directly
-///
-/// The invariant-violating state (a sub in `sub_realization_names` with no
-/// corresponding entry in `sub_component_types`) is unreachable via the public
-/// compile API — `entity.rs` always populates both maps together. The helper
-/// must be called directly to reach the panicking code path.
-///
-/// ## Why `expected = "'inner'"` rather than a static tag
-///
-/// `'inner'` can only appear in the panic message when the runtime `sub_name`
-/// value is interpolated — the format literal contains no instance name.  This
-/// pins both release-enforcement and dynamic naming (task-3439) in one assertion,
-/// without coupling to the surrounding prose of the message.
-#[test]
-#[should_panic(expected = "'inner'")]
-fn try_emit_cross_sub_geometry_panics_on_invariant_violation_in_all_builds() {
-    use std::collections::BTreeSet;
-    let mut scope = CompilationScope::new("Outer");
-    // Populate sub_realization_names["inner"] = {"body"} but deliberately leave
-    // sub_component_types empty — this violates the invariant and must panic.
-    scope
-        .sub_realization_names
-        .insert("inner".to_string(), BTreeSet::from(["body".to_string()]));
-    // sub_component_types intentionally not populated.
-    try_emit_cross_sub_geometry(
-        &scope,
-        "inner",
-        "body",
-        reify_core::SourceSpan::prelude(),
-        &mut Vec::new(),
-    );
-}
-
 /// `resolve_cluster_inner_member` must NOT panic when called with an empty
 /// `per_arm` slice (review-cycle-1 robustness fix; task 2373 step-21/22).
 ///
@@ -269,17 +214,18 @@ fn try_resolve_cross_sub_geometry_value_ref_emits_typed_discriminator() {
     use reify_core::Type;
     use reify_ir::CompiledExprKind;
 
+    use crate::scope::sub_facts::ResolvedSub;
+
     let mut scope = CompilationScope::new("Outer");
-    scope
-        .sub_component_types
-        .insert("inner".to_string(), "Inner".to_string());
-    // Empty inner member-type map so the realization-name branch governs.
-    scope
-        .sub_member_types
-        .insert("inner".to_string(), BTreeMap::new());
-    scope
-        .sub_realization_names
-        .insert("inner".to_string(), BTreeSet::from(["body".to_string()]));
+    // Empty member types so the realization-name branch governs.
+    scope.record_sub_members(
+        "inner",
+        "Inner",
+        Some(ResolvedSub::new(
+            BTreeMap::new(),
+            BTreeSet::from(["body".to_string()]),
+        )),
+    );
 
     // (a) helper must return Some.
     let result = try_resolve_cross_sub_geometry_value_ref(&scope, "inner", "body");

@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::index::NodeKey;
 
 #[derive(Default)]
@@ -124,4 +125,15 @@ fn walk<I: Iterator<Item = NodeKey>>(
         }
         None
     })
+}
+
+/// The waits, seen from the waiters: who awaits each node follows.
+impl Fingerprinted for Waits {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Waits {
+            awaits,
+            awaited_by: _,
+        } = self;
+        canon.item(awaits)
+    }
 }

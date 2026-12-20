@@ -272,6 +272,7 @@ plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/h
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/harness_cli/cli_gdt_zones_eval.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/harness_cli/cli_tolerancing_eval.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/harness_cli/cli_vc_clearance.rs
+plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-compiler/tests/harness_langcore/type_arg_applied_resolution_tests.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-compiler/tests/harness_modules_ports/io_traits_tests.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-compiler/tests/harness_modules_ports/ports_prelude_test.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-compiler/tests/harness_modules_ports/ports_stdlib_compile.rs

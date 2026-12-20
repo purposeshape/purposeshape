@@ -171,12 +171,11 @@ inline bool shape_has_no_topology(const TopoDS_Shape& s) {
 /// name: `wrap_occt_call` already prefixes it, yielding "<op>: <message>".
 ///
 /// CALL SITES — the ops that MINT A BODY FROM A PROFILE and cannot mint one
-/// from nothing, nine in all:
-///   `make_prism`, `make_prism_with_history`, `make_prism_infinite`,
-///   `make_revolve`, `make_revolve_with_history`,
-///   `make_pipe`, `make_pipe_with_history`,
-///   `loft_profiles`, `make_loft_with_history`.
-/// At the two loft entry points the check runs PER PROFILE inside the existing
+/// from nothing, five in all:
+///   `make_prism_with_history`, `make_prism_infinite`,
+///   `make_revolve_with_history`, `make_pipe_with_history`,
+///   `make_loft_with_history`.
+/// At the loft entry point the check runs PER PROFILE inside the existing
 /// loop, after the "requires at least 2 profiles" count check, so a caller who
 /// passed one profile still gets the diagnostic naming their actual mistake.
 ///
@@ -206,9 +205,9 @@ inline bool shape_has_no_topology(const TopoDS_Shape& s) {
 ///
 /// DELIBERATELY NOT CALLED, each for a stated reason — this list is the
 /// boundary of the invariant, so a reader does not have to re-derive it:
-///   * the booleans (`boolean_fuse` / `_cut` / `_common` and their
-///     with-history siblings): an empty result is a LEGAL value per the
-///     2026-09-08 ruling, and `empty_boolean_results_stay_untouched_compounds`
+///   * the booleans (`boolean_fuse_with_history`, `boolean_cut_with_history`,
+///     `boolean_common_with_history`): an empty result is a LEGAL value per
+///     the 2026-09-08 ruling, and `empty_boolean_results_stay_untouched_compounds`
 ///     gates it;
 ///   * `fuse_shape_list`: a pure union over an already-non-empty list, on the
 ///     hot pattern-realizer path — the branch would be dead;

@@ -1094,8 +1094,9 @@ mod tests {
 
     // --- step-07: injectable completion core over a shared AnalysisContext ---
 
-    /// `compute_completions_in_context`, fed a context built from a shared
-    /// parse, must return completion items identical to the
+    /// `compute_completions_in_context`, fed a view over a document's
+    /// per-version analysis memo (what the server's completion handler
+    /// builds), must return completion items identical to the
     /// `compute_completions` wrapper — proving the cache-fed core path is
     /// output-equivalent to the per-request path.
     #[test]
@@ -1104,13 +1105,13 @@ mod tests {
         let uri = test_uri();
         let position = Position::new(1, 0); // inside the structure body
 
-        let parsed = std::sync::Arc::new(crate::document::parse_document(source, &uri));
-        let ctx = AnalysisContext::from_parsed(
-            parsed,
-            source,
-            &uri,
-            &reify_compiler::cfg::CfgSet::host_default(),
+        let document = crate::document::DocumentState::new(
+            uri.clone(),
+            source.to_string(),
+            1,
+            reify_compiler::cfg::CfgSet::host_default(),
         );
+        let ctx = AnalysisContext::view(document.analysis());
 
         let via_context = compute_completions_in_context(&ctx, source, position);
         let via_wrapper = compute_completions(source, &uri, position);
@@ -1278,13 +1279,13 @@ mod tests {
     // it (G7).
 
     /// Evaluate a single `.ri` expression through the same parse → compile →
-    /// check pipeline `AnalysisContext` runs for the LSP (`AnalysisContext::new`
-    /// delegating to `AnalysisContext::from_parsed`), and return every
+    /// check pipeline `AnalysisContext` runs for the LSP (`AnalysisContext::new`,
+    /// a view over `analysis::analyse`), and return every
     /// diagnostic message from BOTH layers Contract C spans.
     /// `AnalysisContext` keeps `compiled` (COMPILE-time diagnostics — where
     /// box/cylinder/sphere/... are gated, per reify-compiler::builtin_signatures)
-    /// and `check_result` (the lightweight EVAL-time `check()` diagnostics)
-    /// as separate fields, mirroring reify-lsp/src/diagnostics.rs's own
+    /// and `check_result()` (the lightweight EVAL-time `check()` diagnostics)
+    /// apart, mirroring reify-lsp/src/diagnostics.rs's own
     /// two-source merge for published diagnostics; a caller wanting the full
     /// picture a user would see must combine them, same as here. Neither
     /// field observes polygon's variadic route or rounded_box/rounded_rect's
@@ -1298,7 +1299,11 @@ mod tests {
         ctx.compiled
             .diagnostics
             .iter()
-            .chain(ctx.check_result.diagnostics.iter())
+            .chain(
+                ctx.check_result()
+                    .into_iter()
+                    .flat_map(|check| check.diagnostics.iter()),
+            )
             .map(|d| d.message.clone())
             .collect()
     }
@@ -1316,7 +1321,7 @@ mod tests {
         /// The row's Length positions have no compile slot, so its gate
         /// fires only from inside `reify-eval`'s realization loop
         /// (`engine_build.rs`), under `build()`/`realize_for_check()` — which
-        /// `AnalysisContext::from_parsed` never calls (the "C2" lightweight
+        /// `crate::analysis::analyse` never calls (the "C2" lightweight
         /// path). It is structurally invisible to reify-lsp either way —
         /// reaching it here would mean linking `reify-kernel-occt` into
         /// reify-lsp's dev-deps purely to prove a doc string — so these rows

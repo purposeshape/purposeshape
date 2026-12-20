@@ -18,8 +18,10 @@ use reify_core::{ContentHash, Diagnostic, DiagnosticLabel, SourceSpan};
 
 use crate::call_table::PendingDefaults;
 use crate::connect::PendingConnectAutoParam;
-use crate::entity::{AutoResolutionRequest, PendingBoundCheck, PendingSubOverrideAuto};
+use crate::entity::{AutoResolutionRequest, PendingSubOverrideAuto};
 use crate::functions::{FnParamDefaults, FnSignature};
+use crate::pending_bound_check::PendingBoundCheck;
+use crate::type_ctor_table::TypeCtorTable;
 use crate::type_resolution::{EnumShadow, EnumTable, TypeAliasRegistry};
 use crate::types::{
     AutoTypeSubstitution, CompiledConstraintDef, CompiledField, CompiledImport, CompiledModule,
@@ -154,12 +156,13 @@ pub(crate) struct CompilationCtx {
     /// `resolve_fn_signature`) and `phase_traits` (replacing its
     /// previously-local construction).
     pub(crate) resolution_trait_names: HashSet<String>,
-    /// Structure/occurrence names known at compile time: local structure and
-    /// occurrence declarations + prelude templates. Populated by
+    /// The constructor table: local structure and occurrence declarations and
+    /// prelude templates, and the nameable local and prelude enums, each with its
+    /// declared type parameters. Populated by
     /// `names_phase::build_resolution_names` BEFORE `phase_fn_signatures` so
     /// fn-signature type resolution can resolve structure names to
     /// `Type::StructureRef`.
-    pub(crate) resolution_structure_names: HashSet<String>,
+    pub(crate) resolution_ctors: TypeCtorTable,
     /// Names this module DECLARES as functions: every local `fn` declaration +
     /// every prelude function. Populated by `names_phase::build_resolution_names`
     /// BEFORE `phase_fn_signatures`; consumed by both the unified pass in
@@ -212,7 +215,7 @@ impl CompilationCtx {
             enum_shadow: EnumShadow::default(),
             resolution_functions: Vec::new(),
             resolution_trait_names: HashSet::new(),
-            resolution_structure_names: HashSet::new(),
+            resolution_ctors: TypeCtorTable::default(),
             declared_fn_names: HashSet::new(),
         }
     }
@@ -676,8 +679,8 @@ mod tests {
             "resolution_trait_names should be empty"
         );
         assert!(
-            ctx.resolution_structure_names.is_empty(),
-            "resolution_structure_names should be empty"
+            ctx.resolution_ctors.structure_names().is_empty(),
+            "resolution_ctors should hold no structure"
         );
         assert!(
             ctx.declared_fn_names.is_empty(),

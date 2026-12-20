@@ -2,6 +2,7 @@
 //! `Host` driven directly over sources the second output compiles.
 
 use reify_core::{DiagnosticCode, PathName, Type};
+use reify_eval_instances::affect::{Affectors, Place, PlaceRelation};
 use reify_eval_instances::{
     AnswerFailure, Class, GroupCounts, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds,
     OutsideReadsAnswer, ProblemAnswer, ProblemRelation, Settings, Totals, VerdictAnswer,
@@ -344,7 +345,9 @@ fn a_root_parameter_with_no_default_is_undefined() {
 /// making an instance). The made instance is below the cell at
 /// `/made[chain]`, its parameter given no argument evaluating its own
 /// default, and it tells a solve its problem as any instance does (this
-/// once pinned that refused, until μ₁, #10655, lifted it).
+/// once pinned that refused, until μ₁, #10655, lifted it): its one place
+/// where a gap can start is its parameter `t`, which nothing affects (γ₂,
+/// #11837).
 #[test]
 fn a_cell_making_an_instance_answers_the_made_value() {
     let answered = answers(
@@ -380,7 +383,13 @@ fn a_cell_making_an_instance_answers_the_made_value() {
                 writer: Vec::new(),
             },
             children: Vec::new(),
-            relation: ProblemRelation::default(),
+            relation: ProblemRelation {
+                places: vec![PlaceRelation {
+                    place: Place::Member(PathName::new("t").expect("an identifier")),
+                    affected_by: Affectors::default(),
+                }],
+                ..ProblemRelation::default()
+            },
         })
     );
 }

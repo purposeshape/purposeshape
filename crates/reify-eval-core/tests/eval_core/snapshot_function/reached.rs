@@ -20,6 +20,10 @@ use crate::sequences::seen::Seen;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Count {
     Sessions,
+    /// Sessions played and judged, but neither closed nor walked on: their
+    /// core's state and account were met before with at least as many
+    /// moves left (`sessions::Merging`). Never required.
+    StatesMerged,
     Moves,
     AnswersCompared,
     /// Answers told on a snapshot that inherited from S, at a path told on
@@ -166,8 +170,9 @@ pub enum Count {
 }
 
 impl Count {
-    pub const ALL: [Count; 52] = [
+    pub const ALL: [Count; 53] = [
         Count::Sessions,
+        Count::StatesMerged,
         Count::Moves,
         Count::AnswersCompared,
         Count::StaleAnswerPossible,
@@ -226,6 +231,7 @@ impl fmt::Display for Count {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Count::Sessions => "sessions",
+            Count::StatesMerged => "states merged",
             Count::Moves => "moves",
             Count::AnswersCompared => "answers compared",
             Count::StaleAnswerPossible => "a stale answer was possible",
@@ -936,7 +942,7 @@ mod tests {
     use crate::snapshot_function::gate::a_measure_over_a_shape_as_requests;
     use crate::snapshot_function::gate_walk::{FIRST, open};
     use crate::snapshot_function::moves::{Alphabet, Move, On, RequestNo};
-    use crate::snapshot_function::sessions::{Walk, walk};
+    use crate::snapshot_function::sessions::{Merging, Walk, walk};
 
     /// The runs in flight joined in the session `open [m]; paced; open [m]
     /// on second; last` of the measure family, closing probe included;
@@ -955,6 +961,7 @@ mod tests {
             family,
             setup,
             longest: 0,
+            merging: Merging::States,
         };
         joins_counted(&walk_of)
     }

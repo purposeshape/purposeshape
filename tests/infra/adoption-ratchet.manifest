@@ -98,6 +98,10 @@ p5-sibling-rescue-call | try_task_referencing_commits[(] | crates/reify-audit/sr
 test-path-baked-at-compile-time | ^ *([^/ ].*|/([^/].*)?)?env!\("(CARGO_MANIFEST_DIR|OUT_DIR|CARGO_TARGET_TMPDIR|CARGO_BIN_EXE_[A-Za-z0-9_-]+)"\) | crates/*/tests/**/*.rs | 18 | #10170
 test-path-baked-at-compile-time-gui | ^ *([^/ ].*|/([^/].*)?)?env!\("(CARGO_MANIFEST_DIR|OUT_DIR|CARGO_TARGET_TMPDIR|CARGO_BIN_EXE_[A-Za-z0-9_-]+)"\) | gui/src-tauri/**/tests/**/*.rs | 0 | #10170
 test-path-baked-at-compile-time-tree-sitter | ^ *([^/ ].*|/([^/].*)?)?env!\("(CARGO_MANIFEST_DIR|OUT_DIR|CARGO_TARGET_TMPDIR|CARGO_BIN_EXE_[A-Za-z0-9_-]+)"\) | tree-sitter-reify/tests/**/*.rs | 4 | #10170
+# local-default-expr-lookup-clone: reify_test_support's get_let_expr_in_template / get_let_expr
+# (crates/reify-test-support/src/module_lookup.rs) are the one member-to-default_expr lookup; a local clone
+# resolves first-match, bypassing its ambiguity guard and own-cell tie-break. Remedy: call the shared helper.
+local-default-expr-lookup-clone | ^ *(pub(\([^)]*\))? )?fn (require_default|cell_default_expr)[<(] | crates/*/tests/**/*.rs | 0 | #6949
 # curated-prehydrate: realized-world-evaluation PRD §5.8 (docs/prds/v0_6/realized-world-evaluation.md); a curated selection resolves only through the realized world, so #5208's pre-resolve stays deleted.
 curated-prehydrate | prehydrate_inline_curated_selector_args|CURATED_SELECTOR_ARG_NAMES|InlineSelectorMemo | crates/reify-eval/src/**/*.rs | 0 | α #10154
 # value-resolving-pass: realized-world-evaluation PRD §5.8; each value-resolving post-pass folds into the one resolver, so the count only falls.
@@ -131,6 +135,8 @@ kernel-name-literal-set | ^[^/]*"(fidget|gmsh|manifold|occt|openvdb)" | crates/r
 jobserver-heredoc-import | spec_from_file_location | tests/infra/test_jobserver_balancer.sh | 0 | ρ #8727
 # verify-sandbox-hand-copy: every verify sandbox is built by copy_list_preflight_lib.sh's copy_verify_sandbox (introduced by ι #9108); the last hand copy, test_verify_pipeline_guard.sh's clause-3 fixture, went with that clause at the S18 cutover (ζ #9112).
 verify-sandbox-hand-copy | cp "\$REPO_ROOT/scripts/verify\.sh" | tests/infra/test_*.sh | 0 | ι #9108
+# ts-stamp-predicate-copy: the e2e readiness gate asks scripts/tree-sitter-generate.sh --check, the one home of the up-to-date predicate (_stamp_is_current), so no *semaphore_e2e* file reads or writes the grammar stamp; ο #9114's partitions keep the name.
+ts-stamp-predicate-copy | grammar_hash\.stamp | tests/infra/*semaphore_e2e*.sh | 0 | λ #9109
 # native-{cfg,check-cfg,env-rerun,find}-*: kernel-interface PRD R5 (β₁ #8935).
 # A build script that detects a native dep calls reify_build_utils::require,
 # the one entry: it emits the dep's check-cfg, the rerun on both override env
@@ -221,6 +227,10 @@ compiler-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/rei
 eval-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/reify-eval/src/**/*.rs | 0 | S8-θ #8906
 # parameterized-type-twin: a parameterized builtin type resolves through the one table-driven resolve_parameterized_builtin_type (rows in crates/reify-compiler/src/parameterized_builtins.rs); no subst twin of it or of the alias-to-dimension resolver.
 parameterized-type-twin | fn (resolve_parameterized_builtin_type_with_subst|resolve_type_alias_expr_to_dim_with_subst)[(] | crates/reify-compiler/src/**/*.rs | 0 | S8-ο #8903
+# builtin-arity-guard-arm: a parameterized builtin's arity is checked once, by type_args::check_type_arity at TypeArity::Fixed(row.arity()) in resolve_parameterized_builtin_type (generic-instantiation-and-call-binding.md D5); no per-type `if type_args.len() == N` guard arm.
+builtin-arity-guard-arm | " if type_args\.len\(\) == [0-9] | crates/reify-compiler/src/type_resolution.rs | 0 | α₁ #9358
+# type-arg-arity-site: a type-argument count is compared against a constructor's declared type parameters only in type_args::check_type_arity, the one rule (generic-instantiation-and-call-binding.md §6.1, INV-α1); no site compares `args.len()` with `type_params.len()` by hand. The two left are α₂'s (type_arg_bounds.rs A6, variant_construct.rs A9).
+type-arg-arity-site | \.len\(\) *(!=|>|<|>=|<=|==) *[A-Za-z_.]*type_params\.len\(\) | crates/reify-compiler/src/**/*.rs | 2 | α₁ #9358 (α₂ #9359 takes it to 0)
 # gmsh-element-order-match: an element order's polynomial degree and tet stride live on reify_ir::ElementOrderTag (polynomial_degree, nodes_per_tet; kernel-interface ζ₃ #8972). The two matches left are cache_key.rs's frozen 0/1 serialization byte and tet_readback.rs's gmsh element-type code table (4/11).
 gmsh-element-order-match | ^[^/]*ElementOrderTag::P1 => | crates/reify-kernel-gmsh/src/**/*.rs | 2 | ζ₃ #8972
 # private-harness: infra members count through test_helpers.sh's PASS/FAIL, so no

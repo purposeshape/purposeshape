@@ -47,6 +47,20 @@ LSP_METHOD_LITERAL = re.compile(r'"(?:textDocument/[A-Za-z/]*|initialized?|shutd
 # A single-line arm reading its own binding's member list; `\b` keeps
 # `CompiledDeclaration` out, and the lazy `.*?` ends each match at its own arm.
 MEMBER_LIST_ARM = re.compile(r'\bDeclaration::[A-Z]\w*\(\s*(\w+)\s*\)\s*=>.*?\b\1\.members\b')
+# A call of any of reify_compiler's public compile entries: the program entries,
+# every `compile_with_stdlib*` / `compile_with_prelude*` variant, the
+# `module_dag::compile_project*` family, `ModuleDag::compile_module`,
+# `compile_source_unit`, and `compile` itself, path-qualified or bare after a
+# `use reify_compiler::compile`. The `fn ` look-behinds keep a definition of one
+# of those names out; `\b` keeps a longer name ending in one out, and a bare
+# `compile(` counts only with no `.`, `::` or name before it, so another
+# type's `compile` method or associated fn stays out.
+COMPILE_ENTRY_CALL = re.compile(
+    r'(?<!\bfn )\b(?:compile_program(?:_with_parsed_entry)?|compile_detached_entry'
+    r'|compile_single_file|compile_with_(?:stdlib|prelude)\w*|compile_project\w*'
+    r'|compile_module|compile_source_unit)\s*\('
+    r'|\breify_compiler::compile\s*\('
+    r'|(?<!\bfn )(?<![.:\w])compile\s*\(')
 
 
 def rows(root):
@@ -56,7 +70,7 @@ def rows(root):
                 view=rcr.View.CODE,
                 paths=production(root, (LSP_SOURCES,)),
                 baseline=0, target=0,
-                lowered_by="γ #8778: document::document_module_path over "
+                lowered_by="γ #8778: document_parse::document_module_path over "
                            "reify_compiler::module_path_for_entry is reify-lsp's one "
                            "URI-to-ModulePath home"),
         rcr.Row(row_id="front-end-module-path-cli",
@@ -94,6 +108,13 @@ def rows(root):
                 baseline=0, target=0,
                 lowered_by="η #8772: Declaration::member_scopes; reify-lsp holds no "
                            "member-list arm"),
+        rcr.Row(row_id="front-end-compile-entry-lsp",
+                construct=COMPILE_ENTRY_CALL,
+                view=rcr.View.CODE,
+                paths=production(root, (LSP_SOURCES,)),
+                baseline=2, target=2,
+                lowered_by="γ₂ #9326: analysis::analyse holds reify-lsp's only compile, "
+                           "as its file route and its detached route"),
     )
 
 
@@ -102,6 +123,7 @@ STDLIB_ROOT_JOIN = 'let s = root.join("crates/reify-compiler/stdlib");'
 IMPORT_RESOLVE = "let path = resolver.resolve_import_path(import_path).ok()?;"
 HOVER_ARM = '"textDocument/hover" => handle(params),'
 STRUCTURE_MEMBERS_ARM = "Declaration::Structure(s) => &s.members,"
+COMPILE_PROGRAM_CALL = "let p = program::compile_program(entry, text, &resolver, cfg, &checker);"
 
 FIXTURE_LINES = {
     "front-end-module-path-lsp": "    " + MODULE_PATH_FROM_URI,
@@ -110,6 +132,7 @@ FIXTURE_LINES = {
     "stdlib-import-resolver": "    " + IMPORT_RESOLVE,
     "lsp-method-literal": "            " + HOVER_ARM,
     "member-list-arm": "        " + STRUCTURE_MEMBERS_ARM,
+    "front-end-compile-entry-lsp": "    " + COMPILE_PROGRAM_CALL,
 }
 
 LSP_SRC = "crates/reify-lsp/src/"
@@ -127,7 +150,8 @@ def sample_file(row_id):
             "stdlib-root-literal": LSP_FILE,
             "stdlib-import-resolver": LSP_FILE,
             "lsp-method-literal": LSP_FILE,
-            "member-list-arm": LSP_FILE}[row_id]
+            "member-list-arm": LSP_FILE,
+            "front-end-compile-entry-lsp": LSP_FILE}[row_id]
 
 
 def write_twin(root, short_by=0):
@@ -266,6 +290,20 @@ NOT_COUNTED = {
         Case(rust_fn("    " + STRUCTURE_MEMBERS_ARM), rel=LSP_SRC + "references/local/tests.rs"),
         Case(rust_fn("    " + STRUCTURE_MEMBERS_ARM), rel="crates/reify-compiler/src/demo.rs"),
     ),
+    "front-end-compile-entry-lsp": (
+        Case(rust_fn("    // " + COMPILE_PROGRAM_CALL)),
+        Case(rust_fn('    let s = "program::compile_program(entry, text)";')),
+        Case("pub fn compile_program(entry: &Path) -> Program {\n    Program::new(entry)\n}\n"),
+        Case(rust_fn("    let p = recompile_program(entry);")),
+        Case("fn compile(parsed: &ParsedModule) -> CompiledModule {\n    todo()\n}\n"),
+        Case("fn compile_with_prelude(p: &ParsedModule) -> CompiledModule {\n    todo()\n}\n"),
+        Case(rust_fn("    let m = engine.compile(&parsed);")),
+        Case(rust_fn("    let r = Regex::compile(pattern);")),
+        Case(rust_fn("    let r = precompile(pattern);")),
+        Case(cfg_test_module(COMPILE_PROGRAM_CALL)),
+        Case(rust_fn("    " + COMPILE_PROGRAM_CALL), rel=LSP_SRC + "analysis/tests.rs"),
+        Case(rust_fn("    " + COMPILE_PROGRAM_CALL), rel="crates/reify-compiler/src/demo.rs"),
+    ),
 }
 
 MODULE_PATH_COUNTED = (
@@ -307,6 +345,29 @@ COUNTED = {
         # Two arms sharing one binding name still count as two.
         (2, Case(rust_fn("        Declaration::Structure(s) => &s.members, "
                          "Declaration::Purpose(s) => &s.members,"))),
+    ),
+    "front-end-compile-entry-lsp": (
+        (2, Case(rust_fn("    let (a, b) = (program::compile_program(e, t, &r, c, &k), "
+                         "program::compile_detached_entry(&p, c, &k));"))),
+        (1, Case(rust_fn("    let compiled = program::compile_detached_entry(",
+                         "        &parsed,",
+                         "        cfg,",
+                         "        &SimpleConstraintChecker,",
+                         "    );"))),
+        (1, Case(rust_fn("    let module = program::compile_single_file(&parsed, cfg);"))),
+        (1, Case(rust_fn("    let module = reify_compiler::compile(&parsed);"))),
+        (1, Case(rust_fn("    let module = compile_with_stdlib_checked(&parsed, &checker);"))),
+        (1, Case(rust_fn("    let module = reify_compiler::compile_with_stdlib_with_config("
+                         "&parsed, &config);"))),
+        (1, Case(rust_fn("    let module = compile_with_prelude_context_checked("
+                         "&parsed, &ctx, &checker);"))),
+        (1, Case(rust_fn("    let dag = module_dag::compile_project_with_entry_source_cfg("
+                         "entry, text, &resolver, cfg);"))),
+        (1, Case(rust_fn("    dag.compile_module(\"parts\", &resolver)?;"))),
+        (1, Case(rust_fn("    let unit = reify_compiler::compile_source_unit("
+                         "&expr, &scope, &spec, &enums, &fns, &mut diags);"))),
+        # Bare, after `use reify_compiler::compile`.
+        (1, Case(rust_fn("    let module = compile(&parsed);"))),
     ),
 }
 

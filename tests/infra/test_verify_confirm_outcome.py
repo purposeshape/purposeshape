@@ -52,6 +52,7 @@ from executor_harness import (  # noqa: E402
     combined,
     confirm_state,
     discard_farm,
+    freshness_check_fails,
     nextest_reports,
     outcome_record,
     plant_recording,
@@ -61,7 +62,6 @@ from executor_harness import (  # noqa: E402
     tool_knob,
 )
 from scope_record_harness import discard_clone, the_clone  # noqa: E402
-from verify_scenarios import write_stub  # noqa: E402
 
 TEST_ALL = ("test", "--scope", "all")
 DETECT = ("--test-threads=1",)
@@ -84,7 +84,6 @@ A_REGULAR_FILE = "a-regular-file"
 A_DIRECTORY = "a-directory"
 REFUSED_PREFIX = "verify.sh: ERROR — confirm refused: "
 PREFLIGHT_SCRIPT = "scripts/check-manifold-deps.sh"
-FRESHNESS_SCRIPT = "scripts/tree-sitter-freshness.sh"
 
 
 def tearDownModule():
@@ -221,14 +220,6 @@ def green_detect() -> Detected:
     if not _GREEN:
         _GREEN.append(detect("a fully green detect run", setup=green_detect_setup()))
     return _GREEN[0]
-
-
-def freshness_check_fails(inputs: Path) -> dict[str, str]:
-    """A setup making the overlay stub of scripts/tree-sitter-freshness.sh exit 1 for `check` alone, so the
-    preflight `ensure` passes and the postflight check reds."""
-    stub = inputs / "tree-sitter-freshness"
-    write_stub(stub, 'if [ "${1:-}" = check ]; then exit 1; fi\nexit 0\n')
-    return {tool_knob(FRESHNESS_SCRIPT, "EXEC"): str(stub)}
 
 
 def planted_at(knob: str, name: str, *, directory: bool, under: str = "") -> Setup:

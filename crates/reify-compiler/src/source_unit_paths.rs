@@ -254,10 +254,7 @@ pub(crate) fn compile_trait_qualified(
 fn trait_bounds_of<'s>(definition: &str, scope: &'s CompilationScope) -> Option<&'s [String]> {
     match template_of(definition, scope) {
         Some(template) => Some(&template.trait_bounds),
-        None => scope
-            .sub_structure_traits
-            .get(definition)
-            .map(Vec::as_slice),
+        None => scope.structure_trait_bounds(definition),
     }
 }
 
@@ -896,7 +893,7 @@ fn own_member_of_kind<'s>(
             .map(|(_, ty)| Target::Cell(ty.clone())),
         MemberKind::Cluster => scope.resolve_match_arm_group(member).map(cluster),
         MemberKind::Sub => {
-            let definition = scope.sub_component_types.get(member)?.clone();
+            let definition = scope.sub_facts(member)?.structure_name().to_owned();
             if scope.collection_sub_names.contains(member) {
                 return Some(Target::Collection(definition));
             }

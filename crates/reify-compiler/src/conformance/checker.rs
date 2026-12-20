@@ -15,7 +15,8 @@ use crate::scope::CompilationScope;
 use crate::trait_requirements::{MergeContext, collect_all_requirements};
 use crate::type_compat::{implicitly_converts_to, type_compatible};
 use crate::type_resolution::{
-    EnumFallback, EnumTable, ResolutionCtx, resolve_assoc_type_name, resolve_type_expr,
+    EnumFallback, EnumTable, ResolutionCtx, resolve_assoc_type_name, resolve_enum_type_with_args,
+    resolve_type_expr,
 };
 use crate::types::{
     CompiledAssocFn, CompiledAssocFnSig, CompiledAssocType, CompiledConstraint, CompiledTrait,
@@ -153,16 +154,17 @@ pub(super) fn check_phase_resolve_structure_members(
     HashSet<String>,
 ) {
     // Collect all structure member names for conformance checking.
-    // Build a HashSet of enum names once (O(E)) so the filter_map below performs
-    // O(1) membership checks per member instead of a fresh O(E) scan each time.
+    // Build a map from enum name to declared type parameters once (O(E)) so the
+    // filter_map below performs O(1) lookups per member instead of a fresh O(E)
+    // scan each time.
     // This is a NAME-directed read that still includes the hidden enums: an annotation
     // spelling a hidden enum resolves through it, where `nameable()` would refuse the
     // name. It predates the hide set moving onto the table, and narrowing it changes
     // diagnostics, so it is left as found: #12223 will probe it and narrow it.
-    let enum_names: HashSet<&str> = enum_defs
+    let enum_type_params: HashMap<&str, &[reify_ir::TypeParam]> = enum_defs
         .all_including_hidden()
         .iter()
-        .map(|e| e.name.as_str())
+        .map(|e| (e.name.as_str(), e.type_params.as_slice()))
         .collect();
 
     // Shared resolution logic for Param and Let type annotations in the filter_map.
@@ -227,22 +229,20 @@ pub(super) fn check_phase_resolve_structure_members(
         match resolve_type_expr(te, rctx, diagnostics) {
             Some(t) => t,
             None => {
+                // An enum, bare or applied, is bound by the one type-argument
+                // binder (task 9358 α₁): its padded type, or the coded arity
+                // error and `Type::Error`.
                 if let reify_ast::TypeExprKind::Named { name, type_args } = &te.kind
-                    && enum_names.contains(name.as_str())
+                    && let Some(type_params) = enum_type_params.get(name.as_str())
                 {
-                    if !type_args.is_empty() {
-                        diagnostics.push(
-                            Diagnostic::error(format!(
-                                "enum `{}` does not accept type arguments",
-                                name
-                            ))
-                            .with_label(DiagnosticLabel::new(
-                                te.span,
-                                "enum types are not generic",
-                            )),
-                        );
-                    }
-                    Type::Enum(name.to_string())
+                    resolve_enum_type_with_args(
+                        name,
+                        type_params,
+                        type_args,
+                        rctx,
+                        diagnostics,
+                        te.span,
+                    )
                 } else {
                     // Assoc-type name fallback (task 3973 ιγ): for a bare Named
                     // type that didn't resolve as a builtin/alias/structure/trait,

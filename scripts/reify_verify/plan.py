@@ -470,6 +470,10 @@ COUNTED_COMMANDS = MappingProxyType(
     }
 )
 
+# The commands whose step may defer its failure: a test pass, and the node lane's projects and join; no later
+# step depends on any of them (PRD D10).
+DEFERRING_COMMANDS = (SlotFdClosed, NodeProject, VitestRecorded, NodeLaneJoin)
+
 
 def _refuse_command(owner: str, allowed: tuple[type, ...], command: "Command") -> None:
     if not isinstance(command, allowed):
@@ -501,11 +505,8 @@ class Step:
                 f"Step: a {StepKind.CARGO.value} step carries a cargo-bearing phase and no other "
                 f"step does (kind={self.kind.value}, phase={self.phase.value})"
             )
-        if self.defers_failure and self.kind is not StepKind.CARGO:
-            raise ValueError(
-                f"Step: only a {StepKind.CARGO.value} step defers its failure "
-                f"(kind={self.kind.value})"
-            )
+        if self.defers_failure:
+            _refuse_command(f"a {self.kind.value} step that defers its failure", DEFERRING_COMMANDS, self.command)
 
 
 @dataclass(frozen=True)

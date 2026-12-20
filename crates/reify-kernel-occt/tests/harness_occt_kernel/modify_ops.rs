@@ -747,10 +747,7 @@ fn execute_draft_rejects_a_degenerate_plane_normal() {
             [0.0, 0.0, 0.0],
             "draft plane normal must not be zero-length",
         ),
-        (
-            [f64::NAN, 0.0, 1.0],
-            "draft plane normal must be a finite non-zero vector",
-        ),
+        ([f64::NAN, 0.0, 1.0], "draft plane normal must be finite"),
     ];
     for (normal, expected) in degenerate_normals {
         for selection in [vec![], vec![faces[0]]] {

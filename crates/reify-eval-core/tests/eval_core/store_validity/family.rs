@@ -23,6 +23,15 @@ pub struct Family {
     /// The places one source of members is instantiated at, if at several.
     pub places: Vec<Path>,
     pub holds: Holds,
+    pub kernel: Kernel,
+}
+
+/// Whether a family's cores carry the toy kernel; only a family with a
+/// node that runs a section on it (slow's last step) needs it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kernel {
+    Absent,
+    Toy,
 }
 
 /// What a family holds that a stored result can be of.
@@ -157,7 +166,7 @@ fn shown_key(key: &InputKey) -> String {
 }
 
 mod tests {
-    use super::{Family, Holds, Varied};
+    use super::{Family, Holds, Kernel, Varied};
     use crate::toy;
 
     fn two_by_two() -> Family {
@@ -179,6 +188,7 @@ mod tests {
             never_asked: Vec::new(),
             places: Vec::new(),
             holds: Holds::NoSolve,
+            kernel: Kernel::Absent,
         }
     }
 

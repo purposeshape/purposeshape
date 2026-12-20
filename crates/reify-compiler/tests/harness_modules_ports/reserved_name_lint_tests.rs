@@ -480,20 +480,6 @@ fn orientation_annotations_compile_clean() {
             "pub type Rot = Orientation\n\
              structure S {\n    param o : Rot = orient_identity()\n}",
         ),
-        // The documented spelling: docs/reify-language-spec.md and
-        // docs/reify-stdlib-reference.md both write `Orientation<3>` /
-        // `Orientation<N>`, so a user copying either lands on the
-        // argument-discarding path (any N yields `Type::Orientation(3)`, as
-        // `Frame<7>` yields `Type::Frame(3)`) rather than on a diagnostic. On
-        // record here, not left emergent.
-        (
-            "documented parameterised spelling — the arg is discarded",
-            "structure S {\n    param o : Orientation<3> = orient_identity()\n}",
-        ),
-        (
-            "any arity discards identically — no arity check exists",
-            "structure S {\n    param o : Orientation<7> = orient_identity()\n}",
-        ),
     ] {
         let module = compile_source_with_stdlib(source);
         let errors = errors_only(&module);
@@ -528,4 +514,37 @@ fn orientation_annotations_compile_clean() {
          `unresolved type: …` diagnostic, or the zero-errors assertions above \
          prove nothing; got: {control_errors:#?}"
     );
+}
+
+/// `Orientation` is arity 0 (PRD
+/// docs/prds/v0_6/generic-instantiation-and-call-binding.md D4, R9). The
+/// spelling the language spec and stdlib reference write, `Orientation<3>` /
+/// `Orientation<N>`, used to discard its argument (any N yielded
+/// `Type::Orientation(3)`); each is now one coded builtin arity error.
+#[test]
+fn orientation_with_type_args_is_one_builtin_arity_error() {
+    for (label, source, got) in [
+        (
+            "documented parameterised spelling",
+            "structure S {\n    param o : Orientation<3> = orient_identity()\n}",
+            1,
+        ),
+        (
+            "any arity",
+            "structure S {\n    param o : Orientation<7> = orient_identity()\n}",
+            1,
+        ),
+    ] {
+        let module = compile_source_with_stdlib(source);
+        let errors = errors_only(&module);
+        let expected = format!(
+            "E_TYPE_ARG_ARITY: builtin type 'Orientation' expects 0 type argument(s), got {got}"
+        );
+        assert!(
+            errors.len() == 1
+                && errors[0].code == Some(DiagnosticCode::TypeArgArity)
+                && errors[0].message == expected,
+            "{label}: expected exactly one `{expected}`; got: {errors:#?}"
+        );
+    }
 }

@@ -52,7 +52,7 @@ pub(crate) fn phase_fn_signatures(ctx: &mut CompilationCtx, fn_refs: &[&FnDef]) 
             &ctx.resolution_enums,
             &ResolutionCtx::module(
                 &ctx.alias_registry,
-                &ctx.resolution_structure_names,
+                &ctx.resolution_ctors,
                 &ctx.resolution_trait_names,
                 &ctx.enum_shadow,
             ),
@@ -92,7 +92,7 @@ pub(crate) fn phase_fn_param_defaults(
     let local_ctor_names = ctx.local_entity_names();
     let declared_callables = crate::functions::declared_callable_names(
         &ctx.declared_fn_names,
-        &ctx.resolution_structure_names,
+        ctx.resolution_ctors.structure_names(),
     );
     let mut table = ResolutionTable::new(Vec::new(), prelude);
     let mut pending = PendingDefaults::default();

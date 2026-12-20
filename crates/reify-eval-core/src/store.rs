@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use crate::charge::{Charge, Cost, Freeing};
 use crate::content::Content;
+use crate::fingerprint::{Canon, Described, Fingerprinted, Serial, StoredValues};
 use crate::key::{Chain, Key, Passed};
 use crate::kind_id::KindId;
 use crate::outcome::{Erased, Outcome};
@@ -98,6 +99,31 @@ struct Marks {
     unrepeatable: Mark,
 }
 
+/// What a run's node answers with once its result has been offered to the
+/// store: the result the store keeps at a key, with that key; or the
+/// run's own result, which the store did not file. An index entry that
+/// answers with a stored result remembers its key
+/// (`index::Entry::stored_at`), which is what keeps a failure or an absent
+/// result from a trim (contract 5.5).
+pub(crate) enum Answering {
+    /// The result the store keeps at the key: the first filed there.
+    At(Key, StoredResult),
+    /// The run's own result, filed nowhere: where its key holds a request
+    /// or records, or where the run is not filed at all.
+    Unfiled(StoredResult),
+}
+
+impl Answering {
+    /// The result answered with, and the key the store keeps it at; none
+    /// for a result the store did not file.
+    pub(crate) fn into_parts(self) -> (StoredResult, Option<Key>) {
+        match self {
+            Answering::At(key, result) => (result, Some(key)),
+            Answering::Unfiled(result) => (result, None),
+        }
+    }
+}
+
 /// What filing a result tells the store beside it: whether the filing
 /// run's state is outside every view, and what its content is made of.
 #[derive(Debug, Clone, Copy)]
@@ -144,16 +170,11 @@ impl Store {
     }
 
     /// Files `result` at the end of `chain`, with each request on the way,
-    /// and returns the result kept there (contract 5.6, at most one result
-    /// per key is live). What is already filed at a key stays: the first
-    /// result filed there wins, and is returned; where what is filed there
-    /// is no result, `result` is returned unfiled.
-    pub(crate) fn file(
-        &mut self,
-        chain: Chain,
-        result: StoredResult,
-        filing: Filing,
-    ) -> StoredResult {
+    /// and returns the result kept there, with its key (contract 5.6, at
+    /// most one result per key is live). What is already filed at a key
+    /// stays: the first result filed there wins, and is returned; where
+    /// what is filed there is no result, `result` is returned unfiled.
+    pub(crate) fn file(&mut self, chain: Chain, result: StoredResult, filing: Filing) -> Answering {
         let (passed, end, read) = chain.into_parts();
         let parent = self.file_passed(passed);
         self.file_result(end, parent, result, filing, read)
@@ -165,9 +186,10 @@ impl Store {
     /// read, and the result at the key after the record. A record is added
     /// after those already at the key unless an equal one is there, whose
     /// result stays; past `alternatives` records the oldest leave, each
-    /// with its result. Returns the result kept after the record, as
-    /// `file` does; none where nothing is filed, with none kept or where
-    /// the key of the first read through a view holds no records.
+    /// with its result. Returns the result kept after the record, with its
+    /// key, as `file` does; `result` unfiled where nothing is filed, with
+    /// no record kept or where the key of the first read through a view
+    /// holds no records.
     pub(crate) fn file_rested_on(
         &mut self,
         chain: Chain,
@@ -175,9 +197,9 @@ impl Store {
         result: StoredResult,
         alternatives: Option<usize>,
         filing: Filing,
-    ) -> Option<StoredResult> {
+    ) -> Answering {
         if alternatives == Some(0) {
-            return None;
+            return Answering::Unfiled(result);
         }
         let (passed, viewed_at, mut read) = chain.into_parts();
         read.extend(rested_on.members().iter().map(|(_, content)| *content));
@@ -188,7 +210,7 @@ impl Store {
             stored: Stored::RestedOn(Vec::new()),
         });
         let Stored::RestedOn(records) = &mut entry.stored else {
-            return None;
+            return Answering::Unfiled(result);
         };
         let mut displaced = Vec::new();
         if !records
@@ -205,17 +227,17 @@ impl Store {
                 unreachable.extend(gone);
             }
         }
-        let kept = self.file_result(after, Some(viewed_at), result, filing, read);
+        let answering = self.file_result(after, Some(viewed_at), result, filing, read);
         self.remove_results(unreachable);
-        Some(kept)
+        answering
     }
 
     /// Files `result` at `key` unless something is filed there, and
-    /// returns the result kept there: the first filed, or `result` where
-    /// what is filed there is no result. The result kept is reached by the
-    /// filing run, outside views or not as `filing` says. A result filed
-    /// is counted among the unrepeatable contents by its origin and `read`,
-    /// the contents its key holds.
+    /// returns the result kept there, at `key`: the first filed; or
+    /// `result` unfiled, where what is filed there is no result. The result
+    /// kept is reached by the filing run, outside views or not as `filing`
+    /// says. A result filed is counted among the unrepeatable contents by
+    /// its origin and `read`, the contents its key holds.
     fn file_result(
         &mut self,
         key: Key,
@@ -223,7 +245,7 @@ impl Store {
         result: StoredResult,
         filing: Filing,
         read: Vec<Content>,
-    ) -> StoredResult {
+    ) -> Answering {
         let kept = match self.tree.entry(key) {
             btree_map::Entry::Vacant(vacant) => {
                 self.charge.add(&result.cost());
@@ -249,11 +271,11 @@ impl Store {
             }
             btree_map::Entry::Occupied(filed) => match &filed.get().stored {
                 Stored::Result(kept) => kept.clone(),
-                Stored::Next(_) | Stored::RestedOn(_) => return result,
+                Stored::Next(_) | Stored::RestedOn(_) => return Answering::Unfiled(result),
             },
         };
         self.mark_reached(key, filing.outside_views);
-        kept
+        Answering::At(key, kept)
     }
 
     /// Notes that a lookup took the result at `key`, outside views or not
@@ -424,5 +446,118 @@ impl Store {
 
     fn insert(&mut self, key: Key, parent: Option<Key>, stored: Stored) {
         self.tree.entry(key).or_insert(Entry { parent, stored });
+    }
+
+    /// The values its results hold, each by the ordinal, in key order, of
+    /// the first result that holds it, as a fingerprint names them.
+    pub(crate) fn stored_values(&self) -> StoredValues {
+        let mut stored = StoredValues::default();
+        for (ordinal, (_, result, _)) in (0..).zip(self.results()) {
+            if let Outcome::Value(value) = &result.outcome {
+                stored.hold(value, ordinal);
+            }
+        }
+        stored
+    }
+}
+
+/// A result, its outcome named by its content, and a value, besides, as the
+/// stored result that first holds its allocation, which shows which results
+/// share one. A result with state kept beside it is never described.
+impl Fingerprinted for StoredResult {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let StoredResult {
+            kind,
+            outcome,
+            content,
+            claim,
+            kept,
+            value_bytes,
+            asked_last_time,
+        } = self;
+        canon.quiet(kept.is_none())?;
+        canon.text(kind.0).item(content)?;
+        canon.item(claim)?;
+        canon.number(*value_bytes).flag(*asked_last_time);
+        match outcome {
+            Outcome::Value(value) => canon.stored_value(Arc::as_ptr(value)),
+            Outcome::Failure(_) | Outcome::Absent => Ok(()),
+        }
+    }
+}
+
+/// Where a result has been reached: its latest reach by its rank among
+/// those the store holds.
+impl Fingerprinted for Reach {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Reach {
+            outside_views,
+            last,
+        } = self;
+        canon.flag(*outside_views).serial(Serial::Reached(*last));
+        Ok(())
+    }
+}
+
+impl Fingerprinted for Marks {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Marks {
+            reach,
+            unrepeatable,
+        } = self;
+        canon.item(reach)?;
+        canon.item(unrepeatable)
+    }
+}
+
+impl Fingerprinted for Stored {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        match self {
+            Stored::Next(wanted) => canon.tag("next").item(wanted),
+            Stored::RestedOn(records) => canon.tag("rested on").item(records),
+            Stored::Result(result) => canon.tag("result").item(result),
+        }
+    }
+}
+
+impl Fingerprinted for Entry {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Entry { parent, stored } = self;
+        canon.item(parent)?;
+        canon.item(stored)
+    }
+}
+
+/// What the results cost, summed, then each entry by its key, a result with
+/// its marks and, for a value, the bytes charged for its allocation: the
+/// first holder's statement, which history decides and not content. The
+/// count of reaches only stamps the next, which exceeds every stamp held,
+/// and the unrepeatable contents are rebuilt from the marks, as `selected`
+/// rebuilds them.
+impl Fingerprinted for Store {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Store {
+            tree,
+            charge,
+            marks,
+            reached: _,
+            unrepeatable: _,
+        } = self;
+        canon.number(charge.total());
+        canon.sequence(tree.iter(), |canon, (key, entry)| {
+            canon.item(key)?;
+            canon.item(entry)?;
+            let Stored::Result(result) = &entry.stored else {
+                return Ok(());
+            };
+            canon.item(&marks[key])?;
+            if let Outcome::Value(value) = &result.outcome {
+                let bytes = charge
+                    .value_bytes(value)
+                    .expect("a stored value's allocation is charged");
+                canon.number(bytes);
+            }
+            Ok(())
+        })
     }
 }

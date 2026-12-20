@@ -1,63 +1,12 @@
 //! What each source of a table can affect, at the instance's own level and
 //! one level below (PRD 5.3 item 1), on the corpus's models.
 
-use std::path::Path;
+use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathName, PathStep};
 
-use reify_core::{
-    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, DefinitionName, PathName, PathStep, Severity,
-};
-
-use crate::member_table::MemberTable;
+use crate::affects_test_support::{accepted, affects, braces_affects, name, table};
 use crate::table_affects::{
     ArgumentReads, InputsReached, Reach, Reached, Source, TableAffects, WrittenValue,
 };
-use crate::{SourceOutput, compile_entry};
-
-fn accepted(source: &str) -> SourceOutput {
-    let output = compile_entry(Path::new("affects.ri"), source)
-        .unwrap_or_else(|refusal| panic!("the source was refused: {refusal:?}\n{source}"));
-    let errors: Vec<_> = output
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .collect();
-    assert!(
-        errors.is_empty(),
-        "the source has errors: {errors:#?}\n{source}"
-    );
-    output
-}
-
-fn name(text: &str) -> PathName {
-    PathName::new(text).expect("an identifier")
-}
-
-fn table<'o>(output: &'o SourceOutput, definition: &str) -> &'o MemberTable {
-    &output
-        .definitions
-        .get(&DefinitionName::new(None, name(definition)))
-        .unwrap_or_else(|| panic!("the source defines `{definition}`"))
-        .members
-}
-
-fn affects<'o>(output: &'o SourceOutput, definition: &str) -> &'o TableAffects {
-    &table(output, definition).reads().affects
-}
-
-/// The braces table of the sub `sub` of `definition`.
-fn braces_affects<'o>(output: &'o SourceOutput, definition: &str, sub: &str) -> &'o TableAffects {
-    let sub = name(sub);
-    let member = table(output, definition)
-        .iter()
-        .find(|member| member.name.as_ref() == Some(&sub))
-        .unwrap_or_else(|| panic!("`{definition}` declares `{}`", sub.as_str()));
-    &member
-        .braces
-        .as_ref()
-        .expect("the sub is written with braces")
-        .reads()
-        .affects
-}
 
 fn member(text: &str) -> Source {
     Source::Member(name(text))
@@ -678,4 +627,73 @@ fn a_recursive_definition_settles() {
         .and_then(|member| member.guard)
         .expect("`next` is guarded");
     assert_eq!(chain.guard(guard.index), Some(&sources(&["n"])[..]));
+}
+
+/// A definition's table lists every instance one level below its
+/// instance, whether or not a source reaches it (leaf γ₂ #11837), so that
+/// a reader visits every one below an instance reached whole. No source
+/// reaches `e`, made with a literal argument. A braces table lists none.
+#[test]
+fn every_instance_one_level_below_is_listed_whether_or_not_a_source_reaches_it() {
+    let output = accepted(
+        "structure def Plate { param t : Length = 3mm   constraint t >= 3mm }\n\
+         structure def Beam { param len : Length   constraint len >= 1mm }\n\
+         structure def Holder { param w : Length = 2mm   let d = Plate(t: w)   \
+         let e = Plate(t: 4mm)   sub b = Beam(len: 1mm)   sub xs : List<Plate>   \
+         constraint xs.count == 2   let k = 5mm }\n",
+    );
+    let holder = affects(&output, "Holder");
+    let listed = &holder.instances_below;
+    let made_at = |steps: &[PathStep], at: &str| {
+        matches!(
+            steps,
+            [PathStep::Member(member), PathStep::Made(_)] if member.as_str() == at
+        )
+    };
+    for at in ["b", "xs"] {
+        assert!(
+            listed.contains(&vec![step(at)]),
+            "Holder lists [{at}]: {listed:#?}"
+        );
+    }
+    for at in ["d", "e"] {
+        assert_eq!(
+            listed.iter().filter(|steps| made_at(steps, at)).count(),
+            1,
+            "Holder lists [{at}, made] once: {listed:#?}"
+        );
+    }
+    for at in ["w", "k"] {
+        assert!(
+            !listed.iter().any(|steps| steps.first() == Some(&step(at))),
+            "Holder lists nothing for `{at}`: {listed:#?}"
+        );
+    }
+    for (index, steps) in listed.iter().enumerate() {
+        assert!(
+            !listed[..index].contains(steps),
+            "Holder lists {steps:?} once: {listed:#?}"
+        );
+    }
+    for held in &holder.sources {
+        assert!(
+            !held
+                .reach
+                .below
+                .iter()
+                .any(|below| made_at(&below.steps, "e")),
+            "no source reaches `e`: {held:#?}"
+        );
+    }
+
+    let braced = accepted(&format!(
+        "{BEAM}structure def Top {{ param s : Length = 3mm   param g : Length = 2mm   \
+         sub a : Beam {{ len = g   constraint len <= self.s }} }}\n"
+    ));
+    assert!(
+        braces_affects(&braced, "Top", "a")
+            .instances_below
+            .is_empty(),
+        "a braces table lists no instance below"
+    );
 }

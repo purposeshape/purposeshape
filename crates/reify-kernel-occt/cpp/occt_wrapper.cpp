@@ -197,7 +197,7 @@ static const TopoDS_Shape& live_topology(const OcctShape& shape) {
 /// section shapes either section consumer accepts:
 /// `BRepOffsetAPI_MakePipeShell` (make_pipe_shell, loft_guided_profiles), whose
 /// `BRepFill_Section` raises "bad shape type of section" on anything else, and
-/// `BRepOffsetAPI_ThruSections` (loft_profiles, make_loft_with_history, via
+/// `BRepOffsetAPI_ThruSections` (make_loft_with_history, via
 /// `add_loft_section`), which takes only `AddWire` / `AddVertex`. Faces are
 /// the profile kind the Reify compiler actually produces (`circle(r)` lowers to
 /// `CircleProfile` → `make_circle_face`), so they are reduced here to their
@@ -851,8 +851,10 @@ Handle(BRepTools_History) compose_unify_history(const TopoDS_Shape& unwrapped,
     }
 }
 
-// The single normalization entry point shared by `boolean_fuse`,
-// `boolean_cut`, `boolean_common` and `fuse_shape_list`.
+// The single normalization entry point shared by the three binary booleans
+// (`boolean_fuse_with_history` / `boolean_cut_with_history` /
+// `boolean_common_with_history`, via `extract_boolean_history`) and
+// `fuse_shape_list`.
 //
 // Deliberately uniform across all four ops: an asymmetry in which, say,
 // `intersection()` returned a fragmented COMPOUND while `union()` returned a
@@ -1042,8 +1044,8 @@ TopoDS_Shape normalize_boolean_result(const TopoDS_Shape& raw,
     return normalize_boolean_result_optional_history(raw, operands, &out_unify_history);
 }
 
-// Convenience overload for the callers that do not track provenance
-// (`boolean_fuse` / `boolean_cut` / `boolean_common` / `fuse_shape_list`).
+// Convenience overload for the caller that does not track provenance
+// (`fuse_shape_list`).
 TopoDS_Shape normalize_boolean_result(const TopoDS_Shape& raw,
                                       const TopTools_ListOfShape& operands) {
     return normalize_boolean_result_optional_history(raw, operands, nullptr);
@@ -1118,21 +1120,6 @@ BooleanSafeFrame require_boolean_safe_frame(const TopTools_ListOfShape& operands
             "it with a box");
     }
     return std::get<BooleanSafeFrame>(std::move(frame_or_refusal));
-}
-
-// `op` default-constructed; the boolean runs, and is normalized, in the operands'
-// BooleanSafeFrame, and only the result leaves it.
-TopoDS_Shape run_binary_boolean(BRepAlgoAPI_BooleanOperation& op,
-                                const TopoDS_Shape& left,
-                                const TopoDS_Shape& right,
-                                const char* failure_message,
-                                BooleanBuildProgress& progress) {
-    const BooleanSafeFrame frame = require_boolean_safe_frame(operand_pair(left, right));
-    const TopoDS_Shape framed_left = frame.enter(left);
-    const TopoDS_Shape framed_right = frame.enter(right);
-    build_boolean_pass(op, single_shape_list(framed_left), single_shape_list(framed_right),
-                       failure_message, progress);
-    return frame.leave(normalize_boolean_result(op.Shape(), operand_pair(framed_left, framed_right)));
 }
 
 } // anonymous namespace
@@ -1252,43 +1239,6 @@ FfiShapeKind shape_kind_of_topabs_for_test(uint8_t topabs) {
                 "ordinal " + std::to_string(topabs) + " is not a TopAbs_ShapeEnum value");
         }
         return ffi_shape_kind(static_cast<TopAbs_ShapeEnum>(topabs));
-    });
-}
-
-// --- Boolean operations ---
-
-std::unique_ptr<OcctShape> boolean_fuse(const OcctShape& left, const OcctShape& right,
-    const BooleanProgressPort& port) {
-    return wrap_occt_call("boolean_fuse", [&]() {
-        BooleanBuildProgress progress(port);
-        BRepAlgoAPI_Fuse fuse;
-        auto result = std::make_unique<OcctShape>();
-        result->shape = run_binary_boolean(fuse, left.shape, right.shape, "BRepAlgoAPI_Fuse failed", progress);
-        return result;
-    });
-}
-
-std::unique_ptr<OcctShape> boolean_cut(const OcctShape& left, const OcctShape& right,
-    const BooleanProgressPort& port) {
-    return wrap_occt_call("boolean_cut", [&]() {
-        BooleanBuildProgress progress(port);
-        BRepAlgoAPI_Cut cut;
-        auto result = std::make_unique<OcctShape>();
-        result->shape = run_binary_boolean(cut, left.shape, right.shape, "BRepAlgoAPI_Cut failed", progress);
-        return result;
-    });
-}
-
-std::unique_ptr<OcctShape> boolean_common(const OcctShape& left, const OcctShape& right,
-    const BooleanProgressPort& port) {
-    return wrap_occt_call("boolean_common", [&]() {
-        BooleanBuildProgress progress(port);
-        BRepAlgoAPI_Common common;
-        auto result = std::make_unique<OcctShape>();
-        result->shape =
-            run_binary_boolean(common, left.shape, right.shape, "BRepAlgoAPI_Common failed",
-                               progress);
-        return result;
     });
 }
 
@@ -2007,9 +1957,12 @@ static void synthesize_full_revolution_radial_face_records(
 std::unique_ptr<SweepOpHistory> make_prism_with_history(
     const OcctShape& profile, double dx, double dy, double dz) {
     return wrap_occt_call("make_prism_with_history", [&]() {
+        // Before the scalar checks: a designer whose profile collapsed must be
+        // told THAT, not sent down a direction-vector rabbit hole.
         reject_empty_input_shape(profile.shape, "profile");
-        // DEFENSE-IN-DEPTH: mirror make_prism's input checks so callers
-        // bypassing the Rust validation layer still get a clean error.
+        // DEFENSE-IN-DEPTH: Rust extrude validates the distance first; these
+        // checks give a caller bypassing the Rust validation layer (e.g. a
+        // direct FFI call) a clean error.
         double mag_sq = dx*dx + dy*dy + dz*dz;
         if (!(std::isfinite(dx) && std::isfinite(dy) && std::isfinite(dz))) {
             throw std::runtime_error("make_prism_with_history: direction vector components must be finite");
@@ -2087,9 +2040,10 @@ std::unique_ptr<SweepOpHistory> make_revolve_with_history(
     double angle_rad) {
     return wrap_occt_call("make_revolve_with_history", [&]() {
         reject_empty_input_shape(profile.shape, "profile");
-        // DEFENSE-IN-DEPTH: mirror make_revolve's input checks so callers
-        // bypassing the Rust validation layer still get a clean error
-        // (this is the same threshold pattern used by make_prism_with_history).
+        // DEFENSE-IN-DEPTH: Rust validates first with floors at least as tight
+        // (src/floor_constants.rs). These checks give a caller bypassing the
+        // Rust validation layer (e.g. a direct FFI call from a test) a clean
+        // error, with the same threshold pattern as make_prism_with_history.
         if (!(std::isfinite(ox) && std::isfinite(oy) && std::isfinite(oz) &&
               std::isfinite(ax) && std::isfinite(ay) && std::isfinite(az) &&
               std::isfinite(angle_rad))) {
@@ -2128,8 +2082,7 @@ std::unique_ptr<SweepOpHistory> make_revolve_with_history(
 
         TopoDS_Shape rev_shape = maker.Shape();
         // Some OCCT versions produce a Shell instead of Solid when revolving
-        // a Face. Convert Shell → Solid so volume queries work correctly
-        // (mirrors make_revolve's post-processing at occt_wrapper.cpp:1508-1521).
+        // a Face. Convert Shell → Solid so volume queries work correctly.
         if (rev_shape.ShapeType() == TopAbs_SHELL) {
             BRepBuilderAPI_MakeSolid solidMaker(TopoDS::Shell(rev_shape));
             if (solidMaker.IsDone()) {
@@ -2230,7 +2183,7 @@ std::unique_ptr<SweepOpHistory> make_pipe_with_history(
         // (parent_index always 0; cap-index lists for FirstShape/LastShape).
         BRepOffsetAPI_MakePipe maker(TopoDS::Wire(spine.shape), profile.shape);
         // BRepOffsetAPI_MakePipe calls Build() internally in its constructor;
-        // an explicit Build() here is redundant (matches `make_pipe`).
+        // an explicit Build() here is redundant (task-383 S1).
         if (!maker.IsDone()) {
             throw std::runtime_error("BRepOffsetAPI_MakePipe failed");
         }
@@ -2316,16 +2269,17 @@ std::unique_ptr<LoftOpHistory> make_loft_with_history(
             throw std::runtime_error(
                 "make_loft_with_history: requires at least 2 profiles");
         }
-        // Mirror `loft_profiles`: is_ruled=false (smooth interpolation
-        // between sections). is_solid is exposed at the FFI signature for
-        // forward compatibility with an open-shell loft variant; the Rust
-        // caller hard-codes `true` to match `GeometryOp::Loft`'s contract.
+        // is_ruled=false (smooth interpolation between sections). is_solid is
+        // exposed at the FFI signature for forward compatibility with an
+        // open-shell loft variant; the Rust caller hard-codes `true` to match
+        // `GeometryOp::Loft`'s contract.
         BRepOffsetAPI_ThruSections loft(
             is_solid ? Standard_True : Standard_False, Standard_False);
         std::vector<TopoDS_Shape> sections;
         sections.reserve(profiles.shapes.size());
         for (const auto& shape : profiles.shapes) {
-            // Per profile, and AFTER the count check above (see `loft_profiles`).
+            // Per profile, and AFTER the count check above, so a caller who
+            // passed only one still gets the diagnostic naming THAT mistake.
             reject_empty_input_shape(shape, "profile");
             sections.push_back(add_loft_section(loft, shape));
         }
@@ -2771,8 +2725,8 @@ std::unique_ptr<OcctShape> translate_shape(const OcctShape& shape, double dx, do
 //     `crates/reify-constraints/src/solvespace.rs`. Nothing in THIS file is in
 //     degrees.
 //
-// `rotate_around_shape`, `make_revolve` and `make_revolve_with_history` below
-// carry the same contract; this is the one place it is written out.
+// `rotate_around_shape` and `make_revolve_with_history` carry the same
+// contract; this is the one place it is written out.
 std::unique_ptr<OcctShape> rotate_shape(const OcctShape& shape, double ax, double ay, double az, double angle_rad) {
     return wrap_occt_call("rotate_shape", [&]() {
         gp_Ax1 axis(gp_Pnt(0, 0, 0), gp_Dir(ax, ay, az));
@@ -4224,46 +4178,7 @@ std::unique_ptr<OcctShape> make_nurbs_surface(
     });
 }
 
-// --- Loft (generic N profiles) ---
-
-std::unique_ptr<OcctShape> loft_profiles(const OcctShapeVec& profiles) {
-    return wrap_occt_call("loft_profiles", [&]() {
-        if (profiles.shapes.size() < 2) {
-            throw std::runtime_error("loft_profiles: requires at least 2 profiles");
-        }
-        BRepOffsetAPI_ThruSections loft(Standard_True, Standard_False);
-        for (const auto& shape : profiles.shapes) {
-            // Per profile, and AFTER the count check above, so a caller who
-            // passed only one still gets the diagnostic naming THAT mistake.
-            reject_empty_input_shape(shape, "profile");
-            add_loft_section(loft, shape);
-        }
-        loft.Build();
-        if (!loft.IsDone()) {
-            throw std::runtime_error("BRepOffsetAPI_ThruSections (loft) failed");
-        }
-        auto result = std::make_unique<OcctShape>();
-        result->shape = loft.Shape();
-        return result;
-    });
-}
-
 // --- Sweep ---
-
-std::unique_ptr<OcctShape> make_pipe(const OcctShape& profile, const OcctShape& spine) {
-    return wrap_occt_call("make_pipe", [&]() {
-        reject_empty_input_shape(profile.shape, "profile");
-        BRepOffsetAPI_MakePipe maker(TopoDS::Wire(spine.shape), profile.shape);
-        // BRepOffsetAPI_MakePipe calls Build() internally in its constructor;
-        // an explicit Build() here is redundant and was removed (task-383 S1).
-        if (!maker.IsDone()) {
-            throw std::runtime_error("BRepOffsetAPI_MakePipe failed");
-        }
-        auto result = std::make_unique<OcctShape>();
-        result->shape = maker.Shape();
-        return result;
-    });
-}
 
 std::unique_ptr<OcctShape> make_pipe_shell(const OcctShape& profile,
                                            const OcctShape& spine,
@@ -4379,30 +4294,6 @@ std::unique_ptr<OcctShape> loft_guided_profiles(const OcctShapeVec& profiles,
 
 // --- Sweep / Extrude ---
 
-std::unique_ptr<OcctShape> make_prism(const OcctShape& profile, double dx, double dy, double dz) {
-    return wrap_occt_call("make_prism", [&]() {
-        // Before the scalar checks: a designer whose profile collapsed must be
-        // told THAT, not sent down a direction-vector rabbit hole.
-        reject_empty_input_shape(profile.shape, "profile");
-        // DEFENSE-IN-DEPTH: Rust extrude validates distance; this catches direct FFI calls.
-        double mag_sq = dx*dx + dy*dy + dz*dz;
-        if (!(std::isfinite(dx) && std::isfinite(dy) && std::isfinite(dz))) {
-            throw std::runtime_error("make_prism: direction vector components must be finite");
-        }
-        if (mag_sq < CPP_AXIS_MAG_SQ_MIN) {
-            throw std::runtime_error("make_prism: direction vector magnitude must be > 0");
-        }
-        gp_Vec vec(dx, dy, dz);
-        BRepPrimAPI_MakePrism maker(profile.shape, vec);
-        if (!maker.IsDone()) {
-            throw std::runtime_error("BRepPrimAPI_MakePrism failed");
-        }
-        auto result = std::make_unique<OcctShape>();
-        result->shape = maker.Shape();
-        return result;
-    });
-}
-
 std::unique_ptr<OcctShape> make_prism_infinite(const OcctShape& profile,
     double dx, double dy, double dz, bool both) {
     return wrap_occt_call("make_prism_infinite", [&]() {
@@ -4428,61 +4319,6 @@ std::unique_ptr<OcctShape> make_prism_infinite(const OcctShape& profile,
         }
         auto result = std::make_unique<OcctShape>();
         result->shape = maker.Shape();
-        return result;
-    });
-}
-
-// `angle_rad` is SI radians, consumed unconverted by BRepPrimAPI_MakeRevol (a
-// full revolution is 2*M_PI) — see the ANGULAR UNIT CONTRACT on `rotate_shape`
-// above (#6184).
-std::unique_ptr<OcctShape> make_revolve(const OcctShape& profile,
-    double ox, double oy, double oz,
-    double ax, double ay, double az,
-    double angle_rad) {
-    return wrap_occt_call("make_revolve", [&]() {
-        reject_empty_input_shape(profile.shape, "profile");
-        // DEFENSE-IN-DEPTH: Rust validates first with floors at least as tight
-        // (src/floor_constants.rs). These C++ checks are a safety net for future code
-        // paths that may bypass the Rust layer (e.g., direct FFI calls from tests).
-        if (!(std::isfinite(ox) && std::isfinite(oy) && std::isfinite(oz) &&
-              std::isfinite(ax) && std::isfinite(ay) && std::isfinite(az) &&
-              std::isfinite(angle_rad))) {
-            throw std::runtime_error("make_revolve: all parameters must be finite");
-        }
-        double axis_mag_sq = ax*ax + ay*ay + az*az;
-        if (axis_mag_sq < CPP_AXIS_MAG_SQ_MIN) {
-            throw std::runtime_error("make_revolve: axis direction must not be zero-length");
-        }
-        if (std::abs(angle_rad) < CPP_ANGLE_ABS_MIN) {
-            throw std::runtime_error("make_revolve: angle must not be zero");
-        }
-        gp_Pnt origin(ox, oy, oz);
-        gp_Dir dir(ax, ay, az);
-        gp_Ax1 axis(origin, dir);
-        BRepPrimAPI_MakeRevol maker(profile.shape, axis, angle_rad);
-        maker.Build();
-        if (!maker.IsDone()) {
-            throw std::runtime_error("BRepPrimAPI_MakeRevol failed");
-        }
-        TopoDS_Shape rev_shape = maker.Shape();
-        // Some OCCT versions produce a Shell instead of Solid when revolving
-        // a Face. Convert Shell → Solid so volume queries work correctly.
-        if (rev_shape.ShapeType() == TopAbs_SHELL) {
-            BRepBuilderAPI_MakeSolid solidMaker(TopoDS::Shell(rev_shape));
-            if (solidMaker.IsDone()) {
-                rev_shape = solidMaker.Solid();
-            } else {
-                throw std::runtime_error("make_revolve: Shell\xe2\x86\x92Solid conversion failed \xe2\x80\x94 BRepBuilderAPI_MakeSolid did not complete");
-            }
-        }
-        // Fix face orientations so volume computation works correctly.
-        if (rev_shape.ShapeType() == TopAbs_SOLID) {
-            TopoDS_Solid solid = TopoDS::Solid(rev_shape);
-            BRepLib::OrientClosedSolid(solid);
-            rev_shape = solid;
-        }
-        auto result = std::make_unique<OcctShape>();
-        result->shape = rev_shape;
         return result;
     });
 }

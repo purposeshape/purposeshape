@@ -421,7 +421,7 @@ mod tests {
 
         let meta = TaskMetadata {
             task_id: "4144".to_string(),
-            status: "done".to_string(),
+            status: "done".into(),
             // Two distinct crates/<name>/ roots → cross-crate gate passes.
             files: vec![
                 "crates/reify-eval/src/lib.rs".to_string(),
@@ -459,7 +459,7 @@ mod tests {
     fn cross_crate_meta(task_id: &str) -> TaskMetadata {
         TaskMetadata {
             task_id: task_id.to_string(),
-            status: "done".to_string(),
+            status: "done".into(),
             files: vec![
                 "crates/reify-eval/src/lib.rs".to_string(),
                 "crates/reify-compiler/src/compile.rs".to_string(),

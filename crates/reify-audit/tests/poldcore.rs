@@ -93,7 +93,7 @@ impl Project {
 /// deferred watch.
 fn healthy_holder() -> TaskMetadata {
     TaskMetadata {
-        status: "pending".to_string(),
+        status: "pending".into(),
         title: "[HOLDER] Old evaluation core".to_string(),
         has_deferred_watch: true,
         ..legacy_meta(HOLDER)
@@ -103,7 +103,7 @@ fn healthy_holder() -> TaskMetadata {
 /// A pending task listing `files`, with no edges and no release.
 fn open_task(id: &str, files: &[&str]) -> TaskMetadata {
     TaskMetadata {
-        status: "pending".to_string(),
+        status: "pending".into(),
         title: format!("Task {id} reshapes the engine"),
         files: files.iter().map(|f| f.to_string()).collect(),
         ..legacy_meta(id)
@@ -267,7 +267,7 @@ fn a_name_prefix_of_a_held_entry_is_not_held() {
 #[test]
 fn only_an_open_task_is_reported() {
     let with_status = |id: &str, status: &str| TaskMetadata {
-        status: status.to_string(),
+        status: status.into(),
         ..open_task(id, &[ENGINE_EVAL])
     };
     let findings = Project::new()
@@ -380,7 +380,7 @@ fn a_healthy_holder_yields_no_holder_state() {
 fn a_closed_holder_is_one_holder_state_finding() {
     for status in ["done", "cancelled"] {
         let holder = TaskMetadata {
-            status: status.to_string(),
+            status: status.into(),
             ..healthy_holder()
         };
         assert_one_holder_state(&holder_state(holder), &[status]);
@@ -410,7 +410,7 @@ fn a_holder_with_trigger_met_is_one_holder_state_finding() {
 #[test]
 fn every_holder_defect_is_named_in_one_finding() {
     let holder = TaskMetadata {
-        status: "done".to_string(),
+        status: "done".into(),
         has_deferred_watch: false,
         trigger_met: true,
         do_not_complete: false,
@@ -497,7 +497,7 @@ fn a_hold_list_breaking_an_invariant_is_the_only_finding() {
 #[test]
 fn holder_state_comes_first_then_missed_tasks_by_numeric_id() {
     let broken_holder = TaskMetadata {
-        status: "done".to_string(),
+        status: "done".into(),
         ..healthy_holder()
     };
     let findings = Project::new()

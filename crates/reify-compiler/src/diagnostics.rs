@@ -123,6 +123,28 @@ pub(crate) fn check_duplicate_member_keys(
     diagnostics
 }
 
+/// Whether two diagnostics are equal in every field, and are therefore
+/// indistinguishable to an author and to any downstream consumer.
+///
+/// `Diagnostic` is `#[non_exhaustive]`, so a downstream crate cannot destructure
+/// it exhaustively and the compiler will not flag this function when a field is
+/// added in `reify-core`: a new field must be added to the comparison by hand.
+/// Fields are compared directly rather than through a formatted key —
+/// `Severity`, `DiagnosticCode` and `SourceSpan` already derive `PartialEq`, and
+/// `DiagnosticLabel`, which derives only `Debug, Clone`, is compared pairwise on
+/// its two fields.
+pub(crate) fn same_diagnostic(a: &Diagnostic, b: &Diagnostic) -> bool {
+    a.severity == b.severity
+        && a.message == b.message
+        && a.code == b.code
+        && a.candidates == b.candidates
+        && a.labels.len() == b.labels.len()
+        && a.labels
+            .iter()
+            .zip(b.labels.iter())
+            .all(|(x, y)| x.span == y.span && x.message == y.message)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,5 +348,77 @@ mod tests {
         assert_eq!(diags[0].labels[1].span, s1);
         assert_eq!(diags[1].labels[0].span, s3);
         assert_eq!(diags[1].labels[1].span, s1);
+    }
+
+    /// The diagnostic every `same_diagnostic` case starts from.
+    fn base_diagnostic() -> Diagnostic {
+        Diagnostic::error("bad argument")
+            .with_code(DiagnosticCode::ArgTypeMismatch)
+            .with_candidates(["length"])
+            .with_label(DiagnosticLabel::new(SourceSpan::new(10, 13), "here"))
+    }
+
+    #[test]
+    fn same_diagnostic_holds_only_when_every_field_matches() {
+        assert!(same_diagnostic(&base_diagnostic(), &base_diagnostic()));
+
+        let differing = [
+            (
+                "severity",
+                Diagnostic::warning("bad argument")
+                    .with_code(DiagnosticCode::ArgTypeMismatch)
+                    .with_candidates(["length"])
+                    .with_label(DiagnosticLabel::new(SourceSpan::new(10, 13), "here")),
+            ),
+            (
+                "message",
+                Diagnostic::error("other argument")
+                    .with_code(DiagnosticCode::ArgTypeMismatch)
+                    .with_candidates(["length"])
+                    .with_label(DiagnosticLabel::new(SourceSpan::new(10, 13), "here")),
+            ),
+            (
+                "code",
+                Diagnostic::error("bad argument")
+                    .with_code(DiagnosticCode::CtorUnknownField)
+                    .with_candidates(["length"])
+                    .with_label(DiagnosticLabel::new(SourceSpan::new(10, 13), "here")),
+            ),
+            (
+                "candidates",
+                Diagnostic::error("bad argument")
+                    .with_code(DiagnosticCode::ArgTypeMismatch)
+                    .with_candidates(["grade"])
+                    .with_label(DiagnosticLabel::new(SourceSpan::new(10, 13), "here")),
+            ),
+            (
+                "label span",
+                Diagnostic::error("bad argument")
+                    .with_code(DiagnosticCode::ArgTypeMismatch)
+                    .with_candidates(["length"])
+                    .with_label(DiagnosticLabel::new(SourceSpan::new(20, 23), "here")),
+            ),
+            (
+                "label message",
+                Diagnostic::error("bad argument")
+                    .with_code(DiagnosticCode::ArgTypeMismatch)
+                    .with_candidates(["length"])
+                    .with_label(DiagnosticLabel::new(SourceSpan::new(10, 13), "there")),
+            ),
+            (
+                "label count",
+                base_diagnostic().with_label(DiagnosticLabel::new(SourceSpan::new(10, 13), "here")),
+            ),
+        ];
+        for (field, other) in differing {
+            assert!(
+                !same_diagnostic(&base_diagnostic(), &other),
+                "diagnostics differing only by {field} must not be the same"
+            );
+            assert!(
+                !same_diagnostic(&other, &base_diagnostic()),
+                "same_diagnostic must be symmetric when differing by {field}"
+            );
+        }
     }
 }

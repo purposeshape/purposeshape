@@ -218,10 +218,10 @@ test_generate_writes_a_content_manifest_for_its_outputs() {
 
 test_generate_keeps_the_grammar_stamp_format_intact() {
     # (b) FORMAT GUARD. `.generated_outputs.stamp` is a SIBLING, not a widening
-    # of `.grammar_hash.stamp`, precisely because three live consumers assert
-    # that file is exactly 64 hex characters equal to sha256(grammar.js):
-    # scripts/test_tree_sitter_generate.sh, and tests/infra/test_verify_semaphore_e2e.sh
-    # in two places. Pinned here so the new stamp cannot quietly annex the old one.
+    # of `.grammar_hash.stamp`, precisely because live consumers assert that
+    # file is exactly 64 hex characters equal to sha256(grammar.js), among them
+    # scripts/test_tree_sitter_generate.sh. Pinned here so the new stamp cannot
+    # quietly annex the old one.
     require_tree_sitter_cli || return 0
 
     local fix

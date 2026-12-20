@@ -10,6 +10,7 @@ pub(crate) const INSTANCE: KindId = KindId("instances.instance");
 pub(crate) const UNSUPPLIED: KindId = KindId("instances.unsupplied");
 pub(crate) const CELL: KindId = KindId("instances.cell");
 pub(crate) const CONSTRAINT: KindId = KindId("instances.constraint");
+pub(crate) const MEASURE: KindId = KindId("instances.measure");
 pub(crate) const ARGUMENTS_VERDICT: KindId = KindId("instances.arguments-verdict");
 pub(crate) const AS_VALUE: KindId = KindId("instances.as-value");
 pub(crate) const SUMMARY: KindId = KindId("instances.summary");
