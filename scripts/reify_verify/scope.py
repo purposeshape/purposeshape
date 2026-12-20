@@ -42,8 +42,8 @@ GUI_PINS = DataFile("gui/src/__tests__/reifyGrammarCorpus.expected-clean.json")
 
 MERGE_HEAD_NOTICE = "verify.sh: MERGE_HEAD present — forcing --scope all (merge in progress)"
 NARROW_MERGE_GATE_NOTICE = (
-    "verify.sh: --narrow-merge-gate — the branch delta's infra checks only, no cargo or gui "
-    "step (the one sanctioned exception to contract C2)"
+    "verify.sh: --narrow-merge-gate — the branch delta's infra checks only, no gui step and no "
+    "cargo step but the reify-audit pre-build (the one sanctioned exception to contract C2)"
 )
 MERGE_BASE_WARNING = (
     f"{WARNING}--scope branch could not resolve 'git merge-base main HEAD' "

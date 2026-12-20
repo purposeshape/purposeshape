@@ -114,8 +114,8 @@ only by an infra test take a map row instead.
 It is a `verify.sh` entry point rather than a list of raw scripts, because
 `scripts/reify_verify/selection.py` is the one place infra selection lives.
 The switch plans the selective infra tier over the branch delta and nothing
-else: no cargo, nextest, clippy, GUI, static-gate, compile-gate, freshness or
-dep-info step. It runs:
+else: no nextest, clippy, GUI, static-gate, compile-gate, freshness or
+dep-info step, and no cargo step but the reify-audit pre-build below. It runs:
 
 - the mapped rows of `scripts/verify-pipeline-infra-tests.txt`;
 - `STAGED_WHOLE_TREE_LEAVES`;
@@ -129,7 +129,12 @@ PLINECITE and the census (ii) ratchet members above) and the
 `RUST_COMMENT_STATIC_CHECKS` (`check-nan-safe-ordering.sh`,
 `check-compute-trampoline-registration.sh`, `check_event_inventory.sh` and
 `tests/sync_comments_test.sh`). Those two tuples are the one place a further
-Rust-comment reader is added.
+Rust-comment reader is added. PTODO and PLINECITE drive the reify-audit
+binary, so the plan first runs `cargo build --release -p reify-audit` under
+the prebuild wall (`REIFY_VERIFY_PREBUILD_TIMEOUT`, 45m by default) and
+asserts the binary exists, as the full gate's infra pool does. Without it, a
+verify lane whose binary is absent or stale would build it inside a leaf's
+10m wall, and a cold build can take longer than that: a false red.
 
 **Comments set.** `lint_command` is
 `cargo clippy --workspace --all-targets -- -D warnings`, and `test_command` is

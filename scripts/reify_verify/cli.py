@@ -121,9 +121,10 @@ USAGE = (
     *_option(
         NARROW_MERGE_GATE,
         "With --scope branch only: dark-factory's narrow merge gate.",
-        "Runs only the infra checks the branch delta selects, and",
-        "no cargo or gui step, even when a force_scope_all role",
-        "would widen it: the one exception to contract C2.",
+        "Runs only the infra checks the branch delta selects, with no",
+        "gui step and no cargo step but a reify-audit release pre-build",
+        "for a .rs delta, even when a force_scope_all role would widen",
+        "it: the one exception to contract C2.",
     ),
     *_option("--include-infra", "Also run the static infra checks."),
     *_option(

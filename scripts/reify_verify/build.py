@@ -761,7 +761,8 @@ if _UNPLANNED_STATIC_CHECKS:
         f"selection.RUST_COMMENT_STATIC_CHECKS names {_UNPLANNED_STATIC_CHECKS}, which neither "
         "TEST_INFRA_CHECKS nor LINT_INFRA_CHECKS plans"
     )
-RELEASE_PREBUILDS = ("reify-audit", "reify-cli")
+AUDIT_PACKAGE = "reify-audit"
+RELEASE_PREBUILDS = (AUDIT_PACKAGE, "reify-cli")
 AUDIT_MANIFEST = "crates/reify-audit/Cargo.toml"
 AUDIT_BINARY_MISSING = ArtifactAssertion(
     AUDIT_MANIFEST,
@@ -926,6 +927,18 @@ def _infra_pool(inputs: PlanInputs) -> tuple[Step, ...]:
     )
 
 
+def _narrow_audit_prebuild(inputs: PlanInputs) -> tuple[Step, ...]:
+    """A narrow merge gate's Rust-comment leaves drive reify-audit (PTODO with its ratchet required,
+    PLINECITE), so it is pre-built under the prebuild wall, as the wholesale pool does, and never built
+    cold inside a leaf's INFRA_LEAF_WALL."""
+    if inputs.git_env_scrub_prefix is None or not selection.reads_rust_comments(inputs.decision):
+        return ()
+    return (
+        _release_prebuild(inputs, AUDIT_PACKAGE),
+        Step(StepKind.BUILTIN, Phase.BOOKKEEPING, AUDIT_BINARY_MISSING, None, AUDIT_MANIFEST),
+    )
+
+
 def _selective_infra(inputs: PlanInputs) -> tuple[Step, ...]:
     """One loop per selected leaf glob, each member under the git-env scrub.
 
@@ -976,6 +989,7 @@ EMITTERS = (
     Emitter("test infra checks", tuple(path for path, _ in TEST_INFRA_CHECKS), _test_infra_checks),
     Emitter("lint infra checks", tuple(path for path, _ in LINT_INFRA_CHECKS), _lint_infra_checks),
     Emitter("infra pool", (RUN_ALL.path,), _infra_pool),
+    Emitter("narrow audit prebuild", (), _narrow_audit_prebuild),
     Emitter("selective infra", (), _selective_infra),
     Emitter("test region", (*testregion.GATE_PATHS, DEP_INFO_CHECK.path, LEXER_MODULE), _test_region),
     Emitter("freshness check", (FRESHNESS_CHECK.path,), _freshness_check),

@@ -19,13 +19,14 @@ reify_verify.
 Cases:
   (a) a docs/notes/*.md delta: scope branch, not widened, every check family
       off; the plan holds only selective-infra leaves, among them the two
-      whole-tree leaves, so the set is non-vacuous;
+      whole-tree leaves, so the set is non-vacuous, and no cargo step;
   (b) a docs path that keys a scripts/verify-pipeline-infra-tests.txt row:
       that row's glob is among the leaves;
   (c) a comment-only change to a crates/*/src/*.rs: the Rust-comment
       readers run (PTODO, with its ratchet required; PLINECITE; nan-safe;
       trampoline; event inventory; sync_comments; the Rust ratchet members
-      whose scan keeps comment text), and still no cargo step;
+      whose scan keeps comment text), and no cargo step but the reify-audit
+      release pre-build and its binary assertion, ahead of every leaf;
   (d) C2 regression: merge role, --scope branch, no switch, is widened by
       role_forces_all;
   (e) the switch with any scope but an explicit branch exits 64 naming it;
@@ -78,10 +79,15 @@ RUST_COMMENT_LEAVES = (
 RUST_CHANGE = "crates/reify-doc/src/lib.rs"
 RUST_COMMENT = "// narrow-merge-gate probe: a comment-only change\n"
 
-# The only phases a narrow plan may hold: selective-infra leaves and the
-# static infra scripts. Every cargo, nextest, clippy, gui-feature, node-lane,
-# static-gate, compile-gate, freshness, dep-info or pool step is in another.
+# The only phases a narrow plan may hold beside its audit pre-build: selective-infra
+# leaves and the static infra scripts. Every cargo, nextest, clippy, gui-feature,
+# node-lane, static-gate, compile-gate, freshness, dep-info or pool step is in another.
 NARROW_PHASES = frozenset({"infra_selective", "infra_static"})
+# A .rs delta's leaves drive reify-audit, so the plan pre-builds it under the prebuild
+# wall and asserts the binary exists, ahead of every leaf; nothing else is in these phases.
+AUDIT_PREBUILD_PHASES = ("release_prebuild", "bookkeeping")
+AUDIT_PREBUILD = "cargo build --release -p reify-audit"
+AUDIT_BINARY = "target/release/reify-audit"
 # Texts no narrow step may render, named so a failure says which step leaked.
 FORBIDDEN_TEXTS = (
     "cargo ",
@@ -141,17 +147,38 @@ class NarrowMergeGate(InClone):
     def static_checks(self, steps):
         return [step["gate_path"] for step in steps if step["phase"] == "infra_static"]
 
-    def assert_narrow(self, label, scope, steps):
+    def assert_narrow(self, label, scope, steps, audit_prebuild=False):
         self.assertEqual((scope["mode"], scope["widened"]), ("branch", None), f"{label}: C2 did not widen")
         for family in FAMILIES:
             self.assertEqual(scope[family], 0, f"{label}: a narrow run turns {family} off")
+        prebuild = [step for step in steps if step["phase"] in AUDIT_PREBUILD_PHASES]
+        if audit_prebuild:
+            self.assert_audit_prebuild(label, prebuild, steps)
+        else:
+            self.assertEqual(prebuild, [], f"{label}: no leaf drives reify-audit, so nothing pre-builds it")
         for step in steps:
+            if step in prebuild:
+                continue
             self.assertIn(
                 step["phase"], NARROW_PHASES,
                 f"{label}: step {step['index']} is a {step['phase']} step: {step['render']}",
             )
             for text in FORBIDDEN_TEXTS:
                 self.assertNotIn(text, step["render"], f"{label}: step {step['index']} runs {text!r}")
+
+    def assert_audit_prebuild(self, label, prebuild, steps):
+        self.assertEqual(
+            [step["phase"] for step in prebuild], list(AUDIT_PREBUILD_PHASES),
+            f"{label}: one reify-audit pre-build, then its binary assertion",
+        )
+        build, assertion = prebuild
+        self.assertIn(AUDIT_PREBUILD, build["render"], f"{label}: the pre-build builds reify-audit only")
+        self.assertEqual(
+            (assertion["command"]["type"], assertion["command"]["artifact"]), ("ArtifactAssertion", AUDIT_BINARY),
+            f"{label}: a missing binary after the pre-build fails the run",
+        )
+        leaves = [step["index"] for step in steps if step["phase"] == "infra_selective"]
+        self.assertLess(assertion["index"], min(leaves), f"{label}: the pre-build runs ahead of every leaf")
 
     def tracked(self, *pathspecs):
         return self.clone.git("ls-files", "--", *pathspecs).splitlines()
@@ -189,7 +216,7 @@ class NarrowMergeGate(InClone):
         self.assertIn(RUST_CHANGE, self.tracked(RUST_CHANGE), "premise: the probe crate file is tracked")
         self.commit_delta(RUST_CHANGE, RUST_COMMENT)
         scope, steps = self.plan(NARROW_DOCS_COMMAND)
-        self.assert_narrow("rust comment delta", scope, steps)
+        self.assert_narrow("rust comment delta", scope, steps, audit_prebuild=True)
         leaves = self.leaves(steps)
         self.assertIn(PTODO_LEAF, leaves, sorted(leaves))
         self.assertEqual(
