@@ -499,7 +499,11 @@ fn a_failure_reaching_a_verdict_through_a_let_starts_where_it_failed() {
         let Seen::Failed(failed) = &at.seen else {
             panic!("S/constraint[2] fails with blank = {written}: {at:?}");
         };
-        assert_eq!(failed.starts(), [blank.clone()], "blank = {written}");
+        assert_eq!(
+            failed.starts(),
+            std::slice::from_ref(&blank),
+            "blank = {written}"
+        );
         assert_eq!(failed.solves_own(), None, "blank = {written}");
         assert_eq!(
             at.starts,
