@@ -14,7 +14,7 @@ This note explains **why** the verify planner behaves as it does. The planner is
 
 **One entry point.** dark-factory's verify commands (`test_command`, `lint_command` in `dark-factory-orchestrator.yaml`) and the main-branch git gate (`hooks/project-checks`, `hooks/pre-merge-commit`) all run `scripts/verify.sh`. The orchestrator gate and the hook gate are therefore one program and cannot drift apart.
 
-**Scope contracts, by name.** `--scope all` is the full workspace with no narrowing (C1). A role whose policy sets `force_scope_all` (merge, background) turns any `staged` or `branch` request into `all` (C2); a merge in progress (`MERGE_HEAD` present) forces `all` the same way. A `branch` request whose `git merge-base main HEAD` cannot be resolved fails wide to `all` rather than guessing a narrower set (C5). Each forced widening prints a notice naming its cause, so a log shows why a narrow request ran wide.
+**Scope contracts, by name.** `--scope all` is the full workspace with no narrowing (C1). A role whose policy sets `force_scope_all` (merge, background) turns any `staged` or `branch` request into `all` (C2), except a `branch` request carrying `--narrow-merge-gate`, C2's one sanctioned exception (`docs/prds/verify-scope-contract.md` §C2); a merge in progress (`MERGE_HEAD` present) forces `all` the same way. A `branch` request whose `git merge-base main HEAD` cannot be resolved fails wide to `all` rather than guessing a narrower set (C5). Each forced widening prints a notice naming its cause, so a log shows why a narrow request ran wide.
 
 **`--print-plan` is a faithful oracle.** `--print-plan` and a real run build the plan through the same call, and only the last step differs: render the steps, or run them. A printed plan is therefore what a run would execute, and a test can assert a plan's shape without running cargo. Planning-time probes still run under `--print-plan` (the nextest availability probe, for one), because the plan they shape must match what a run would get.
 
@@ -149,10 +149,10 @@ Guard: `tests/infra/test_verify_scope.sh` (PT-1, PT-1-vacuity, PT-CTRL-BRANCH, P
 
 ### The PTODO extension list is a derived copy of is_swept_ext
 
-The staged PTODO trigger's extension list copies `is_swept_ext` in `crates/reify-audit/src/ptodo.rs`, cited by function name, and the path is case-folded before matching, as `is_swept_ext` lowercases. The behavioural source of truth is a drift probe that re-derives the set from the Rust source and fails if `is_swept_ext` gains an extension the copy lacks. The probe is one-directional: a copy still carrying an extension the Rust function drops over-selects one cheap leaf, which is the safe direction of error.
+The staged PTODO trigger's extension list copies `is_swept_ext` in `crates/reify-audit/src/ptodo.rs`, cited by function name, and the path is case-folded before matching, as `is_swept_ext` lowercases. The behavioural source of truth is a drift probe that re-derives the set from the Rust source and holds the copy equal to it in both directions: every swept extension selects the leaf, and no other extension of a tracked file does.
 
 Symbol: `scripts/reify_verify/selection.py::PTODO_SWEPT_EXTENSIONS`
-Guard: `tests/infra/test_verify_scope.sh` (PT-DRIFT, PT-CASE), `tests/infra/test_verify_selector_copies.py`
+Guard: `tests/infra/test_verify_scope.sh` (PT-DRIFT, PT-CASE), `tests/infra/test_verify_selector_copies.py` (test_every_swept_extension_selects_the_ptodo_gate, test_no_unswept_extension_selects_the_ptodo_gate)
 
 ### The PDIAG ratchet fires on a branch that could move a count
 

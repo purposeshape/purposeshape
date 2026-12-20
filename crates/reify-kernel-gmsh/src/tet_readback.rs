@@ -7,6 +7,7 @@
 
 use reify_ir::{ElementOrderTag, GeometryError};
 
+use crate::element_codes::{ElementType, TET, TET_10, TRIANGLE, TRIANGLE_6};
 use crate::ffi;
 
 /// Read this call's tetrahedra back out of gmsh, rejecting a buffer that
@@ -29,78 +30,202 @@ use crate::ffi;
 /// reports `ierr=0` having produced nothing at all.
 ///
 /// `caller` names the entry point in the error message — three of them share
-/// this readback, and the buffer says nothing about where it came from.
+/// this readback, and the buffer says nothing about where it came from. The
+/// topological sequence, which answers an empty buffer with its own typed
+/// outcome, reads through [`read_tet_connectivity_typed`] instead.
 pub(crate) fn read_tet_connectivity(
     caller: &str,
     element_order: ElementOrderTag,
 ) -> Result<Vec<u64>, GeometryError> {
+    read_tet_connectivity_typed(element_order).map_err(|failure| match failure {
+        TetReadbackFailure::Ffi(error) => error,
+        TetReadbackFailure::Readback(error) => error.into_geometry_error(caller, element_order),
+    })
+}
+
+/// [`read_tet_connectivity`] with its verdict typed, so a caller can tell an
+/// empty buffer from a malformed one or a failed FFI call.
+pub(crate) fn read_tet_connectivity_typed(
+    element_order: ElementOrderTag,
+) -> Result<Vec<u64>, TetReadbackFailure> {
     let (_elem_tags, elem_node_tags) =
-        ffi::get_elements_by_type(gmsh_tet_element_type(element_order))?;
-    verify_tet_readback(caller, &elem_node_tags, element_order)?;
+        ffi::get_elements_by_type(gmsh_element_codes(element_order).tet.code)
+            .map_err(TetReadbackFailure::Ffi)?;
+    verify_tet_readback(&elem_node_tags, element_order).map_err(TetReadbackFailure::Readback)?;
     Ok(elem_node_tags)
 }
 
-/// gmsh's element-type code for a tet of `element_order`, as
-/// [`ffi::get_elements_by_type`] takes it.
+/// Why [`read_tet_connectivity_typed`] failed: the FFI call itself, or a
+/// buffer it returned that cannot be a real mesh.
+#[derive(Debug, Clone)]
+pub(crate) enum TetReadbackFailure {
+    Ffi(GeometryError),
+    Readback(TetReadbackError),
+}
+
+/// A tet buffer that cannot be a real mesh.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TetReadbackError {
+    /// The buffer is not a whole number of tets of the order.
+    Stride { len: usize, nodes_per_tet: usize },
+    /// The buffer holds no tets at all.
+    Empty,
+}
+
+impl TetReadbackError {
+    /// The message the three old producers report, naming `caller`.
+    pub(crate) fn into_geometry_error(
+        self,
+        caller: &str,
+        element_order: ElementOrderTag,
+    ) -> GeometryError {
+        match self {
+            Self::Stride { len, nodes_per_tet } => GeometryError::OperationFailed(format!(
+                "{caller}: gmsh get_elements_by_type stride mismatch: \
+                 elem_node_tags.len()={len} is not a multiple of {nodes_per_tet} \
+                 (expected {nodes_per_tet} nodes per {element_order:?} tet)",
+            )),
+            Self::Empty => GeometryError::OperationFailed(format!(
+                "{caller}: gmshModelMeshGenerate reported success but the model holds \
+                 no {element_order:?} tetrahedra — returning an empty VolumeMesh would \
+                 be a silent wrong answer. Known cause: a mesher left unusable by an \
+                 earlier failed mesh_generate in this process"
+            )),
+        }
+    }
+}
+
+/// gmsh's element types for one element order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GmshElementCodes {
+    /// The tetrahedron: 4-node or 10-node.
+    pub(crate) tet: ElementType,
+    /// The boundary triangle: 3-node or 6-node, its corners first.
+    pub(crate) triangle: ElementType,
+}
+
+/// gmsh's element types for `element_order`.
 ///
-/// gmsh numbers its element types by shape AND order (4 = 4-node tet, 11 =
-/// 10-node tet), so the code and the nodes-per-element stride the readback
-/// validates against are one fact: a site that asked gmsh for 10-node tets
-/// while validating against a 4-node stride would mis-slice the connectivity
-/// into plausible nonsense. [`read_tet_connectivity`] reads both from the same
-/// `element_order`, the code here and the stride from
-/// [`ElementOrderTag::nodes_per_tet`], so they cannot diverge per call. This
-/// is the crate's one gmsh element-type table; `cache_key.rs`'s 0/1 byte is a
-/// separate, frozen serialization discriminant.
-fn gmsh_tet_element_type(element_order: ElementOrderTag) -> i32 {
+/// The codes and their node counts are [`crate::element_codes`]'s, the
+/// crate's one table of them; this picks one order's pair.
+/// [`read_tet_connectivity`] asks gmsh for this pair's tet code and validates
+/// the buffer against [`ElementOrderTag::nodes_per_tet`], both read from the
+/// same `element_order`, so the code and the stride cannot diverge per call.
+/// That the table's tet node count is the order's stride is pinned by this
+/// module's tests.
+pub(crate) fn gmsh_element_codes(element_order: ElementOrderTag) -> GmshElementCodes {
     match element_order {
-        ElementOrderTag::P1 => 4,
-        ElementOrderTag::P2 => 11,
+        ElementOrderTag::P1 => GmshElementCodes {
+            tet: TET,
+            triangle: TRIANGLE,
+        },
+        ElementOrderTag::P2 => GmshElementCodes {
+            tet: TET_10,
+            triangle: TRIANGLE_6,
+        },
     }
 }
 
 /// The half of [`read_tet_connectivity`] that the buffer alone decides — split
-/// out so both rejections are reachable from a unit test with no live gmsh
-/// model behind them.
+/// out so both verdicts are reachable from a unit test with no live gmsh
+/// model behind them. The stride is checked first: an empty buffer passes it.
 fn verify_tet_readback(
-    caller: &str,
     elem_node_tags: &[u64],
     element_order: ElementOrderTag,
-) -> Result<(), GeometryError> {
-    let nodes_per_elem = element_order.nodes_per_tet();
-    if !elem_node_tags.len().is_multiple_of(nodes_per_elem) {
-        return Err(GeometryError::OperationFailed(format!(
-            "{caller}: gmsh get_elements_by_type stride mismatch: \
-             elem_node_tags.len()={} is not a multiple of {nodes_per_elem} \
-             (expected {nodes_per_elem} nodes per {element_order:?} tet)",
-            elem_node_tags.len(),
-        )));
+) -> Result<(), TetReadbackError> {
+    let nodes_per_tet = element_order.nodes_per_tet();
+    if !elem_node_tags.len().is_multiple_of(nodes_per_tet) {
+        return Err(TetReadbackError::Stride {
+            len: elem_node_tags.len(),
+            nodes_per_tet,
+        });
     }
     if elem_node_tags.is_empty() {
-        return Err(GeometryError::OperationFailed(format!(
-            "{caller}: gmshModelMeshGenerate reported success but the model holds \
-             no {element_order:?} tetrahedra — returning an empty VolumeMesh would \
-             be a silent wrong answer. Known cause: a mesher left unusable by an \
-             earlier failed mesh_generate in this process"
-        )));
+        return Err(TetReadbackError::Empty);
     }
     Ok(())
 }
 
 /// The decisions this module makes with no live gmsh model behind them: both
-/// [`verify_tet_readback`] rejections over both element orders.
+/// [`verify_tet_readback`] verdicts over both element orders, the messages
+/// the old producers still read, and each order's element-type pair.
 ///
-/// Neither is reachable from a measured production path — the empty-buffer
-/// rejection for the reason [`read_tet_connectivity`] records. So without
-/// these, a guard inverted or deleted outright would ship green.
+/// Neither verdict is reachable from a measured production path — the empty
+/// buffer for the reason [`read_tet_connectivity`] records. So without these,
+/// a guard inverted or deleted outright would ship green.
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn an_empty_tet_buffer_is_rejected_and_names_its_caller() {
-        let err = verify_tet_readback("some_mesher", &[], ElementOrderTag::P1)
-            .expect_err("an empty element buffer is never a real mesh");
+    fn a_buffer_that_is_not_a_whole_number_of_tets_is_a_stride_error() {
+        assert_eq!(
+            verify_tet_readback(&[1, 2, 3], ElementOrderTag::P1),
+            Err(TetReadbackError::Stride {
+                len: 3,
+                nodes_per_tet: 4,
+            })
+        );
+    }
+
+    #[test]
+    fn an_empty_buffer_is_empty_once_its_stride_passes() {
+        for order in [ElementOrderTag::P1, ElementOrderTag::P2] {
+            assert_eq!(
+                verify_tet_readback(&[], order),
+                Err(TetReadbackError::Empty),
+                "{order:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_stride_is_read_from_the_element_order() {
+        assert_eq!(
+            verify_tet_readback(&[1, 2, 3, 4], ElementOrderTag::P1),
+            Ok(())
+        );
+        assert_eq!(
+            verify_tet_readback(&[1, 2, 3, 4], ElementOrderTag::P2),
+            Err(TetReadbackError::Stride {
+                len: 4,
+                nodes_per_tet: 10,
+            })
+        );
+    }
+
+    #[test]
+    fn each_order_names_its_own_tet_and_boundary_triangle() {
+        assert_eq!(
+            gmsh_element_codes(ElementOrderTag::P1),
+            GmshElementCodes {
+                tet: TET,
+                triangle: TRIANGLE,
+            }
+        );
+        assert_eq!(
+            gmsh_element_codes(ElementOrderTag::P2),
+            GmshElementCodes {
+                tet: TET_10,
+                triangle: TRIANGLE_6,
+            }
+        );
+    }
+
+    #[test]
+    fn the_tables_tet_node_count_is_the_orders_stride() {
+        for order in [ElementOrderTag::P1, ElementOrderTag::P2] {
+            assert_eq!(
+                gmsh_element_codes(order).tet.nodes,
+                order.nodes_per_tet(),
+                "{order:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_old_producers_empty_message_names_the_order_and_the_caller() {
+        let err = TetReadbackError::Empty.into_geometry_error("some_mesher", ElementOrderTag::P1);
         let msg = format!("{err:?}");
         assert!(
             msg.contains("no P1 tetrahedra"),
@@ -113,27 +238,17 @@ mod tests {
     }
 
     #[test]
-    fn a_buffer_that_is_not_a_whole_number_of_tets_is_rejected() {
-        let err = verify_tet_readback("some_mesher", &[1, 2, 3], ElementOrderTag::P1)
-            .expect_err("3 node tags cannot be a whole number of 4-node tets");
-        let msg = format!("{err:?}");
-        assert!(
-            msg.contains("stride mismatch"),
-            "a partial tet must be reported as a stride mismatch, not as an empty \
-             readback; got: {msg}"
-        );
-    }
-
-    #[test]
-    fn the_stride_is_read_from_the_element_order() {
-        verify_tet_readback("some_mesher", &[1, 2, 3, 4], ElementOrderTag::P1)
-            .expect("four node tags are exactly one P1 tet");
-        let err = verify_tet_readback("some_mesher", &[1, 2, 3, 4], ElementOrderTag::P2)
-            .expect_err("a P2 tet is 10 nodes, so the same four tags are a partial one");
+    fn the_old_producers_stride_message_names_the_stride() {
+        let err = TetReadbackError::Stride {
+            len: 4,
+            nodes_per_tet: 10,
+        }
+        .into_geometry_error("some_mesher", ElementOrderTag::P2);
         let msg = format!("{err:?}");
         assert!(
             msg.contains("stride mismatch") && msg.contains("multiple of 10"),
-            "the P2 stride must come from the order, not from a P1 constant; got: {msg}"
+            "a partial tet must be reported as a stride mismatch against the order's \
+             stride; got: {msg}"
         );
     }
 }

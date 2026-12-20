@@ -308,3 +308,57 @@ fn a_path_answered_from_its_snapshot_s_index_costs_no_store_lookup() {
     assert_eq!(int(again), final_int(2));
     assert_eq!(core.counters().store_lookups(), lookups);
 }
+
+/// A store shows `keep` each stored result's value, borrowed for the call;
+/// a failure or an absent outcome holds no value, so it shows none.
+#[test]
+fn a_store_shows_keep_each_result_s_value_and_none_for_an_absent_outcome_or_a_failure() {
+    let mut core = toy::with_scope().build();
+    let mut inputs = vec![toy::named("a", 7_i64), toy::named("z", 0_i64)];
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([
+            ("seven", toy::cell(&["a"])),
+            ("zero", toy::cell(&["z"])),
+            (
+                "nothing",
+                toy::picker(toy::input("z"), toy::input("missing")),
+            ),
+            (
+                "q",
+                toy::divided(toy::cell(&["a"]), toy::sibling(&["zero"])),
+            ),
+        ]),
+    ));
+    let snapshot = core.snapshot(inputs);
+
+    let seven = toy::answer_alone(&mut core, &snapshot, &toy::below("R", &["seven"]));
+    assert_eq!(int(seven), final_int(7));
+    let nothing = toy::answer_alone(&mut core, &snapshot, &toy::below("R", &["nothing"]));
+    assert_eq!(int(nothing), Answer::Final(Outcome::Absent));
+    let q = toy::answer_alone(&mut core, &snapshot, &toy::below("R", &["q"]));
+    assert_eq!(
+        toy::failed(q),
+        Failure::OfKind {
+            kind: Cell::ID,
+            code: toy::DIVISION_BY_ZERO,
+        }
+    );
+
+    let mut cells = Vec::new();
+    let _ = core.selected_store(|result| {
+        if result.kind() == Cell::ID {
+            cells.push(result.value().map(|value| {
+                *(value as &dyn std::any::Any)
+                    .downcast_ref::<i64>()
+                    .expect("a toy cell's value is an i64")
+            }));
+        }
+        false
+    });
+
+    // seven and zero show their values; the picker's absent outcome and
+    // q's failure show none.
+    cells.sort();
+    assert_eq!(cells, vec![None, None, Some(0), Some(7)]);
+}

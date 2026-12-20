@@ -14,6 +14,7 @@
 //! whose baked `env!("CARGO_MANIFEST_DIR")` pointed at a non-existent path
 //! (same fix pattern as commit 99bba2f39d for reify-doc).
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -63,7 +64,7 @@ fn discovers_executable_candidate_on_synthetic_path() {
         dir.path().display()
     );
 
-    let found = discover_slicer(&path_var, CANDIDATES);
+    let found = discover_slicer(Some(OsStr::new(&path_var)), CANDIDATES);
     assert_eq!(
         found.as_deref(),
         Some(exe.as_path()),
@@ -75,9 +76,46 @@ fn discovers_executable_candidate_on_synthetic_path() {
 #[test]
 fn empty_path_yields_none() {
     assert_eq!(
-        discover_slicer("", CANDIDATES),
+        discover_slicer(Some(OsStr::new("")), CANDIDATES),
         None,
         "an empty PATH must yield no slicer"
+    );
+}
+
+/// An unset PATH (`None`, as `std::env::var_os` returns it) yields no slicer.
+#[test]
+fn unset_path_yields_none() {
+    assert_eq!(
+        discover_slicer(None, CANDIDATES),
+        None,
+        "an unset PATH must yield no slicer"
+    );
+}
+
+/// A slicer in a `$PATH` directory whose name is not valid UTF-8 is discovered:
+/// the raw PATH is searched as-is, never dropped for failing to be a `str`.
+#[cfg(unix)]
+#[test]
+fn slicer_in_a_non_utf8_path_directory_is_discovered() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let slicer_dir = dir.path().join(OsStr::from_bytes(b"slicers-\xff"));
+    std::fs::create_dir(&slicer_dir).expect("create the non-UTF-8 slicer dir");
+    let exe = write_exe(&slicer_dir, "prusa-slicer", true);
+
+    // PATH = a noise dir that has no candidate, then the non-UTF-8 dir.
+    let other = tempfile::tempdir().expect("tempdir2");
+    let path_var = std::env::join_paths([other.path(), slicer_dir.as_path()]).expect("join PATH");
+    assert!(
+        path_var.to_str().is_none(),
+        "the PATH must not be valid UTF-8 for this check to bite: {path_var:?}"
+    );
+
+    assert_eq!(
+        discover_slicer(Some(&path_var), CANDIDATES),
+        Some(exe),
+        "discover_slicer must find the prusa-slicer in the non-UTF-8 PATH directory"
     );
 }
 
@@ -90,7 +128,7 @@ fn path_without_candidate_yields_none() {
     let path_var = format!("{}", dir.path().display());
 
     assert_eq!(
-        discover_slicer(&path_var, CANDIDATES),
+        discover_slicer(Some(OsStr::new(&path_var)), CANDIDATES),
         None,
         "a PATH with no candidate-named executable must yield None"
     );
@@ -106,7 +144,7 @@ fn non_executable_candidate_is_not_matched() {
     let path_var = format!("{}", dir.path().display());
 
     assert_eq!(
-        discover_slicer(&path_var, CANDIDATES),
+        discover_slicer(Some(OsStr::new(&path_var)), CANDIDATES),
         None,
         "a non-executable file named prusa-slicer must NOT be matched"
     );
@@ -131,7 +169,7 @@ fn slicer_the_user_cannot_execute_is_not_discovered() {
     let path_var = format!("{}", dir.path().display());
 
     assert_eq!(
-        discover_slicer(&path_var, CANDIDATES),
+        discover_slicer(Some(OsStr::new(&path_var)), CANDIDATES),
         None,
         "a prusa-slicer the current user may not execute must NOT be matched"
     );

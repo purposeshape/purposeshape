@@ -1,7 +1,7 @@
 """render — the plan's projections; the only producer of plan text (PRD D2, D7, D8).
 
-render_text is `--print-plan`: byte-identical to scripts/verify.sh's print
-loop. render_json is `--print-plan=json`: one JSON record per text section
+render_text is `--print-plan`, a frozen contract (PRD D8): consumers parse
+it. render_json is `--print-plan=json`: one JSON record per text section
 item, each with "v": 1, and each env and step record's `render` the exact text
 line render_text prints for it. Every line it returns is one physical line,
 printed with a trailing newline; the narrowing header comma-joins its crate
@@ -68,8 +68,8 @@ ENVIRONMENT_MARKER = (
 )
 COMMANDS_MARKER = "# --- commands (executed in order; '&&' semantics — stop on first failure) ---"
 DEFERRED_FAILURE_NOTE = (
-    "# deferred failure (an exception to '&&'): if the command below fails, the commands that also "
-    "defer still run, and the run stops with the first such failure before the next command that does not"
+    "# deferred failure (an exception to '&&'): if the command below fails, the commands after it "
+    "still run, and the run ends with the first failure's status"
 )
 EMPTY_PLAN = "# (no commands — nothing to verify for this action/scope)"
 LD_SCRUB = 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; '
@@ -345,7 +345,7 @@ def _infra_leaf_loop(leaf: InfraLeafLoop) -> str:
 
 
 def _subshell(project: NodeProject) -> str:
-    """bash's wrap_subshell: `bash -c '…'` only when the project runs more than one command."""
+    """The project's subshell: its commands go under `bash -c '…'` only when there is more than one."""
     inner = " && ".join(project.commands)
     if len(project.commands) > 1:
         inner = f"bash -c '{inner}'"
@@ -357,7 +357,7 @@ def _env_text(line: EnvLine) -> str:
 
 
 def render_env_line(line: EnvLine) -> str:
-    """bash's ENV_LINES entry; a comment-form entry starts `# `, so it prints as `# # …`."""
+    """An environment-block entry; a comment-form entry starts `# `, so it prints as `# # …`."""
     match line:
         case CargoEnvSourced(path=path):
             return f". {path}"

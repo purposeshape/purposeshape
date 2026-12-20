@@ -1,10 +1,9 @@
 """cli — verify's argv grammar, usage text and dispatch (PRD D11).
 
-Tokens are read left to right, as scripts/verify.sh's `while/case` loop reads
-them: the first error wins, and -h|--help ends parsing the moment it is
-reached. The values are then validated in bash's fixed order. Every message is
-byte-identical to bash's, except the one listed divergence (defect 5): a
-missing or empty option value exits 64 where bash's ${2:?} exits 1.
+Tokens are read left to right: the first error wins, and -h|--help ends
+parsing the moment it is reached. The values are then validated in a fixed
+order. Every message is a frozen consumer contract (PRD D8). A missing or
+empty option value exits 64.
 """
 
 import os
@@ -29,10 +28,12 @@ _ACTION_VALUES = frozenset(action.value for action in Action)
 GATE_ACTIONS = (Action.TEST, Action.LINT, Action.TYPECHECK, Action.ALL)
 CONFIRMABLE_ACTIONS = (Action.TEST, Action.ALL)
 VALUE_FLAGS = ("--profile", "--scope", "--test-threads")
+NARROW_MERGE_GATE = "--narrow-merge-gate"
 SWITCHES = {
     "--narrow": "narrow",
     "--include-infra": "include_infra",
     "--confirm-failed": "confirm_failed",
+    NARROW_MERGE_GATE: "narrow_merge_gate",
 }
 _PLAN_FORMAT_FLAGS = frozenset(plan_format.value for plan_format in PlanFormat)
 HELP_TOKENS = ("-h", "--help")
@@ -115,6 +116,14 @@ USAGE = (
         "--narrow",
         "With --scope staged: narrow the test, check and clippy",
         "passes to the affected crates.",
+    ),
+    *_option(
+        NARROW_MERGE_GATE,
+        "With --scope branch only: dark-factory's narrow merge gate.",
+        "Runs only the infra checks the branch delta selects, with no",
+        "gui step and no cargo step but a reify-audit release pre-build",
+        "for a .rs delta, even when a force_scope_all role would widen",
+        "it: the one exception to contract C2.",
     ),
     *_option("--include-infra", "Also run the static infra checks."),
     *_option(
@@ -244,6 +253,14 @@ def _validate(raw: dict, env: dict[str, str]) -> Invocation:
     profile_arg = _member(ProfileSelection, raw.get("--profile"), "--profile")
     scope = _member(Scope, raw.get("--scope", Scope.ALL.value), "--scope")
     test_threads = _test_threads(raw.get("--test-threads"))
+    narrow_merge_gate = raw.get("narrow_merge_gate", False)
+    if narrow_merge_gate and scope is not Scope.BRANCH:
+        raise CliError(
+            (
+                f"{ERROR}{NARROW_MERGE_GATE} is valid only with an explicit --scope "
+                f"{Scope.BRANCH.value} (got '--scope {scope.value}')",
+            )
+        )
     confirm_failed = raw.get("confirm_failed", False)
     if confirm_failed:
         _check_confirm_failed(action, env)
@@ -262,6 +279,7 @@ def _validate(raw: dict, env: dict[str, str]) -> Invocation:
         test_threads=test_threads,
         role=role,
         query=query,
+        narrow_merge_gate=narrow_merge_gate,
     )
 
 
@@ -325,8 +343,8 @@ def _check_confirm_failed(action: Action | None, env: dict[str, str]) -> None:
 
 
 def main(argv: list[str]) -> int:
-    """verify's exit status. Each stdout line reaches fd 1 as it is written, as bash's echo writes it, so
-    a merged capture keeps it in order with the lines children write to fd 2 straight after."""
+    """verify's exit status. Each stdout line reaches fd 1 as it is written, unbuffered, so a merged
+    capture keeps it in order with the lines children write to fd 2 straight after."""
     started_at = time.time()
     sys.stdout.reconfigure(line_buffering=True, write_through=True, encoding="utf-8")
     env = dict(os.environ)
@@ -364,8 +382,8 @@ def _dispatch(invocation: Invocation, env: dict[str, str], started_at: float) ->
 
 
 def _admit(invocation: Invocation, env: dict[str, str]) -> int:
-    """The gate runs whatever the plan format. ^C outside its cpu_admit call ends verify as it ends bash's
-    untrapped gate; during the call, admission forwards it to cpu_admit."""
+    """The gate runs whatever the plan format. ^C outside its cpu_admit call ends verify by SIGINT's
+    default action; during the call, admission forwards it to cpu_admit."""
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     status, diagnostics = admission.run(invocation, env, REPO_ROOT)
     _diagnose(diagnostics)
@@ -373,8 +391,8 @@ def _admit(invocation: Invocation, env: dict[str, str]) -> int:
 
 
 def _confirm(invocation: Invocation, env: dict[str, str]) -> int:
-    """The confirm runner runs whatever the plan format, as bash dispatches it before planning,
-    and ^C ends it as it ends bash's untrapped confirm path."""
+    """The confirm runner runs whatever the plan format, dispatched before any planning, and ^C
+    ends it by SIGINT's default action."""
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     return confirm.run(invocation, env, REPO_ROOT)
 

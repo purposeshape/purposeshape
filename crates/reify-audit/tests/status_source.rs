@@ -17,6 +17,7 @@ use common::mcp_mock::spawn_mock_mcp;
 use common::net::unreachable_mcp_url;
 use reify_audit::fused_memory_client::open_status_source;
 use reify_audit::task_rows::StatusSource;
+use reify_audit::task_status::TaskStatus;
 use serde_json::{Value, json};
 
 /// The ceiling fused-memory documents for one `get_statuses` page.
@@ -83,9 +84,9 @@ fn pages_to_completion_advancing_by_the_served_page_size() {
         .statuses()
         .unwrap_or_else(|| panic!("expected Open, got {:?}", source.unavailable_cause()));
     assert_eq!(statuses.len(), 5);
-    assert_eq!(statuses.status("1"), Some("done"));
-    assert_eq!(statuses.status("3"), Some("cancelled"));
-    assert_eq!(statuses.status("5"), Some("in-progress"));
+    assert_eq!(statuses.status("1"), Some(&TaskStatus::Done));
+    assert_eq!(statuses.status("3"), Some(&TaskStatus::Cancelled));
+    assert_eq!(statuses.status("5"), Some(&TaskStatus::InProgress));
 
     let calls = calls.lock().unwrap();
     let offsets: Vec<u64> = calls

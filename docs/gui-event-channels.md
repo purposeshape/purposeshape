@@ -34,8 +34,8 @@ For the naming/payload convention governing new entries see §3 of the source PR
 | `serialization-error` | `SerializationError` | `diff.rs::push_serialized_event` | `onSerializationError` | Replaces a payload that failed to serialize |
 | `claude-text-delta` | `{id, content}` | `claude_bridge.rs::outbound_to_event` | `subscribeToClaudeEvents` | Channel name constructed at `claude_bridge.rs::outbound_to_event` (lines 1096, 1100, …); emitted at dynamic `app.emit(&event_name, …)` closure site in `main.rs` (line 438) — closure passed as `event_emitter` arg to `spawn_sidecar_impl`. Literal-string grep lands in `claude_bridge.rs`; `app.emit(…)` grep lands in `main.rs`. |
 | `claude-thinking-delta` | `{id, content}` | same | same | same |
-| `claude-tool-call` | `{id, tool_use_id, tool_name, tool_input}` | same | same | same |
-| `claude-tool-result` | `{id, tool_name, result}` | same | same | same |
+| `claude-tool-call` | `{id, tool_use_id, tool_name, tool_server?, tool_input}` | same | same | same |
+| `claude-tool-result` | `{id, tool_name, tool_server?, result}` | same | same | same |
 | `claude-done` | `{id}` | same | same | same |
 | `claude-error` | `{id, message}` | same | same | same |
 | `claude-notice` | `{id, code, message}` | same | same | same |

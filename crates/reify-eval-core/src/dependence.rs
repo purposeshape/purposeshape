@@ -3,6 +3,8 @@
 //! is an answer of the snapshot; a view opened in a state of level k is at
 //! level k+1. An answer worked out from several takes the greatest.
 
+use crate::fingerprint::{Canon, Described, Fingerprinted};
+
 /// The depth of the deepest view whose substitution an answer depended
 /// on; also a state's own level, the depth of its view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -22,5 +24,12 @@ impl Dependence {
     /// nothing, no answer did.
     pub fn is_own(self, state: Self) -> bool {
         state != Self::NONE && self == state
+    }
+}
+
+impl Fingerprinted for Dependence {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        canon.count(self.0);
+        Ok(())
     }
 }

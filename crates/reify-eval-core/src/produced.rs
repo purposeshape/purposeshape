@@ -3,6 +3,7 @@
 //! (contract 9).
 
 use crate::failure::OutsideFailure;
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::outcome::{Erased, Outcome, Value};
 
 /// A body's outcome with its claim of determinism (contract 5.6, O8), or
@@ -52,5 +53,15 @@ impl Produced<Erased> {
             Produced::NotDeterministic(outcome) => Ok((outcome, Claim::NotDeterministic)),
             Produced::Outside(failure) => Err(failure),
         }
+    }
+}
+
+impl Fingerprinted for Claim {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        canon.tag(match self {
+            Claim::Deterministic => "deterministic",
+            Claim::NotDeterministic => "not deterministic",
+        });
+        Ok(())
     }
 }

@@ -132,7 +132,7 @@ fn loft_guided_smooth_surface_between_profiles() {
 /// Assert `id` is an open (un-capped) SHELL rather than a closed solid.
 ///
 /// Both halves are load-bearing. `IsClosed` alone is too weak: `is_closed` in
-/// cpp/occt_wrapper.cpp short-circuits to `false` for anything that is not a
+/// cpp/shape_queries.cpp short-circuits to `false` for anything that is not a
 /// SOLID, COMPSOLID or SHELL, so a lone `!closed` also passes for a COMPOUND or
 /// a stray FACE — precisely the degradation this assertion exists to catch. The
 /// kind half reads `repr_of`, which since this task stamps the result's real

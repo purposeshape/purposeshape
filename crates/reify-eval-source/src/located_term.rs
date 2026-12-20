@@ -4,7 +4,7 @@
 //! (`table_affects.rs`) records them. A leaf module, so the relation holds
 //! terms without importing the function that splits an objective, which
 //! reads the member tables (INV-ARCH-1). Reading a located subexpression
-//! back is `objective_terms`'s.
+//! back is `let_frame`'s.
 
 use crate::unit_id::UnitId;
 

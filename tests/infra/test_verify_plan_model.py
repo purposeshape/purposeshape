@@ -39,6 +39,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import MappingProxyType
 from unittest import mock
 
 INFRA_DIR = Path(__file__).resolve().parent
@@ -769,7 +770,9 @@ def region_inputs(role: Role, raw_env=None, **overrides) -> testregion.RegionInp
         release_declared=("reify-doc",),
         release_delta_skips=False,
         reaches_gui=True,
-        walls=testregion.PassWalls("60m", "90m", "30m"),
+        walls=testregion.PassWalls(
+            profile=MappingProxyType({Profile.DEBUG: "60m", Profile.RELEASE: "90m"}), gui_feature="30m"
+        ),
         prio="",
         test_threads=None,
         heavy_filter="H",
@@ -892,9 +895,10 @@ class TestPassInvariants(unittest.TestCase):
 
 
 class TestDeferredFailure(unittest.TestCase):
-    """Only a CARGO step defers its failure, and a test pass does exactly when its runner runs --no-fail-fast;
-    the text plan notes that exception to stop-on-first-failure above each deferring step, and its JSON
-    step record carries the fact."""
+    """Only a step holding one of DEFERRING_ROWS' commands defers its failure: a test pass does exactly when
+    its runner runs --no-fail-fast, and a node-lane step (the gui, sidecar and tree-sitter projects and the
+    background lane's join) exactly when the role does not fail fast; the text plan notes that exception to
+    stop-on-first-failure above each deferring step, and its JSON step record carries the fact."""
 
     @classmethod
     def setUpClass(cls):
@@ -907,14 +911,46 @@ class TestDeferredFailure(unittest.TestCase):
             narrowing=self.inputs.narrowing, heavy_partition=None, steps=steps,
         )
 
-    def test_only_a_cargo_step_defers_its_failure(self):
-        for kind, command in ((StepKind.TOOL, Script("scripts/x.sh")), (StepKind.SENTINEL, SemaphoreRelease())):
-            with self.subTest(kind=kind.value):
+    def test_a_step_defers_its_failure_exactly_when_it_holds_a_deferring_command(self):
+        samples = (*command_samples(), (StepKind.SENTINEL, Phase.TEST_SLOT_RELEASE, SemaphoreRelease()))
+        for allowed in DEFERRING_ROWS:
+            self.assertTrue(any(type(command) is allowed for _, _, command in samples), f"premise: a {allowed}")
+        for kind, phase, command in samples:
+            with self.subTest(command=type(command).__name__, kind=kind.value):
+                if isinstance(command, DEFERRING_ROWS):
+                    self.assertIs(Step(kind, phase, command, None, None, defers_failure=True).defers_failure, True)
+                    continue
                 with self.assertRaises(ValueError) as raised:
-                    Step(kind, Phase.BOOKKEEPING, command, None, None, defers_failure=True)
+                    Step(kind, phase, command, None, None, defers_failure=True)
                 message = str(raised.exception)
-                self.assertIn("Step", message)
-                self.assertIn(kind.value, message)
+                for part in ("Step", kind.value, type(command).__name__):
+                    self.assertIn(part, message)
+
+    def node_steps(self, role: Role, action: Action) -> tuple[Step, ...]:
+        """build_steps over the merge lint inputs running `action`'s families with a vitest-running node
+        lane, as `role` (offline: its policy and an empty selection, needing no scrub prefix)."""
+        families = build.Families.of(action)
+        fields = dict(
+            families=families,
+            test_region=empty_region() if families.test else None,
+            node_lane=build.NodeLane.compose(families, self.inputs.decision, build.VitestArm("")),
+        )
+        if role is Role.OFFLINE:
+            fields.update(role_policy=policy.ROLE_TABLE[Role.OFFLINE], selection=Selection(()))
+        return build.build_steps(dataclasses.replace(self.inputs, **fields))
+
+    def test_a_node_lane_step_defers_exactly_when_the_role_does_not_fail_fast(self):
+        self.assertEqual([policy.ROLE_TABLE[role].fail_fast for role in ROLES_BY_FAIL_FAST], [False, True])
+        for role, defers in zip(ROLES_BY_FAIL_FAST, (True, False)):
+            with self.subTest(role=role.value):
+                plain = [step.defers_failure for step in self.node_steps(role, Action.TEST)
+                         if step.phase is Phase.GUI_NODE]
+                self.assertEqual(plain, [defers] * 3)
+                background = self.node_steps(role, Action.ALL)
+                (join,) = [step for step in background if step.phase is Phase.GUI_NODE_JOIN]
+                self.assertIs(join.defers_failure, defers)
+                (start,) = [step for step in background if step.phase is Phase.GUI_NODE_LAUNCH]
+                self.assertIs(start.defers_failure, False)
 
     def test_a_pass_defers_exactly_when_its_runner_runs_no_fail_fast(self):
         spec = PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m")
@@ -970,6 +1006,44 @@ class TestRunnerArm(unittest.TestCase):
         )
         self.assertIsNone(region.gui_feature, "premise: no gui-feature pass")
         self.assertIsNone(region.runner.config)
+
+
+class TestWallsByProfile(unittest.TestCase):
+    """Each profile's test wall is one entry of a record keyed by Profile, never a per-profile field."""
+
+    def test_each_profile_pass_takes_its_profiles_wall(self):
+        walls = testregion.PassWalls(
+            profile=MappingProxyType({Profile.DEBUG: "61m", Profile.RELEASE: "91m"}), gui_feature="31m"
+        )
+        region = testregion.resolve(region_inputs(Role.MERGE, walls=walls))
+        self.assertIsInstance(region, testregion.TestRegion)
+        specs = [spec for spec in region.passes if isinstance(spec, PassSpec)]
+        self.assertEqual(
+            {spec.profile for spec in specs}, set(Profile), "premise: the region runs a pass per profile"
+        )
+        for spec in specs:
+            with self.subTest(profile=spec.profile.value):
+                self.assertEqual(spec.wall, walls.profile[spec.profile])
+        self.assertIsNotNone(region.gui_feature, "premise: merge runs the gui-feature pass")
+        self.assertEqual(region.gui_feature.wall, "31m")
+
+    def test_the_build_walls_key_every_profiles_test_wall(self):
+        env = base_env()
+        offline = policy.ROLE_TABLE[Role.OFFLINE]
+        self.assertNotEqual(
+            policy.test_wall(offline, Profile.DEBUG, env).value,
+            policy.test_wall(policy.ROLE_TABLE[Role.MERGE], Profile.DEBUG, env).value,
+            "premise: offline's role default differs from the knob default",
+        )
+        for role in Role:
+            role_policy = policy.ROLE_TABLE[role]
+            walls, _ = build.Walls.resolve(role_policy, env)
+            with self.subTest(role=role.value):
+                self.assertEqual(set(walls.test), set(Profile))
+                for profile in Profile:
+                    self.assertEqual(
+                        walls.test[profile], policy.test_wall(role_policy, profile, env).value
+                    )
 
 
 class TestRolePolicyInvariants(unittest.TestCase):
@@ -1262,6 +1336,11 @@ COUNTED_ROWS = {
     CountedBy.INFRA_LEAF_GLOB: (InfraLeafLoop,),
     CountedBy.INFRA_SCRIPT: (Guarded,),
 }
+
+
+# The commands whose step may defer its failure, as the plan states it (plan.DEFERRING_COMMANDS).
+DEFERRING_ROWS = (SlotFdClosed, NodeProject, VitestRecorded, NodeLaneJoin)
+ROLES_BY_FAIL_FAST = (Role.OFFLINE, Role.MERGE)
 
 
 def command_samples():

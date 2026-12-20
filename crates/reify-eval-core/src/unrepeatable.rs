@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::content::Content;
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::key::Key;
 
 /// Each unrepeatable content a stored result has, with how many have it,
@@ -100,5 +101,15 @@ impl Unrepeatable {
         self.holders.remove(&content);
         let readers = self.readers.remove(&content).unwrap_or_default();
         readers.into_iter().collect()
+    }
+}
+
+/// What a stored result counts for: whether its content, described with
+/// it, is unrepeatable, and the unrepeatable contents its key holds.
+impl Fingerprinted for Mark {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Mark { own, holds } = self;
+        canon.flag(own.is_some());
+        canon.item(holds)
     }
 }

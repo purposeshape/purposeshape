@@ -45,11 +45,14 @@ from executor_harness import (  # noqa: E402
     await_stderr_line,
     cargo_knob,
     child_of,
+    combined,
     confirm_state,
     discard_farm,
     executed_renders,
     executed_steps,
+    failed_lines,
     forbidden_lines,
+    freshness_check_fails,
     head_tree,
     hold_slot,
     json_plan,
@@ -1245,12 +1248,19 @@ def _deferred_seen(side) -> DeferredSeen:
 
 
 class TestDeferredRedPass(unittest.TestCase):
-    """A role that does not fail fast runs every test pass, then fails with the first red before the next step
-    that does not defer starts; a fail-fast role stops at the red pass. Either way the run's cleanup lets the
-    slot go (PRD D10, task 10837)."""
+    """A role that does not fail fast holds a red test pass and runs on through every later step; only a step
+    that does not defer ends the run early when it fails, and the run's status is its first failure's. A
+    fail-fast role stops at the red pass. Either way the run's cleanup lets the slot go (PRD D10, tasks 10837,
+    12235)."""
 
     BOTH = ("test", "--scope", "all", "--profile", "both")
     OFFLINE_RUN = stubbed("an offline run whose debug pass reds", *BOTH, **OFFLINE, setup=_red_debug_pass)
+    OFFLINE_LATE_RED = stubbed(
+        "an offline run whose debug pass and freshness check red",
+        *BOTH,
+        **OFFLINE,
+        setup=combined(_red_debug_pass, freshness_check_fails),
+    )
     MERGE_RUN = stubbed("a merge run whose debug pass reds", *BOTH, DF_VERIFY_ROLE="merge", setup=_red_debug_pass)
 
     @classmethod
@@ -1258,12 +1268,11 @@ class TestDeferredRedPass(unittest.TestCase):
         clone = the_clone()
         cls.addClassCleanup(clone.reset)
         plant_release_artifacts(clone)
-        apply_overlay([cls.OFFLINE_RUN, cls.MERGE_RUN])
+        apply_overlay([cls.OFFLINE_RUN, cls.OFFLINE_LATE_RED, cls.MERGE_RUN])
         cls.merge_phases = [step["phase"] for step in plan_steps(json_plan(cls.MERGE_RUN))]
-        cls.offline, cls.merge = run_many_py([cls.OFFLINE_RUN, cls.MERGE_RUN], _deferred_seen)
-
-    def failed_lines(self, outcome) -> list[str]:
-        return [line for line in outcome.stderr.splitlines() if line.startswith("verify.sh: FAILED ")]
+        cls.offline, cls.late_red, cls.merge = run_many_py(
+            [cls.OFFLINE_RUN, cls.OFFLINE_LATE_RED, cls.MERGE_RUN], _deferred_seen
+        )
 
     def test_the_run_exits_with_the_red_pass_status(self):
         outcome = self.offline[0].outcome
@@ -1284,24 +1293,40 @@ class TestDeferredRedPass(unittest.TestCase):
             if line.startswith("verify.sh: + ") and "cargo nextest run " in line
         ]
         self.assertNotIn(" --release ", echoes[0], "premise: the first pass echoed is the debug pass")
-        self.assertEqual(self.failed_lines(outcome), [f"verify.sh: FAILED (exit 100): {echoes[0]}"], outcome.stderr)
+        self.assertEqual(failed_lines(outcome), [f"verify.sh: FAILED (exit 100): {echoes[0]}"], outcome.stderr)
 
     def test_both_passes_record_on_the_same_run(self):
         seen = self.offline[1]
         self.assertEqual(sorted(seen.debug_manifest or ()), sorted(STILL_FAILING))
         self.assertEqual(seen.release_manifest, ())
 
-    def test_the_run_ends_before_the_slot_release_step_starts(self):
+    def test_the_steps_after_the_passes_still_begin(self):
         begun = self.offline[1].phases_begun()
-        self.assertEqual(begun[-2:], ["debug_nextest", "release_nextest"], self.offline[1].runs)
+        self.assertEqual(begun[-3:], ["release_nextest", "test_slot_release", "postflight"], self.offline[1].runs)
 
     def test_the_run_cleanup_lets_the_slot_go(self):
         seen = self.offline[1]
         self.assertEqual(len(seen.acquired), 1, seen)
         self.assertEqual(seen.released, seen.acquired)
 
-    def test_no_step_after_the_region_runs(self):
-        self.assertNotIn(LAST_STEP_TOOL, self.offline[1].stub_log)
+    def test_the_step_after_the_region_runs(self):
+        self.assertIn(LAST_STEP_TOOL, self.offline[1].stub_log)
+
+    def test_a_later_red_ends_the_run_with_the_held_status(self):
+        outcome = self.late_red[0].outcome
+        self.assertEqual(outcome.returncode, 100, outcome.stderr)
+        self.assertNotIn("verify.sh: all checks passed", outcome.stderr)
+
+    def test_a_later_red_prints_its_own_failed_line_after_the_held_one(self):
+        outcome = self.late_red[0].outcome
+        failed = failed_lines(outcome)
+        self.assertEqual(len(failed), 2, outcome.stderr)
+        held, late = failed
+        self.assertTrue(held.startswith("verify.sh: FAILED (exit 100): "), held)
+        self.assertIn("cargo nextest run ", held)
+        self.assertNotIn(" --release ", f"{held} ")
+        self.assertTrue(late.startswith("verify.sh: FAILED (exit 1): "), late)
+        self.assertTrue(late.endswith(LAST_STEP_TOOL), late)
 
     def test_a_fail_fast_role_stops_at_the_red_pass(self):
         self.assertIn("release_nextest", self.merge_phases, "premise: the merge plan runs a release pass")
@@ -1309,7 +1334,7 @@ class TestDeferredRedPass(unittest.TestCase):
         self.assertEqual(side.outcome.returncode, 100, side.outcome.stderr)
         self.assertEqual(len(seen.nextest_runs), 1, seen.stub_log)
         self.assertNotIn(" --release ", seen.nextest_runs[0])
-        self.assertEqual(len(self.failed_lines(side.outcome)), 1, side.outcome.stderr)
+        self.assertEqual(len(failed_lines(side.outcome)), 1, side.outcome.stderr)
         self.assertEqual(seen.released, seen.acquired)
 
 

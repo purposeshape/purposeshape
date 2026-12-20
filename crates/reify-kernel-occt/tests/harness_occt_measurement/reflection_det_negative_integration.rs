@@ -264,7 +264,7 @@ fn both_reflection_paths_yield_valid_positive_volume_solids() {
 /// Two constraints future editors must not break:
 ///   - **Primitive-derived only, never a boolean result.** `BRepAlgoAPI_Cut`
 ///     (and Union/Intersection) return a `COMPOUND`, and `IsWatertight`
-///     (`occt_wrapper.cpp`) hard-returns `false` for any shape that is not
+///     (`shape_queries.cpp`) hard-returns `false` for any shape that is not
 ///     SOLID/COMPSOLID/SHELL — regardless of actual validity. A boolean-
 ///     derived fixture would make this module's validity assertions
 ///     unsatisfiable.

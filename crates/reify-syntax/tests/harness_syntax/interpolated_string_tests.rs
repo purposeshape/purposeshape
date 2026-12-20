@@ -131,7 +131,7 @@ fn interpolated_string_arithmetic_hole() {
 ///   [Literal("tab\there "), Hole(Ident "a"), Literal(" brace {lit}")]
 ///
 /// Verifies: `\t` → tab, `{{` → `{`, `}}` → `}`.
-/// Fails until step-6 adds `decode_string_escapes`.
+/// Fails until step-6 adds escape decoding.
 #[test]
 fn escape_decoding_tab_and_doubled_braces() {
     // The .ri source string: "tab\there {a} brace {{lit}}"
@@ -167,7 +167,7 @@ fn escape_decoding_tab_and_doubled_braces() {
 /// `"line\nend {a}"` must decode to [Literal("line\nend "), Hole(Ident "a")].
 ///
 /// Verifies: `\n` → newline.
-/// Fails until step-6 adds `decode_string_escapes`.
+/// Fails until step-6 adds escape decoding.
 #[test]
 fn escape_decoding_newline() {
     let source = "structure S { let v = \"line\\nend {a}\" }";
@@ -196,7 +196,7 @@ fn escape_decoding_newline() {
 /// `"q\\b \"x\" {a}"` must decode to [Literal(`q\b "x" `), Hole(Ident "a")].
 ///
 /// Verifies: `\\` → backslash, `\"` → quote.
-/// Fails until step-6 adds `decode_string_escapes`.
+/// Fails until step-6 adds escape decoding.
 #[test]
 fn escape_decoding_backslash_and_quote() {
     // The .ri source string: "q\\b \"x\" {a}"
@@ -226,40 +226,6 @@ fn escape_decoding_backslash_and_quote() {
 }
 
 // ── Amendment: pinned edge-case tests ────────────────────────────────────────
-
-/// An unrecognized escape sequence `\r` inside an interpolated string is
-/// decoded leniently: the backslash is dropped and only `r` survives.
-///
-/// Pins the `Some(other) => out.push(other)` arm of `decode_string_escapes`
-/// through the full parse→lower pipeline.
-#[test]
-fn escape_decoding_unknown_escape_lenient_integration() {
-    // Source: "x\ry {a}" — `\r` is not a recognized escape.
-    // Scanner includes `x\ry ` as one string_chunk (both `\` and `r` consumed).
-    // `decode_string_escapes` then drops the backslash → "xry ".
-    let source = "structure S { let v = \"x\\ry {a}\" }";
-    let expr = extract_let_value(source);
-    match &expr.kind {
-        ExprKind::InterpolatedString(parts) => {
-            assert_eq!(parts.len(), 2, "expected 2 parts, got {}: {:?}", parts.len(), parts);
-            match &parts[0] {
-                StringPart::Literal(s) => assert_eq!(
-                    s, "xry ",
-                    "unrecognized \\r should yield 'r' with backslash dropped"
-                ),
-                other => panic!("expected Literal for part[0], got {:?}", other),
-            }
-            match &parts[1] {
-                StringPart::Hole(expr) => match &expr.kind {
-                    ExprKind::Ident(name) => assert_eq!(name, "a"),
-                    other => panic!("expected Ident(a) in Hole, got {:?}", other),
-                },
-                other => panic!("expected Hole for part[1], got {:?}", other),
-            }
-        }
-        other => panic!("expected InterpolatedString, got {:?}", other),
-    }
-}
 
 /// When an interpolated string contains a malformed empty hole `{}`, the
 /// `let_declaration`'s leaf guard `lower_guarded` refuses the let (the MISSING

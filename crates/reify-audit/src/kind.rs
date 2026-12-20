@@ -1,11 +1,13 @@
 //! The finding taxonomy: which detector [`Pattern`] a finding belongs to,
 //! and which [`Kind`] of finding it is within that pattern.
 //!
-//! A [`Kind`]'s token is the stable prefix of the finding's summary, its
-//! [`Locus`] says what the finding is about (a line, a path, a task or the
-//! whole run), and its [`Layout`] says how the summary is rendered from the
-//! token and the finding's detail. Severity is not a property of a kind: each
-//! detector decides it, often from facts about the run.
+//! A [`Kind`]'s token is the stable prefix of the finding's summary under a
+//! [`Layout::Prefixed`] layout, and the kind's name on the wire under a
+//! [`Layout::Bare`] one. Its [`Locus`] says what the finding is about (a line,
+//! a path, a task or the whole run), and its [`Layout`] says how the summary
+//! is rendered from the token and the finding's detail. Severity is not a
+//! property of a kind: each detector decides it, often from facts about the
+//! run.
 
 use serde::{Deserialize, Serialize};
 
@@ -102,9 +104,9 @@ enum_with_all! {
         /// See `docs/architecture-audit/f-infra-design.md` §5 P2.
         P2ConsumerStub,
         /// P1 — producer-orphan: a `done` task introduced a public symbol that
-        /// has no non-test caller in the workspace and no pending/in-progress
-        /// consumer task; flagged Medium past the 14-day grace window, Low
-        /// within it. See `docs/architecture-audit/f-infra-design.md` §5 P1.
+        /// has no non-test caller in the workspace and no in-flight
+        /// (pending, in-progress or review) consumer task; flagged Medium past
+        /// the 14-day grace window, Low within it. See `docs/architecture-audit/f-infra-design.md` §5 P1.
         P1ProducerOrphan,
         /// P1 — task-unexamined: P1 left unexamined something it should have
         /// examined. Two forms, told apart by the finding's subject alone:
@@ -150,13 +152,15 @@ enum_with_all! {
         /// run; its presence stops zero [`Pattern::PUntested`] findings reading
         /// as clean.
         PUntestedUnexamined,
-        /// P5 — tests-assert-empty: a `done` task whose added test function BOTH
-        /// (a) carries a placeholder/empty/not_yet/notyet/stub/todo/unimplemented
-        /// marker in its fn name AND (b) asserts an empty/vacuous result
-        /// (`is_empty()`, `vec![]`, `Vec::new()`, `assert_eq!(.., 0)`,
-        /// `assert_eq!(.., [])`). The double-gate suppresses legitimately-empty
-        /// capability tests while flagging placeholder tests that mask a missing
-        /// implementation. Introduced by #4140; see
+        /// P5 — tests-assert-empty: a `done` task whose added test function's
+        /// name carries BOTH (a) a placeholder marker
+        /// (placeholder/not_yet/notyet/stub/todo/unimplemented) AND (c) an
+        /// empty-intent token (empty/none/nil/zero/vacuous/nothing/no_), and
+        /// whose body (b) asserts an empty/vacuous result (`is_empty()`,
+        /// `vec![]`, `Vec::new()`, `assert_eq!(.., 0)`, `assert_eq!(.., [])`).
+        /// The gates suppress legitimately-empty capability tests while
+        /// flagging placeholder tests that mask a missing implementation.
+        /// Introduced by #4140; see
         /// `docs/architecture-audit/f-infra-design.md` §5 P5.
         P5TestsAssertEmpty,
         /// P5 — live-path-stranded: a `done` task whose changed capability symbol
@@ -187,8 +191,8 @@ enum_with_all! {
         /// owner cite that is not backed by a live task, or a live task's
         /// `metadata.files` cite of a deleted or renamed path, or of a path
         /// under a deprecated directory. The [`ptodo`](crate::ptodo) module doc
-        /// is the canonical definition of its lanes, severities and
-        /// degradation; its kinds are
+        /// is the canonical definition of its lanes and degradation, and names
+        /// the one function that maps each kind to its severity; its kinds are
         /// [`PtodoKind`], and the cite grammar is
         /// `docs/prds/reify-audit-ptodo-detector.md` §8.
         PTodo,
@@ -204,8 +208,8 @@ enum_with_all! {
         /// reads the working tree via `ls_files()` + `std::fs`, never contacts
         /// jcodemunch.
         ///
-        /// Scope: `crates/reify-compiler/src/{entity,functions,traits,expr}.rs` and
-        /// `crates/reify-compiler/src/conformance/*.rs` (PRD §8 scope).
+        /// Scope: `crates/reify-compiler/src/{entity,functions,traits,expr,poison,member_access}.rs`
+        /// and `crates/reify-compiler/src/conformance/**.rs` (PRD §8 scope).
         ///
         /// Reference: `docs/prds/dimensionless-scalar-sentinel-stampout.md` §8/§10.
         PDsSentinel,
@@ -246,7 +250,8 @@ enum_with_all! {
         /// [`Severity::High`](crate::Severity::High):
         ///
         /// - **Omission lane** — a `*_NAMES` registry entry in
-        ///   `crates/reify-compiler/src/builtin_families.rs` that is not documented in any
+        ///   `crates/reify-compiler/src/builtin_families.rs` or
+        ///   `crates/reify-builtins/src/geometry_names.rs` that is not documented in any
         ///   chunk, not marked `// pdoccover:allow — <reason>`, and not ledgered
         ///   as a bare-name row → `undocumented-name:`. Ratchet-honesty sibling:
         ///   `stale-allow-entry:` (an allow-marked name that IS documented).
@@ -258,8 +263,8 @@ enum_with_all! {
         /// - `stale-baseline-entry:` — a row of the committed ledger
         ///   `crates/reify-audit/pdoccover-baseline.txt` that settles no live debt.
         /// - `census-empty:` / `no-chunks:` — no registry name, or no readable
-        ///   chunk (a failed `git ls-files` is both): the run's ONLY finding, so a
-        ///   tree PDOCCOVER never read cannot report clean.
+        ///   chunk: the run's ONLY finding, so a tree PDOCCOVER never read cannot
+        ///   report clean.
         ///
         /// **Opt-in only**, like PDIAG: the exit code is the High-severity count,
         /// so a drifting ledger in the no-`--pattern` default sweep would move
@@ -480,9 +485,12 @@ pub enum Kind {
     PPrdStatus(PprdStatusKind),
     PLineCite(PlineCiteKind),
     POldCoreHold(PoldCoreKind),
-    /// The dispatcher could not run this pattern's detector (e.g. a failed
-    /// tree enumeration); the detail names the cause. Never of a pattern
-    /// whose kinds already [record an unexamined detector](Kind::records_unexamined).
+    /// This pattern's detector left some or all of its input unexamined:
+    /// either the dispatcher could not run it at all (a failed tree
+    /// enumeration, High), or a git question it asked went unanswered, so the
+    /// items it asked about were not judged (Low). The detail names which,
+    /// and the cause. Never of a pattern whose kinds already
+    /// [record an unexamined detector](Kind::records_unexamined).
     Unexamined { pattern: Pattern },
 }
 

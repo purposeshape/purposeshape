@@ -21,7 +21,7 @@ use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value
 /// Helper: create a kernel with a horizontal line-segment wire at z=0 as
 /// profile. Extruding this along Z produces a vertical rectangular shell
 /// whose z-extent mirrors the extrusion distance. We use this (rather than
-/// a Box) because `make_prism` requires an Edge/Wire/Face — not a Solid.
+/// a Box) because the prism builder requires an Edge/Wire/Face — not a Solid.
 fn kernel_with_line_profile_at_z0() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let wire = kernel

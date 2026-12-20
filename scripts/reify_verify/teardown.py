@@ -29,7 +29,7 @@ _SECONDS = re.compile(r"[0-9]+(\.[0-9]*)?|\.[0-9]+", re.ASCII)
 
 
 def grace_seconds(env: Mapping[str, str]) -> float:
-    """REIFY_REAPER_GRACE_SECS as seconds; 0 for a value that is not a number, as bash's `sleep` then fails."""
+    """REIFY_REAPER_GRACE_SECS as seconds; 0 for a value that is not an unsigned decimal number."""
     text = knobs.resolve(knobs.REAPER_GRACE_SECS, env).value
     return float(text) if _SECONDS.fullmatch(text) else 0.0
 

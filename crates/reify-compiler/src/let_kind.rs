@@ -321,6 +321,7 @@ mod tests {
     use super::*;
     use crate::geometry_list::{GeometryListRejection, GeometryListShape, OverCap};
     use crate::scope::CompilationScope;
+    use crate::scope::sub_facts::ResolvedSub;
     use reify_ast::MemberDecl;
     use reify_core::Type;
     use std::collections::{BTreeMap, BTreeSet};
@@ -628,9 +629,7 @@ mod tests {
 
         // A forward-declared sub: its type is known, its members are not.
         let mut scope = CompilationScope::new("S");
-        scope
-            .sub_component_types
-            .insert("s".to_string(), "Child".to_string());
+        scope.record_sub_members("s", "Child", None);
         kinds.refine_cross_sub_aliases(&scope);
 
         assert_eq!(
@@ -649,16 +648,14 @@ mod tests {
         let mut kinds = classify(&members);
 
         let mut scope = CompilationScope::new("S");
-        scope
-            .sub_component_types
-            .insert("s".to_string(), "Child".to_string());
-        scope.sub_member_types.insert(
-            "s".to_string(),
-            BTreeMap::from([("width".to_string(), Type::length())]),
+        scope.record_sub_members(
+            "s",
+            "Child",
+            Some(ResolvedSub::new(
+                BTreeMap::from([("width".to_string(), Type::length())]),
+                BTreeSet::from(["body".to_string()]),
+            )),
         );
-        scope
-            .sub_realization_names
-            .insert("s".to_string(), BTreeSet::from(["body".to_string()]));
         kinds.refine_cross_sub_aliases(&scope);
 
         assert_eq!(kind_of(&kinds, &members, "w"), &LetKind::Value);

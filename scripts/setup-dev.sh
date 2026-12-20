@@ -347,14 +347,13 @@ fi
 # needed.
 
 # ---------- sccache ----------
+# The version is pinned in scripts/lib_pinned_build_tools.sh, which also
+# installs tree-sitter-cli below.
 
-if command -v sccache &>/dev/null; then
-    ok "sccache $(sccache --version 2>/dev/null | awk '{print $2}')"
-else
-    info "Installing sccache..."
-    cargo install sccache --locked
-    ok "sccache installed"
-fi
+source "$(dirname "${BASH_SOURCE[0]}")/lib_pinned_build_tools.sh"
+
+ensure_pinned_sccache
+ok "sccache $PINNED_SCCACHE_VERSION (pinned)"
 
 # ---------- manifold prebuilt C++ libs ----------
 #
@@ -657,26 +656,14 @@ else
 fi
 
 # ---------- tree-sitter-cli ----------
-# Tested with tree-sitter-cli 0.26.8 (tests/infra/test_tree_sitter_abi_pin.sh).
-# The install below deliberately carries NO version pin: both generators
-# (scripts/tree-sitter-generate.sh and tree-sitter-reify/build.rs) pass
-# `--abi 14`, the newest ABI the workspace's tree-sitter = "0.24" runtime loads,
-# so a newer CLI that defaults to ABI 15 (0.25+, issue #1) still emits a
-# loadable parser.
+# The version is pinned in scripts/lib_pinned_build_tools.sh: a different CLI
+# emits a different parser.c. Both generators (scripts/tree-sitter-generate.sh
+# and tree-sitter-reify/build.rs) still pass `--abi 14`, the newest ABI the
+# workspace's tree-sitter = "0.24" runtime loads; that is guarded by
+# tests/infra/test_tree_sitter_abi_pin.sh.
 
-if command -v tree-sitter &>/dev/null; then
-    ok "tree-sitter $(tree-sitter --version 2>/dev/null | awk '{print $2}')"
-else
-    info "Installing tree-sitter-cli..."
-    # bindgen needs gcc include path for stdbool.h on some systems
-    gcc_include=$(find /usr/lib/gcc -name stdbool.h -printf '%h\n' 2>/dev/null | head -1)
-    if [ -n "$gcc_include" ]; then
-        BINDGEN_EXTRA_CLANG_ARGS="-I$gcc_include" cargo install tree-sitter-cli --locked
-    else
-        cargo install tree-sitter-cli --locked
-    fi
-    ok "tree-sitter-cli installed"
-fi
+ensure_pinned_tree_sitter_cli
+ok "tree-sitter-cli $PINNED_TREE_SITTER_CLI_VERSION (pinned)"
 
 # ---------- Node.js + npm ----------
 

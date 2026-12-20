@@ -19,7 +19,7 @@ use super::families::{
     two_cells_one_reading_the_other, two_solves_on_a_ring_while_g_is_present,
 };
 use super::family::{Rule, SnapshotNo};
-use super::gate_walk::{FIRST, FIRST_REQUEST, GateWalk, demands, open};
+use super::gate_walk::{FIRST, FIRST_REQUEST, GATE_MERGING, GateWalk, demands, open};
 use super::moves::{Alphabet, Move, On, RequestNo};
 use super::reached::Count;
 use super::sessions::Walk;
@@ -40,6 +40,7 @@ pub(crate) fn two_cells_one_reading_the_other_as_a_chain() -> GateWalk {
         alphabet,
         setup: Vec::new(),
         longest: 5,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -95,6 +96,7 @@ pub(crate) fn two_cells_one_reading_the_other_four_snapshots_deep() -> GateWalk 
         alphabet,
         setup: vec![open(On::Held(FIRST), y), Move::Run, open(on_a, y)],
         longest: 3,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -141,6 +143,7 @@ pub(crate) fn two_cells_one_reading_the_other_as_requests() -> GateWalk {
         alphabet,
         setup: Vec::new(),
         longest: 4,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -183,6 +186,7 @@ pub(crate) fn two_cells_apart_with_budgets() -> GateWalk {
         alphabet,
         setup: Vec::new(),
         longest: 3,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -236,6 +240,7 @@ pub(crate) fn a_picker_leaving_a_costly_arm_as_a_chain() -> GateWalk {
         alphabet,
         setup: Vec::new(),
         longest: 4,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -312,6 +317,7 @@ pub(crate) fn a_picker_leaving_an_arm_over_a_shape_as_a_chain() -> GateWalk {
         family,
         setup: Vec::new(),
         longest: 4,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -354,6 +360,7 @@ pub(crate) fn a_picker_beside_a_held_shape_after_a_held_edit() -> GateWalk {
         family,
         setup,
         longest: 3,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -421,6 +428,7 @@ pub(crate) fn two_cells_one_reading_the_other_branching() -> GateWalk {
         alphabet,
         setup: vec![open(On::Held(FIRST), x), Move::Run, open(on_a, x)],
         longest: 3,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -489,6 +497,7 @@ pub(crate) fn two_cells_one_reading_the_other_edited_alone() -> GateWalk {
         alphabet,
         setup: vec![open(On::Held(FIRST), x), Move::Run, a_is_2],
         longest: 3,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -543,6 +552,7 @@ pub(crate) fn a_reader_deferred_behind_an_earlier_read_as_a_chain() -> GateWalk 
         family,
         setup: Vec::new(),
         longest: 5,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -598,6 +608,7 @@ pub(crate) fn a_measure_over_a_shape_as_a_chain() -> GateWalk {
         family,
         setup: Vec::new(),
         longest: 5,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -672,6 +683,7 @@ pub(crate) fn a_measure_over_a_shape_asked_after_its_shape() -> GateWalk {
         alphabet,
         setup: vec![open(On::Held(FIRST), s), Move::Run],
         longest: 3,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -724,6 +736,7 @@ pub(crate) fn a_measure_over_a_shape_drained() -> GateWalk {
         family,
         setup: Vec::new(),
         longest: 3,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -762,6 +775,7 @@ pub(crate) fn a_measure_over_a_shape_as_requests() -> GateWalk {
         family,
         setup: Vec::new(),
         longest: 4,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -892,6 +906,7 @@ pub(crate) fn a_call_past_a_children_setting_and_its_reader_as_a_chain() -> Gate
         family,
         setup: Vec::new(),
         longest: 3,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -922,6 +937,7 @@ pub(crate) fn a_grandchild_under_a_call_declaring_its_child_only_when_on_as_a_ch
         family,
         setup: Vec::new(),
         longest: 3,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::ToldFromWhatWasInherited,
@@ -952,6 +968,7 @@ pub(crate) fn a_solve_whose_trials_read_a_member_past_a_depth_setting_as_a_chain
         family,
         setup: Vec::new(),
         longest: 3,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -981,6 +998,7 @@ pub(crate) fn two_solves_on_a_ring_while_g_is_present_as_a_chain() -> GateWalk {
         family,
         setup: Vec::new(),
         longest: 3,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -1036,6 +1054,7 @@ pub(crate) fn a_call_reading_another_call_s_child_as_a_chain() -> GateWalk {
         family,
         setup: Vec::new(),
         longest: 3,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -1062,6 +1081,7 @@ pub(crate) fn a_member_reading_through_its_scope_s_binding_as_a_chain() -> GateW
         family,
         setup: Vec::new(),
         longest: 4,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -1093,6 +1113,7 @@ pub(crate) fn a_cell_past_a_depth_setting_as_a_chain() -> GateWalk {
         family,
         setup: Vec::new(),
         longest: 5,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -1132,6 +1153,7 @@ pub(crate) fn a_cell_past_a_children_setting_as_a_chain() -> GateWalk {
         family,
         setup: Vec::new(),
         longest: 5,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -1191,6 +1213,7 @@ pub(crate) fn a_cell_an_edit_leaves_as_it_was_as_a_chain() -> GateWalk {
         family,
         setup: Vec::new(),
         longest: 4,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -1246,6 +1269,7 @@ pub(crate) fn a_call_declaring_its_child_as_a_chain() -> GateWalk {
         family,
         setup: Vec::new(),
         longest: 4,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -1309,6 +1333,7 @@ pub(crate) fn a_solve_its_solved_part_and_a_probe_as_a_chain() -> GateWalk {
         family,
         setup: Vec::new(),
         longest: 4,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -1375,6 +1400,7 @@ pub(crate) fn a_ring_that_an_input_opens_as_a_chain() -> GateWalk {
         family,
         setup: Vec::new(),
         longest: 4,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -1410,6 +1436,7 @@ pub(crate) fn a_ring_that_an_input_opens_as_requests() -> GateWalk {
         family,
         setup: Vec::new(),
         longest: 4,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -1502,6 +1529,7 @@ pub(crate) fn a_slow_node_read_by_a_cell_as_a_chain() -> GateWalk {
         family,
         setup: Vec::new(),
         longest: 4,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::IntermediateTold,
@@ -1540,6 +1568,7 @@ pub(crate) fn a_slow_node_read_by_a_cell_with_a_fault() -> GateWalk {
         family,
         setup: Vec::new(),
         longest: 4,
+        merging: GATE_MERGING,
     };
     let required = [
         Count::PendingTold,

@@ -128,7 +128,7 @@ inline const char* topabs_name(TopAbs_ShapeEnum type) {
 /// DO NOT reduce this to "has no vertices". That test looks equivalent and is
 /// not: UNBOUNDED IS NOT EMPTY. `make_half_space` builds its solid from a bare
 /// `gp_Pln`, i.e. an unbounded face with zero wires (see the note on
-/// `section_profile_to_wire` in occt_wrapper.cpp), so a bare `half_space(...)` is a solid
+/// `section_profile_to_wire` in sweep_ops.cpp), so a bare `half_space(...)` is a solid
 /// with one face, no edges and NO VERTICES. A vertex test calls that empty and
 /// refuses to export it — measured 2026-09-10 as
 /// `reify-eval::half_space_e2e::bare_half_space_is_constructible` failing with
@@ -165,18 +165,17 @@ inline bool shape_has_no_topology(const TopoDS_Shape& s) {
 
 /// PRECONDITION: reject an input shape that carries no topology, naming the
 /// argument `role` as the DSL author wrote it (e.g. "profile") — the same
-/// convention `require_wire` (occt_wrapper.cpp) uses.
+/// convention `require_wire` (sweep_ops.cpp) uses.
 ///
 /// Per the `ContractViolation` contract, the message must NOT repeat the op
 /// name: `wrap_occt_call` already prefixes it, yielding "<op>: <message>".
 ///
 /// CALL SITES — the ops that MINT A BODY FROM A PROFILE and cannot mint one
-/// from nothing, nine in all:
-///   `make_prism`, `make_prism_with_history`, `make_prism_infinite`,
-///   `make_revolve`, `make_revolve_with_history`,
-///   `make_pipe`, `make_pipe_with_history`,
-///   `loft_profiles`, `make_loft_with_history`.
-/// At the two loft entry points the check runs PER PROFILE inside the existing
+/// from nothing, five in all:
+///   `make_prism_with_history`, `make_prism_infinite`,
+///   `make_revolve_with_history`, `make_pipe_with_history`,
+///   `make_loft_with_history`.
+/// At the loft entry point the check runs PER PROFILE inside the existing
 /// loop, after the "requires at least 2 profiles" count check, so a caller who
 /// passed one profile still gets the diagnostic naming their actual mistake.
 ///
@@ -206,9 +205,9 @@ inline bool shape_has_no_topology(const TopoDS_Shape& s) {
 ///
 /// DELIBERATELY NOT CALLED, each for a stated reason — this list is the
 /// boundary of the invariant, so a reader does not have to re-derive it:
-///   * the booleans (`boolean_fuse` / `_cut` / `_common` and their
-///     with-history siblings): an empty result is a LEGAL value per the
-///     2026-09-08 ruling, and `empty_boolean_results_stay_untouched_compounds`
+///   * the booleans (`boolean_fuse_with_history`, `boolean_cut_with_history`,
+///     `boolean_common_with_history`): an empty result is a LEGAL value per
+///     the 2026-09-08 ruling, and `empty_boolean_results_stay_untouched_compounds`
 ///     gates it;
 ///   * `fuse_shape_list`: a pure union over an already-non-empty list, on the
 ///     hot pattern-realizer path — the branch would be dead;
@@ -221,7 +220,7 @@ inline bool shape_has_no_topology(const TopoDS_Shape& s) {
 ///     7054 added, since an empty result classifies as `Compound`;
 ///   * `make_pipe_shell` and `loft_guided_profiles`: COVERED ELSEWHERE, not
 ///     overlooked. Both route their profile through `section_profile_to_wire`
-///     (occt_wrapper.cpp), whose default arm already rejects an empty compound as
+///     (sweep_ops.cpp), whose default arm already rejects an empty compound as
 ///     "unsupported profile shape type 'Compound'". A second guard there would
 ///     duplicate the invariant; the two characterization pins in
 ///     `harness_occt::empty_shape_consumer_guard_integration` are what protect

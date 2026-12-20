@@ -87,13 +87,13 @@ pub(crate) fn port_member_is_priv(
 /// that declares `<port>`, for the priv port-member gate in `compile_member_access`.
 ///
 /// Two receiver sources, checked in order:
-///   1. A sub-component of the enclosing structure — `scope.sub_component_types`
-///      (the external-access receiver task #5171 handled: `h.secret.main` where
-///      `h` is a `sub`).
+///   1. A sub-component of the enclosing structure — its record's structure name
+///      (`scope.sub_facts`; the external-access receiver task #5171 handled:
+///      `h.secret.main` where `h` is a `sub`).
 ///   2. A function-body param / local bound to a `Type::StructureRef(name)` —
 ///      `scope.resolve(name)` (the fn-body receiver: `fn leak(m: PortHost) -> …
 ///      { m.secret.main }`). Fn-body params/lets are registered into `scope.names`
-///      via `scope.register`, NOT `sub_component_types`, so the sub lookup misses
+///      via `scope.register`, NOT as sub records, so the sub lookup misses
 ///      them; this fallback lets the gate fire for the fn-body receiver too.
 ///
 /// Returns the structure name (owned) or `None`. The caller keeps the
@@ -102,8 +102,8 @@ pub(crate) fn port_member_is_priv(
 /// relax the gate or mis-claim cluster / keyed-sub accesses — it only widens
 /// *which receiver idents* the already-name-specific gate considers.
 pub(crate) fn receiver_structure_name(scope: &CompilationScope, sub_name: &str) -> Option<String> {
-    if let Some(name) = scope.sub_component_types.get(sub_name) {
-        return Some(name.clone());
+    if let Some(facts) = scope.sub_facts(sub_name) {
+        return Some(facts.structure_name().to_owned());
     }
     if let Some((_, Type::StructureRef(name))) = scope.resolve(sub_name) {
         return Some(name.clone());
@@ -114,8 +114,8 @@ pub(crate) fn receiver_structure_name(scope: &CompilationScope, sub_name: &str) 
 /// Emit the cross-sub geometry-access diagnostic via `make_poison_literal` (task-3397).
 ///
 /// Used at all three sub-member-access sites (non-collection sub, bare collection
-/// sub, indexed collection sub) when the missing member is found in
-/// `scope.sub_realization_names` — i.e. it exists as a `RealizationDecl` on the
+/// sub, indexed collection sub) when the missing member is one of the sub's
+/// realizations (`SubFacts::has_realization`) — i.e. it exists as a `RealizationDecl` on the
 /// child template, but cross-sub geometry access is not yet supported in v0.1.
 ///
 /// Centralising the wording here prevents drift across the three call sites and
@@ -147,8 +147,8 @@ fn make_cross_sub_geometry_error(
 /// and if so emit the cross-sub geometry diagnostic via `make_cross_sub_geometry_error`
 /// (task-3397).
 ///
-/// Returns `Some(poisoned_expr)` when the member is found in
-/// `scope.sub_realization_names[sub_name]`, so the caller can `return` early with
+/// Returns `Some(poisoned_expr)` when the member is one of `sub_name`'s
+/// realizations (`SubFacts::has_realization`), so the caller can `return` early with
 /// `Type::Error` and skip the generic "unknown member" path.  Returns `None` when
 /// the member is not a realization, allowing the caller to fall through to its
 /// existing generic-error branch.
@@ -162,17 +162,10 @@ fn make_cross_sub_geometry_error(
 ///
 /// # Invariant (task-3420)
 ///
-/// `sub_realization_names[sub_name].is_some()` implies
-/// `sub_component_types.contains_key(sub_name)`.  Both maps are populated
-/// together in `entity.rs` (regular Sub pre-pass and match-arm Sub pre-pass)
-/// inside the same `if let Some(child_tmpl) = find_template(...)` guard, with
-/// `sub_component_types` written unconditionally before the template lookup.
-/// The `sub_component_types.get(sub_name)` lookup below enforces this invariant
-/// in **all** build modes (debug and release; task-3431) and names the offending
-/// sub instance in the panic message (task-3439), so a future code path that
-/// populates `sub_realization_names` without `sub_component_types` panics
-/// loudly rather than silently producing a diagnostic that names the sub
-/// instance instead of its child structure.
+/// A sub with realizations always has a structure name: both live in the one
+/// `SubFacts` record, so the diagnostic below always names the child
+/// structure, never the sub instance. The invariant is structural; there is
+/// no state in which it can fail.
 pub(crate) fn try_emit_cross_sub_geometry(
     scope: &CompilationScope<'_>,
     sub_name: &str,
@@ -180,37 +173,24 @@ pub(crate) fn try_emit_cross_sub_geometry(
     span: reify_core::SourceSpan,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<CompiledExpr> {
-    if scope
-        .sub_realization_names
-        .get(sub_name)
-        .is_some_and(|s| s.contains(member))
-    {
-        let child_struct = scope
-            .sub_component_types
-            .get(sub_name)
-            .unwrap_or_else(|| panic!(
-                "sub_realization_names ⊂ sub_component_types invariant (task-3420; release-enforced task-3431): \
-                 sub '{}' has realization entries but no structure-name entry — check entity.rs Sub/match-arm pre-passes",
-                sub_name
-            ))
-            .as_str();
-        Some(make_cross_sub_geometry_error(
-            diagnostics,
-            member,
-            sub_name,
-            child_struct,
-            span,
-        ))
-    } else {
-        None
+    let facts = scope.sub_facts(sub_name)?;
+    if !facts.has_realization(member) {
+        return None;
     }
+    Some(make_cross_sub_geometry_error(
+        diagnostics,
+        member,
+        sub_name,
+        facts.structure_name(),
+        span,
+    ))
 }
 
 /// **Non-collection** sub working path for cross-sub geometry access (task 3441).
 ///
 /// When `<sub_name>` is a non-collection sub of the current entity AND `<member>`
 /// is a geometry realisation on its child structure (per
-/// `scope.sub_realization_names[sub_name].contains(member)`), this helper
+/// `SubFacts::has_realization`), this helper
 /// produces a synthetic `CompiledExpr` of kind
 /// `CompiledExprKind::CrossSubGeometryRef` (task 3508) whose entity stamp follows
 /// the same `format!("{}.{}", entity_name, sub_name)` convention the
@@ -236,12 +216,12 @@ pub(crate) fn try_emit_cross_sub_geometry(
 ///
 /// When the parent template is compiled before the child template (i.e., the sub's
 /// `structure_name` was not yet in `compiled_templates` at the time the parent's
-/// scope was built), `scope.sub_member_types` and `scope.sub_realization_names`
-/// are both empty for that sub.
+/// scope was built), the sub's record is forward-declared: it has no member
+/// types and no realization names.
 ///
 /// The two cases are handled differently to avoid a panic in eval:
 ///
-/// * **Genuine geometry realization** (`sub_realization_names[sub].contains(member)`):
+/// * **Genuine geometry realization** (`SubFacts::has_realization`):
 ///   emit `CrossSubGeometryRef` — the bare-let drop site in entity.rs silently drops
 ///   it.  `CrossSubGeometryRef` must only appear at bare-let top-level (hence the
 ///   `unreachable!()` guard in `eval_expr`).
@@ -262,16 +242,13 @@ pub(crate) fn try_resolve_cross_sub_geometry_value_ref(
     sub_name: &str,
     member: &str,
 ) -> Option<CompiledExpr> {
-    // Split the two reasons a member might be absent from sub_member_types:
-    //   1. Genuine geometry realization — sub_realization_names contains the member.
-    //   2. Forward-declared child — sub_component_types has the sub but
-    //      sub_member_types does not (child not yet compiled).
-    let has_realization = scope
-        .sub_realization_names
-        .get(sub_name)
-        .is_some_and(|s| s.contains(member));
-    let is_forward_declared = scope.sub_component_types.contains_key(sub_name)
-        && !scope.sub_member_types.contains_key(sub_name);
+    // Split the two reasons a member might be absent from the sub's member types:
+    //   1. Genuine geometry realization — the member is one of its realizations.
+    //   2. Forward-declared child — the sub has a record but no member facts
+    //      (child not yet compiled).
+    let facts = scope.sub_facts(sub_name)?;
+    let has_realization = facts.has_realization(member);
+    let is_forward_declared = facts.is_forward_declared();
 
     if !has_realization && !is_forward_declared {
         return None;

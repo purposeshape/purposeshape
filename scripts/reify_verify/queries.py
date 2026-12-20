@@ -4,7 +4,7 @@ Each report is one JSON object per stdout line, every line carrying `"v": 1`,
 except --print-gates, which prints one repo-relative path per line.
 A report returns its warnings rather than printing them, and cli writes them
 to stderr. The knob and role reports de-duplicate theirs; scope_report keeps
-every stage's lines, in bash's stage order.
+every stage's lines, in stage order.
 """
 
 import importlib

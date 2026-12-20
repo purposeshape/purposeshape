@@ -103,7 +103,7 @@ impl Value {
         // 14=Tensor, 15=Complex, 16=Orientation, 17=Range, 18=Point, 19=Vector,
         // 20=Frame, 21=Transform, 22=Plane, 23=Axis, 24=BoundingBox, 25=Matrix,
         // 26=SampledField, 27=StructureInstance, 28=GeometryHandle, 29=AffineMap,
-        // 30=Selector (task 4116 / α)
+        // 30=Selector (task 4116 / α), 31=Feature, 32=Geometry (geometry-on-the-core β)
         match self {
             Value::Bool(b) => ContentHash::of(&[0, *b as u8]),
             Value::Int(i) => {
@@ -414,6 +414,9 @@ impl Value {
             Value::Selector(sv) => sv.content_hash(),
             // tag=31: next free after Selector=30; content_hash_bytes is the frozen FeatureId encoding
             Value::Feature(fid) => ContentHash::of(&[31]).combine(ContentHash::of(&fid.content_hash_bytes())),
+            // tag=32; a description's equality IS its content, so both policies keep it
+            // (the content folds each input's exact hash).
+            Value::Geometry(description) => ContentHash::of(&[32]).combine(description.content()),
             Value::Undef => ContentHash::of(&[5]),
         }
     }
@@ -713,6 +716,8 @@ impl PartialEq for Value {
             // Feature: structural equality (FeatureId derives Eq; no float/NaN concern).
             // MANDATORY: without this arm equal Features fall to `_ => false` and compare UNEQUAL.
             (Value::Feature(a), Value::Feature(b)) => a == b, // task 4808 / P1 γ
+            // Geometry: equal trees, equal content (computed once at construction).
+            (Value::Geometry(a), Value::Geometry(b)) => a.content() == b.content(),
             _ => false,
         }
     }
@@ -741,7 +746,7 @@ impl Ord for Value {
         use std::cmp::Ordering;
 
         // Type-tag discriminant for cross-type ordering:
-        // Undef=0, Bool=1, Int=2, Real=3, Scalar=4, String=5, Enum=6, List=7, Set=8, Map=9, Option=10, Field=11, Lambda=12, Tensor=13, Complex=14, Orientation=15, Range=16, Point=17, Vector=18, Matrix=19, Frame=20, Transform=21, Plane=22, Axis=23, BoundingBox=24, SampledField=25, StructureInstance=26, GeometryHandle=27, AffineMap=28, Selector=29
+        // Undef=0, Bool=1, Int=2, Real=3, Scalar=4, String=5, Enum=6, List=7, Set=8, Map=9, Option=10, Field=11, Lambda=12, Tensor=13, Complex=14, Orientation=15, Range=16, Point=17, Vector=18, Matrix=19, Frame=20, Transform=21, Plane=22, Axis=23, BoundingBox=24, SampledField=25, StructureInstance=26, GeometryHandle=27, AffineMap=28, Selector=29, Direction=30, Feature=31, Geometry=32
         fn type_tag(v: &Value) -> u8 {
             match v {
                 Value::Undef => 0,
@@ -776,6 +781,7 @@ impl Ord for Value {
                 Value::Selector(_) => 29, // task 4116 / α
                 Value::Direction(_) => 30, // β / task 4382
                 Value::Feature(_) => 31, // task 4808 / P1 γ
+                Value::Geometry(_) => 32,
             }
         }
 
@@ -1062,6 +1068,8 @@ impl Ord for Value {
             // FeatureId has no Ord derive; ordering by bytes is the only sound option here.
             // MANDATORY: without this arm two distinct Features fall to `_ => unreachable!` and PANIC.
             (Value::Feature(a), Value::Feature(b)) => a.content_hash_bytes().cmp(&b.content_hash_bytes()), // task 4808 / P1 γ
+            // Geometry ordering: by content, so Equal iff ==.
+            (Value::Geometry(a), Value::Geometry(b)) => a.content().0.cmp(&b.content().0),
             _ => unreachable!("same type tag but different variants"),
         }
     }

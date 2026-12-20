@@ -100,7 +100,9 @@ pub(crate) fn check_type_arity(
         ),
         _ => (DiagnosticCode::TypeArgArity, ""),
     };
-    let mnemonic = code.mnemonic().unwrap_or_default();
+    let mnemonic = code
+        .mnemonic()
+        .expect("TypeArgArity / TypeArgOnTrait carry a mnemonic (D3)");
     let TypeCtor { kind, name } = ctor;
     Err(Diagnostic::error(format!(
         "{mnemonic}: {} '{name}' expects {expects} type argument(s), got {got}{suffix}",

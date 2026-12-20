@@ -6,7 +6,7 @@
 //! [`unflatten_dofs`], which converts a flat `&[f64]` buffer back into a
 //! `Vec<JointValue>` for the chain production functions in
 //! [`crate::loop_closure`] / [`crate::loop_closure_solver`]. The kind facts
-//! live on [`reify_ir::JointKind`], re-exported here.
+//! live on [`reify_ir::JointKind`]; every user names it there.
 //!
 //! Flatten/unflatten arithmetic uses `JointKind::storage_width`, never
 //! `JointKind::motion_dof`: Sphere stores 4 quaternion components for 3 DOF.
@@ -16,7 +16,7 @@
 //! take typed `&[JointValue]` directly (widened by KCC-γ); callers no longer
 //! bridge through a flat `&[f64]` shim at the call boundary.
 
-pub use reify_ir::JointKind;
+use reify_ir::JointKind;
 
 /// Per-joint motion-value carrier.
 ///

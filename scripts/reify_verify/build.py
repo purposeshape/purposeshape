@@ -1,8 +1,8 @@
-"""build — one gate invocation planned: the stages, in the order the pre-cutover bash verify.sh ran them (PRD D1, D2).
+"""build — one gate invocation planned: the stages, in the order the gate runs them (PRD D1, D2).
 
 plan_invocation runs the planning stages and returns either the Plan and the
-diagnostics bash prints on its way there, in bash's order, or a refusal: the
-lines bash would print instead and the exit code. It prints nothing itself.
+diagnostics printed on the way there, in stage order, or a refusal: the
+lines printed instead and the exit code. It prints nothing itself.
 plan_or_refused is the same call with a planning seam that failed turned into
 the refusal verify prints, so --print-plan and the executor share one error
 path.
@@ -10,12 +10,12 @@ path.
 Each stage returns its value with the diagnostics it adds, or a Refused, and
 plan_invocation joins the diagnostics in stage order:
 
-- start: bash's load-time checks, run after argv is parsed (a D8 listed
-  divergence): the libs verify.sh sources must exist and the heavy filterset
+- start: the load-time checks, run after argv is parsed (a D8 listed
+  divergence): the libs the gate sources must exist and the heavy filterset
   must be non-empty; then each timeout knob and the priority, with warnings;
 - decide: the scope and the step environment, then the selection, the
   narrowing, the release-sensitive crate list and the release-delta skip,
-  which bash reads and decides at load for every action;
+  each decided for every action, whether or not the plan runs a release pass;
 - probe: nextest availability, under the planning env; an absent or broken
   cargo-nextest refuses;
 - compose: the plan's inputs (the test region among them, when the plan runs
@@ -23,7 +23,7 @@ plan_invocation joins the diagnostics in stage order:
   execute mode generated for the region is removed again if composing fails
   after it.
 
-The steps come from EMITTERS, in bash's phase order. Each emitter declares
+The steps come from EMITTERS, in phase order. Each emitter declares
 the gate paths its steps may name, and build_steps refuses a step whose
 gate_path its emitter did not declare, so the declarations stay the complete
 list --print-gates reads (PRD D12).
@@ -35,6 +35,7 @@ import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import MappingProxyType
 
 from reify_verify import (
     bashcall,
@@ -105,7 +106,7 @@ HEAVY_FILTER = BashExport("scripts/heavy-test-filter-lib.sh", "REIFY_HEAVY_NEXTE
 
 @dataclass(frozen=True)
 class NotFoundNextTo:
-    """A bash guard that names the missing lib by its repo-relative path."""
+    """A guard that names the missing lib by its repo-relative path."""
 
     script: str
     exit_code: int = 1
@@ -116,7 +117,7 @@ class NotFoundNextTo:
 
 @dataclass(frozen=True)
 class RequiredLibNotFound:
-    """A bash guard that names the missing lib by its absolute path."""
+    """A guard that names the missing lib by its absolute path."""
 
     script: str
     exit_code: int = 1
@@ -133,7 +134,7 @@ LIB_SLOT_ACQUIRE = RequiredLibNotFound("lib_slot_acquire.sh")
 
 @dataclass(frozen=True)
 class LoadTimeLib(PlannerInput):
-    """A file verify.sh's load needs, and the bash guard that finds it missing first."""
+    """A file the gate's load needs, and the guard whose line names it missing."""
 
     path: str
     guard: NotFoundNextTo | RequiredLibNotFound = VERIFY_SH
@@ -146,8 +147,8 @@ class LoadTimeLib(PlannerInput):
         return Refused((self.guard.line(self.path, repo_root),), self.guard.exit_code)
 
 
-# Every file verify.sh's load-time source chain needs, transitive ones included, in the order bash checks
-# them; the first one missing refuses the run as the bash guard that finds it does.
+# Every file the gate's load-time source chain needs, transitive ones included, in the order they are
+# checked; the first one missing refuses the run with the line of the guard that finds it.
 LOAD_TIME_LIBS = (
     LoadTimeLib("scripts/occt-scope-lib.sh"),
     LoadTimeLib("scripts/release-scope-lib.sh"),
@@ -163,7 +164,7 @@ LOAD_TIME_LIBS = (
 
 
 def load_time_refusal(repo_root: Path) -> Refused | None:
-    """The refusal of the first LOAD_TIME_LIBS file missing, as its bash guard prints it; None when all are there."""
+    """The refusal of the first LOAD_TIME_LIBS file missing, as its guard prints it; None when all are there."""
     for lib in LOAD_TIME_LIBS:
         if not os.path.isfile(repo_root / lib.path):
             return lib.refusal(repo_root)
@@ -227,7 +228,7 @@ def plan_invocation(
 
 @dataclass(frozen=True)
 class Started:
-    """verify.sh loaded: its heavy filterset, and the role's walls and priority."""
+    """The gate loaded: its heavy filterset, and the role's walls and priority."""
 
     role_policy: RolePolicy
     heavy_filter: str
@@ -251,7 +252,7 @@ class Decided:
 
 
 def _start(invocation: Invocation, env: Mapping[str, str], repo_root: Path) -> Started | Refused:
-    """bash's load-time checks, then the timeout knobs and the priority, under the raw env."""
+    """The load-time checks, then the timeout knobs and the priority, under the raw env."""
     missing = load_time_refusal(repo_root)
     if missing is not None:
         return missing
@@ -380,8 +381,9 @@ def _assemble(
     families, role_policy = decided.families, started.role_policy
     node_lane = NodeLane.compose(families, decided.decision, vitest)
     infra_suite_active = knobs.resolve(knobs.INFRA_SUITE_ACTIVE, planning).value
+    infra_tier = _infra_tier(role_policy, decided.decision)
     runs_selective = _runs_selective_infra(
-        families, role_policy, decided.selection, infra_suite_active
+        families, infra_tier, decided.selection, infra_suite_active
     )
     inputs = PlanInputs(
         families=families,
@@ -407,7 +409,7 @@ def _assemble(
         ),
         header=header,
         selective_infra_note=invocation.include_infra
-        and role_policy.infra_tier is InfraTier.SELECTIVE,
+        and infra_tier is InfraTier.SELECTIVE,
         scope=decided.decision,
         narrowing=decided.narrowing,
         heavy_partition=region.heavy_header if region else None,
@@ -417,7 +419,7 @@ def _assemble(
 
 
 def _has_test_region(families: "Families", decision: ScopeDecision) -> bool:
-    """bash's _plan_has_test_passes: the test family over the Rust crates."""
+    """Whether the plan has a test region: the test family over the Rust crates."""
     return families.test and decision.run_rust
 
 
@@ -442,7 +444,7 @@ def _region_inputs(
         release_declared=decided.release_declared,
         release_delta_skips=decided.release_delta_skips,
         reaches_gui=narrowing.closure_reaches_reify_gui(decided.decision.mode, narrowed.closure),
-        walls=PassWalls(walls.test, walls.test_release, walls.gui_feature_test),
+        walls=PassWalls(profile=walls.test, gui_feature=walls.gui_feature_test),
         prio=started.prio.prefix,
         test_threads=invocation.test_threads,
         heavy_filter=started.heavy_filter,
@@ -454,13 +456,13 @@ def _region_inputs(
 
 
 def _git_env_scrub_prefix(repo_root: Path, env: Mapping[str, str]) -> str:
-    """The `env -u …` prefix, as bash's `$(reify_git_env_scrub_prefix)` captures it."""
+    """The `env -u …` prefix lib_git_env_scrub.sh's reify_git_env_scrub_prefix prints, without its trailing newlines."""
     return bashcall.run(GIT_ENV_SCRUB_PREFIX, (), repo_root, env).stdout.rstrip("\n")
 
 
 @dataclass(frozen=True)
 class Families:
-    """The check families an action runs: bash's DO_TEST, DO_LINT and DO_TYPECHECK."""
+    """The check families an action runs: test, lint and typecheck."""
 
     test: bool
     lint: bool
@@ -477,10 +479,9 @@ class Families:
 
 @dataclass(frozen=True)
 class Walls:
-    """The outer `timeout` of each pass, one per timeout knob."""
+    """The outer `timeout` of each pass: each profile's test wall keyed by Profile, then one per other knob."""
 
-    test: str
-    test_release: str
+    test: Mapping[Profile, str]
     prebuild: str
     clippy: str
     gui_feature_test: str
@@ -488,22 +489,25 @@ class Walls:
 
     @classmethod
     def resolve(cls, role_policy: RolePolicy, env: Mapping[str, str]) -> tuple["Walls", tuple[str, ...]]:
-        """The walls, and one warning per malformed knob in bash's resolution order.
+        """The walls, and one warning per malformed knob: each profile's test wall in Profile order,
+        then prebuild, clippy, gui-feature test and check.
 
         Each test wall falls back to the role's test_wall_default, so offline
-        warns once for a malformed release knob where bash warned twice (a D8
-        listed divergence).
+        warns once for a malformed release knob (a D8 listed divergence).
         """
-        resolutions = {
-            "test": test_wall(role_policy, Profile.DEBUG, env),
-            "test_release": test_wall(role_policy, Profile.RELEASE, env),
+        tests = {profile: test_wall(role_policy, profile, env) for profile in Profile}
+        others = {
             "prebuild": knobs.resolve(knobs.PREBUILD_TIMEOUT, env),
             "clippy": knobs.resolve(knobs.CLIPPY_TIMEOUT, env),
             "gui_feature_test": knobs.resolve(knobs.GUI_FEATURE_TEST_TIMEOUT, env),
             "check": knobs.resolve(knobs.CHECK_TIMEOUT, env),
         }
-        walls = cls(**{name: resolution.value for name, resolution in resolutions.items()})
-        return walls, tuple(r.warning for r in resolutions.values() if r.warning)
+        walls = cls(
+            test=MappingProxyType({profile: wall.value for profile, wall in tests.items()}),
+            **{name: resolution.value for name, resolution in others.items()},
+        )
+        resolutions = (*tests.values(), *others.values())
+        return walls, tuple(r.warning for r in resolutions if r.warning)
 
 
 GUI_VITEST_RUN = "scripts/gui-vitest-run.sh"
@@ -523,8 +527,8 @@ class VitestRecording:
 
     @classmethod
     def resolve(cls, raw_env: Mapping[str, str]) -> "VitestRecording | Refused":
-        """The two paths as bash reads them at load, from the raw env; one the recorder's quotes cannot
-        hold refuses the plan."""
+        """The two paths, read at load from the raw env; one the recorder's quotes cannot hold refuses
+        the plan."""
         events = str(knobs.resolve(knobs.CONFIRM_EVENTS_GUI, raw_env).value)
         record = str(knobs.resolve(knobs.CONFIRM_RECORD_GUI, raw_env).value)
         refused = unquotable_knob(
@@ -635,12 +639,17 @@ class NodeLane:
         )
 
 
+def _infra_tier(role_policy: RolePolicy, decision: ScopeDecision) -> InfraTier:
+    """The role's infra tier; a narrow merge gate runs the SELECTIVE tier whatever its role's."""
+    return InfraTier.SELECTIVE if decision.narrow_merge_gate else role_policy.infra_tier
+
+
 def _runs_selective_infra(
-    families: Families, role_policy: RolePolicy, selection: Selection, infra_suite_active: bool
+    families: Families, infra_tier: InfraTier, selection: Selection, infra_suite_active: bool
 ) -> bool:
-    """A SELECTIVE role's test side runs its selected leaves, unless the infra suite is running."""
+    """A SELECTIVE run's test side runs its selected leaves, unless the infra suite is running."""
     return (
-        role_policy.infra_tier is InfraTier.SELECTIVE
+        infra_tier is InfraTier.SELECTIVE
         and families.test
         and bool(selection.leaves)
         and not infra_suite_active
@@ -651,8 +660,9 @@ def _runs_selective_infra(
 class PlanInputs:
     """Everything the emitters read, already resolved: a plan's steps are a function of it.
 
-    git_env_scrub_prefix is the `env -u …` text bash's `$(reify_git_env_scrub_prefix)`
-    captures, held exactly when selective infra runs: bash forks for it only then.
+    git_env_scrub_prefix is the `env -u …` text lib_git_env_scrub.sh's
+    reify_git_env_scrub_prefix prints, held exactly when selective infra runs:
+    only then is the lib asked for it.
     """
 
     families: Families
@@ -671,7 +681,7 @@ class PlanInputs:
 
     def __post_init__(self):
         runs = _runs_selective_infra(
-            self.families, self.role_policy, self.selection, self.infra_suite_active
+            self.families, self.infra_tier, self.selection, self.infra_suite_active
         )
         if runs != (self.git_env_scrub_prefix is not None):
             raise ValueError(
@@ -692,8 +702,28 @@ class PlanInputs:
         return _selector(self.narrowing)
 
     @property
+    def infra_tier(self) -> InfraTier:
+        return _infra_tier(self.role_policy, self.decision)
+
+    def static_infra(self, checks: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str], ...]:
+        """The static infra scripts of `checks` the run plans: all of them over the Rust crates; in a
+        narrow merge gate, only the Rust-comment readers its delta selects."""
+        if self.decision.narrow_merge_gate:
+            if not selection.reads_rust_comments(self.decision):
+                return ()
+            return tuple(check for check in checks if check[0] in selection.RUST_COMMENT_STATIC_CHECKS)
+        return checks if self.decision.run_rust else ()
+
+    @property
     def lints_rust(self) -> bool:
         return self.families.lint and self.decision.run_rust
+
+    @property
+    def node_lane_defers_failure(self) -> bool:
+        """A role that does not fail fast defers each node-lane step's red. Node-lane steps only:
+        the test passes take theirs from testregion's runner (TestRunner.no_fail_fast), derived
+        from the same role_policy.fail_fast."""
+        return not self.role_policy.fail_fast
 
 
 @dataclass(frozen=True)
@@ -703,8 +733,10 @@ class Emitter:
     emit: Callable[[PlanInputs], tuple[Step, ...]]
 
 
-def _tool(phase: Phase, command, gate_path=None, guard_file=None, counted_by=None) -> Step:
-    return Step(StepKind.TOOL, phase, command, gate_path, guard_file, counted_by=counted_by)
+def _tool(phase: Phase, command, gate_path=None, guard_file=None, counted_by=None, defers_failure=False) -> Step:
+    return Step(
+        StepKind.TOOL, phase, command, gate_path, guard_file, defers_failure=defers_failure, counted_by=counted_by
+    )
 
 
 STATIC_GATES = (
@@ -724,7 +756,17 @@ LINT_INFRA_CHECKS = (
     ("scripts/check-nan-safe-ordering.sh", "5m"),
     ("scripts/check-compute-trampoline-registration.sh", "5m"),
 )
-RELEASE_PREBUILDS = ("reify-audit", "reify-cli")
+_STATIC_INFRA_PATHS = frozenset(path for path, _ in (*TEST_INFRA_CHECKS, *LINT_INFRA_CHECKS))
+_UNPLANNED_STATIC_CHECKS = tuple(
+    check for check in selection.RUST_COMMENT_STATIC_CHECKS if check not in _STATIC_INFRA_PATHS
+)
+if _UNPLANNED_STATIC_CHECKS:
+    raise ValueError(
+        f"selection.RUST_COMMENT_STATIC_CHECKS names {_UNPLANNED_STATIC_CHECKS}, which neither "
+        "TEST_INFRA_CHECKS nor LINT_INFRA_CHECKS plans"
+    )
+AUDIT_PACKAGE = "reify-audit"
+RELEASE_PREBUILDS = (AUDIT_PACKAGE, "reify-cli")
 AUDIT_MANIFEST = "crates/reify-audit/Cargo.toml"
 AUDIT_BINARY_MISSING = ArtifactAssertion(
     AUDIT_MANIFEST,
@@ -805,7 +847,12 @@ def _gui_feature_check(inputs: PlanInputs) -> tuple[Step, ...]:
 def _node_lane_join(inputs: PlanInputs) -> tuple[Step, ...]:
     if not (inputs.lints_rust and inputs.node_lane):
         return ()
-    return (Step(StepKind.MAIN_SHELL, Phase.GUI_NODE_JOIN, NodeLaneJoin(), None, None),)
+    return (
+        Step(
+            StepKind.MAIN_SHELL, Phase.GUI_NODE_JOIN, NodeLaneJoin(), None, None,
+            defers_failure=inputs.node_lane_defers_failure,
+        ),
+    )
 
 
 def _node_lane_plain(inputs: PlanInputs) -> tuple[Step, ...]:
@@ -813,10 +860,11 @@ def _node_lane_plain(inputs: PlanInputs) -> tuple[Step, ...]:
     lane = inputs.node_lane
     if lane is None or inputs.lints_rust:
         return ()
+    defers = inputs.node_lane_defers_failure
     return (
-        _tool(Phase.GUI_NODE, lane.gui, lane.gui_gate_path, counted_by=lane.counted_by),
-        _tool(Phase.GUI_NODE, lane.sidecar),
-        _tool(Phase.GUI_NODE, lane.tree_sitter),
+        _tool(Phase.GUI_NODE, lane.gui, lane.gui_gate_path, counted_by=lane.counted_by, defers_failure=defers),
+        _tool(Phase.GUI_NODE, lane.sidecar, defers_failure=defers),
+        _tool(Phase.GUI_NODE, lane.tree_sitter, defers_failure=defers),
     )
 
 
@@ -837,15 +885,15 @@ def _infra_checks(checks, counted_by: CountedBy | None) -> tuple[Step, ...]:
 
 
 def _test_infra_checks(inputs: PlanInputs) -> tuple[Step, ...]:
-    if not (inputs.include_infra and inputs.decision.run_rust and inputs.families.test):
+    if not (inputs.include_infra and inputs.families.test):
         return ()
-    return _infra_checks(TEST_INFRA_CHECKS, CountedBy.INFRA_SCRIPT)
+    return _infra_checks(inputs.static_infra(TEST_INFRA_CHECKS), CountedBy.INFRA_SCRIPT)
 
 
 def _lint_infra_checks(inputs: PlanInputs) -> tuple[Step, ...]:
-    if not (inputs.include_infra and inputs.lints_rust):
+    if not (inputs.include_infra and inputs.families.lint):
         return ()
-    return _infra_checks(LINT_INFRA_CHECKS, None)
+    return _infra_checks(inputs.static_infra(LINT_INFRA_CHECKS), None)
 
 
 def _release_prebuild(inputs: PlanInputs, package: str) -> Step:
@@ -860,7 +908,7 @@ def _release_prebuild(inputs: PlanInputs, package: str) -> Step:
 def _infra_pool(inputs: PlanInputs) -> tuple[Step, ...]:
     """The wholesale run_all.sh pool, after release pre-builds of the binaries its members drive."""
     if not (
-        inputs.role_policy.infra_tier is InfraTier.WHOLESALE
+        inputs.infra_tier is InfraTier.WHOLESALE
         and inputs.decision.run_rust
         and inputs.families.test
         and not inputs.infra_suite_active
@@ -880,6 +928,18 @@ def _infra_pool(inputs: PlanInputs) -> tuple[Step, ...]:
             Phase.INFRA_POOL, Guarded("-f", RUN_ALL.path, run_all), RUN_ALL.path, RUN_ALL.path,
             CountedBy.RUN_ALL_EVENTS,
         ),
+    )
+
+
+def _narrow_audit_prebuild(inputs: PlanInputs) -> tuple[Step, ...]:
+    """A narrow merge gate's Rust-comment leaves drive reify-audit (PTODO with its ratchet required,
+    PLINECITE), so it is pre-built under the prebuild wall, as the wholesale pool does, and never built
+    cold inside a leaf's INFRA_LEAF_WALL."""
+    if inputs.git_env_scrub_prefix is None or not selection.reads_rust_comments(inputs.decision):
+        return ()
+    return (
+        _release_prebuild(inputs, AUDIT_PACKAGE),
+        Step(StepKind.BUILTIN, Phase.BOOKKEEPING, AUDIT_BINARY_MISSING, None, AUDIT_MANIFEST),
     )
 
 
@@ -933,6 +993,7 @@ EMITTERS = (
     Emitter("test infra checks", tuple(path for path, _ in TEST_INFRA_CHECKS), _test_infra_checks),
     Emitter("lint infra checks", tuple(path for path, _ in LINT_INFRA_CHECKS), _lint_infra_checks),
     Emitter("infra pool", (RUN_ALL.path,), _infra_pool),
+    Emitter("narrow audit prebuild", (), _narrow_audit_prebuild),
     Emitter("selective infra", (), _selective_infra),
     Emitter("test region", (*testregion.GATE_PATHS, DEP_INFO_CHECK.path, LEXER_MODULE), _test_region),
     Emitter("freshness check", (FRESHNESS_CHECK.path,), _freshness_check),

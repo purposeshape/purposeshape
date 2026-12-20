@@ -19,7 +19,7 @@ use reify_audit::TaskMetadata;
 pub fn legacy_meta(task_id: &str) -> TaskMetadata {
     TaskMetadata {
         task_id: task_id.to_string(),
-        status: "done".to_string(),
+        status: "done".into(),
         files: vec![],
         done_provenance: None,
         title: "Wire foo into bar".to_string(),

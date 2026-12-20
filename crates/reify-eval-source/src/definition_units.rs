@@ -26,6 +26,7 @@ use crate::module_context::{ModuleContext, ModuleSet};
 use crate::reached_functions::{self, ReachedFunctions};
 use crate::reference_table::{self, ForbiddenReads, MemberView, Roots, Standing, Tables};
 use crate::repeated_names::RepeatedNames;
+use crate::search_units;
 use crate::specialisation_reports::report_unrepeated;
 use crate::structure_names::StructureNames;
 use crate::subject_reads::{self, SubjectCheck};
@@ -169,6 +170,7 @@ pub(crate) fn finish<'p, 'm>(
     let anchored = auto_anchors::record(&mut definitions);
     can_read::record(&mut definitions, &anchored, stdlib);
     can_affect::record(&mut definitions, stdlib);
+    search_units::record(&mut definitions, stdlib);
     definitions
 }
 

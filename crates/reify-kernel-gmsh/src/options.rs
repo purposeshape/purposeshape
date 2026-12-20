@@ -4,12 +4,9 @@
 //! #2911, see `crates/reify-compiler/stdlib/solver_elastic.ri`) into the
 //! mesher's internal config. The fields here are the engineering-equivalent
 //! identity inputs to a mesh request: a different `mesh_size` produces a
-//! different mesh, a different `threads` count does NOT (see
-//! `cache_key.rs` for the cache-key composition).
+//! different mesh, a different `threads` count does NOT.
 //!
-//! `Hash` is intentionally NOT derived — `f64` doesn't impl `Hash`. The
-//! cache-key derivation in `cache_key.rs` hashes via byte serialization
-//! instead, so we can use a fixed deterministic byte layout.
+//! `Hash` is intentionally NOT derived — `f64` doesn't impl `Hash`.
 
 /// User-tunable knobs for a single volume-mesh request.
 ///

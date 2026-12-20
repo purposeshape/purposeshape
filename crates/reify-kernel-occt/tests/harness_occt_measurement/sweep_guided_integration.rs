@@ -133,7 +133,7 @@ fn bbox_spans(kernel: &OcctKernel, id: GeometryHandleId) -> (f64, f64, f64) {
 /// Assert `id` is an open (un-capped) SHELL.
 ///
 /// Both halves are load-bearing. `IsClosed` alone is too weak: `is_closed` in
-/// cpp/occt_wrapper.cpp short-circuits to `false` for anything that is not a
+/// cpp/shape_queries.cpp short-circuits to `false` for anything that is not a
 /// SOLID, COMPSOLID or SHELL, so a lone `!closed` also passes for a COMPOUND or
 /// a stray FACE — precisely the degradation this assertion exists to catch. The
 /// kind half reads `repr_of`, which since this task stamps the result's real
