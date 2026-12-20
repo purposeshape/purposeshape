@@ -9,10 +9,16 @@
 //! ζ's. An unknown with one value across the best is decided; a discrete
 //! one, or one of another sort, that differs is not unique, judged unknown
 //! by unknown; a real one that differs is the default's to choose (2.2,
-//! "Third"), which is not built yet. No fitting candidate: where a trial
-//! showed nothing (C4), the part answers "none found" or the inner solve's
-//! own failure, else each unknown "no value fits", a value and never a
-//! failure (2.7).
+//! "Third"), which is not built yet.
+//!
+//! C4 is judged first: where any trial showed nothing, the part answers
+//! what the first such trial showed, "none found" or the inner solve's own
+//! failure, whatever fits. The outer solve may not count that candidate as
+//! not fitting, and its closeness is unknown, so it could be the sole best;
+//! the answer could be settled without it only if it were the best
+//! combination itself, which no search proposes twice. Otherwise, with no
+//! fitting candidate, each unknown answers "no value fits", a value and
+//! never a failure (2.7).
 
 use reify_eval_instances::{
     ConstraintName, Decision, InnerReason, Reason, SolveFailure, StoppedBy, UnbuiltSolve,
@@ -35,7 +41,9 @@ pub(crate) struct PartOutcome<U> {
     pub(crate) turned_down: Vec<ConstraintName>,
     /// The inner solve that decided nothing, where it turned one down.
     pub(crate) inner: Option<InnerReason>,
-    /// What the first trial that showed nothing showed.
+    /// What the first trial that showed nothing showed. The first alone is
+    /// kept: any such trial makes it the part's answer (C4), since no
+    /// candidate whose trial showed nothing can be settled away.
     pub(crate) shows_nothing: Option<ShowsNothing>,
 }
 
@@ -76,20 +84,23 @@ pub(crate) fn answer<U: Clone>(outcome: PartOutcome<U>) -> PartAnswer<U> {
         inner,
         shows_nothing,
     } = outcome;
-    let Some(closest) = fitting.iter().map(|fit| &fit.closeness).min() else {
-        let reason = match shows_nothing {
-            Some(ShowsNothing::Failure(failure)) => return PartAnswer::Failure(failure),
-            Some(ShowsNothing::NoneFound { stopped_by, tie }) => {
-                Reason::NoneFound { stopped_by, tie }
-            }
-            None => Reason::NoValueFits { turned_down, inner },
-        };
-        return PartAnswer::Decisions(
+    let every = |reason: Reason| {
+        PartAnswer::Decisions(
             unknowns
-                .into_iter()
-                .map(|(unknown, _)| (unknown, Decision::NotDecided(reason.clone())))
+                .iter()
+                .map(|(unknown, _)| (unknown.clone(), Decision::NotDecided(reason.clone())))
                 .collect(),
-        );
+        )
+    };
+    match shows_nothing {
+        Some(ShowsNothing::Failure(failure)) => return PartAnswer::Failure(failure),
+        Some(ShowsNothing::NoneFound { stopped_by, tie }) => {
+            return every(Reason::NoneFound { stopped_by, tie });
+        }
+        None => {}
+    }
+    let Some(closest) = fitting.iter().map(|fit| &fit.closeness).min() else {
+        return every(Reason::NoValueFits { turned_down, inner });
     };
     let best: Vec<&[Value]> = fitting
         .iter()
@@ -289,9 +300,8 @@ mod tests {
         );
     }
 
-    /// C4: a trial that showed nothing, with no fitting candidate to settle
-    /// the part, gives "none found", whatever other candidates were turned
-    /// down.
+    /// C4: a trial that showed nothing gives "none found", whatever other
+    /// candidates were turned down.
     #[test]
     fn a_trial_that_showed_nothing_with_no_fit_gives_none_found() {
         let mut part = outcome(&[("u", R)]);
@@ -327,8 +337,7 @@ mod tests {
     /// sole best, and deciding the candidate that fits could break C3: the
     /// part answers the inner solve's own failure whatever fits.
     #[test]
-    fn a_trial_that_showed_an_inner_failure_answers_that_failure_though_another_candidate_fits()
-    {
+    fn a_trial_that_showed_an_inner_failure_answers_that_failure_though_another_candidate_fits() {
         let mut part = outcome(&[("n", D)]);
         part.fitting = vec![fits(ints(&[2]), &[])];
         let inner = SolveFailure::NotBuiltYet {

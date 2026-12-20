@@ -271,7 +271,7 @@ A body claims its result deterministic when every trial read only deterministic 
   - An unknown with one value across the best is decided.
   - A discrete unknown that differs is "not unique", judged unknown by unknown.
   - A real unknown that differs is the default's to choose, "not built yet" (#11842).
-  - With no fitting candidate, the part answers "none found", or the inner solve's own failure, where a trial showed nothing (C4). Otherwise each unknown answers "no value fits", with the constraints that turned candidates down.
+  - Where any trial showed nothing, the part answers "none found" or the inner solve's own failure, whatever fits (C4). A candidate whose trial showed nothing has no known closeness, so it could be the sole best; the answer could be settled without it only if it were the best combination itself, which no search proposes twice. Otherwise, with no fitting candidate, each unknown answers "no value fits", with the constraints that turned candidates down.
 - `unbuilt_kinds.rs` holds the part-level kinds (`unbuilt_part`) beside the group-level ones, in this order:
   - a part that a used objective's term can affect is `WrittenObjectiveOrDefault` (#11842);
   - otherwise, a part with an unknown no candidates are listed for waits for the search that would derive them: `RealSearch` (λ, #11848) if all its unknowns are real, `DiscreteSearch` (κ₂, #11847) if none is, and `DiscreteAndRealInOnePart` (ξ, #11851) if both are.
