@@ -4,9 +4,11 @@
 # (task 5273, merge-gate-riders PRD §4 rider γ).
 #
 # The skip engine drops a drift-guard pool member from the merge-tier run
-# when its declared tracked-file closure (run-all-skip-closures.manifest) is
-# byte-identical (git tree compare) to its last-executed-green main sha, so
-# an unchanged member is not re-run every merge. Ships PRODUCTION-INERT:
+# when its tracked-file closure is byte-identical (git tree compare) to its
+# last-executed-green main sha, so an unchanged member is not re-run every
+# merge. A member is mapped by its run-all-skip-closures.manifest row; its
+# closure is computed by tests/infra/skip_closures_guard.py (task 12224).
+# Ships PRODUCTION-INERT:
 # active ONLY when REIFY_RUN_ALL_CONTENT_SKIP=1 AND the inbound role is
 # `merge` AND a state path resolves (an explicit REIFY_RUN_ALL_SKIP_STATE or
 # REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1; run-all-ledger-paths-lib.sh). Every
@@ -17,8 +19,8 @@
 # All ENGINE facets (SKIP/RUN decision lines, backstop, fail-open storm-escape,
 # inert gating, state-ledger update) live in this one file — one `pool` row in
 # run-all-classification.manifest, shared fixture builders, mirroring how
-# test_run_all.sh houses many sub-cases. The closures MANIFEST's completeness
-# (the under-declaration guard) is a separate subject: it lives in
+# test_run_all.sh houses many sub-cases. What a computed closure contains, and
+# the closures manifest's lint, are a separate subject: they live in
 # tests/infra/test_run_all_skip_closures.sh over skip_closures_guard.py.
 
 set -euo pipefail

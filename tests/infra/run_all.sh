@@ -1542,9 +1542,14 @@ echo "=== Running all infra tests in: $INFRA_DIR ==="
 # ===========================================================================
 # Content-addressed per-member SKIP engine (task 5273, merge-gate-riders PRD
 # §4 rider γ). Drops a mapped drift-guard pool member from the merge-tier run
-# when its declared tracked-file closure (run-all-skip-closures.manifest) is
-# byte-identical (git tree compare + worktree-clean) to its last-executed-
-# green main sha, so an unchanged member is not re-run every merge.
+# when its tracked-file closure is byte-identical (git tree compare +
+# worktree-clean) to its last-executed-green main sha, so an unchanged member
+# is not re-run every merge. A member is mapped by its row in
+# run-all-skip-closures.manifest; its closure is COMPUTED from its source by
+# tests/infra/skip_closures_guard.py (task 12224; that module's docstring is
+# the closure rule, and its IMPLICIT is the runner's own closure). This engine
+# reads the closures through one `--print-closures` call and keeps no
+# manifest parser or implicit list of its own.
 #
 # Contract: _ra_skip_engine <infra-dir> <inbound-role> [member...] prints its
 # decision lines and returns the kept members, in input order, in
@@ -1567,7 +1572,7 @@ echo "=== Running all infra tests in: $INFRA_DIR ==="
 # legacy/H9 paths and the background role never skip.
 # ===========================================================================
 _RA_SKIP_KEPT=()                 # result: the members the engine keeps, in input order
-declare -A _RA_SKIP_DECL=()      # member basename -> declared closure paths (space-sep)
+declare -A _RA_SKIP_CLOSURE=()   # member basename -> computed closure pathspecs (one per line)
 declare -A _RA_STATE_GREEN=()    # member -> last-executed-green main sha
 declare -A _RA_STATE_AT=()       # member -> last_executed_at (epoch seconds)
 declare -A _RA_STATE_MERGES=()   # member -> merges_at_last_exec
@@ -1580,24 +1585,27 @@ _RA_SKIP_GLOBAL_MERGES=0         # global merge counter read from the ledger
 _RA_SKIP_STATE_MISSING=0         # 1 iff the state path is set but the file is absent
 _RA_SKIP_STATE_BAD=0             # 1 iff the state file contains a malformed line
 _RA_SKIP_TOPLEVEL=""             # repo toplevel resolved from <infra-dir>
-_RA_SKIP_INFRA_REL=""            # <infra-dir> path relative to toplevel (trailing slash, or "")
 _RA_SKIP_SPECS=()                # scratch: closure pathspecs for one member
 _RA_SKIP_STATE=""                # the state ledger path, resolved once below (empty ⇒ engine inert)
 
-# _ra_skip_read_closures — populate _RA_SKIP_DECL from the closures manifest
-# (RUN_ALL_SKIP_CLOSURES_MANIFEST override, default beside this script).
-# Comment/blank lines stripped; graceful-degrade to empty (⇒ every member
-# unmapped ⇒ full run) when the manifest is absent. Mirrors
-# run-all-classification-lib.sh's manifest-reading convention.
-_ra_skip_read_closures() {
-    _RA_SKIP_DECL=()
+# _ra_skip_compute_closures <infra-dir> — populate _RA_SKIP_CLOSURE from ONE
+# call to the closure computer (skip_closures_guard.py --print-closures, one
+# `<member> <path>` line per pathspec) over the closures manifest
+# (RUN_ALL_SKIP_CLOSURES_MANIFEST override, default beside this script). A
+# member with no line is unmapped; an absent manifest maps none (the computer
+# prints nothing and exits 0). Bounded by `timeout`; returns the computer's
+# exit status (124 on timeout), and the caller fails open on non-zero.
+_ra_skip_compute_closures() {
+    _RA_SKIP_CLOSURE=()
     local _m="${RUN_ALL_SKIP_CLOSURES_MANIFEST:-$SCRIPT_DIR/run-all-skip-closures.manifest}"
-    [ -f "$_m" ] || return 0
-    local _key _rest
-    while read -r _key _rest; do
-        [ -n "$_key" ] || continue
-        _RA_SKIP_DECL["$_key"]="$_rest"
-    done < <(grep -v '^[[:space:]]*#' "$_m" | grep -v '^[[:space:]]*$')
+    local _out _rc=0 _member _path
+    _out="$(timeout 300 python3 "$SCRIPT_DIR/skip_closures_guard.py" --print-closures \
+        --infra-dir "$1" --manifest "$_m")" || _rc=$?
+    [ "$_rc" -eq 0 ] || return "$_rc"
+    while IFS=' ' read -r _member _path; do
+        [ -n "$_member" ] && [ -n "$_path" ] || continue
+        _RA_SKIP_CLOSURE["$_member"]+="$_path"$'\n'
+    done <<< "$_out"
     return 0
 }
 
@@ -1642,26 +1650,15 @@ _ra_skip_read_state() {
     return 0
 }
 
-# _ra_skip_closure_specs <member> — build _RA_SKIP_SPECS = declared closure
-# paths ∪ the six IMPLICIT closure members, all repo-relative (via the
-# <infra-dir>-relative prefix, so a hermetic fixture whose infra dir IS the
-# toplevel and the real merge both resolve correctly). Own-file is implicit,
-# so any change to the member's own source always invalidates its skip (K3).
+# _ra_skip_closure_specs <member> — _RA_SKIP_SPECS = the member's computed
+# closure (its own file always among them, contract K3), one array element per
+# repo-relative pathspec. Never word-split: a glob reaches git verbatim and is
+# matched as a pathspec, so a deleted file under it still shows as a delta.
 _ra_skip_closure_specs() {
-    local _name="$1" _rel="$_RA_SKIP_INFRA_REL" _p
     _RA_SKIP_SPECS=()
-    for _p in ${_RA_SKIP_DECL[$_name]}; do
-        _RA_SKIP_SPECS+=("$_p")
-    done
-    _RA_SKIP_SPECS+=(
-        "${_rel}${_name}"
-        "${_rel}test_helpers.sh"
-        "${_rel}run_all.sh"
-        "${_rel}run-all-classification-lib.sh"
-        "${_rel}load_tolerance_lib.sh"
-        "${_rel}run-all-classification.manifest"
-        "${_rel}run-all-ambient-vars.manifest"
-    )
+    local _list="${_RA_SKIP_CLOSURE[$1]:-}"
+    [ -n "$_list" ] || return 0
+    mapfile -t _RA_SKIP_SPECS <<< "${_list%$'\n'}"
 }
 
 # _ra_skip_engine <infra-dir> <inbound-role> [member...] — the driver. Called
@@ -1693,8 +1690,6 @@ _ra_skip_engine() {
     _RA_SKIP_ACTIVE=1
 
     _RA_SKIP_TOPLEVEL="$(reify_git_env_scrub git -C "$_infra_dir" rev-parse --show-toplevel 2>/dev/null || true)"
-    _RA_SKIP_INFRA_REL="$(reify_git_env_scrub git -C "$_infra_dir" rev-parse --show-prefix 2>/dev/null || true)"
-    _ra_skip_read_closures
     _ra_skip_read_state
 
     # Storm-escape (fail-open, LOUD): the engine is ACTIVE (state path set) but
@@ -1706,6 +1701,16 @@ _ra_skip_engine() {
     # inert gate above, which returns before this point.
     if [ "$_RA_SKIP_STATE_MISSING" = "1" ] || [ "$_RA_SKIP_STATE_BAD" = "1" ]; then
         echo "WARNING: run_all.sh content-skip: state '$_RA_SKIP_STATE' absent or unparseable — running full pool (no skips this run)"
+        return 0
+    fi
+
+    # The closures, computed once per run. A failure or timeout takes the same
+    # fail-open path as the storm-escape: one loud line, every member kept, no
+    # per-member decision lines.
+    local _closure_rc=0
+    _ra_skip_compute_closures "$_infra_dir" || _closure_rc=$?
+    if [ "$_closure_rc" -ne 0 ]; then
+        echo "WARNING: run_all.sh content-skip: closure computer failed (rc=$_closure_rc) — running full pool (no skips this run)"
         return 0
     fi
 
@@ -1724,7 +1729,7 @@ _ra_skip_engine() {
     local _skipped_any=0
     for _name in "$@"; do
         # Unmapped: no closure row ⇒ never skips (fail-open) ⇒ RUN (unmapped).
-        if [ -z "${_RA_SKIP_DECL[$_name]+x}" ]; then
+        if [ -z "${_RA_SKIP_CLOSURE[$_name]+x}" ]; then
             echo "RUN (unmapped): $_name"
             continue
         fi
