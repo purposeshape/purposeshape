@@ -1449,426 +1449,14 @@ fn solve_tet_route(
     let warm = donated_warm_state(fresh_warm);
     let grid = seed_grid(&fea);
 
-    // The adaptive branch reads these by name.
-    let (model, realized_handle, options, cg) = (
-        &inputs.model,
-        inputs.realized_handle,
-        inputs.options,
-        inputs.cg,
-    );
-    let (length, width, height) = (inputs.length, inputs.width, inputs.height);
-    let (tip_force, pressures, body_force) =
-        (inputs.tip_force, &inputs.pressures, inputs.body_force);
-
-    // ── A-posteriori adaptive refinement (task 4902; v1 mesh-free UNIFORM
-    // refinement — see `CantileverAdaptiveProblem`'s module docs + the plan
-    // design decisions) ────────────────────────────────────────────────────
-    //
-    // Four-way branch on `(adaptive, point supports, model)`:
-    //   - `adaptive && PointSupport` → declined with a
-    //     FeaAdaptiveDeclinedPointTarget warning (task 7189): both lanes
-    //     re-derive their BCs by a root-face rule (a root-clamped synthetic
-    //     box, or a remesh), so their estimates would describe another model.
-    //     θ #8257 lifts this.
-    //   - `adaptive && Isotropic`  → run the real refinement loop.
-    //   - `adaptive && !Isotropic` → `compute_zz_indicator` is P1-isotropic-
-    //     only, so the request cannot be honoured; warn and fall back to the
-    //     trivial defaults (step-19/20).
-    //   - `!adaptive`              → trivial defaults; warn iff a budget
-    //     knob was set to a non-default value with no effect (step-17/18's
-    //     silent-no-op guard).
-    //
-    // Once the loop has refined, every solve-derived field reports its FINAL
-    // iterate, resampled onto the seed grid above (contract:
-    // docs/prds/v0_4/fea-result-model.md §4.1); a zero-refine run reports the
-    // seed `fea` solve.
-    //
-    // PERF NOTE (reviewer_comprehensive/performance, task 4902 amendment):
-    // `CantileverAdaptiveProblem::new` below seeds `grid` to the exact same
-    // `synthetic_grid_counts(length, height)` resolution the single-shot
-    // `fea` solve above already ran at, so `run_adaptive_refinement`'s first
-    // `solve_and_estimate()` call re-solves (assemble + CG) an equivalent
-    // seed-resolution mesh that was just computed — the coarse solve is paid
-    // twice on every `adaptive: true` request. Eliminating this would mean
-    // either (a) `run_adaptive_refinement`/`AdaptiveProblem` (defined in
-    // `reify_solver_elastic::adaptive`, OUT of this task's locked scope)
-    // accepting a pre-computed first estimate, or (b) `CantileverAdaptiveProblem`
-    // caching `fea`'s (coords, tet_connectivity, u) as a one-shot seed for its
-    // own first `solve_and_estimate()` call. (b) is deliberately NOT done here:
-    // it would only be numerically equivalent (not merely "close enough") when
-    // the single-shot call above used the SAME inputs `solve_and_estimate`
-    // always uses internally (`provided_mesh: None`, `prior_cg: None`,
-    // `deterministic: true`, `threads_opt`/`progress_opt: None`) — any of a
-    // realized mesh (task 4091/4092), a warm-started prior_cg, or a
-    // non-deterministic/threaded solve would silently violate the adaptive
-    // loop's own "bit-stable per-iteration solves" invariant (see
-    // `solve_and_estimate`'s `deterministic: true` comment) for iteration 1
-    // only. Deferred rather than risking that subtlety in a focused amendment.
-    //
-    // PERF NOTE, LOCALIZED lane (reviewer_comprehensive/performance, task 4909
-    // amendment). The gmsh-realized lane selected below carries four costs the
-    // note above (written for 4902's uniform lane) does not cover:
-    //
-    //  1. Double coarse solve, the same shape as the uniform lane's: the
-    //     localized lane's FIRST `solve_and_estimate` re-solves the very
-    //     realized mesh the single-shot `fea` above just computed. Not
-    //     eliminated for the same reason given above — `AdaptiveProblem` /
-    //     `run_adaptive_refinement` live in `reify_solver_elastic::adaptive`,
-    //     outside this task's locked scope, and cannot accept a pre-computed
-    //     first estimate.
-    //  2. Serialized remeshes: since task #7447 `refine_volume_with_size_field`
-    //     pins `General.NumThreads = 1` unconditionally (gmsh deadlocks
-    //     evaluating a background size field from several mesher threads), and
-    //     every remesh additionally serializes on the process-global
-    //     `reify_kernel_gmsh::init::GMSH_LOCK`. Load-bearing, not incidental:
-    //     it is what makes the loop's per-iteration output bit-stable.
-    //  3. `max_dofs` bounds whether a FURTHER refine happens, not how large a
-    //     single remesh may grow the mesh — `run_adaptive_refinement` evaluates
-    //     it only after `solve_and_estimate` returns, so whatever mesh one
-    //     remesh produces is fully solved before the cap can fire.
-    //  4. Each refine is a FULL remesh from the extracted boundary surface,
-    //     not an incremental subdivision — a property of the landed
-    //     `reify-solver-elastic` primitive, surfaced to callers in the lane's
-    //     post-loop Info diagnostic. (The second cost this note used to list,
-    //     an O(n_surf x n_vol) projection of the size field onto the surface,
-    //     is gone: task #7447 hands gmsh the volume field directly.)
-    //
-    // Cancellation IS handled: `RealizedAdaptiveProblem::solve_and_estimate`
-    // polls the ambient cancel handle on every CG iteration and the post-loop
-    // check below returns `ComputeOutcome::Cancelled`, so a long adaptive body
-    // solve is interruptible at CG granularity (the gmsh remesh itself is an
-    // FFI call and is not).
-    let adaptive_request = options.map(|options| options.adaptive);
-    let (aposteriori, refined_solve): (AposterioriParts, Option<CantileverFeaSolve>) =
-        if adaptive_request.is_some_and(|params| params.adaptive) && !bcs.point_supports.is_empty()
-        {
-            route_diagnostics.push(
-                Diagnostic::warning(
-                    "adaptive refinement is not yet supported with PointSupport; returning the \
-                     single-shot solve",
-                )
-                .with_code(DiagnosticCode::FeaAdaptiveDeclinedPointTarget),
-            );
-            (AposterioriParts::single_shot(), None)
-        } else if let Some(adaptive_params) = adaptive_request
-            && adaptive_params.adaptive
-            && let MaterialModel::Isotropic(iso) = &model
-        {
-            let budget = RefinementBudget {
-                target_accuracy: adaptive_params.target_accuracy,
-                max_refinement_iterations: adaptive_params.max_refinement_iterations,
-                max_dofs: adaptive_params.max_dofs,
-            };
-
-            // ── Lane selection (task 4909) ────────────────────────────────
-            //
-            // The gmsh-realized LOCALIZED lane genuinely consumes the Dörfler
-            // marks (a gmsh size-field remesh); 4902's UNIFORM lane ignores
-            // them and doubles a synthetic grid. Take the localized lane only
-            // when every precondition holds:
-            //
-            //  * a realized `VolumeMesh` is present — the localized lane has
-            //    no synthetic mesh to fall back on, and the boundary must be
-            //    extracted from the mesh gmsh actually produced (so it is
-            //    read from the handle, NOT rebuilt from the widened
-            //    `SolverMesh`, which has already been orphan-compacted);
-            //  * no selector-resolved BC override — `bc_override` is a Vec of
-            //    node INDICES resolved against the PRE-refine mesh, and a
-            //    remesh preserves no index, so carrying it into iteration 2
-            //    would apply clamps and loads to arbitrary unrelated nodes: a
-            //    wrong answer with no diagnostic, strictly worse than an
-            //    honest uniform fallback;
-            //  * the boundary actually extracts.
-            //
-            // A `None` here is not a failure — it means "use the uniform
-            // lane", and the reason is surfaced as a Warning so the caller can
-            // see WHICH precondition failed.
-            let realized_lane_seed: Option<RealizedAdaptiveProblem> =
-                if let Some(vm) = realized_handle.and_then(|h| h.volume_mesh()) {
-                if bc_override.is_some() {
-                    route_diagnostics.push(Diagnostic::warning(
-                        "adaptive refinement: selector-resolved boundary conditions are node \
-                         INDEX sets resolved against the pre-refinement mesh, and a remesh \
-                         preserves no node index; falling back to uniform (non-mark-consuming) \
-                         refinement to avoid applying the constraints to unrelated nodes",
-                    ));
-                    None
-                } else {
-                    match reify_solver_elastic::boundary_surface_mesh(vm) {
-                        Ok(surface) => {
-                            // `new` returns `None` for a mesh this crate cannot
-                            // widen. Unreachable from HERE — `realized_handle`
-                            // was selected by `realized_solver_mesh_with_handle`,
-                            // which already ran the same
-                            // `volume_mesh_to_solver_mesh` gate — but the
-                            // constructor is `pub(crate)` and must not be
-                            // trusted to be called only from this one site, so
-                            // the ladder handles it rather than unwrapping.
-                            let seeded = RealizedAdaptiveProblem::new(
-                                *iso,
-                                vm.clone(),
-                                surface,
-                                reify_solver_elastic::MeshingOptions::default(),
-                                tip_force,
-                                pressures.clone(),
-                                body_force,
-                                cg,
-                            );
-                            if seeded.is_none() {
-                                route_diagnostics.push(Diagnostic::warning(
-                                    "adaptive refinement: the realized volume mesh is not a \
-                                     widenable P1 tet mesh, so the localized lane cannot solve \
-                                     on it; falling back to uniform (non-mark-consuming) \
-                                     refinement",
-                                ));
-                            }
-                            seeded
-                        }
-                        Err(e) => {
-                            route_diagnostics.push(Diagnostic::warning(format!(
-                                "adaptive refinement: could not extract a boundary surface from \
-                                 the realized volume mesh ({e}); falling back to uniform \
-                                 (non-mark-consuming) refinement"
-                            )));
-                            None
-                        }
-                    }
-                }
-            } else {
-                None
-            };
-
-            // The UNIFORM lane, verbatim 4902. Reached both when the localized
-            // lane was never entered and when it failed at runtime, so both
-            // paths land on identical, already-tested behaviour rather than
-            // two hand-copied bodies. It fails when a refined synthetic grid
-            // fails the shared solve's degenerate-tet gate, or a solve
-            // exhausts the CG cap.
-            //
-            // It refines the dims box. On a REALIZED seed that box is not the
-            // body (#8248 removes this fallback), so its iterate is never
-            // reported in place of the realized seed's fields. Its failure
-            // still fails the solve: a cap the box exhausts refuses a realized
-            // solve whose seed converged under that same cap, and the Error's
-            // iteration counts are the box's. That refusal is intended until
-            // #8248 removes the fallback. #8248's ruling makes every fallback
-            // trigger a coded Error, and rules out declining the lane with a
-            // Warning over a default `Converged` estimate.
-            let uniform_lane_solves_the_seed_geometry = realized_handle.is_none();
-            let run_uniform_lane = || -> Result<AdaptiveLaneOutcome, FeaFailure> {
-                let mut problem = CantileverAdaptiveProblem::new(
-                    *iso,
-                    length,
-                    width,
-                    height,
-                    tip_force,
-                    pressures.clone(),
-                    body_force,
-                    bc_override.clone(),
-                    cg,
-                );
-                let status = run_adaptive_refinement(&mut problem, &budget, DORFLER_THETA)?;
-                // Perf-cost visibility (reviewer_comprehensive/performance,
-                // task 4902 amendment): `refine` uniformly doubles all three
-                // grid axes per iteration (~8x DOF growth), so an
-                // `adaptive: true` request can reach a mesh far larger than
-                // the single-shot solve above with no caller-visible signal
-                // beyond this diagnostic.
-                let (nx, ny, nz) = problem.grid;
-                let iterates = problem.iterates;
-                let diagnostic = Diagnostic::info(format!(
-                    "adaptive refinement finished at {} DOFs on a {nx}×{ny}×{nz} grid",
-                    iterates.last_n_dofs
-                ));
-                Ok(AdaptiveLaneOutcome {
-                    status,
-                    global_relative_energy_error: iterates.last_global_indicator,
-                    refined_iterate: if uniform_lane_solves_the_seed_geometry {
-                        iterates.into_refined_iterate()
-                    } else {
-                        None
-                    },
-                    diagnostic,
-                })
-            };
-
-            let lane_outcome = match realized_lane_seed {
-                Some(mut problem) => {
-                    let n_elements_before = problem.element_count();
-                    match run_adaptive_refinement(&mut problem, &budget, DORFLER_THETA) {
-                        Ok(status) => {
-                            let n_elements_after = problem.element_count();
-                            // Lane-specific post-loop diagnostic. Reports the
-                            // pre/post element counts because a CONCENTRATION
-                            // of elements is the observable signature of
-                            // mark-driven local refinement — something the
-                            // uniform fallback structurally cannot report,
-                            // since it never remeshes. Also records the cost
-                            // inherited from the reify-solver-elastic primitive
-                            // so a caller can see it: each refine is a FULL
-                            // remesh from surface, not an incremental
-                            // subdivision.
-                            //
-                            // Phrased on `refine_count`, NOT on lane selection
-                            // (reviewer_comprehensive amendment):
-                            // `run_adaptive_refinement` can return without ever
-                            // calling `refine` — `max_refinement_iterations: 0`
-                            // (documented as legitimate), or a first estimate
-                            // already within `target_accuracy` — and claiming a
-                            // mark-driven remesh in those cases would be a false
-                            // statement that callers (including the step-19 e2e,
-                            // which parses this string) read as evidence the
-                            // refine ran. Both wordings keep the same
-                            // `elements N -> M` tail so the parse contract holds
-                            // either way.
-                            let iterates = problem.iterates;
-                            let diagnostic = Diagnostic::info(if iterates.refine_count == 0 {
-                                format!(
-                                    "adaptive refinement finished at {} DOFs; the gmsh-realized \
-                                     LOCALIZED lane was selected but the budget terminated \
-                                     before any mark-driven remesh ran (0 refinement \
-                                     iterations): elements {n_elements_before} -> \
-                                     {n_elements_after}",
-                                    iterates.last_n_dofs
-                                )
-                            } else {
-                                format!(
-                                    "adaptive refinement finished at {} DOFs; refinement was \
-                                     LOCALIZED and mark-driven (a gmsh-realized size-field \
-                                     remesh consuming the Dörfler-marked set, {} refinement \
-                                     iteration(s)): elements {n_elements_before} -> \
-                                     {n_elements_after}. Cost note: each refinement iteration \
-                                     is a FULL remesh from the extracted boundary surface, not \
-                                     an incremental subdivision",
-                                    iterates.last_n_dofs, iterates.refine_count
-                                )
-                            });
-                            Ok(AdaptiveLaneOutcome {
-                                status,
-                                global_relative_energy_error: iterates.last_global_indicator,
-                                refined_iterate: iterates.into_refined_iterate(),
-                                diagnostic,
-                            })
-                        }
-                        // The user's own CG budget refused this solve: the
-                        // uniform lane would report an answer it refused.
-                        Err(RealizedLaneError::Solve(
-                            failure @ FeaFailure::CgCapExhausted { .. },
-                        )) => Err(failure),
-                        Err(e) => {
-                            // libgmsh IS linked but this remesh failed (an open
-                            // or non-manifold surface, no volume elements
-                            // produced, ...), or the realized mesh failed the
-                            // degenerate-tet gate. An `adaptive: true` request must
-                            // never regress from "an answer with
-                            // uniform-fallback a-posteriori fields" to Failed,
-                            // so re-run on the uniform lane.
-                            route_diagnostics.push(Diagnostic::warning(format!(
-                                "adaptive refinement: the gmsh-realized local refinement failed \
-                                 at runtime ({e}); falling back to uniform \
-                                 (non-mark-consuming) refinement"
-                            )));
-                            run_uniform_lane()
-                        }
-                    }
-                }
-                None => run_uniform_lane(),
-            };
-            let AdaptiveLaneOutcome {
-                status,
-                global_relative_energy_error,
-                refined_iterate,
-                diagnostic,
-            } = match lane_outcome {
-                Ok(lane) => lane,
-                Err(failure) => {
-                    if progress.is_cancelled() {
-                        return Err(Box::new(ComputeOutcome::Cancelled));
-                    }
-                    return Err(Box::new(fea_failure_outcome(failure, route_diagnostics)));
-                }
-            };
-            // Post-loop cancel check (reviewer_comprehensive amendment), the
-            // exact shape of §6b above and for the same compute-node-contract
-            // §2 reason: a cancel raised DURING the refinement loop makes every
-            // CG solve from that point on bail early (BOTH lanes'
-            // `solve_and_estimate` pass `ambient_cg_cancel_poll()` as their CG
-            // progress callback), so the reported fields below would be
-            // computed from partial displacements. §6b fires before this branch and cannot see a
-            // cancel raised after it. Returning `Cancelled` leaves the output VC
-            // `Freshness::Pending` rather than caching a bogus partial result.
-            if progress.is_cancelled() {
-                return Err(Box::new(ComputeOutcome::Cancelled));
-            }
-            route_diagnostics.push(diagnostic);
-            // The error indicator describes the reported solve: the loop's
-            // refined iterate reuses the stress error its estimate already
-            // computed; only the seed's is computed here.
-            let (refined_solve, error_indicator) = match refined_iterate {
-                Some(EstimatedSolve {
-                    solve,
-                    per_element_stress_error,
-                }) => {
-                    let field = error_indicator_field(&solve, &per_element_stress_error, &grid);
-                    (Some(solve), field)
-                }
-                None => {
-                    let seed_stress_error = zz_indicator(&fea, iso).per_element_stress_error;
-                    (None, error_indicator_field(&fea, &seed_stress_error, &grid))
-                }
-            };
-            (
-                AposterioriParts {
-                    convergence_status: status,
-                    error_indicator: Some(error_indicator),
-                    global_relative_energy_error: Some(global_relative_energy_error),
-                },
-                refined_solve,
-            )
-        } else if adaptive_request.is_some_and(|params| params.adaptive) {
-            // step-19/20: `adaptive: true` on a non-isotropic material
-            // (anisotropic or heterogeneous) — `compute_zz_indicator` is
-            // P1-isotropic-only, so the request cannot be honoured. Rather
-            // than SILENTLY dropping it (which would look like a bug, not a
-            // documented limitation), warn and fall back to the non-adaptive
-            // trivial defaults. Mirrors the shell-route material-
-            // compatibility policy above (elastic_static.rs:~570).
-            //
-            // robustness note (reviewer_comprehensive, task 4902 amendment):
-            // any non-default budget knob is ALSO silently dropped on this
-            // fallback path (the knobs-without-adaptive warning below only
-            // fires in the `!adaptive` arm), so mention it in the same
-            // message rather than leaving a second silent no-op.
-            let mut material_warning = String::from(
-                "a-posteriori adaptive refinement is supported for isotropic materials only in \
-                 v0.4; falling back to a single-shot non-adaptive solve",
-            );
-            if adaptive_request.as_ref().is_some_and(knobs_are_nondefault) {
-                material_warning.push_str(
-                    "; the adaptive refinement knobs (target_accuracy / \
-                     max_refinement_iterations / max_dofs) were also ignored",
-                );
-            }
-            route_diagnostics.push(Diagnostic::warning(material_warning));
-            (AposterioriParts::single_shot(), None)
-        } else {
-            // Silent-no-op guard (step-17/18, RATIFIED requirement): a
-            // budget knob set to a non-default value without `adaptive:
-            // true` has NO effect on a non-adaptive solve — warn so the
-            // caller is not silently surprised. This arm only runs when
-            // `!adaptive` (the `adaptive && !isotropic` case is handled by the
-            // sibling arm above), so the no-op wording ("adaptive is false") is
-            // always accurate here.
-            if adaptive_request.as_ref().is_some_and(knobs_are_nondefault) {
-                route_diagnostics.push(Diagnostic::warning(
-                    "adaptive refinement knobs (target_accuracy / max_refinement_iterations / \
-                     max_dofs) were set but adaptive is false; they have no effect — set \
-                     adaptive: true to enable the a-posteriori refinement loop",
-                ));
-            }
-            (AposterioriParts::single_shot(), None)
-        };
-
+    let (aposteriori, refined_solve) = adaptive_refinement(
+        &inputs,
+        &bcs,
+        &fea,
+        &grid,
+        &progress,
+        &mut route_diagnostics,
+    )?;
     let reported = refined_solve.as_ref().unwrap_or(&fea);
     Ok(tet_completed(
         reported,
@@ -1878,6 +1466,408 @@ fn solve_tet_route(
         route_diagnostics,
         structured_detail,
     ))
+}
+
+/// A-posteriori adaptive refinement (task 4902; v1 mesh-free UNIFORM
+/// refinement — see `CantileverAdaptiveProblem`'s docs), given the seed solve
+/// `fea` and its result `grid`: the a-posteriori parts of the result, and the
+/// loop's final iterate when it refined. A lane failure is `Cancelled` when
+/// the dispatch was cancelled, else the failure carrying `route_diagnostics`.
+///
+/// Four-way branch on `(adaptive, point supports, model)`:
+///   - `adaptive && PointSupport` → declined with a
+///     FeaAdaptiveDeclinedPointTarget warning (task 7189): both lanes
+///     re-derive their BCs by a root-face rule (a root-clamped synthetic
+///     box, or a remesh), so their estimates would describe another model.
+///     θ #8257 lifts this.
+///   - `adaptive && Isotropic`  → run the real refinement loop.
+///   - `adaptive && !Isotropic` → `compute_zz_indicator` is P1-isotropic-
+///     only, so the request cannot be honoured; warn and fall back to the
+///     trivial defaults.
+///   - `!adaptive`              → trivial defaults; warn iff a budget
+///     knob was set to a non-default value with no effect.
+///
+/// Once the loop has refined, every solve-derived field reports its FINAL
+/// iterate, resampled onto the seed grid (contract:
+/// docs/prds/v0_4/fea-result-model.md §4.1); a zero-refine run reports the
+/// seed `fea` solve.
+///
+/// Performance. Both lanes pay the coarse solve twice: the uniform lane's
+/// `CantileverAdaptiveProblem` seeds its grid at the exact
+/// `synthetic_grid_counts(length, height)` resolution the single-shot `fea`
+/// solve already ran at, and the localized lane's FIRST
+/// `solve_and_estimate` re-solves the very realized mesh `fea` was computed
+/// on. Eliminating this would need either `run_adaptive_refinement` /
+/// `AdaptiveProblem` (in `reify_solver_elastic::adaptive`) to accept a
+/// pre-computed first estimate, or the problem to cache `fea`'s (coords,
+/// tet_connectivity, u) as a one-shot seed. The cache is numerically
+/// equivalent only when the single-shot solve used the SAME inputs
+/// `solve_and_estimate` always uses internally (`provided_mesh: None`,
+/// `prior_cg: None`, `deterministic: true`, no threads or progress): a
+/// realized mesh (task 4091/4092), a warm-started prior_cg, or a
+/// non-deterministic/threaded solve would break the loop's own "bit-stable
+/// per-iteration solves" invariant (see `solve_and_estimate`'s
+/// `deterministic: true` comment) for iteration 1, so it is not done.
+///
+/// The localized lane carries three further costs:
+///  1. Serialized remeshes: since task #7447 `refine_volume_with_size_field`
+///     pins `General.NumThreads = 1` unconditionally (gmsh deadlocks
+///     evaluating a background size field from several mesher threads), and
+///     every remesh additionally serializes on the process-global
+///     `reify_kernel_gmsh::init::GMSH_LOCK`. Load-bearing, not incidental:
+///     it is what makes the loop's per-iteration output bit-stable.
+///  2. `max_dofs` bounds whether a FURTHER refine happens, not how large a
+///     single remesh may grow the mesh — `run_adaptive_refinement` evaluates
+///     it only after `solve_and_estimate` returns, so whatever mesh one
+///     remesh produces is fully solved before the cap can fire.
+///  3. Each refine is a FULL remesh from the extracted boundary surface,
+///     not an incremental subdivision — a property of the landed
+///     `reify-solver-elastic` primitive, surfaced to callers in the lane's
+///     post-loop Info diagnostic. (Task #7447 hands gmsh the volume size
+///     field directly, so no surface projection of it is paid.)
+///
+/// Cancellation IS handled: `RealizedAdaptiveProblem::solve_and_estimate`
+/// polls the ambient cancel handle on every CG iteration and the post-loop
+/// check returns `ComputeOutcome::Cancelled`, so a long adaptive body solve
+/// is interruptible at CG granularity (the gmsh remesh itself is an FFI call
+/// and is not).
+fn adaptive_refinement(
+    inputs: &DecodedElasticInputs<'_>,
+    bcs: &CantileverBcs,
+    fea: &CantileverFeaSolve,
+    grid: &GridSpec,
+    progress: &DispatchProgress,
+    route_diagnostics: &mut Vec<Diagnostic>,
+) -> Result<(AposterioriParts, Option<CantileverFeaSolve>), EarlyOutcome> {
+    let adaptive_request = inputs.options.map(|options| options.adaptive);
+    let adaptive = adaptive_request.is_some_and(|params| params.adaptive);
+    if adaptive && !bcs.point_supports.is_empty() {
+        route_diagnostics.push(
+            Diagnostic::warning(
+                "adaptive refinement is not yet supported with PointSupport; returning the \
+                 single-shot solve",
+            )
+            .with_code(DiagnosticCode::FeaAdaptiveDeclinedPointTarget),
+        );
+        return Ok((AposterioriParts::single_shot(), None));
+    }
+    if let Some(adaptive_params) = adaptive_request
+        && adaptive_params.adaptive
+        && let MaterialModel::Isotropic(iso) = &inputs.model
+    {
+        let budget = RefinementBudget {
+            target_accuracy: adaptive_params.target_accuracy,
+            max_refinement_iterations: adaptive_params.max_refinement_iterations,
+            max_dofs: adaptive_params.max_dofs,
+        };
+        let lane_outcome = match localized_lane_seed(inputs, bcs, iso, route_diagnostics) {
+            Some(problem) => {
+                run_localized_lane(problem, &budget, inputs, bcs, iso, route_diagnostics)
+            }
+            None => run_uniform_lane(inputs, bcs, iso, &budget),
+        };
+        let AdaptiveLaneOutcome {
+            status,
+            global_relative_energy_error,
+            refined_iterate,
+            diagnostic,
+        } = match lane_outcome {
+            Ok(lane) => lane,
+            Err(failure) => {
+                if progress.is_cancelled() {
+                    return Err(Box::new(ComputeOutcome::Cancelled));
+                }
+                return Err(Box::new(fea_failure_outcome(
+                    failure,
+                    std::mem::take(route_diagnostics),
+                )));
+            }
+        };
+        // Post-loop cancel check, for the compute-node-contract §2 reason the
+        // post-solve one has: a cancel raised DURING the refinement loop makes
+        // every CG solve from that point on bail early (BOTH lanes'
+        // `solve_and_estimate` pass `ambient_cg_cancel_poll()` as their CG
+        // progress callback), so the reported fields would be computed from
+        // partial displacements. The post-solve check cannot see a cancel
+        // raised after it. Returning `Cancelled` leaves the output VC
+        // `Freshness::Pending` rather than caching a bogus partial result.
+        if progress.is_cancelled() {
+            return Err(Box::new(ComputeOutcome::Cancelled));
+        }
+        route_diagnostics.push(diagnostic);
+        let (refined_solve, error_indicator) =
+            reported_error_indicator(refined_iterate, fea, iso, grid);
+        return Ok((
+            AposterioriParts {
+                convergence_status: status,
+                error_indicator: Some(error_indicator),
+                global_relative_energy_error: Some(global_relative_energy_error),
+            },
+            refined_solve,
+        ));
+    }
+    if adaptive {
+        // `adaptive: true` on a non-isotropic material (anisotropic or
+        // heterogeneous): `compute_zz_indicator` is P1-isotropic-only, so the
+        // request cannot be honoured. Rather than SILENTLY dropping it (which
+        // would look like a bug, not a documented limitation), warn and fall
+        // back to the non-adaptive trivial defaults, as the shell route's
+        // material-compatibility policy does. Any non-default budget knob is
+        // ALSO dropped on this path (the knobs-without-adaptive warning below
+        // fires only when `adaptive` is false), so the same message says so.
+        let mut material_warning = String::from(
+            "a-posteriori adaptive refinement is supported for isotropic materials only in \
+             v0.4; falling back to a single-shot non-adaptive solve",
+        );
+        if adaptive_request.as_ref().is_some_and(knobs_are_nondefault) {
+            material_warning.push_str(
+                "; the adaptive refinement knobs (target_accuracy / \
+                 max_refinement_iterations / max_dofs) were also ignored",
+            );
+        }
+        route_diagnostics.push(Diagnostic::warning(material_warning));
+    } else if adaptive_request.as_ref().is_some_and(knobs_are_nondefault) {
+        // Silent-no-op guard (a ratified requirement): a budget knob set to a
+        // non-default value without `adaptive: true` has NO effect on a
+        // non-adaptive solve, so warn. `adaptive` is false here, so the
+        // no-op wording ("adaptive is false") is always accurate.
+        route_diagnostics.push(Diagnostic::warning(
+            "adaptive refinement knobs (target_accuracy / max_refinement_iterations / \
+             max_dofs) were set but adaptive is false; they have no effect — set \
+             adaptive: true to enable the a-posteriori refinement loop",
+        ));
+    }
+    Ok((AposterioriParts::single_shot(), None))
+}
+
+/// The gmsh-realized LOCALIZED lane's problem (task 4909), or `None` for the
+/// uniform lane, pushing a Warning that names which precondition failed.
+///
+/// The localized lane genuinely consumes the Dörfler marks (a gmsh
+/// size-field remesh); 4902's UNIFORM lane ignores them and doubles a
+/// synthetic grid. The localized lane is taken only when every precondition
+/// holds:
+///
+///  * a realized `VolumeMesh` is present — the localized lane has no
+///    synthetic mesh to fall back on, and the boundary must be extracted from
+///    the mesh gmsh actually produced (so it is read from the handle, NOT
+///    rebuilt from the widened `SolverMesh`, which has already been
+///    orphan-compacted);
+///  * no selector-resolved BC override — the override is a Vec of node
+///    INDICES resolved against the PRE-refine mesh, and a remesh preserves no
+///    index, so carrying it into iteration 2 would apply clamps and loads to
+///    arbitrary unrelated nodes: a wrong answer with no diagnostic, strictly
+///    worse than an honest uniform fallback;
+///  * the boundary actually extracts.
+fn localized_lane_seed(
+    inputs: &DecodedElasticInputs<'_>,
+    bcs: &CantileverBcs,
+    iso: &IsotropicElastic,
+    route_diagnostics: &mut Vec<Diagnostic>,
+) -> Option<RealizedAdaptiveProblem> {
+    let vm = inputs.realized_handle.and_then(|h| h.volume_mesh())?;
+    if bcs.node_override.is_some() {
+        route_diagnostics.push(Diagnostic::warning(
+            "adaptive refinement: selector-resolved boundary conditions are node \
+             INDEX sets resolved against the pre-refinement mesh, and a remesh \
+             preserves no node index; falling back to uniform (non-mark-consuming) \
+             refinement to avoid applying the constraints to unrelated nodes",
+        ));
+        return None;
+    }
+    match reify_solver_elastic::boundary_surface_mesh(vm) {
+        Ok(surface) => {
+            // `new` returns `None` for a mesh this crate cannot widen.
+            // Unreachable from here — the realized handle was selected by
+            // `realized_solver_mesh_with_handle`, which already ran the same
+            // `volume_mesh_to_solver_mesh` gate — but the constructor is
+            // `pub(crate)` and must not be trusted to be called only from this
+            // one site, so the ladder handles it rather than unwrapping.
+            let seeded = RealizedAdaptiveProblem::new(
+                *iso,
+                vm.clone(),
+                surface,
+                reify_solver_elastic::MeshingOptions::default(),
+                inputs.tip_force,
+                inputs.pressures.clone(),
+                inputs.body_force,
+                inputs.cg,
+            );
+            if seeded.is_none() {
+                route_diagnostics.push(Diagnostic::warning(
+                    "adaptive refinement: the realized volume mesh is not a \
+                     widenable P1 tet mesh, so the localized lane cannot solve \
+                     on it; falling back to uniform (non-mark-consuming) \
+                     refinement",
+                ));
+            }
+            seeded
+        }
+        Err(e) => {
+            route_diagnostics.push(Diagnostic::warning(format!(
+                "adaptive refinement: could not extract a boundary surface from \
+                 the realized volume mesh ({e}); falling back to uniform \
+                 (non-mark-consuming) refinement"
+            )));
+            None
+        }
+    }
+}
+
+/// The UNIFORM lane, verbatim 4902: refinement of the dims box by uniform
+/// grid doubling. Reached both when the localized lane was never entered and
+/// when it failed at runtime, so both paths land on identical, already-tested
+/// behaviour. It fails when a refined synthetic grid fails the shared solve's
+/// degenerate-tet gate, or a solve exhausts the CG cap.
+///
+/// On a REALIZED seed the dims box is not the body (#8248 removes this
+/// fallback), so its iterate is never reported in place of the realized
+/// seed's fields. Its failure still fails the solve: a cap the box exhausts
+/// refuses a realized solve whose seed converged under that same cap, and the
+/// Error's iteration counts are the box's. That refusal is intended until
+/// #8248 removes the fallback. #8248's ruling makes every fallback trigger a
+/// coded Error, and rules out declining the lane with a Warning over a
+/// default `Converged` estimate.
+///
+/// Its Info diagnostic makes the cost visible: `refine` uniformly doubles all
+/// three grid axes per iteration (~8x DOF growth), so an `adaptive: true`
+/// request can reach a mesh far larger than the single-shot solve with no
+/// other caller-visible signal.
+fn run_uniform_lane(
+    inputs: &DecodedElasticInputs<'_>,
+    bcs: &CantileverBcs,
+    iso: &IsotropicElastic,
+    budget: &RefinementBudget,
+) -> Result<AdaptiveLaneOutcome, FeaFailure> {
+    let uniform_lane_solves_the_seed_geometry = inputs.realized_handle.is_none();
+    let mut problem = CantileverAdaptiveProblem::new(
+        *iso,
+        inputs.length,
+        inputs.width,
+        inputs.height,
+        inputs.tip_force,
+        inputs.pressures.clone(),
+        inputs.body_force,
+        bcs.node_override.clone(),
+        inputs.cg,
+    );
+    let status = run_adaptive_refinement(&mut problem, budget, DORFLER_THETA)?;
+    let (nx, ny, nz) = problem.grid;
+    let iterates = problem.iterates;
+    let diagnostic = Diagnostic::info(format!(
+        "adaptive refinement finished at {} DOFs on a {nx}×{ny}×{nz} grid",
+        iterates.last_n_dofs
+    ));
+    Ok(AdaptiveLaneOutcome {
+        status,
+        global_relative_energy_error: iterates.last_global_indicator,
+        refined_iterate: if uniform_lane_solves_the_seed_geometry {
+            iterates.into_refined_iterate()
+        } else {
+            None
+        },
+        diagnostic,
+    })
+}
+
+/// The gmsh-realized LOCALIZED lane on `problem`. An exhausted CG cap fails
+/// it: the user's own CG budget refused this solve, and the uniform lane
+/// would report an answer it refused. Any other runtime failure — libgmsh IS
+/// linked but this remesh failed (an open or non-manifold surface, no volume
+/// elements produced, ...), or the realized mesh failed the degenerate-tet
+/// gate — falls back to the uniform lane with a Warning, so an `adaptive:
+/// true` request never regresses from "an answer with uniform-fallback
+/// a-posteriori fields" to Failed.
+///
+/// Its post-loop Info diagnostic reports the pre/post element counts, as a
+/// CONCENTRATION of elements is the observable signature of mark-driven
+/// local refinement, something the uniform fallback structurally cannot
+/// report since it never remeshes. It also records the cost inherited from
+/// the reify-solver-elastic primitive: each refine is a FULL remesh from
+/// surface, not an incremental subdivision. It is phrased on `refine_count`,
+/// NOT on lane selection: `run_adaptive_refinement` can return without ever
+/// calling `refine` (`max_refinement_iterations: 0`, documented as
+/// legitimate, or a first estimate already within `target_accuracy`), and
+/// claiming a mark-driven remesh then would be a false statement that
+/// callers (including an e2e, which parses this string) read as evidence the
+/// refine ran. Both wordings keep the same `elements N -> M` tail so the
+/// parse contract holds either way.
+fn run_localized_lane(
+    mut problem: RealizedAdaptiveProblem,
+    budget: &RefinementBudget,
+    inputs: &DecodedElasticInputs<'_>,
+    bcs: &CantileverBcs,
+    iso: &IsotropicElastic,
+    route_diagnostics: &mut Vec<Diagnostic>,
+) -> Result<AdaptiveLaneOutcome, FeaFailure> {
+    let n_elements_before = problem.element_count();
+    match run_adaptive_refinement(&mut problem, budget, DORFLER_THETA) {
+        Ok(status) => {
+            let n_elements_after = problem.element_count();
+            let iterates = problem.iterates;
+            let diagnostic = Diagnostic::info(if iterates.refine_count == 0 {
+                format!(
+                    "adaptive refinement finished at {} DOFs; the gmsh-realized \
+                     LOCALIZED lane was selected but the budget terminated \
+                     before any mark-driven remesh ran (0 refinement \
+                     iterations): elements {n_elements_before} -> \
+                     {n_elements_after}",
+                    iterates.last_n_dofs
+                )
+            } else {
+                format!(
+                    "adaptive refinement finished at {} DOFs; refinement was \
+                     LOCALIZED and mark-driven (a gmsh-realized size-field \
+                     remesh consuming the Dörfler-marked set, {} refinement \
+                     iteration(s)): elements {n_elements_before} -> \
+                     {n_elements_after}. Cost note: each refinement iteration \
+                     is a FULL remesh from the extracted boundary surface, not \
+                     an incremental subdivision",
+                    iterates.last_n_dofs, iterates.refine_count
+                )
+            });
+            Ok(AdaptiveLaneOutcome {
+                status,
+                global_relative_energy_error: iterates.last_global_indicator,
+                refined_iterate: iterates.into_refined_iterate(),
+                diagnostic,
+            })
+        }
+        Err(RealizedLaneError::Solve(failure @ FeaFailure::CgCapExhausted { .. })) => Err(failure),
+        Err(e) => {
+            route_diagnostics.push(Diagnostic::warning(format!(
+                "adaptive refinement: the gmsh-realized local refinement failed \
+                 at runtime ({e}); falling back to uniform \
+                 (non-mark-consuming) refinement"
+            )));
+            run_uniform_lane(inputs, bcs, iso, budget)
+        }
+    }
+}
+
+/// The reported solve when the loop refined, and the error indicator on
+/// `grid` of whichever solve is reported: the loop's refined iterate reuses
+/// the stress error its estimate already computed; only the seed's is
+/// computed here.
+fn reported_error_indicator(
+    refined_iterate: Option<EstimatedSolve>,
+    fea: &CantileverFeaSolve,
+    iso: &IsotropicElastic,
+    grid: &GridSpec,
+) -> (Option<CantileverFeaSolve>, Value) {
+    match refined_iterate {
+        Some(EstimatedSolve {
+            solve,
+            per_element_stress_error,
+        }) => {
+            let field = error_indicator_field(&solve, &per_element_stress_error, grid);
+            (Some(solve), field)
+        }
+        None => {
+            let seed_stress_error = zz_indicator(fea, iso).per_element_stress_error;
+            (None, error_indicator_field(fea, &seed_stress_error, grid))
+        }
+    }
 }
 
 /// [`solve_elastic_static_trampoline`]'s phases, in order: an early outcome
