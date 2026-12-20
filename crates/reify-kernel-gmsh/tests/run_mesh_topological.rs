@@ -11,9 +11,11 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, MutexGuard};
 
-use reify_ir::{ElementOrderTag, EntityRef, TessellatedBody, VolumeMesh};
+use reify_ir::{ElementOrderTag, EntityRef, MeshStage, TessellatedBody, VolumeMesh};
 use reify_kernel_gmsh::auto_size::{AutoSizeConfig, auto_mesh_size_from_features};
-use reify_kernel_gmsh::{GmshMeshError, SizeSpec, run_mesh_topological};
+use reify_kernel_gmsh::option_scope::{GMSH_SIZE_OPTION_DEFAULTS, SEQUENCE_OPTION_RESTING_VALUES};
+use reify_kernel_gmsh::run_mesh::run_mesh_topological_omitting_volume;
+use reify_kernel_gmsh::{GmshMeshError, SizeSpec, ffi, init, run_mesh_topological};
 use reify_test_support::mesh_fixtures::tessellated_box_body;
 
 /// Serialises this binary's tests against each other.
@@ -233,4 +235,145 @@ fn a_body_over_the_budget_answers_budget_exceeded() {
     let (_, _, diagnostics) = run_mesh_topological(&body, size, ElementOrderTag::P1, u64::MAX)
         .expect("the same request under no budget meshes");
     assert_eq!(diagnostics.estimated_tets, estimated);
+}
+
+/// Runs one request through each exit of the sequence on the unit box, in a
+/// fixed order, checks each outcome, and calls `after_each` with its label
+/// once the request has returned. Exits: success at P2 then at P1 (the P1
+/// result is 4-node tets though the P2 request ran first), the budget
+/// refusal, the no-volume `EmptyResult`, `InvalidSize` for 0, -1 and NaN, and
+/// `TopologyInvalid` for a body whose last face's triangles name a face
+/// ordinal no edge lists.
+fn run_every_exit(mut after_each: impl FnMut(&str)) {
+    let body = tessellated_box_body(1.0, 1.0, 1.0);
+    let uniform = SizeSpec::Uniform { h: 0.25 };
+
+    run_mesh_topological(&body, uniform, ElementOrderTag::P2, u64::MAX).expect("P2 meshes");
+    after_each("success at P2");
+    let (p1, _, _) =
+        run_mesh_topological(&body, uniform, ElementOrderTag::P1, u64::MAX).expect("P1 meshes");
+    assert_eq!(p1.element_order(), Some(ElementOrderTag::P1));
+    let tets = p1.tet_indices().expect("tet mesh");
+    assert!(!tets.is_empty() && tets.len().is_multiple_of(4));
+    after_each("success at P1 after P2");
+
+    let over = run_mesh_topological(&body, SizeSpec::Uniform { h: 0.1 }, ElementOrderTag::P1, 10);
+    assert!(
+        matches!(over, Err(GmshMeshError::BudgetExceeded { budget: 10, .. })),
+        "{over:?}"
+    );
+    after_each("budget exceeded");
+
+    let empty = run_mesh_topological_omitting_volume(&body, uniform, ElementOrderTag::P1, u64::MAX);
+    assert_eq!(
+        empty.err(),
+        Some(GmshMeshError::EmptyResult {
+            stage: MeshStage::Volume,
+        })
+    );
+    after_each("empty result");
+
+    for h in [0.0, -1.0, f64::NAN] {
+        let refused = run_mesh_topological(
+            &body,
+            SizeSpec::Uniform { h },
+            ElementOrderTag::P1,
+            u64::MAX,
+        );
+        assert!(
+            matches!(refused, Err(GmshMeshError::InvalidSize { h: got }) if got.to_bits() == h.to_bits()),
+            "h = {h}: {refused:?}"
+        );
+        after_each("invalid size");
+    }
+
+    let mut relabelled = body.clone();
+    for face in &mut relabelled.topology.face_of_triangle {
+        if *face == 5 {
+            *face = 6;
+        }
+    }
+    let invalid = run_mesh_topological(&relabelled, uniform, ElementOrderTag::P1, u64::MAX);
+    assert!(
+        matches!(invalid, Err(GmshMeshError::TopologyInvalid(_))),
+        "{invalid:?}"
+    );
+    after_each("topology invalid");
+}
+
+/// Every scoped option's value, in table order.
+fn scoped_option_values() -> Vec<(&'static str, f64)> {
+    GMSH_SIZE_OPTION_DEFAULTS
+        .into_iter()
+        .chain(SEQUENCE_OPTION_RESTING_VALUES)
+        .map(|(option, _)| {
+            let value = ffi::option_get_number(option)
+                .unwrap_or_else(|e| panic!("ffi::option_get_number({option}) failed: {e:?}"));
+            (option, value)
+        })
+        .collect()
+}
+
+/// Invariant 2, options half: every option a request writes is restored on
+/// every exit, failures included.
+#[test]
+fn every_option_written_is_restored_on_every_exit() {
+    let _order = serialised();
+    let snapshot = {
+        let _guard = init::lock().expect("gmsh lock");
+        init::try_ensure_initialized().expect("gmsh initialises");
+        scoped_option_values()
+    };
+    let resting: Vec<(&str, f64)> = GMSH_SIZE_OPTION_DEFAULTS
+        .into_iter()
+        .chain(SEQUENCE_OPTION_RESTING_VALUES)
+        .collect();
+    assert_eq!(snapshot, resting, "before any request, every option rests");
+    run_every_exit(|exit| {
+        let _guard = init::lock().expect("gmsh lock");
+        assert_eq!(scoped_option_values(), snapshot, "after the {exit} exit");
+    });
+}
+
+/// Invariant 2, model half: gmsh's model is empty after every exit,
+/// failures included.
+#[test]
+fn the_model_is_empty_after_every_exit_including_failures() {
+    let _order = serialised();
+    run_every_exit(|exit| {
+        let _guard = init::lock().expect("gmsh lock");
+        for dim in 0..=3 {
+            let entities = ffi::get_entity_tags(dim).expect("entity tags");
+            assert!(
+                entities.is_empty(),
+                "after the {exit} exit: dim {dim} holds {entities:?}"
+            );
+        }
+        let (nodes, _) = ffi::get_nodes_all().expect("nodes");
+        assert!(
+            nodes.is_empty(),
+            "after the {exit} exit: {} nodes",
+            nodes.len()
+        );
+    });
+}
+
+/// Without a volume gmsh's `generate(3)` returns zero tetrahedra and no
+/// error; the sequence answers `EmptyResult` at the volume stage, and the
+/// next request in the same process still meshes.
+#[test]
+fn a_body_with_no_volume_answers_empty_result() {
+    let _order = serialised();
+    let body = tessellated_box_body(1.0, 1.0, 1.0);
+    let uniform = SizeSpec::Uniform { h: 0.25 };
+    let empty = run_mesh_topological_omitting_volume(&body, uniform, ElementOrderTag::P1, u64::MAX);
+    assert_eq!(
+        empty.err(),
+        Some(GmshMeshError::EmptyResult {
+            stage: MeshStage::Volume,
+        })
+    );
+    let (volume, _, _) = run_mesh_topological(&body, uniform, ElementOrderTag::P1, u64::MAX)
+        .expect("a normal request right after meshes");
+    assert!(!volume.tet_indices().expect("tet mesh").is_empty());
 }
