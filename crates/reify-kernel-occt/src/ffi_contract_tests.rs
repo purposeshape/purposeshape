@@ -147,7 +147,7 @@ fn index_range_and_tolerance_prechecks_cross_as_contract_faults() {
 // --- Query FFI null-topology guards ---
 
 /// Each OCCT geometry-query FFI entry point rejects a null-topology shape with
-/// a Contract fault raised by `live_topology` (cpp/occt_wrapper.cpp) — never a
+/// a Contract fault raised by `live_topology` (cpp/shape_queries.cpp) — never a
 /// hardware SIGSEGV — even when called DIRECTLY, bypassing the `get_shape`
 /// boundary guard. This pins the C++ precondition independently of the Rust
 /// chokepoint, so any future or direct-FFI path that skips `get_shape` still

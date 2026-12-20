@@ -128,7 +128,7 @@ inline const char* topabs_name(TopAbs_ShapeEnum type) {
 /// DO NOT reduce this to "has no vertices". That test looks equivalent and is
 /// not: UNBOUNDED IS NOT EMPTY. `make_half_space` builds its solid from a bare
 /// `gp_Pln`, i.e. an unbounded face with zero wires (see the note on
-/// `section_profile_to_wire` in occt_wrapper.cpp), so a bare `half_space(...)` is a solid
+/// `section_profile_to_wire` in sweep_ops.cpp), so a bare `half_space(...)` is a solid
 /// with one face, no edges and NO VERTICES. A vertex test calls that empty and
 /// refuses to export it — measured 2026-09-10 as
 /// `reify-eval::half_space_e2e::bare_half_space_is_constructible` failing with
@@ -165,7 +165,7 @@ inline bool shape_has_no_topology(const TopoDS_Shape& s) {
 
 /// PRECONDITION: reject an input shape that carries no topology, naming the
 /// argument `role` as the DSL author wrote it (e.g. "profile") — the same
-/// convention `require_wire` (occt_wrapper.cpp) uses.
+/// convention `require_wire` (sweep_ops.cpp) uses.
 ///
 /// Per the `ContractViolation` contract, the message must NOT repeat the op
 /// name: `wrap_occt_call` already prefixes it, yielding "<op>: <message>".
@@ -220,7 +220,7 @@ inline bool shape_has_no_topology(const TopoDS_Shape& s) {
 ///     7054 added, since an empty result classifies as `Compound`;
 ///   * `make_pipe_shell` and `loft_guided_profiles`: COVERED ELSEWHERE, not
 ///     overlooked. Both route their profile through `section_profile_to_wire`
-///     (occt_wrapper.cpp), whose default arm already rejects an empty compound as
+///     (sweep_ops.cpp), whose default arm already rejects an empty compound as
 ///     "unsupported profile shape type 'Compound'". A second guard there would
 ///     duplicate the invariant; the two characterization pins in
 ///     `harness_occt::empty_shape_consumer_guard_integration` are what protect

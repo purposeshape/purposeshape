@@ -7,7 +7,7 @@
 //! `NotDone(); Clear();`, so an explicit `Build()` after one discards the
 //! whole pass and runs it again. The sanctioned idiom is default construction,
 //! then `SetArguments`, `SetTools` and exactly one `Build()`, all through
-//! `build_boolean_pass` in `cpp/occt_wrapper.cpp`.
+//! `build_boolean_pass` in `cpp/boolean_ops.cpp`.
 //!
 //! This is a source scan because the discarded pass leaves no observable
 //! difference in the result, and wall time is not a test signal.
@@ -185,8 +185,8 @@ fn wrapper_sources_construct_no_boolean_with_operands() {
     assert!(
         sources
             .iter()
-            .any(|path| path.ends_with("occt_wrapper.cpp")),
-        "the scan must cover cpp/occt_wrapper.cpp; scanned {sources:?}"
+            .any(|path| path.ends_with("boolean_ops.cpp")),
+        "the scan must cover cpp/boolean_ops.cpp; scanned {sources:?}"
     );
 
     let mut findings = Vec::new();
