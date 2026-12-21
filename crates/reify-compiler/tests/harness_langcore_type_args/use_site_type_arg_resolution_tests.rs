@@ -166,6 +166,11 @@ fn sub_type_args_resolve_user_and_parametric_aliases_to_dimensions() {
 fn sub_type_arg_alias_of_structure_resolves_to_the_structure() {
     let check = compile_with_fixture("structure def Root { sub p = Box<B2>() }");
     let module = check.entry();
+    assert_eq!(
+        error_messages(module),
+        Vec::<&str>::new(),
+        "Box<B2> must compile with no errors"
+    );
 
     assert_eq!(
         sub_component(module, "Root", "p").type_args,
@@ -240,6 +245,14 @@ fn trait_bound_type_arg_alias_of_structure_resolves() {
     let check =
         compile_with_fixture("structure def Crate : Container<B2> { param count : Int = 1 }");
     let module = check.entry();
+    // The compiled template keeps only the trait names, so the clean compile is
+    // the pin: an argument that failed to resolve lowers to Type::Error only
+    // after an Error diagnostic.
+    assert_eq!(
+        error_messages(module),
+        Vec::<&str>::new(),
+        "Container<B2> must compile with no errors"
+    );
 
     let bound_errors: Vec<&str> = error_messages(module)
         .into_iter()
@@ -336,6 +349,11 @@ fn nested_applied_use_site_type_args_get_bound_checks() {
 
     let check = compile_with_fixture("structure def A5 { sub ok = Box<Pair<Bolt>>() }");
     let module = check.entry();
+    assert_eq!(
+        error_messages(module),
+        Vec::<&str>::new(),
+        "control: Box<Pair<Bolt>> must compile with no errors"
+    );
     let bound_errors = coded_errors(module, DiagnosticCode::TypeArgBound);
     assert_eq!(
         bound_errors,
@@ -414,6 +432,11 @@ fn applied_node_seeded_into_a_monomorph_is_judged_once() {
             "{label}: expected exactly {expected} TypeArgBound error(s); got: {messages:?}"
         );
         if expected == 0 {
+            assert_eq!(
+                error_messages(module),
+                Vec::<&str>::new(),
+                "{label}: must compile with no errors"
+            );
             continue;
         }
         let error = bound_errors[0];
