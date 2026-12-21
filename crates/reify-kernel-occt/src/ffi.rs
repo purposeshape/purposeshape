@@ -188,7 +188,8 @@ pub mod ffi {
         /// caller's, so OCCT's own Transfer returns `IFSelect_RetVoid` and
         /// leaves the model empty. The only way to reach the Transfer-status
         /// refusal: under `STEPControl_AsIs` every non-null input transfers
-        /// `IFSelect_RetDone` (measured on system OCCT 7.8), and a null input
+        /// `IFSelect_RetDone` (measured on system OCCT 7.8, re-validated on 7.9.3
+        /// by #8269), and a null input
         /// is refused earlier by `reject_empty_input_shape`.
         TransferNullShape,
     }
@@ -304,7 +305,7 @@ pub mod ffi {
     /// `tessellation_fallback` is `true` iff OCCT's exact volume integral
     /// returned bitwise 0.0 for a shape whose `ShapeType()` is <=
     /// `TopAbs_SOLID`, so the tessellation arm produced the number instead.
-    /// Read that NARROWLY: on OCCT 7.8 every shape measured to reach the arm is
+    /// Read that NARROWLY: on OCCT 7.8 and 7.9.3 every shape measured to reach the arm is
     /// a face-less compound, for which the tessellation arm also iterates zero
     /// faces and returns 0.0. So `true` today means "this shape has no
     /// measurable volume, and the rest of the mass-property family is returning

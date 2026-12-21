@@ -137,7 +137,7 @@ fn closed_shell_passes_all_three_conformance_queries() {
 /// For `IsWatertight` the test asserts that the call returns `Ok(Bool(_))` —
 /// i.e. the guard arm does NOT short-circuit the way it does for FACE/WIRE/EDGE/VERTEX.
 /// The exact `IsValid()` verdict for a single-solid CompSolid is OCCT-version-specific
-/// (OCCT 7.8.1 returns `true`; future versions may differ as CompSolid semantics evolve).
+/// (OCCT 7.8.1 and 7.9.3 return `true`; future versions may differ as CompSolid semantics evolve).
 /// Using a weaker assertion keeps the test stable across upgrades while still confirming
 /// that COMPSOLID reaches `BRepCheck_Analyzer` rather than being rejected at the guard.
 #[test]
@@ -148,7 +148,7 @@ fn compsolid_passes_through_shape_type_guard() {
     // COMPSOLID is not short-circuited at the type guard — assert it reaches
     // BRepCheck_Analyzer and returns Ok(Bool(_)) rather than erroring.
     // (The specific bool is OCCT-version-dependent and intentionally not pinned;
-    // OCCT 7.8.1 returns true for a single-solid CompSolid.)
+    // OCCT 7.8.1 and 7.9.3 return true for a single-solid CompSolid.)
     let wt_result = kernel.query(&GeometryQuery::IsWatertight(cs_id));
     assert!(
         matches!(wt_result, Ok(Value::Bool(_))),

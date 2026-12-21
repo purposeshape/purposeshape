@@ -913,7 +913,7 @@ fn inertia_tensor_rotated_non_cubic_box_offdiagonals_symmetric() {
 ///
 /// `query_volume`'s original in-code comment blamed "parametric surfaces
 /// (e.g. revolution surfaces)" for integrating to 0 — the fallback's stated
-/// reason to exist. On OCCT 7.8 that was stale, so this task deleted it and
+/// reason to exist. On OCCT 7.8 (and 7.9.3, re-validated by #8269) that was stale, so this task deleted it and
 /// this test is what keeps it deleted: the revolve case below is precisely
 /// that shape class, it is the load-bearing one here, and it must report
 /// `tessellation_fallback == false`.

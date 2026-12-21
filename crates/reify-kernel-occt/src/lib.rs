@@ -1283,7 +1283,7 @@ impl OcctKernel {
     /// This reports both, from the same single arm-selection site, so the two
     /// agree bit-for-bit.
     ///
-    /// `tessellation_fallback == true` reads NARROWLY today: on OCCT 7.8 every
+    /// `tessellation_fallback == true` reads NARROWLY today: on OCCT 7.8 and 7.9.3 every
     /// shape measured to reach that arm is a face-less compound, whose exact
     /// integral and tessellation arm both sum nothing, so the flag means "this
     /// shape has no measurable volume" rather than "an approximation was

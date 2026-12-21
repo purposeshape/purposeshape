@@ -1,7 +1,7 @@
 //! Pins that the OCCT wrapper never constructs a boolean algorithm with its
 //! operands (task 7437).
 //!
-//! In OCCT 7.8.1 the operand-bearing constructors of `BRepAlgoAPI_Fuse`,
+//! In OCCT 7.8.1 and 7.9.3 (re-validated by #8269) the operand-bearing constructors of `BRepAlgoAPI_Fuse`,
 //! `BRepAlgoAPI_Cut`, `BRepAlgoAPI_Common` and `BRepAlgoAPI_Section` already
 //! call `Build()`, and `BRepAlgoAPI_BooleanOperation::Build` starts with
 //! `NotDone(); Clear();`, so an explicit `Build()` after one discards the
@@ -204,7 +204,7 @@ fn wrapper_sources_construct_no_boolean_with_operands() {
     }
     assert!(
         findings.is_empty(),
-        "{} BRepAlgoAPI boolean(s) constructed with operands. In OCCT 7.8.1 that \
+        "{} BRepAlgoAPI boolean(s) constructed with operands. In OCCT 7.8.1 and 7.9.3 that \
          constructor already runs the whole pass, which a later Build() discards and reruns. \
          Default-construct and go through build_boolean_pass (SetArguments, SetTools, one \
          Build()):\n{}",
