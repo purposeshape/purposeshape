@@ -4359,8 +4359,9 @@ pub(crate) fn convert_type_params(
 /// `f` is called for the outer `Applied` node first, then for any `Applied`
 /// nodes inside its `args` (depth-first pre-order).
 ///
-/// Used by [`check_applied_nodes_in`] to find the applied-structure nodes of a
-/// type that need arity and bound validation.
+/// Used by [`check_applied_nodes_in`] and [`check_substituted_applied_nodes`]
+/// to find the applied-structure nodes of a type that need arity and bound
+/// validation.
 pub(crate) fn walk_type_for_applied<'a>(ty: &'a Type, f: &mut impl FnMut(&'a str, &'a [Type])) {
     match ty {
         Type::Applied { name, args } => {
@@ -4511,6 +4512,10 @@ pub(crate) fn check_applied_type_arg_bounds(
 /// checked against `Pair`'s own bounds. A resolver-built `Applied` is already
 /// arity-bound, and one whose arity failed resolved to `Type::Error`, which
 /// holds no node to walk, so no arity error is reported twice.
+///
+/// A monomorph's value cell is the exception: its type holds nodes written at
+/// the use site or in the generic, each judged there already. Such a cell goes
+/// to [`check_substituted_applied_nodes`] instead.
 pub(crate) fn check_applied_nodes_in(
     ty: &Type,
     binding: BuiltinBinding,
@@ -4520,6 +4525,43 @@ pub(crate) fn check_applied_nodes_in(
 ) {
     walk_type_for_applied(ty, &mut |name, args| {
         check_applied_type_arg_bounds(name, args, binding, registries, diagnostics, span);
+    });
+}
+
+/// Check, with [`check_applied_type_arg_bounds`], each applied node that
+/// `substitution` CREATES from the generic's `written` cell type: a node whose
+/// arguments change under the substitution, judged with its substituted
+/// arguments. A monomorph cell (`param px : Pair<T>` with `T := Widget`)
+/// holds such a node, `Pair<Widget>`, that only the monomorph can judge.
+///
+/// It judges nothing else in the cell. A node written in the generic that the
+/// substitution leaves unchanged was judged by the generic's own sweep (or
+/// its module's). A node inside a substituted value was written at the use
+/// site (`Bracket<Pair<Widget>, ..>()`) and judged there, with the use site's
+/// span; the walk never reaches it, since a type parameter is a leaf.
+pub(crate) fn check_substituted_applied_nodes(
+    written: &Type,
+    substitution: &HashMap<String, Type>,
+    binding: BuiltinBinding,
+    registries: TypeArgBoundRegistries<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+    span: SourceSpan,
+) {
+    walk_type_for_applied(written, &mut |name, args| {
+        let substituted: Vec<Type> = args
+            .iter()
+            .map(|arg| substitute_type_params(arg, substitution))
+            .collect();
+        if substituted.as_slice() != args {
+            check_applied_type_arg_bounds(
+                name,
+                &substituted,
+                binding,
+                registries,
+                diagnostics,
+                span,
+            );
+        }
     });
 }
 

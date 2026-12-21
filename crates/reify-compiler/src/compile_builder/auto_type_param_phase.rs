@@ -61,7 +61,7 @@ use crate::auto_type_param::{
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::traits_phase::build_trait_registry;
 use crate::name_env;
-use crate::template_substitution::substituted_template;
+use crate::template_substitution::{MonomorphOrigin, substituted_template};
 use crate::types::{
     AutoTypeSubstitution, CompiledModule, SubComponentDecl, TopologyTemplate, ValueCellKind,
     mangle_monomorph_name, monomorph_name_would_collide,
@@ -256,17 +256,21 @@ fn unseedable_type_arg_error(
 /// `checker` is threaded in from the caller: the public default entry points
 /// pass `&CompileTimeIndeterminateChecker`; callers that inject the real
 /// `SimpleConstraintChecker` use the `*_checked` entry point siblings in `lib.rs`.
+///
+/// Returns the [`MonomorphOrigin`] of each monomorph it synthesized, keyed by
+/// the monomorph's template name, for `phase_pending_bound_checks` to judge
+/// only the applied nodes a monomorph's substitution created.
 pub(crate) fn phase_auto_type_param_resolution(
     ctx: &mut CompilationCtx,
     prelude: &[&CompiledModule],
     checker: &dyn ConstraintChecker,
-) {
+) -> HashMap<String, MonomorphOrigin> {
     // Empty-queue early-out: the common case (no `auto:` type-args anywhere).
     // Leaving `auto_type_substitution` at its empty default is load-bearing for
     // cache stability — an empty Vec hashes deterministically and must not shift
     // for modules that declare no `auto:` slots.
     if ctx.pending_auto_resolutions.is_empty() {
-        return;
+        return HashMap::new();
     }
     let requests = std::mem::take(&mut ctx.pending_auto_resolutions);
     // Copy config scalars before the immutable-borrow block — both are `usize`
@@ -290,7 +294,7 @@ pub(crate) fn phase_auto_type_param_resolution(
     // resolve every arm's rewrite to arm[0], silently dropping the rest. The
     // index is captured at the request push site in `entity.rs` (where it
     // equals the about-to-be-pushed-position in the local `sub_components` vec).
-    let (rewrites, subst_pairs, monomorph_clones, structure_name_rewrites) = {
+    let (rewrites, subst_pairs, monomorph_clones, structure_name_rewrites, monomorph_origins) = {
         let template_registry: HashMap<String, &TopologyTemplate> =
             name_env::ctor_template_registry(&ctx.templates, prelude);
         let trait_registry = build_trait_registry(&ctx.trait_defs, prelude);
@@ -309,6 +313,8 @@ pub(crate) fn phase_auto_type_param_resolution(
         // (= generic + "$" + ordered candidates).  Clone-once, share across
         // all use-sites that map to the same name.
         let mut created_monomorphs: HashSet<String> = HashSet::new();
+        // What each new monomorph was made from, for the bound-check pass.
+        let mut monomorph_origins: HashMap<String, MonomorphOrigin> = HashMap::new();
 
         for req in &requests {
             // Look up the instantiated template; an unknown target is handled by
@@ -509,6 +515,8 @@ pub(crate) fn phase_auto_type_param_resolution(
                     // First use-site for this (generic, candidates) pair — build
                     // the monomorph template.
                     let mut mono = substituted_template(target, mono_name.clone(), &sigma);
+                    monomorph_origins
+                        .insert(mono_name.clone(), MonomorphOrigin::new(target, &sigma));
                     // δ synthesis: for each top-level Param cell whose ORIGINAL type
                     // (pre-substitution, from `target.value_cells`) is
                     // `Type::TypeParam(name)` with `name ∈ sigma` and no
@@ -637,6 +645,7 @@ pub(crate) fn phase_auto_type_param_resolution(
             subst_pairs,
             new_mono_templates,
             structure_name_rewrites,
+            monomorph_origins,
         )
     };
 
@@ -712,4 +721,5 @@ pub(crate) fn phase_auto_type_param_resolution(
         .filter(|(param, _)| seen.insert(param.clone()))
         .collect();
     ctx.auto_type_substitution = AutoTypeSubstitution::new(deduped);
+    monomorph_origins
 }

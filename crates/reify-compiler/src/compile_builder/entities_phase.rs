@@ -62,11 +62,14 @@ use crate::overload_resolution::{OverloadResolution, resolve_function_overload};
 use crate::pending_bound_check::PendingBoundCheck;
 use crate::rejected_param_defaults::RejectedParamDefaults;
 use crate::scope::CompilationScope;
+use crate::template_substitution::MonomorphOrigin;
 use crate::type_arg_bounds::{
     BuiltinBinding, TypeArgBoundRegistries, check_type_param_bounds, value_cell_builtin_binding,
 };
 use crate::type_compat::implicitly_converts_to;
-use crate::type_resolution::{ResolutionCtx, check_applied_nodes_in, resolve_type_expr};
+use crate::type_resolution::{
+    ResolutionCtx, check_applied_nodes_in, check_substituted_applied_nodes, resolve_type_expr,
+};
 use crate::type_unification::unify;
 use crate::types::{
     CompiledConstraintDef, CompiledField, CompiledForallBody, CompiledGeometryOp, CompiledImport,
@@ -886,7 +889,12 @@ fn compile_entity_decl(
 ///
 /// The `trait_registry` and `template_registry` are rebuilt phase-locally
 /// from `ctx.trait_defs` (plus `prelude` trait defs) and `ctx.templates`.
-pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&CompiledModule]) {
+/// `monomorph_origins` is what the auto phase made each monomorph from.
+pub(crate) fn phase_pending_bound_checks(
+    ctx: &mut CompilationCtx,
+    prelude: &[&CompiledModule],
+    monomorph_origins: &HashMap<String, MonomorphOrigin>,
+) {
     // task 3540 (SIR-α): seed with prelude `structure def` templates first,
     // then overlay local `ctx.templates` (local overrides prelude on name
     // collision — same "prelude first, then local" composition as
@@ -1036,23 +1044,30 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
         }
     }
 
-    // Task 4603 γ: arity/bound walk for Type::Applied nodes in structure
-    // value-cell types (annotated, or inferred for an un-annotated `let`).
-    //
-    // After the pending-check drain above, iterate every locally-compiled
-    // structure template's value_cells and check each cell_type's applied
-    // nodes with `check_applied_nodes_in`.
-    //
-    // The registries built above are reused; diagnostics are collected into a
-    // local vec first so that the shared borrow of ctx.templates (through
-    // template_registry) and the mutable borrow of ctx.diagnostics stay in
-    // separate regions.
+    // Task 4603 γ: check the Type::Applied nodes of every local template's
+    // value-cell types (annotated, or inferred for an un-annotated `let`). A
+    // monomorph cell is judged only for the nodes its substitution created.
+    // Diagnostics go to a local vec: template_registry borrows ctx.templates.
     let mut applied_type_diagnostics: Vec<Diagnostic> = Vec::new();
     for template in &ctx.templates {
-        for vc in &template.value_cells {
+        let origin = monomorph_origins.get(&template.name);
+        for (index, vc) in template.value_cells.iter().enumerate() {
             let binding = value_cell_builtin_binding(vc, &ctx.resolution_functions);
             let diagnostics = &mut applied_type_diagnostics;
-            check_applied_nodes_in(&vc.cell_type, binding, registries, diagnostics, vc.span);
+            let span = vc.span;
+            match origin.and_then(|o| Some((o.written_cell_type(index)?, o.substitution()))) {
+                Some((written, substitution)) => check_substituted_applied_nodes(
+                    written,
+                    substitution,
+                    binding,
+                    registries,
+                    diagnostics,
+                    span,
+                ),
+                None => {
+                    check_applied_nodes_in(&vc.cell_type, binding, registries, diagnostics, span)
+                }
+            }
         }
     }
     ctx.diagnostics.extend(applied_type_diagnostics);
