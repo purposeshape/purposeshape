@@ -3341,15 +3341,24 @@ pub enum DiagnosticCode {
     /// Emitted as a `Severity::Error` at eval time when a *user-declared*
     /// objective transitively reaches at least one `auto` param, yet ZERO
     /// solver components consumed that objective — the
-    /// `reify_constraints::objective_consumption` fact is `NoComponents`,
-    /// `NoAutoParams`, or `FallbackComponentZero` — and at least one reached
-    /// auto is still unbound after the run. The canonical shape is a purely
-    /// unconstrained optimisation (`param a = auto(free)` +
-    /// `minimize (a-3.0)*(a-3.0)` with no constraints), where the
-    /// decomposition builds zero components and the registry drops the
-    /// objective silently.
+    /// `reify_constraints::objective_consumption` fact is `NoComponents` or
+    /// `FallbackComponentZero` — and at least one reached auto is still unbound
+    /// after the run. The canonical shape is a purely unconstrained
+    /// optimisation (`param a = auto(free)` + `minimize (a-3.0)*(a-3.0)` with
+    /// no constraints), where the decomposition builds zero components and the
+    /// registry drops the objective silently.
+    ///
+    /// The third drop verdict, `NoAutoParams`, is NOT a trigger. The registry
+    /// returns it exactly when `auto_params` is empty, so the gate's reach
+    /// condition (the objective reaches an auto in `auto_params`) can never
+    /// hold. An objective that reaches no auto is the compile half's case
+    /// (`ObjectiveInert`, `E_OBJECTIVE_INERT`), which reports it where it can
+    /// prove inertness.
     ///
     /// Correctly excluded cases:
+    /// - A solve that did not succeed (`Infeasible` / `NoProgress`) reports
+    ///   nothing: the objective was dropped because nothing was solved, and the
+    ///   failing solve already reported its own diagnostic.
     /// - A governing objective whose autos a solving component consumed
     ///   (`Consumed { .. }`) — the healthy case.
     /// - The *vacuous-healthy* case: every objective-reachable auto is
