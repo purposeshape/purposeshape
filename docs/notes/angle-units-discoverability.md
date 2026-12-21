@@ -6,7 +6,7 @@
 |---|---|
 | PRD | `docs/prds/v0_6/angle-units-surface-convergence.md`, leaf ρ (row B12), the integration gate of Phase 4 (docs-truth), after ο (exemplar) and π (cheatsheet index line) |
 | Task | #6916 |
-| Branch | `task/6916`. BEFORE at `d8e52e4753` (`Merge task/7082 into main`, the merge-base). The four `$S` files there are byte-identical to the plan-time base `00257efef8` (`git diff --quiet` exits 0). FIRST PASS at `00c5287518`, the commit "docs(reify-design skill): index angles_and_torque.ri; a bare angle is rejected, not bad style" (plan step-5). SECOND PASS at `3b4bd9a4be`, the commit "docs(units, angles chunks): route the rotate-by-an-angle and torque-rating goals to angles_and_torque.ri". FINAL at `79db8e8969`, the commit "docs(reify-design skill): state why 5N*m is an Energy on the angles_and_torque.ri bullet". Branch shas are pre-rebase; the subject identifies the commit after a rebase. |
+| Branch | `task/6916`. BEFORE at `d8e52e4753` (`Merge task/7082 into main`, the merge-base). The four `$S` files there are byte-identical to the plan-time base `00257efef8` (`git diff --quiet` exits 0). FIRST PASS at `00c5287518`, the commit "docs(reify-design skill): index angles_and_torque.ri; a bare angle is rejected, not bad style" (plan step-5). SECOND PASS at `3b4bd9a4be`, the commit "docs(units, angles chunks): route the rotate-by-an-angle and torque-rating goals to angles_and_torque.ri". FINAL at `79db8e8969`, the commit "docs(reify-design skill): state why 5N*m is an Energy on the angles_and_torque.ri bullet". Branch shas are pre-rebase; the subject identifies the commit after a rebase. BEFORE's sha is on `main` and stays reachable. The three pass shas are pre-rebase objects that no branch reaches, so `git gc` will drop them. To re-run a pass's block, find its commit by subject (`git log -F --grep='<subject>'`, since the subjects hold regex characters such as `*`) and use that sha. A rebased commit's tree carries whatever `main` held at the rebase, so its output can show different line numbers from the blocks below. |
 | Date | The first pass was judged before the SECOND PASS commit was written (author time 2026-12-16 19:43 UTC). Every block below was re-run at its sha on 2026-12-16 19:51 UTC. |
 | Acceptance kind | `manual`: this committed transcript is the acceptance |
 | Instrument | `git grep -n -i -E '<pattern>' <rev> -- $S` |
@@ -57,8 +57,12 @@ fetch returns, still dead-ends.
 
 A MISS names, for each query that failed, the first condition its closest
 line failed. One letter means both queries failed there; `no hit` means the
-query matched no line on that surface. Evidence is given as heading or row
-anchors. Raw `file:line` appears only in the stdout blocks below.
+query matched no line on that surface. The table gives its evidence as
+heading or row anchors, not line numbers. The prose under each stdout block
+below does cite `file:line`. Each such cite is a line at the sha of the block
+above it (BEFORE, FIRST PASS or FINAL), unless the cite names its pass, as in
+"BEFORE's units.md:436". It is not a line at any later tip: later edits to
+these files shift their lines.
 
 | Goal | Surface | BEFORE | FIRST PASS | SECOND PASS | FINAL | Evidence at FINAL (anchor) |
 |---|---|---|---|---|---|---|
