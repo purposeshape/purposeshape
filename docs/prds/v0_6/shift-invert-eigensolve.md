@@ -366,6 +366,14 @@ Every implementation of the generalized eigensolve must satisfy all six clauses:
 >    on the Cholesky-success arm at σ≠0 only. The LU arm still reports `true` (the permitted
 >    over-report, unchanged), and σ=0 is untouched. The dense path stays EXACT: it compares the whole
 >    spectrum against the selection's minimum |λ|.
+>
+>    **Precondition: C2 is complete for the returned set.** Unlike the old interval rule, which
+>    Cholesky at σ settled alone, this `false` leans on C2 for what no factorization brackets: the
+>    gap between σ and a same-side min-|λ| mode, and the whole far side when the shortcut applies.
+>    The dense path is exact, so C2 is complete there. A Lanczos result establishes it only when it
+>    reports `converged` (every requested mode returned, each passing the residual check). A
+>    non-converged σ≠0 Lanczos result therefore reports `true`, the permitted over-report, because a
+>    nearer-σ mode the solve missed could be the first mode.
 > 4. **One-signed pencils do not move.** For modal (`B = M` SPD) and for `B = cI` with K SPD, the old
 >    and new predicates coincide, except when an exact |λ| tie at the first mode is split by
 >    `n_modes`. There the new rule answers `false`, correctly, because `modes[0]` carries the first

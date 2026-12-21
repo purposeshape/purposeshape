@@ -2077,6 +2077,47 @@ fn lanczos_provenance_counts_the_far_side_of_zero_on_an_indefinite_pencil() {
     }
 }
 
+/// **BT4, indefinite pencil, C2 precondition (#7508).** The Lanczos `false`
+/// leans on C2 being COMPLETE for the returned set, since no factorization
+/// brackets the gap between σ and a same-side min-|λ| mode. So a NON-converged
+/// σ≠0 result must report `true` even where the first mode is present: the
+/// over-report C5 permits (PRD §6 C5 amendment, item 3).
+///
+/// One restart (`max_iters = 1`) starves the Krylov budget: at σ = 3e-4 with 30
+/// modes, 29 were measured to return. σ lies below the first mode, so both
+/// factorizations succeed and only `converged` separates `true` from `false`.
+#[test]
+fn a_non_converged_lanczos_result_does_not_establish_nothing_skipped() {
+    let (k, b) = indefinite_b_pencil(136);
+    let sigma = 3e-4;
+    let opts = EigenSolverOptions {
+        max_iters: 1,
+        ..non_identity_opts(30, sigma)
+    };
+    let dense = solve_eigen_dense(&k, &b, opts.clone());
+    let lanczos = solve_eigen_shift_invert(&k, &b, opts);
+    assert!(
+        !lanczos.converged && !lanczos.eigenvalues.is_empty(),
+        "fixture premise: one restart must leave a PARTIAL result; got {} of 30 modes, \
+         converged = {}",
+        lanczos.eigenvalues.len(),
+        lanczos.converged,
+    );
+    assert!(
+        !dense.shift_skipped_modes
+            && within_mixed_bound(lanczos.eigenvalues[0], dense.eigenvalues[0], sigma),
+        "fixture premise: σ = {sigma} is below the first mode, which the partial result \
+         still holds; dense first {:.15}, Lanczos first {:.15}",
+        dense.eigenvalues[0],
+        lanczos.eigenvalues[0],
+    );
+    assert!(
+        lanczos.shift_skipped_modes,
+        "a non-converged σ≠0 Lanczos result does not establish C2, so it must not report \
+         nothing skipped",
+    );
+}
+
 /// A shift below every mode makes `K − σB` SPD, and that arm needs NO factor of
 /// K: a singular K (free-free modal with a negative shift) still solves, λ = 0
 /// included.

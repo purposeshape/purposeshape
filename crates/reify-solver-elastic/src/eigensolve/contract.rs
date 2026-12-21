@@ -101,8 +101,9 @@ pub struct EigenSolverResult {
     /// answers EXACTLY — it compares every `|λ|` against the selection's
     /// minimum — while the **shift-invert path** reads its answer off which
     /// factorizations succeeded, by Sylvester's law of inertia: the Cholesky of
-    /// `K − σB`, plus a reflected-bound Cholesky for the far side of zero.  That
-    /// gives a conservative boolean (an exact count would need an
+    /// `K − σB`, plus a reflected-bound Cholesky for the far side of zero, read
+    /// only off a [`converged`](Self::converged) result.  That gives a
+    /// conservative boolean (an exact count would need an
     /// inertia-revealing LDL^T that faer's sparse LU does not expose), which
     /// OVER-reports in some configurations, the direction C5 permits; see
     /// [`shift_provenance_from_factorization`] for the full statement.  At σ=0
@@ -332,13 +333,19 @@ pub fn conservative_shift_provenance(sigma: f64) -> bool {
 /// **C5 — Provenance, from the Sylvester evidence the §5.1 dispatch produced.**
 ///
 /// Cholesky of a symmetric matrix succeeds iff that matrix is positive definite,
-/// and `K − σB` is positive definite iff the pencil has no eigenvalue between
-/// zero and σ.  That success is NECESSARY for C5's `false`, not sufficient: under
-/// C3's `|λ|` order the first mode can lie on the far side of zero from σ, which
-/// this factorization does not see.  The dispatch completes the evidence with
-/// `far_side_of_zero_is_covered` in `eigensolve.rs` (a Cholesky at the reflected
-/// bound) and passes the conjunction here as `nothing_skipped_established`.
-/// Full argument: PRD §6 C5 amendment (#7508).
+/// and, for `K` SPD, `K − σB` is positive definite iff the pencil has no
+/// eigenvalue between zero and σ.  `K`'s SPD-ness is not checked on every σ≠0
+/// arm (see [`try_solve_eigen_shift_invert`]), so the dispatch does not lean on
+/// that per-factorization reading: it reads the PAIR of Cholesky factorizations
+/// at σ and at the reflected bound t, and for a definite pencil both succeed iff
+/// no eigenvalue lies between t and σ, with no assumption on `K`.  The success
+/// at σ is therefore NECESSARY for C5's `false`, not sufficient: under C3's
+/// `|λ|` order the first mode can lie on the far side of zero from σ, which
+/// that factorization does not see.  The dispatch completes the evidence with
+/// `far_side_of_zero_is_covered` in `eigensolve.rs`, asks it only of a
+/// `converged` result (the far-side evidence leans on C2 being complete), and
+/// passes the conjunction here as `nothing_skipped_established`.  Full
+/// argument: PRD §6 C5 amendment (#7508).
 ///
 /// # Precision limit, fixed by the PRD and not negotiable here
 ///
@@ -352,16 +359,19 @@ pub fn conservative_shift_provenance(sigma: f64) -> bool {
 ///
 /// [`any_eigenvalue_nearer_zero_than_selection`] compares the whole spectrum
 /// with the returned set. This path has no spectrum, only factorizations, so it
-/// can fail to establish `false` where the dense path finds it: the Cholesky of
-/// `K − σB` FAILS whenever some eigenvalue lies between zero and σ, even one
-/// that was RETURNED, and the reflected-bound Cholesky can fail on an eigenvalue
-/// tied in `|λ|` with the returned minimum.  There the dense path answers
-/// `false` while this one answers `true`. **Lanczos over-reports, and
-/// over-reporting is the direction C5 permits** — `false` only when
-/// established. It is not a defect and must not be "fixed" by weakening either
-/// side.
+/// can fail to establish `false` where the dense path finds it: for `K` SPD the
+/// Cholesky of `K − σB` FAILS whenever some eigenvalue lies between zero and σ,
+/// even one that was RETURNED; the pair at σ and t fails whenever one lies
+/// between t and σ, returned or not, including one tied in `|λ|` with the
+/// returned minimum; and a result that is not `converged` reports `true`
+/// whatever was factored.  There the dense path answers `false` while this one
+/// answers `true`. **Lanczos over-reports, and over-reporting is the direction
+/// C5 permits** — `false` only when established. It is not a defect and must
+/// not be "fixed" by weakening either side.
 ///
 /// At σ=0 the answer is `false` whatever was factored (`K` itself, there).
+///
+/// [`try_solve_eigen_shift_invert`]: crate::eigensolve::try_solve_eigen_shift_invert
 #[inline]
 pub(super) fn shift_provenance_from_factorization(
     sigma: f64,
