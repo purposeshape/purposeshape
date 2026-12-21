@@ -401,9 +401,11 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::super::case::{Case, HostEvent};
-    use super::super::design::{Bind, Decl, Key, ModelPath, Val, path, root, step};
+    use super::super::design::{
+        Bind, Decl, Key, ModelPath, Part, Problem, Val, named, path, root, step,
+    };
     use super::super::generator::{Features, GATE_EVENTS, gate_cases, generate};
-    use super::{PROBE_ROOT, is_probe_root};
+    use super::{AT_ROOT, PROBE_ROOT, is_probe_root};
 
     /// The outer probe, at the probe root.
     fn outer_probe() -> ModelPath {
@@ -555,6 +557,42 @@ mod tests {
             })
             .collect();
         Case { inputs, events }
+    }
+
+    /// Each problem `case` sets, initially or by an edit, at the input the
+    /// outer probe's "problem" names.
+    fn outer_problems(case: &Case) -> Vec<&Problem> {
+        let Some(Val::Members(held)) = case.inputs.get(&named(AT_ROOT)) else {
+            panic!("the probe root's members are an input")
+        };
+        let Some(Bind::Input(name)) = held[&step("probe")].bindings.get("problem") else {
+            panic!("the outer probe's problem is an input")
+        };
+        let at = named(name);
+        set_values(case)
+            .into_iter()
+            .filter_map(|(key, value)| match value {
+                Val::Problem(problem) if *key == at => Some(problem),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn some_gate_case_s_outer_probe_tries_a_candidate_leaving_n_absent_and_one_unassigned() {
+        let cases: Vec<_> = gate_cases().collect();
+        let tried = |part: Part| {
+            cases.iter().any(|(_, case)| {
+                outer_problems(case)
+                    .iter()
+                    .any(|problem| problem.candidates.contains(&vec![part]))
+            })
+        };
+        assert!(tried(Part::Absent), "no outer problem tries [Absent]");
+        assert!(
+            tried(Part::Unassigned),
+            "no outer problem tries [Unassigned]"
+        );
     }
 
     /// The probe feature draws from a stream of its own, under a root of

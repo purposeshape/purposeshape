@@ -308,6 +308,27 @@ mod tests {
         }
     }
 
+    /// Some snapshot of a gate case tries a candidate whose n, part 0, is
+    /// left absent, and some one whose n is left unassigned.
+    #[test]
+    fn some_gate_problem_of_the_on_trial_probe_leaves_n_absent_and_some_unassigned() {
+        let mut ns = BTreeSet::new();
+        for (seed, case) in gate_cases() {
+            for snapshot in case.snapshots() {
+                let probe = probe_decl(&snapshot);
+                let Some(Bind::Input(problem)) = probe.bindings.get("problem") else {
+                    panic!("seed {seed}: the problem is an input")
+                };
+                let Some(Val::Problem(problem)) = snapshot.get(&named(problem)) else {
+                    panic!("seed {seed}: the problem input holds a problem")
+                };
+                ns.extend(problem.candidates.iter().map(|candidate| candidate[0]));
+            }
+        }
+        assert!(ns.contains(&Part::Absent), "{ns:?}");
+        assert!(ns.contains(&Part::Unassigned), "{ns:?}");
+    }
+
     #[test]
     fn the_reference_finds_every_gate_case_valid() {
         for (seed, case) in gate_cases() {
