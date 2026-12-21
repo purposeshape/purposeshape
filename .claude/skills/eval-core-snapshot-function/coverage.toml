@@ -202,12 +202,14 @@ once); the "Trimming" row of "Shown to fail" breaks `Charge::remove`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/limit_check.rs'
-blob = '90f01fa31fec411dff856ede4d9727c2e86d0aec'
+blob = '595664dfc14e91889515ac2af63e48d96fb19b34'
 what = '''
 `changed_by_settings`; `children`, which since #11996 clears `Entry::stored_at`
 where it turns an answer into `TooManyChildren`, and since #12076 does the same
-where the count meets a panic in the kind's `steps`, turning the answer into
-`Failure::FunctionPanicked` (`declares_more_than` gives the panic); and
+where the count meets a panic in the kind's `steps`, in the iterator it gave or
+in that iterator's drop, turning the answer into `Failure::FunctionPanicked`
+(`declares_more_than`, counting through `ErasedKind::for_each_step`, gives the
+panic); and
 `comes_out_otherwise`, which since #12076 counts that failure with
 `TooManyChildren` when the children setting changes. No walk's kind panics'''
 
