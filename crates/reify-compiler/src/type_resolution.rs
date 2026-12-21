@@ -4471,35 +4471,50 @@ pub(crate) fn check_applied_type_arg_bounds(
     diagnostics: &mut Vec<Diagnostic>,
     span: SourceSpan,
 ) {
-    let target = match registries.templates.get(name) {
-        Some(t) => t,
-        None => return, // External / unknown structure — skip without error.
-    };
+    match judge_applied_type_args(name, args, |_| true, binding, registries, span) {
+        Ok(violations) => diagnostics.extend(violations),
+        Err(arity) => diagnostics.push(arity),
+    }
+}
 
+/// Bind `args` to `name`'s type parameters and judge, with
+/// `type_arg_bound_violations`, each bound argument whose position `judged`
+/// selects: the one home of the `DiagnosticCode::TypeArgBound` coding.
+///
+/// `Err` carries the arity diagnostic when the arguments do not bind; an
+/// unknown (external) `name` judges nothing.
+fn judge_applied_type_args(
+    name: &str,
+    args: &[Type],
+    judged: impl Fn(usize) -> bool,
+    binding: BuiltinBinding,
+    registries: TypeArgBoundRegistries<'_>,
+    span: SourceSpan,
+) -> Result<Vec<Diagnostic>, Diagnostic> {
+    let Some(target) = registries.templates.get(name) else {
+        return Ok(Vec::new()); // External / unknown structure — skip without error.
+    };
     let ctor = TypeCtor {
         kind: TypeCtorKind::Structure,
         name,
     };
-    let sigma = match bind_type_args(
+    let sigma = bind_type_args(
         TypeArity::Declared(&target.type_params),
         args.to_vec(),
         ctor,
         span,
-    ) {
-        Ok(sigma) => sigma,
-        Err(diagnostic) => {
-            diagnostics.push(diagnostic);
-            return;
-        }
-    };
-
-    for (arg, tp) in sigma.args().iter().zip(&target.type_params) {
-        diagnostics.extend(
+    )?;
+    Ok(sigma
+        .args()
+        .iter()
+        .zip(&target.type_params)
+        .enumerate()
+        .filter(|(position, _)| judged(*position))
+        .flat_map(|(_, (arg, tp))| {
             type_arg_bound_violations(arg, tp, name, binding, registries, span)
-                .into_iter()
-                .map(|d| d.with_code(DiagnosticCode::TypeArgBound)),
-        );
-    }
+        })
+        .map(|d| d.with_code(DiagnosticCode::TypeArgBound))
+        .collect())
 }
 
 /// Check every `Type::Applied` node in `ty`, at any depth, with
@@ -4528,17 +4543,22 @@ pub(crate) fn check_applied_nodes_in(
     });
 }
 
-/// Check, with [`check_applied_type_arg_bounds`], each applied node that
-/// `substitution` CREATES from the generic's `written` cell type: a node whose
-/// arguments change under the substitution, judged with its substituted
-/// arguments. A monomorph cell (`param px : Pair<T>` with `T := Widget`)
-/// holds such a node, `Pair<Widget>`, that only the monomorph can judge.
+/// Judge each argument whose bound verdict `substitution` can change in the
+/// generic's `written` cell type: an argument written as a forwarded type
+/// parameter (`T`, or a projection over one) that the substitution replaces,
+/// judged as its substituted value. A monomorph cell (`param px : Pair<T>`
+/// with `T := Widget`) holds such an argument, `Widget` for `Pair`, that only
+/// the monomorph can judge.
 ///
-/// It judges nothing else in the cell. A node written in the generic that the
-/// substitution leaves unchanged was judged by the generic's own sweep (or
-/// its module's). A node inside a substituted value was written at the use
-/// site (`Bracket<Pair<Widget>, ..>()`) and judged there, with the use site's
-/// span; the walk never reaches it, since a type parameter is a leaf.
+/// It judges nothing else in the cell. The generic's own sweep (or its
+/// module's) skips a forwarded argument and judges every other one: a
+/// concrete argument (`Widget` in `Duo<T, Widget>`) keeps its verdict, and an
+/// applied one (`Holder<T>` in `Pair<Holder<T>>`) is judged by its head,
+/// which the substitution leaves unchanged. An arity error does not depend on
+/// the substitution either, so the generic reported it. A node inside a
+/// substituted value was written at the use site (`Bracket<Pair<Widget>, ..>()`)
+/// and judged there, with the use site's span; the walk never reaches it,
+/// since a type parameter is a leaf.
 pub(crate) fn check_substituted_applied_nodes(
     written: &Type,
     substitution: &HashMap<String, Type>,
@@ -4552,15 +4572,19 @@ pub(crate) fn check_substituted_applied_nodes(
             .iter()
             .map(|arg| substitute_type_params(arg, substitution))
             .collect();
-        if substituted.as_slice() != args {
-            check_applied_type_arg_bounds(
-                name,
-                &substituted,
-                binding,
-                registries,
-                diagnostics,
-                span,
-            );
+        let rejudged = |position: usize| {
+            args.get(position).is_some_and(|written_arg| {
+                matches!(written_arg, Type::TypeParam(_) | Type::Projection { .. })
+                    && substituted[position] != *written_arg
+            })
+        };
+        if !(0..args.len()).any(rejudged) {
+            return;
+        }
+        if let Ok(violations) =
+            judge_applied_type_args(name, &substituted, rejudged, binding, registries, span)
+        {
+            diagnostics.extend(violations);
         }
     });
 }
