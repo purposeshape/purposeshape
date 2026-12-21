@@ -718,6 +718,17 @@ class TestNextestConfigPath(unittest.TestCase):
                 self.assertIn("REIFY_MESH_WORKER", run.stderr)
                 self.assertEqual(self.config_files(), set())
 
+    def test_a_relative_mesh_worker_path_is_refused(self):
+        # nextest runs each test in its package's directory, so a relative
+        # path would name another file there.
+        for value in ("target/debug/reify-mesh-worker", "./reify-mesh-worker", "reify-mesh-worker"):
+            with self.subTest(value=value):
+                run = self.generate(base_env(TMPDIR=str(self.tmpdir), REIFY_MESH_WORKER=value))
+                self.assertEqual(run.returncode, 64, run.stderr)
+                self.assertEqual(run.stdout, "")
+                self.assertIn(f"REIFY_MESH_WORKER={value}", run.stderr)
+                self.assertEqual(self.config_files(), set())
+
 
 class TestPlanInputsScrubPrefix(unittest.TestCase):
     def test_a_prefix_without_selective_infra_is_refused(self):

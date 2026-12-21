@@ -181,7 +181,8 @@
 # still runs, inside the wrapper (`target-runner = "within-wrapper"`), because
 # nextest's default for a wrapper is `ignore`, which would drop the runner's
 # loader path for every test. A worker path a TOML basic string
-# cannot hold verbatim (a double quote, a backslash, a control character) is
+# cannot hold verbatim (a double quote, a backslash, a control character), or
+# one that is not absolute (each test runs in its package's directory), is
 # refused with exit 64 and nothing on stdout. Guard:
 # tests/infra/test_verify_plan_model.py TestNextestConfigPath.
 set -euo pipefail
@@ -394,6 +395,11 @@ _mesh_worker="${REIFY_MESH_WORKER:-$REPO_ROOT/target/debug/reify-mesh-worker}"
 case "$_mesh_worker" in
     (*[\"\\]*|*[[:cntrl:]]*)
         echo "gen-nextest-config.sh: ERROR — REIFY_MESH_WORKER holds a double quote, a backslash or a control character, which the generated config's TOML string cannot hold verbatim. Refusing to generate a config that would name another worker." >&2
+        exit 64
+        ;;
+    (/*) ;;
+    (*)
+        echo "gen-nextest-config.sh: ERROR — REIFY_MESH_WORKER=$_mesh_worker is not an absolute path. nextest runs each test in its package's directory, where a relative path names another file. Refusing to generate a config that would name another worker." >&2
         exit 64
         ;;
 esac
