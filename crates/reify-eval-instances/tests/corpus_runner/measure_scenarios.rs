@@ -52,6 +52,15 @@ const DEEPEST: usize = 16;
 /// How many elements of one forall block are asked.
 const MOST_ELEMENTS: u64 = 64;
 
+/// The fewest measures the scenario compares over the corpus. It compared
+/// 622 on the test solver, which gave every listed unknown a value, at the
+/// base of leaf ε₃ (#11841), and 284 on the reference once ε₃ moved it
+/// there, since a constraint reading an unknown the reference cannot decide
+/// is blocked and has no measure. The floor sits below 284 with room for
+/// corpus edits; a later leaf that builds a kind of problem raises the
+/// count, and a fall below the floor is a loss of the scenario's reach.
+const FEWEST_MEASURES: usize = 250;
+
 /// What the scenario met over the corpus: each problem, naming its entry
 /// and path, and how many measures it compared.
 #[derive(Default)]
@@ -91,7 +100,11 @@ fn scenario_i7() {
         met.problems.len(),
         met.problems.join("\n")
     );
-    assert!(met.measures > 0, "some corpus constraint has a measure");
+    assert!(
+        met.measures >= FEWEST_MEASURES,
+        "the scenario compares at least {FEWEST_MEASURES} measures over the corpus, not {}",
+        met.measures
+    );
 }
 
 /// What `entry` adds to `met`, where its source compiles.
