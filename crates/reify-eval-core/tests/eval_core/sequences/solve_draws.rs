@@ -52,6 +52,12 @@
 //! With warm solves on, the group's solve and the instances' one start
 //! cold or from last time's solution as the warm-solve draws, a stream of
 //! their own, say (`warm_solve_draws`, leaf π).
+//!
+//! A group's problem at times tries a last candidate that leaves the int
+//! unknown absent or unassigned (contract 8), so its trial supposes absent
+//! or the failure `toy::unassigned()` there; whether it does, and which,
+//! is drawn from a stream of its own, so the group's other draws stay as
+//! they were.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -79,6 +85,11 @@ const INSTANCES_STREAM: u64 = 0x1257_A2CE_5EED_1257;
 /// What the seed of the stream of the group call's child reads and site
 /// edits is the case seed mixed with.
 const CALL_CHILD_STREAM: u64 = 0x9710_1DCE_4E7B_FB79;
+
+/// What the seed of the stream that draws whether a group's problem tries
+/// a candidate leaving the int unknown absent or unassigned is the case
+/// seed mixed with.
+const UNASSIGNED_STREAM: u64 = 0x5017_0A55_19ED_5017;
 
 /// The root the sibling instances are declared under, apart from the
 /// generator's roots.
@@ -137,6 +148,9 @@ pub struct SolveDraws {
     /// With nondeterministic shapes on, the stream that draws whether a
     /// group's constraints read a measure of a non-deterministic box.
     nondeterministic_trial: Option<XorShift64Star>,
+    /// Draws whether, and with which int part, a group's problem tries a
+    /// last candidate leaving the int unknown absent or unassigned.
+    unassigned: XorShift64Star,
     /// The path of the group's scope, once drawn.
     scope: Option<ModelPath>,
     instances: SiblingInstances,
@@ -168,6 +182,7 @@ impl SolveDraws {
             call_child: XorShift64Star::new(seed ^ CALL_CHILD_STREAM),
             nondeterministic_trial: nondeterministic_shapes
                 .then(|| XorShift64Star::new(seed ^ NONDETERMINISTIC_TRIAL_STREAM)),
+            unassigned: XorShift64Star::new(seed ^ UNASSIGNED_STREAM),
             scope: None,
             instances: SiblingInstances {
                 rng: XorShift64Star::new(seed ^ INSTANCES_STREAM),
@@ -477,6 +492,10 @@ impl SolveDraws {
             let step = 1 + self.rng.below(2) as i64;
             int += if falling { -step } else { step };
             flag = !flag;
+        }
+        if self.unassigned.chance(1, 2) {
+            let left = *self.unassigned.choose(&[Part::Absent, Part::Unassigned]);
+            candidates.push(vec![left, Part::Flag(flag)]);
         }
         problem(candidates, constraints)
     }
