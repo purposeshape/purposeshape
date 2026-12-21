@@ -1081,9 +1081,10 @@ impl CpSatSolver {
     /// string. There is no second implementation that could drift, so there is
     /// nothing to keep in step.
     ///
-    /// `Infeasible` and `NoProgress` go through `into_ranked_pass_through`,
-    /// reify-ir's canonical anti-drift seam for exactly these two arms
-    /// (constraint.rs:349) — the same one the trait default lift uses.
+    /// `Infeasible` and `NoProgress` go through
+    /// `reify_ir::SolveResult::into_ranked_pass_through`, reify-ir's canonical
+    /// anti-drift seam for exactly these two arms — the same one the trait
+    /// default lift uses.
     ///
     /// # The two callers
     ///
@@ -1309,8 +1310,9 @@ impl CpSatSolver {
 
         // `RankedCandidate.unique` is a claim about the SCORE — "no other
         // solution with the same objective value exists" (reify-ir
-        // `ranked.rs:83-85`) — not about the model count. Two models tying at
-        // the optimum makes the winner non-unique even though each is
+        // `RankedCandidate`'s doc on `unique`) — not about the model count.
+        // Two models tying at the optimum makes the winner non-unique even
+        // though each is
         // individually a perfectly good answer. This is why `solve_ranked` and
         // `solve` can honestly disagree about `unique` on one problem once an
         // objective governs it; `unique_means_something_different_once_an_objective_governs_the_solve`
@@ -1440,9 +1442,10 @@ impl Eq for ScoredModel {}
 /// reuse the lift WITHOUT reusing the search that used to be welded in front of
 /// it — see [`verdict_from_enumeration`] for what that second search cost.
 ///
-/// `Infeasible` and `NoProgress` go through `into_ranked_pass_through`,
-/// reify-ir's canonical anti-drift seam for exactly these two arms
-/// (constraint.rs:349) — the same one the trait default lift uses.
+/// `Infeasible` and `NoProgress` go through
+/// `reify_ir::SolveResult::into_ranked_pass_through`, reify-ir's canonical
+/// anti-drift seam for exactly these two arms — the same one the trait default
+/// lift uses.
 pub(crate) fn lift_feasibility(solved: SolveResult) -> RankedSolveResult {
     match solved {
         SolveResult::Solved { values, unique } => RankedSolveResult::Ranked {
@@ -1598,9 +1601,10 @@ impl ConstraintSolver for CpSatSolver {
     /// # What this replaces
     ///
     /// Without this override, `CpSatSolver` inherits reify-ir's default lift
-    /// (constraint.rs:564): `solve()`'s answer wrapped in one candidate with
-    /// `objective_score: None` and `BestFound { Unreported }`. The lift is
-    /// honest about knowing nothing, but its practical effect is that a
+    /// (the default `ConstraintSolver::solve_ranked`): `solve()`'s answer
+    /// wrapped in one candidate with `objective_score: None` and
+    /// `BestFound { Unreported }`. The lift is honest about knowing nothing,
+    /// but its practical effect is that a
     /// `minimize` over a discrete model is SILENTLY IGNORED — `solve()` returns
     /// the first feasible point in search order, so flipping the sense to
     /// `maximize` returns the same point (PRD2 §2.3, spike rows n3/n3b).
@@ -2260,9 +2264,9 @@ mod dependent_cell_forward_check_tests {
     /// Whether an overridden auto should be excluded from `auto_params` OUTRIGHT
     /// (expressing the pin as "not an auto to solve") is the real upstream
     /// question. It belongs to `build_auto_param_list`/`build_solver_problem` and
-    /// changes BOTH solvers' semantics, so it is filed as follow-up work rather
-    /// than decided on an amendment pass. This unit pins today's answer so the
-    /// choice is explicit and a future change to it is loud.
+    /// changes BOTH solvers' semantics, so it is not decided here. This unit
+    /// pins today's answer so the choice is explicit and a future change to it
+    /// is loud.
     #[test]
     fn an_overridden_auto_is_searched_rather_than_pinned_to_its_seed() {
         // `S.a` carries the "override" and NO constraint mentions it; `S.b` is
@@ -3546,8 +3550,8 @@ mod unique_honesty_tests {
 // task β #5468).
 //
 // Without an override, `CpSatSolver` inherits the reify-ir default lift
-// (constraint.rs:564): it calls `solve()`, wraps whatever came back in a
-// single candidate with `objective_score: None`, and reports
+// (the default `ConstraintSolver::solve_ranked`): it calls `solve()`, wraps
+// whatever came back in a single candidate with `objective_score: None`, and reports
 // `BestFound { Unreported }`. That lift is honest about knowing nothing — but
 // what it means in practice is that a `minimize` on a discrete model is
 // SILENTLY IGNORED. `solve()` returns the first feasible point in search order;
@@ -3938,9 +3942,9 @@ mod solve_ranked_override_tests {
     ///
     /// `SolveResult::Solved.unique` is a claim about the MODEL COUNT — "exactly
     /// one assignment satisfies these constraints". `RankedCandidate.unique` is
-    /// a claim about the SCORE — reify-ir `ranked.rs:83-85`, "no other solution
-    /// with the SAME OBJECTIVE VALUE". Where no objective governs the solve the
-    /// two coincide, and
+    /// a claim about the SCORE — reify-ir `RankedCandidate`'s doc on `unique`,
+    /// "no other solution with the SAME OBJECTIVE VALUE". Where no objective
+    /// governs the solve the two coincide, and
     /// `a_feasibility_rankings_unique_flag_matches_what_solve_reports` pins
     /// exactly that. Once an objective governs it they come APART, and this
     /// fixture makes them answer OPPOSITELY on one problem: `a || b` has three
@@ -4380,9 +4384,8 @@ mod solve_ranked_override_tests {
 
     /// (g′) A NON-FINITE *FOLD* SCORES NOTHING EITHER — AND MUST NOT PANIC.
     ///
-    /// The direct pin on the cpsat half of task #6377, added by amendment
-    /// after review observed that the five `eval_objective_set` unit cases
-    /// reached this site only by transitive argument.
+    /// The direct pin on the cpsat half of #6377: the `eval_objective_set` unit
+    /// cases reach this site only transitively.
     ///
     /// Unlike (g), where the objective is `Undef` and the *per-term* filter
     /// rejects it, every term here evaluates to a perfectly finite `Int` and
