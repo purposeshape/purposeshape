@@ -691,6 +691,24 @@ class TestNextestConfigPath(unittest.TestCase):
         )
         self.assertEqual(self.mesh_worker_wrapper(config), ["env", "REIFY_MESH_WORKER=/some/worker"])
 
+    def test_the_cargo_target_runner_still_runs_inside_the_mesh_worker_wrapper(self):
+        cargo_config = tomllib.loads((REPO_ROOT / ".cargo" / "config.toml").read_text())
+        runner = cargo_config.get("target", {}).get("x86_64-unknown-linux-gnu", {}).get("runner")
+        self.assertTrue(
+            runner,
+            "premise: .cargo/config.toml sets a target runner that puts the native-dep "
+            "loader dirs on the path for the test binaries",
+        )
+        config = self.generated_config(base_env(TMPDIR=str(self.tmpdir)))
+        (entry,) = config["profile"]["default"]["scripts"]
+        wrapper = config["scripts"]["wrapper"][entry["run-wrapper"]]
+        self.assertEqual(
+            wrapper.get("target-runner"),
+            "within-wrapper",
+            "nextest's default for a wrapper is `ignore`, which drops the cargo target "
+            f"runner {runner!r} for every test",
+        )
+
     def test_a_mesh_worker_path_toml_cannot_hold_is_refused(self):
         for value in ('/a "quoted"/worker', "/a\\backslash/worker", "/a/new\nline"):
             with self.subTest(value=value):
