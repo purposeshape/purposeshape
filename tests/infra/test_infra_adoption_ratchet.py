@@ -32,8 +32,17 @@ EOF_TRASH_GUARD_ROW = "eof-trash-guard-call"
 SEED_BASE_MKTEMP_ROW = "seed-base-mktemp"
 Q_HOLDER_COPY_ROW = "q-holder-copy"
 # λ #8712: the tasks-table test schema's one home is
-# crates/reify-audit/tests/fixtures/tasks_db_schema.sql.
+# crates/reify-audit/tests/fixtures/tasks_db_schema.sql. One ERE, two rows: the
+# shell members and the Python members, this file included. So every DDL
+# fixture below spells the table name through TASKS_TABLE, never inline, or the
+# Python row would count this file's own fixtures.
 TASKS_SCHEMA_ROW = "inline-tasks-schema"
+TASKS_SCHEMA_PY_ROW = "inline-tasks-schema-py"
+TASKS_SCHEMA_ROW_GLOBS = {
+    TASKS_SCHEMA_ROW: "tests/infra/*.sh",
+    TASKS_SCHEMA_PY_ROW: "tests/infra/*.py",
+}
+TASKS_TABLE = "tasks"
 # λ #8712: every PTODO hard-gate run reaches reify-audit through run_audit.
 PTODO_RAW_AUDIT_CALL_ROW = "ptodo-raw-audit-call"
 PTODO_TEST = "tests/infra/test_reify_audit_ptodo.sh"
@@ -433,35 +442,44 @@ class RealManifest(TempRoot):
         self.assertIsNone(pattern.search(
             '    ( flock -x 9 && touch "$ready" && sleep 300 ) 9>"$lock" &'))
 
-    def test_tasks_schema_row_holds_every_infra_shell_file_at_zero(self):
-        row = self.real_row(TASKS_SCHEMA_ROW)
-        self.assertEqual(row.path_glob, "tests/infra/*.sh")
-        self.assertEqual(row.ceiling, 0)
+    def test_tasks_schema_rows_hold_every_infra_shell_and_python_file_at_zero(self):
+        rows = {pattern_id: self.real_row(pattern_id) for pattern_id in TASKS_SCHEMA_ROW_GLOBS}
+        for pattern_id, path_glob in TASKS_SCHEMA_ROW_GLOBS.items():
+            with self.subTest(pattern_id):
+                self.assertEqual(rows[pattern_id].path_glob, path_glob)
+                self.assertEqual(rows[pattern_id].ceiling, 0)
+        self.assertEqual(len({row.pattern.pattern for row in rows.values()}), 1)
+
+    def test_tasks_schema_py_row_scans_this_file(self):
+        (result,) = ar.evaluate((self.real_row(TASKS_SCHEMA_PY_ROW),), REPO_ROOT)
+        self.assertIn("tests/infra/test_infra_adoption_ratchet.py", result.files)
+        self.assertEqual(result.count, 0)
 
     def test_tasks_schema_row_matches_every_historical_copy(self):
         pattern = self.real_row(TASKS_SCHEMA_ROW).pattern
-        for shape in ('CREATE TABLE tasks (',
-                      '    "CREATE TABLE tasks (tag TEXT NOT NULL, id INTEGER NOT NULL, "'):
+        for shape in (f'CREATE TABLE {TASKS_TABLE} (',
+                      f'    "CREATE TABLE {TASKS_TABLE} (tag TEXT NOT NULL, id INTEGER NOT NULL, "'):
             with self.subTest(shape):
                 self.assertIsNotNone(pattern.search(shape))
 
     def test_tasks_schema_row_matches_every_other_ddl_spelling(self):
         pattern = self.real_row(TASKS_SCHEMA_ROW).pattern
-        for shape in ('create table tasks (tag text);',
-                      'CREATE  TABLE   tasks (',
-                      'CREATE TABLE IF NOT EXISTS tasks (',
-                      'create table if not exists "tasks" (',
-                      "CREATE TABLE 'tasks'(",
-                      'CREATE TABLE `tasks` (',
-                      'CREATE TABLE TASKS (',
-                      'CREATE TABLE tasks'):
+        for shape in (f'create table {TASKS_TABLE} (tag text);',
+                      f'CREATE  TABLE   {TASKS_TABLE} (',
+                      f'CREATE TABLE IF NOT EXISTS {TASKS_TABLE} (',
+                      f'create table if not exists "{TASKS_TABLE}" (',
+                      f"CREATE TABLE '{TASKS_TABLE}'(",
+                      f'CREATE TABLE `{TASKS_TABLE}` (',
+                      f'CREATE TABLE {TASKS_TABLE.upper()} (',
+                      f'CREATE TABLE {TASKS_TABLE}',
+                      f'    con.execute("CREATE TABLE {TASKS_TABLE} (id INTEGER)")'):
             with self.subTest(shape):
                 self.assertIsNotNone(pattern.search(shape))
 
     def test_tasks_schema_row_ignores_seeding_and_other_tables(self):
         pattern = self.real_row(TASKS_SCHEMA_ROW).pattern
         for line in ('con.executescript(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))',
-                     'CREATE TABLE tasks_archive (',
+                     f'CREATE TABLE {TASKS_TABLE}_archive (',
                      "        echo 'create table symbols(id text primary key, file text, name text);'"):
             with self.subTest(line):
                 self.assertIsNone(pattern.search(line))
@@ -472,14 +490,24 @@ class RealManifest(TempRoot):
         # test_task_branch_contamination_sweep.sh. Task #8923 owns giving it a
         # home, widening the ERE and flipping this to assertIsNotNone.
         pattern = self.real_row(TASKS_SCHEMA_ROW).pattern
-        self.assertIsNone(pattern.search(r'CREATE TABLE IF NOT EXISTS \"tasks\" ('))
+        self.assertIsNone(pattern.search(rf'CREATE TABLE IF NOT EXISTS \"{TASKS_TABLE}\" ('))
 
     def test_inline_copy_in_a_new_infra_shell_member_reds_the_tasks_schema_row(self):
         row = self.real_row(TASKS_SCHEMA_ROW)
         self.write("tests/infra/test_some_new_member.sh",
-                   'sqlite3 "$db" "create table if not exists tasks (id INTEGER);"\n')
+                   f'sqlite3 "$db" "create table if not exists {TASKS_TABLE} (id INTEGER);"\n')
         (result,) = ar.evaluate((row,), self.root)
         self.assertEqual(result.count, 1)
+        self.assertIsNotNone(result.violation)
+
+    def test_inline_copy_in_a_new_infra_python_member_reds_the_tasks_schema_py_row(self):
+        row = self.real_row(TASKS_SCHEMA_PY_ROW)
+        self.write("tests/infra/test_some_new_member.py",
+                   'import sqlite3\n'
+                   'con = sqlite3.connect(db)\n'
+                   f'con.execute("CREATE TABLE {TASKS_TABLE} (id INTEGER, status TEXT)")\n')
+        (result,) = ar.evaluate((row,), self.root)
+        self.assertEqual(result.hits, ("tests/infra/test_some_new_member.py:3",))
         self.assertIsNotNone(result.violation)
 
     def test_ptodo_raw_audit_call_row_holds_the_ptodo_test_to_run_audits_one_call(self):
