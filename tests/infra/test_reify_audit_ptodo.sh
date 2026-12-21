@@ -47,6 +47,11 @@
 #                  control repo; it sweeps the COMMITTED scenario21/22 fixtures
 #                  so the binary reds on a committed fixture, plus one
 #                  runtime-assembled .ri file for the non-Rust path.
+#   Scenarios (c)-(h) share ONE fixture recipe: _ptodo_hardgate_fixture builds
+#   each hermetic repo with its statuses.json (--statuses-file) and an empty
+#   tasks.json corpus (--tasks-file), and _ptodo_audit_fixture is the one path
+#   to the binary, through run_audit.  The ptodo-raw-audit-call row of
+#   tests/infra/adoption-ratchet.manifest holds the binary to that one call.
 #
 # Design invariant (PRD 6.6): fingerprint derivation lives ONLY in the
 # ptodo-baseline-gen binary (the same ptodo::fingerprint path the ratchet uses).
@@ -734,21 +739,12 @@ fi
 # would silently replace the first with the second, leaking temps on exit.
 # -----------------------------------------------------------------------
 LIVE_TMP=""
-FIX=""         # dirty fixture (scenario b/c): git repo with untracked marker
+FIX=""         # dirty fixture (scenario b): git repo with untracked marker
 FIX_LIVE=""
-FIX2=""        # scenario (c) clean-fixture temp dir
-FIX2_RUNS=""   # scenario (c)/(d)/(e) empty runs-db file
-FIX_D=""       # scenario (d) orphaned-cite fixture temp dir
-FIX_C_TASKS="" # scenario (c) tasks-file bypass (empty JSON array, avoids MCP loading)
 _err_tmp=""    # stderr capture file for run_audit (task #4800 defense-in-depth)
-FIX_E=""       # scenario (e) G-allow orphaned-cite fixture temp dir
 GEN_ERR_TMP="" # scenario (a) generator stderr capture (6.6 scan evidence, #6241)
-FIX_F=""       # scenario (f) δ-A hard-gate fixture temp dir
-FIX_F2=""      # scenario (f) δ-A benign control repo temp dir
-FIX_G=""       # scenario (g) δ-B hard-gate fixture temp dir
-FIX_G2=""      # scenario (g) δ-B benign control repo temp dir
-FIX_H=""       # scenario (h) δ-C hard-gate fixture temp dir
-FIX_H2=""      # scenario (h) δ-C benign control repo temp dir
+PTODO_FIXTURE_ROOT=""  # every _ptodo_hardgate_fixture repo + the empty runs-db
+PTODO_EMPTY_RUNS_DB="" # the 0-byte --runs-db every hard-gate run passes
 cleanup_all() {
     # Use "|| true" to ensure each line exits 0 even when the variable is empty
     # ([ -n "" ] && rm exits 1 from the short-circuit, which would propagate as
@@ -756,26 +752,17 @@ cleanup_all() {
     [ -n "$LIVE_TMP"    ] && rm -f  "$LIVE_TMP"    || true
     [ -n "$FIX"         ] && rm -rf "$FIX"          || true
     [ -n "$FIX_LIVE"    ] && rm -f  "$FIX_LIVE"    || true
-    [ -n "$FIX2"        ] && rm -rf "$FIX2"         || true
-    [ -n "$FIX2_RUNS"   ] && rm -f  "$FIX2_RUNS"   || true
-    [ -n "$FIX_C_TASKS" ] && rm -f  "$FIX_C_TASKS" || true
-    [ -n "$FIX_D"       ] && rm -rf "$FIX_D"        || true
     [ -n "$_err_tmp"    ] && rm -f  "$_err_tmp"     || true
-    [ -n "$FIX_E"       ] && rm -rf "$FIX_E"        || true
     [ -n "$GEN_ERR_TMP" ] && rm -f  "$GEN_ERR_TMP"  || true
-    [ -n "$FIX_F"       ] && rm -rf "$FIX_F"        || true
-    [ -n "$FIX_F2"      ] && rm -rf "$FIX_F2"       || true
-    [ -n "$FIX_G"       ] && rm -rf "$FIX_G"        || true
-    [ -n "$FIX_G2"      ] && rm -rf "$FIX_G2"       || true
-    [ -n "$FIX_H"       ] && rm -rf "$FIX_H"        || true
-    [ -n "$FIX_H2"      ] && rm -rf "$FIX_H2"       || true
+    [ -n "$PTODO_FIXTURE_ROOT" ] && rm -rf "$PTODO_FIXTURE_ROOT" || true
 }
 trap cleanup_all EXIT
 
 # -----------------------------------------------------------------------
 # run_audit — defense-in-depth wrapper (task #4800)
 #
-# Routes all four reify-audit invocations through a retry+visibility helper:
+# Every hard-gate reify-audit invocation reaches this retry+visibility
+# helper through _ptodo_audit_fixture:
 #
 #   (i)  Captures stderr to $_err_tmp so "git ls-files failed"/sqlite
 #        breadcrumbs become VISIBLE in merge-gate logs when something goes
@@ -851,6 +838,107 @@ _write_statuses() {
         _sep=','
     done
     printf '{"statuses":{%s}}\n' "$_body" > "$_file"
+}
+
+# -----------------------------------------------------------------------
+# The hard-gate fixture recipe, shared by scenarios (c) through (h).
+#
+# _ptodo_hardgate_fixture <marker-text> [<cite-id> <status>]...
+#
+# Prints the path of a fresh hermetic repo under $PTODO_FIXTURE_ROOT:
+#   - src/fixture.rs holds <marker-text> (one or more lines) and is git-added,
+#     so the detector's git ls-files sweep covers it;
+#   - three untracked sidecars are written AFTER the add, so they are never
+#     swept: statuses.pairs, the fixture's status table (one <id>=<status>
+#     line per pair); statuses.json, rendered from it by _write_statuses (a
+#     cite-free fixture gets the empty census {"statuses":{}}); and
+#     tasks.json, `[]`.
+# Returns 2 with a stderr message, before building anything, on:
+#   - empty <marker-text>: a hard-gate fixture is never empty, and empty text
+#     is what a moved committed fixture read with $(<file) yields, which would
+#     leave a benign control that cannot fail ((h-guard) pins this);
+#   - an odd pair count (checked BEFORE the pair walk: `shift 2` on one
+#     remaining argument does not shift, so the walk would never end);
+#   - a non-decimal cite-id.
+#
+# Callers capture the path with $(...), where bash clears errexit, so every
+# step carries an explicit `|| return 1`: a failed step fails the call
+# instead of printing a half-built path.
+# -----------------------------------------------------------------------
+_ptodo_hardgate_fixture() {
+    local _text="$1" _fix _pairs=()
+    shift
+    [ -n "$_text" ] || { echo "_ptodo_hardgate_fixture: empty fixture text — a hard-gate fixture is never empty (a missing committed fixture read with \$(<file)?)" >&2; return 2; }
+    if [ $(( $# % 2 )) -ne 0 ]; then
+        echo "_ptodo_hardgate_fixture: cite rows come in <cite-id> <status> pairs; got $# trailing arg(s): $*" >&2
+        return 2
+    fi
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            ''|*[!0-9]*)
+                echo "_ptodo_hardgate_fixture: a cite-id must be a decimal task id; got '$1' (status '$2')" >&2
+                return 2
+                ;;
+        esac
+        _pairs+=("$1=$2")
+        shift 2
+    done
+    _fix="$(mktemp -d "$PTODO_FIXTURE_ROOT/fixture.XXXXXX")" || return 1
+    git -C "$_fix" init -q || return 1
+    mkdir -p "$_fix/src" || return 1
+    printf '%s\n' "$_text" > "$_fix/src/fixture.rs" || return 1
+    git -C "$_fix" add -A || return 1
+    : > "$_fix/statuses.pairs" || return 1
+    if [ "${#_pairs[@]}" -gt 0 ]; then
+        printf '%s\n' "${_pairs[@]}" > "$_fix/statuses.pairs" || return 1
+    fi
+    _ptodo_render_statuses "$_fix" || return 1
+    printf '[]' > "$_fix/tasks.json" || return 1
+    printf '%s\n' "$_fix"
+}
+
+# _ptodo_render_statuses <fixture>: (re)write <fixture>/statuses.json from
+# <fixture>/statuses.pairs through _write_statuses, the one JSON writer.
+_ptodo_render_statuses() {
+    local _rows=()
+    mapfile -t _rows < "$1/statuses.pairs" || return 1
+    _write_statuses "$1/statuses.json" "${_rows[@]+"${_rows[@]}"}"
+}
+
+# _ptodo_set_task_status <fixture> <cite-id> <status> — the control flip.
+# Rewrites that id's line of the status table (never the rendered JSON) and
+# re-renders statuses.json, so every other id keeps its status.  An id the
+# fixture never seeded is a test bug: it fails loudly instead of adding a row.
+_ptodo_set_task_status() {
+    local _pairs="$1/statuses.pairs"
+    awk -F= -v id="$2" -v st="$3" \
+        '$1 == id { print id "=" st; hit = 1; next } { print } END { exit hit ? 0 : 3 }' \
+        "$_pairs" > "$_pairs.tmp" || {
+        echo "_ptodo_set_task_status: cite-id '$2' is not in $_pairs" >&2
+        rm -f "$_pairs.tmp"
+        return 1
+    }
+    mv "$_pairs.tmp" "$_pairs" || return 1
+    _ptodo_render_statuses "$1"
+}
+
+# _ptodo_audit_fixture <fixture> — the ONE path from a hard-gate scenario to
+# the detector, through run_audit.  Returns reify-audit's exit code, which IS
+# the High-finding count: the gate tests the exit code, never the stream
+# (JSON goes to stderr).
+#   - an empty 0-byte --runs-db ($PTODO_EMPTY_RUNS_DB) is accepted for
+#     --pattern PTODO (the CLI opens it, but the PTODO lanes never read
+#     ctx.conn);
+#   - --tasks-file `[]` bypasses the MCP task loader entirely; without it the
+#     binary tries to connect to fused-memory, which may fail with EMFILE or
+#     other infra errors and exit 125, not 1;
+#   - --statuses-file is always passed, so every run has its status lanes
+#     (liveness, inverse, G-allow) live, with no per-scenario flag branch.
+# -----------------------------------------------------------------------
+_ptodo_audit_fixture() {
+    run_audit --pattern PTODO --project-root "$1" \
+        --runs-db "$PTODO_EMPTY_RUNS_DB" --tasks-file "$1/tasks.json" \
+        --statuses-file "$1/statuses.json" --no-jcodemunch
 }
 
 # -----------------------------------------------------------------------
@@ -952,48 +1040,33 @@ fi
 #     Severity::High → reify-audit exits NON-ZERO (exit code = High count).
 #
 #     Runs whenever REIFY_AUDIT_BIN is executable, independent of
-#     staleness/RATCHET_SKIP (task #4733 fix).
+#     staleness/RATCHET_SKIP (task #4733 fix).  Every hard-gate scenario,
+#     (c) through (h), builds its repos with _ptodo_hardgate_fixture and runs
+#     the detector through _ptodo_audit_fixture; the shared recipe and its
+#     flag rationale live on those helpers.
 #
-#     Two hermetic cases using a dedicated dirty fixture (not $FIX from (b),
-#     which may be absent when RATCHET_SKIP=1):
-#       (c-dirty)  fresh.rs carries marker → non-zero exit
-#       (c-clean)  repo with marker-free content → exit 0
-#
-#     VALIDATED DESIGN:
-#       - An empty 0-byte file is an acceptable --runs-db for --pattern PTODO
-#         (the CLI opens it but the PTODO lanes never read ctx.conn).
-#       - --tasks-file [] (FIX_C_TASKS) bypasses the MCP task loader entirely;
-#         without it the binary tries to connect to fused-memory which may fail
-#         with EMFILE or other infra errors, causing exit 125 (not 1).
-#       - We test via EXIT CODE, not stream parsing (JSON goes to stderr;
-#         the gate cares only about the process exit code = High-count).
-#       - Uses structural High kind (untracked), which needs no task
-#         statuses (no --statuses-file, so the status lanes run degraded);
-#         orphaned (liveness High) is exercised in scenario (d).
+#     Two hermetic cases, each in its own fixture (never $FIX from (b),
+#     which is absent when RATCHET_SKIP=1):
+#       (c-dirty)  an uncited marker → exactly 1 High → exit 1
+#       (c-clean)  marker-free content → exit 0
+#     Neither line carries a cite, so the empty status census gives the
+#     status lanes nothing to resolve: the High is the structural untracked
+#     kind, and orphaned (liveness High) is exercised in scenario (d).
 #
 #     SELF-MATCH SAFETY: marker token assembled from $M at runtime.
 # -----------------------------------------------------------------------
 if [ -x "$REIFY_AUDIT_BIN" ]; then
     RAN=1
+    PTODO_FIXTURE_ROOT="$(mktemp -d)"
+    PTODO_EMPTY_RUNS_DB="$PTODO_FIXTURE_ROOT/runs.db"
+    : > "$PTODO_EMPTY_RUNS_DB"
+
     echo ""
     echo "--- (c) Exit-code hard gate: untracked → High → non-zero exit ---"
 
-    # Set up the dirty fixture for (c).  When scenario (b) ran (RATCHET_SKIP=0),
-    # $FIX is already a git repo with src/fresh.rs carrying the marker, so we
-    # reuse it.  When RATCHET_SKIP=1 (stale binary, b skipped), $FIX is empty
-    # and we create a fresh fixture so (c) is self-contained.
     M="TODO"
-    if [ -z "$FIX" ]; then
-        FIX="$(mktemp -d)"
-        git -C "$FIX" init -q
-        mkdir -p "$FIX/src"
-        printf '// %s: wire this into the real implementation\n' "$M" > "$FIX/src/fresh.rs"
-        git -C "$FIX" add -A
-    fi
-
-    FIX2_RUNS="$(mktemp)"
-    FIX_C_TASKS="$(mktemp)"
-    printf '[]' > "$FIX_C_TASKS"
+    FIX_C="$(_ptodo_hardgate_fixture "// $M: wire this into the real implementation")"
+    FIX_C_CLEAN="$(_ptodo_hardgate_fixture '// no markers here — purely a comment')"
 
     # Snapshot FAIL before scenario (c) begins.  @@HARDGATE_C_PASSED@@ is emitted
     # ONLY when the counter is unchanged after all (c) asserts — i.e. every assert
@@ -1002,45 +1075,23 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
     # TODO/FIXME/HACK substring and appears only in echo lines — SELF-MATCH SAFETY.
     _fail_before_c=$FAIL
 
-    # Guard: assert the precondition — $FIX must be set and src/fresh.rs must
-    # be git-tracked.  A failed precondition is an infra failure, not a product
+    # Guard: assert the precondition — the (c-dirty) marker file must be
+    # git-tracked.  A failed precondition is an infra failure, not a product
     # regression — fail early with a clear message.
-    assert "(c-dirty) precondition: \$FIX set and src/fresh.rs git-tracked" \
-        bash -c 'git -C "$1" ls-files --error-unmatch src/fresh.rs >/dev/null 2>&1' -- "$FIX"
+    assert "(c-dirty) precondition: \$FIX_C set and src/fixture.rs git-tracked" \
+        bash -c 'git -C "$1" ls-files --error-unmatch src/fixture.rs >/dev/null 2>&1' -- "$FIX_C"
 
     # (c-dirty) marker present → exactly 1 High finding → exit 1.
     # Asserting the exact code (1) distinguishes "gate fired" from "binary errored"
     # (e.g. IO misconfig exits 125, Rust panic exits 101).
     # run_audit retries on transient rc>=2 and surfaces stderr on any retry.
-    set +e
-    run_audit \
-        --pattern PTODO \
-        --project-root "$FIX" \
-        --runs-db "$FIX2_RUNS" \
-        --tasks-file "$FIX_C_TASKS" \
-        --no-jcodemunch
-    _exit_dirty=$?
-    set -e
+    _ptodo_audit_fixture "$FIX_C" && _exit_dirty=0 || _exit_dirty=$?
 
     assert "(c-dirty) untracked marker → reify-audit exits 1 (exactly 1 High finding)" \
         bash -c '[ "$1" -eq 1 ]' -- "$_exit_dirty"
 
     # (c-clean) a clean repo has no High findings → exit 0.
-    FIX2="$(mktemp -d)"
-    git -C "$FIX2" init -q
-    mkdir -p "$FIX2/src"
-    printf '// no markers here — purely a comment\n' > "$FIX2/src/clean.rs"
-    git -C "$FIX2" add -A
-
-    set +e
-    run_audit \
-        --pattern PTODO \
-        --project-root "$FIX2" \
-        --runs-db "$FIX2_RUNS" \
-        --tasks-file "$FIX_C_TASKS" \
-        --no-jcodemunch
-    _exit_clean=$?
-    set -e
+    _ptodo_audit_fixture "$FIX_C_CLEAN" && _exit_clean=0 || _exit_clean=$?
 
     assert "(c-clean) no markers → reify-audit exits 0" \
         bash -c '[ "$1" -eq 0 ]' -- "$_exit_clean"
@@ -1053,43 +1104,29 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
     # (d) ORPHANED-CITE HARD GATE (task #4733): a cite to a DONE task is
     #     classified orphaned→High → reify-audit exits NON-ZERO.
     #
-    #     Hermetic recipe (mirrors crates/reify-audit/tests/cli.rs:1632-1716):
-    #       - Temp git repo with a single cited marker in src/cited.rs
-    #         (assembled from $M + $CITE_ID so this source never contains the
-    #         literal swept form — SELF-MATCH SAFETY).
-    #       - Write {"statuses":{"4444":"done"}} for --statuses-file
-    #         (_write_statuses), the task statuses the PTODO β liveness lane reads.
-    #       - Write [] for --tasks-file: the task corpus, empty because no
-    #         metadata is needed; a fixtures run never contacts fused-memory.
+    #     Hermetic recipe (mirrors
+    #     crates/reify-audit/tests/cli.rs::ptodo_orphaned_cite_resolved_against_statuses_file):
+    #     a _ptodo_hardgate_fixture repo holding a single cited marker
+    #     (assembled from $M + $CITE_ID so this source never contains the
+    #     literal swept form — SELF-MATCH SAFETY), its cite seeded done in the
+    #     fixture's statuses.json, the task statuses the PTODO β liveness lane
+    #     reads.
     #
     #     Two assertions:
-    #       (d-orphan)  cited.rs + task done → orphaned High → exit 1
-    #       (d-control) statuses rewritten to pending → live cite → exit 0
+    #       (d-orphan)  cited marker + task done → orphaned High → exit 1
+    #       (d-control) status flipped to pending → live cite → exit 0
     #
     #     VALIDATED DESIGN (from crates/reify-audit/tests/cli.rs §8.3):
-    #       - src/cited.rs has ONLY the cited marker (no bare markers) so the
+    #       - the fixture has ONLY the cited marker (no bare markers) so the
     #         structural untracked lane does NOT fire → exactly 1 High (orphaned).
     # -----------------------------------------------------------------------
     echo ""
     echo "--- (d) Orphaned-cite hard gate: done-task cite → orphaned → High → non-zero exit ---"
 
-    FIX_D="$(mktemp -d)"
-    git -C "$FIX_D" init -q
-    mkdir -p "$FIX_D/src"
-
     # Assemble the cited marker token at runtime (SELF-MATCH SAFETY).
     M="TODO"
     CITE_ID="4444"
-    printf '// %s(#%s): wire the orphaned-cite path\n' "$M" "$CITE_ID" > "$FIX_D/src/cited.rs"
-    git -C "$FIX_D" add -A
-
-    FIX_D_STATUSES="$FIX_D/statuses.json"
-    _write_statuses "$FIX_D_STATUSES" "${CITE_ID}=done"
-
-    # Write an empty JSON array for --tasks-file: the corpus, empty because no
-    # task metadata is needed (a fixtures run never contacts fused-memory).
-    FIX_D_TASKS_FILE="$FIX_D/tasks.json"
-    printf '[]' > "$FIX_D_TASKS_FILE"
+    FIX_D="$(_ptodo_hardgate_fixture "// $M(#$CITE_ID): wire the orphaned-cite path" "$CITE_ID" done)"
 
     # Snapshot FAIL before scenario (d) begins.  @@HARDGATE_D_PASSED@@ is emitted
     # ONLY when the counter is unchanged after all (d) asserts — i.e. every assert
@@ -1098,33 +1135,14 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
 
     # (d-orphan) done task → orphaned → High → exit 1.
     # run_audit retries on transient rc>=2 and surfaces stderr on any retry.
-    set +e
-    run_audit \
-        --pattern PTODO \
-        --project-root "$FIX_D" \
-        --runs-db "$FIX2_RUNS" \
-        --tasks-file "$FIX_D_TASKS_FILE" \
-        --statuses-file "$FIX_D_STATUSES" \
-        --no-jcodemunch
-    _exit_orphan=$?
-    set -e
+    _ptodo_audit_fixture "$FIX_D" && _exit_orphan=0 || _exit_orphan=$?
 
     assert "(d-orphan) orphaned cite (#${CITE_ID}) → done-task → reify-audit exits 1 (exactly 1 High)" \
         bash -c '[ "$1" -eq 1 ]' -- "$_exit_orphan"
 
-    # (d-control) task status rewritten to pending → live cite → no High → exit 0.
-    _write_statuses "$FIX_D_STATUSES" "${CITE_ID}=pending"
-
-    set +e
-    run_audit \
-        --pattern PTODO \
-        --project-root "$FIX_D" \
-        --runs-db "$FIX2_RUNS" \
-        --tasks-file "$FIX_D_TASKS_FILE" \
-        --statuses-file "$FIX_D_STATUSES" \
-        --no-jcodemunch
-    _exit_live=$?
-    set -e
+    # (d-control) task status flipped to pending → live cite → no High → exit 0.
+    _ptodo_set_task_status "$FIX_D" "$CITE_ID" pending
+    _ptodo_audit_fixture "$FIX_D" && _exit_live=0 || _exit_live=$?
 
     assert "(d-control) pending-task cite → live cite → reify-audit exits 0" \
         bash -c '[ "$1" -eq 0 ]' -- "$_exit_live"
@@ -1145,21 +1163,14 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
     #
     #     check() only scans G-allow markers in .rs files, and the temp git
     #     repo is not under crates/reify-audit/ (the allowlisted prefix), so
-    #     the marker in src/gallow.rs is swept and resolved.
+    #     the marker in src/fixture.rs is swept and resolved.
     #
     #     Two assertions:
-    #       (e-orphan)  gallow.rs + task done → g-allow-orphaned High → exit 1
-    #       (e-control) statuses rewritten to pending → live cite → exit 0
-    #
-    #     RED until step-3 removes the `f.severity = Severity::Medium` remap
-    #     in check() — currently Medium findings are exit-neutral (exit 0).
+    #       (e-orphan)  G-allow owner-cite + task done → g-allow-orphaned High → exit 1
+    #       (e-control) status flipped to pending → live cite → exit 0
     # -----------------------------------------------------------------------
     echo ""
     echo "--- (e) G-allow orphaned hard gate: done-task owner-cite → High → non-zero exit ---"
-
-    FIX_E="$(mktemp -d)"
-    git -C "$FIX_E" init -q
-    mkdir -p "$FIX_E/src"
 
     # Assemble the G-allow owner-cite marker at runtime (SELF-MATCH SAFETY:
     # check() only scans .rs files for `// G-allow:` markers, but we use the
@@ -1167,16 +1178,7 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
     # markers, matching (d)'s $M/$CITE_ID discipline).
     GA="G-allow"
     CITE_ID_E="5555"
-    printf '// %s: task #%s owner reason\n' "$GA" "$CITE_ID_E" > "$FIX_E/src/gallow.rs"
-    git -C "$FIX_E" add -A
-
-    FIX_E_STATUSES="$FIX_E/statuses.json"
-    _write_statuses "$FIX_E_STATUSES" "${CITE_ID_E}=done"
-
-    # Write an empty JSON array for --tasks-file: the corpus, empty because no
-    # task metadata is needed (a fixtures run never contacts fused-memory).
-    FIX_E_TASKS_FILE="$FIX_E/tasks.json"
-    printf '[]' > "$FIX_E_TASKS_FILE"
+    FIX_E="$(_ptodo_hardgate_fixture "// $GA: task #$CITE_ID_E owner reason" "$CITE_ID_E" done)"
 
     # Snapshot FAIL before scenario (e) begins.  @@HARDGATE_E_PASSED@@ is emitted
     # ONLY when the counter is unchanged after all (e) asserts — i.e. every assert
@@ -1184,36 +1186,14 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
     _fail_before_e=$FAIL
 
     # (e-orphan) done task → g-allow-orphaned → High → exit 1.
-    # RED until check() removes the Medium remap (step-3 of task #4754).
-    set +e
-    "$REIFY_AUDIT_BIN" \
-        --pattern PTODO \
-        --project-root "$FIX_E" \
-        --runs-db "$FIX2_RUNS" \
-        --tasks-file "$FIX_E_TASKS_FILE" \
-        --statuses-file "$FIX_E_STATUSES" \
-        --no-jcodemunch \
-        >/dev/null 2>/dev/null
-    _exit_gallow_orphan=$?
-    set -e
+    _ptodo_audit_fixture "$FIX_E" && _exit_gallow_orphan=0 || _exit_gallow_orphan=$?
 
     assert "(e-orphan) G-allow owner-cite (#${CITE_ID_E}) → done-task → g-allow-orphaned High → reify-audit exits 1" \
         bash -c '[ "$1" -eq 1 ]' -- "$_exit_gallow_orphan"
 
-    # (e-control) task status rewritten to pending → live cite → no High → exit 0.
-    _write_statuses "$FIX_E_STATUSES" "${CITE_ID_E}=pending"
-
-    set +e
-    "$REIFY_AUDIT_BIN" \
-        --pattern PTODO \
-        --project-root "$FIX_E" \
-        --runs-db "$FIX2_RUNS" \
-        --tasks-file "$FIX_E_TASKS_FILE" \
-        --statuses-file "$FIX_E_STATUSES" \
-        --no-jcodemunch \
-        >/dev/null 2>/dev/null
-    _exit_gallow_live=$?
-    set -e
+    # (e-control) task status flipped to pending → live cite → no High → exit 0.
+    _ptodo_set_task_status "$FIX_E" "$CITE_ID_E" pending
+    _ptodo_audit_fixture "$FIX_E" && _exit_gallow_live=0 || _exit_gallow_live=$?
 
     assert "(e-control) pending-task G-allow owner-cite → live cite → reify-audit exits 0" \
         bash -c '[ "$1" -eq 0 ]' -- "$_exit_gallow_live"
@@ -1234,9 +1214,9 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
     #     Three assertions — the third is the one the ratified FP-control
     #     requirement buys, proving the guards at the BINARY level and not only
     #     in unit tests:
-    #       (f-orphan)  allowed.rs + task done  → orphaned High → exit 1
-    #       (f-control) statuses to pending     → live cite     → exit 0
-    #       (f-benign)  non-deferral rationale  → no finding    → exit 0
+    #       (f-orphan)  deferral line + task done → orphaned High → exit 1
+    #       (f-control) status flipped to pending → live cite     → exit 0
+    #       (f-benign)  non-deferral rationale    → no finding    → exit 0
     #
     #     SELF-MATCH SAFETY: this file is swept and is NOT allowlisted.  Lane
     #     δ-A is .rs-gated so a literal attribute here could not fire it, but
@@ -1248,29 +1228,19 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
     echo ""
     echo "--- (f) Lane δ-A hard gate: allow(dead_code) + deferral + done-task cite → High → non-zero exit ---"
 
-    FIX_F="$(mktemp -d)"
-    git -C "$FIX_F" init -q
-    mkdir -p "$FIX_F/src"
-
     # Assemble the δ-A anchor at runtime (SELF-MATCH SAFETY, as in (d)/(e)).
     ADC="allow(dead_code)"
     DEFER="pending"
     CITE_ID_F="6666"
-    printf '#[%s] // production wiring %s task #%s (hermetic fixture)\n' \
-        "$ADC" "$DEFER" "$CITE_ID_F" > "$FIX_F/src/allowed.rs"
-    # The benign control lives in the SAME repo but must contribute nothing;
-    # its rationale explains rather than defers (the dominant real-world class).
-    printf '#[%s] // used by some, but not all, test binaries that include this\n' \
-        "$ADC" > "$FIX_F/src/benign.rs"
-    git -C "$FIX_F" add -A
-
-    FIX_F_STATUSES="$FIX_F/statuses.json"
-    _write_statuses "$FIX_F_STATUSES" "${CITE_ID_F}=done"
-
-    # Write an empty JSON array for --tasks-file: the corpus, empty because no
-    # task metadata is needed (a fixtures run never contacts fused-memory).
-    FIX_F_TASKS_FILE="$FIX_F/tasks.json"
-    printf '[]' > "$FIX_F_TASKS_FILE"
+    # The second line is the benign control: it lives in the SAME repo but must
+    # contribute nothing, since its rationale explains rather than defers (the
+    # dominant real-world class).
+    _f_text="$(
+        printf '#[%s] // production wiring %s task #%s (hermetic fixture)\n' \
+            "$ADC" "$DEFER" "$CITE_ID_F"
+        printf '#[%s] // used by some, but not all, test binaries that include this\n' "$ADC"
+    )"
+    FIX_F="$(_ptodo_hardgate_fixture "$_f_text" "$CITE_ID_F" done)"
 
     # Snapshot FAIL before scenario (f) begins.  @@HARDGATE_F_PASSED@@ is emitted
     # ONLY when the counter is unchanged after all (f) asserts — i.e. every assert
@@ -1280,33 +1250,14 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
     # (f-orphan) done task → orphaned → High → exit 1.  Exactly one High: the
     # benign sibling contributes nothing, which is what makes 1 (not 2) the
     # assertion that also proves FP control.
-    set +e
-    run_audit \
-        --pattern PTODO \
-        --project-root "$FIX_F" \
-        --runs-db "$FIX2_RUNS" \
-        --tasks-file "$FIX_F_TASKS_FILE" \
-        --statuses-file "$FIX_F_STATUSES" \
-        --no-jcodemunch
-    _exit_adc_orphan=$?
-    set -e
+    _ptodo_audit_fixture "$FIX_F" && _exit_adc_orphan=0 || _exit_adc_orphan=$?
 
     assert "(f-orphan) allow(dead_code) deferral cite (#${CITE_ID_F}) → done-task → orphaned High → reify-audit exits 1" \
         bash -c '[ "$1" -eq 1 ]' -- "$_exit_adc_orphan"
 
-    # (f-control) task status rewritten to pending → live cite → no High → exit 0.
-    _write_statuses "$FIX_F_STATUSES" "${CITE_ID_F}=pending"
-
-    set +e
-    run_audit \
-        --pattern PTODO \
-        --project-root "$FIX_F" \
-        --runs-db "$FIX2_RUNS" \
-        --tasks-file "$FIX_F_TASKS_FILE" \
-        --statuses-file "$FIX_F_STATUSES" \
-        --no-jcodemunch
-    _exit_adc_live=$?
-    set -e
+    # (f-control) task status flipped to pending → live cite → no High → exit 0.
+    _ptodo_set_task_status "$FIX_F" "$CITE_ID_F" pending
+    _ptodo_audit_fixture "$FIX_F" && _exit_adc_live=0 || _exit_adc_live=$?
 
     assert "(f-control) pending-task allow(dead_code) deferral cite → live cite → reify-audit exits 0" \
         bash -c '[ "$1" -eq 0 ]' -- "$_exit_adc_live"
@@ -1315,29 +1266,14 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
     # finding at all → exit 0.  This is the FP-control guard proven at the
     # binary level: an over-broad lane fires `untracked`→High here and the
     # exit code becomes non-zero.
-    FIX_F2="$(mktemp -d)"
-    git -C "$FIX_F2" init -q
-    mkdir -p "$FIX_F2/src"
-    {
+    _f2_text="$(
         printf '#[%s] // used by some, but not all, test binaries that include this\n' "$ADC"
         printf '#[%s] // superseded by mark_%s_with_cause at the wire site\n' "$ADC" "$DEFER"
         printf '#[%s] // constructs a Pending producer for the demand-prune tests\n' "$ADC"
         printf '#[%s] // serialises the "%s" wire tag for the GUI bridge\n' "$ADC" "$DEFER"
-    } > "$FIX_F2/src/benign.rs"
-    git -C "$FIX_F2" add -A
-
-    FIX_F2_TASKS_FILE="$FIX_F2/tasks.json"
-    printf '[]' > "$FIX_F2_TASKS_FILE"
-
-    set +e
-    run_audit \
-        --pattern PTODO \
-        --project-root "$FIX_F2" \
-        --runs-db "$FIX2_RUNS" \
-        --tasks-file "$FIX_F2_TASKS_FILE" \
-        --no-jcodemunch
-    _exit_adc_benign=$?
-    set -e
+    )"
+    FIX_F2="$(_ptodo_hardgate_fixture "$_f2_text")"
+    _ptodo_audit_fixture "$FIX_F2" && _exit_adc_benign=0 || _exit_adc_benign=$?
 
     assert "(f-benign) non-deferral allow(dead_code) rationales (incl. identifier/enum-variant/quoted-state guards) → reify-audit exits 0" \
         bash -c '[ "$1" -eq 0 ]' -- "$_exit_adc_benign"
@@ -1363,15 +1299,15 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
     #     already cover 'done'.  Both are terminal per §8.4.
     #
     #     Three assertions, matching (f)'s orphan/control/benign triple:
-    #       (g-orphan)  deferred.rs + cancelled task → orphaned High → exit 1
-    #       (g-control) statuses to pending          → live cite     → exit 0
-    #       (g-benign)  FP-guard control repo        → no finding    → exit 0
+    #       (g-orphan)  deferral comment + cancelled task → orphaned High → exit 1
+    #       (g-control) status flipped to pending         → live cite     → exit 0
+    #       (g-benign)  FP-guard control repo             → no finding    → exit 0
     #
     #     (g-benign) is the assertion that matters most, and it is deliberately
-    #     built to be DISCRIMINATING rather than merely quiet.  Its run carries
-    #     a --statuses-file in which every cite is TERMINAL, so an over-firing
-    #     lane produces orphaned→High and flips the exit code.  Without those
-    #     statuses the liveness lane would run degraded and the repo would
+    #     built to be DISCRIMINATING rather than merely quiet.  Its fixture
+    #     seeds every cite TERMINAL, so an over-firing lane produces
+    #     orphaned→High and flips the exit code.  Without those statuses the
+    #     liveness lane would have nothing to resolve and the repo would
     #     exit 0 whether the guards held or not — a control that cannot
     #     fail.  Its four populations are exactly the ones task #6087 measured:
     #       class (a) the needle inside an IDENTIFIER (mark_pending_with_cause);
@@ -1394,24 +1330,12 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
     echo ""
     echo "--- (g) Lane δ-B hard gate: cited deferral in an ordinary comment + terminal cite → High → non-zero exit ---"
 
-    FIX_G="$(mktemp -d)"
-    git -C "$FIX_G" init -q
-    mkdir -p "$FIX_G/src"
-
     # Assemble the δ-B anchor at runtime (SELF-MATCH SAFETY, as in (d)/(e)/(f)).
     DEFER_G="blocked on"
     CITE_ID_G="7777"
-    printf '/// VolumeMesh realization is %s task #%s (hermetic fixture)\nfn f() {}\n' \
-        "$DEFER_G" "$CITE_ID_G" > "$FIX_G/src/deferred.rs"
-    git -C "$FIX_G" add -A
-
-    FIX_G_STATUSES="$FIX_G/statuses.json"
-    _write_statuses "$FIX_G_STATUSES" "${CITE_ID_G}=cancelled"
-
-    # Write an empty JSON array for --tasks-file: the corpus, empty because no
-    # task metadata is needed (a fixtures run never contacts fused-memory).
-    FIX_G_TASKS_FILE="$FIX_G/tasks.json"
-    printf '[]' > "$FIX_G_TASKS_FILE"
+    _g_text="$(printf '/// VolumeMesh realization is %s task #%s (hermetic fixture)\nfn f() {}\n' \
+        "$DEFER_G" "$CITE_ID_G")"
+    FIX_G="$(_ptodo_hardgate_fixture "$_g_text" "$CITE_ID_G" cancelled)"
 
     # Snapshot FAIL before scenario (g) begins.  @@HARDGATE_G_PASSED@@ is emitted
     # ONLY when the counter is unchanged after all (g) asserts — i.e. every assert
@@ -1419,33 +1343,14 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
     _fail_before_g=$FAIL
 
     # (g-orphan) cancelled task → orphaned → High → exit 1.
-    set +e
-    run_audit \
-        --pattern PTODO \
-        --project-root "$FIX_G" \
-        --runs-db "$FIX2_RUNS" \
-        --tasks-file "$FIX_G_TASKS_FILE" \
-        --statuses-file "$FIX_G_STATUSES" \
-        --no-jcodemunch
-    _exit_db_orphan=$?
-    set -e
+    _ptodo_audit_fixture "$FIX_G" && _exit_db_orphan=0 || _exit_db_orphan=$?
 
     assert "(g-orphan) cited deferral comment (#${CITE_ID_G}) → cancelled task → orphaned High → reify-audit exits 1" \
         bash -c '[ "$1" -eq 1 ]' -- "$_exit_db_orphan"
 
-    # (g-control) task status rewritten to pending → live cite → no High → exit 0.
-    _write_statuses "$FIX_G_STATUSES" "${CITE_ID_G}=pending"
-
-    set +e
-    run_audit \
-        --pattern PTODO \
-        --project-root "$FIX_G" \
-        --runs-db "$FIX2_RUNS" \
-        --tasks-file "$FIX_G_TASKS_FILE" \
-        --statuses-file "$FIX_G_STATUSES" \
-        --no-jcodemunch
-    _exit_db_live=$?
-    set -e
+    # (g-control) task status flipped to pending → live cite → no High → exit 0.
+    _ptodo_set_task_status "$FIX_G" "$CITE_ID_G" pending
+    _ptodo_audit_fixture "$FIX_G" && _exit_db_live=0 || _exit_db_live=$?
 
     assert "(g-control) pending-task cited deferral comment → live cite → reify-audit exits 0" \
         bash -c '[ "$1" -eq 0 ]' -- "$_exit_db_live"
@@ -1454,14 +1359,10 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
     # finding at all → exit 0.  Every cite below is seeded TERMINAL, so an
     # over-broad lane fires orphaned→High here and the exit code becomes
     # non-zero: the control can actually fail.
-    FIX_G2="$(mktemp -d)"
-    git -C "$FIX_G2" init -q
-    mkdir -p "$FIX_G2/src"
-
     DEFER_A="pending"
     DEFER_B="deferred to"
     DEFER_C="not yet"
-    {
+    _g2_text="$(
         # class (a) — the needle is inside an identifier (has_deferral_prose guard 3).
         printf '// cause via mark_%s_with_cause (task #2330 §9.2 invariant).\n' "$DEFER_A"
         printf '// --- mark_pruned_%s producer tests (task #4739) ---\n' "$DEFER_A"
@@ -1473,25 +1374,9 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
         # class (d) — a G-allow marker; "PRD " left of the cite keeps the
         # G-allow lane itself silent (its rule (c)), isolating δ-B's guard.
         printf '// G-allow: shared envelope assembler; the four surfaces are %s PRD #8888 — no non-test caller until then\n' "$DEFER_G"
-    } > "$FIX_G2/src/benign.rs"
-    git -C "$FIX_G2" add -A
-
-    FIX_G2_STATUSES="$FIX_G2/statuses.json"
-    _write_statuses "$FIX_G2_STATUSES" 2330=done 4739=done 10=done 2=done 8888=done
-
-    FIX_G2_TASKS_FILE="$FIX_G2/tasks.json"
-    printf '[]' > "$FIX_G2_TASKS_FILE"
-
-    set +e
-    run_audit \
-        --pattern PTODO \
-        --project-root "$FIX_G2" \
-        --runs-db "$FIX2_RUNS" \
-        --tasks-file "$FIX_G2_TASKS_FILE" \
-        --statuses-file "$FIX_G2_STATUSES" \
-        --no-jcodemunch
-    _exit_db_benign=$?
-    set -e
+    )"
+    FIX_G2="$(_ptodo_hardgate_fixture "$_g2_text" 2330 done 4739 done 10 done 2 done 8888 done)"
+    _ptodo_audit_fixture "$FIX_G2" && _exit_db_benign=0 || _exit_db_benign=$?
 
     assert "(g-benign) identifier / PRD-relative / uncited / G-allow lines, all cites seeded terminal → reify-audit exits 0" \
         bash -c '[ "$1" -eq 0 ]' -- "$_exit_db_benign"
@@ -1508,16 +1393,20 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
     #
     #     A direct transposition of scenario (g), inheriting its fixes and its
     #     orphan/control/benign triple, with two differences:
-    #       * it sweeps the COMMITTED fixtures
+    #       * it sweeps the text of the COMMITTED fixtures
     #         crates/reify-audit/tests/fixtures/ptodo/scenario21_prose_promise.rs
     #         (four owner lines) and scenario22_prose_promise_negatives.rs
-    #         (all-negative), so reify-audit reds on a committed fixture and
+    #         (all-negative), each as a _ptodo_hardgate_fixture repo's
+    #         src/fixture.rs, so reify-audit reds on a committed fixture and
     #         the binary-level guard and the check()-level tests in
     #         tests/ptodo.rs pin the same text;
-    #       * it adds one runtime-assembled .ri file, because δ-C — unlike
-    #         δ-A/δ-B — is not .rs-gated, and the committed fixtures are .rs
-    #         only (a committed .ri would join repo-wide .ri sweeps).
+    #       * it adds one runtime-assembled .ri file to the scenario21 repo,
+    #         because δ-C — unlike δ-A/δ-B — is not .rs-gated, and the
+    #         committed fixtures are .rs only (a committed .ri would join
+    #         repo-wide .ri sweeps).
     #
+    #       (h-guard)   the fixture helper refuses empty text, an odd pair
+    #                   count and a non-decimal id     → return 2
     #       (h-orphan)  scenario21 + .ri, owners done → one High per owner line
     #       (h-control) owners' statuses to pending     → exit 0
     #       (h-benign)  scenario22, every cite terminal → exit 0
@@ -1530,16 +1419,14 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
     echo "--- (h) Lane δ-C hard gate: owner-position task cite in an ordinary comment + terminal owner → High → non-zero exit ---"
 
     FIXTURES_H="$REPO_ROOT/crates/reify-audit/tests/fixtures/ptodo"
-    FIX_H="$(mktemp -d)"
-    git -C "$FIX_H" init -q
-    mkdir -p "$FIX_H/src" "$FIX_H/stdlib"
-    cp "$FIXTURES_H/scenario21_prose_promise.rs" "$FIX_H/src/"
-
     OWNER_H="owned by"
     CITE_ID_H_RI="8899"
+    FIX_H="$(_ptodo_hardgate_fixture "$(<"$FIXTURES_H/scenario21_prose_promise.rs")" \
+        4578 done "$CITE_ID_H_RI" done 7097 pending)"
+    mkdir -p "$FIX_H/stdlib"
     printf '// Growth of `Part` is %s #%s (hermetic fixture)\nstructure def Part { }\n' \
         "$OWNER_H" "$CITE_ID_H_RI" > "$FIX_H/stdlib/promise.ri"
-    git -C "$FIX_H" add -A
+    git -C "$FIX_H" add -- stdlib/promise.ri
 
     # Owner lines: scenario21's four (pinned by tests/ptodo.rs
     # committed_prose_promise_fixture_orphans_each_owner_line) + the .ri one.
@@ -1547,73 +1434,45 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
     H_RI_OWNER_LINES=1
     H_EXPECTED_HIGH=$(( H_FIXTURE_OWNER_LINES + H_RI_OWNER_LINES ))
 
-    FIX_H_STATUSES="$FIX_H/statuses.json"
-    _write_statuses "$FIX_H_STATUSES" 4578=done "${CITE_ID_H_RI}=done" 7097=pending
-
-    FIX_H_TASKS_FILE="$FIX_H/tasks.json"
-    printf '[]' > "$FIX_H_TASKS_FILE"
-
     # Snapshot FAIL before scenario (h) begins.  @@HARDGATE_H_PASSED@@ is emitted
     # ONLY when the counter is unchanged after all (h) asserts.
     _fail_before_h=$FAIL
 
+    # (h-guard) the fixture helper's refusals.  (h) reads its committed
+    # fixtures with $(<file); a moved or renamed fixture yields empty text,
+    # and an empty src/fixture.rs would let (h-benign) exit 0 whether or not
+    # the δ-C guards hold — a control that cannot fail.  So the helper must
+    # refuse empty text, and its pair validation is pinned beside it.
+    _ptodo_hardgate_fixture "" >/dev/null 2>&1 && _rc_h_empty_text=0 || _rc_h_empty_text=$?
+    assert "(h-guard) _ptodo_hardgate_fixture refuses empty fixture text with return 2, so a missing committed fixture cannot turn (h-benign) into a control that cannot fail" \
+        bash -c '[ "$1" -eq 2 ]' -- "$_rc_h_empty_text"
+    _ptodo_hardgate_fixture "x" 4578 >/dev/null 2>&1 && _rc_h_odd_pairs=0 || _rc_h_odd_pairs=$?
+    assert "(h-guard) _ptodo_hardgate_fixture refuses an odd <cite-id> <status> pair count with return 2" \
+        bash -c '[ "$1" -eq 2 ]' -- "$_rc_h_odd_pairs"
+    _ptodo_hardgate_fixture "x" abc done >/dev/null 2>&1 && _rc_h_bad_id=0 || _rc_h_bad_id=$?
+    assert "(h-guard) _ptodo_hardgate_fixture refuses a non-decimal cite-id with return 2" \
+        bash -c '[ "$1" -eq 2 ]' -- "$_rc_h_bad_id"
+
     # (h-orphan) terminal owners → one orphaned High per owner line.
-    set +e
-    run_audit \
-        --pattern PTODO \
-        --project-root "$FIX_H" \
-        --runs-db "$FIX2_RUNS" \
-        --tasks-file "$FIX_H_TASKS_FILE" \
-        --statuses-file "$FIX_H_STATUSES" \
-        --no-jcodemunch
-    _exit_h_orphan=$?
-    set -e
+    _ptodo_audit_fixture "$FIX_H" && _exit_h_orphan=0 || _exit_h_orphan=$?
 
     assert "(h-orphan) scenario21 + .ri owner lines, owners done → ${H_EXPECTED_HIGH} orphaned High → reify-audit exits ${H_EXPECTED_HIGH}" \
         bash -c '[ "$1" -eq "$2" ]' -- "$_exit_h_orphan" "$H_EXPECTED_HIGH"
 
     # (h-control) owners pending → every promise honest → exit 0.
-    _write_statuses "$FIX_H_STATUSES" 4578=pending "${CITE_ID_H_RI}=pending" 7097=pending
-
-    set +e
-    run_audit \
-        --pattern PTODO \
-        --project-root "$FIX_H" \
-        --runs-db "$FIX2_RUNS" \
-        --tasks-file "$FIX_H_TASKS_FILE" \
-        --statuses-file "$FIX_H_STATUSES" \
-        --no-jcodemunch
-    _exit_h_live=$?
-    set -e
+    _ptodo_set_task_status "$FIX_H" 4578 pending
+    _ptodo_set_task_status "$FIX_H" "$CITE_ID_H_RI" pending
+    _ptodo_audit_fixture "$FIX_H" && _exit_h_live=0 || _exit_h_live=$?
 
     assert "(h-control) owners pending → live owners → reify-audit exits 0" \
         bash -c '[ "$1" -eq 0 ]' -- "$_exit_h_live"
 
     # (h-benign) the committed all-negative fixture, every cite seeded TERMINAL,
     # so an over-firing lane flips the exit code: the control can fail.
-    FIX_H2="$(mktemp -d)"
-    git -C "$FIX_H2" init -q
-    mkdir -p "$FIX_H2/src"
-    cp "$FIXTURES_H/scenario22_prose_promise_negatives.rs" "$FIX_H2/src/"
-    git -C "$FIX_H2" add -A
-
-    FIX_H2_STATUSES="$FIX_H2/statuses.json"
-    _write_statuses "$FIX_H2_STATUSES" 10=done 3441=done 4168=done 4578=done \
-        5907=cancelled 5951=done 6082=done 6890=done 7778=done
-
-    FIX_H2_TASKS_FILE="$FIX_H2/tasks.json"
-    printf '[]' > "$FIX_H2_TASKS_FILE"
-
-    set +e
-    run_audit \
-        --pattern PTODO \
-        --project-root "$FIX_H2" \
-        --runs-db "$FIX2_RUNS" \
-        --tasks-file "$FIX_H2_TASKS_FILE" \
-        --statuses-file "$FIX_H2_STATUSES" \
-        --no-jcodemunch
-    _exit_h_benign=$?
-    set -e
+    FIX_H2="$(_ptodo_hardgate_fixture "$(<"$FIXTURES_H/scenario22_prose_promise_negatives.rs")" \
+        10 done 3441 done 4168 done 4578 done 5907 cancelled 5951 done 6082 done \
+        6890 done 7778 done)"
+    _ptodo_audit_fixture "$FIX_H2" && _exit_h_benign=0 || _exit_h_benign=$?
 
     assert "(h-benign) scenario22 provenance / guard lines, all cites seeded terminal → reify-audit exits 0" \
         bash -c '[ "$1" -eq 0 ]' -- "$_exit_h_benign"

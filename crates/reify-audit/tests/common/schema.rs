@@ -63,24 +63,15 @@ pub fn insert_task_completed_event_at(db_path: &Path, task_id: &str) {
 // A real `.taskmaster/tasks/tasks.db` that no detector may read
 // -----------------------------------------------------------------------
 
-/// The `tasks` table of a `.taskmaster/tasks/tasks.db`
-/// (`PRIMARY KEY(tag, id)`, `id INTEGER`, `status TEXT NOT NULL`, nullable
-/// `metadata`).
+/// The `tasks` table of a `.taskmaster/tasks/tasks.db`, read from the one
+/// tasks-table test schema, `tests/fixtures/tasks_db_schema.sql` (its columns
+/// and their rationale live there).
 ///
 /// No detector reads this file: task statuses come only through the task API.
 /// It exists so the no-direct-read regression tests can plant a real one under
 /// `--project-root`, holding rows a reader WOULD flag, and prove that nothing
 /// reads it.
-const TASKS_DB_SCHEMA: &str = r#"
-CREATE TABLE tasks (
-    tag TEXT NOT NULL DEFAULT 'master',
-    id INTEGER NOT NULL,
-    title TEXT,
-    status TEXT NOT NULL,
-    metadata TEXT,
-    PRIMARY KEY (tag, id)
-);
-"#;
+const TASKS_DB_SCHEMA: &str = include_str!("../fixtures/tasks_db_schema.sql");
 
 /// Plant an on-disk `tasks.db` at `path` (creating parent dirs) holding each
 /// `(tag, id, status, metadata)` row; `metadata` is raw JSON TEXT or NULL.
