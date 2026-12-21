@@ -1,8 +1,8 @@
 //! A panic in a function a kind supplies beside its body (`content`,
 //! `declares`, `steps`, `size`) never leaves the core through a host call:
 //! the core contains it as it contains a body's, and reports it naming the
-//! function and carrying the panic's message (contract 9, O17; task
-//! #12076). On a value a run has just produced the panic is a failure
+//! function and carrying the panic's message (contract 9, O17; Leo's
+//! ruling of 2026-12-15). On a value a run has just produced the panic is a failure
 //! outside the inputs (`OutsideFailure::FunctionPanicked`); on a result
 //! already stored it is a failure given at the path that needed the
 //! function in the snapshot's index only (`Failure::FunctionPanicked`), as

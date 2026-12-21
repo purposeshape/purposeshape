@@ -29,9 +29,12 @@ pub trait Kind: 'static {
     /// The content of a result where hashing it is cheap; `None`: not
     /// hashed by value (contract 5.2). It must cover everything a reader
     /// can see of the result (O7); the core tags it with the type. A panic
-    /// in it still breaks O17, and the core contains it: it is reported as
-    /// a failure outside the inputs naming this function (contract 9,
-    /// `OutsideFailure::FunctionPanicked`).
+    /// in it still breaks O17, and the core contains it, naming this
+    /// function (contract 9): on a value a run has just produced it is a
+    /// failure outside the inputs (`OutsideFailure::FunctionPanicked`; the
+    /// run ends and nothing is filed for it); on a result already stored it
+    /// is a failure given at the path that needed it in the snapshot's
+    /// index only (`Failure::FunctionPanicked`).
     fn content(_out: &Self::Out) -> Option<Hash128> {
         None
     }
@@ -56,6 +59,7 @@ pub trait Kind: 'static {
     /// on the heap and inside a resource such as a kernel, which the store
     /// charges once per allocation (contract 7.6). The core cannot measure
     /// what a kernel holds, so the kind estimates it; every kind says. A
-    /// panic in it is contained and reported as one in `content` is.
+    /// panic in it is contained and reported as one in `content` is; the
+    /// core calls it only on a value a run has just produced.
     fn size(out: &Self::Out) -> u64;
 }

@@ -2122,7 +2122,7 @@ impl Executor {
     /// sampled to check its claim of determinism that stands by one is
     /// re-run first (`Reruns::rerun`). Its kind's `content` and `size` meet
     /// `outcome` first, once (`finish::measured`); where either panics, the
-    /// run ends as a body that panics does (task #12076).
+    /// run ends as a body that panics does (contract 9; esc-12076-3).
     fn finish(&mut self, key: NodeKey, outcome: Outcome<Erased>, claim: Claim) {
         let Some(task) = self.tasks.get(&key) else {
             return;

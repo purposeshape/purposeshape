@@ -8,7 +8,7 @@ use crate::content::Content;
 use crate::dependence::Dependence;
 use crate::erased_kind::ErasedKind;
 use crate::event::{ClaimFailure, RequestId};
-use crate::failure::Panicked;
+use crate::failure::{Failure, Panicked};
 use crate::hash::Hash128;
 use crate::index::{Entry, Indexes, LastResult, NodeKey, Views};
 use crate::kinds::Kinds;
@@ -49,8 +49,8 @@ pub(crate) struct Measured {
 /// `outcome`, which a run of `kind` just produced, measured: its kind's
 /// `content`, then its `size`, each called once and neither for a failure
 /// or absent. The panic, where either panicked: the run then ends as a
-/// body that panics does, and nothing is filed for it (contract 9, task
-/// #12076).
+/// body that panics does, and nothing is filed for it (contract 9; Leo's
+/// ruling of 2026-12-20, esc-12076-3).
 pub(crate) fn measured(
     outcome: Outcome<Erased>,
     kind: &dyn ErasedKind,
@@ -96,7 +96,12 @@ pub(crate) fn measured(
 /// esc-10573-3). Whether the run asked for last time is recorded beside
 /// the result and on the answer too. Where the result is claimed deterministic and the
 /// dropped result differs from the one kept, the claim is shown false
-/// (`held_differs`). A result
+/// (`held_differs`). Where comparing the two meets a panic in the kind's
+/// `content` on the kept result, the answer is instead the failure that
+/// names the panic (`Failure::FunctionPanicked`), given in the snapshot's
+/// index only and answered from no key, while the store keeps the held
+/// result; no claim is shown false (contract 9; Leo's ruling of
+/// 2026-12-20, esc-12076-3). A result
 /// that depended on a substitution is filed like any other (contract 6):
 /// the supposed contents it read are in its key, so a lookup finds it
 /// wherever what it reads has those contents.
@@ -180,14 +185,13 @@ pub(crate) fn filed(
     } else {
         (Views::Opened(None), Answering::Unfiled(result))
     };
-    let claim_failure = match &answering {
-        Answering::At(_, kept)
-            if claim == Claim::Deterministic && held_differs(kept, content, kind, key) =>
-        {
-            Some(ClaimFailure::OtherContentThanHeld)
+    let held = match &answering {
+        Answering::At(_, kept) if claim == Claim::Deterministic => {
+            held_differs(kept, content, kind, key)
         }
-        Answering::At(..) | Answering::Unfiled(_) => None,
+        Answering::At(..) | Answering::Unfiled(_) => Ok(false),
     };
+    let claim_failure = matches!(held, Ok(true)).then_some(ClaimFailure::OtherContentThanHeld);
     let (answer, stored_at) = answering.into_parts();
     let entry = Entry {
         declaration: Some(declaration),
@@ -200,6 +204,18 @@ pub(crate) fn filed(
         asked_last_time: answer.asked_last_time,
         stored_at,
         ..Entry::settled(answer.outcome, answer.content, dependence)
+    };
+    let entry = match held {
+        Ok(_) => entry,
+        Err(panicked) => {
+            let failure = Failure::from(panicked);
+            Entry {
+                content: Content::of_failure(&failure),
+                outcome: Outcome::Failure(failure),
+                stored_at: None,
+                ..entry
+            }
+        }
     };
     Filed {
         entry,
@@ -270,17 +286,22 @@ pub(crate) struct Filed {
 /// from the result of content `own` a run of `kind` claimed deterministic
 /// there, by the content each has as a claim of determinism. The run's own
 /// content is that already; a kept result of the same content is the same.
-/// Where the kind's `content` panics on the kept result, they are not
-/// shown to differ: the claim is not shown false on a content the core
-/// could not compute (PROPOSED reading, task #12076).
-fn held_differs(kept: &StoredResult, own: Content, kind: &dyn ErasedKind, key: Hash128) -> bool {
+/// The panic, where the kind's `content` panics on the kept result: that
+/// is a panic beside the body on a result already stored, so `filed`
+/// gives the node the failure that names it in place of the held result,
+/// in the snapshot's index only, and shows no claim false (contract 9;
+/// Leo's ruling of 2026-12-20, esc-12076-3).
+fn held_differs(
+    kept: &StoredResult,
+    own: Content,
+    kind: &dyn ErasedKind,
+    key: Hash128,
+) -> Result<bool, Panicked> {
     if kept.content == own {
-        return false;
+        return Ok(false);
     }
-    match Content::leaf_of(&kept.outcome, kind) {
-        Ok(leaf) => Content::of_deterministic(&kept.outcome, leaf, key) != own,
-        Err(_) => false,
-    }
+    let leaf = Content::leaf_of(&kept.outcome, kind)?;
+    Ok(Content::of_deterministic(&kept.outcome, leaf, key) != own)
 }
 
 /// Who a final answer concerns: the live requests to tell, the paths that

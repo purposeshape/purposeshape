@@ -5,7 +5,6 @@
 
 use crate::content::Content;
 use crate::dependence::Dependence;
-use crate::failure::Failure;
 use crate::index::{Entry, Index, Indexes, NodeKey, StateId};
 use crate::input::InputKey;
 use crate::kinds::Kinds;
@@ -284,10 +283,8 @@ pub(crate) fn answered(
     records: &mut impl Records,
 ) {
     let about_paths = matches!(
-        entry.outcome,
-        Outcome::Failure(
-            Failure::TooDeep { .. } | Failure::TooManyChildren { .. } | Failure::Cycle
-        )
+        &entry.outcome,
+        Outcome::Failure(failure) if failure.is_given_in_index_only()
     );
     if let Some(recording) = of(key.state, indexes, records) {
         let index = indexes.of(key.state);

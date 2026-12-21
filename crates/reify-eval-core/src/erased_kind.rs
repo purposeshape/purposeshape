@@ -2,7 +2,7 @@
 //! is the one place the core calls the functions a kind supplies beside
 //! its body, and it contains their panics: each such call returns the
 //! panic, naming the function, in place of what the function gives
-//! (contract 9, task #12076).
+//! (contract 9; Leo's ruling of 2026-12-15 on O17).
 
 use std::any::{Any, type_name};
 use std::future::Future;

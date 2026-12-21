@@ -358,7 +358,7 @@ impl Rerun {
 
     /// What the re-run's end shows of its first run's claim. A re-run whose
     /// value its kind's `content` panics on ended outside the inputs, as
-    /// one whose body panics does (task #12076).
+    /// one whose body panics does (contract 5.6, 9; esc-12076-3).
     fn ended(&mut self, produced: Produced<Erased>, kind: &dyn ErasedKind) -> Judged {
         match produced.claimed() {
             Err(failure) => Judged::failed(ClaimFailure::EndedOutside(failure)),

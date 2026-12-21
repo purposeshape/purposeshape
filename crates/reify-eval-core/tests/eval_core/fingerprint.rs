@@ -525,7 +525,8 @@ impl Kind for ShowingBroken {
 /// A state showing a partial the fingerprint cannot hash, because its
 /// kind's `content` panics on it, is one the fingerprint does not
 /// describe: `state_fingerprint` answers none, and the panic does not leave
-/// the core (PROPOSED reading, #12076).
+/// the core (contract 9; a value not stored, which Leo's ruling of
+/// 2026-12-20, esc-12076-3, leaves as built).
 #[test]
 fn a_state_showing_a_partial_whose_content_panics_has_no_fingerprint() {
     SHOWN_CONTENT_PANICS.with(|panics| panics.set(0));

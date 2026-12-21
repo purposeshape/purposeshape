@@ -83,6 +83,21 @@ pub enum Failure {
 }
 
 impl Failure {
+    /// Whether this is a failure the core gives a path in a snapshot's
+    /// index only, never filing it in the store for that path: a fact about
+    /// the path in that snapshot, a cycle (7.7), a limit (7.6) or a panic
+    /// beside the body on a result already stored (contract 9). This is
+    /// the one home of that set.
+    pub(crate) fn is_given_in_index_only(&self) -> bool {
+        matches!(
+            self,
+            Failure::Cycle
+                | Failure::TooDeep { .. }
+                | Failure::TooManyChildren { .. }
+                | Failure::FunctionPanicked { .. }
+        )
+    }
+
     pub(crate) fn encode(&self, encoder: &mut Encoder) {
         match self {
             Failure::WrongType { expected, found } => {
