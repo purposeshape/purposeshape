@@ -144,8 +144,8 @@ fn loss_of(status: ExitStatus) -> WorkerLoss {
     match (status.signal(), status.code()) {
         (Some(signal), _) => WorkerLoss::Signalled { signal },
         (None, Some(code)) => WorkerLoss::Exited { code },
-        (None, None) => WorkerLoss::Garbled {
-            reason: format!("the worker ended with an unreadable status {status}"),
+        (None, None) => WorkerLoss::EndUnknown {
+            reason: format!("its status {status} carries neither a code nor a signal"),
         },
     }
 }
@@ -440,7 +440,7 @@ impl WorkerProcess {
             Lost::Garbled(reason) => WorkerLoss::Garbled { reason },
             Lost::EndOfStream => match status {
                 Ok(status) => loss_of(status),
-                Err(error) => WorkerLoss::Garbled {
+                Err(error) => WorkerLoss::EndUnknown {
                     reason: format!("the worker could not be reaped: {error}"),
                 },
             },
@@ -624,15 +624,10 @@ impl WorkerMeshService {
     fn start_worker(&self) -> Result<WorkerProcess, StartError> {
         let worker = WorkerProcess::spawn(&self.config.program)?;
         if worker.gmsh_version() != self.gmsh_version {
-            return Err(StartError::Handshake {
+            return Err(StartError::GmshVersionMismatch {
                 program: self.config.program.clone(),
-                loss: Box::new(WorkerLoss::Garbled {
-                    reason: format!(
-                        "it reports gmsh {}, and this service's first worker reported gmsh {}",
-                        worker.gmsh_version(),
-                        self.gmsh_version
-                    ),
-                }),
+                first: self.gmsh_version.clone(),
+                theirs: worker.gmsh_version().to_string(),
             });
         }
         Ok(worker)

@@ -845,6 +845,14 @@ mod tests {
             WorkerLoss::Garbled {
                 reason: "short frame".to_string(),
             },
+            WorkerLoss::EndUnknown {
+                reason: "could not be reaped".to_string(),
+            },
+            WorkerLoss::Unstarted(StartError::GmshVersionMismatch {
+                program: std::path::PathBuf::from("/opt/reify-mesh-worker"),
+                first: "4.15.2".to_string(),
+                theirs: "4.13.1".to_string(),
+            }),
         ];
         for why in losses {
             assert_eq!(

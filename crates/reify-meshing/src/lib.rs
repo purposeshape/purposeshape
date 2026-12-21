@@ -117,6 +117,9 @@ pub enum WorkerLoss {
     Unstarted(StartError),
     /// The worker's answer could not be read as a reply.
     Garbled { reason: String },
+    /// The worker ended, but how it ended could not be learned: it could not
+    /// be reaped, or its status carried neither a code nor a signal.
+    EndUnknown { reason: String },
 }
 
 impl fmt::Display for WorkerLoss {
@@ -133,6 +136,12 @@ impl fmt::Display for WorkerLoss {
             Self::Cancelled => f.write_str("the request was cancelled, which killed its worker"),
             Self::Unstarted(error) => write!(f, "no worker could be started: {error}"),
             Self::Garbled { reason } => write!(f, "the worker's reply was unreadable: {reason}"),
+            Self::EndUnknown { reason } => {
+                write!(
+                    f,
+                    "the worker ended, and how could not be learned: {reason}"
+                )
+            }
         }
     }
 }
@@ -153,6 +162,14 @@ pub enum StartError {
     ProtocolMismatch { ours: u32, theirs: u32 },
     /// The worker started but could not initialise gmsh.
     GmshUnavailable { reason: String },
+    /// `program` finished its handshake reporting gmsh `theirs`, and the
+    /// service's first worker reported gmsh `first` (PRD L7: the gmsh version
+    /// comes from the handshake, and one service answers under one version).
+    GmshVersionMismatch {
+        program: PathBuf,
+        first: String,
+        theirs: String,
+    },
 }
 
 impl fmt::Display for StartError {
@@ -188,6 +205,16 @@ impl fmt::Display for StartError {
             Self::GmshUnavailable { reason } => {
                 write!(f, "the mesh worker could not initialise gmsh: {reason}")
             }
+            Self::GmshVersionMismatch {
+                program,
+                first,
+                theirs,
+            } => write!(
+                f,
+                "the mesh worker {} reports gmsh {theirs}, and this service's first worker \
+                 reported gmsh {first}",
+                program.display()
+            ),
         }
     }
 }
@@ -283,6 +310,12 @@ mod tests {
             }),
             &[&"a frame of 9 bytes ended after 4"],
         );
+        assert_names(
+            &lost(WorkerLoss::EndUnknown {
+                reason: "waitpid: ECHILD".to_string(),
+            }),
+            &[&"waitpid: ECHILD"],
+        );
 
         let first = std::path::PathBuf::from("/opt/first/reify-mesh-worker");
         let second = std::path::PathBuf::from("/opt/second/reify-mesh-worker");
@@ -318,6 +351,14 @@ mod tests {
                 reason: "gmsh::initialize failed".to_string(),
             })),
             &[&"gmsh::initialize failed"],
+        );
+        assert_names(
+            &lost(WorkerLoss::Unstarted(StartError::GmshVersionMismatch {
+                program: second.clone(),
+                first: "4.15.2".to_string(),
+                theirs: "4.13.1".to_string(),
+            })),
+            &[&second.display(), &"4.15.2", &"4.13.1"],
         );
     }
 
