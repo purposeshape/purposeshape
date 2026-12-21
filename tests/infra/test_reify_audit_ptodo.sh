@@ -1400,6 +1400,8 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
     #         committed fixtures are .rs only (a committed .ri would join
     #         repo-wide .ri sweeps).
     #
+    #       (h-guard)   the fixture helper refuses empty text, an odd pair
+    #                   count and a non-decimal id     → return 2
     #       (h-orphan)  scenario21 + .ri, owners done → one High per owner line
     #       (h-control) owners' statuses to pending     → exit 0
     #       (h-benign)  scenario22, every cite terminal → exit 0
@@ -1430,6 +1432,21 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
     # Snapshot FAIL before scenario (h) begins.  @@HARDGATE_H_PASSED@@ is emitted
     # ONLY when the counter is unchanged after all (h) asserts.
     _fail_before_h=$FAIL
+
+    # (h-guard) the fixture helper's refusals.  (h) reads its committed
+    # fixtures with $(<file); a moved or renamed fixture yields empty text,
+    # and an empty src/fixture.rs would let (h-benign) exit 0 whether or not
+    # the δ-C guards hold — a control that cannot fail.  So the helper must
+    # refuse empty text, and its pair validation is pinned beside it.
+    _ptodo_hardgate_fixture "" >/dev/null 2>&1 && _rc_h_empty_text=0 || _rc_h_empty_text=$?
+    assert "(h-guard) _ptodo_hardgate_fixture refuses empty fixture text with return 2, so a missing committed fixture cannot turn (h-benign) into a control that cannot fail" \
+        bash -c '[ "$1" -eq 2 ]' -- "$_rc_h_empty_text"
+    _ptodo_hardgate_fixture "x" 4578 >/dev/null 2>&1 && _rc_h_odd_pairs=0 || _rc_h_odd_pairs=$?
+    assert "(h-guard) _ptodo_hardgate_fixture refuses an odd <cite-id> <status> pair count with return 2" \
+        bash -c '[ "$1" -eq 2 ]' -- "$_rc_h_odd_pairs"
+    _ptodo_hardgate_fixture "x" abc done >/dev/null 2>&1 && _rc_h_bad_id=0 || _rc_h_bad_id=$?
+    assert "(h-guard) _ptodo_hardgate_fixture refuses a non-decimal cite-id with return 2" \
+        bash -c '[ "$1" -eq 2 ]' -- "$_rc_h_bad_id"
 
     # (h-orphan) terminal owners → one orphaned High per owner line.
     _ptodo_audit_fixture "$FIX_H" && _exit_h_orphan=0 || _exit_h_orphan=$?
