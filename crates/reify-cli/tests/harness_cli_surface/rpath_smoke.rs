@@ -442,97 +442,103 @@ fn reify_binary_binds_every_symbol_eagerly_against_pinned_tbb() {
     );
 }
 
-/// (f) C++ RUNTIME BINDING (task 10113). Bare `ldd` must resolve `reify`'s
-/// libstdc++.so.6 and libgcc_s.so.1 outside the deps prefix, as it does for
-/// `reify-gui`: the deps prefix ships its own copies, and the installer bundles
-/// one copy for both binaries. The mechanism, also asserted, is OCCT's lib dir
-/// preceding the deps prefix in RUNPATH.
+/// The system multiarch dir: where noble's own copies of every system soname
+/// live (the canonical build is scoped to x86_64-unknown-linux-gnu).
+const SYSTEM_LIB_DIR: &str = "/usr/lib/x86_64-linux-gnu";
+
+/// Bound to the deps copy through the tbb pin by design (task #5192), so it is
+/// the one system-provided soname that must NOT bind the system copy.
+const TBB_PINNED_SONAME: &str = "libtbb.so.12";
+
+/// (f) SYSTEM SONAME BINDING (tasks 10113, 8269). For every direct `(NEEDED)`
+/// soname of `reify` that the system multiarch dir also provides, bare `ldd`
+/// must bind it outside the deps prefix (the dir where the NEEDED libgmsh.so*
+/// resolves). The deps prefix is a conda prefix that ships its own copies of
+/// system sonames (libstdc++, libgcc_s, the glib family); `reify-gui` binds the
+/// system copies, and the installer bundles one copy for both binaries, so
+/// `reify` must bind the system's too. libtbb.so.12 is exempt: the tbb pin binds
+/// it to the deps copy on purpose. The mechanism, also asserted: the RUNPATH
+/// entry that is the system multiarch dir precedes the deps prefix
+/// (`reify_build_utils::emit_system_lib_dir_for_bins`). Since #8269 OCCT's lib
+/// dir IS the deps prefix, so the two resolving in one dir is the normal state,
+/// not a reason to skip.
 #[test]
-fn reify_binary_binds_the_cxx_runtime_outside_the_deps_prefix() {
+fn reify_binary_binds_system_sonames_outside_the_deps_prefix() {
     let exe = &reify_exe();
     let Some(readelf) = readelf_d(exe) else {
         return;
     };
-    let (Some(tkernel), Some(gmsh)) = (
-        needed_starting_with(&readelf, "libTKernel.so"),
-        needed_starting_with(&readelf, "libgmsh.so"),
-    ) else {
-        eprintln!("{exe} lacks a NEEDED libTKernel.so* or libgmsh.so*; stub build — skipping");
+    let Some(gmsh) = needed_starting_with(&readelf, "libgmsh.so") else {
+        eprintln!("{exe} lacks a NEEDED libgmsh.so*; stub build — skipping");
         return;
     };
     let Some(ldd_out) = bare_ldd(exe) else {
         return;
     };
-    let required_dir = |soname: &str| {
-        ldd_resolved_dir(&ldd_out, soname)
-            .unwrap_or_else(|| panic!("bare ldd of {exe} does not resolve {soname}:\n{ldd_out}"))
-    };
-    let occt_dir = required_dir(tkernel);
-    let deps_dir = required_dir(gmsh);
-    if occt_dir == deps_dir {
-        eprintln!(
-            "{tkernel} and {gmsh} both resolve in {occt_dir:?}; no order or binding to check \
-             — skipping"
-        );
-        return;
-    }
-
+    let deps_dir = ldd_resolved_dir(&ldd_out, gmsh)
+        .unwrap_or_else(|| panic!("bare ldd of {exe} does not resolve {gmsh}:\n{ldd_out}"));
+    // usrmerge: ldd prints /lib/x86_64-linux-gnu, which canonicalizes to this.
+    let system_dir = std::fs::canonicalize(SYSTEM_LIB_DIR)
+        .unwrap_or_else(|e| panic!("canonicalize {SYSTEM_LIB_DIR}: {e}"));
     let runpath = runpath_entry(&readelf)
         .unwrap_or_else(|| panic!("no RUNPATH/RPATH entry in readelf -d {exe}:\n{readelf}"));
+
+    let mut checked = Vec::new();
+    let mut offenders = Vec::new();
+    for soname in needed_sonames(&readelf) {
+        if soname == TBB_PINNED_SONAME || !system_dir.join(soname).exists() {
+            continue;
+        }
+        let Some(dir) = ldd_resolved_dir(&ldd_out, soname) else {
+            // The program interpreter has no `<soname> =>` line in ldd output.
+            assert!(
+                soname.starts_with("ld-linux"),
+                "bare ldd of {exe} does not resolve {soname}, which readelf -d lists as \
+                 NEEDED:\n{ldd_out}"
+            );
+            continue;
+        };
+        checked.push(soname);
+        if dir == deps_dir {
+            offenders.push(format!(
+                "{soname}: binds {:?}, not the system copy {:?}",
+                deps_dir.join(soname),
+                system_dir.join(soname)
+            ));
+        }
+    }
+    assert!(
+        !checked.is_empty(),
+        "no direct NEEDED soname of {exe} has a copy in {system_dir:?}; the binding check \
+         has nothing to check, which is unexpected for a dynamically-linked binary.\n\n\
+         Full readelf -d output:\n{readelf}"
+    );
+    assert!(
+        offenders.is_empty(),
+        "bare ldd of {exe} binds system-provided sonames from the deps prefix {deps_dir:?} \
+         (where {gmsh} resolves):\n  {}\n\
+         The deps prefix is a conda prefix that ships its own copies of system sonames; \
+         reify-gui binds the system copies, and the installer bundles one copy for both \
+         binaries (#10113), so every system-provided soname must bind outside the deps \
+         prefix. {exe}'s RUNPATH is [{runpath}].\n\nFull ldd output:\n{ldd_out}",
+        offenders.join("\n  ")
+    );
+
     let dirs: Vec<std::path::PathBuf> = runpath
         .split(':')
         .map(|dir| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into()))
         .collect();
     let rank = |dir: &std::path::Path| dirs.iter().position(|d| d == dir);
-    let (occt_rank, deps_rank) = (rank(&occt_dir), rank(&deps_dir));
     // A dir missing from RUNPATH is searched after every RUNPATH entry.
-    let occt_searched_first = occt_rank.unwrap_or(dirs.len()) < deps_rank.unwrap_or(dirs.len());
-    let explain_runpath_order = || {
-        if occt_rank.is_none() && deps_rank.is_none() {
-            format!(
-                "Neither OCCT's lib dir {occt_dir:?} (where {tkernel} resolves) nor the deps \
-                 prefix {deps_dir:?} (where {gmsh} resolves) is in {exe}'s RUNPATH [{runpath}], \
-                 so both resolve through the loader's default search or the ld.so cache rather \
-                 than RUNPATH. crates/reify-cli/build.rs's emit_rpath_for_bins calls may have \
-                 regressed."
-            )
-        } else if occt_searched_first {
-            format!(
-                "{exe}'s RUNPATH [{runpath}] searches OCCT's lib dir {occt_dir:?} (where \
-                 {tkernel} resolves) before the deps prefix {deps_dir:?} (where {gmsh} \
-                 resolves), so the deps copy is reached through another route: a later RUNPATH \
-                 entry, or the ld.so cache."
-            )
-        } else {
-            format!(
-                "{exe}'s RUNPATH [{runpath}] searches the deps prefix {deps_dir:?} (where \
-                 {gmsh} resolves) before OCCT's lib dir {occt_dir:?} (where {tkernel} \
-                 resolves). An unscoped `cargo:rustc-link-arg` -rpath emitted earlier in \
-                 crates/reify-cli/build.rs reaches the bin ahead of the bin-scoped OCCT dir, so \
-                 any libstdc++/libgcc_s the deps prefix ships binds ahead of the system's."
-            )
-        }
-    };
-
-    for soname in ["libstdc++.so.6", "libgcc_s.so.1"] {
-        match ldd_resolved_dir(&ldd_out, soname) {
-            Some(dir) => assert!(
-                dir != deps_dir,
-                "bare ldd of {exe} binds {soname} from {dir:?}, the deps prefix (where {gmsh} \
-                 resolves). reify-gui binds the system's {soname}, and the installer bundles \
-                 one copy for both binaries, so reify must bind it outside the deps prefix \
-                 too. {}\n\nFull ldd output:\n{ldd_out}",
-                explain_runpath_order()
-            ),
-            None if needed_sonames(&readelf).any(|needed| needed == soname) => panic!(
-                "bare ldd of {exe} does not resolve {soname}, which readelf -d lists as \
-                 NEEDED:\n{ldd_out}"
-            ),
-            None => eprintln!("{exe} neither NEEDs nor loads {soname}; skipping its binding check"),
-        }
-    }
-
-    assert!(occt_searched_first, "{}", explain_runpath_order());
+    let (system_rank, deps_rank) = (rank(&system_dir), rank(&deps_dir));
+    assert!(
+        system_rank.unwrap_or(dirs.len()) < deps_rank.unwrap_or(dirs.len()),
+        "{exe}'s RUNPATH [{runpath}] must reach the system multiarch dir {system_dir:?} \
+         (rank {system_rank:?}) before the deps prefix {deps_dir:?} (rank {deps_rank:?}): \
+         RUNPATH is searched per directory, so the first dir holding a soname supplies it. \
+         crates/reify-cli/build.rs must call reify_build_utils::emit_system_lib_dir_for_bins \
+         after emit_tbb_pin_for_bins and before its emit_rpath_for_bins calls."
+    );
 }
 
 /// The `(NEEDED)` sonames in `readelf -d` output, in order.
