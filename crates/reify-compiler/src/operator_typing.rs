@@ -226,7 +226,8 @@ pub(crate) fn is_syntactic_zero_literal(expr: &reify_ast::Expr) -> bool {
 /// over one. `^` binds tighter than unary `-`, so `5mm ^ -2` parses as
 /// `5mm ^ (-2)` and its exponent arrives as `UnOp{"-", NumberLiteral{2}}`.
 ///
-/// Shared by `expr.rs::compile_binop`'s two `^` refinements: the concrete
+/// Shared by the two `^` refinements in the binary-operator arm of
+/// `expr.rs::compile_expr_guarded_with_expected_inner`: the concrete
 /// dimensioned-Scalar base and the `Scalar<Q>` base
 /// ([`scalar_param_pow_result`]).
 pub(crate) fn integer_literal_exponent(expr: &reify_ast::Expr) -> Option<i32> {
@@ -287,7 +288,10 @@ fn is_mul_div_scalar_like(ty: &Type) -> bool {
 /// (e.g. `Scalar<Length>`) must NOT widen against a dimensionless `Complex`
 /// (the runtime has no arm for it — `eval_add`/`eval_sub` in reify-expr only
 /// promote `Value::Real`/`Value::Int`, never `Value::Scalar`, against
-/// `Value::Complex`; see `is_dimensionless_complex`'s doc).
+/// `Value::Complex`; see `is_dimensionless_complex`'s doc). Also the
+/// dimension-preserving partner of `infer_mul_div_result`'s `ScalarParam`
+/// arms: `Scalar<Q>` times or divided by one of these, and one of these times
+/// `Scalar<Q>`, stays `Scalar<Q>`.
 fn is_dimensionless_numeric(ty: &Type) -> bool {
     matches!(ty, Type::Int)
         || matches!(ty, Type::Scalar { dimension } if dimension.is_dimensionless())
@@ -398,8 +402,12 @@ pub(crate) fn add_sub_dimensioned_complex_reject(left: &Type, right: &Type) -> b
 /// pairing is runtime-legal at every binding of a dimension parameter, but
 /// its result needs a compound dimension of that parameter (Q², Q·Length,
 /// Q⁻¹, Q·P, Q/P) that `Scalar<Q>` cannot express; the caller poisons and
-/// emits `DiagnosticCode::DimParamCompound`, even though `Type::ScalarParam`
-/// is otherwise a gradual operand.
+/// emits `DiagnosticCode::DimParamCompound`. That refusal is never
+/// gradual-skipped, although `Type::ScalarParam` is a gradual operand
+/// ([`is_gradual_operand`]): the skip defers what a binding of Q could still
+/// make legal, and a compound result is compound at every binding. `^` on a
+/// `Scalar<Q>` base follows the same rule through [`scalar_param_pow_result`].
+/// This doc and spec §3.9.1 are the rule's home.
 ///
 /// Pinned row-for-row against the frozen runtime characterization suite:
 /// `crates/reify-expr/tests/mul_div_runtime_truth_table.rs` (β1, task 5052).

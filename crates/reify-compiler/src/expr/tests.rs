@@ -1726,8 +1726,9 @@ structure S {
 }
 
 /// `Scalar<Q> * Scalar<Q>` inside a dimension-kinded generic fn body —
-/// `Type::ScalarParam("Q")` on both sides — goes through the real
-/// `compile_binop` Mul/Div guard: it is runtime-legal, so it never emits
+/// `Type::ScalarParam("Q")` on both sides — goes through the real Mul/Div
+/// operand-kind guard in `compile_expr_guarded_with_expected_inner`'s
+/// binary-operator arm: it is runtime-legal, so it never emits
 /// `ArithOperandKind`, but its Q² result is not expressible as `Scalar<Q>`,
 /// so the guard emits `DimParamCompound` and poisons the result.
 #[test]

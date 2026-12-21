@@ -1968,14 +1968,15 @@ pub enum DiagnosticCode {
     /// dimension of a dimension parameter (Q², Q·Length, Q⁻¹, Q·P, Q/P), which
     /// `Scalar<Q>` cannot express.
     ///
-    /// Origin: `crates/reify-compiler/src/expr.rs`, the `compile_binop`
-    /// `BinOp::Mul`/`BinOp::Div` guard, via
-    /// `operator_typing::infer_mul_div_result` returning
+    /// Origin: `crates/reify-compiler/src/expr.rs`,
+    /// `compile_expr_guarded_with_expected_inner`'s binary-operator arm. The
+    /// Mul/Div operand-kind guard emits it when
+    /// `operator_typing::infer_mul_div_result` returns
     /// `MulDivRefusal::CompoundDimensionParam`. Examples, over
     /// `x : Scalar<Q>`: `x * x`, `x * 2mm`, `1 / x`, and `x / y` with
-    /// `y : Scalar<P>`. Second origin: the same file's `BinOp::Pow`
-    /// refinement, for a `Scalar<Q>` base whose exponent is anything but the
-    /// integer literal 0 or 1 (`x ^ 2`, `x ^ -1`, `x ^ 0.5`, `x ^ k`), via
+    /// `y : Scalar<P>`. The same arm's `BinOp::Pow` refinement emits it for a
+    /// `Scalar<Q>` base whose exponent is anything but the integer literal 0
+    /// or 1 (`x ^ 2`, `x ^ -1`, `x ^ 0.5`, `x ^ k`), via
     /// `operator_typing::scalar_param_pow_result` returning `None`.
     ///
     /// Canonical message forms. For `*`/`/`, naming the operator and both
@@ -1992,20 +1993,12 @@ pub enum DiagnosticCode {
     /// Severity: Error. The result type is poisoned to `Type::Error`
     /// (anti-cascade), so a chain such as `x * x * x` reports once.
     ///
-    /// Emitted although `Type::ScalarParam` is in the Mul/Div guard's
-    /// gradualism skip-set (`operator_typing::is_gradual_operand`): the
-    /// skip defers pairings that may be legal once Q binds, while this one
-    /// is decidable now, because its result is a compound dimension at
-    /// every binding of Q.
+    /// Not gradual-skipped: the rule is `operator_typing::infer_mul_div_result`'s.
     ///
     /// Distinct from [`ArithOperandKind`], which means the runtime has no arm
     /// for the operand kinds (every pairing here is runtime-legal; only the
     /// static type cannot express its result), and from [`DimParamKind`], a
     /// kind misuse in a signature.
-    ///
-    /// Minted (introduced by #7837) rather than reusing [`ArithOperandKind`]:
-    /// reusing it would state a false invariant (no runtime arm) about a
-    /// pairing the runtime evaluates.
     ///
     /// The PRD-prose mnemonic for this code is `E_DIM_PARAM_COMPOUND`
     /// (severity convention: `W_*` → Warning, `E_*` → Error).

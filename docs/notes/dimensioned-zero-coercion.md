@@ -31,10 +31,11 @@ dimensionless, and rewrites it according to the sibling's compiled type:
   twin;
 - any other type → the zero is left unchanged.
 
-The `TypeParam` arm is task #10398's fix, option (a): a compile-time rewrite. The value layer is
-untouched because type-hygiene PRD §3 decision 4 bounds the polymorphic zero to a compile-time
-rewrite, so `eval_cmp` / `eval_eq` and `dimensions_incomparable` (the single comparability rule
-since task 10027) are unchanged. Its consequences:
+The run-time-sibling arm is task #10398's fix, option (a): a compile-time rewrite, widened from
+`TypeParam` to `ScalarParam` by task #7837. The value layer is untouched because type-hygiene PRD
+§3 decision 4 bounds the polymorphic zero to a compile-time rewrite, so `eval_cmp` / `eval_eq` and
+`dimensions_incomparable` (the single comparability rule since task 10027) are unchanged. Its
+consequences:
 
 - the sibling subtree is evaluated twice (evaluation is pure);
 - a non-numeric `TypeParam` sibling compared with `0` still has no verdict, and its refusal names
@@ -51,7 +52,7 @@ symbols behind them:
 - in a comparison the operand-kind guard is `emit_comparison_operand_diagnostics`;
 - in additive position the only Add/Sub operand-kind guards in `compile_binop` are
   `direction_operators::add_sub_direction_reject` and
-  `type_compat::add_sub_dimensioned_complex_reject`; past them, `infer_binop_type`'s Add/Sub arm
+  `operator_typing::add_sub_dimensioned_complex_reject`; past them, `infer_binop_type`'s Add/Sub arm
   types the result as the left operand, except that a dimensionless `Complex` beside a bare
   number widens the result to that `Complex`;
 - at run time `eval_add`/`eval_sub` have no aggregate-vs-Int arm (no Vector, Point, Tensor or

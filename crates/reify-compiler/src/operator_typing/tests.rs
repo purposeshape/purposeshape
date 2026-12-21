@@ -1402,7 +1402,7 @@ fn mul_div_result_or_placeholder_compound_dimension_param_is_error() {
 /// `Literal(Value::Undef, Type::Error)`) must propagate `Type::Error`
 /// itself, NOT collapse to the `Type::Int` placeholder — same
 /// gradualism-leak class as the `TypeParam` pins below and the
-/// `Projection`/`ScalarParam` pins above. `infer_binop_type`'s own
+/// `Projection` pins above. `infer_binop_type`'s own
 /// pre-match `is_error()` early-return (in `operator_typing.rs`) already
 /// handles this case when callers go through `infer_binop_type` — but
 /// `expr.rs::compile_binop` calls `infer_mul_div_result` and

@@ -1568,41 +1568,40 @@ fn compile_expr_guarded_with_expected_inner(
                     // `E_DIMENSION_EXPONENT_OVERFLOW`; no operand of that pairing is a
                     // gradualism skip, since only concrete dimensions can overflow.
                     //
-                    // A pairing whose result needs a compound dimension of a dimension
-                    // parameter (`Err(CompoundDimensionParam)`, e.g. `x * x` over
-                    // `x : Scalar<Q>`) is poisoned with `E_DIM_PARAM_COMPOUND`. It is NOT
-                    // gradual-skipped although `ScalarParam` is a gradual operand: the
-                    // skip defers what Q's binding could still make legal, and this
-                    // result is compound at every binding.
-                    if let Some(Err(MulDivRefusal::OperandKinds)) = &mul_div_inferred
-                        && !is_gradual_operand(&compiled_left.result_type)
-                        && !is_gradual_operand(&compiled_right.result_type)
-                    {
-                        result_type = poison_arith_operand_kind(
-                            diagnostics,
-                            op,
-                            &compiled_left.result_type,
-                            &compiled_right.result_type,
-                            expr.span,
-                        );
-                    } else if let Some(Err(MulDivRefusal::DimensionOverflow)) = &mul_div_inferred {
-                        result_type = poison_dimension_overflow(
-                            diagnostics,
-                            op,
-                            &compiled_left.result_type,
-                            &compiled_right.result_type,
-                            expr.span,
-                        );
-                    } else if let Some(Err(MulDivRefusal::CompoundDimensionParam)) =
-                        &mul_div_inferred
-                    {
-                        result_type = poison_dim_param_compound(
-                            diagnostics,
-                            op,
-                            &compiled_left.result_type,
-                            &compiled_right.result_type,
-                            expr.span,
-                        );
+                    // Compound refusal: see `infer_mul_div_result`; not gradual-skipped.
+                    let (left_ty, right_ty) =
+                        (&compiled_left.result_type, &compiled_right.result_type);
+                    match &mul_div_inferred {
+                        Some(Err(MulDivRefusal::OperandKinds))
+                            if !is_gradual_operand(left_ty) && !is_gradual_operand(right_ty) =>
+                        {
+                            result_type = poison_arith_operand_kind(
+                                diagnostics,
+                                op,
+                                left_ty,
+                                right_ty,
+                                expr.span,
+                            );
+                        }
+                        Some(Err(MulDivRefusal::DimensionOverflow)) => {
+                            result_type = poison_dimension_overflow(
+                                diagnostics,
+                                op,
+                                left_ty,
+                                right_ty,
+                                expr.span,
+                            );
+                        }
+                        Some(Err(MulDivRefusal::CompoundDimensionParam)) => {
+                            result_type = poison_dim_param_compound(
+                                diagnostics,
+                                op,
+                                left_ty,
+                                right_ty,
+                                expr.span,
+                            );
+                        }
+                        Some(Err(MulDivRefusal::OperandKinds) | Ok(_)) | None => {}
                     }
 
                     CompiledExpr::binop(bin_op, compiled_left, compiled_right, result_type)
