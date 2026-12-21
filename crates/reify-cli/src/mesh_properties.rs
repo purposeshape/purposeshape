@@ -17,8 +17,12 @@ pub(crate) struct Bounds {
 pub(crate) struct MeshProperties {
     /// The box around every vertex; `None` for a mesh with no vertex.
     pub(crate) bbox: Option<Bounds>,
-    /// The enclosed volume (m^3); `None` when the triangles enclose none
-    /// (an empty or flat mesh) or the sum is not finite.
+    /// The enclosed volume (m^3). Measured only for a mesh that satisfies the
+    /// mesh contract ([`Mesh::check_mesh_contract`]: closed and consistently
+    /// wound on its position weld), since only then does the sum not depend
+    /// on the reference point. `None` for an empty, flat, open or
+    /// inward-flipped mesh, one breaking another contract obligation, or a
+    /// sum that is zero or not finite, rather than a made-up value.
     pub(crate) volume: Option<f64>,
     /// The centre of the enclosed volume (m); `None` exactly when `volume` is.
     pub(crate) centroid: Option<[f64; 3]>,
@@ -29,8 +33,11 @@ impl MeshProperties {
     /// point span a signed tetrahedron, and the signed volumes and their
     /// volume-weighted centres sum, in f64, to the solid's. The reference point
     /// is the bbox minimum, which keeps the terms small for a body far from the
-    /// origin. A triangle with an out-of-range index is skipped (the mesh
-    /// contract already forbids one).
+    /// origin. That sum is independent of the reference point only for a
+    /// closed, consistently wound surface, so volume and centroid are measured
+    /// only when `mesh` satisfies the mesh contract
+    /// ([`Mesh::check_mesh_contract`], INV-GEO-1's one definition of Closed
+    /// and ConsistentWinding); any other mesh keeps its bbox and gets `None`.
     pub(crate) fn of(mesh: &Mesh) -> Self {
         let Some(bbox) = bounds(&mesh.vertices) else {
             return Self {
@@ -39,6 +46,13 @@ impl MeshProperties {
                 centroid: None,
             };
         };
+        if mesh.check_mesh_contract(0.0).is_err() {
+            return Self {
+                bbox: Some(bbox),
+                volume: None,
+                centroid: None,
+            };
+        }
         let origin = bbox.min;
         let vertex = |i: u32| -> Option<[f64; 3]> {
             let at = 3 * usize::try_from(i).ok()?;
