@@ -517,20 +517,11 @@ pub(super) enum SolveRegime {
 /// its probe under [`SolveRegime::FeasibilityWitness`].
 ///
 /// Both the main solve and the uniqueness re-solve run at the same tight
-/// tolerance (`NM_SD_TOLERANCE = 1e-30`). This is correct after task #4710's
-/// eval-layer fix: connector-internal autos are no longer injected as
-/// unconstrained strict autos into the parent resolution problem, so the tight
-/// uniqueness tolerance correctly flags any genuinely unconstrained strict auto
-/// as `ConstraintNonUnique` rather than masking it.
-///
-/// **History (task #4700 → #4710):** task #4700 introduced a separate
-/// tolerance-taking core entry point and `UNIQUENESS_SD_TOLERANCE = 1e-15`
-/// to work around spurious `ConstraintNonUnique` on `AllFourSites.__connector_0.gain`
-/// (esc-4700-34). Task #4710 fixes that at the eval layer
-/// (`engine_eval::connector_pin_if_determined`) so the solver-side heuristic
-/// is no longer needed; that revert restored the single-tolerance regime. No
-/// caller varied the tolerance after it, so the tolerance parameter is gone
-/// too.
+/// tolerance (`NM_SD_TOLERANCE = 1e-30`). Connector-internal autos are pinned
+/// at the eval layer (reify-eval `engine_eval::connector_pin_if_determined`),
+/// so none reaches the parent resolution problem as an unconstrained strict
+/// auto. The tight tolerance therefore flags any genuinely unconstrained
+/// strict auto as `ConstraintNonUnique` rather than masking it.
 pub(super) fn solve_core(
     problem: &ResolutionProblem,
     table: &DomainTable,

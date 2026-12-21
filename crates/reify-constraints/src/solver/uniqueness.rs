@@ -564,13 +564,8 @@ fn verify_uniqueness(
         "verifying uniqueness via perturbation"
     );
 
-    // Re-solve from the perturbed starting point at the tight NM_SD_TOLERANCE.
-    // The task #4700 decoupling (UNIQUENESS_SD_TOLERANCE = 1e-15) has been
-    // reverted by task #4710: connector-internal autos are now pinned at the
-    // eval layer (engine_eval::connector_pin_if_determined) and excluded from
-    // the parent solver problem, so no unconstrained strict autos reach the
-    // solver from that path.  The tight tolerance correctly flags any genuinely
-    // unconstrained strict auto as ConstraintNonUnique (esc-4700-34 root-fixed).
+    // Re-solve from the perturbed starting point at the tight NM_SD_TOLERANCE;
+    // `solve_core`'s doc states the one-tolerance contract.
     match solve_core(
         problem,
         table,
