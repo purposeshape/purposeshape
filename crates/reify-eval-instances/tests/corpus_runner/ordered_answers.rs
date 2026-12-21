@@ -12,7 +12,7 @@ use reify_ir::Value;
 
 use crate::debug_mode::assert_quiet;
 use crate::scenario_builders::{compiled, in_entry, path};
-use crate::solving::{host_and_kinds, load};
+use crate::solving::{load, solve_host};
 
 /// What a fresh host, loaded with `source` and `member_kinds` at `root`,
 /// answers at each of `paths`, asked in that order: with no solve, or,
@@ -40,7 +40,7 @@ pub fn answers(
 fn host_for(solving: Option<&ReferenceCandidates>) -> Host {
     match solving {
         None => Host::debugging(),
-        Some(_) => host_and_kinds().0,
+        Some(_) => solve_host(),
     }
 }
 

@@ -25,6 +25,7 @@ use std::hash::{Hash, Hasher};
 
 use reify_core::{DimensionVector, InstancePath};
 use reify_eval_core::{Hash128, Input, InputKey, Step};
+use reify_eval_instances::SnapshotInputs;
 use reify_eval_instances::planning_layout::unknown_step;
 use reify_ir::Value;
 
@@ -132,6 +133,14 @@ impl ReferenceCandidates {
     /// The snapshot input the candidates are loaded as.
     pub fn input(&self) -> (InputKey, Input) {
         (input_key(), Input::of(self.clone(), self.content()))
+    }
+
+    /// The snapshot inputs a host loads a program with so that the
+    /// reference tries these candidates: [`Self::input`], and nothing else.
+    // G-allow: the one recipe for loading candidates on a host; the corpus runner and the same-meaning check load through it
+    pub fn snapshot_inputs(&self) -> SnapshotInputs {
+        let (key, input) = self.input();
+        SnapshotInputs::new().with(key, input)
     }
 
     fn content(&self) -> Hash128 {

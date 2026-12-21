@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use reify_core::{DefinitionName, DimensionVector, InstancePath, PathName, Severity};
-use reify_eval_instances::{Host, Loaded, MemberKinds, Registration, Settings, SnapshotInputs};
+use reify_eval_instances::{Host, Loaded, MemberKinds, Registration, Settings};
 use reify_eval_solve::ReferenceCandidates;
 use reify_eval_source::{DefinitionList, compile_entry, default_roots};
 use reify_ir::Value;
@@ -81,16 +81,13 @@ impl Compiled {
         let settings = Settings::default();
         let loaded = match &self.candidates {
             None => host.load(&self.definitions, &kinds, &self.roots, &settings),
-            Some(candidates) => {
-                let (key, input) = candidates.input();
-                host.load_with_inputs(
-                    &self.definitions,
-                    &kinds,
-                    &self.roots,
-                    &settings,
-                    &SnapshotInputs::new().with(key, input),
-                )
-            }
+            Some(candidates) => host.load_with_inputs(
+                &self.definitions,
+                &kinds,
+                &self.roots,
+                &settings,
+                &candidates.snapshot_inputs(),
+            ),
         };
         (host, loaded)
     }

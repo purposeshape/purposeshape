@@ -16,7 +16,7 @@
 //! problem.
 
 use reify_core::DefinitionName;
-use reify_eval_instances::{Host, Loaded, MemberKinds, Registration, Settings, SnapshotInputs};
+use reify_eval_instances::{Host, Loaded, MemberKinds, Registration, Settings};
 use reify_eval_solve::ReferenceCandidates;
 use reify_eval_source::DefinitionList;
 use reify_ir::Value;
@@ -30,13 +30,21 @@ use crate::value_match::in_si;
 pub const SOLVE_KIND: &str = reify_eval_solve::kind_ids::SOLVE.0;
 
 /// A fresh host whose core evaluates the solve crate's kinds, in the
-/// core's debug mode, and the table of member kinds this crate builds with
-/// the solve crate's solve at `solves`.
+/// core's debug mode. Every host the runner builds for a solve is this one.
+pub fn solve_host() -> Host {
+    Host::debugging_with(reify_eval_solve::kinds(Registration::new()))
+}
+
+/// The table of member kinds this crate builds, with the solve crate's
+/// solve at `solves`. Every table the runner builds for a solve is this one.
+pub fn solve_kinds() -> MemberKinds {
+    reify_eval_solve::with_solves(MemberKinds::built())
+}
+
+/// A fresh [`solve_host`] and the [`solve_kinds`] table, as a corpus flow
+/// loads every entry.
 pub fn host_and_kinds() -> (Host, MemberKinds) {
-    (
-        Host::debugging_with(reify_eval_solve::kinds(Registration::new())),
-        reify_eval_solve::with_solves(MemberKinds::built()),
-    )
+    (solve_host(), solve_kinds())
 }
 
 /// The program of `definitions` loaded on `host`, with `candidates` for
@@ -51,16 +59,13 @@ pub fn load(
 ) -> Loaded {
     match candidates {
         None => host.load(definitions, member_kinds, roots, settings),
-        Some(candidates) => {
-            let (key, input) = candidates.input();
-            host.load_with_inputs(
-                definitions,
-                member_kinds,
-                roots,
-                settings,
-                &SnapshotInputs::new().with(key, input),
-            )
-        }
+        Some(candidates) => host.load_with_inputs(
+            definitions,
+            member_kinds,
+            roots,
+            settings,
+            &candidates.snapshot_inputs(),
+        ),
     }
 }
 

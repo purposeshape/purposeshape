@@ -11,7 +11,7 @@ use reify_eval_instances::{
 
 use crate::ordered_answers::{answers, assert_in_both_orders, candidates, mm, summary_totals};
 use crate::scenario_builders::{compiled_with_errors, failed};
-use crate::solving::host_and_kinds;
+use crate::solving::solve_kinds;
 
 const BEAM: &str = "structure def Beam { param len : Length = 1mm }\n";
 
@@ -68,7 +68,7 @@ fn at_auto_is_an_unknown_at_auto_name_at_listed_in_problem() {
          auto\n}}\n"
     );
     let solving = candidates(&[("Asm/auto[b/at]", &[mm(3.0)])]);
-    let kinds = host_and_kinds().1;
+    let kinds = solve_kinds();
 
     let answered = answers(&source, "Asm", &kinds, Some(&solving), &["Asm/problem"]);
     let HostAnswer::Problem(problem) = &answered[0] else {

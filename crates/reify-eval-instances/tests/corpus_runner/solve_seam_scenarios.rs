@@ -8,12 +8,12 @@
 //! what reads the unknown is blocked.
 
 use reify_eval_instances::{
-    AnswerFailure, Host, HostAnswer, InstanceFailure, MemberKinds, Registration, SolveFailure,
-    Unbuilt, UnbuiltSolve,
+    AnswerFailure, HostAnswer, InstanceFailure, MemberKinds, SolveFailure, Unbuilt, UnbuiltSolve,
 };
 
 use crate::ordered_answers::{assert_in_both_orders, assert_in_both_orders_on};
 use crate::planning_scenarios::planning;
+use crate::solving::{solve_host, solve_kinds};
 
 /// One unknown, and a constraint that reads it.
 const ASM: &str = "structure def Asm { let x : Length = auto   constraint x == 20mm }\n";
@@ -30,11 +30,6 @@ fn not_built_yet() -> HostAnswer {
     HostAnswer::Failed(AnswerFailure::Solve(SolveFailure::NotBuiltYet {
         kind: UnbuiltSolve::RealSearch,
     }))
-}
-
-/// A host built with the solve crate's kinds.
-fn solve_crate_host() -> Host {
-    Host::debugging_with(reify_eval_solve::kinds(Registration::new()))
 }
 
 #[test]
@@ -66,9 +61,9 @@ fn scenario_i1() {
 /// itself.
 #[test]
 fn an_unlisted_real_unknown_answers_not_built_yet_naming_the_real_search() {
-    let kinds = reify_eval_solve::with_solves(MemberKinds::built());
+    let kinds = solve_kinds();
     assert_in_both_orders_on(
-        solve_crate_host,
+        solve_host,
         ASM,
         "Asm",
         &kinds,
@@ -80,7 +75,7 @@ fn an_unlisted_real_unknown_answers_not_built_yet_naming_the_real_search() {
         ],
     );
     assert_in_both_orders_on(
-        solve_crate_host,
+        solve_host,
         ASM_WITH_SUB,
         "Asm",
         &kinds,
