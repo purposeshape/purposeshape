@@ -2,15 +2,17 @@
 //!
 //! A use site is a `sub x = Target<A>()` instantiation or a parameterized trait
 //! bound (`structure def S : Container<A>`). These tests drive the public seam:
-//! compile a source string, then read the lowered `SubComponentDecl.type_args`
-//! and the module diagnostics.
+//! compile a source string through
+//! `reify_test_support::check_faithful::check_source_as` (`reify check`'s front
+//! end, stdlib visible), then read the lowered `SubComponentDecl.type_args` and
+//! the entry module's diagnostics.
 //!
 //! The fixtures name their trait `Sturdy` rather than `Rigid`, because the
 //! stdlib declares a `trait Rigid` of its own.
 
 use reify_compiler::{CompiledModule, SubComponentDecl, find_template};
 use reify_core::{DimensionVector, Severity, Type, diagnostics::DiagnosticCode};
-use reify_test_support::{bootstrap_compile_source, bootstrap_compile_source_with_stdlib};
+use reify_test_support::check_faithful::{FaithfulCheck, check_source_as};
 
 /// Messages of every Error diagnostic in `module`.
 fn error_messages(module: &CompiledModule) -> Vec<&str> {
@@ -40,9 +42,10 @@ fn sub_applied_argument_bound_checked_by_its_head() {
             sub ok = Box<Wrap<Widget>>()
         }
     "#;
-    let module = bootstrap_compile_source(source);
+    let check = check_source_as("use_site_type_arg_resolution", source);
+    let module = check.entry();
 
-    let bound_errors: Vec<&str> = error_messages(&module)
+    let bound_errors: Vec<&str> = error_messages(module)
         .into_iter()
         .filter(|m| m.contains("does not satisfy bound"))
         .collect();
@@ -66,8 +69,11 @@ fn sub_applied_argument_bound_checked_by_its_head() {
 // `Box<T: Sturdy>` and `Container<T: Sturdy>` carry a trait bound, and
 // `Beam<Q: Dimension>` a kind bound. `Stiff` is a user alias of a dimension and
 // `B2` a user alias of a structure. Every test appends its own use sites.
+// `reify check` sees a stdlib name only through an import, so the fixture
+// imports `std.units`, home of the parametric alias `Rate`.
 fn fixture() -> &'static str {
     r#"
+        import std.units
         trait Sturdy {}
         trait Container<T: Sturdy> { param count : Int }
         structure def Bolt : Sturdy { param d : Real = 1.0 }
@@ -83,9 +89,13 @@ fn fixture() -> &'static str {
     "#
 }
 
-/// Compile the shared fixture plus `use_sites`, with the stdlib visible.
-fn compile_with_fixture(use_sites: &str) -> CompiledModule {
-    bootstrap_compile_source_with_stdlib(&format!("{}\n{}", fixture(), use_sites))
+/// Check the shared fixture plus `use_sites`, as `reify check` does (the
+/// stdlib is visible).
+fn compile_with_fixture(use_sites: &str) -> FaithfulCheck {
+    check_source_as(
+        "use_site_type_arg_resolution",
+        &format!("{}\n{}", fixture(), use_sites),
+    )
 }
 
 /// The sub-component named `sub` inside the compiled `owner` template.
@@ -117,31 +127,32 @@ fn scalar(dimension: DimensionVector) -> Type {
 /// VELOCITY's exponents (dimension arithmetic is integer-exponent).
 #[test]
 fn sub_type_args_resolve_user_and_parametric_aliases_to_dimensions() {
-    let module = compile_with_fixture(
+    let check = compile_with_fixture(
         "structure def Root {
             sub b = Beam<Stiff>()
             sub c = Beam<Rate<Length>>()
             sub d = Beam<Length>()
         }",
     );
+    let module = check.entry();
 
     assert_eq!(
-        error_messages(&module),
+        error_messages(module),
         Vec::<&str>::new(),
         "dimension-alias type args must compile cleanly"
     );
     assert_eq!(
-        sub_component(&module, "Root", "b").type_args,
+        sub_component(module, "Root", "b").type_args,
         [scalar(DimensionVector::FORCE.div(&DimensionVector::LENGTH))],
         "Beam<Stiff> must lower `Stiff = Force / Length` to its dimension"
     );
     assert_eq!(
-        sub_component(&module, "Root", "c").type_args,
+        sub_component(module, "Root", "c").type_args,
         [scalar(DimensionVector::VELOCITY)],
         "Beam<Rate<Length>> must lower the parametric alias to Length / Time"
     );
     assert_eq!(
-        sub_component(&module, "Root", "d").type_args,
+        sub_component(module, "Root", "d").type_args,
         [scalar(DimensionVector::LENGTH)],
         "Beam<Length> must lower to the Length dimension"
     );
@@ -151,14 +162,15 @@ fn sub_type_args_resolve_user_and_parametric_aliases_to_dimensions() {
 /// satisfies the bound the structure declares.
 #[test]
 fn sub_type_arg_alias_of_structure_resolves_to_the_structure() {
-    let module = compile_with_fixture("structure def Root { sub p = Box<B2>() }");
+    let check = compile_with_fixture("structure def Root { sub p = Box<B2>() }");
+    let module = check.entry();
 
     assert_eq!(
-        sub_component(&module, "Root", "p").type_args,
+        sub_component(module, "Root", "p").type_args,
         [Type::StructureRef("Bolt".to_string())],
         "Box<B2> must lower the alias `B2 = Bolt` to Bolt"
     );
-    let bound_errors: Vec<&str> = error_messages(&module)
+    let bound_errors: Vec<&str> = error_messages(module)
         .into_iter()
         .filter(|m| m.contains("does not satisfy bound"))
         .collect();
@@ -173,25 +185,26 @@ fn sub_type_arg_alias_of_structure_resolves_to_the_structure() {
 /// and an applied structure lower in full, not to their head name.
 #[test]
 fn sub_type_arg_keeps_nested_arguments() {
-    let module = compile_with_fixture(
+    let check = compile_with_fixture(
         "structure def Root {
             sub h = Holder<List<Length>>()
             sub w = Box<Wrap<Widget>>()
         }",
     );
+    let module = check.entry();
 
     assert_eq!(
-        error_messages(&module),
+        error_messages(module),
         Vec::<&str>::new(),
         "nested type args must compile cleanly"
     );
     assert_eq!(
-        sub_component(&module, "Root", "h").type_args,
+        sub_component(module, "Root", "h").type_args,
         [Type::List(Box::new(scalar(DimensionVector::LENGTH)))],
         "Holder<List<Length>> must keep List's element type"
     );
     assert_eq!(
-        sub_component(&module, "Root", "w").type_args,
+        sub_component(module, "Root", "w").type_args,
         [Type::Applied {
             name: "Wrap".to_string(),
             args: vec![Type::StructureRef("Widget".to_string())],
@@ -204,9 +217,10 @@ fn sub_type_arg_keeps_nested_arguments() {
 /// does not lower to a bogus `Rate` structure that would fail the bound too.
 #[test]
 fn unresolvable_alias_argument_is_reported_without_a_bogus_structure() {
-    let module = compile_with_fixture("structure def Root { sub e = Beam<Rate<Bogus>>() }");
+    let check = compile_with_fixture("structure def Root { sub e = Beam<Rate<Bogus>>() }");
+    let module = check.entry();
 
-    let errors = error_messages(&module);
+    let errors = error_messages(module);
     assert!(
         errors.iter().any(|m| m.contains("Bogus")),
         "the unresolvable argument 'Bogus' must be reported; got: {errors:?}"
@@ -221,10 +235,11 @@ fn unresolvable_alias_argument_is_reported_without_a_bogus_structure() {
 /// `B2 = Bolt` satisfies `T: Sturdy`.
 #[test]
 fn trait_bound_type_arg_alias_of_structure_resolves() {
-    let module =
+    let check =
         compile_with_fixture("structure def Crate : Container<B2> { param count : Int = 1 }");
+    let module = check.entry();
 
-    let bound_errors: Vec<&str> = error_messages(&module)
+    let bound_errors: Vec<&str> = error_messages(module)
         .into_iter()
         .filter(|m| m.contains("does not satisfy bound"))
         .collect();
@@ -239,17 +254,18 @@ fn trait_bound_type_arg_alias_of_structure_resolves() {
 /// element structure.
 #[test]
 fn keyed_sub_of_applied_element_names_the_head_structure() {
-    let module = compile_with_fixture(
+    let check = compile_with_fixture(
         r#"structure def Root { sub ks : Keyed<Wrap<Widget>> { "a" => { n = 2.0 } } }"#,
     );
+    let module = check.entry();
 
     assert_eq!(
-        error_messages(&module),
+        error_messages(module),
         Vec::<&str>::new(),
         "a keyed sub of an applied element must compile cleanly"
     );
     assert_eq!(
-        sub_component(&module, "Root", "ks").element_structure_name(),
+        sub_component(module, "Root", "ks").element_structure_name(),
         "Wrap",
         "the keyed sub's element structure is the applied head"
     );
@@ -269,8 +285,9 @@ fn nested_applied_use_site_type_args_get_arity_checks() {
             "structure def A3 : Container<Wrap<Widget, Widget>> { param count : Int = 1 }",
         ),
     ] {
-        let module = compile_with_fixture(use_site);
-        let arity_errors = coded_errors(&module, DiagnosticCode::TypeArgArity);
+        let check = compile_with_fixture(use_site);
+        let module = check.entry();
+        let arity_errors = coded_errors(module, DiagnosticCode::TypeArgArity);
         assert_eq!(
             arity_errors.len(),
             1,
@@ -298,8 +315,9 @@ fn nested_applied_use_site_type_args_get_bound_checks() {
             "structure def A4 : Container<Pair<Widget>> { param count : Int = 1 }",
         ),
     ] {
-        let module = compile_with_fixture(use_site);
-        let bound_errors = coded_errors(&module, DiagnosticCode::TypeArgBound);
+        let check = compile_with_fixture(use_site);
+        let module = check.entry();
+        let bound_errors = coded_errors(module, DiagnosticCode::TypeArgBound);
         assert!(
             bound_errors
                 .iter()
@@ -309,8 +327,9 @@ fn nested_applied_use_site_type_args_get_bound_checks() {
         );
     }
 
-    let module = compile_with_fixture("structure def A5 { sub ok = Box<Pair<Bolt>>() }");
-    let bound_errors = coded_errors(&module, DiagnosticCode::TypeArgBound);
+    let check = compile_with_fixture("structure def A5 { sub ok = Box<Pair<Bolt>>() }");
+    let module = check.entry();
+    let bound_errors = coded_errors(module, DiagnosticCode::TypeArgBound);
     assert_eq!(
         bound_errors,
         Vec::<&str>::new(),
