@@ -12,7 +12,7 @@ use std::process::{Command, Output};
 use serde_json::Value as Json;
 
 fn fixture() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/design_health/main.ri")
+    reify_test_support::test_package::manifest_dir().join("tests/fixtures/design_health/main.ri")
 }
 
 fn run<S: AsRef<OsStr>>(args: &[S]) -> Output {

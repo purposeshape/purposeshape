@@ -322,9 +322,7 @@ mod tests {
                 json!({"kind": "awaiting_solve", "cell": "Printer.clearance", "text": "Printer.clearance awaiting solve"}),
             ),
             (
-                UndefCause::SolveFailed {
-                    detail: "infeasible".to_string(),
-                },
+                UndefCause::SolveFailed(reify_ir::SolveFailure::Infeasible),
                 json!({"kind": "solve_failed", "cell": null, "text": "solve failed: infeasible"}),
             ),
             (
