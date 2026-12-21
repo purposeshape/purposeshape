@@ -299,12 +299,7 @@ impl<'r> Walk<'_, 'r> {
     }
 
     /// Walks back from each of `sources`, met in `stack[0]`.
-    fn sources(
-        &mut self,
-        stack: &[&'r Reference],
-        sources: impl IntoIterator<Item = Source<'r>>,
-        visit: &mut Visit,
-    ) {
+    fn sources(&mut self, stack: &[&'r Reference], sources: Vec<Source<'r>>, visit: &mut Visit) {
         for source in sources {
             match source {
                 Source::Read(place) => self.node(stack, place, Via::Read, visit),
