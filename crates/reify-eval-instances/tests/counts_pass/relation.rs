@@ -1,0 +1,404 @@
+//! What the pass says, as the host answers it: each instance's
+//! `ProblemRelation` (`reify_eval_instances::affect`), read from the design
+//! written with `auto`, and read down the tree for one unknown at a time.
+//!
+//! The relation is per level (affect.rs): an instance's problem names what
+//! each of its unknowns and inputs reaches there, its own constraints and
+//! places, and the instances one level below, each reached whole or
+//! through some of its inputs. This module reads it so, and no further: a
+//! constraint counts for an unknown when the unknown reaches the instance
+//! holding it whole, or through an unknown or input whose reach names it;
+//! a place likewise, a place the relation does not list counting as
+//! affected ("where it cannot tell, the constraint counts"). It is how the
+//! instance crate's `part_reach` reads the relation, which is crate-private
+//! and so cannot be called from here; the check of the harm
+//! (`judge::harm`) judges that reading itself, through the reference.
+
+use std::collections::{HashMap, VecDeque};
+
+use reify_core::{InstancePath, PathElement, PathName, PathStep};
+use reify_eval_instances::affect::{Affectors, Input, Place, ProblemRelation, Reached};
+use reify_eval_instances::{Host, HostAnswer, Loaded, UnknownName};
+
+use crate::trials::{TermAt, joined};
+
+/// What one unknown reaches at an instance.
+#[derive(Debug, Clone, PartialEq)]
+enum Reach {
+    Whole,
+    Moving {
+        unknowns: Vec<UnknownName>,
+        inputs: Vec<Input>,
+    },
+}
+
+impl Reach {
+    fn meets(&self, affectors: &Affectors) -> bool {
+        match self {
+            Reach::Whole => true,
+            Reach::Moving { unknowns, inputs } => {
+                affectors
+                    .unknowns
+                    .iter()
+                    .any(|name| unknowns.contains(name))
+                    || affectors.inputs.iter().any(|input| inputs.contains(input))
+            }
+        }
+    }
+
+    /// Adds `other`; whether that grew it.
+    fn absorb(&mut self, other: Reach) -> bool {
+        match (&mut *self, other) {
+            (Reach::Whole, _) => false,
+            (_, Reach::Whole) => {
+                *self = Reach::Whole;
+                true
+            }
+            (
+                Reach::Moving { unknowns, inputs },
+                Reach::Moving {
+                    unknowns: more_unknowns,
+                    inputs: more_inputs,
+                },
+            ) => {
+                let before = unknowns.len() + inputs.len();
+                for name in more_unknowns {
+                    if !unknowns.contains(&name) {
+                        unknowns.push(name);
+                    }
+                }
+                for input in more_inputs {
+                    if !inputs.contains(&input) {
+                        inputs.push(input);
+                    }
+                }
+                unknowns.len() + inputs.len() > before
+            }
+        }
+    }
+}
+
+/// The relations of a design's owner and of the instances below it that
+/// its unknowns reach.
+pub struct Relations {
+    owner: InstancePath,
+    problems: HashMap<InstancePath, ProblemRelation>,
+    /// Instances whose problem could not be read, with the answer given.
+    pub unread: Vec<String>,
+    host: Host,
+    loaded: Loaded,
+}
+
+/// What one unknown reaches: at each instance, and every instance at or
+/// below a prefix, whole.
+pub struct Reaches {
+    at: HashMap<InstancePath, Reach>,
+    whole: Vec<InstancePath>,
+}
+
+impl Relations {
+    pub fn read(host: Host, loaded: Loaded, owner: InstancePath) -> Self {
+        Self {
+            owner,
+            problems: HashMap::new(),
+            unread: Vec::new(),
+            host,
+            loaded,
+        }
+    }
+
+    pub fn host(&mut self) -> (&mut Host, &Loaded) {
+        (&mut self.host, &self.loaded)
+    }
+
+    pub fn owner_relation(&mut self) -> Option<ProblemRelation> {
+        let owner = self.owner.clone();
+        self.relation_at(&owner).cloned()
+    }
+
+    fn relation_at(&mut self, instance: &InstancePath) -> Option<&ProblemRelation> {
+        if !self.problems.contains_key(instance) {
+            let problem = instance
+                .then(PathStep::Problem)
+                .unwrap_or_else(|error| panic!("`{instance}` has a problem: {error}"));
+            match self.host.answer(&self.loaded, &problem) {
+                Ok(HostAnswer::Problem(answer)) => {
+                    self.problems.insert(instance.clone(), answer.relation);
+                }
+                other => {
+                    self.unread.push(format!("`{problem}` answered {other:?}"));
+                    return None;
+                }
+            }
+        }
+        self.problems.get(instance)
+    }
+
+    /// The owner's unknown at `unknown`, as its problem names it.
+    pub fn unknown_named(&mut self, unknown: &InstancePath) -> Option<UnknownName> {
+        let below: Vec<PathStep> = unknown.steps()[self.owner.steps().len()..].to_vec();
+        self.owner_relation()?
+            .unknowns
+            .into_iter()
+            .map(|listed| listed.unknown)
+            .find(|name| name.typed() == below)
+    }
+
+    /// What `unknowns` of the owner reach, read down the tree.
+    pub fn reached(&mut self, unknowns: &[UnknownName]) -> Reaches {
+        let mut reached = Reaches {
+            at: HashMap::new(),
+            whole: Vec::new(),
+        };
+        let start = Reach::Moving {
+            unknowns: unknowns.to_vec(),
+            inputs: Vec::new(),
+        };
+        reached.at.insert(self.owner.clone(), start);
+        let mut queue = VecDeque::from([self.owner.clone()]);
+        while let Some(instance) = queue.pop_front() {
+            let reach = reached.at[&instance].clone();
+            let Some(relation) = self.relation_at(&instance).cloned() else {
+                continue;
+            };
+            for (steps, below) in below(&reach, &relation) {
+                let child = joined(&instance, &steps);
+                if below == Reach::Whole {
+                    if !reached.whole.contains(&child) {
+                        reached.whole.push(child);
+                    }
+                    continue;
+                }
+                let grew = match reached.at.get_mut(&child) {
+                    Some(held) => held.absorb(below),
+                    None => {
+                        reached.at.insert(child.clone(), below);
+                        true
+                    }
+                };
+                if grew {
+                    queue.push_back(child);
+                }
+            }
+        }
+        reached
+    }
+
+    /// Whether the constraint at `constraint` counts for what `reached`
+    /// records.
+    pub fn counts(&mut self, reached: &Reaches, constraint: &InstancePath) -> bool {
+        let Some((holder, own)) = constraint_holder(constraint) else {
+            return true;
+        };
+        if reached.whole_at(&holder) {
+            return true;
+        }
+        let Some(reach) = reached.at.get(&holder).cloned() else {
+            return false;
+        };
+        let Reach::Moving { unknowns, inputs } = &reach else {
+            return true;
+        };
+        let Some(relation) = self.relation_at(&holder) else {
+            return true;
+        };
+        relation
+            .unknowns
+            .iter()
+            .filter(|listed| unknowns.contains(&listed.unknown))
+            .map(|listed| &listed.reach)
+            .chain(
+                relation
+                    .inputs
+                    .iter()
+                    .filter(|given| inputs.contains(&given.input))
+                    .map(|given| &given.reach),
+            )
+            .flat_map(|reach| &reach.constraints)
+            .any(|name| name.typed() == own)
+    }
+
+    /// Whether what `reached` records can affect the place at `place`: a
+    /// place the holder's relation does not list can.
+    pub fn affects_place(&mut self, reached: &Reaches, place: &InstancePath) -> bool {
+        let Some((holder, matches)) = place_holder(place) else {
+            return true;
+        };
+        if reached.whole_at(&holder) {
+            return true;
+        }
+        let Some(reach) = reached.at.get(&holder).cloned() else {
+            return false;
+        };
+        let Some(relation) = self.relation_at(&holder) else {
+            return true;
+        };
+        match relation.places.iter().find(|held| matches(&held.place)) {
+            Some(held) => reach.meets(&held.affected_by),
+            None => true,
+        }
+    }
+
+    /// Whether the term `term` is used for what `reached` records: at an
+    /// instance it reaches whole, or whose relation's term it meets; a term
+    /// the relation does not list is used.
+    pub fn uses_term(&mut self, reached: &Reaches, term: &TermAt) -> bool {
+        if reached.whole_at(&term.instance) {
+            return true;
+        }
+        let Some(reach) = reached.at.get(&term.instance).cloned() else {
+            return false;
+        };
+        let Some(relation) = self.relation_at(&term.instance) else {
+            return true;
+        };
+        relation
+            .objectives
+            .get(term.objective)
+            .and_then(|written| written.terms.get(term.term))
+            .is_none_or(|listed| reach.meets(&listed.affected_by))
+    }
+}
+
+impl Reaches {
+    fn whole_at(&self, instance: &InstancePath) -> bool {
+        matches!(self.at.get(instance), Some(Reach::Whole))
+            || self.whole.iter().any(|prefix| {
+                instance.root() == prefix.root() && instance.steps().starts_with(prefix.steps())
+            })
+    }
+}
+
+/// Each instance one level below that `reach` reaches at an instance whose
+/// relation is `relation`, with what it reaches there.
+fn below(reach: &Reach, relation: &ProblemRelation) -> Vec<(Vec<PathStep>, Reach)> {
+    let Reach::Moving { unknowns, inputs } = reach else {
+        return relation
+            .instances_below
+            .iter()
+            .map(|steps| (steps.clone(), Reach::Whole))
+            .collect();
+    };
+    let writer: Vec<Input> = relation
+        .places
+        .iter()
+        .filter_map(|held| match &held.place {
+            Place::Member(name) if reach.meets(&held.affected_by) => {
+                Some(Input::Writer(name.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    let reaches = relation
+        .unknowns
+        .iter()
+        .filter(|listed| unknowns.contains(&listed.unknown))
+        .map(|listed| &listed.reach)
+        .chain(
+            relation
+                .inputs
+                .iter()
+                .filter(|given| inputs.contains(&given.input))
+                .map(|given| &given.reach),
+        );
+    let mut found: Vec<(Vec<PathStep>, Reach)> = Vec::new();
+    for listed in reaches.flat_map(|reach| &reach.below) {
+        let next = match &listed.reached {
+            Reached::Whole => Reach::Whole,
+            Reached::Inputs(names) => Reach::Moving {
+                unknowns: Vec::new(),
+                inputs: names
+                    .iter()
+                    .cloned()
+                    .map(Input::Parameter)
+                    .chain(writer.iter().cloned())
+                    .collect(),
+            },
+        };
+        match found.iter_mut().find(|(steps, _)| steps == &listed.steps) {
+            Some((_, held)) => {
+                held.absorb(next);
+            }
+            None => found.push((listed.steps.clone(), next)),
+        }
+    }
+    found
+}
+
+/// The instance holding the constraint at `constraint`, and the
+/// constraint's name there: its own `/constraint[k]` or its braces'
+/// `/braces/constraint[k]`; a forall block's element is its block's.
+fn constraint_holder(constraint: &InstancePath) -> Option<(InstancePath, Vec<PathStep>)> {
+    let mut steps = constraint.steps().to_vec();
+    if matches!(steps.last(), Some(PathStep::Element(_))) {
+        steps.pop();
+    }
+    let last = steps.pop()?;
+    if !matches!(last, PathStep::Constraint(_)) {
+        return None;
+    }
+    let mut own = vec![last];
+    if steps.last() == Some(&PathStep::Braces) {
+        steps.pop();
+        own.insert(0, PathStep::Braces);
+    }
+    let holder = InstancePath::from_steps(constraint.root().clone(), steps).ok()?;
+    Some((holder, own))
+}
+
+type PlaceMatch = Box<dyn Fn(&Place) -> bool>;
+
+/// The instance holding the place at `place`, and which of its relation's
+/// places it is: a member by name, an element of a list read by index as
+/// the list's, a constraint, or an `auto` site.
+fn place_holder(place: &InstancePath) -> Option<(InstancePath, PlaceMatch)> {
+    let steps = place.steps();
+    let (last, before) = steps.split_last()?;
+    let at =
+        |len: usize| InstancePath::from_steps(place.root().clone(), steps[..len].to_vec()).ok();
+    match last {
+        PathStep::Member(name) => {
+            let name: PathName = name.clone();
+            Some((
+                at(before.len())?,
+                Box::new(move |held| held == &Place::Member(name.clone())),
+            ))
+        }
+        PathStep::Auto(site) => {
+            let site = site.clone();
+            Some((
+                at(before.len())?,
+                Box::new(move |held| held == &Place::Auto(site.clone())),
+            ))
+        }
+        PathStep::Constraint(_) => {
+            let own = vec![last.clone()];
+            Some((
+                at(before.len())?,
+                Box::new(
+                    move |held| matches!(held, Place::Constraint(name) if name.typed() == own),
+                ),
+            ))
+        }
+        PathStep::Element(PathElement::Index(_)) => match before.last()? {
+            PathStep::Member(collection) => {
+                let collection = collection.clone();
+                Some((
+                    at(before.len() - 1)?,
+                    Box::new(move |held| held == &Place::Element(collection.clone())),
+                ))
+            }
+            PathStep::Constraint(_) => {
+                let own = vec![before.last()?.clone()];
+                Some((
+                    at(before.len() - 1)?,
+                    Box::new(
+                        move |held| matches!(held, Place::Constraint(name) if name.typed() == own),
+                    ),
+                ))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
