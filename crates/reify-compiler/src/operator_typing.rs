@@ -221,6 +221,47 @@ pub(crate) fn is_syntactic_zero_literal(expr: &reify_ast::Expr) -> bool {
     }
 }
 
+/// The signed integer a `^` exponent is written as, or `None` when it is not
+/// an integer literal: an `is_real: false` `NumberLiteral`, or a unary `-`
+/// over one. `^` binds tighter than unary `-`, so `5mm ^ -2` parses as
+/// `5mm ^ (-2)` and its exponent arrives as `UnOp{"-", NumberLiteral{2}}`.
+///
+/// Shared by `expr.rs::compile_binop`'s two `^` refinements: the concrete
+/// dimensioned-Scalar base and the `Scalar<Q>` base
+/// ([`scalar_param_pow_result`]).
+pub(crate) fn integer_literal_exponent(expr: &reify_ast::Expr) -> Option<i32> {
+    match &expr.kind {
+        reify_ast::ExprKind::NumberLiteral {
+            value,
+            is_real: false,
+        } => Some(*value as i32),
+        reify_ast::ExprKind::UnOp { op, operand } if op.as_str() == "-" => match &operand.kind {
+            reify_ast::ExprKind::NumberLiteral {
+                value,
+                is_real: false,
+            } => Some(-(*value as i32)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The static type of `x ^ exponent` for `x : Scalar<param>` (a
+/// `Type::ScalarParam`), or `None` when the result needs a compound dimension
+/// of the parameter (Qⁿ for n ∉ {0, 1}, or an exponent that is not an integer
+/// literal), which `Scalar<Q>` cannot express.
+///
+/// `x ^ 1` is `Scalar<Q>` and `x ^ 0` is dimensionless at every binding of Q
+/// (`Real`, matching the concrete arm's dimensionless collapse). The caller
+/// poisons a `None` with `DiagnosticCode::DimParamCompound`.
+pub(crate) fn scalar_param_pow_result(param: &str, exponent: Option<i32>) -> Option<Type> {
+    match exponent {
+        Some(1) => Some(Type::ScalarParam(param.to_string())),
+        Some(0) => Some(Type::dimensionless_scalar()),
+        _ => None,
+    }
+}
+
 /// Parse a string unary operator into a `UnOp`.
 pub(crate) fn resolve_unop(op: &str) -> Option<UnOp> {
     match op {

@@ -1973,7 +1973,10 @@ pub enum DiagnosticCode {
     /// `operator_typing::infer_mul_div_result` returning
     /// `MulDivRefusal::CompoundDimensionParam`. Examples, over
     /// `x : Scalar<Q>`: `x * x`, `x * 2mm`, `1 / x`, and `x / y` with
-    /// `y : Scalar<P>`.
+    /// `y : Scalar<P>`. Second origin: the same file's `BinOp::Pow`
+    /// refinement, for a `Scalar<Q>` base whose exponent is anything but the
+    /// integer literal 0 or 1 (`x ^ 2`, `x ^ -1`, `x ^ 0.5`, `x ^ k`), via
+    /// `operator_typing::scalar_param_pow_result` returning `None`.
     ///
     /// Canonical message form, naming the operator and both operand types:
     ///   `"`<left>` <op> `<right>` needs a compound dimension of a dimension parameter, which is not supported"`

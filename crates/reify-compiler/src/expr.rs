@@ -59,9 +59,10 @@ use crate::member_access::{
 };
 use crate::operator_typing::{
     MulDivRefusal, add_sub_dimensioned_complex_reject, flatten_comparison_chain,
-    format_dimension_mismatch_diagnostic, infer_binop_type, infer_mul_div_result, is_comparison_op,
-    is_equatable_kind, is_gradual_operand, is_orderable_scalar, is_syntactic_zero_literal,
-    modulo_operands_are_int, mul_div_result_or_placeholder, resolve_binop, resolve_unop,
+    format_dimension_mismatch_diagnostic, infer_binop_type, infer_mul_div_result,
+    integer_literal_exponent, is_comparison_op, is_equatable_kind, is_gradual_operand,
+    is_orderable_scalar, is_syntactic_zero_literal, modulo_operands_are_int,
+    mul_div_result_or_placeholder, resolve_binop, resolve_unop, scalar_param_pow_result,
 };
 use crate::orientation_signatures::{
     is_orientation_decomposer_fn, is_orientation_typed_fn, orientation_decomposer_result_type,
@@ -1271,24 +1272,7 @@ fn compile_expr_guarded_with_expected_inner(
                         && !dimension.is_dimensionless()
                     {
                             // Extract a signed integer literal from the right AST node.
-                            let int_exp: Option<i32> = match &right.kind {
-                                reify_ast::ExprKind::NumberLiteral {
-                                    value,
-                                    is_real: false,
-                                } => Some(*value as i32),
-                                reify_ast::ExprKind::UnOp { op: unary_op, operand }
-                                    if unary_op.as_str() == "-" =>
-                                {
-                                    match &operand.kind {
-                                        reify_ast::ExprKind::NumberLiteral {
-                                            value,
-                                            is_real: false,
-                                        } => Some(-(*value as i32)),
-                                        _ => None,
-                                    }
-                                }
-                                _ => None,
-                            };
+                            let int_exp: Option<i32> = integer_literal_exponent(right);
                             if let Some(n) = int_exp {
                                 // Guard: exponent must fit in i8 for DimensionVector::pow(i8).
                                 // Mirrors units.rs:680-681 (`i8::try_from` pattern).
@@ -1347,6 +1331,30 @@ fn compile_expr_guarded_with_expected_inner(
                                     )),
                                 );
                             }
+                    }
+
+                    // `Scalar<Q> ^ n` in a dimension-generic fn body: Q is erased before
+                    // evaluation (spec §3.9.1), so only `^ 1` (Scalar<Q>) and `^ 0` (Real)
+                    // are typeable. Any other exponent needs Qⁿ, a compound dimension of
+                    // the parameter, and is poisoned with `E_DIM_PARAM_COMPOUND`, as
+                    // `x * x` is in the Mul/Div guard. The rule is
+                    // `operator_typing::scalar_param_pow_result`. An already-poisoned
+                    // exponent stays silent (anti-cascade).
+                    if bin_op == BinOp::Pow
+                        && let Type::ScalarParam(param) = &compiled_left.result_type
+                        && !compiled_right.result_type.is_error()
+                    {
+                        result_type =
+                            match scalar_param_pow_result(param, integer_literal_exponent(right)) {
+                                Some(ty) => ty,
+                                None => poison_dim_param_compound(
+                                    diagnostics,
+                                    op,
+                                    &compiled_left.result_type,
+                                    &compiled_right.result_type,
+                                    expr.span,
+                                ),
+                            };
                     }
 
                     // Int-only guard for modulo (task-3916 / spec §5.1 / E_MODULO_REQUIRES_INT).
