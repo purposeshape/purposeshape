@@ -290,8 +290,11 @@ impl WorkerProcess {
     }
 
     /// Asks the worker to mesh `request`, waiting up to `deadline` for its
-    /// reply and asking `cancelled` at least every [`CANCEL_POLL`]. A worker
-    /// that dies, runs past the deadline, is cancelled or answers garbage is
+    /// reply. `cancelled` is asked once before the request is sent, and a
+    /// request cancelled then answers `WorkerLost { why: Cancelled }` and
+    /// leaves the worker serving; it is then asked at least every
+    /// [`CANCEL_POLL`] while the reply is awaited. A worker that dies, runs
+    /// past the deadline, is cancelled in flight or answers garbage is
     /// killed, reaped and answered as [`MeshError::WorkerLost`], as is every
     /// later request to it.
     pub fn mesh(
@@ -349,7 +352,9 @@ impl WorkerProcess {
     }
 
     /// Sends one frame and waits up to `deadline` for one reply frame's
-    /// payload. Any other outcome loses the worker.
+    /// payload. A frame cancelled before it is sent answers
+    /// [`WorkerLoss::Cancelled`] and keeps the worker; any other outcome but
+    /// a reply loses it.
     fn exchange<T: serde::Serialize>(
         &mut self,
         frame: &T,
@@ -359,6 +364,13 @@ impl WorkerProcess {
         if let Some(loss) = &self.lost {
             return Err(loss.clone());
         }
+        // Nothing is sent yet, so the worker is still in step with its
+        // stream and keeps serving.
+        if cancelled() {
+            return Err(WorkerLoss::Cancelled);
+        }
+        // The write itself is not polled: a worker reads each request whole
+        // before it works on it, so the write waits only on a reading worker.
         let started = Instant::now();
         let sent = match self.requests.as_mut() {
             Some(requests) => protocol::write_frame(requests, frame),
@@ -570,18 +582,24 @@ impl WorkerMeshService {
     }
 
     /// Meshes `request` on an idle worker, a fresh one if fewer than N are
-    /// alive, or the first to come free. The request's deadline is the
-    /// config's; `cancelled` is asked at least every [`CANCEL_POLL`]. A lost
-    /// worker answers [`MeshError::WorkerLost`] and is discarded; a worker
-    /// that cannot be started answers `WorkerLost { why: Unstarted(..) }`.
+    /// alive, or the first to come free. `cancelled` is asked before the
+    /// request takes a worker and at least every [`CANCEL_POLL`] while it
+    /// waits for one; a request cancelled then answers
+    /// `WorkerLost { why: Cancelled }` and ends no worker. On its worker it
+    /// is asked as [`WorkerProcess::mesh`] asks it, under the config's
+    /// deadline. A lost worker answers [`MeshError::WorkerLost`] and is
+    /// discarded; a worker that cannot be started answers
+    /// `WorkerLost { why: Unstarted(..) }`.
     pub fn mesh(
         &self,
         request: &MeshRequest,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<MeshReport, MeshError> {
-        let mut lease = self.lease().map_err(|error| MeshError::WorkerLost {
-            why: WorkerLoss::Unstarted(error),
-        })?;
+        let lost = |why| MeshError::WorkerLost { why };
+        if cancelled() {
+            return Err(lost(WorkerLoss::Cancelled));
+        }
+        let mut lease = self.lease(cancelled).map_err(lost)?;
         lease
             .worker()
             .mesh(request, self.config.deadline, cancelled)
@@ -592,8 +610,9 @@ impl WorkerMeshService {
     }
 
     /// An idle worker, else a fresh one in a free slot, else the first
-    /// worker given back.
-    fn lease(&self) -> Result<Lease<'_>, StartError> {
+    /// worker given back, waking at least every [`CANCEL_POLL`] while it
+    /// waits to ask `cancelled`.
+    fn lease(&self, cancelled: &dyn Fn() -> bool) -> Result<Lease<'_>, WorkerLoss> {
         let mut pool = self.lock_pool();
         loop {
             debug_assert!(pool.live <= self.config.workers.get());
@@ -607,14 +626,24 @@ impl WorkerMeshService {
                     Ok(worker) => Ok(Lease::of(self, worker)),
                     Err(error) => {
                         self.give_back(None);
-                        Err(error)
+                        Err(WorkerLoss::Unstarted(error))
                     }
                 };
             }
-            pool = self
+            let (waited, _) = self
                 .freed
-                .wait(pool)
+                .wait_timeout(pool, CANCEL_POLL)
                 .unwrap_or_else(PoisonError::into_inner);
+            // Asked without the pool's lock, which `cancelled` must not hold
+            // up.
+            drop(waited);
+            if cancelled() {
+                // The wake-up may have been for a worker given back; pass it
+                // on to the next waiter.
+                self.freed.notify_one();
+                return Err(WorkerLoss::Cancelled);
+            }
+            pool = self.lock_pool();
         }
     }
 

@@ -5,6 +5,8 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use reify_meshing::protocol::ProbeReport;
@@ -221,6 +223,12 @@ fn always() -> bool {
     true
 }
 
+/// A `cancelled` that answers true from its `n`th ask on.
+fn cancelled_from_ask(n: usize) -> impl Fn() -> bool {
+    let asks = AtomicUsize::new(0);
+    move || asks.fetch_add(1, SeqCst) + 1 >= n
+}
+
 /// A service deadline a fault-free coarse box meets with a wide margin,
 /// short enough that a hung request does not hold a test for long.
 const SERVICE_DEADLINE: Duration = Duration::from_secs(5);
@@ -268,10 +276,12 @@ fn an_injected_hang_past_the_deadline_is_a_lost_worker_and_the_worker_is_ended()
 }
 
 #[test]
-fn a_cancelled_request_ends_its_worker() {
+fn a_request_cancelled_in_flight_ends_its_worker() {
     let mut worker = fault_injection_worker();
     let pid = worker.id();
-    match worker.mesh(&with_fault(Fault::Hang), GENEROUS, &always) {
+    // The first ask comes before the request is sent, every later one while
+    // its reply is awaited.
+    match worker.mesh(&with_fault(Fault::Hang), GENEROUS, &cancelled_from_ask(2)) {
         Err(MeshError::WorkerLost {
             why: WorkerLoss::Cancelled,
         }) => {}
@@ -281,6 +291,25 @@ fn a_cancelled_request_ends_its_worker() {
         !exists(pid),
         "the cancelled worker {pid} was not killed and reaped"
     );
+}
+
+#[test]
+fn a_request_cancelled_before_it_is_sent_leaves_its_worker_serving() {
+    let mut worker = fault_injection_worker();
+    let pid = worker.id();
+    match worker.mesh(&with_fault(Fault::Hang), GENEROUS, &always) {
+        Err(MeshError::WorkerLost {
+            why: WorkerLoss::Cancelled,
+        }) => {}
+        other => panic!("expected a cancelled loss, got {other:?}"),
+    }
+    assert!(
+        exists(pid),
+        "the worker {pid} was ended for a request it was never sent"
+    );
+    worker
+        .mesh(&common::box_request(COARSE_H), GENEROUS, &never)
+        .expect("the same worker meshes the next request");
 
     let service = service(1, GENEROUS);
     match service.mesh(&with_fault(Fault::Hang), &always) {
@@ -288,6 +317,66 @@ fn a_cancelled_request_ends_its_worker() {
             why: WorkerLoss::Cancelled,
         }) => {}
         other => panic!("expected a cancelled loss, got {other:?}"),
+    }
+    service
+        .mesh(&common::box_request(COARSE_H), &never)
+        .expect("the service answers the next request");
+}
+
+#[test]
+fn a_request_cancelled_while_it_waits_for_a_worker_answers_without_one() {
+    let service = service(1, SERVICE_DEADLINE);
+    let b_answered = AtomicBool::new(false);
+    let (asked, a_asks) = mpsc::channel::<()>();
+    let (a, b) = std::thread::scope(|scope| {
+        let a = scope.spawn(|| {
+            let cancelled = || {
+                let _ = asked.send(());
+                b_answered.load(SeqCst)
+            };
+            service.mesh(&with_fault(Fault::Hang), &cancelled)
+        });
+        let b = scope.spawn({
+            let (service, b_answered) = (&service, &b_answered);
+            // B owns the receiver: a Receiver is not Sync.
+            move || {
+                // A's first ask comes before it takes the only worker, its
+                // second once it holds it.
+                for _ in 0..2 {
+                    a_asks.recv().expect("A asks whether it was cancelled");
+                }
+                // B's first ask comes before it looks for a worker; from its
+                // second on it waits behind A.
+                let answer = service.mesh(&common::box_request(COARSE_H), &cancelled_from_ask(2));
+                b_answered.store(true, SeqCst);
+                answer
+            }
+        });
+        (
+            a.join().expect("A does not panic"),
+            b.join().expect("B does not panic"),
+        )
+    });
+
+    match b {
+        Err(MeshError::WorkerLost {
+            why: WorkerLoss::Cancelled,
+        }) => {}
+        other => panic!("expected B to answer cancelled, got {other:?}"),
+    }
+    // A is cancelled once B has answered, so a cancelled A shows that B
+    // answered while A still held the only worker.
+    match a {
+        Err(MeshError::WorkerLost {
+            why: WorkerLoss::Cancelled,
+        }) => {}
+        Err(MeshError::WorkerLost {
+            why: WorkerLoss::Deadline { .. },
+        }) => panic!(
+            "B answered only once A's worker was lost to its deadline: a request cancelled while \
+             it waited for a worker went on waiting"
+        ),
+        other => panic!("expected A to be cancelled once B answered, got {other:?}"),
     }
     service
         .mesh(&common::box_request(COARSE_H), &never)
@@ -317,18 +406,14 @@ fn concurrent_requests_on_two_workers_each_answer_as_alone() {
 
 #[test]
 fn a_second_request_waits_while_the_only_worker_is_busy() {
-    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-    use std::sync::mpsc;
-
     let service = service(1, SERVICE_DEADLINE);
     let request = common::box_request(COARSE_H);
     let alone = encoded(service.mesh(&request, &never).expect("the box meshes"));
 
     let b_done = AtomicBool::new(false);
-    let (asked, first_ask) = mpsc::channel::<()>();
+    let (asked, a_asks) = mpsc::channel::<()>();
     let (a, b) = std::thread::scope(|scope| {
         let a = scope.spawn(|| {
-            // Asked only once A holds the worker and has sent its request.
             let cancelled = || {
                 let _ = asked.send(());
                 b_done.load(SeqCst)
@@ -339,7 +424,11 @@ fn a_second_request_waits_while_the_only_worker_is_busy() {
             let (service, request, b_done) = (&service, &request, &b_done);
             // B owns the receiver: a Receiver is not Sync.
             move || {
-                first_ask.recv().expect("A asks whether it was cancelled");
+                // A's first ask comes before it takes the worker, its second
+                // once it holds it.
+                for _ in 0..2 {
+                    a_asks.recv().expect("A asks whether it was cancelled");
+                }
                 let answer = service.mesh(request, &never);
                 b_done.store(true, SeqCst);
                 answer
