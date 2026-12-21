@@ -326,7 +326,7 @@ fn a_failure_naming_a_panic_is_charged_its_message() {
         );
         core.store_size()
     };
-    let short = charged("x".repeat(1));
+    let short = charged("x".to_owned());
     let long = charged("x".repeat(101));
     assert_eq!(
         long.checked_sub(short),
