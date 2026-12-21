@@ -493,14 +493,36 @@ class RealManifest(TempRoot):
                       'out="$("$REIFY_AUDIT_BIN" --pattern PTODO)"',
                       'env -u FOO "$REIFY_AUDIT_BIN" --pattern PTODO',
                       'set +e; "$REIFY_AUDIT_BIN" --pattern PTODO',
-                      '        "$REIFY_AUDIT_BIN" "$@" >/dev/null 2>"$_err_tmp" || rc=$?'):
+                      '        "$REIFY_AUDIT_BIN" "$@" >/dev/null 2>"$_err_tmp" || rc=$?',
+                      # The braced and unquoted spellings of the variable.
+                      '"${REIFY_AUDIT_BIN}" --pattern PTODO',
+                      'out="$("${REIFY_AUDIT_BIN}" --pattern PTODO)"',
+                      '$REIFY_AUDIT_BIN --pattern PTODO',
+                      '${REIFY_AUDIT_BIN} --pattern PTODO',
+                      '"${REIFY_AUDIT_BIN:-/opt/reify-audit}" --pattern PTODO',
+                      # Behind a compound-command or negation keyword.
+                      'if "$REIFY_AUDIT_BIN" --pattern PTODO; then',
+                      '    if ! "$REIFY_AUDIT_BIN" --pattern PTODO; then',
+                      'elif "$REIFY_AUDIT_BIN" --pattern PTODO; then',
+                      '! "$REIFY_AUDIT_BIN" --pattern PTODO',
+                      'while "$REIFY_AUDIT_BIN" --pattern PTODO; do :; done',
+                      'until "${REIFY_AUDIT_BIN}" --pattern PTODO; do :; done',
+                      # Behind a wrapper command.
+                      'timeout 60 "$REIFY_AUDIT_BIN" --pattern PTODO',
+                      'command "$REIFY_AUDIT_BIN" --pattern PTODO',
+                      'exec "$REIFY_AUDIT_BIN" --pattern PTODO'):
             with self.subTest(shape):
                 self.assertIsNotNone(pattern.search(shape))
 
     def test_ptodo_raw_audit_call_row_ignores_non_invocations(self):
         pattern = self.real_row(PTODO_RAW_AUDIT_CALL_ROW).pattern
         for line in ('if [ -x "$REIFY_AUDIT_BIN" ]; then',
+                     'if [ ! -x "${REIFY_AUDIT_BIN}" ]; then',
+                     'if [ "$a" != "$REIFY_AUDIT_BIN" ]; then',
+                     'REIFY_AUDIT_BIN="${REIFY_AUDIT_BIN:-$REPO_ROOT/target/release/reify-audit}"',
                      'reify_audit_guard "$REIFY_AUDIT_BIN" rebuild-budget-safe "$REPO_ROOT" 2>&1',
+                     'if "$REIFY_AUDIT_BIN_OLD" --pattern PTODO; then',
+                     'command -v "$REIFY_AUDIT_BIN" >/dev/null',
                      "    echo \"reify-audit binary absent at '$REIFY_AUDIT_BIN' — hard gate could not run\" >&2"):
             with self.subTest(line):
                 self.assertIsNone(pattern.search(line))
