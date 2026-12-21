@@ -698,23 +698,24 @@ impl SolverRegistry {
                     solve_lexicographic(solver, &sub_problem, dispatch)
                 }
                 Some(_) if want_optimality && is_objective_component => {
-                    let ranked = solver.solve_ranked_with_dispatch(&sub_problem, dispatch);
                     // I2 (non-empty; index 0 is the optimum) is asserted, in every
-                    // build profile, by `winner()`.
-                    match ranked.winner() {
-                        Some(best) => {
+                    // build profile, by `into_ranked_parts`.
+                    match solver
+                        .solve_ranked_with_dispatch(&sub_problem, dispatch)
+                        .into_ranked_parts()
+                    {
+                        Ok((candidates, optimality)) => {
+                            let best = &candidates[0];
                             captured_score = best.objective_score;
                             let winner = best.to_solved();
-                            captured_optimality = ranked.optimality().cloned();
+                            captured_optimality = Some(optimality);
                             // Stash the FULL vector (δ) for the cross-merge step
                             // below; `winner` above already captured candidate 0's
                             // values/unique for the pre-δ merged-result shape.
-                            if let RankedSolveResult::Ranked { candidates, .. } = ranked {
-                                component_candidates = Some(candidates);
-                            }
+                            component_candidates = Some(candidates);
                             winner
                         }
-                        None => ranked.into_winner(),
+                        Err(failed) => failed,
                     }
                 }
                 _ => solver.solve_with_dispatch(&sub_problem, dispatch),

@@ -15,9 +15,10 @@
 //! `W_SOLVER_OPTIMALITY_UNPROVEN` diagnostic is task γ.
 //!
 //! Invariant I2 (a `Ranked` result carries at least one candidate) is asserted
-//! in one place, [`RankedSolveResult::winner`]; the ranked → plain downgrade
-//! every consumer uses, `RankedSolveResult::into_winner`, goes through it
-//! (task 9298, ruling K3-D4).
+//! in one place, [`RankedSolveResult::winner`]; both consuming accessors go
+//! through it: `RankedSolveResult::into_winner`, the ranked → plain downgrade
+//! the engine uses, and `RankedSolveResult::into_ranked_parts`, which the
+//! registry uses to keep the whole candidate set (task 9298, ruling K3-D4).
 
 /// Structured reason for [`OptimalityStatus::BestFound`].
 ///

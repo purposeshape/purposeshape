@@ -374,12 +374,18 @@ impl SolveResult {
 
 impl crate::ranked::RankedCandidate {
     /// The one candidate → [`SolveResult::Solved`] projection: the candidate's
-    /// values and its own `unique` flag.
-    pub fn to_solved(&self) -> SolveResult {
+    /// values and its own `unique` flag, moved out of the candidate.
+    pub fn into_solved(self) -> SolveResult {
         SolveResult::Solved {
-            values: self.values.clone(),
+            values: self.values,
             unique: self.unique,
         }
+    }
+
+    /// [`Self::into_solved`] for a borrowed candidate, for a caller that keeps
+    /// the candidate set: it clones the candidate's values.
+    pub fn to_solved(&self) -> SolveResult {
+        self.clone().into_solved()
     }
 }
 
@@ -390,19 +396,48 @@ impl crate::ranked::RankedSolveResult {
     /// `Infeasible` and `NoProgress` map 1:1.
     ///
     /// Drops `optimality` and `completeness`; a caller that needs the status
-    /// reads [`Self::optimality`] first.
+    /// reads [`Self::optimality`] first. The winner's values are moved, not
+    /// cloned.
     #[track_caller]
     pub fn into_winner(self) -> SolveResult {
+        match self.into_ranked_parts() {
+            // I2 (non-empty) was asserted by `into_ranked_parts`.
+            Ok((mut candidates, _)) => candidates.swap_remove(0).into_solved(),
+            Err(failed) => failed,
+        }
+    }
+
+    /// Split a ranked result for a caller that keeps the whole candidate set:
+    /// `Ranked` yields `Ok((candidates, optimality))`, with `candidates`
+    /// non-empty (I2, asserted by [`Self::winner`]) and best-first, so
+    /// `candidates[0]` is the winner; `Infeasible` and `NoProgress` yield
+    /// `Err` already downgraded to their [`SolveResult`] arm, as
+    /// [`Self::into_winner`] would.
+    ///
+    /// Drops `completeness`.
+    #[track_caller]
+    pub fn into_ranked_parts(
+        self,
+    ) -> Result<
+        (
+            Vec<crate::ranked::RankedCandidate>,
+            crate::ranked::OptimalityStatus,
+        ),
+        SolveResult,
+    > {
+        // The I2 check; the winner itself is read by the caller.
+        let _ = self.winner();
         match self {
-            ranked @ crate::ranked::RankedSolveResult::Ranked { .. } => ranked
-                .winner()
-                .map(crate::ranked::RankedCandidate::to_solved)
-                .expect("winner() is Some for every Ranked result"),
+            crate::ranked::RankedSolveResult::Ranked {
+                candidates,
+                optimality,
+                ..
+            } => Ok((candidates, optimality)),
             crate::ranked::RankedSolveResult::Infeasible { diagnostics } => {
-                SolveResult::Infeasible { diagnostics }
+                Err(SolveResult::Infeasible { diagnostics })
             }
             crate::ranked::RankedSolveResult::NoProgress { reason } => {
-                SolveResult::NoProgress { reason }
+                Err(SolveResult::NoProgress { reason })
             }
         }
     }
