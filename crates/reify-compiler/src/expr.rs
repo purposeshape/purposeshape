@@ -115,22 +115,24 @@ pub(crate) fn is_declared_param(cell: &ValueCellDecl) -> bool {
 /// sibling's compiled type:
 /// - a concrete `Type::Scalar{D}` with non-dimensionless D gives the
 ///   dimensioned literal `Scalar{0.0, D}`;
-/// - a `Type::TypeParam` (a generic purpose subject's member such as
-///   `subject.width`, or a generic param), whose kind is known only at run
-///   time, gives `sibling * zero` (task 10398): whatever zero `eval_mul`
-///   produces for the sibling's runtime value.  For a Scalar, Int or Real that
-///   is a zero of the sibling's own kind and dimension.  For an aggregate
-///   (Vector, Point, Tensor, Direction, Complex) it is a zero aggregate, so
-///   `v + 0` on a Vector is `v`, and `p - 0` on a Point is `p - origin`, a
-///   Vector; a comparison against one still has no verdict.  For any other
+/// - a sibling whose type or dimension is known only at run time gives
+///   `sibling * zero` (task 10398): whatever zero `eval_mul` produces for the
+///   sibling's runtime value.  That is a `Type::TypeParam` (a generic purpose
+///   subject's member such as `subject.width`, or a generic param), or a
+///   `Type::ScalarParam`, a dimension-generic fn's `x : Scalar<Q>`, whose Q is
+///   bound per call site and erased before evaluation (spec §3.9.1), so its
+///   zero is `Scalar<D>(0)` in the argument's dimension D.  For a Scalar, Int
+///   or Real the product is a zero of the sibling's own kind and dimension.
+///   For an aggregate (Vector, Point, Tensor, Direction, Complex) it is a
+///   zero aggregate, so `v + 0` on a Vector is `v`, and `p - 0` on a Point is
+///   `p - origin`, a Vector; a comparison against one still has no verdict.  For any other
 ///   value (a String, Bool, Enum or structure instance, say) it is Undef, so
 ///   the refusal is attributed to the `*`.  The sibling subtree is evaluated
 ///   twice (evaluation is pure);
 /// - any other type leaves the zero unchanged.
 ///
 /// A dimensionless zero is never itself an adoptable sibling, so at most one
-/// operand is rewritten.  `Type::ScalarParam` siblings are deliberately not
-/// covered (owned by #7837).  The value layer is untouched: both forms are
+/// operand is rewritten.  The value layer is untouched: both forms are
 /// compile-time rewrites.
 ///
 /// Placed here (not `operator_typing`) because it constructs `CompiledExpr` /
@@ -175,7 +177,7 @@ fn zero_adopting_sibling(zero: CompiledExpr, sibling: &CompiledExpr) -> Compiled
             },
             Type::Scalar { dimension },
         ),
-        Type::TypeParam(_) => CompiledExpr::binop(
+        Type::TypeParam(_) | Type::ScalarParam(_) => CompiledExpr::binop(
             reify_ir::BinOp::Mul,
             sibling.clone(),
             zero,
