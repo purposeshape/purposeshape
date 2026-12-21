@@ -354,7 +354,7 @@ fn fold_dependent_cells_skipping_collisions<'c>(
 ///   cost_min` collapsed to 0 and `normalised_blend_term`'s
 ///   `TRADEOFF_NORMALISATION_RANGE_EPS` guard dropped the cost axis from the
 ///   blend entirely, for every λ, with no diagnostic;
-/// - `solve_lexicographic`'s ε-band anchor in `registry.rs` (esc-5189-7): the
+/// - `solve_lexicographic`'s ε-band anchor in `registry.rs` (#5189): the
 ///   band's `obj*` LITERAL was frozen from a stale map while the band's own
 ///   `cost_expr` is evaluated FOLDED by the next stage, so the two sides of one
 ///   constraint were measured on different value maps — surfacing as a bogus

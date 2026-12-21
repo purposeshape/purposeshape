@@ -381,7 +381,7 @@ pub(super) fn sides_over(
 struct Derivation {
     sides: Vec<Sides>,
     /// Autos some leaf MENTIONS (via `CompiledExpr::collect_value_refs`) while
-    /// bounding them on neither side (task #5711, esc-5711-3).
+    /// bounding them on neither side (#5711).
     blind_spots: HashSet<usize>,
 }
 
@@ -889,7 +889,7 @@ pub(super) enum Determinedness {
 ///   Returning the bound is what lets `finalise_uniqueness` name the
 ///   measured cause.
 /// - A side missing but the param one of `table`'s blind spots ⇒ ABSTAIN,
-///   omitting the param (esc-5711-3). The missing side there is a derivation
+///   omitting the param. The missing side there is a derivation
 ///   BLIND SPOT, not evidence about the user's model. Whatever a leaf's
 ///   per-leaf HC4 revise cannot read is invisible to the derivation — `Eq`, coupled,
 ///   sum, `Or` and dispatch-backed predicates among them, as EXAMPLES rather
@@ -1222,7 +1222,7 @@ mod tests {
         );
     }
 
-    // ---- abstention on an UNREADABLE constraint (esc-5711-3) ----
+    // ---- abstention on an UNREADABLE constraint ----
     //
     // The derivation reads order relations one leaf at a time, so `Eq`,
     // coupled and opaque bounds all derive no side. Those missing sides are
@@ -1534,7 +1534,7 @@ mod tests {
     /// BEFORE, the bogus bound populated `lo`, so the blind-spot walk
     /// saw a readable side and withheld the abstention — and the model errored
     /// on the strength of a bound the user never wrote. AFTER, `a` derives
-    /// neither side, lands in the blind spots, and the esc-5711-3 abstention
+    /// neither side, lands in the blind spots, and the blind-spot abstention
     /// counts it as bracketed.
     ///
     /// The direction is MONOTONE, which is the test's actual point: the fix

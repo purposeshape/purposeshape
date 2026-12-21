@@ -342,8 +342,8 @@ pub(super) fn score_solution(
 ///
 /// Objective scoring below consults ONLY `problem.objective.as_ref()` —
 /// deliberately NEVER `.or(build_centrality_objective(..))`, diverging from
-/// [`solve_core`]'s `effective_objective`. Steward ruling
-/// (esc-5711-1): the synthetic centrality objective (PRD η) exists only to
+/// [`solve_core`]'s `effective_objective`. Ruled on #5711: the synthetic
+/// centrality objective (PRD η) exists only to
 /// pick a deterministic representative point out of a feasible continuum; it
 /// is not a user-authored semantic contract and must never DISCHARGE a
 /// §11.6 well-determinedness obligation the user never authored. Worse, a
@@ -367,7 +367,7 @@ pub(super) fn score_solution(
 /// `default_bounded_strict`'s evidence directly, before the re-solve below,
 /// with the domain table's blind spots supplying the abstention evidence that
 /// keeps a derivation blind spot (`Eq`, nonlinear or coupled bounds) from
-/// masquerading as an unbounded side (esc-5711-3).
+/// masquerading as an unbounded side.
 ///
 /// **Why the perturbation machinery is STRUCTURALLY INAPPLICABLE here.**
 /// `solve_cost_robustness_tradeoff` is NOT SEED-INVARIANT — its own doc
@@ -465,8 +465,9 @@ pub(super) fn score_solution(
 /// applicable objective" is VACUOUS rather than false: the problem is not
 /// underdetermined, it simply has no optimum. `verify_uniqueness` is
 /// DEFINED to ABSTAIN — report "cannot prove non-unique" — rather than
-/// manufacture a `ConstraintNonUnique` report here; doing otherwise would be
-/// exactly the conflation esc-5618-3 identified. The `IncumbentSuboptimal`
+/// manufacture a `ConstraintNonUnique` report here; reporting an
+/// open-interval no-optimum as `ConstraintNonUnique` would conflate "no
+/// optimum" with "underdetermined". The `IncumbentSuboptimal`
 /// branch delivers this for free, with no special case: on an open interval
 /// every incumbent is beaten by a point nearer the (unattainable) bound, so
 /// the suppression branch always fires. Detecting "no optimum exists" and
@@ -522,7 +523,7 @@ fn verify_uniqueness(
         .and_then(|obj| obj.cost_robustness_lambda)
         .is_some()
     {
-        // esc-5711-3: a param whose missing side is attributable to a
+        // A param whose missing side is attributable to a
         // constraint the derivation could not READ (a blind spot of the
         // table) abstains rather than reporting non-uniqueness.
         let default_bounded = default_bounded_strict(&problem.auto_params, table);
@@ -585,7 +586,7 @@ fn verify_uniqueness(
             // the EXPLICIT `problem.objective` — never
             // `.or(build_centrality_objective(..))` — deliberately diverging
             // from `solve_core`'s `effective_objective`.
-            // See this function's doc for the ruling (esc-5711-1): the
+            // See this function's doc for the ruling: the
             // centrality objective is a solver-internal tie-break with no
             // user-authored semantic contract behind it, and a
             // strictly-better centrality score at a different point is
