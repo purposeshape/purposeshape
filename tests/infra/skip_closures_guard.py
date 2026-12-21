@@ -27,7 +27,8 @@ A rowed member's closure is the union of:
   written, so git matches it as a pathspec.
 - CODE WALK: every tracked code file (*.sh, *.py, or mode 100755) reachable
   from the direct files. A walked file references another code file through
-  an anchored token, `$SCRIPT_DIR/<f>` or `${SCRIPT_DIR}/<f>` resolved against
+  an anchored token, `$SCRIPT_DIR/<f>` or `${SCRIPT_DIR}/<f>` (or the
+  `$_SCRIPT_DIR` spelling) resolved against
   its own dir, or a Python import (_ImportLines): `import a.b` and
   `from a.b import n` give each package level's `.py` and `__init__.py`, and
   n as a possible submodule, resolved against the file's own dir and, when
@@ -125,7 +126,7 @@ GLOB_CHARS = frozenset("*?[")
 _TRAILING = re.compile(r"[./,:;)]+$")
 _EXCLUSION_PREFIX = "# AUDITED-NO-ROW "
 _EXCLUSION = re.compile(r"# AUDITED-NO-ROW (\S+) (E[1-4]) \S")
-_SCRIPT_DIR_REF = re.compile(r"\$\{?SCRIPT_DIR\}?/([A-Za-z0-9_./-]+)")
+_SCRIPT_DIR_REF = re.compile(r"\$\{?_?SCRIPT_DIR\}?/([A-Za-z0-9_./-]+)")
 _FROM_IMPORT = re.compile(r"^\s*from\s+(\.*)\s*([A-Za-z_][\w.]*)?\s+import\b(.*)$")
 _IMPORT = re.compile(r"^\s*import\s+([A-Za-z_][\w.]*(?:\s+as\s+\w+)?(?:\s*,\s*[A-Za-z_][\w.]*(?:\s+as\s+\w+)?)*)")
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")

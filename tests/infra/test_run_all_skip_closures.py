@@ -319,6 +319,25 @@ class CodeWalk(GuardCase):
         findings = audit(self.root, manifest)
         self.assertEqual(findings, [], describe(findings))
 
+    def test_underscore_script_dir_ref_is_walked(self):
+        # scripts/seed-warm-lane.sh and its kin spell the dir `$_SCRIPT_DIR`; docs/x_tool.txt is
+        # named only inside x.sh, so it is in the closure only if x.sh was walked.
+        fixture_repo(
+            self.root,
+            {
+                "test_m.sh": "bash scripts/a.sh\n",
+                "scripts/a.sh": '_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\n'
+                '"$_SCRIPT_DIR/x.sh"\nsource "${_SCRIPT_DIR}/y.sh"\n',
+                "scripts/x.sh": "cat docs/x_tool.txt\n",
+                "scripts/y.sh": "true\n",
+                "docs/x_tool.txt": "x\n",
+            },
+        )
+        manifest = write_manifest(self.root, "test_m.sh\n")
+        self.assert_in_closure(
+            ["scripts/x.sh", "scripts/y.sh", "docs/x_tool.txt"], "test_m.sh", manifest
+        )
+
     def test_py_sibling_is_direct_source(self):
         fixture_repo(
             self.root,
