@@ -1975,6 +1975,93 @@ fn lanczos_provenance_below_the_first_mode_on_non_identity_b() {
     }
 }
 
+/// **BT4, indefinite pencil, far side of zero (#7508).** The Lanczos C5 answer
+/// must count an eigenvalue on the far side of zero from σ, and must agree with
+/// the dense path's exact answer.
+///
+/// `indefinite_b_pencil(136)` has eigenvalues of both signs; its smallest
+/// positive λ (≈ 6.46e-4) has smaller |λ| than its negative eigenvalue nearest
+/// zero (≈ −1.76e-2), both derived from the dense spectrum below. A σ between
+/// them leaves `K − σB` SPD, so Cholesky at σ succeeds whichever side σ is on.
+///
+/// - **(i)** σ = 0.95·λ_neg, n_modes = 1 → C2 returns {λ_neg}; λ_pos has smaller
+///   |λ| and is absent → `true`. This is the buckling-shaped counterexample to
+///   PRD §5.4's pre-amendment "Cholesky succeeds ⟹ `modes[0]` is the first
+///   mode" (PRD §6 C5 amendment, #7508).
+/// - **(ii)** same σ, n_modes = 2 → {λ_neg, λ_pos}; the first mode is present →
+///   `false`. The window already reaches across zero, so the reflected bound
+///   would sit ON λ_pos; this arm pins that Lanczos does not over-report there.
+/// - **(iii)** σ = 0.5·λ_pos, n_modes = 1 → {λ_pos}; λ_neg is absent but has
+///   LARGER |λ| → `false`. This pins a reflected-bound check rather than an "any
+///   far-side eigenvalue is absent" rule.
+#[test]
+fn lanczos_provenance_counts_the_far_side_of_zero_on_an_indefinite_pencil() {
+    let (k, b) = indefinite_b_pencil(136);
+    let spectrum = solve_eigen_dense(&k, &b, non_identity_opts(k.nrows(), 0.0)).eigenvalues;
+    let lambda_pos = spectrum
+        .iter()
+        .copied()
+        .filter(|&lam| lam > 0.0)
+        .fold(f64::INFINITY, f64::min);
+    let lambda_neg = spectrum
+        .iter()
+        .copied()
+        .filter(|&lam| lam < 0.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        lambda_pos.is_finite() && lambda_neg.is_finite(),
+        "fixture premise: the indefinite pencil has eigenvalues of both signs; got \
+         λ_pos = {lambda_pos}, λ_neg = {lambda_neg}",
+    );
+    assert!(
+        lambda_pos < lambda_neg.abs(),
+        "fixture premise: the smallest positive λ = {lambda_pos:.6e} must have smaller |λ| \
+         than the negative λ nearest zero = {lambda_neg:.6e}",
+    );
+
+    for (sigma, n_modes, expected, arm) in [
+        (
+            0.95 * lambda_neg,
+            1,
+            true,
+            "(i) first mode on the far side, skipped",
+        ),
+        (
+            0.95 * lambda_neg,
+            2,
+            false,
+            "(ii) window reaches across zero",
+        ),
+        (
+            0.5 * lambda_pos,
+            1,
+            false,
+            "(iii) far-side mode absent but larger |λ|",
+        ),
+    ] {
+        let ctx = format!("BT4 indefinite {arm}, σ = {sigma:.6e}, n_modes = {n_modes}");
+        let dense = solve_eigen_dense(&k, &b, non_identity_opts(n_modes, sigma));
+        let lanczos = solve_eigen_shift_invert(&k, &b, non_identity_opts(n_modes, sigma));
+        assert!(
+            lanczos.n_converged > 0,
+            "{ctx}: must exercise Lanczos (n_converged > 0)",
+        );
+        assert_multiset_within_mixed_bound(&lanczos.eigenvalues, &dense.eigenvalues, sigma, &ctx);
+        assert_eq!(
+            dense.shift_skipped_modes, expected,
+            "{ctx}: dense C5 — returned {:?} against λ_pos = {lambda_pos:.6e}, \
+             λ_neg = {lambda_neg:.6e}",
+            dense.eigenvalues,
+        );
+        assert_eq!(
+            lanczos.shift_skipped_modes, expected,
+            "{ctx}: Lanczos C5 — returned {:?} against λ_pos = {lambda_pos:.6e}, \
+             λ_neg = {lambda_neg:.6e}",
+            lanczos.eigenvalues,
+        );
+    }
+}
+
 /// A shift below every mode makes `K − σB` SPD, and that arm needs NO factor of
 /// K: a singular K (free-free modal with a negative shift) still solves, λ = 0
 /// included.
