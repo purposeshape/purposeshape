@@ -73,19 +73,16 @@ impl On<'_> {
 
     /// Whether the declaration of `path` depended: whether one of its
     /// `declaration_sources` did. The rule has this one body; `sources`
-    /// and `declaration_sources` below are what it reads.
+    /// and `declaration_sources` below are what it reads, lazily, so the
+    /// first source that depended ends the search.
     fn declaration<T: Trace>(&self, trace: &T, path: &ModelPath) -> bool {
-        declaration_sources(trace, path)
-            .iter()
-            .any(|found| self.source(trace, found))
+        declaration_sources(trace, path).any(|found| self.source(trace, &found))
     }
 
     /// Whether `path` depends on what is on: whether one of its `sources`
     /// did.
     fn depends<T: Trace>(&self, trace: &T, path: &ModelPath) -> bool {
-        sources(trace, path)
-            .iter()
-            .any(|found| self.source(trace, found))
+        sources(trace, path).any(|found| self.source(trace, &found))
     }
 }
 
@@ -146,33 +143,37 @@ pub enum Source<'t> {
 /// declaration's sources, each place its work reached, and the declaration
 /// of each declarer it read a passed binding through. A path depended on a
 /// substitution, by `depended`, exactly when one of these did, because
-/// `depended` asks these.
-pub fn sources<'t, T: Trace>(trace: &'t T, path: &ModelPath) -> Vec<Source<'t>> {
-    let mut found = declaration_sources(trace, path);
-    found.extend(trace.places_reached(path).map(Source::Read));
-    found.extend(trace.read_through(path).map(Source::Declaration));
-    found
+/// `depended` asks these. Yielded in that order, each when it is reached.
+pub fn sources<'t, T: Trace>(trace: &'t T, path: &ModelPath) -> impl Iterator<Item = Source<'t>> {
+    declaration_sources(trace, path)
+        .chain(trace.places_reached(path).map(Source::Read))
+        .chain(trace.read_through(path).map(Source::Declaration))
 }
 
 /// What the declaration of `path` depends on directly: the call whose run
 /// declared it and the places that run reached before declaring it, or
-/// else its parent; nothing for a root.
-pub fn declaration_sources<'t, T: Trace>(trace: &'t T, path: &ModelPath) -> Vec<Source<'t>> {
-    match trace.declaring_run(path) {
-        Some((call, reached_before)) => std::iter::once(Source::Declaration(call))
-            .chain(
-                trace
-                    .places_reached(call)
-                    .take(reached_before)
-                    .map(Source::Read),
-            )
-            .collect(),
-        None => path
-            .parent()
-            .map(|(parent, _)| Source::Parent(parent))
-            .into_iter()
-            .collect(),
-    }
+/// else its parent; nothing for a root. The parent is worked out only when
+/// it is reached.
+pub fn declaration_sources<'t, T: Trace>(
+    trace: &'t T,
+    path: &ModelPath,
+) -> impl Iterator<Item = Source<'t>> {
+    let run = trace.declaring_run(path);
+    let by_run = run.into_iter().flat_map(move |(call, reached_before)| {
+        std::iter::once(Source::Declaration(call)).chain(
+            trace
+                .places_reached(call)
+                .take(reached_before)
+                .map(Source::Read),
+        )
+    });
+    let by_parent = run
+        .is_none()
+        .then_some(path)
+        .into_iter()
+        .filter_map(ModelPath::parent)
+        .map(|(parent, _)| Source::Parent(parent));
+    by_run.chain(by_parent)
 }
 
 /// Whether a call's run declared the child at `path` in the same request
