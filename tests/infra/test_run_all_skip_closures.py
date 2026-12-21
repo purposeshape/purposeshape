@@ -8,7 +8,7 @@ run_all.sh's content-skip engine skips a mapped member when no path of its
 closure changed since the member last passed. The guard module computes each
 rowed member's closure from the member's own source (closures(), and the
 `--print-closures` CLI the engine reads), so every dependency the computation
-follows (path tokens, `$SCRIPT_DIR` references and the Python import forms the
+follows (path tokens, script-dir references and the Python import forms the
 guard's docstring lists) is covered by construction. These cases pin what a
 closure contains, and what the manifest lint (audit()) still reports: globs
 in rows, literal exemptions and exclusion records.
@@ -336,6 +336,33 @@ class CodeWalk(GuardCase):
         manifest = write_manifest(self.root, "test_m.sh\n")
         self.assert_in_closure(
             ["scripts/x.sh", "scripts/y.sh", "docs/x_tool.txt"], "test_m.sh", manifest
+        )
+
+    def test_any_var_a_file_binds_to_its_bash_source_dir_is_walked(self):
+        # esc-12224-1, the same class under other names: tests/infra/tree_sitter_test_lib.sh binds
+        # _TS_LIB_DIR to its own dir and sources "$_TS_LIB_DIR/ts_outputs_manifest_lib.sh". A
+        # binding with a `/..` suffix resolves against that ancestor, and a dir expression
+        # followed by `/<f>` names <f> directly. docs/x_tool.txt is named only inside x.sh.
+        fixture_repo(
+            self.root,
+            {
+                "test_m.sh": "bash scripts/sub/a.sh\n",
+                "scripts/sub/a.sh": '_A_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\n'
+                'UP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"\n'
+                'source "$_A_LIB_DIR/x.sh"\n'
+                '"${UP}/y.sh"\n'
+                '_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/z.sh"\n',
+                "scripts/sub/x.sh": "cat docs/x_tool.txt\n",
+                "scripts/y.sh": "true\n",
+                "scripts/sub/z.sh": "true\n",
+                "docs/x_tool.txt": "x\n",
+            },
+        )
+        manifest = write_manifest(self.root, "test_m.sh\n")
+        self.assert_in_closure(
+            ["scripts/sub/x.sh", "scripts/y.sh", "scripts/sub/z.sh", "docs/x_tool.txt"],
+            "test_m.sh",
+            manifest,
         )
 
     def test_py_sibling_is_direct_source(self):

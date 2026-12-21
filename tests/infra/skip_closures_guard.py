@@ -27,9 +27,13 @@ A rowed member's closure is the union of:
   written, so git matches it as a pathspec.
 - CODE WALK: every tracked code file (*.sh, *.py, or mode 100755) reachable
   from the direct files. A walked file references another code file through
-  an anchored token, `$SCRIPT_DIR/<f>` or `${SCRIPT_DIR}/<f>` (or the
-  `$_SCRIPT_DIR` spelling) resolved against
-  its own dir, or a Python import (_ImportLines): `import a.b` and
+  an anchored token, a script-dir ref, or a Python import (_ImportLines). A
+  script-dir ref is `$VAR/<f>` or `${VAR}/<f>`, resolved against the dir VAR
+  names: SCRIPT_DIR and _SCRIPT_DIR name the file's own dir unless the file
+  binds them, and a variable the file binds to
+  `$(cd "$(dirname "${BASH_SOURCE[0]}")<up>" && pwd)` names its own dir, or
+  the ancestor a `/..` <up> names; that expression followed by `/<f>` is a
+  ref too. A Python import: `import a.b` and
   `from a.b import n` give each package level's `.py` and `__init__.py`, and
   n as a possible submodule, resolved against the file's own dir and, when
   the file is inside a package, the parent of its outermost package;
@@ -46,7 +50,7 @@ Every entry is normalised; one that is empty or normalises outside the repo
 (`scripts/../../x`) is dropped.
 
 A code file's NAMES are the paths named on its non-comment lines the same way
-the walk finds references: anchored tokens, `$SCRIPT_DIR` refs and import
+the walk finds references: anchored tokens, script-dir refs and import
 resolutions. A named path is kept whether it is present or absent at HEAD, so
 deleting a file a member sources, imports or reads is a delta, and a
 `<dir>/<module>.py` that would shadow an import is watched before it exists.
@@ -126,7 +130,18 @@ GLOB_CHARS = frozenset("*?[")
 _TRAILING = re.compile(r"[./,:;)]+$")
 _EXCLUSION_PREFIX = "# AUDITED-NO-ROW "
 _EXCLUSION = re.compile(r"# AUDITED-NO-ROW (\S+) (E[1-4]) \S")
-_SCRIPT_DIR_REF = re.compile(r"\$\{?_?SCRIPT_DIR\}?/([A-Za-z0-9_./-]+)")
+# `$(cd "$(dirname "${BASH_SOURCE[0]}")<up>" && pwd)`: the dir of the file it is written in, or
+# the ancestor <up> (`/..`) names; `pwd -P` and `2>/dev/null` are allowed.
+_SOURCE_DIR = (
+    r'\$\(\s*cd\s+"?\$\(\s*dirname\s+"?\$\{?BASH_SOURCE(?:\[0\])?\}?"?\s*\)(?P<up>[^"\s)]*)"?'
+    r"(?:\s+2>/dev/null)?\s*&&\s*pwd(?:\s+-P)?(?:\s+2>/dev/null)?\s*\)"
+)
+_REL = r"(?P<rel>[A-Za-z0-9_./-]+)"
+_SOURCE_DIR_REF = re.compile(_SOURCE_DIR + "/" + _REL)
+_SOURCE_DIR_BINDING = re.compile(r'(?:^|[\s;])(?P<var>[A-Za-z_]\w*)="?' + _SOURCE_DIR + r'"?(?=$|[\s;|&#])')
+_VAR_REF = re.compile(r"\$\{?(?P<var>[A-Za-z_]\w*)\}?/" + _REL)
+# Names a file may use for its own dir without binding it (a lib the test that sets it sources).
+_SCRIPT_DIR_NAMES = ("SCRIPT_DIR", "_SCRIPT_DIR")
 _FROM_IMPORT = re.compile(r"^\s*from\s+(\.*)\s*([A-Za-z_][\w.]*)?\s+import\b(.*)$")
 _IMPORT = re.compile(r"^\s*import\s+([A-Za-z_][\w.]*(?:\s+as\s+\w+)?(?:\s*,\s*[A-Za-z_][\w.]*(?:\s+as\s+\w+)?)*)")
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
@@ -295,12 +310,12 @@ class CodeGraph:
     def _scan_file(self, path: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
         here = posixpath.dirname(path)
         imports = _ImportLines(here, self._import_roots(here))
+        lines = [line for line in self.repo.text(path).splitlines() if not line.lstrip().startswith("#")]
+        dirs = _dir_bindings(here, lines)
         code: dict[str, None] = {}
         names: dict[str, None] = {}
-        for line in self.repo.text(path).splitlines():
-            if line.lstrip().startswith("#"):
-                continue
-            for raw in (*self.repo.tokens(line), *_script_dir_refs(here, line), *imports.paths(line)):
+        for line in lines:
+            for raw in (*self.repo.tokens(line), *_script_dir_refs(here, dirs, line), *imports.paths(line)):
                 candidate = _normal(raw)
                 if candidate is None or _is_glob(candidate) or candidate in self.repo.dirs:
                     continue
@@ -324,11 +339,28 @@ class CodeGraph:
         return via
 
 
-def _script_dir_refs(here: str, line: str):
-    for match in _SCRIPT_DIR_REF.finditer(line):
-        rel = _TRAILING.sub("", match.group(1))
-        if rel:
-            yield posixpath.normpath(posixpath.join(here, rel))
+def _source_dir(here: str, up: str) -> str:
+    return posixpath.normpath(posixpath.join(here, up.lstrip("/")))
+
+
+def _dir_bindings(here: str, lines) -> dict[str, str]:
+    """The dir each variable names: SCRIPT_DIR and _SCRIPT_DIR name `here` unless the file binds
+    them, and a variable the file binds to a BASH_SOURCE dir expression names that dir."""
+    dirs = dict.fromkeys(_SCRIPT_DIR_NAMES, here)
+    for line in lines:
+        for match in _SOURCE_DIR_BINDING.finditer(line):
+            dirs[match["var"]] = _source_dir(here, match["up"])
+    return dirs
+
+
+def _script_dir_refs(here: str, dirs: dict[str, str], line: str):
+    """The paths line names under a dir: `$VAR/<f>` or `${VAR}/<f>` for a VAR in dirs, and a
+    BASH_SOURCE dir expression followed by `/<f>`."""
+    refs = [(_source_dir(here, m["up"]), m["rel"]) for m in _SOURCE_DIR_REF.finditer(line)]
+    refs += [(dirs[m["var"]], m["rel"]) for m in _VAR_REF.finditer(line) if m["var"] in dirs]
+    for base, raw in refs:
+        if rel := _TRAILING.sub("", raw):
+            yield posixpath.normpath(posixpath.join(base, rel))
 
 
 def _module_files(root: str, dotted: str):

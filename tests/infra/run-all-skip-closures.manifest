@@ -30,7 +30,7 @@
 #   reaches, the paths that code names, present or deleted, the runner's own
 #   closure (the guard's IMPLICIT and the code it reaches) and the member's own
 #   file, plus this row's extras. A dependency the computation follows (a path
-#   token, a $SCRIPT_DIR reference, or a Python import form the guard's docstring
+#   token, a script-dir reference, or a Python import form the guard's docstring
 #   lists) is covered by construction, so a row never restates one.
 #
 #   The closure must be COMPLETE: every tracked file whose content could change
