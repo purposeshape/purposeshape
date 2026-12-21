@@ -17,7 +17,7 @@ use reify_ir::{
     DeterminacyState, ErrorRef, Freshness, InterpolationKind, ObjectiveCombination,
     ObjectiveProvenance, ObjectiveSense, ObjectiveSet, OptimalityStatus, PersistentMap,
     ResolutionProblem, SampledField, SampledGridKind, SelectorKind,
-    SnapshotProvenance, SolveResult, TermContribution, Value, ValueMap,
+    SnapshotProvenance, SolveFailure, SolveResult, TermContribution, Value, ValueMap,
 };
 use reify_stdlib::MechanismError;
 
@@ -4702,17 +4702,17 @@ fn parse_data(data_val: &Value) -> Option<Vec<f64>> {
 
 // ── undef-self-describing α (task 4321): UndefCause classifier ───────────────
 
-/// Populate `map` with `detail` for every auto param in `auto_params`.
+/// Record the typed [`SolveFailure`] for every auto param in `auto_params`.
 ///
 /// Called from the `Infeasible` and `NoProgress` resolution-loop arms so the
 /// two near-identical capture loops don't drift independently.
 fn record_failed_autos(
-    map: &mut HashMap<ValueCellId, String>,
+    map: &mut HashMap<ValueCellId, SolveFailure>,
     auto_params: &[AutoParam],
-    detail: &str,
+    failure: &SolveFailure,
 ) {
     for ap in auto_params {
-        map.insert(ap.id.clone(), detail.to_owned());
+        map.insert(ap.id.clone(), failure.clone());
     }
 }
 
@@ -4863,7 +4863,7 @@ pub(crate) fn revise_awaiting_realization_causes(
 /// 3. **Originating undef** — all direct inputs are determined:
 ///    - `det == Auto | Provisional`: solver variable.
 ///      - id in `solve_failed_autos` → [`UndefCause::SolveFailed`] with the
-///        coarse detail string captured from the actual `SolveResult`.
+///        typed [`SolveFailure`] captured from the actual `SolveResult`.
 ///      - otherwise → [`UndefCause::AwaitingSolve`].
 ///    - `default_expr == Some(Literal(Value::Undef))` → [`UndefCause::UserUndef`].
 ///    - `default_expr == None` → [`UndefCause::Unbound`].
@@ -4878,7 +4878,7 @@ pub(crate) fn revise_awaiting_realization_causes(
 fn classify_undef_origins(
     snap_values: &PersistentMap<ValueCellId, (Value, DeterminacyState)>,
     decls: &HashMap<&ValueCellId, &reify_compiler::ValueCellDecl>,
-    solve_failed_autos: &HashMap<ValueCellId, String>,
+    solve_failed_autos: &HashMap<ValueCellId, SolveFailure>,
 ) -> HashMap<ValueCellId, reify_ir::UndefCause> {
     use reify_ir::{CompiledExprKind, DeterminacyState, UndefCause, Value};
 
@@ -4917,10 +4917,8 @@ fn classify_undef_origins(
         let cause = match det {
             DeterminacyState::Auto | DeterminacyState::Provisional => {
                 // Solver variable.
-                if let Some(detail) = solve_failed_autos.get(id) {
-                    UndefCause::SolveFailed {
-                        detail: detail.clone(),
-                    }
+                if let Some(failure) = solve_failed_autos.get(id) {
+                    UndefCause::SolveFailed(failure.clone())
                 } else {
                     UndefCause::AwaitingSolve { param: id.clone() }
                 }
@@ -5849,11 +5847,12 @@ impl Engine {
         // θ (task 4015): per-auto-cell objective provenance; populated in Solved arm below.
         let mut objective_provenance: HashMap<ValueCellId, ObjectiveProvenance> = HashMap::new();
         // undef-self-describing α (task 4321): side-channel for the cells whose
-        // template solve failed (Infeasible or NoProgress).  The HashMap<id, detail>
-        // shape lets classify_undef_origins emit the coarse SolveResult string
-        // verbatim (§8.3 — no fabricated solver detail). Populated only when
-        // capture_undef_causes is true (gated inside the match arms below).
-        let mut solve_failed_autos: HashMap<ValueCellId, String> = HashMap::new();
+        // template solve failed (Infeasible or NoProgress).  The typed
+        // HashMap<id, SolveFailure> lets classify_undef_origins carry the
+        // SolveResult's own failure verbatim (§8.3 — no fabricated solver
+        // detail). Populated only when capture_undef_causes is true (gated
+        // inside the match arms below).
+        let mut solve_failed_autos: HashMap<ValueCellId, SolveFailure> = HashMap::new();
         // β #4822: compute dependency-ordered resolve order BEFORE the solver
         // gate so `ro` is in scope at the detect_scope_coupling site below.
         // Pure structural analysis — requires no solved values.
@@ -6310,7 +6309,7 @@ impl Engine {
                             record_failed_autos(
                                 &mut solve_failed_autos,
                                 &problem.auto_params,
-                                "infeasible",
+                                &SolveFailure::Infeasible,
                             );
                         }
                     }
@@ -6328,14 +6327,13 @@ impl Engine {
                             &mut snapshot.values,
                         );
                         // undef-self-describing α: same as Infeasible arm — record
-                        // failed autos with a coarse "no progress: <reason>" detail
-                        // string (§8.3 — no fabricated solver detail).
+                        // failed autos with the solver's own typed reason
+                        // (§8.3 — no fabricated solver detail).
                         if self.capture_undef_causes {
-                            let detail = format!("no progress: {reason}");
                             record_failed_autos(
                                 &mut solve_failed_autos,
                                 &problem.auto_params,
-                                &detail,
+                                &SolveFailure::NoProgress(reason),
                             );
                         }
                     }
@@ -7386,7 +7384,7 @@ impl Engine {
         values: &mut ValueMap,
         snapshot: &mut Snapshot,
         resolved_params: &mut HashMap<ValueCellId, Value>,
-        solve_failed_autos: &mut HashMap<ValueCellId, String>,
+        solve_failed_autos: &mut HashMap<ValueCellId, SolveFailure>,
         objective_provenance: &mut HashMap<ValueCellId, ObjectiveProvenance>,
         functions: Arc<[CompiledFunction]>,
         diagnostics: &mut Vec<Diagnostic>,
@@ -7745,7 +7743,11 @@ impl Engine {
             } => {
                 diagnostics.extend(solver_diags);
                 if self.capture_undef_causes {
-                    record_failed_autos(solve_failed_autos, &problem.auto_params, "infeasible");
+                    record_failed_autos(
+                        solve_failed_autos,
+                        &problem.auto_params,
+                        &SolveFailure::Infeasible,
+                    );
                 }
             }
             SolveResult::NoProgress { reason } => {
@@ -7754,8 +7756,11 @@ impl Engine {
                     reason
                 )));
                 if self.capture_undef_causes {
-                    let detail = format!("no progress: {reason}");
-                    record_failed_autos(solve_failed_autos, &problem.auto_params, &detail);
+                    record_failed_autos(
+                        solve_failed_autos,
+                        &problem.auto_params,
+                        &SolveFailure::NoProgress(reason),
+                    );
                 }
             }
         }

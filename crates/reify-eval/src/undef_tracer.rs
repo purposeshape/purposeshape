@@ -12,8 +12,8 @@
 //! * **Thin `Engine::trace_undef_causes` wrapper** (in `engine_admin.rs`): the
 //!   consumer-facing API for δ (CLI) / ε (GUI) / ζ (LSP).
 //! * **Dedup by originating cell** (via the visited-cell set), NOT by
-//!   `UndefCause` value — so two independent cells with an identical
-//!   `SolveFailed{detail}` are both returned (PRD Q4).
+//!   `UndefCause` value — so two independent cells with a same-failure
+//!   `SolveFailed` are both returned (PRD Q4).
 //! * **Order-stability (B1)**: `DependencyMap::forward_reachable` returns cells
 //!   sorted by `ValueCellId`; the result `Vec<UndefCause>` therefore inherits
 //!   that order.
@@ -36,8 +36,8 @@ use crate::deps::DependencyMap;
 /// # Deduplication
 ///
 /// Dedup is by **originating cell** — each cell appears in the traversal at most
-/// once (visited-set).  Two independent cells carrying an identical
-/// `SolveFailed{detail}` are both returned.
+/// once (visited-set).  Two independent cells carrying a same-failure
+/// `SolveFailed` are both returned.
 ///
 /// # Order
 ///
@@ -64,7 +64,7 @@ pub fn trace_undef_causes(
     // Collect origins for each reachable UNDEF cell.
     // `reachable` is sorted by ValueCellId, so the result is order-stable (B1).
     // Dedup is by originating cell (visited-set in forward_reachable) — each cell
-    // contributes at most one origin; same-detail SolveFailed on distinct cells
+    // contributes at most one origin; same-failure SolveFailed on distinct cells
     // are both returned.
     //
     // Extra guard: `forward_reachable` includes boundary cells (determined cells
@@ -111,8 +111,8 @@ pub fn format_undef_causes(causes: &[reify_ir::UndefCause]) -> Option<String> {
             reify_ir::UndefCause::AwaitingSolve { param } => {
                 format!("{} awaiting solve", param.member)
             }
-            reify_ir::UndefCause::SolveFailed { detail } => {
-                format!("solve failed: {detail}")
+            reify_ir::UndefCause::SolveFailed(failure) => {
+                format!("solve failed: {failure}")
             }
             reify_ir::UndefCause::OpContractFailed { code, .. } => {
                 format!("op contract failed ({code:?})")
@@ -203,7 +203,9 @@ mod tests {
         ];
         assert_eq!(
             format_undef_causes(&causes).as_deref(),
-            Some("solve failed: infeasible, solve failed: no progress: solver returned no solution"),
+            Some(
+                "solve failed: infeasible, solve failed: no progress: solver returned no solution"
+            ),
         );
     }
 

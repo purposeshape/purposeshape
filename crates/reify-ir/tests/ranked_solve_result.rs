@@ -164,7 +164,9 @@ fn make_candidate() -> RankedCandidate {
 fn ranked_solve_result_ranked_variant() {
     let result = RankedSolveResult::Ranked {
         candidates: vec![make_candidate()],
-        optimality: OptimalityStatus::BestFound { reason: BestFoundReason::IterationLimit },
+        optimality: OptimalityStatus::BestFound {
+            reason: BestFoundReason::IterationLimit,
+        },
         completeness: Completeness::not_attempted(),
     };
 
@@ -283,8 +285,16 @@ fn two_candidates() -> (RankedCandidate, RankedCandidate) {
     let mut v1 = HashMap::new();
     v1.insert(ValueCellId::new("Part", "x"), Value::length(0.02));
     (
-        RankedCandidate { values: v0, objective_score: Some(1.0), unique: false },
-        RankedCandidate { values: v1, objective_score: Some(2.0), unique: true },
+        RankedCandidate {
+            values: v0,
+            objective_score: Some(1.0),
+            unique: false,
+        },
+        RankedCandidate {
+            values: v1,
+            objective_score: Some(2.0),
+            unique: true,
+        },
     )
 }
 
@@ -319,7 +329,10 @@ fn into_winner_passes_infeasible_through() {
     };
     match ranked.into_winner() {
         SolveResult::Infeasible { diagnostics } => {
-            let got: Vec<_> = diagnostics.iter().map(|d| (d.message.as_str(), d.code)).collect();
+            let got: Vec<_> = diagnostics
+                .iter()
+                .map(|d| (d.message.as_str(), d.code))
+                .collect();
             assert_eq!(
                 got,
                 vec![
@@ -342,7 +355,9 @@ fn into_winner_passes_no_progress_through() {
         cause: ObjectiveAbstention::Undefined,
         at: AbstentionPoint::SolutionPoint,
     };
-    let ranked = RankedSolveResult::NoProgress { reason: reason.clone() };
+    let ranked = RankedSolveResult::NoProgress {
+        reason: reason.clone(),
+    };
     match ranked.into_winner() {
         SolveResult::NoProgress { reason: got } => {
             assert_eq!(got, reason, "the typed reason must pass through unchanged");
@@ -360,13 +375,22 @@ fn winner_is_candidate_zero_or_none() {
         optimality: OptimalityStatus::ProvenOptimal,
         completeness: Completeness::not_attempted(),
     };
-    let RankedSolveResult::Ranked { candidates, .. } = &ranked else { unreachable!() };
+    let RankedSolveResult::Ranked { candidates, .. } = &ranked else {
+        unreachable!()
+    };
     let winner = ranked.winner().expect("Ranked has a winner");
-    assert!(std::ptr::eq(winner, &candidates[0]), "winner() must borrow candidates[0]");
+    assert!(
+        std::ptr::eq(winner, &candidates[0]),
+        "winner() must borrow candidates[0]"
+    );
 
-    let infeasible = RankedSolveResult::Infeasible { diagnostics: vec![] };
+    let infeasible = RankedSolveResult::Infeasible {
+        diagnostics: vec![],
+    };
     assert!(infeasible.winner().is_none());
-    let no_progress = RankedSolveResult::NoProgress { reason: NoProgressReason::NoBestParam };
+    let no_progress = RankedSolveResult::NoProgress {
+        reason: NoProgressReason::NoBestParam,
+    };
     assert!(no_progress.winner().is_none());
 }
 
@@ -375,17 +399,25 @@ fn winner_is_candidate_zero_or_none() {
 fn optimality_is_the_ranked_status_or_none() {
     let ranked = RankedSolveResult::Ranked {
         candidates: vec![make_candidate()],
-        optimality: OptimalityStatus::BestFound { reason: BestFoundReason::IterationLimit },
+        optimality: OptimalityStatus::BestFound {
+            reason: BestFoundReason::IterationLimit,
+        },
         completeness: Completeness::not_attempted(),
     };
     assert!(matches!(
         ranked.optimality(),
-        Some(OptimalityStatus::BestFound { reason: BestFoundReason::IterationLimit })
+        Some(OptimalityStatus::BestFound {
+            reason: BestFoundReason::IterationLimit
+        })
     ));
 
-    let infeasible = RankedSolveResult::Infeasible { diagnostics: vec![] };
+    let infeasible = RankedSolveResult::Infeasible {
+        diagnostics: vec![],
+    };
     assert!(infeasible.optimality().is_none());
-    let no_progress = RankedSolveResult::NoProgress { reason: NoProgressReason::NoBestParam };
+    let no_progress = RankedSolveResult::NoProgress {
+        reason: NoProgressReason::NoBestParam,
+    };
     assert!(no_progress.optimality().is_none());
 }
 

@@ -8,8 +8,8 @@ use reify_ir::datum_projection::FeatureDatumMember;
 use reify_ir::realized_query::{RealizedQueryKind, SelectorCoercion};
 use reify_ir::value::{GeometryHandleRef, LeafQuery, SelectorValue};
 use reify_ir::{
-    GeometryHandleId, KernelHandle, KernelId, QueryCapability, ReprKind, TopologyAttributeTable,
-    UndefCause, UnitVec3, Value,
+    GeometryHandleId, KernelHandle, KernelId, QueryCapability, ReprKind, SolveFailure,
+    TopologyAttributeTable, UndefCause, UnitVec3, Value,
 };
 use reify_test_support::mocks::MockGeometryKernel;
 use reify_test_support::stdlib_defaults::{stdlib_default_instance, with_fields};
@@ -396,9 +396,7 @@ fn an_unrealized_receiver_resolves_through_its_recorded_realization() {
 fn an_unrealized_receiver_whose_realization_failed_answers_the_recorded_cause() {
     let mut fixture = Fixture::revolved_cylinder(GeometryHandleId(1));
     let walk = RealizedWalk::new();
-    let cause = UndefCause::SolveFailed {
-        detail: "recorded realization failure".to_string(),
-    };
+    let cause = UndefCause::SolveFailed(SolveFailure::Infeasible);
     walk.record_failure(&RealizationNodeId::new("Cyl", 0), HASH, cause.clone());
     let world = fixture.world(&walk);
 

@@ -18,7 +18,7 @@ use crate::check_verdict::{
 /// |---|---|
 /// | `Unbound { param }` | `"<entity>.<member> unbound"` |
 /// | `AwaitingSolve { param }` | `"<entity>.<member> awaiting solve"` |
-/// | `SolveFailed { detail }` | `"solve failed: <detail>"` |
+/// | `SolveFailed(failure)` | `"solve failed: <failure>"` |
 /// | `OpContractFailed { code, .. }` | `"op contract failed (<code:?>)"` |
 /// | `UserUndef { .. }` | `"explicit undef"` |
 /// | `AwaitingRealization` | `"awaiting realization"` |
@@ -30,7 +30,7 @@ pub(crate) fn format_undef_cause(cause: &UndefCause) -> String {
     match cause {
         UndefCause::Unbound { param, .. } => format!("{param} unbound"),
         UndefCause::AwaitingSolve { param } => format!("{param} awaiting solve"),
-        UndefCause::SolveFailed { detail } => format!("solve failed: {detail}"),
+        UndefCause::SolveFailed(failure) => format!("solve failed: {failure}"),
         UndefCause::OpContractFailed { code, .. } => format!("op contract failed ({code:?})"),
         UndefCause::UserUndef { .. } => "explicit undef".to_string(),
         UndefCause::AwaitingRealization => "awaiting realization".to_string(),
