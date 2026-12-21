@@ -5,9 +5,26 @@
 //! whose `Display` must reproduce today's text exactly. These tests pin the
 //! rendered `reify eval` stderr lines end to end, so any drift in how a
 //! producer words a reason, or in how a renderer frames the typed value, goes
-//! red here.
+//! red here. Drives the binary directly: this harness's seam rule forbids
+//! `tests/common` helpers.
 
-use crate::common;
+use std::process::{Command, Stdio};
+
+use reify_test_support::test_package;
+
+/// Run `reify eval` on `tests/fixtures/<fixture>` and return its stderr.
+fn eval_stderr(fixture: &str) -> String {
+    let path = test_package::manifest_dir()
+        .join("tests/fixtures")
+        .join(fixture);
+    let out = Command::new(test_package::bin_exe("reify"))
+        .arg("eval")
+        .arg(&path)
+        .stdin(Stdio::null())
+        .output()
+        .expect("failed to spawn reify");
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
 
 /// Assert that `stderr` contains a line equal to `expected`, byte for byte.
 fn assert_stderr_line(stderr: &str, expected: &str) {
@@ -20,8 +37,7 @@ fn assert_stderr_line(stderr: &str, expected: &str) {
 /// An infeasible auto solve renders its undef cause as `solve failed: infeasible`.
 #[test]
 fn infeasible_solve_renders_solve_failed_infeasible() {
-    let path = common::fixture_path("solve_failed_infeasible.ri");
-    let (_status, _stdout, stderr) = common::run_subcommand("eval", &path);
+    let stderr = eval_stderr("solve_failed_infeasible.ri");
 
     assert_stderr_line(
         &stderr,
@@ -33,8 +49,7 @@ fn infeasible_solve_renders_solve_failed_infeasible() {
 /// the undef cause, the latter framed as `solve failed: no progress: <reason>`.
 #[test]
 fn no_progress_solve_renders_warning_and_solve_failed_no_progress() {
-    let path = common::fixture_path("solve_failed_no_progress.ri");
-    let (_status, _stdout, stderr) = common::run_subcommand("eval", &path);
+    let stderr = eval_stderr("solve_failed_no_progress.ri");
 
     assert_stderr_line(
         &stderr,
