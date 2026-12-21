@@ -9,14 +9,17 @@
 //!   there (a forall block's per element);
 //! - where the gap of each undetermined verdict starts (`Host::gap`), and,
 //!   at every place a gap starts in any trial, that place's own answer;
-//! - the value of each term of the goal, which the trial writes as a `let`.
+//! - the value of each term of an objective inside the owner: the owner's
+//!   goal, which the trial writes as a `let` per term, and each objective of
+//!   an instance below, read by `Host::term`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use reify_core::{InstancePath, PathElement, PathStep};
 use reify_eval_instances::affect::Place;
 use reify_eval_instances::{
-    AnswerFailure, ChildInstancesAnswer, Host, HostAnswer, Loaded, ProblemAnswer, VerdictAnswer,
+    AnswerFailure, ChildInstancesAnswer, Host, HostAnswer, Loaded, ProblemAnswer, TermAnswer,
+    VerdictAnswer,
 };
 use reify_ir::Value;
 
@@ -54,7 +57,16 @@ pub struct Trial {
     pub verdicts: HashMap<InstancePath, Seen>,
     pub gaps: HashMap<InstancePath, Vec<InstancePath>>,
     pub places: HashMap<InstancePath, Held>,
-    pub terms: Vec<Held>,
+    pub terms: HashMap<TermAt, Held>,
+}
+
+/// A term of an objective: its instance, the objective's position among
+/// that instance's objectives, and the term's among the objective's.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TermAt {
+    pub instance: InstancePath,
+    pub objective: usize,
+    pub term: usize,
 }
 
 /// Every trial of a design, with the paths found in any of them.
@@ -65,6 +77,8 @@ pub struct Trials {
     pub constraints: Vec<InstancePath>,
     /// Every place a gap starts at in any trial, in the order first found.
     pub places: Vec<InstancePath>,
+    /// Every term found in any trial, the owner's goal's first.
+    pub terms: Vec<TermAt>,
 }
 
 impl Trials {
@@ -98,14 +112,29 @@ pub fn worked_out(design: &Design) -> Result<Trials, String> {
     let owner = design.owner_path();
     let mut hosts = Vec::new();
     let mut constraints: Vec<InstancePath> = Vec::new();
+    let mut terms: Vec<TermAt> = design.goal.as_ref().map_or(Vec::new(), |goal| {
+        (0..goal.terms.len())
+            .map(|term| TermAt {
+                instance: owner.clone(),
+                objective: 0,
+                term,
+            })
+            .collect()
+    });
     for combination in design.combinations() {
         let (mut host, loaded) = design
             .at(&combination)
             .loaded()
             .map_err(|why| format!("at {}: {why}", design.describe(&combination)))?;
-        for found in constraints_inside(&mut host, &loaded, &owner, design) {
+        let (found, found_terms) = inside(&mut host, &loaded, &owner, design);
+        for found in found {
             if !constraints.contains(&found) {
                 constraints.push(found);
+            }
+        }
+        for found in found_terms {
+            if !terms.contains(&found) {
+                terms.push(found);
             }
         }
         hosts.push((combination, host, loaded));
@@ -128,11 +157,20 @@ pub fn worked_out(design: &Design) -> Result<Trials, String> {
             }
             verdicts.insert(constraint.clone(), seen);
         }
-        let terms = design.goal.as_ref().map_or(Vec::new(), |goal| {
-            (0..goal.terms.len())
-                .map(|k| held(host.answer(loaded, &member(&owner, &term_name(k)))))
-                .collect()
-        });
+        let terms = terms
+            .iter()
+            .map(|at| {
+                let value = if at.instance == owner {
+                    held(host.answer(loaded, &member(&owner, &term_name(at.term))))
+                } else {
+                    match host.term(loaded, &at.instance, at.objective, at.term) {
+                        Ok(TermAnswer::Value(value)) => Held::Value(value),
+                        other => Held::Answer(format!("{other:?}")),
+                    }
+                };
+                (at.clone(), value)
+            })
+            .collect();
         trials.push(Trial {
             combination: combination.clone(),
             verdicts,
@@ -153,6 +191,7 @@ pub fn worked_out(design: &Design) -> Result<Trials, String> {
         trials,
         constraints,
         places,
+        terms,
     })
 }
 
@@ -169,16 +208,19 @@ pub fn joined(instance: &InstancePath, steps: &[PathStep]) -> InstancePath {
 }
 
 /// Every constraint at or below `owner` in one trial, a forall block's per
-/// element: those each instance's problem lists, at each instance its
-/// problem names as a child, its relation names one level below (an
-/// instance a `let` makes), or the design names.
-fn constraints_inside(
+/// element, and every term of an objective below it: those each instance's
+/// problem lists, at each instance its problem names as a child, its
+/// relation names one level below (an instance a `let` makes), or the
+/// design names. How many terms an objective has is read from the trial's
+/// own relation, which only names them.
+fn inside(
     host: &mut Host,
     loaded: &Loaded,
     owner: &InstancePath,
     design: &Design,
-) -> Vec<InstancePath> {
+) -> (Vec<InstancePath>, Vec<TermAt>) {
     let mut found = Vec::new();
+    let mut terms = Vec::new();
     let mut queue: VecDeque<(InstancePath, usize)> = VecDeque::from([(owner.clone(), 0)]);
     queue.extend(design.also_below.iter().map(|instance| (path(instance), 1)));
     let mut visited = HashSet::new();
@@ -192,6 +234,15 @@ fn constraints_inside(
         let Ok(HostAnswer::Problem(answer)) = host.answer(loaded, &problem) else {
             continue;
         };
+        if instance != *owner {
+            for (objective, written) in answer.relation.objectives.iter().enumerate() {
+                terms.extend((0..written.terms.len()).map(|term| TermAt {
+                    instance: instance.clone(),
+                    objective,
+                    term,
+                }));
+            }
+        }
         for constraint in &answer.constraints {
             let at = joined(&instance, &constraint.at);
             match host.answer(loaded, &at) {
@@ -205,7 +256,7 @@ fn constraints_inside(
             }
         }
     }
-    found
+    (found, terms)
 }
 
 fn block_elements(host: &mut Host, loaded: &Loaded, block: &InstancePath) -> Vec<InstancePath> {

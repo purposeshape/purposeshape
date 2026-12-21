@@ -30,7 +30,7 @@ use reify_ir::Value;
 use crate::design::Design;
 use crate::program::path;
 use crate::relation::{Reaches, Relations};
-use crate::trials::{Held, Seen, Trials, worked_out};
+use crate::trials::{Held, Seen, TermAt, Trials, worked_out};
 
 /// What judging one design found.
 #[derive(Debug, Default)]
@@ -121,13 +121,13 @@ pub fn judged(design: &Design) -> Judged {
     let varying: Vec<Vec<InstancePath>> = (0..names.len())
         .map(|index| varying_constraints(&trials, index))
         .collect();
-    let varying_terms: Vec<Vec<usize>> = (0..names.len())
+    let varying_terms: Vec<Vec<TermAt>> = (0..names.len())
         .map(|index| varying_terms(&trials, index))
         .collect();
     for (index, name) in names.iter().enumerate() {
         let reached = relations.reached(std::slice::from_ref(name));
         cover(design, &trials, &mut relations, &reached, index, &varying[index], &mut judged);
-        cover_terms(design, &mut relations, &reached, index, &varying_terms[index], &mut judged);
+        cover_terms(design, &trials, &mut relations, &reached, index, &varying_terms[index], &mut judged);
     }
     judged.groups = groups(&mut relations, &names);
     never_too_small(design, &mut relations, &varying, &varying_terms, &mut judged);
@@ -152,15 +152,17 @@ fn varying_constraints(trials: &Trials, index: usize) -> Vec<InstancePath> {
         .collect()
 }
 
-fn varying_terms(trials: &Trials, index: usize) -> Vec<usize> {
-    let count = trials.trials.first().map_or(0, |trial| trial.terms.len());
-    (0..count)
-        .filter(|&term| {
+fn varying_terms(trials: &Trials, index: usize) -> Vec<TermAt> {
+    trials
+        .terms
+        .iter()
+        .filter(|term| {
             trials
                 .neighbours(index)
                 .iter()
-                .any(|(left, right)| left.terms[term] != right.terms[term])
+                .any(|(left, right)| left.terms.get(*term) != right.terms.get(*term))
         })
+        .cloned()
         .collect()
 }
 
@@ -222,34 +224,53 @@ fn cover(
 
 fn cover_terms(
     design: &Design,
+    trials: &Trials,
     relations: &mut Relations,
     reached: &Reaches,
     index: usize,
-    varying: &[usize],
+    varying: &[TermAt],
     judged: &mut Judged,
 ) {
-    let Some(goal) = &design.goal else {
-        return;
-    };
-    let listed = relations
-        .owner_relation()
-        .and_then(|relation| relation.objectives.first().map(|objective| objective.terms.len()));
-    if listed != Some(goal.terms.len()) {
-        judged.fault = Some(format!(
-            "the goal `{}` is written with {} terms, and the relation lists {listed:?}",
-            goal.line,
-            goal.terms.len()
-        ));
-        return;
+    if let Some(goal) = &design.goal {
+        let listed = relations.owner_relation().and_then(|relation| {
+            relation.objectives.first().map(|objective| objective.terms.len())
+        });
+        if listed != Some(goal.terms.len()) {
+            judged.fault = Some(format!(
+                "the goal `{}` is written with {} terms, and the relation lists {listed:?}",
+                goal.line,
+                goal.terms.len()
+            ));
+            return;
+        }
     }
-    for &term in varying {
+    for term in varying {
         judged.reached.varying_terms += 1;
-        if !relations.uses_term(reached, 0, term) {
+        if !relations.uses_term(reached, term) {
             judged.missed.push(format!(
-                "the term `{}` of `{}` is not used for `{}`, but its value changes with it",
-                goal.terms[term], goal.line, design.unknowns[index].slot
+                "{} is not used for `{}`, but {}",
+                term_words(design, term),
+                design.unknowns[index].slot,
+                witness(design, trials, index, |trial| match trial.terms.get(term) {
+                    Some(Held::Value(value)) => format!("{value}"),
+                    Some(Held::Answer(answer)) => answer.clone(),
+                    None => "not asked".to_owned(),
+                })
             ));
         }
+    }
+}
+
+/// The term `term`, in words: as the goal writes it, or by its place.
+fn term_words(design: &Design, term: &TermAt) -> String {
+    match &design.goal {
+        Some(goal) if term.instance == design.owner_path() => {
+            format!("the term `{}` of `{}`", goal.terms[term.term], goal.line)
+        }
+        _ => format!(
+            "term {} of objective {} of `{}`",
+            term.term, term.objective, term.instance
+        ),
     }
 }
 
@@ -277,7 +298,7 @@ fn never_too_small(
     design: &Design,
     relations: &mut Relations,
     varying: &[Vec<InstancePath>],
-    varying_terms: &[Vec<usize>],
+    varying_terms: &[Vec<TermAt>],
     judged: &mut Judged,
 ) {
     for left in 0..varying.len() {
@@ -290,7 +311,7 @@ fn never_too_small(
                     varying_terms[left]
                         .iter()
                         .find(|term| varying_terms[right].contains(term))
-                        .map(|term| format!("the term `{}`", design.goal.as_ref().map_or("", |goal| goal.terms[*term])))
+                        .map(|term| term_words(design, term))
                 });
             let Some(link) = link else {
                 continue;

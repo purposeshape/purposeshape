@@ -19,7 +19,7 @@ pub fn designs() -> Vec<Design> {
             "a child's constraint between what it is given and what it decides, read by the owner through a let",
             "Asm",
             "structure def Beam { param len : Length   let k : Length = auto   \
-             constraint k >= len   constraint k <= 60mm   pub let reach = k }\n\
+             constraint k >= len   constraint k <= len + 10mm   pub let reach = k }\n\
              structure def Asm { let u : Length = {u}   sub a : Beam { len = u }   let r = self.a.reach   \
              constraint r <= 50mm }",
         )

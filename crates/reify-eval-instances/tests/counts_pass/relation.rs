@@ -20,7 +20,7 @@ use reify_core::{InstancePath, PathElement, PathName, PathStep};
 use reify_eval_instances::affect::{Affectors, Input, Place, ProblemRelation, Reached};
 use reify_eval_instances::{Host, HostAnswer, Loaded, UnknownName};
 
-use crate::trials::joined;
+use crate::trials::{TermAt, joined};
 
 /// What one unknown reaches at an instance.
 #[derive(Debug, Clone, PartialEq)]
@@ -236,18 +236,23 @@ impl Relations {
         }
     }
 
-    /// Whether the owner's term `term` of objective `objective` is used for
-    /// what `reached` records.
-    pub fn uses_term(&mut self, reached: &Reaches, objective: usize, term: usize) -> bool {
-        let owner = self.owner.clone();
-        let reach = reached.at[&owner].clone();
-        let Some(relation) = self.relation_at(&owner) else {
+    /// Whether the term `term` is used for what `reached` records: at an
+    /// instance it reaches whole, or whose relation's term it meets; a term
+    /// the relation does not list is used.
+    pub fn uses_term(&mut self, reached: &Reaches, term: &TermAt) -> bool {
+        if reached.whole_at(&term.instance) {
+            return true;
+        }
+        let Some(reach) = reached.at.get(&term.instance).cloned() else {
+            return false;
+        };
+        let Some(relation) = self.relation_at(&term.instance) else {
             return true;
         };
         relation
             .objectives
-            .get(objective)
-            .and_then(|written| written.terms.get(term))
+            .get(term.objective)
+            .and_then(|written| written.terms.get(term.term))
             .is_none_or(|listed| reach.meets(&listed.affected_by))
     }
 }

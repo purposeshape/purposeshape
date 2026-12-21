@@ -37,5 +37,14 @@ pub fn designs() -> Vec<Design> {
         .unknown("rail", "Asm.rail", &VALUES)
         .unknown("post", "Asm.post", &VALUES)
         .goal("minimize both", &["both"]),
+        Design::new(
+            "a product term inside an instance below",
+            "Asm",
+            "structure def Pair { param a : Length   param b : Length   minimize a * b }\n\
+             structure def Asm { let rail : Length = {rail}   let post : Length = {post}   \
+             constraint rail >= 1mm   constraint post >= 1mm   sub p : Pair { a = rail   b = post } }",
+        )
+        .unknown("rail", "Asm.rail", &VALUES)
+        .unknown("post", "Asm.post", &VALUES),
     ]
 }
