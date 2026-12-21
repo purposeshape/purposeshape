@@ -10,8 +10,9 @@
 # block (dark-factory-orchestrator.yaml:148-152) exports more vars (REIFY_GATE_EXCLUDE_HEAVY,
 # RUSTC_WRAPPER, CARGO_INCREMENTAL, REIFY_RUN_ALL_EXCLUDE_HOST_INFRA) into the
 # whole verify.sh process tree by design. Both sets are inherited AMBIENTLY by
-# every one of run_all.sh's ~103 pool tests. test_run_all.sh's own
-# knob-UNSET sub-cases (T9a/T9b/T13b/T14b/T17c) used to invoke run_all.sh via
+# every one of run_all.sh's ~103 pool tests. The knob-UNSET sub-cases now in
+# test_run_all_pool.sh T9a/T9b/T13b/T14b and test_run_all_host_infra.sh T17c
+# used to invoke run_all.sh via
 # bare prefix-assignment (`RUN_ALL_CLASSIFICATION_MANIFEST=... bash
 # "$RUN_ALL" ...`), which sets only the named vars and does NOT clear an
 # inherited exported ambient var. Under the orchestrator those "unset"
@@ -22,13 +23,13 @@
 #
 # This file cannot live inside test_run_all.sh itself: self-invocation would
 # recurse infinitely (test_run_all.sh IS the discovery runner's test
-# subject). Instead it drives the REAL test_run_all.sh exactly once per
-# ledger var, as a subprocess, under a hostile ambient export -- the same
-# shape dark-factory-orchestrator.yaml's verify_env / the run_all.sh plan line's prefix
-# env produce -- and asserts the nested suite still exits 0. test_run_all.sh
-# never invokes run_all.sh against the real tests/infra/ directory (all of
-# its sub-cases use temp-dir fixtures), so these direct invocations do not
-# themselves recurse.
+# subject). Instead it drives test_run_all.sh and its satellites
+# (RUN_ALL_SUITES) once per allow-listed var, as subprocesses, under a hostile
+# ambient export -- the same shape dark-factory-orchestrator.yaml's verify_env
+# / the run_all.sh plan line's prefix env produce -- and asserts each nested
+# suite still exits 0. None of them invokes run_all.sh against the real
+# tests/infra/ directory (all of their sub-cases use temp-dir fixtures), so
+# these direct invocations do not themselves recurse.
 #
 # Task 5152 (coverage-completeness follow-up): generalized the ledger-drift
 # guard from a single hardcoded var (REIFY_RUN_ALL_EXCLUDE_HOST_INFRA) to
@@ -61,23 +62,25 @@
 # Coverage-shape note: closing the ledger-drift gap (full set-equality over
 # every ledger var, above) is a DIFFERENT claim from broadening
 # isolation-bug coverage. Of the ledger's entries, only
-# REIFY_RUN_ALL_EXCLUDE_HOST_INFRA has a matching knob-UNSET sub-case in
-# test_run_all.sh itself (T9a/T9b/T13b/T14b/T17c); every other var is
-# either a knob test_run_all.sh never reads at all (REIFY_GATE_EXCLUDE_HEAVY,
+# REIFY_RUN_ALL_EXCLUDE_HOST_INFRA has a matching knob-UNSET sub-case
+# (test_run_all_pool.sh T9a/T9b/T13b/T14b and test_run_all_host_infra.sh
+# T17c); every other var is either a knob those suites never read at all
+# (REIFY_GATE_EXCLUDE_HEAVY,
 # RUSTC_WRAPPER, CARGO_INCREMENTAL, the REIFY_TEST_SEMAPHORE_*/
 # REIFY_PSI_GATE_MAX_WAIT vars) or one whose only effect is to make an
 # unrelated guard SKIP rather than fail (REIFY_AUDIT_NO_COLD_BUILD,
 # verify.sh:1410-1412) -- re-running the real ~103-test suite under any of
 # those would pass near-vacuously regardless of whether an isolation bug
 # exists for it, at real merge-gate wall-clock cost. So the hostile-ambient
-# RE-RUN loop below (which spawns the real test_run_all.sh once per
-# iteration) is driven off an explicit allow-list, HOSTILE_LOOP_KEYS, NOT
+# RE-RUN loop below (which spawns test_run_all.sh and its satellites
+# (RUN_ALL_SUITES) once per iteration) is driven off an explicit allow-list,
+# HOSTILE_LOOP_KEYS, NOT
 # the full ledger (task 5152 reviewer follow-up: a full-ledger loop paid an
 # ~8x wall-clock cost over the single real sub-case for no additional
 # isolation-bug coverage). The ledger-drift / set-equality guard above is
 # unaffected by the allow-list and still covers every var; extend
 # HOSTILE_LOOP_KEYS only when a var gains a matching knob-UNSET sub-case in
-# test_run_all.sh. (See run-all-ambient-vars.manifest's header for a
+# any RUN_ALL_SUITES member. (See run-all-ambient-vars.manifest's header for a
 # matching per-entry note next to REIFY_AUDIT_NO_COLD_BUILD.)
 #
 # Task 5259 (PRD docs/prds/merge-gate-health.md W4c): the hostile-ambient
@@ -109,8 +112,10 @@ source "$SCRIPT_DIR/plan_capture_lib.sh"
 [ -f "$SCRIPT_DIR/run_all_ambient_isolation_lib.sh" ] || { echo "ERROR: run_all_ambient_isolation_lib.sh not found at $SCRIPT_DIR/run_all_ambient_isolation_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/run_all_ambient_isolation_lib.sh"
 
-TARGET="$SCRIPT_DIR/test_run_all.sh"
-[ -f "$TARGET" ] || { echo "ERROR: test_run_all.sh not found at $TARGET"; exit 1; }
+# test_run_all.sh and the satellites split out of it (task 8696), each sharing
+# run_all_test_preamble_lib.sh. The set-equality assertion before the hostile
+# loop pins this list to the files that source that lib.
+RUN_ALL_SUITES=(test_run_all.sh test_run_all_pool.sh test_run_all_host_infra.sh test_run_all_flaky.sh test_run_all_markers.sh test_run_all_subset.sh)
 
 MANIFEST="$SCRIPT_DIR/run-all-ambient-vars.manifest"
 [ -f "$MANIFEST" ] || { echo "ERROR: run-all-ambient-vars.manifest not found at $MANIFEST (task 5152 ledger of every env var ambiently injected into the run_all.sh pool)"; exit 1; }
@@ -440,7 +445,7 @@ fi
 
 # ---------------------------------------------------------------------------
 # Hostile-ambient RE-RUN allow-list (task 5152 reviewer follow-up): vars
-# with a matching knob-UNSET sub-case in test_run_all.sh itself. Deliberate
+# with a matching knob-UNSET sub-case in a RUN_ALL_SUITES member. Deliberate
 # SUBSET of MANIFEST_KEYS, not the full ledger -- see the "Coverage-shape
 # note" above for why re-running the real ~103-test suite for every ledger
 # var would pay ~8x the wall-clock cost of this one real sub-case for no
@@ -449,7 +454,7 @@ fi
 # regardless of this allow-list.
 #
 # Extend this list only when a var gains a genuine knob-UNSET sub-case in
-# test_run_all.sh (i.e. a sub-case whose assertions would actually differ
+# any RUN_ALL_SUITES member (i.e. a sub-case whose assertions would actually differ
 # between "unset" and "ambiently inherited").
 # ---------------------------------------------------------------------------
 HOSTILE_LOOP_KEYS=$'REIFY_RUN_ALL_EXCLUDE_HOST_INFRA\n'
@@ -461,22 +466,46 @@ while IFS= read -r _hkey; do
 done <<< "$HOSTILE_LOOP_KEYS"
 
 # ---------------------------------------------------------------------------
-# Hostile-ambient RE-RUN loop: for each allow-listed var, delegate to
-# ambient_isolation_check_one (run_all_ambient_isolation_lib.sh). It runs the
-# REAL test_run_all.sh with every ledger var unset and just that one var
-# exported to its live value -- the same shape dark-factory-orchestrator.yaml's
-# verify_env / the run_all.sh plan line's prefix env produce -- with `unset` +
-# `export` + the nested `bash "$TARGET"` all inside a `$( ... )` subshell, so
-# none of it leaks back out. On a hostile-RED run it additionally runs a
-# CLEAN-env baseline to separate a genuine ambient-isolation bug (baseline
-# green -> FAIL) from a derivative pre-existing test_run_all.sh failure
-# (baseline red -> distinct SKIP marker, verdict 0; task 5259 / W4c). The lib's
-# green-check is an anchored line match (not a substring grep) so an inner
-# mock's own "0 failed"-shaped output could never false-pass -- only the
-# nested test_run_all.sh's OWN test_summary line qualifies.
+# RUN_ALL_SUITES is the set of suites the hostile loop drives (task 8696).
+# ambient_isolation_check_one SKIP-passes a target that is red in both of its
+# runs, and a missing file is red in both, so a bare list would hide a listed
+# suite that does not exist, a satellite added later but not listed, and a
+# suite that stopped sourcing the shared preamble (and so lost its flaky-ledger
+# isolation). One set-equality assertion names all three: the sorted list must
+# equal the sorted basenames of the test_*.sh files with a code line sourcing
+# run_all_test_preamble_lib.sh.
+# ---------------------------------------------------------------------------
+RUN_ALL_SUITES_LISTED="$(printf '%s\n' "${RUN_ALL_SUITES[@]}" | LC_ALL=C sort)"
+RUN_ALL_SUITES_SOURCING=""
+while IFS= read -r _suite_path; do
+    [ -z "$_suite_path" ] && continue
+    RUN_ALL_SUITES_SOURCING+="${_suite_path##*/}"$'\n'
+done <<< "$(grep -lE '^[[:space:]]*(source|\.)[[:space:]].*run_all_test_preamble_lib\.sh' "$SCRIPT_DIR"/test_*.sh || true)"
+RUN_ALL_SUITES_SOURCING="$(LC_ALL=C sort <<< "${RUN_ALL_SUITES_SOURCING%$'\n'}")"
+
+if [ "$RUN_ALL_SUITES_LISTED" = "$RUN_ALL_SUITES_SOURCING" ]; then
+    assert "RUN_ALL_SUITES equals the test_*.sh files that source run_all_test_preamble_lib.sh" true
+else
+    assert "RUN_ALL_SUITES equals the test_*.sh files that source run_all_test_preamble_lib.sh (listed: ${RUN_ALL_SUITES_LISTED//$'\n'/ }; sourcing: ${RUN_ALL_SUITES_SOURCING//$'\n'/ })" false
+fi
+
+# ---------------------------------------------------------------------------
+# Hostile-ambient RE-RUN loop: for each allow-listed var and each suite in
+# RUN_ALL_SUITES, delegate to ambient_isolation_check_one
+# (run_all_ambient_isolation_lib.sh). It runs the REAL suite with every ledger
+# var unset and just that one var exported to its live value -- the same shape
+# dark-factory-orchestrator.yaml's verify_env / the run_all.sh plan line's
+# prefix env produce -- with `unset` + `export` + the nested `bash <suite>`
+# all inside a `$( ... )` subshell, so none of it leaks back out. On a
+# hostile-RED run it additionally runs a CLEAN-env baseline to separate a
+# genuine ambient-isolation bug (baseline green -> FAIL) from a derivative
+# pre-existing failure of the suite (baseline red -> distinct SKIP marker,
+# verdict 0; task 5259 / W4c). The lib's green-check is an anchored line match
+# (not a substring grep) so an inner mock's own "0 failed"-shaped output could
+# never false-pass -- only the nested suite's OWN test_summary line qualifies.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Hostile-ambient re-run loop: test_run_all.sh under each allow-listed var, ambiently ---"
+echo "--- Hostile-ambient re-run loop: each RUN_ALL_SUITES member under each allow-listed var, ambiently ---"
 
 while IFS= read -r _key; do
     [ -z "$_key" ] && continue
@@ -486,20 +515,24 @@ while IFS= read -r _key; do
         exit 1
     }
 
-    echo ""
-    echo "--- hostile-ambient: $_key=$_val (every ledger var unset, then only this one exported) ---"
+    for _suite in "${RUN_ALL_SUITES[@]}"; do
+        # The lib's SKIP/FAIL marker text names the family, not the suite, so
+        # this header says which suite the verdict below belongs to.
+        echo ""
+        echo "--- hostile-ambient: $_suite under $_key=$_val ---"
 
-    # Delegate the hostile+baseline decision to the sourceable lib (task 5259).
-    # It prints the PASS/SKIP/FAIL verdict line (incl. the distinct baseline-red
-    # SKIP marker) to stdout — landing in run_all's captured log — and returns
-    # the verdict via exit code (0 = PASS/SKIP, 1 = genuine isolation bug). A
-    # derivative test_run_all.sh failure therefore yields rc 0 here, so run_all's
-    # exit-code classifier names only test_run_all.sh, not this guard too (W4c).
-    _check_rc=0
-    ambient_isolation_check_one "$TARGET" "$_key" "$_val" "$MANIFEST_KEYS" || _check_rc=$?
+        # Delegate the hostile+baseline decision to the sourceable lib (task 5259).
+        # It prints the PASS/SKIP/FAIL verdict line (incl. the distinct baseline-red
+        # SKIP marker) to stdout — landing in run_all's captured log — and returns
+        # the verdict via exit code (0 = PASS/SKIP, 1 = genuine isolation bug). A
+        # derivative failure of the suite therefore yields rc 0 here, so run_all's
+        # exit-code classifier names only that suite, not this guard too (W4c).
+        _check_rc=0
+        ambient_isolation_check_one "$SCRIPT_DIR/$_suite" "$_key" "$_val" "$MANIFEST_KEYS" || _check_rc=$?
 
-    assert "test_run_all.sh has no ambient-isolation bug for $_key (SKIPs distinctly if the baseline is independently red) [rc=$_check_rc]" \
-        test "$_check_rc" -eq 0
+        assert "$_suite has no ambient-isolation bug for $_key (SKIPs distinctly if the baseline is independently red) [rc=$_check_rc]" \
+            test "$_check_rc" -eq 0
+    done
 done <<< "$HOSTILE_LOOP_KEYS"
 
 test_summary

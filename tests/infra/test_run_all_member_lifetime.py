@@ -354,7 +354,7 @@ class OuterGroupSignalTests(unittest.TestCase):
 
 
 class SignalToRunAllPidTests(unittest.TestCase):
-    """A signal to run_all's main pid alone (test_run_all.sh T25's shape) leaves nothing behind.
+    """A signal to run_all's main pid alone (test_run_all_markers.sh T25's shape) leaves nothing behind.
 
     The one member sleeps 5s and the progress printer ticks every second, so
     a run_all killed mid-Phase-1 has a live worker, relay, member and printer.

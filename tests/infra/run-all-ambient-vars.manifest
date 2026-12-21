@@ -49,14 +49,14 @@
 # entry here (or a stale entry here for a var no longer injected) fails that
 # guard's drift assertion — so extending any injection source requires a
 # conscious edit to this ledger. That same guard SEPARATELY drives a per-var
-# hostile-ambient sub-case (real test_run_all.sh run once per var, with every
-# other ledger var unset) — but that loop is driven off HOSTILE_LOOP_KEYS, an
-# explicit allow-list literal (grep for `HOSTILE_LOOP_KEYS=` in
-# test_run_all_ambient_isolation.sh) that is a deliberate SUBSET of this
-# ledger. A row here buys ledger-drift coverage only, not automatically a
-# hostile-ambient sub-case: see that file's Coverage-shape note (grep for
-# `Coverage-shape note`) for the canonical rationale — do not re-derive it
-# here.
+# hostile-ambient sub-case (test_run_all.sh and each satellite in
+# RUN_ALL_SUITES, run once per var, with every other ledger var unset) — but
+# that loop is driven off HOSTILE_LOOP_KEYS, an explicit allow-list literal
+# (grep for `HOSTILE_LOOP_KEYS=` in test_run_all_ambient_isolation.sh) that is
+# a deliberate SUBSET of this ledger. A row here buys ledger-drift coverage
+# only, not automatically a hostile-ambient sub-case: see that file's
+# Coverage-shape note (grep for `Coverage-shape note`) for the canonical
+# rationale — do not re-derive it here.
 #
 # Format: one row per env var, `<KEY>` or `<KEY> strip`. `#`-comment and
 # blank lines ignored; any other row shape fails the guard.
@@ -76,7 +76,7 @@
 # of whether an isolation bug exists for it -- setting it to 1 makes the
 # reify-audit freshness guard SKIP rather than fail (grep for
 # `REIFY_AUDIT_NO_COLD_BUILD` in scripts/verify.sh — the freshness-guard
-# SKIP arm), so test_run_all.sh exits 0 either way. Listing it here still
+# SKIP arm), so each of those suites exits 0 either way. Listing it here still
 # closes the LEDGER-DRIFT gap (this var can no longer silently go untracked
 # if either injection source changes); it does not by itself prove
 # isolation-bug coverage for this var the way
@@ -154,8 +154,8 @@ REIFY_RELEASE_DELTA_SKIP
 # Coverage caveat, same shape as REIFY_AUDIT_NO_COLD_BUILD's above: this row
 # buys LEDGER-DRIFT coverage only and adds NO hostile-ambient sub-case (see
 # this file's header note on HOSTILE_LOOP_KEYS) — CARGO_HOME is not in that
-# allow-list, so this row must not be read as proving test_run_all.sh is
-# isolated against an ambient CARGO_HOME.
+# allow-list, so this row must not be read as proving the test_run_all suites
+# are isolated against an ambient CARGO_HOME.
 CARGO_HOME
 
 # --- run_all.sh's own runtime exports (behavioural probe; grep run_all_injected_env_keys) ---
