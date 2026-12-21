@@ -100,6 +100,34 @@ pub enum MeshError {
     /// The worker was lost before it answered: Q20's passing fault, never
     /// stored. Only the client says this; no worker answers it.
     WorkerLost { why: WorkerLoss },
+    /// The request was cancelled `at` a point where it held no worker, or
+    /// had sent its worker nothing, so no worker was ended. Never stored, and
+    /// only the client says it. A request cancelled once sent is
+    /// `WorkerLost { why: WorkerLoss::Cancelled }` instead: that cancel ends
+    /// its worker.
+    Cancelled { at: CancelPoint },
+}
+
+/// Where a request was cancelled without ending a worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CancelPoint {
+    /// Before it looked for a worker.
+    BeforeLease,
+    /// While it waited for a worker to come free.
+    AwaitingWorker,
+    /// On its worker, before the request was sent to it; the worker serves
+    /// on.
+    BeforeSend,
+}
+
+impl fmt::Display for CancelPoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::BeforeLease => "before it took a worker",
+            Self::AwaitingWorker => "while it waited for a worker",
+            Self::BeforeSend => "before it was sent to its worker",
+        })
+    }
 }
 
 /// How a worker was lost before it answered a request.
@@ -111,7 +139,8 @@ pub enum WorkerLoss {
     Signalled { signal: i32 },
     /// The worker did not answer within the deadline `after`, and was killed.
     Deadline { after: Duration },
-    /// The request was cancelled, which killed its worker.
+    /// The request was cancelled after it was sent, which killed its worker.
+    /// A cancel that ends no worker is [`MeshError::Cancelled`].
     Cancelled,
     /// No worker could be started to answer it.
     Unstarted(StartError),
@@ -133,7 +162,9 @@ impl fmt::Display for WorkerLoss {
                     "the worker did not answer within {after:?} and was killed"
                 )
             }
-            Self::Cancelled => f.write_str("the request was cancelled, which killed its worker"),
+            Self::Cancelled => {
+                f.write_str("the request was cancelled after it was sent, which killed its worker")
+            }
             Self::Unstarted(error) => write!(f, "no worker could be started: {error}"),
             Self::Garbled { reason } => write!(f, "the worker's reply was unreadable: {reason}"),
             Self::EndUnknown { reason } => {
@@ -242,6 +273,9 @@ impl fmt::Display for MeshError {
                 write!(f, "the element size {h} is not a finite positive length")
             }
             Self::WorkerLost { why } => write!(f, "the mesh worker was lost: {why}"),
+            Self::Cancelled { at } => {
+                write!(f, "the request was cancelled {at}, and no worker was ended")
+            }
         }
     }
 }
@@ -303,7 +337,22 @@ mod tests {
             &lost(WorkerLoss::Deadline { after }),
             &[&format!("{after:?}")],
         );
-        assert_names(&lost(WorkerLoss::Cancelled), &[&"cancelled"]);
+        assert_names(&lost(WorkerLoss::Cancelled), &[&"cancelled", &"killed"]);
+        // A cancel that ends no worker names where it was cancelled, and
+        // claims no lost or killed worker.
+        for at in [
+            CancelPoint::BeforeLease,
+            CancelPoint::AwaitingWorker,
+            CancelPoint::BeforeSend,
+        ] {
+            let cancelled = MeshError::Cancelled { at };
+            assert_names(&cancelled, &[&"cancelled", &at, &"no worker was ended"]);
+            let text = cancelled.to_string();
+            assert!(
+                !text.contains("lost") && !text.contains("killed"),
+                "{text:?} claims a worker was lost"
+            );
+        }
         assert_names(
             &lost(WorkerLoss::Garbled {
                 reason: "a frame of 9 bytes ended after 4".to_string(),

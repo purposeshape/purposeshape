@@ -12,7 +12,8 @@ use std::time::Duration;
 use reify_meshing::protocol::ProbeReport;
 use reify_meshing::wire::MeshReportWire;
 use reify_meshing::{
-    Fault, MeshError, MeshReport, StartError, WorkerLoss, WorkerMeshService, WorkerProcess,
+    CancelPoint, Fault, MeshError, MeshReport, StartError, WorkerLoss, WorkerMeshService,
+    WorkerProcess,
 };
 
 #[test]
@@ -298,10 +299,10 @@ fn a_request_cancelled_before_it_is_sent_leaves_its_worker_serving() {
     let mut worker = fault_injection_worker();
     let pid = worker.id();
     match worker.mesh(&with_fault(Fault::Hang), GENEROUS, &always) {
-        Err(MeshError::WorkerLost {
-            why: WorkerLoss::Cancelled,
+        Err(MeshError::Cancelled {
+            at: CancelPoint::BeforeSend,
         }) => {}
-        other => panic!("expected a cancelled loss, got {other:?}"),
+        other => panic!("expected a cancel before sending, got {other:?}"),
     }
     assert!(
         exists(pid),
@@ -313,10 +314,10 @@ fn a_request_cancelled_before_it_is_sent_leaves_its_worker_serving() {
 
     let service = service(1, GENEROUS);
     match service.mesh(&with_fault(Fault::Hang), &always) {
-        Err(MeshError::WorkerLost {
-            why: WorkerLoss::Cancelled,
+        Err(MeshError::Cancelled {
+            at: CancelPoint::BeforeLease,
         }) => {}
-        other => panic!("expected a cancelled loss, got {other:?}"),
+        other => panic!("expected a cancel before taking a worker, got {other:?}"),
     }
     service
         .mesh(&common::box_request(COARSE_H), &never)
@@ -359,10 +360,10 @@ fn a_request_cancelled_while_it_waits_for_a_worker_answers_without_one() {
     });
 
     match b {
-        Err(MeshError::WorkerLost {
-            why: WorkerLoss::Cancelled,
+        Err(MeshError::Cancelled {
+            at: CancelPoint::AwaitingWorker,
         }) => {}
-        other => panic!("expected B to answer cancelled, got {other:?}"),
+        other => panic!("expected B to answer cancelled while it waited, got {other:?}"),
     }
     // A is cancelled once B has answered, so a cancelled A shows that B
     // answered while A still held the only worker.

@@ -12,7 +12,7 @@ use super::{EntityRefWire, MeshStageWire, TopologyEntityKindWire, WireError};
 use crate::MeshError;
 
 /// What a worker answers for a request it refused: [`MeshError`] without
-/// `WorkerLost`, which only the client says.
+/// `WorkerLost` and `Cancelled`, which only the client says.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum MeshErrorWire {
     Geometry {
@@ -52,6 +52,7 @@ impl TryFrom<MeshError> for MeshErrorWire {
             }
             MeshError::InvalidSize { h } => Self::InvalidSize { h },
             MeshError::WorkerLost { why: _ } => return Err(WireError::WorkerLost),
+            MeshError::Cancelled { at: _ } => return Err(WireError::Cancelled),
         })
     }
 }
@@ -851,6 +852,20 @@ mod tests {
             assert_eq!(
                 MeshErrorWire::try_from(MeshError::WorkerLost { why }),
                 Err(WireError::WorkerLost)
+            );
+        }
+    }
+
+    #[test]
+    fn a_cancel_that_ends_no_worker_never_crosses_the_wire() {
+        for at in [
+            crate::CancelPoint::BeforeLease,
+            crate::CancelPoint::AwaitingWorker,
+            crate::CancelPoint::BeforeSend,
+        ] {
+            assert_eq!(
+                MeshErrorWire::try_from(MeshError::Cancelled { at }),
+                Err(WireError::Cancelled)
             );
         }
     }

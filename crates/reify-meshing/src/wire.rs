@@ -32,6 +32,9 @@ pub enum WireError {
     /// [`crate::MeshError::WorkerLost`] is the client's own verdict on a worker;
     /// no worker answers it.
     WorkerLost,
+    /// [`crate::MeshError::Cancelled`] is the client's own verdict on a
+    /// request it never sent, or sent no worker; no worker answers it.
+    Cancelled,
     /// A volume mesh's boundary attribution, which a report never carries:
     /// its identity record does.
     BoundaryAttribution,
@@ -41,6 +44,10 @@ impl fmt::Display for WireError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::WorkerLost => "a lost worker is the client's verdict, not a worker's answer",
+            Self::Cancelled => {
+                "a request cancelled before it was sent is the client's verdict, not a worker's \
+                 answer"
+            }
             Self::BoundaryAttribution => "a mesh report carries no boundary attribution",
         })
     }
