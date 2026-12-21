@@ -3349,11 +3349,11 @@ pub enum DiagnosticCode {
     /// registry drops the objective silently.
     ///
     /// The third drop verdict, `NoAutoParams`, is NOT a trigger. The registry
-    /// returns it exactly when the problem has no auto params, so the objective
-    /// reaches no auto at all. An objective that can reach no auto is the
-    /// structurally-inert case, which is reported at compile time as
-    /// `ObjectiveInert` (`E_OBJECTIVE_INERT`); it is excluded here so one fault
-    /// is not reported twice.
+    /// returns it exactly when `auto_params` is empty, so the gate's reach
+    /// condition (the objective reaches an auto in `auto_params`) can never
+    /// hold. An objective that reaches no auto is the compile half's case
+    /// (`ObjectiveInert`, `E_OBJECTIVE_INERT`), which reports it where it can
+    /// prove inertness.
     ///
     /// Correctly excluded cases:
     /// - A solve that did not succeed (`Infeasible` / `NoProgress`) reports
