@@ -170,14 +170,18 @@ and drops the core'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/released.rs'
-blob = 'ff04950e33c24433f2b708335849b5f56f46572f'
+blob = '0a8c14462d914ea5603bb6e335e22e16686c6c4f'
 what = '''
 the rules of T10 judged inside the random-sequence test, on the session's
-world after every host event and at the end'''
+world after every host event and at the end, over the session core's
+resources and, since #11251, those of the accepted-trial check's fresh
+cores, built and dropped in that world before the session goes on'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/session.rs'
-blob = '6744bbdc2bdb2195a6096195afa7c0ef801cea09'
+blob = '2690256c1d8fd3e3fe86ea59fbb0b191baafa85b'
 what = '''
 `Session::released_once` and `trimmed_bare`: where the random-sequence test
-judges the rules of T10 after each host event, and its closing sequence'''
+judges the rules of T10 after each host event, and its closing sequence;
+since #11251 `accepted_trial_census`, which builds a fresh core in the
+session's world and drops it before the session goes on'''
