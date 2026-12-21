@@ -26,6 +26,12 @@
 //! `SolveFailure` of its own, the own-failure of a solve body. This one is the
 //! old engine's solver-outcome failure; a module that needs both names one by
 //! path.
+//!
+//! Within this crate it is also distinct from [`crate::SolveFailureCause`]:
+//! [`SolveFailure`] is the `Eq + Hash` carrier `UndefCause::SolveFailed`
+//! holds, while `SolveFailureCause` is the rich termination cause of a
+//! continuous solve, whose `f64` fields make it `PartialEq` only, so it cannot
+//! sit inside `UndefCause` (and neither type wraps the other).
 
 use std::fmt;
 
