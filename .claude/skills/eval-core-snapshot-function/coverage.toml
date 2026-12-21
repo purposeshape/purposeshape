@@ -27,7 +27,7 @@ off ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '44788e5ea87f0e461996bf5a02043a3f495bb2eb'
+blob = 'ed6b50c1a43f3152972876f773324bd2ffa83825'
 what = '''
 `evaluate`, `inheriting`, `end`, `replace_demand`, `release`, `prune` (a
 snapshot's index kept while it is held, while a live request is on it, or while
@@ -52,7 +52,10 @@ the path without interning it (`PathTable::find`); since #10574 `walk_ended`
 (it asserts that its end answers no node a live request is owed, told pending:
 such a node is told its final where it is answered, by `finish::released`, and
 is worked out for none of them on that account), `end_outside` (a pending
-answer carrying `Indexes::last_final`) and `last_final`'''
+answer carrying `Indexes::last_final`) and `last_final`; since #12076 `finish`
+first measures a run's outcome (`finish::measured`) and ends the run through
+`end_outside` where the kind's `content` or `size` panics on it, which no walk's
+kind does'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/kept.rs'
@@ -125,7 +128,7 @@ merging is off ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '45275adb9db309878a6407f335f04be9109ad9b3'
+blob = '88d58c9129b6d4aa11426fa81be18c7049856645'
 what = '''
 since #10574: `finish::failed_outside` (the requests told pending, each owed
 the final from then on, none told pending there twice) and `finish::released`
@@ -133,7 +136,7 @@ the final from then on, none told pending there twice) and `finish::released`
 
 [[file]]
 path = 'crates/reify-eval-core/src/intermediate.rs'
-blob = 'bc30c86e20590049e5855af17aa7076f26772504'
+blob = 'ebf8a78c1abd063f69bb4b76478bee828e6d07ab'
 what = '''
 since #10574: `Intermediates`, the outcome each node shows and its origins:
 never judged as answers (`Told::Shown`), and never what `Core::last_final`
@@ -191,7 +194,7 @@ off ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/charge.rs'
-blob = '2437071228bbaa92bc21de64be4b6a1f9b6d1981'
+blob = '37ed24257f64ab2fa4ec080cd2bd4c3e1cc44058'
 what = '''
 since #10573: `Charge`, the running total in bytes that `Store::size` reads
 and P10 recounts (`total`, kept by `add` and `remove`; each allocation counted
@@ -199,10 +202,14 @@ once); the "Trimming" row of "Shown to fail" breaks `Charge::remove`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/limit_check.rs'
-blob = '2b95ec99a4a464511a51f7fa63d23ff7b336e517'
+blob = '90f01fa31fec411dff856ede4d9727c2e86d0aec'
 what = '''
 `changed_by_settings`; `children`, which since #11996 clears `Entry::stored_at`
-where it turns an answer into `TooManyChildren`'''
+where it turns an answer into `TooManyChildren`, and since #12076 does the same
+where the count meets a panic in the kind's `steps`, turning the answer into
+`Failure::FunctionPanicked` (`declares_more_than` gives the panic); and
+`comes_out_otherwise`, which since #12076 counts that failure with
+`TooManyChildren` when the children setting changes. No walk's kind panics'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/cycle.rs'
@@ -257,7 +264,7 @@ merging is off ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/content.rs'
-blob = 'd7f658ffabdf28518d2b61175e623353e845970e'
+blob = '63de1b841503a4f31aded716a5bd56dd1266c198'
 what = '''
 `impl Fingerprinted for Content`: what it describes of itself and what it
 leaves out by name, judged by the soundness test and
@@ -293,7 +300,7 @@ fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/failure.rs'
-blob = '5a262bc789ee96268a92b4119b512e3b42d58d18'
+blob = 'b6a9d3b0056785923cccac677d58dcfa2db407fc'
 what = '''
 `impl Fingerprinted for ResourceDeath`: what it describes of itself and what it
 leaves out by name, judged by the soundness test and
@@ -383,7 +390,7 @@ off ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/rerun.rs'
-blob = '1cc5f7aef70298ce4670a79ca9f453b0c59804f6'
+blob = '445c0a90921035c4320ad5d6a772f602cc944893'
 what = '''
 `impl Fingerprinted for Reruns`: what it describes of itself and what it leaves
 out by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`,
