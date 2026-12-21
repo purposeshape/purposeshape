@@ -31,14 +31,17 @@ extern crate reify_kernel_openvdb as _;
 
 mod args;
 mod artifact_triangles;
+mod body_census;
 mod cache;
 mod check_verdict;
 mod cmd;
 mod constraint_report;
+mod design_report;
 mod dev;
 mod diagnostic_line;
 mod geometry_routing;
 mod help;
+mod mesh_properties;
 mod module_capabilities;
 mod sigpipe;
 use diagnostic_line::PARSE_ERROR_LABEL;

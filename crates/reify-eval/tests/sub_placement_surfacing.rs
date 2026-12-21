@@ -226,6 +226,82 @@ structure Assembly {
     );
 }
 
+/// Task 5390 (Mock): every surfaced realization names the evaluation-module
+/// template that declares it (`MeshSurface.template`), at every containment
+/// depth. A composed descendant path such as `Assembly.m.c#realization[i]`
+/// reports the DECLARING template (`Child`), not the root's — so a consumer
+/// (the `reify eval --report json` body census) never has to parse the
+/// instance path back into template steps.
+#[test]
+fn every_surface_names_the_template_of_its_realization() {
+    let source = r#"structure Child {
+    let body = box(5mm, 5mm, 5mm)
+}
+structure Mid {
+    sub c : Child
+    let body = box(10mm, 10mm, 10mm)
+}
+structure Assembly {
+    sub m : Mid
+    sub n : Mid
+    let body = box(20mm, 20mm, 20mm)
+}"#;
+    let compiled = bootstrap_compile_source_with_stdlib(source);
+    let compile_errors: Vec<_> = compiled
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(
+        compile_errors.is_empty(),
+        "unexpected compile errors: {:?}",
+        compile_errors
+    );
+
+    let template = |name: &str| {
+        compiled
+            .templates
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("{name} template not found"))
+    };
+    let (assembly, mid, child) = (template("Assembly"), template("Mid"), template("Child"));
+
+    let mut engine = make_engine_with_mock_kernel();
+    let result = engine.tessellate_realizations(&compiled);
+    let tess_errors: Vec<_> = result
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(
+        tess_errors.is_empty(),
+        "unexpected tessellation errors: {:?}",
+        tess_errors
+    );
+
+    let mut actual: Vec<(String, String)> = result
+        .meshes
+        .iter()
+        .map(|s| (s.entity_path.clone(), s.template.clone()))
+        .collect();
+    actual.sort();
+
+    let mut expected: Vec<(String, String)> = vec![
+        (root_realization_path(assembly, "body"), "Assembly".to_string()),
+        (composed_path(mid, "Assembly.m", "body"), "Mid".to_string()),
+        (composed_path(mid, "Assembly.n", "body"), "Mid".to_string()),
+        (composed_path(child, "Assembly.m.c", "body"), "Child".to_string()),
+        (composed_path(child, "Assembly.n.c", "body"), "Child".to_string()),
+    ];
+    expected.sort();
+
+    assert_eq!(
+        actual, expected,
+        "each surface must name the template declaring its realization"
+    );
+}
+
 /// step-5 case 1 (Mock): an `aux sub` hides its ENTIRE contained subtree — the
 /// descendant surface under the aux sub has `default_visible == false`,
 /// inherited from the sub even though the child's own `let body` is NOT aux.
