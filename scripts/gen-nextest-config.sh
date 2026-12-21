@@ -176,7 +176,11 @@
 # because a package() filter naming a non-member is a hard config error, and
 # this script is copied into scratch repos. Wrapper scripts are experimental,
 # so the generated file opens with `experimental = ["wrapper-scripts"]`: a
-# top-level key must precede every table. A worker path a TOML basic string
+# top-level key must precede every table. The cargo target runner
+# (.cargo/run-with-occt.sh, which puts the native-dep loader dirs on the path)
+# still runs, inside the wrapper (`target-runner = "within-wrapper"`), because
+# nextest's default for a wrapper is `ignore`, which would drop the runner's
+# loader path for every test. A worker path a TOML basic string
 # cannot hold verbatim (a double quote, a backslash, a control character) is
 # refused with exit 64 and nothing on stdout. Guard:
 # tests/infra/test_verify_plan_model.py TestNextestConfigPath.
@@ -475,8 +479,11 @@ sed -e "s/^occt = { max-threads = [0-9][0-9]* }$/occt = { max-threads = ${cap} }
 printf '\n[profile.default.junit]\npath = "reify-confirm.xml"\n' >> "$tmp"
 
 # Every test runs under `env REIFY_MESH_WORKER=<worker>` (header: "The mesh
-# worker"). env execs the test binary, so the test keeps its own pid.
-printf '\n[scripts.wrapper.reify-mesh-worker]\ncommand = ["env", "REIFY_MESH_WORKER=%s"]\n' \
+# worker"), with the cargo target runner inside it: nextest runs
+# `env REIFY_MESH_WORKER=<worker> <runner> <test-binary> <args>`. env and the
+# runner both exec, so the test keeps its own pid. `within-wrapper` is
+# load-bearing: the default, `ignore`, drops the runner's loader path.
+printf '\n[scripts.wrapper.reify-mesh-worker]\ncommand = ["env", "REIFY_MESH_WORKER=%s"]\ntarget-runner = "within-wrapper"\n' \
     "$_mesh_worker" >> "$tmp"
 printf '\n[[profile.default.scripts]]\nfilter = "all()"\nrun-wrapper = "reify-mesh-worker"\n' >> "$tmp"
 
