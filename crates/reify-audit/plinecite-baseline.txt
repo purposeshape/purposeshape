@@ -1653,7 +1653,6 @@ tests/infra/test_reify_audit_freshness.sh :: crates/reify-audit/src/jcodemunch_i
 tests/infra/test_reify_audit_freshness.sh :: freshness.sh:123
 tests/infra/test_reify_audit_freshness.sh :: freshness.sh:156
 tests/infra/test_reify_audit_predone_wrapper.sh :: jcodemunch_index.rs:522
-tests/infra/test_reify_audit_ptodo.sh :: crates/reify-audit/tests/cli.rs:1632
 tests/infra/test_reify_audit_ptodo.sh :: test_helpers.sh:24
 tests/infra/test_reify_audit_ptodo.sh :: test_helpers.sh:48
 tests/infra/test_reify_audit_ptodo.sh :: verify.sh:1049
