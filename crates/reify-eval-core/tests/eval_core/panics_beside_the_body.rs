@@ -1,18 +1,23 @@
 //! A panic in a function a kind supplies beside its body (`content`,
 //! `declares`, `steps`, `size`) never leaves the core through a host call:
-//! the core contains it as it contains a body's, and reports it as a
-//! failure outside the inputs naming the function and carrying the panic's
-//! message (contract 9, O17; task #12076). Every toy here breaks O17 on
-//! purpose; each counts the panics it raised on the test's thread, so that
-//! a test shows the core reached the function it pins.
+//! the core contains it as it contains a body's, and reports it naming the
+//! function and carrying the panic's message (contract 9, O17; task
+//! #12076). On a value a run has just produced the panic is a failure
+//! outside the inputs (`OutsideFailure::FunctionPanicked`); on a result
+//! already stored it is a failure given at the path that needed the
+//! function in the snapshot's index only (`Failure::FunctionPanicked`), as
+//! Leo ruled (2026-12-20, esc-12076-3, Q1 = B). Every toy here breaks O17
+//! on purpose; each counts the panics it raised on the test's thread, so
+//! that a test shows the core reached the function it pins.
 
 use std::cell::Cell as Counted;
 use std::num::NonZeroU64;
 use std::thread::LocalKey;
 
 use reify_eval_core::{
-    Answer, BesideBody, Builder, ClaimFailure, Cx, Declaration, Event, Hash128, Input, InputKey,
-    Kind, KindId, Limit, Outcome, OutsideFailure, Path, Produced, Ref, Step, Turn,
+    Answer, BesideBody, Builder, ClaimFailure, Cx, Declaration, Erased, Event, Failure, Hash128,
+    Input, InputKey, Kind, KindId, Limit, Outcome, OutsideFailure, Path, Produced, Rederived, Ref,
+    Step, Turn,
 };
 
 use crate::toy::{self, Contented, Members};
@@ -71,6 +76,44 @@ fn assert_function_panicked(failure: OutsideFailure, function: BesideBody, messa
             assert!(told.contains(message), "{told}");
         }
         other => panic!("expected a panic in {function:?}, got {other:?}"),
+    }
+}
+
+/// Asserts that `answer` is final with the failure a panic in `function`
+/// gives where the result it ran on is already stored, its message holding
+/// `message`.
+fn assert_failed_naming(answer: Answer<Erased>, function: BesideBody, message: &str) {
+    match answer {
+        Answer::Final(Outcome::Failure(Failure::FunctionPanicked {
+            function: named,
+            message: told,
+        })) => {
+            assert_eq!(named, function, "the failure names the function");
+            assert!(told.contains(message), "{told}");
+        }
+        other => panic!("expected the failure of a panic in {function:?}, got {other:?}"),
+    }
+}
+
+/// Asserts that `events` hold exactly one disagreement, at `at`, where
+/// re-deriving the answer told met a panic in `function`.
+fn assert_one_disagreement_naming(events: &[Event], at: &Path, function: BesideBody) {
+    match toy::disagreements(events).as_slice() {
+        [
+            Event::Disagreed {
+                path,
+                rederived:
+                    Rederived::Outcome(Outcome::Failure(Failure::FunctionPanicked {
+                        function: named,
+                        ..
+                    })),
+                ..
+            },
+        ] => {
+            assert_eq!(path, at, "the disagreement is at the path told");
+            assert_eq!(*named, function, "the re-derivation met the function");
+        }
+        other => panic!("expected one disagreement naming {function:?}, got {other:?}"),
     }
 }
 
@@ -334,26 +377,36 @@ impl Kind for DeclaresPanics {
 }
 
 /// A panic in `declares` while the path below a stored result is worked
-/// out leaves that path pending, and whatever read it, while the result
-/// itself stays answered and stored; the function is called again whenever
-/// the path is worked out again (PROPOSED reading, #12076).
+/// out gives that path a failure naming the function, in the snapshot's
+/// index only, and whatever read it answers that it is blocked by it and is
+/// filed; the result itself stays answered and stored. The function is not
+/// called again for that path in that snapshot; a snapshot made again works
+/// the path out afresh and meets the panic again, while the reader's filed
+/// result is found.
 #[test]
-fn a_declares_that_panics_at_a_step_leaves_the_path_below_pending_and_its_parent_answered() {
+fn a_declares_that_panics_at_a_step_gives_the_path_below_a_failure_naming_declares_and_its_parent_stays_answered()
+ {
     DECLARES_PANICS.with(|panics| panics.set(0));
     let mut core = toy::with_scope()
         .kind::<DeclaresPanics>()
         .expect("distinct kinds")
         .build();
-    let snapshot = core.snapshot(toy::root_scope(
-        "root",
-        toy::members([
-            ("p", Declaration::new(DeclaresPanics::ID)),
-            ("r", toy::cell_over([toy::sibling(&["p", "bad"])])),
-        ]),
-    ));
+    let inputs = || {
+        toy::root_scope(
+            "root",
+            toy::members([
+                ("p", Declaration::new(DeclaresPanics::ID)),
+                ("r", toy::cell_over([toy::sibling(&["p", "bad"])])),
+            ]),
+        )
+    };
+    let snapshot = core.snapshot(inputs());
     let (p, r) = (toy::member("p"), toy::member("r"));
     let good = toy::below("root", &["p", "good"]);
     let bad = toy::below("root", &["p", "bad"]);
+    let blocked = Failure::BlockedBy {
+        at: Ref::binding("0"),
+    };
 
     let answers = toy::answers_to(&mut core, &snapshot, &[&p, &good, &bad, &r]);
     assert_eq!(
@@ -366,24 +419,46 @@ fn a_declares_that_panics_at_a_step_leaves_the_path_below_pending_and_its_parent
         Answer::Final(Outcome::of(1)),
         "p/good is final"
     );
-    for answer in &answers[2..] {
-        let failure = toy::pending(answer.clone());
-        assert_function_panicked(failure, BesideBody::Declares, "toy declares broke");
-    }
+    assert_failed_naming(
+        answers[2].clone(),
+        BesideBody::Declares,
+        "toy declares broke",
+    );
+    assert_eq!(
+        toy::failed(answers[3].clone()),
+        blocked,
+        "r, which reads p/bad, is blocked by it"
+    );
     assert_eq!(core.turn(), Turn::Idle, "the next turn returns");
     assert_eq!(core.counters().body_runs(DeclaresPanics::ID), 1);
     let first = panicked(&DECLARES_PANICS);
     assert!(first >= 1, "declares met step bad");
 
     let answer = toy::answer_alone(&mut core, &snapshot, &bad);
-    assert_function_panicked(
-        toy::pending(answer),
+    assert_failed_naming(answer, BesideBody::Declares, "toy declares broke");
+    assert_eq!(
+        panicked(&DECLARES_PANICS),
+        first,
+        "declares is not called again for the path in that snapshot"
+    );
+
+    let cells = core.counters().body_runs(toy::Cell::ID);
+    let again = core.snapshot(inputs());
+    let answers = toy::answers_to(&mut core, &again, &[&bad, &r]);
+    assert_failed_naming(
+        answers[0].clone(),
         BesideBody::Declares,
         "toy declares broke",
     );
     assert!(
         panicked(&DECLARES_PANICS) > first,
-        "declares is called again when the path is worked out again"
+        "the failure was never stored, so a snapshot made again works the path out afresh"
+    );
+    assert_eq!(toy::failed(answers[1].clone()), blocked);
+    assert_eq!(
+        core.counters().body_runs(toy::Cell::ID),
+        cells,
+        "r's result was filed, so no cell runs again"
     );
     assert_eq!(
         core.counters().body_runs(DeclaresPanics::ID),
@@ -451,9 +526,10 @@ fn c_declared_by_p(declarer: KindId) -> Vec<(InputKey, Input)> {
 
 /// An inherited child whose re-check re-reads its own declaration, after
 /// its declarer's `declares` has started panicking, is answered again,
-/// meets the panic and is pending with it (PROPOSED reading, #12076).
+/// meets the panic and answers the failure naming `declares`.
 #[test]
-fn an_inherited_child_re_checked_after_its_declarer_s_declares_starts_panicking_is_pending() {
+fn an_inherited_child_re_checked_after_its_declarer_s_declares_starts_panicking_answers_the_failure()
+ {
     SWITCHED_ON.with(|on| on.set(false));
     SWITCHED_PANICS.with(|panics| panics.set(0));
     let mut core = toy::with_scope()
@@ -468,8 +544,8 @@ fn an_inherited_child_re_checked_after_its_declarer_s_declares_starts_panicking_
     SWITCHED_ON.with(|on| on.set(true));
     let after = toy::edited(&before, [toy::named("u", 5_i64)]);
     let answer = toy::answer_alone(&mut core, &after, &c);
-    assert_function_panicked(
-        toy::pending(answer),
+    assert_failed_naming(
+        answer,
         BesideBody::Declares,
         "toy declares broke once switched on",
     );
@@ -519,10 +595,12 @@ impl Kind for LateDeclares {
 }
 
 /// The debug mode's re-derivation of a told answer meets a panic in its
-/// declarer's `declares`: it gives no verdict on that answer, and the
-/// answer told stands (PROPOSED reading, #12076).
+/// declarer's `declares`, which gives the path the failure naming
+/// `declares`: that differs from the answer told, because `LateDeclares`
+/// breaks O15, so the debug mode reports a disagreement.
 #[test]
-fn the_debug_mode_leaves_unchecked_an_answer_whose_declarer_s_declares_panics_when_re_derived() {
+fn the_debug_mode_reports_a_disagreement_where_re_deriving_an_answer_meets_a_panic_in_its_declarer_s_declares()
+ {
     LATE_CALLS.with(|calls| calls.set(0));
     LATE_PANICS.with(|panics| panics.set(0));
     let mut core = toy::with_scope()
@@ -539,8 +617,7 @@ fn the_debug_mode_leaves_unchecked_an_answer_whose_declarer_s_declares_panics_wh
         Answer::Final(Outcome::of(1)),
         "c is told final"
     );
-    let disagreed = toy::disagreements(&events);
-    assert!(disagreed.is_empty(), "{disagreed:?}");
+    assert_one_disagreement_naming(&events, &c, BesideBody::Declares);
     assert_eq!(core.turn(), Turn::Idle, "the next turn returns");
     assert_eq!(
         panicked(&LATE_PANICS),
@@ -647,10 +724,12 @@ impl Kind for StepsPanicsMidway {
 
 /// A panic in `K`'s `steps`, with `message`, counted in `panics`, while
 /// the node's children are counted against the children setting: the node
-/// is pending in that snapshot and the next turn returns; a snapshot of
-/// the same inputs without the setting answers the stored value, which no
-/// run made again; and the node, worked out again where the setting is,
-/// meets the panic again (PROPOSED reading, #12076).
+/// answers the failure naming `steps` in that snapshot, and the next turn
+/// returns; asked again in that snapshot it answers the same and `steps`
+/// is not called again; a snapshot of the same inputs without the setting
+/// answers the stored value, which no run made again; and a snapshot with
+/// the setting made again works the node out afresh and meets the panic
+/// again.
 fn a_count_of_children_meets_a_panic_in_steps_of<K: Kind>(
     message: &str,
     panics: &'static LocalKey<Counted<u64>>,
@@ -663,10 +742,18 @@ fn a_count_of_children_meets_a_panic_in_steps_of<K: Kind>(
     let node = toy::at("node");
 
     let answer = toy::answer_alone(&mut core, &limited, &node);
-    assert_function_panicked(toy::pending(answer), BesideBody::Steps, message);
+    assert_failed_naming(answer, BesideBody::Steps, message);
     assert_eq!(core.turn(), Turn::Idle, "the next turn returns");
     let first = panicked(panics);
     assert!(first >= 1, "the count met the panic");
+
+    let answer = toy::answer_alone(&mut core, &limited, &node);
+    assert_failed_naming(answer, BesideBody::Steps, message);
+    assert_eq!(
+        panicked(panics),
+        first,
+        "steps is not called again for the node in that snapshot"
+    );
 
     let unlimited = core.snapshot(node_over_members(K::ID, false));
     let answer = toy::answer_alone(&mut core, &unlimited, &node);
@@ -681,18 +768,19 @@ fn a_count_of_children_meets_a_panic_in_steps_of<K: Kind>(
         "the value the run produced stayed stored"
     );
 
-    let answer = toy::answer_alone(&mut core, &limited, &node);
-    assert_function_panicked(toy::pending(answer), BesideBody::Steps, message);
+    let again = core.snapshot(node_over_members(K::ID, true));
+    let answer = toy::answer_alone(&mut core, &again, &node);
+    assert_failed_naming(answer, BesideBody::Steps, message);
     assert!(
         panicked(panics) > first,
-        "steps is called again when the node is worked out again"
+        "a snapshot made again works the node out afresh"
     );
     assert_eq!(core.counters().body_runs(K::ID), 1);
 }
 
 #[test]
-fn a_steps_that_panics_under_a_children_setting_leaves_the_node_pending_and_its_stored_value_stays()
-{
+fn a_steps_that_panics_under_a_children_setting_gives_the_node_a_failure_naming_steps_and_its_stored_value_stays()
+ {
     STEPS_AT_ONCE_PANICS.with(|panics| panics.set(0));
     STEPS_MIDWAY_PANICS.with(|panics| panics.set(0));
     a_count_of_children_meets_a_panic_in_steps_of::<StepsPanicsAtOnce>(
@@ -708,10 +796,13 @@ fn a_steps_that_panics_under_a_children_setting_leaves_the_node_pending_and_its_
 /// A children setting set on an edit, with the node answered in the
 /// snapshot edited and its request left live: the node, inherited, may
 /// come out otherwise under the new setting, and its count meets the panic
-/// in `steps`. It is pending, and the next turn returns (PROPOSED reading,
-/// #12076).
+/// in `steps`, so it answers the failure naming `steps`. The setting
+/// removed on a further edit, the node, which answered that failure for its
+/// count, is answered afresh: it answers its members, from the value
+/// stored.
 #[test]
-fn a_children_setting_set_on_an_edit_leaves_a_node_whose_steps_panics_pending() {
+fn a_children_setting_set_and_then_removed_on_edits_gives_a_node_whose_steps_panics_the_failure_and_then_its_value()
+ {
     STEPS_AT_ONCE_PANICS.with(|panics| panics.set(0));
     let mut core = toy::with_cell()
         .kind::<StepsPanicsAtOnce>()
@@ -719,19 +810,38 @@ fn a_children_setting_set_on_an_edit_leaves_a_node_whose_steps_panics_pending() 
         .build();
     let before = core.snapshot(node_over_members(StepsPanicsAtOnce::ID, false));
     let node = toy::at("node");
-    let (live, events) = toy::evaluate_to_idle(&mut core, &before, &[&node]);
+    let (before_live, events) = toy::evaluate_to_idle(&mut core, &before, &[&node]);
     assert_eq!(
-        toy::the_value::<Members>(&events, &live, &node).0.len(),
+        toy::the_value::<Members>(&events, &before_live, &node)
+            .0
+            .len(),
         2,
         "without the setting, the node answers its members"
     );
     assert_eq!(panicked(&STEPS_AT_ONCE_PANICS), 0, "nothing counted them");
 
     let after = toy::edited(&before, [toy::limit(Limit::ChildrenPerNode, CHILDREN)]);
-    let answer = toy::answer_alone(&mut core, &after, &node);
-    assert_function_panicked(toy::pending(answer), BesideBody::Steps, "toy steps broke");
+    let (after_live, events) = toy::evaluate_to_idle(&mut core, &after, &[&node]);
+    assert_failed_naming(
+        toy::the_answer(&events, &after_live, &node),
+        BesideBody::Steps,
+        "toy steps broke",
+    );
     assert_eq!(core.turn(), Turn::Idle, "the next turn returns");
     assert!(panicked(&STEPS_AT_ONCE_PANICS) >= 1);
+
+    let back = after.edit([(InputKey::Limit(Limit::ChildrenPerNode), None)]);
+    let answer = toy::answer_alone(&mut core, &back, &node);
+    assert_eq!(
+        toy::value_of::<Members>(answer).0.len(),
+        2,
+        "the setting removed, the node answers its members again"
+    );
+    assert_eq!(
+        core.counters().body_runs(StepsPanicsAtOnce::ID),
+        1,
+        "from the value stored"
+    );
 }
 
 /// Answers the members it reads and declares them by its value, as a
@@ -773,11 +883,13 @@ impl Kind for LateSteps {
 }
 
 /// The debug mode's re-derivation of a told answer counts its children
-/// against the setting again, and meets a panic in `steps`: it gives no
-/// verdict on that answer, and the answer told stands (PROPOSED reading,
-/// #12076).
+/// against the setting again, and meets a panic in `steps`, which gives
+/// the node the failure naming `steps`: that differs from the answer told,
+/// because `LateSteps` breaks O15, so the debug mode reports a
+/// disagreement.
 #[test]
-fn the_debug_mode_leaves_unchecked_a_count_of_children_whose_steps_panics_when_re_derived() {
+fn the_debug_mode_reports_a_disagreement_where_re_counting_a_node_s_children_meets_a_panic_in_steps()
+ {
     LATE_STEPS_CALLS.with(|calls| calls.set(0));
     LATE_STEPS_PANICS.with(|panics| panics.set(0));
     let mut core = toy::with_cell()
@@ -794,8 +906,7 @@ fn the_debug_mode_leaves_unchecked_a_count_of_children_whose_steps_panics_when_r
         2,
         "the node is told final with its members"
     );
-    let disagreed = toy::disagreements(&events);
-    assert!(disagreed.is_empty(), "{disagreed:?}");
+    assert_one_disagreement_naming(&events, &node, BesideBody::Steps);
     assert_eq!(core.turn(), Turn::Idle, "the next turn returns");
     assert_eq!(
         panicked(&LATE_STEPS_PANICS),
