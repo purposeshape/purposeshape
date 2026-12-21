@@ -67,6 +67,16 @@ eof-trash-guard-call | ^( +| *assert .*)assert_(no_shared_trash_litter|shared_tr
 seed-base-mktemp | _PARENT="[$][(]mktemp -d /tmp/test-seed- | tests/infra/*.sh | 0 | μ #8716
 # q-holder-copy: every Block Q lane-lock holder is started by _q_hold_lane_lock, whose readiness wait is slot_holder_handshake_lib.sh's holder_wait_for_marker.
 q-holder-copy | ^[(] flock -x 9 && touch "[$]Q_READY | tests/infra/*.sh | 0 | μ #8716
+# inline-tasks-schema: the tasks-table TEST schema's one home is
+# crates/reify-audit/tests/fixtures/tasks_db_schema.sql, so an infra member that
+# still seeds a tasks.db (today test_lane_task_status.sh) reads that file and
+# spells no DDL inline. This is not about PTODO's input, which has been
+# --statuses-file since #8811. Any letter case, runs of spaces, IF NOT EXISTS
+# and a bare, ", ' or ` quoted name all count. Known blind spot: a
+# backslash-escaped quoted name (\"tasks\"), the spelling of the
+# production-verbatim schema in test_task_branch_contamination_sweep.sh, which
+# task #8923 owns giving a home and counting.
+inline-tasks-schema | [Cc][Rr][Ee][Aa][Tt][Ee] +[Tt][Aa][Bb][Ll][Ee] +([Ii][Ff] +[Nn][Oo][Tt] +[Ee][Xx][Ii][Ss][Tt][Ss] +)?["'`]?[Tt][Aa][Ss][Kk][Ss]([^A-Za-z0-9_]|$) | tests/infra/*.sh | 0 | λ #8712
 # ordered-scope-grep: scope-decision fields are read with plan_capture_lib.sh's
 # plan_header_field, order-independently; ξ #9113 lowers this to 0.
 ordered-scope-grep | RUN_RUST=[01] RUN_GUI=[01] | tests/infra/test_*.sh | 82 | θ #9105

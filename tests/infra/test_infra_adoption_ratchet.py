@@ -31,6 +31,9 @@ KERNEL_DOUBLE_MESH_MORPH_ROW = "bespoke-kernel-double-mesh-morph"
 EOF_TRASH_GUARD_ROW = "eof-trash-guard-call"
 SEED_BASE_MKTEMP_ROW = "seed-base-mktemp"
 Q_HOLDER_COPY_ROW = "q-holder-copy"
+# λ #8712: the tasks-table test schema's one home is
+# crates/reify-audit/tests/fixtures/tasks_db_schema.sql.
+TASKS_SCHEMA_ROW = "inline-tasks-schema"
 # selector-resolution-factoring α (#8747): PRD
 # docs/prds/v0_6/selector-resolution-factoring.md §5 rows 1-3.
 SET_COMPOSITION_ROW = "selector-resolution-set-composition"
@@ -426,6 +429,55 @@ class RealManifest(TempRoot):
         pattern = self.real_row(Q_HOLDER_COPY_ROW).pattern
         self.assertIsNone(pattern.search(
             '    ( flock -x 9 && touch "$ready" && sleep 300 ) 9>"$lock" &'))
+
+    def test_tasks_schema_row_holds_every_infra_shell_file_at_zero(self):
+        row = self.real_row(TASKS_SCHEMA_ROW)
+        self.assertEqual(row.path_glob, "tests/infra/*.sh")
+        self.assertEqual(row.ceiling, 0)
+
+    def test_tasks_schema_row_matches_every_historical_copy(self):
+        pattern = self.real_row(TASKS_SCHEMA_ROW).pattern
+        for shape in ('CREATE TABLE tasks (',
+                      '    "CREATE TABLE tasks (tag TEXT NOT NULL, id INTEGER NOT NULL, "'):
+            with self.subTest(shape):
+                self.assertIsNotNone(pattern.search(shape))
+
+    def test_tasks_schema_row_matches_every_other_ddl_spelling(self):
+        pattern = self.real_row(TASKS_SCHEMA_ROW).pattern
+        for shape in ('create table tasks (tag text);',
+                      'CREATE  TABLE   tasks (',
+                      'CREATE TABLE IF NOT EXISTS tasks (',
+                      'create table if not exists "tasks" (',
+                      "CREATE TABLE 'tasks'(",
+                      'CREATE TABLE `tasks` (',
+                      'CREATE TABLE TASKS (',
+                      'CREATE TABLE tasks'):
+            with self.subTest(shape):
+                self.assertIsNotNone(pattern.search(shape))
+
+    def test_tasks_schema_row_ignores_seeding_and_other_tables(self):
+        pattern = self.real_row(TASKS_SCHEMA_ROW).pattern
+        for line in ('con.executescript(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))',
+                     'CREATE TABLE tasks_archive (',
+                     "        echo 'create table symbols(id text primary key, file text, name text);'"):
+            with self.subTest(line):
+                self.assertIsNone(pattern.search(line))
+
+    def test_tasks_schema_row_leaves_the_escaped_production_schema_uncounted(self):
+        # Known blind spot, pinned so it cannot change silently: the
+        # backslash-escaped production-verbatim schema in
+        # test_task_branch_contamination_sweep.sh. Task #8923 owns giving it a
+        # home, widening the ERE and flipping this to assertIsNotNone.
+        pattern = self.real_row(TASKS_SCHEMA_ROW).pattern
+        self.assertIsNone(pattern.search(r'CREATE TABLE IF NOT EXISTS \"tasks\" ('))
+
+    def test_inline_copy_in_a_new_infra_shell_member_reds_the_tasks_schema_row(self):
+        row = self.real_row(TASKS_SCHEMA_ROW)
+        self.write("tests/infra/test_some_new_member.sh",
+                   'sqlite3 "$db" "create table if not exists tasks (id INTEGER);"\n')
+        (result,) = ar.evaluate((row,), self.root)
+        self.assertEqual(result.count, 1)
+        self.assertIsNotNone(result.violation)
 
     def test_kernel_double_rows_scan_one_crate_each_with_one_ere(self):
         rows = self.kernel_double_rows()
