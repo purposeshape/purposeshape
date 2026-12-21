@@ -983,8 +983,8 @@ describe('reify.grammar snippets — unit expressions and exponent', () => {
  *      satisfy a trait's associated type; `fn f(self) -> T { … }` so it can
  *      override a default-providing associated fn), and
  *      examples/trait_assoc_type_material.ri's `type Material = Steel` is a
- *      committed conformer that
- *      needs it. Trait-body-only would leave those files failing.
+ *      committed conformer that needs it. Trait-body-only would leave those
+ *      files failing.
  */
 describe('reify.grammar snippets — trait and fn declarations', () => {
   // Corpus-attested 6x: `trait Seal {}`, `trait Bolt {}`, `trait Flow {}`.
@@ -999,8 +999,8 @@ describe('reify.grammar snippets — trait and fn declarations', () => {
   });
 
   // Corpus-attested: the `trait Measurable` declaration in
-  // examples/m9_trait_conformance.ri — a trait body carries
-  // the same member forms a structure body does.
+  // examples/m9_trait_conformance.ri — a trait body carries the same member
+  // forms a structure body does.
   it('parses a trait body with param, let and constraint members', () => {
     expect(
       countErrorNodes('trait Measurable { param size : Length let half = size / 2 constraint size > 0mm }'),
@@ -1071,7 +1071,8 @@ describe('reify.grammar snippets — trait and fn declarations', () => {
     expect(countErrorNodes('fn single<T>(x: T) -> List<T> { [x] }')).toBe(0);
   });
 
-  // Corpus-attested: examples/m5_user_function.ri (`fn area(w: Real, h: Real) -> Real { w * h }`).
+  // Corpus-attested: examples/m5_user_function.ri
+  // (`fn area(w: Real, h: Real) -> Real { w * h }`).
   it('parses a two-parameter top-level fn', () => {
     expect(countErrorNodes('fn area(w: Real, h: Real) -> Real { w * h }')).toBe(0);
   });
@@ -1273,9 +1274,9 @@ describe('reify.grammar snippets — lambdas and @ selectors', () => {
   });
 
   // Corpus-attested: examples/generate_bolt_circle.ri's
-  // `let positions = generate(bolt_count, |i|` — the body spans
-  // lines, which is the shape that proves the body extends as far right (and
-  // as far down) as it can rather than stopping at the first newline.
+  // `let positions = generate(bolt_count, |i|` — the body spans lines, which is
+  // the shape that proves the body extends as far right (and as far down) as it
+  // can rather than stopping at the first newline.
   it('parses a lambda whose body spans several lines', () => {
     expect(
       countErrorNodes(
@@ -1648,10 +1649,9 @@ describe('reify.grammar snippets — port, connect, chain, forall', () => {
   /**
    * Corpus-attested verbatim:
    * tests/prd-gate/fixtures/indexed_sub_forall_range_baseline.ri — a range
-   * collection, an
-   * indexed subscript, and arithmetic inside the subscript, all in the body of
-   * one statement. This is the shape that needs the range slice (step-8) and
-   * the index-access slice (step-4) to already be in place.
+   * collection, an indexed subscript, and arithmetic inside the subscript, all
+   * in the body of one statement. This is the shape that needs the range slice
+   * (step-8) and the index-access slice (step-4) to already be in place.
    */
   it('parses the attested `forall i in 0..3 : constraint idlers[i].od < idlers[i + 1].od`', () => {
     expect(
@@ -1866,7 +1866,8 @@ describe('reify.grammar snippets — match, enum, variants', () => {
   // Corpus-attested: examples/m6_data_carrying_enum.ri (verbatim),
   // examples/m6_data_carrying_enum_undef.ri
   // (`param outline : Shape = Circle { radius: undef }`),
-  // examples/m6_generic_enum.ri (`param r : Result<Length, String> = Ok { value: 5mm }`).
+  // examples/m6_generic_enum.ri
+  // (`param r : Result<Length, String> = Ok { value: 5mm }`).
   it('parses a variant construction `param outline : Shape = Rect { width: 20mm, height: 10mm }`', () => {
     expect(
       countErrorNodes('structure def F { param outline : Shape = Rect { width: 20mm, height: 10mm } }'),
@@ -1875,10 +1876,9 @@ describe('reify.grammar snippets — match, enum, variants', () => {
 
   /**
    * Corpus-attested: examples/m6_generic_enum.ri's `param tree : Tree<Length>`.
-   * The field VALUE of a
-   * variant construction is a full `_expression` upstream, so a construction
-   * nests inside a construction — the assertion that stops the field value
-   * being narrowed to a literal.
+   * The field VALUE of a variant construction is a full `_expression` upstream,
+   * so a construction nests inside a construction — the assertion that stops
+   * the field value being narrowed to a literal.
    */
   it('parses a nested variant construction', () => {
     expect(
@@ -1915,8 +1915,8 @@ describe('reify.grammar snippets — match, enum, variants', () => {
   /**
    * REGRESSION GUARD — the guarded block. Corpus-attested twice
    * (examples/m5_guarded_enum.ri's `where shape == Shape.Round {`,
-   * examples/m5_guarded_head_type.ri's `where head_type == HeadType.Hex {`), and
-   * the bare-identifier condition, though unattested, is the shape that
+   * examples/m5_guarded_head_type.ri's `where head_type == HeadType.Hex {`),
+   * and the bare-identifier condition, though unattested, is the shape that
    * collides hardest.
    */
   it('still parses a guarded block whose condition ends in an identifier', () => {
@@ -2063,8 +2063,8 @@ describe('reify.grammar snippets — `_` stays a legal ordinary identifier', () 
 describe('reify.grammar snippets — remaining declaration families', () => {
   // ── Field definitions ─────────────────────────────────
   // Corpus-attested: examples/fea_shell_channels.ri (its `field def top_layer`
-  // line, verbatim), examples/fields/fn_field.ri. The analytical source body is a LAMBDA, so
-  // this arm depends on the lambda slice already being in place.
+  // line, verbatim), examples/fields/fn_field.ri. The analytical source body is
+  // a LAMBDA, so this arm depends on the lambda slice already being in place.
   it('parses an analytical field definition', () => {
     expect(
       countErrorNodes('field def top_layer : Real -> Real { source = analytical { |x| 100.0 } }'),
@@ -2072,8 +2072,9 @@ describe('reify.grammar snippets — remaining declaration families', () => {
   });
 
   // Corpus-attested: the `field def quadratic` declaration in
-  // examples/differential_field_ops.ri — config entries are newline-separated, NOT comma-separated (grammar.js:339-342
-  // spells it `repeat($.field_config_entry)`).
+  // examples/differential_field_ops.ri — config entries are newline-separated,
+  // NOT comma-separated (grammar.js:339-342 spells it
+  // `repeat($.field_config_entry)`).
   it('parses a sampled field definition with config entries', () => {
     expect(
       countErrorNodes(
@@ -2108,7 +2109,8 @@ describe('reify.grammar snippets — remaining declaration families', () => {
 
   // ── Purpose declarations ──────────────────────────────
   // Corpus-attested: examples/determinacy_intrinsics.ri
-  // (`purpose design_review(subject : Structure)`), examples/integration_full_v01.ri
+  // (`purpose design_review(subject : Structure)`),
+  // examples/integration_full_v01.ri
   // (`purpose mfg_ready(subject : Structure)`).
   it('parses a purpose declaration with one param', () => {
     expect(
@@ -2155,8 +2157,8 @@ describe('reify.grammar snippets — remaining declaration families', () => {
 
   // ── Type aliases ──────────────────────────────────────
   // Corpus-attested: examples/integration_corner_cases.ri
-  // (`type Velocity = Length / Time` and two more), examples/integration_full_v01.ri
-  // (`type Pressure = Force / Area`).
+  // (`type Velocity = Length / Time` and two more),
+  // examples/integration_full_v01.ri (`type Pressure = Force / Area`).
   it('parses a dimensional type alias `type Pressure = Force / Area`', () => {
     expect(countErrorNodes('type Pressure = Force / Area')).toBe(0);
     expect(countErrorNodes('type Velocity = Length / Time')).toBe(0);
@@ -2168,10 +2170,12 @@ describe('reify.grammar snippets — remaining declaration families', () => {
   });
 
   // ── Default declarations ──────────────────────────────
-  // Corpus-attested: tests/prd-gate/fixtures/purpose_nested_structure.ri
-  // (`default Material = steel`, nested in `purpose Exploration()`) and
-  // examples/ambient_default_material/ambient_default_surface.ri (a file-level
-  // `default Material = Material(name: "steel", …)` and a purpose-nested one).
+  // Corpus-attested in
+  // examples/ambient_default_material/ambient_default_surface.ri: a file-level
+  // `default Material = Material(name: "steel", …)` and a purpose-nested one.
+  // The bare-identifier value is spelled verbatim, at top level, in
+  // tree-sitter-reify/test/fixtures/ambient-default-1.ri, which upstream's
+  // tests/default_declaration_grammar_tests.rs pins as parsing cleanly.
   it('parses a default declaration `default Material = steel`', () => {
     expect(countErrorNodes('default Material = steel')).toBe(0);
   });
@@ -2303,10 +2307,10 @@ describe('reify.grammar snippets — radix, imaginary and interpolated literals'
   });
 
   // examples/radix_literals.ri (`let addr = 0xDEAD_BEEF`) — `_` digit
-  // separators inside the radix run.
-  // The upstream scanner consumes them as part of the literal
-  // (tree-sitter-reify/src/scanner.c, RADIX_LITERAL digit loop), so the whole
-  // `0xDEAD_BEEF` is ONE node, not a literal followed by an identifier.
+  // separators inside the radix run. The upstream scanner consumes them as part
+  // of the literal (tree-sitter-reify/src/scanner.c, RADIX_LITERAL digit loop),
+  // so the whole `0xDEAD_BEEF` is ONE node, not a literal followed by an
+  // identifier.
   it('yields a single RadixLiteral for the separator-bearing `0xDEAD_BEEF`', () => {
     const src = 'structure def F { let addr = 0xDEAD_BEEF }';
     expect(countErrorNodes(src)).toBe(0);
@@ -2415,9 +2419,8 @@ describe('reify.grammar snippets — radix, imaginary and interpolated literals'
 
   /**
    * examples/interpolation.ri's `let escaped = "{{braces}}"` — `{{`/`}}` are
-   * CONTENT, not holes (scanner.c
-   * STRING_CONTENT: "doubled open/close brace → both chars consumed as
-   * content"), so there is no `Interpolation` node here.
+   * CONTENT, not holes (scanner.c STRING_CONTENT: "doubled open/close brace →
+   * both chars consumed as content"), so there is no `Interpolation` node here.
    *
    * DIVERGENCE, RECORDED. Upstream calls this an `interpolated_string` with one
    * chunk and no holes, because ITS split is on the presence of a BRACE: the
@@ -2523,14 +2526,13 @@ describe('reify.grammar snippets — radix, imaginary and interpolated literals'
    * The `_`-separated DECIMAL literal is deliberately NOT re-shaped here.
    * `1_000_000` still lexes as `QuantityLiteral` (`1` + unit `_000_000`), and
    * `1_000mm` (examples/numeric_separators.ri's `let len = 1_000mm`) still
-   * lexes as one quantity.
-   * Splitting them off would need a separator-aware Number token ordered ABOVE
-   * QuantityLiteral, and lezer token precedence beats longest-match — so that
-   * token would take `1_000` out of the ATTESTED `1_000mm` and strand the
-   * `mm`, turning a committed line into an error node. The exponent form
-   * `1.0e6` rides along on the same catch-all (`1.0` + unit `e6`); it is
-   * asserted here too, because the divergence note in reify.grammar claims
-   * both halves are pinned and that claim should be true.
+   * lexes as one quantity. Splitting them off would need a separator-aware
+   * Number token ordered ABOVE QuantityLiteral, and lezer token precedence
+   * beats longest-match — so that token would take `1_000` out of the ATTESTED
+   * `1_000mm` and strand the `mm`, turning a committed line into an error node.
+   * The exponent form `1.0e6` rides along on the same catch-all (`1.0` + unit
+   * `e6`); it is asserted here too, because the divergence note in
+   * reify.grammar claims both halves are pinned and that claim should be true.
    */
   it('leaves `_`-separated decimals as quantity literals (documented divergence)', () => {
     const big = 'structure def F { let big = 1_000_000 }';
@@ -2595,9 +2597,9 @@ describe('reify.grammar snippets — relate blocks', () => {
   /**
    * Three of the five corpus blocks carry `//` comments on or above their
    * relation lines, and one of them (global_float.ri's `FloatingAssembly`
-   * block) opens with two
-   * comment lines before the first relation. A comment-only body is the
-   * degenerate case of that and must still be a well-formed empty block.
+   * block) opens with two comment lines before the first relation. A
+   * comment-only body is the degenerate case of that and must still be a
+   * well-formed empty block.
    */
   it('parses a comment-only relate block', () => {
     const src = 'structure def F {\n  relate {\n    // grounds neither operand\n  }\n}';
@@ -2681,9 +2683,9 @@ describe('reify.grammar snippets — constraint def', () => {
 
   /**
    * Corpus-attested verbatim: the `constraint def Bounded` block in
-   * examples/m9_constraint_def.ri. The case a
-   * single-predicate body cannot cover — CONSECUTIVE bare predicates with no
-   * separator between them, and params preceding them in the same repeat.
+   * examples/m9_constraint_def.ri. The case a single-predicate body cannot
+   * cover — CONSECUTIVE bare predicates with no separator between them, and
+   * params preceding them in the same repeat.
    */
   it('parses a multi-param, multi-predicate constraint def with no separators', () => {
     const src =
@@ -2702,9 +2704,9 @@ describe('reify.grammar snippets — constraint def', () => {
 
   /**
    * Corpus-attested verbatim: the `constraint def Vacuous` block in
-   * examples/integration_corner_cases.ri. The
-   * predicate repeat is zero-or-more, so a body of params alone is legal —
-   * the case that would break if the body were written `params* predicates+`.
+   * examples/integration_corner_cases.ri. The predicate repeat is zero-or-more,
+   * so a body of params alone is legal — the case that would break if the body
+   * were written `params* predicates+`.
    */
   it('parses the vacuous form with zero predicates', () => {
     const src = 'constraint def Vacuous {\n    param v : Length\n}';
@@ -3190,11 +3192,11 @@ describe('reify.grammar snippets — match arm declaration blocks', () => {
    * `sub name : StructName` — no body, no where clause — because the compiler
    * rejects the wider form (audit M-006: the "where clauses and bodies are not
    * yet supported" diagnostic in `compile_match_arm_decl_group`,
-   * crates/reify-compiler/src/entity.rs). This port's
-   * standing stance is that over-permissiveness is the safe direction of error,
-   * but that only holds where the cost is "no squiggle on a program the
-   * compiler will still reject"; here accepting it would invent a third
-   * dialect, so the restriction is deliberate and pinned.
+   * crates/reify-compiler/src/entity.rs). This port's standing stance is that
+   * over-permissiveness is the safe direction of error, but that only holds
+   * where the cost is "no squiggle on a program the compiler will still
+   * reject"; here accepting it would invent a third dialect, so the restriction
+   * is deliberate and pinned.
    */
   it('rejects a body on a match-arm sub declaration (audit M-006)', () => {
     const src =
@@ -3849,9 +3851,9 @@ describe('reify.grammar snippets — joint definitions', () => {
   });
 
   // Corpus-attested VERBATIM: examples/joint_dof_self_check.ri
-  // (`joint cylindrical`). Exercises
-  // BOTH the braced-record DOF and the single-EXPRESSION body arm, the two
-  // halves the bare form above does not reach.
+  // (`joint cylindrical`). Exercises BOTH the braced-record DOF and the
+  // single-EXPRESSION body arm, the two halves the bare form above does not
+  // reach.
   it('parses the braced-record DOF form with an expression body', () => {
     const src =
       'joint cylindrical(a: Axis, b: Axis) with { angle: Angle, travel: Length } = concentric(a, b)';
@@ -4133,8 +4135,8 @@ describe('reify.grammar snippets — derived sub arm', () => {
    * (`@specialize`). `@specialize` replaces the token unconditionally and is
    * context-FREE, so it would stop these words lexing as `Identifier`
    * everywhere else — the exact failure the `at` note on `ekw<term>` in
-   * reify.grammar records, where promoting `at` with `kw<"at">` un-pinned two committed files
-   * that pass `at` as a named-argument label.
+   * reify.grammar records, where promoting `at` with `kw<"at">` un-pinned two
+   * committed files that pass `at` as a named-argument label.
    *
    * MEASURED occurrences of each word as ordinary source text across the 673
    * committed `.ri` files: mirror 65, image 15, across 64, under 143, keep 21,
@@ -4302,11 +4304,11 @@ describe('reify.grammar — measured non-gaps, pinned so they stay measured', ()
    * FAMILY 12's third one-off, "chained comparison `a < b < c < d`". Does not
    * exist either. Measured: 0 errors in both binding and constraint position.
    *
-   * examples/integration_corner_cases.ri has `let chain = a < b < c < d`,
-   * and every error on that line came from `chain` — which round 2 had promoted
-   * to a hard `kw<>` — not from the comparison. The errors on the `constraint`
-   * lines that follow it were cascade.
-   * Round 4's family 1 (`chain` back to `ekw<>`) is the whole fix.
+   * examples/integration_corner_cases.ri has `let chain = a < b < c < d`, and
+   * every error on that line came from `chain` — which round 2 had promoted to
+   * a hard `kw<>` — not from the comparison. The errors on the `constraint`
+   * lines that follow it were cascade. Round 4's family 1 (`chain` back to
+   * `ekw<>`) is the whole fix.
    *
    * The `leftOperandOf` assertion pins the GROUPING, not just the absence of
    * errors: a precedence change could re-associate the chain to the right and
@@ -4668,14 +4670,13 @@ describe('reifyLanguage — fold and indent coverage', () => {
    * The BRACE_FIRST_BODIES/KEYWORD_LED_BODIES split is only observable
    * downstream through the indent prop — `foldBody` above is the SAME
    * function for both lists (the `foldNodeProp.add` entry in `reifyLRLanguage`,
-   * reifyLanguage.ts), so every fold
-   * assertion in this file passes unchanged even if a node type sits in the
-   * wrong list. What actually differs is `delimitedIndent`'s `align`
-   * (the `indentNodeProp.add` entry in `reifyLRLanguage`, reifyLanguage.ts):
-   * a keyword-led body misfiled into
-   * BRACE_FIRST_BODIES would align its members to the column past the
-   * leading keyword instead of one unit past the statement. This derives the
-   * correct list from the grammar SOURCE directly — the same evidence
+   * reifyLanguage.ts), so every fold assertion in this file passes unchanged
+   * even if a node type sits in the wrong list. What actually differs is
+   * `delimitedIndent`'s `align` (the `indentNodeProp.add` entry in
+   * `reifyLRLanguage`, reifyLanguage.ts): a keyword-led body misfiled into
+   * BRACE_FIRST_BODIES would align its members to the column past the leading
+   * keyword instead of one unit past the statement. This derives the correct
+   * list from the grammar SOURCE directly — the same evidence
    * `braceDelimitedNodeTypes` above uses for list membership itself, read
    * positionally instead of just for presence.
    */
@@ -4781,11 +4782,11 @@ describe('reifyLanguage — fold and indent coverage', () => {
    * so that half of the contract is pinned too rather than left implicit.
    */
   // `FieldDefinition` and `FieldSource` are two node types nested in the SAME
-  // production (`FieldDefinition`'s body is exactly one `source = <FieldSource
-  // arm>`, the `FieldDefinition` production in reify.grammar) so one fixture
-  // string locates both; hoisted to
-  // a shared const rather than duplicated so editing one cannot silently
-  // change which node the OTHER entry targets.
+  // production (`FieldDefinition`'s body is exactly one
+  // `source = <FieldSource arm>`, the `FieldDefinition` production in
+  // reify.grammar) so one fixture string locates both; hoisted to a shared
+  // const rather than duplicated so editing one cannot silently change which
+  // node the OTHER entry targets.
   const FIELD_DEFINITION_SRC = 'field def top_layer : Real -> Real { source = analytical { |x| 100.0 } }';
 
   /**
@@ -4817,13 +4818,11 @@ describe('reifyLanguage — fold and indent coverage', () => {
     KeyedMemberBlock:
       'structure def S { sub vents : Keyed<Vent> { "intake" => { area = 5mm }  "exhaust" => { area = 8mm } } }',
     // Corpus-attested VERBATIM: examples/joint_dof_self_check.ri's
-    // `joint cylindrical` — the
-    // braced-record DOF form.
+    // `joint cylindrical` — the braced-record DOF form.
     JointDof:
       'joint cylindrical(a: Axis, b: Axis) with { angle: Angle, travel: Length } = concentric(a, b)',
     // Corpus-attested VERBATIM: examples/joint_dof_self_check.ri's
-    // `joint revolute` — the
-    // block-arm JointBody.
+    // `joint revolute` — the block-arm JointBody.
     JointBody:
       'joint revolute(a: Axis, b: Axis, p: Point3<Length>, stop: Plane) with angle: Angle in 0deg..120deg = { concentric(a, b)  on(p, stop) }',
     // ── KEYWORD_LED_BODIES ──────────────────────────────────────────────
@@ -4846,8 +4845,8 @@ describe('reifyLanguage — fold and indent coverage', () => {
     PurposeDeclaration: 'purpose design_review(subject : Structure) { constraint 1mm > 0mm }',
     RelateBlock: 'structure def F { relate { fasten(a.frame, b.frame) } }',
     // Body lines from the `sketch profile` block of
-    // tests/prd-gate/fixtures/sketch_block_target.ri (`let a  = point(0mm, 0mm)`,
-    // `fix(a)`).
+    // tests/prd-gate/fixtures/sketch_block_target.ri
+    // (`let a  = point(0mm, 0mm)`, `fix(a)`).
     SketchBlock: 'structure def F { sketch profile { let a = point(0mm, 0mm)  fix(a) } }',
     ConstraintDefinition: 'constraint def MinThickness {\n    param t: Length\n    t > 1mm\n}',
     SubRelateBlock: 'structure def F { sub s : T at auto where { concentric(a, b) } }',
@@ -4886,12 +4885,12 @@ describe('reifyLanguage — fold and indent coverage', () => {
    * keyword-led production's HEADER can itself contain a brace pair before
    * the body's own: `MatchExpression`'s discriminant is a full `expression`
    * (the `MatchExpression` production in reify.grammar), so
-   * `match set { 1 } { A => 1 }` is legal, and the
-   * naive first-`{` reading would return the scrutinee's `set { 1 }` interior
-   * instead. Scanning forward from `node.from` with a brace-depth counter and
-   * taking the position of the LAST 0→1 transition reached before `close`
-   * finds the brace that actually PAIRS WITH `close` — i.e. `node`'s own —
-   * regardless of how many complete brace pairs precede it in the header.
+   * `match set { 1 } { A => 1 }` is legal, and the naive first-`{` reading
+   * would return the scrutinee's `set { 1 }` interior instead. Scanning forward
+   * from `node.from` with a brace-depth counter and taking the position of the
+   * LAST 0→1 transition reached before `close` finds the brace that actually
+   * PAIRS WITH `close` — i.e. `node`'s own — regardless of how many complete
+   * brace pairs precede it in the header.
    */
   function ownBraceInterior(src: string, node: SyntaxNode): { from: number; to: number } {
     const close = src.lastIndexOf('}', node.to - 1);

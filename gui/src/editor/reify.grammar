@@ -314,9 +314,10 @@ Member {
   // grammar.js:44 — `commonMembers()` lists `$.annotation`, so every body that
   // admits a member admits it too: structure, occurrence, guarded and
   // specialization alike. Corpus-attested: `structure def BoltedPanel` in
-  // examples/m11_annotations.ri, where each `@solver_hint(...)` precedes the `param` it annotates. The
-  // annotation is a standalone member, NOT a prefix — `Member*` sequences the
-  // pair, exactly as `Declaration*` already does at top level.
+  // examples/m11_annotations.ri, where each `@solver_hint(...)` precedes the
+  // `param` it annotates. The annotation is a standalone member, NOT a prefix —
+  // `Member*` sequences the pair, exactly as `Declaration*` already does at top
+  // level.
   Annotation
 }
 
@@ -616,7 +617,7 @@ PortMapping {
 // so `chain` stopped being a legal identifier everywhere. Three committed files
 // use it as an ordinary name and were left unparseable by that:
 // examples/tolerance-stackup-3part.ri and examples/tolerance-stackup-rss.ri
-// (`let chain = [...]`, then `stackup_worst_case(chain)` / `stackup_rss(chain)`),
+// (`let chain = [...]`, then `stackup_worst_case(chain)`, `stackup_rss(chain)`)
 // and examples/integration_corner_cases.ri (`let chain = a < b < c < d`).
 // MEASURED before the change: `structure def S { let chain = a }` → 3 error
 // nodes, the first ON the word itself, while `structure def S { let y = [x] }`
@@ -689,8 +690,8 @@ SketchBlock {
 // grammar.js:762-802, a TOP-LEVEL declaration (:147 lists `joint_definition`
 // in `_declaration`). Corpus-attested: examples/joint_dof_self_check.ri's
 // `joint revolute` (bare DOF, block body) and `joint cylindrical` (record DOF,
-// expression body) — the file needs
-// BOTH forms, so neither arm alone moves the ledger.
+// expression body) — the file needs BOTH forms, so neither arm alone moves the
+// ledger.
 //
 // `joint` and `with` are CONTEXTUAL, matching upstream's own stance
 // (grammar.js:757-762): "zero regression: `joint` and `with` continue to lex as
@@ -1221,10 +1222,9 @@ MatchPattern {
 // WHOLE-pattern text (`if pattern_text == "_"`) at BOTH of the two sites that
 // consume a `match_pattern`, so an or-slot `_` fails the test at either and
 // falls to the else branch that walks the pattern's `identifier` children:
-//   - `lower_match_arm` (crates/reify-syntax/src/ts_parser.rs) — the
-//     EXPRESSION form. The else
-//     branch pushes `MatchPattern::Variant("_")`; `MatchPattern::Wildcard` is
-//     reachable only from the whole-text test.
+//   - `lower_match_arm` (crates/reify-syntax/src/ts_parser.rs) — the EXPRESSION
+//     form. The else branch pushes `MatchPattern::Variant("_")`;
+//     `MatchPattern::Wildcard` is reachable only from the whole-text test.
 //   - `lower_match_arm_decl_arm` (same file) — the DECLARATION form.
 //     Same whole-pattern-text test, but this site collects plain pattern
 //     `String`s rather than `MatchPattern` values, so `_` arrives downstream as
@@ -1389,10 +1389,9 @@ MatchArmSubDecl {
 //
 //   - `bindingValue` and a construction's own field values. Every committed
 //     call site is one of these — all four are `param … = Name { … }` or
-//     `let … = Name { … }`, one of them nested
-//     (examples/m6_generic_enum.ri's `param tree`) — and a binding value is
-//     never followed by `{`, so the collision is removed structurally rather
-//     than papered over.
+//     `let … = Name { … }`, one of them nested (examples/m6_generic_enum.ri's
+//     `param tree`) — and a binding value is never followed by `{`, so the
+//     collision is removed structurally rather than papered over.
 //
 //   - `argument` and the `NamedArgument` value slot. Inside an argument list
 //     the follow set of a value is `,` or `)`; `{` is NOT in it, so the state
@@ -1613,10 +1612,11 @@ MapEntry {
 
 // ── Strings and interpolated strings ────────────────────
 // Transliterated from grammar.js:1628-1670. THE HOLE IS `{expr}`, NOT
-// `${expr}`: examples/interpolation.ri's `let label` is `"thickness is {t}, doubled is
-// {2 * t}"`. `{{`/`}}` are literal content rather than holes, which is why
-// `StringChunk` admits a doubled brace as one of its units — scanner.c's
-// STRING_CONTENT block consumes a doubled brace and stops at a single one.
+// `${expr}`: examples/interpolation.ri's `let label` is
+// `"thickness is {t}, doubled is {2 * t}"`. `{{`/`}}` are literal content
+// rather than holes, which is why `StringChunk` admits a doubled brace as one
+// of its units — scanner.c's STRING_CONTENT block consumes a doubled brace and
+// stops at a single one.
 //
 // WHY `String` IS A RULE HERE AND A TOKEN UPSTREAM. tree-sitter keeps a
 // whole-string `token()` as a fast path and falls through to
@@ -2173,11 +2173,11 @@ ReservedWord {
   // is HYPOTHETICAL, not attested: a sweep of all 330 committed `.ri` under
   // examples/ and tests/prd-gate/fixtures/ for `[0-9]+(\.[0-9]+)?_[A-Za-z]`
   // returns zero non-comment hits, and every `_`-in-number attestation
-  // (numeric_separators.ri's `1_000_000`, `0.000_001` and `1_000mm`) has
-  // digits after the `_`. So the trade is
-  // real but it is priced against `1_000mm`, which IS attested and IS pinned.
-  // Left as a divergence, deliberately; both halves — the separator form and
-  // the `1.0e6` exponent form — are pinned by tests so they stay visible.
+  // (numeric_separators.ri's `1_000_000`, `0.000_001` and `1_000mm`) has digits
+  // after the `_`. So the trade is real but it is priced against `1_000mm`,
+  // which IS attested and IS pinned. Left as a divergence, deliberately; both
+  // halves — the separator form and the `1.0e6` exponent form — are pinned by
+  // tests so they stay visible.
   Number { numberRun }
 
   // The two string tokens. They are deliberately NON-OVERLAPPING — see the
