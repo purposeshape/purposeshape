@@ -34,10 +34,12 @@ use reify_constraints::DimensionalSolver;
 use reify_core::{DiagnosticCode, Severity, ValueCellId};
 use reify_eval::Engine;
 use reify_ir::{
-    BestFoundReason, ConstraintSolver, OptimalityStatus, RankedCandidate, RankedSolveResult,
-    ResolutionProblem, SolveResult, Value,
+    BestFoundReason, CompiledExpr, ConstraintSolver, ObjectiveSense, ObjectiveSet,
+    OptimalityStatus, RankedCandidate, RankedSolveResult, ResolutionProblem, SolveResult, Value,
 };
-use reify_test_support::{MockConstraintChecker, bootstrap_compile_source_with_stdlib};
+use reify_test_support::{
+    MockConstraintChecker, bootstrap_compile_source_with_stdlib, compiled_resolution_problem,
+};
 use std::collections::HashMap;
 
 // ── S3 mock: an I2-violating solver that returns an empty Ranked result ────────
@@ -417,22 +419,25 @@ fn empty_ranked_candidates_trips_i2_assert_engine_seam() {
 /// [S3-registry] A solver wrapped in SolverRegistry that violates I2 panics in
 /// the REGISTRY seam with the I2 assert message.
 ///
-/// The registry routes the objective-bearing Dimensional component to
-/// EmptyRankedSolver.solve_ranked → returns Ranked { candidates: vec![], ... } →
-/// the registry's `RankedSolveResult::winner` call panics BEFORE control returns
-/// to the engine, so this exercises the registry path independently of the
-/// engine's own downgrade. Since task 9298 both seams share I2's one assert, so
-/// the message no longer names the seam.
+/// The registry is driven directly, with no engine above it: the registry
+/// routes the objective-bearing component to EmptyRankedSolver.solve_ranked →
+/// returns Ranked { candidates: vec![], ... } → the registry's
+/// `RankedSolveResult::into_ranked_parts` call panics. Since task 9298 both
+/// seams share I2's one assert, so the message no longer names the seam; with
+/// no engine in the call, a panic here can only come from the registry.
 #[test]
 #[should_panic(expected = "RankedSolveResult::Ranked must carry >=1 candidate (I2)")]
 fn empty_ranked_candidates_trips_i2_assert_registry_seam() {
-    let compiled = bootstrap_compile_source_with_stdlib(S3_OBJECTIVE_SOURCE);
-    // Wrap the I2-violating solver in a SolverRegistry so the registry's
-    // solve_inner dispatches to EmptyRankedSolver and panics in the registry.
+    // The template's autos and constraints; the helper carries no objective,
+    // so `minimize x` is restated here for the registry's ranked path.
+    let mut problem = compiled_resolution_problem(S3_OBJECTIVE_SOURCE, "S");
+    let x = problem.auto_params[0].clone();
+    problem.objective = Some(ObjectiveSet::single(
+        ObjectiveSense::Minimize,
+        CompiledExpr::value_ref(x.id, x.param_type),
+    ));
     let registry = reify_constraints::SolverRegistry::new(Box::new(EmptyRankedSolver));
-    let mut engine = Engine::new(reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH), Box::new(MockConstraintChecker::new()), None)
-        .with_solver(Box::new(registry));
-    let _ = engine.eval(&compiled);
+    let _ = registry.solve_ranked(&problem);
 }
 
 // ── BT13: the engine consumes the carrier read-only at task α (#6706) ────────
