@@ -9,6 +9,7 @@ use reify_ir::Satisfaction;
 use tower_lsp::lsp_types;
 
 use crate::analysis::CompiledDocument;
+use crate::lsp_diagnostic::{LspDiagnosticCode, lsp_diagnostic};
 
 /// Task 5078 (PRD `compute-fea-hardening.md` C2): hint diagnostics for
 /// FEA-dependent constraints that go unevaluated under
@@ -154,16 +155,12 @@ pub(super) fn fea_not_evaluated_hints(
         ) {
             continue;
         }
-        hints.push(lsp_types::Diagnostic {
-            range: document.template_span_range(source, template_index, constraint.span),
-            severity: Some(lsp_types::DiagnosticSeverity::INFORMATION),
-            code: Some(lsp_types::NumberOrString::String(
-                FEA_NOT_EVALUATED_CODE.to_string(),
-            )),
-            source: Some("reify".to_string()),
-            message: FEA_NOT_EVALUATED_HINT.to_string(),
-            ..Default::default()
-        });
+        hints.push(lsp_diagnostic(
+            lsp_types::DiagnosticSeverity::INFORMATION,
+            Some(LspDiagnosticCode::FeaNotEvaluated),
+            document.template_span_range(source, template_index, constraint.span),
+            FEA_NOT_EVALUATED_HINT.to_string(),
+        ));
     }
     hints
 }
@@ -177,26 +174,11 @@ pub(super) fn fea_not_evaluated_hints(
 /// on it share one source of truth: a future wording change updates every
 /// consumer at once instead of requiring each test to be hand-edited to
 /// keep matching. Tests should NOT use this to *identify* the diagnostic
-/// (i.e. as a `filter` predicate) — use [`FEA_NOT_EVALUATED_CODE`] for
+/// (i.e. as a `filter` predicate) — use [`LspDiagnosticCode::FeaNotEvaluated`] for
 /// that, and reserve this for asserting the human-readable wording once a
 /// diagnostic is already known to be the FEA hint.
 pub(super) const FEA_NOT_EVALUATED_HINT: &str =
     "FEA constraint not evaluated in editor — run `reify test`";
-
-/// Stable `code` for task 5078's FEA "not evaluated in editor" hint (PRD
-/// `compute-fea-hardening.md` C2), set on the `lsp_types::Diagnostic`
-/// emitted by [`fea_not_evaluated_hints`] alongside
-/// [`FEA_NOT_EVALUATED_HINT`].
-///
-/// Unlike the message, which is free-text prose, this is the
-/// wording-independent handle consumers — including the pipeline's
-/// regression tests in `diagnostics/tests.rs` — should match on to identify the
-/// diagnostic, mirroring the `"computation-pending"` / `"computation-failed"`
-/// codes the freshness diagnostics carry (emitted by
-/// `diagnostics::freshness_diagnostics`). A future copy-edit to
-/// [`FEA_NOT_EVALUATED_HINT`] must never silently break identification for a
-/// consumer matching on this code.
-pub(super) const FEA_NOT_EVALUATED_CODE: &str = "fea-not-evaluated";
 
 /// Static discriminator for task 5078's FEA "not evaluated in editor" hint
 /// (PRD `compute-fea-hardening.md` C2).
