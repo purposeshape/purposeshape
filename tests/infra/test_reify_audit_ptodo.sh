@@ -853,9 +853,13 @@ _write_statuses() {
 #     line per pair); statuses.json, rendered from it by _write_statuses (a
 #     cite-free fixture gets the empty census {"statuses":{}}); and
 #     tasks.json, `[]`.
-# Returns 2 with a stderr message on an odd pair count (checked BEFORE the
-# pair walk: `shift 2` on one remaining argument does not shift, so the walk
-# would never end) or a non-decimal cite-id.
+# Returns 2 with a stderr message, before building anything, on:
+#   - empty <marker-text>: a hard-gate fixture is never empty, and empty text
+#     is what a moved committed fixture read with $(<file) yields, which would
+#     leave a benign control that cannot fail ((h-guard) pins this);
+#   - an odd pair count (checked BEFORE the pair walk: `shift 2` on one
+#     remaining argument does not shift, so the walk would never end);
+#   - a non-decimal cite-id.
 #
 # Callers capture the path with $(...), where bash clears errexit, so every
 # step carries an explicit `|| return 1`: a failed step fails the call
@@ -864,6 +868,7 @@ _write_statuses() {
 _ptodo_hardgate_fixture() {
     local _text="$1" _fix _pairs=()
     shift
+    [ -n "$_text" ] || { echo "_ptodo_hardgate_fixture: empty fixture text — a hard-gate fixture is never empty (a missing committed fixture read with \$(<file)?)" >&2; return 2; }
     if [ $(( $# % 2 )) -ne 0 ]; then
         echo "_ptodo_hardgate_fixture: cite rows come in <cite-id> <status> pairs; got $# trailing arg(s): $*" >&2
         return 2
