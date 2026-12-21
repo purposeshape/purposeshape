@@ -3341,15 +3341,24 @@ pub enum DiagnosticCode {
     /// Emitted as a `Severity::Error` at eval time when a *user-declared*
     /// objective transitively reaches at least one `auto` param, yet ZERO
     /// solver components consumed that objective — the
-    /// `reify_constraints::objective_consumption` fact is `NoComponents`,
-    /// `NoAutoParams`, or `FallbackComponentZero` — and at least one reached
-    /// auto is still unbound after the run. The canonical shape is a purely
-    /// unconstrained optimisation (`param a = auto(free)` +
-    /// `minimize (a-3.0)*(a-3.0)` with no constraints), where the
-    /// decomposition builds zero components and the registry drops the
-    /// objective silently.
+    /// `reify_constraints::objective_consumption` fact is `NoComponents` or
+    /// `FallbackComponentZero` — and at least one reached auto is still unbound
+    /// after the run. The canonical shape is a purely unconstrained
+    /// optimisation (`param a = auto(free)` + `minimize (a-3.0)*(a-3.0)` with
+    /// no constraints), where the decomposition builds zero components and the
+    /// registry drops the objective silently.
+    ///
+    /// The third drop verdict, `NoAutoParams`, is NOT a trigger. The registry
+    /// returns it exactly when the problem has no auto params, so the objective
+    /// reaches no auto at all. An objective that can reach no auto is the
+    /// structurally-inert case, which is reported at compile time as
+    /// `ObjectiveInert` (`E_OBJECTIVE_INERT`); it is excluded here so one fault
+    /// is not reported twice.
     ///
     /// Correctly excluded cases:
+    /// - A solve that did not succeed (`Infeasible` / `NoProgress`) reports
+    ///   nothing: the objective was dropped because nothing was solved, and the
+    ///   failing solve already reported its own diagnostic.
     /// - A governing objective whose autos a solving component consumed
     ///   (`Consumed { .. }`) — the healthy case.
     /// - The *vacuous-healthy* case: every objective-reachable auto is
