@@ -340,10 +340,7 @@ fn a_solve_over_a_cell_a_guard_a_collection_and_a_call_is_checked_and_each_trial
 fn unassigned_parts_design() -> Inputs {
     let held = members([
         (step("u"), cell([input("u0")])),
-        (
-            step("over_u_i"),
-            cell([declarer([step("u")]), input("i0")]),
-        ),
+        (step("over_u_i"), cell([declarer([step("u")]), input("i0")])),
         (step("col"), collection(declarer([step("u")]), input("el"))),
         (
             step("p"),
@@ -368,8 +365,16 @@ fn unassigned_parts_design() -> Inputs {
         (step("n"), solved_int(declarer([step("s")]), 0)),
         (step("k"), cell([declarer([step("n")])])),
     ]);
-    let probed = [vec![Part::Int(1)], vec![Part::Absent], vec![Part::Unassigned]];
-    let solved = [vec![Part::Unassigned], vec![Part::Absent], vec![Part::Int(2)]];
+    let probed = [
+        vec![Part::Int(1)],
+        vec![Part::Absent],
+        vec![Part::Unassigned],
+    ];
+    let solved = [
+        vec![Part::Unassigned],
+        vec![Part::Absent],
+        vec![Part::Int(2)],
+    ];
     inputs([
         (root("r"), declaration(scope("r.m"))),
         (named("r.m"), held),

@@ -16,6 +16,7 @@ use super::design::ModelPath;
 use super::expected::{Expect, Out};
 use super::reach::Shape;
 use super::reference::{Reference, Trial};
+use crate::toy;
 
 /// The shapes of flag that the reads of the trials of the probe at
 /// `probe`, answered in `reference` as `answer`, reached: none unless
@@ -43,7 +44,12 @@ fn trial_shapes(trial: &Trial) -> BTreeSet<Shape> {
     let worked = trial.reference();
     let seeds = trial.own_seeds();
     let own = depended(worked, &seeds);
-    let mut reached = BTreeSet::new();
+    let mut reached: BTreeSet<Shape> = supposed_shapes(
+        trial,
+        Shape::ProbeTrialSupposedAbsent,
+        Shape::ProbeTrialSupposedUnassigned,
+    )
+    .collect();
     for place in trial.demand() {
         let answer = trial.answer(place);
         let declaration = declaration_depended(worked, &own, &seeds, place);
@@ -78,6 +84,24 @@ fn trial_shapes(trial: &Trial) -> BTreeSet<Shape> {
         }
     }
     reached
+}
+
+/// The shapes `trial` reached by what its own view supposes: `absent`
+/// where it supposes absent at a place, and `unassigned` where it supposes
+/// the failure `toy::unassigned()`, as a candidate leaving an unknown so
+/// makes it. A probe's census and a solve's share it.
+pub fn supposed_shapes(
+    trial: &Trial,
+    absent: Shape,
+    unassigned: Shape,
+) -> impl Iterator<Item = Shape> + '_ {
+    trial
+        .supposing()
+        .filter_map(move |(_, outcome)| match outcome {
+            Expect::Absent => Some(absent),
+            Expect::Failure(failure) if *failure == toy::unassigned() => Some(unassigned),
+            Expect::Value(_) | Expect::Failure(_) => None,
+        })
 }
 
 /// Whether `trial` deferred the opener at `place` and it was answered

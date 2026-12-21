@@ -108,6 +108,13 @@ shapes! {
     TrialChangedGuard,
     /// A collection path whose count differs between two trials of a solve.
     TrialChangedCount,
+    /// A trial of a solve whose own view supposes absent at a place: a
+    /// candidate leaving an unknown absent.
+    SolveTrialSupposedAbsent,
+    /// A trial of a solve whose own view supposes the failure
+    /// `toy::unassigned()` at a place: a candidate leaving an unknown
+    /// unassigned.
+    SolveTrialSupposedUnassigned,
     /// An edit after which a solve with the same reads before its view
     /// rested on a member whose content differs from the one it had in the
     /// snapshot edited from.
@@ -298,6 +305,13 @@ shapes! {
     /// A read through a probe's view of an opener its trial deferred to the
     /// state the probe runs in, answered with no failure.
     ViewReadDeferredOpener,
+    /// A trial of a probe whose own view supposes absent at a place: a
+    /// candidate leaving an unknown absent.
+    ProbeTrialSupposedAbsent,
+    /// A trial of a probe whose own view supposes the failure
+    /// `toy::unassigned()` at a place: a candidate leaving an unknown
+    /// unassigned.
+    ProbeTrialSupposedUnassigned,
     /// A read through the view of a probe that ran trials inside another
     /// probe's trial, which depended on the outer substitution and not on
     /// the inner probe's own.

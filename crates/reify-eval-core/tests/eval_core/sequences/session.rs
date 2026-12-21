@@ -134,10 +134,20 @@ fn below_call(
 
 /// The shapes the trials of the solve at `solve` reached: each kind of
 /// structure a trial answered, a guard path present in one trial and
-/// absent in another, and a collection path whose count differs between
-/// two.
+/// absent in another, a collection path whose count differs between two,
+/// and a trial supposing absent or the failure `toy::unassigned()`.
 fn trial_shapes(reference: &Reference, solve: &ModelPath) -> BTreeSet<Shape> {
-    let mut reached = BTreeSet::new();
+    let mut reached: BTreeSet<Shape> = reference
+        .trials(solve)
+        .iter()
+        .flat_map(|trial| {
+            flag_shapes::supposed_shapes(
+                trial,
+                Shape::SolveTrialSupposedAbsent,
+                Shape::SolveTrialSupposedUnassigned,
+            )
+        })
+        .collect();
     let mut guards: BTreeMap<&ModelPath, BTreeSet<bool>> = BTreeMap::new();
     let mut counts: BTreeMap<&ModelPath, BTreeSet<u64>> = BTreeMap::new();
     for (path, expected) in reference.trials(solve).iter().flat_map(Trial::answers) {
