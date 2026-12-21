@@ -34,6 +34,9 @@ Q_HOLDER_COPY_ROW = "q-holder-copy"
 # λ #8712: the tasks-table test schema's one home is
 # crates/reify-audit/tests/fixtures/tasks_db_schema.sql.
 TASKS_SCHEMA_ROW = "inline-tasks-schema"
+# λ #8712: every PTODO hard-gate run reaches reify-audit through run_audit.
+PTODO_RAW_AUDIT_CALL_ROW = "ptodo-raw-audit-call"
+PTODO_TEST = "tests/infra/test_reify_audit_ptodo.sh"
 # selector-resolution-factoring α (#8747): PRD
 # docs/prds/v0_6/selector-resolution-factoring.md §5 rows 1-3.
 SET_COMPOSITION_ROW = "selector-resolution-set-composition"
@@ -477,6 +480,41 @@ class RealManifest(TempRoot):
                    'sqlite3 "$db" "create table if not exists tasks (id INTEGER);"\n')
         (result,) = ar.evaluate((row,), self.root)
         self.assertEqual(result.count, 1)
+        self.assertIsNotNone(result.violation)
+
+    def test_ptodo_raw_audit_call_row_holds_the_ptodo_test_to_run_audits_one_call(self):
+        row = self.real_row(PTODO_RAW_AUDIT_CALL_ROW)
+        self.assertEqual(row.path_glob, PTODO_TEST)
+        self.assertEqual(row.ceiling, 1)
+
+    def test_ptodo_raw_audit_call_row_matches_every_raw_invocation_shape(self):
+        pattern = self.real_row(PTODO_RAW_AUDIT_CALL_ROW).pattern
+        for shape in ('    "$REIFY_AUDIT_BIN" \\',
+                      'out="$("$REIFY_AUDIT_BIN" --pattern PTODO)"',
+                      'env -u FOO "$REIFY_AUDIT_BIN" --pattern PTODO',
+                      'set +e; "$REIFY_AUDIT_BIN" --pattern PTODO',
+                      '        "$REIFY_AUDIT_BIN" "$@" >/dev/null 2>"$_err_tmp" || rc=$?'):
+            with self.subTest(shape):
+                self.assertIsNotNone(pattern.search(shape))
+
+    def test_ptodo_raw_audit_call_row_ignores_non_invocations(self):
+        pattern = self.real_row(PTODO_RAW_AUDIT_CALL_ROW).pattern
+        for line in ('if [ -x "$REIFY_AUDIT_BIN" ]; then',
+                     'reify_audit_guard "$REIFY_AUDIT_BIN" rebuild-budget-safe "$REPO_ROOT" 2>&1',
+                     "    echo \"reify-audit binary absent at '$REIFY_AUDIT_BIN' — hard gate could not run\" >&2"):
+            with self.subTest(line):
+                self.assertIsNone(pattern.search(line))
+
+    def test_re_adding_a_raw_audit_call_reds_the_ptodo_row(self):
+        row = self.real_row(PTODO_RAW_AUDIT_CALL_ROW)
+        target = self.root / PTODO_TEST
+        target.parent.mkdir(parents=True)
+        shutil.copyfile(REPO_ROOT / PTODO_TEST, target)
+        (before,) = ar.evaluate((row,), self.root)
+        with target.open("a") as fh:
+            fh.write('"$REIFY_AUDIT_BIN" --pattern PTODO --project-root "$FIX_X" >/dev/null 2>/dev/null\n')
+        (result,) = ar.evaluate((row,), self.root)
+        self.assertEqual(result.count, before.count + 1)
         self.assertIsNotNone(result.violation)
 
     def test_kernel_double_rows_scan_one_crate_each_with_one_ere(self):
