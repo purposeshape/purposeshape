@@ -11,9 +11,7 @@
 //! core in debug mode (evaluate_step.rs, debug_mode.rs).
 
 use reify_core::{InstancePath, Severity};
-use reify_eval_instances::{
-    AnswerFailure, DecisionAnswer, Host, HostAnswer, MemberKinds, Settings,
-};
+use reify_eval_instances::{AnswerFailure, DecisionAnswer, HostAnswer, Settings};
 use reify_eval_solve::ReferenceCandidates;
 use reify_eval_source::DefinitionList;
 use reify_ir::Value;
@@ -23,35 +21,14 @@ use crate::corpus_tree::{self, LoadedEntry};
 use crate::debug_mode::assert_quiet;
 use crate::declared_roots::declared_roots;
 use crate::evaluate_step::{decision_node, settings, summary_of};
-use crate::ordered_answers::{answers_on, mm};
+use crate::ordered_answers::{answers_on, candidates, mm};
 use crate::scenario_builders::{self, in_entry, path};
 use crate::scenario_corpus::scenario_corpus;
-use crate::solving::{Candidates, Solver, entry_candidates, load_given};
-
-/// The id text of the solve crate's solve kind.
-const SOLVE: &str = "solve.solve";
+use crate::solving::{SOLVE_KIND, entry_candidates, host_and_kinds, load, solve_host, solve_kinds};
 
 /// The text a trial builder's refusal starts with (reify-eval-solve's
 /// trials.rs), which the core answers as the body's panic.
 const K1_REFUSAL: &str = "K1:";
-
-fn reference_host() -> Host {
-    Solver::SolveCrate.host_and_kinds().0
-}
-
-fn solve_kinds() -> MemberKinds {
-    reify_eval_solve::with_solves(MemberKinds::built())
-}
-
-/// The reference's candidates: each path's list, in order.
-fn reference(lists: &[(&str, &[Value])]) -> Candidates {
-    Candidates::Reference(
-        ReferenceCandidates::new(lists.iter().map(|(at, values)| (path(at), values.to_vec())))
-            .unwrap_or_else(|refused| {
-                panic!("the reference takes the candidates {lists:?}: {refused:?}")
-            }),
-    )
-}
 
 /// The whole corpus, disputed entries included: a scenario reads a model
 /// by its entry, whatever a row of it is believed to pin.
@@ -76,8 +53,8 @@ fn source_of(entry: &LoadedEntry) -> &str {
 }
 
 /// The candidates `entry` lists, as the reference takes them.
-fn candidates_of(entry: &LoadedEntry) -> Candidates {
-    entry_candidates(entry, Solver::SolveCrate)
+fn candidates_of(entry: &LoadedEntry) -> ReferenceCandidates {
+    entry_candidates(entry)
         .unwrap_or_else(|problem| panic!("{problem}"))
         .unwrap_or_else(|| panic!("{} lists candidates", entry.id))
 }
@@ -95,21 +72,14 @@ fn node(unknown: &str) -> String {
 fn in_both_orders(
     source: &str,
     root: &str,
-    candidates: &Candidates,
+    candidates: &ReferenceCandidates,
     paths: &[&str],
 ) -> Vec<HostAnswer> {
     let kinds = solve_kinds();
-    let forward = answers_on(
-        reference_host(),
-        source,
-        root,
-        &kinds,
-        Some(candidates),
-        paths,
-    );
+    let forward = answers_on(solve_host(), source, root, &kinds, Some(candidates), paths);
     let reversed: Vec<&str> = paths.iter().rev().copied().collect();
     let mut backward = answers_on(
-        reference_host(),
+        solve_host(),
         source,
         root,
         &kinds,
@@ -200,15 +170,15 @@ const S4_NO_PURPOSE: &str = "purpose robust(subject : Structure) { constraint su
 /// and the two decisions are equal.
 #[test]
 fn scenario_i5() {
-    let candidates = reference(&[("Bracket.t", &[mm(3.0), mm(2.0)])]);
+    let listed = candidates(&[("Bracket.t", &[mm(3.0), mm(2.0)])]);
     let asked = [node("Bracket.t")];
     let asked: Vec<&str> = asked
         .iter()
         .map(String::as_str)
         .chain(["Bracket.t"])
         .collect();
-    let with_purpose = in_both_orders(S4, "Bracket", &candidates, &asked);
-    let without = in_both_orders(S4_NO_PURPOSE, "Bracket", &candidates, &asked);
+    let with_purpose = in_both_orders(S4, "Bracket", &listed, &asked);
+    let without = in_both_orders(S4_NO_PURPOSE, "Bracket", &listed, &asked);
     assert_eq!(
         decided(&with_purpose[0]),
         Some(&mm(2.0)),
@@ -226,13 +196,13 @@ fn scenario_i5() {
 struct Nested<'s> {
     source: &'s str,
     root: &'s str,
-    candidates: Candidates,
+    candidates: ReferenceCandidates,
     outer: &'s str,
     outer_value: Value,
     inner: &'s str,
     twin_source: String,
     twin_root: &'s str,
-    twin_candidates: Candidates,
+    twin_candidates: ReferenceCandidates,
     twin_inner: &'s str,
 }
 
@@ -297,7 +267,7 @@ fn scenario_i9() {
             source_of(given)
         ),
         twin_root: "RigT",
-        twin_candidates: reference(&[("RigT.m.shaft_d", &[mm(10.0), mm(15.0)])]),
+        twin_candidates: candidates(&[("RigT.m.shaft_d", &[mm(10.0), mm(15.0)])]),
         twin_inner: "RigT.m.shaft_d",
     });
 
@@ -307,7 +277,7 @@ fn scenario_i9() {
     inner_answers_as_given_literals(&Nested {
         source: source_of(fitting),
         root: "Asm",
-        candidates: reference(&[("Asm/auto[a.len]", &[mm(48.0)]), ("Asm.a.k", &[mm(2.0)])]),
+        candidates: candidates(&[("Asm/auto[a.len]", &[mm(48.0)]), ("Asm.a.k", &[mm(2.0)])]),
         outer: "Asm/auto[a.len]",
         outer_value: mm(48.0),
         inner: "Asm.a.k",
@@ -316,7 +286,7 @@ fn scenario_i9() {
             source_of(fitting)
         ),
         twin_root: "AsmT",
-        twin_candidates: reference(&[("AsmT.a.k", &[mm(2.0)])]),
+        twin_candidates: candidates(&[("AsmT.a.k", &[mm(2.0)])]),
         twin_inner: "AsmT.a.k",
     });
 
@@ -338,13 +308,13 @@ fn scenario_i9() {
             source_of(feasible)
         ),
         twin_root: "AsmT",
-        twin_candidates: reference(&[("AsmT.a.k", &[mm(10.0), mm(2.0)])]),
+        twin_candidates: candidates(&[("AsmT.a.k", &[mm(10.0), mm(2.0)])]),
         twin_inner: "AsmT.a.k",
     });
 }
 
 /// K1: only the places that take its answer are supposed. Over every
-/// entry that loads on the solve kinds and compiles, loaded with its
+/// entry that compiles, each loaded on the solve kinds with its
 /// candidates, each listed unknown's decision node and each root's summary
 /// is asked, and no answer, and no report of the core, is a trial
 /// builder's refusal (the K1 guard of reify-eval-solve's trials.rs, a
@@ -354,10 +324,7 @@ fn scenario_k1() {
     let (entries, _) = scenario_corpus();
     let mut loaded_entries = 0;
     let mut refused = Vec::new();
-    for entry in entries
-        .iter()
-        .filter(|entry| Solver::of(entry) == Solver::SolveCrate)
-    {
+    for entry in &entries {
         let Some(file) = entry_file(entry) else {
             continue;
         };
@@ -371,7 +338,7 @@ fn scenario_k1() {
         {
             continue;
         }
-        let Ok(candidates) = entry_candidates(entry, Solver::SolveCrate) else {
+        let Ok(candidates) = entry_candidates(entry) else {
             continue;
         };
         let unknowns: Vec<InstancePath> = entry
@@ -393,8 +360,8 @@ fn scenario_k1() {
             .filter_map(decision_node)
             .chain(roots.iter().map(summary_of))
             .collect();
-        let (mut host, kinds) = Solver::SolveCrate.host_and_kinds();
-        let loaded = load_given(
+        let (mut host, kinds) = host_and_kinds();
+        let loaded = load(
             &mut host,
             &output.definitions,
             &kinds,
@@ -485,17 +452,17 @@ fn scenario_k4() {
         unknown,
     } in K4_MODELS
     {
-        let candidates = reference(&[(unknown, &lists)]);
-        let (mut host, kinds) = Solver::SolveCrate.host_and_kinds();
+        let listed = candidates(&[(unknown, &lists)]);
+        let (mut host, kinds) = host_and_kinds();
         let roots = [in_entry(root)];
         let settings = Settings::default();
-        let loaded = load_given(
+        let loaded = load(
             &mut host,
             &k4_source(model, note, bound),
             &kinds,
             &roots,
             &settings,
-            Some(&candidates),
+            Some(&listed),
         );
         let asked = [path(unknown), path(&node(unknown))];
         let first: Vec<_> = asked.iter().map(|at| host.answer(&loaded, at)).collect();
@@ -515,13 +482,13 @@ fn scenario_k4() {
         };
         let unread = runs_after((edited_note, bound));
         assert_eq!(
-            unread.of_kind(SOLVE),
+            unread.of_kind(SOLVE_KIND),
             0,
             "the edit of a literal no solve reads runs no body of `{root}`'s solve: {unread:?}"
         );
         let read = runs_after((note, edited_bound));
         assert!(
-            read.of_kind(SOLVE) > 0,
+            read.of_kind(SOLVE_KIND) > 0,
             "the edit of a literal `{root}`'s solve reads runs its body: {read:?}"
         );
         assert_quiet(&mut host);
@@ -533,7 +500,7 @@ fn scenario_k4() {
 struct K7Model {
     source: &'static str,
     root: &'static str,
-    candidates: Candidates,
+    candidates: ReferenceCandidates,
     unknowns: Vec<&'static str>,
     verdicts: Vec<&'static str>,
 }
@@ -548,7 +515,7 @@ fn k7_models() -> Vec<K7Model> {
             source: "structure def S { param t : Length = auto   constraint t >= 3mm   \
                      constraint t <= 9mm }\n",
             root: "S",
-            candidates: reference(&[("S.t", &[mm(2.0), mm(5.0), mm(12.0)])]),
+            candidates: candidates(&[("S.t", &[mm(2.0), mm(5.0), mm(12.0)])]),
             unknowns: vec!["S.t"],
             verdicts: vec!["S/constraint[0]", "S/constraint[1]"],
         },
@@ -557,7 +524,7 @@ fn k7_models() -> Vec<K7Model> {
                      structure def Asm { let u : Length = auto   constraint u >= 10mm   \
                      sub b : Beam { len = u } }\n",
             root: "Asm",
-            candidates: reference(&[("Asm.u", &[mm(5.0), mm(20.0), mm(40.0)])]),
+            candidates: candidates(&[("Asm.u", &[mm(5.0), mm(20.0), mm(40.0)])]),
             unknowns: vec!["Asm.u"],
             verdicts: vec!["Asm/constraint[0]", "Asm.b/constraint[0]"],
         },
@@ -565,7 +532,7 @@ fn k7_models() -> Vec<K7Model> {
             source: "structure def P { let a : Length = auto   let b : Length = auto   \
                      constraint a >= 3mm   constraint b <= 4mm   constraint a <= 5mm }\n",
             root: "P",
-            candidates: reference(&[("P.a", &[mm(2.0), mm(4.0)]), ("P.b", &[mm(3.0), mm(6.0)])]),
+            candidates: candidates(&[("P.a", &[mm(2.0), mm(4.0)]), ("P.b", &[mm(3.0), mm(6.0)])]),
             unknowns: vec!["P.a", "P.b"],
             verdicts: vec!["P/constraint[0]", "P/constraint[1]", "P/constraint[2]"],
         },
@@ -593,8 +560,8 @@ fn scenario_k7() {
         verdicts,
     } in k7_models()
     {
-        let (mut host, kinds) = Solver::SolveCrate.host_and_kinds();
-        let loaded = load_given(
+        let (mut host, kinds) = host_and_kinds();
+        let loaded = load(
             &mut host,
             &scenario_builders::compiled(source),
             &kinds,

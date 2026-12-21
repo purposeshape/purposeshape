@@ -87,8 +87,8 @@ pub enum Holds {
     NoOtherReason,
 }
 
-/// The values the test solver tries for each unknown, the k-th of each
-/// together.
+/// The values the reference tries for each unknown, every combination of
+/// a part's lists (docs/prds/solve-on-the-core.md 5.5).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Candidates {

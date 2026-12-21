@@ -58,11 +58,17 @@
 //! readings, since no stop rule judges a term. Asked nothing, it makes
 //! exactly the reads it made before; [`walk`] never asks.
 //!
-//! INVARIANT: with a `stop_at` that stops at a read the test solver
-//! rejects (a read that depended on the trial and is a verdict not
-//! satisfied, or failed, or of undetermined presence), the walk makes
-//! exactly the reads the test solver's walk made before it moved here, in
-//! the same order: the solve body runs the corpus runner counts rest on it.
+//! INVARIANT: a walk stops at the first read its `stop_at` answers true
+//! for, and makes no read after it: [`Walked::readings`] are every read it
+//! made up to and including that one, in the order made, and
+//! [`Walked::stopped`] says it stopped. What a solve's body reads through
+//! the trial is what it depends on, so a body that stops at the first
+//! verdict turning its trial down depends on no constraint read after it,
+//! and an edit of only those re-runs no body. The walk probe (solve_probe)
+//! pins both halves in
+//! `trial_walk::tests::the_walk_reads_every_verdict_past_one_that_fails`:
+//! with no stop it reads three verdicts in order, and stopped at the first
+//! violated one it reads that one alone.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -314,7 +320,7 @@ pub struct Asks {
 
 impl Asks {
     /// Nothing beside the verdicts and structure: what this crate's
-    /// `walk` (the test solver's) and the walk probe (solve_probe) ask.
+    /// `walk` and the walk probe (solve_probe) ask.
     pub(crate) const NOTHING: Asks = Asks {
         measures: false,
         terms: false,
@@ -422,7 +428,7 @@ impl Walked {
     }
 
     /// Whether `stop_at` stopped the walk.
-    // G-allow: the test solver's trial reads it (test_solver/trial.rs), until ε₃ (#11841) deletes it; and the test-only walk probe (solve_probe)
+    // G-allow: the public walk of leaf β (#11835), whose seam tests read it through the test-only walk probe (solve_probe)
     pub fn stopped(&self) -> bool {
         self.stopped
     }
@@ -614,7 +620,7 @@ pub enum DecisionSeen {
 /// The walk of the owner, whose problem is `owner`, and of every instance
 /// found below it, through `trial`, until `stop_at` says to stop at a
 /// reading it was just shown.
-// G-allow: the test solver judges each trial through it (test_solver/trial.rs), until ε₃ (#11841) deletes both
+// G-allow: the public walk of leaf β (#11835), whose seam tests judge each trial through it in the test-only walk probe (solve_probe)
 pub async fn walk(
     trial: &Trial<'_>,
     owner: &OwnProblem,

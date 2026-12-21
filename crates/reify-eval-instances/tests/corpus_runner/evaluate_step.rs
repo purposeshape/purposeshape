@@ -7,9 +7,9 @@
 //! order on a fresh host must answer alike, which is the order check
 //! offered to every crate that writes kinds
 //! (`reify_eval_kind_checks::order_check`). An entry's `[settings]` bound
-//! the snapshot it is loaded into, and its `[candidates]` are what its
-//! solver tries (solving.rs) in the reference run: the test solver, or the
-//! solve crate's reference; the run with the searches is loaded with none.
+//! the snapshot it is loaded into, and its `[candidates]` are what the
+//! solve crate's reference tries (solving.rs) in the reference run; the run
+//! with the searches is loaded with none.
 //! A decision row is asked at its unknown's decision node ([`asked_at`]).
 //!
 //! Each row is compared as row_placement.rs::comparison says: exactly,
@@ -39,9 +39,9 @@ use std::convert::Infallible;
 use reify_core::{DefinitionName, InstancePath, PathStep};
 use reify_eval_instances::{
     CoreReport, DemandError, GapAnswer, Host, HostAnswer, Loaded, MeasureAnswer, Settings,
-    TestCandidates,
 };
 use reify_eval_kind_checks::{Answered, FreshMismatch, order_check};
+use reify_eval_solve::ReferenceCandidates;
 use reify_eval_source::DefinitionList;
 
 use crate::answer_check;
@@ -59,7 +59,7 @@ use crate::relation_check;
 use crate::row_placement::{BuiltGates, Comparison, ReadyRun, Run, comparison, runs_for};
 use crate::runs::runs_of;
 use crate::seeded::seeded;
-use crate::solving::{Candidates, Solver, entry_candidates, load_given};
+use crate::solving::{entry_candidates, host_and_kinds, load};
 
 /// What asking one path gave.
 pub type Asked = Result<HostAnswer, DemandError>;
@@ -88,13 +88,6 @@ pub struct BesidePaths<'r> {
 /// Every way `entry`'s answers differ from what its path rows expect, or
 /// differ between two orders of asking, each naming the entry.
 pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
-    evaluate_problems_on(entry, run, Solver::of(entry))
-}
-
-/// As [`evaluate_problems`], on `solver` whatever the entry needs: a seeded
-/// test of how rows are compared runs an entry needing a word of
-/// solve-on-the-core on the test solver, which takes its candidates.
-fn evaluate_problems_on(entry: &LoadedEntry, run: ReadyRun, solver: Solver) -> Vec<Problem> {
     let as_run = run_entry(entry, run);
     let entry = &as_run;
     let problem = |what: String| Problem::new(&entry.id, what);
@@ -114,7 +107,7 @@ fn evaluate_problems_on(entry: &LoadedEntry, run: ReadyRun, solver: Solver) -> V
             return problems;
         }
     };
-    let candidates = match entry_candidates(entry, solver) {
+    let candidates = match entry_candidates(entry) {
         Ok(candidates) => candidates,
         Err(refused) => {
             problems.push(refused);
@@ -137,11 +130,10 @@ fn evaluate_problems_on(entry: &LoadedEntry, run: ReadyRun, solver: Solver) -> V
     let settings = settings(entry);
     let solving = candidates.as_ref();
     let beside_rows = beside_paths(&rows);
-    let (forward, beside, forward_reports) = asked_fresh_on(
+    let (forward, beside, forward_reports) = asked_fresh(
         &definitions,
         &roots,
         &settings,
-        solver,
         solving,
         paths.iter().copied(),
         &beside_rows,
@@ -153,7 +145,7 @@ fn evaluate_problems_on(entry: &LoadedEntry, run: ReadyRun, solver: Solver) -> V
             seen: forward[*path].clone(),
         })
         .collect();
-    let (mut reverse, loaded) = fresh_host(&definitions, &roots, &settings, solver, solving);
+    let (mut reverse, loaded) = fresh_host(&definitions, &roots, &settings, solving);
     let in_reverse = order_check(&answered, |path| {
         Ok::<_, Infallible>(reverse.answer(&loaded, path))
     });
@@ -396,42 +388,20 @@ pub fn settings(entry: &LoadedEntry) -> Settings {
     }
 }
 
-/// [`asked_fresh_on`] the test solver.
+/// Each of `paths` asked in the order given, on a fresh host of the solve
+/// crate's kinds loaded under `settings` with `candidates`, then what is
+/// asked `beside` them: where the gap of the verdict at each of its gap
+/// paths starts, and the measure of the constraint at each of its measure
+/// paths; and what the host's core reported of itself meanwhile.
 pub fn asked_fresh<'p>(
     definitions: &DefinitionList,
     roots: &[DefinitionName],
     settings: &Settings,
-    candidates: Option<&TestCandidates>,
+    candidates: Option<&ReferenceCandidates>,
     paths: impl Iterator<Item = &'p InstancePath>,
     beside: &BesidePaths<'_>,
 ) -> (Answers, Beside, Vec<CoreReport>) {
-    let given = candidates.cloned().map(Candidates::Test);
-    asked_fresh_on(
-        definitions,
-        roots,
-        settings,
-        Solver::TestSolver,
-        given.as_ref(),
-        paths,
-        beside,
-    )
-}
-
-/// Each of `paths` asked in the order given, on a fresh host of `solver`
-/// loaded under `settings` with `candidates`, then what is asked `beside`
-/// them: where the gap of the verdict at each of its gap paths starts, and
-/// the measure of the constraint at each of its measure paths; and what
-/// the host's core reported of itself meanwhile.
-pub fn asked_fresh_on<'p>(
-    definitions: &DefinitionList,
-    roots: &[DefinitionName],
-    settings: &Settings,
-    solver: Solver,
-    candidates: Option<&Candidates>,
-    paths: impl Iterator<Item = &'p InstancePath>,
-    beside: &BesidePaths<'_>,
-) -> (Answers, Beside, Vec<CoreReport>) {
-    let (mut host, loaded) = fresh_host(definitions, roots, settings, solver, candidates);
+    let (mut host, loaded) = fresh_host(definitions, roots, settings, candidates);
     let answers = ask(&mut host, &loaded, paths);
     let gaps = beside
         .gaps
@@ -446,17 +416,16 @@ pub fn asked_fresh_on<'p>(
     (answers, Beside { gaps, measures }, host.take_reports())
 }
 
-/// A fresh host of `solver`, and `definitions` loaded on it with `roots`
-/// under `settings` with `candidates`.
+/// A fresh host of the solve crate's kinds, and `definitions` loaded on it
+/// with `roots` under `settings` with `candidates`.
 fn fresh_host(
     definitions: &DefinitionList,
     roots: &[DefinitionName],
     settings: &Settings,
-    solver: Solver,
-    candidates: Option<&Candidates>,
+    candidates: Option<&ReferenceCandidates>,
 ) -> (Host, Loaded) {
-    let (mut host, kinds) = solver.host_and_kinds();
-    let loaded = load_given(&mut host, definitions, &kinds, roots, settings, candidates);
+    let (mut host, kinds) = host_and_kinds();
+    let loaded = load(&mut host, definitions, &kinds, roots, settings, candidates);
     (host, loaded)
 }
 
@@ -1063,6 +1032,66 @@ fn an_entry_with_candidates_and_no_search_word_passes_in_its_reference_run() {
     assert!(problems.is_empty(), "unexpected problems: {problems:#?}");
 }
 
+/// Two unknowns of one owner, tied by the one constraint that reads both,
+/// so they are one part and neither is decided without the other.
+const TWO_TIED: &str = "structure def Asm { let x : Length = auto  let y : Length = auto  \
+                        constraint x < y }\n";
+
+/// An entry that needs only the instance plan's words of a solve, and no
+/// word of the solve plan, is run with the reference (leaf ε₃, #11841),
+/// which tries every combination of its part's lists
+/// (docs/prds/solve-on-the-core.md 5.5). Both lists are 1 mm then 2 mm, and
+/// of the four combinations only `x` 1 mm with `y` 2 mm holds `x < y`. So
+/// the two are decided only where the lists' cross product is formed.
+/// Pairing the k-th value of one list with the k-th of the other gives
+/// (1 mm, 1 mm) and (2 mm, 2 mm), and both fail `x < y`. Trying each list
+/// on its own decides neither unknown, since the constraint also reads the
+/// other.
+#[test]
+fn an_entry_needing_only_the_instance_plan_s_solve_words_is_run_with_the_reference_over_every_combination()
+ {
+    let expectations = r#"tests = "seeded"
+rule = "seeded"
+provenance = "PRD 12.1 rule 10"
+needs = ["instance", "constraint", "unknown", "solve-forced"]
+answer_basis = "seeded"
+
+[[candidates.unknown]]
+path = "Asm.x"
+values = ["1 mm", "2 mm"]
+
+[[candidates.unknown]]
+path = "Asm.y"
+values = ["1 mm", "2 mm"]
+
+[[expect]]
+path = "Asm.x"
+value = "1 mm"
+
+[[expect]]
+path = "Asm.y"
+value = "2 mm"
+"#;
+    let entry = seeded("seeded-two-tied-unknowns", expectations, TWO_TIED);
+    let runs = ready_runs_under(
+        &entry,
+        r#""constraint", "instance", "solve-forced", "unknown""#,
+    );
+    assert_eq!(
+        runs.iter().map(|ready| ready.run).collect::<Vec<_>>(),
+        [Run::Reference]
+    );
+    let problems: Vec<String> = evaluate_problems(&entry, runs[0])
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        problems.is_empty(),
+        "every combination of the lists is tried, so `x` and `y` are decided together: \
+         {problems:#?}"
+    );
+}
+
 /// A decision row is asked at its unknown's decision node, below its
 /// owner's `solves` at the unknown's own step, which the host answers with
 /// the decision (`HostAnswer::Decision`); a value row at the same path is
@@ -1093,16 +1122,16 @@ fn a_decision_row_is_asked_at_its_unknown_s_decision_node() {
     assert!(problems.is_empty(), "unexpected problems: {problems:#?}");
 }
 
-/// Run on the test solver: the entry needs `real-search`, a word of
-/// solve-on-the-core, so the runner itself loads it on the solve crate's
-/// kinds (`solving::Solver`), whose reference has, in the run with the
-/// searches, no candidates to try.
+/// In the run with the searches the reference has no candidates to try,
+/// so `t`, a real unknown with no list, answers "not built yet" naming the
+/// real search (leaf λ, #11848), and the guard of `extra`, which reads it,
+/// is blocked, and so is `extra`.
 #[test]
 fn the_search_run_ignores_the_candidates_and_leaves_a_value_to_leaf_lambda() {
     let entry = forced_entry(
         &format!(r#"{FORCED_NEEDS}, "real-search""#),
         "\n[[expect]]\npath = \"Asm.a.t\"\nvalue = \"4 mm\"\n\n\
-         [[expect]]\npath = \"Asm.extra\"\npresence = \"undetermined\"\nrun = \"searches\"\n",
+         [[expect]]\npath = \"Asm.extra\"\nfailure = \"blocked\"\nrun = \"searches\"\n",
     );
     let runs = ready_runs_under(
         &entry,
@@ -1113,15 +1142,15 @@ fn the_search_run_ignores_the_candidates_and_leaves_a_value_to_leaf_lambda() {
         .copied()
         .find(|ready| ready.run == Run::Searches)
         .unwrap_or_else(|| panic!("the search run is ready, got {runs:?}"));
-    let problems: Vec<String> = evaluate_problems_on(&entry, searches, Solver::TestSolver)
+    let problems: Vec<String> = evaluate_problems(&entry, searches)
         .iter()
         .map(ToString::to_string)
         .collect();
     assert_eq!(
         problems.len(),
         1,
-        "only the value row is a problem: the guard reads a `t` no candidate decided, so \
-         `extra`'s presence is undetermined; got {problems:#?}"
+        "only the value row is a problem: the guard reads a `t` the reference cannot decide \
+         with no list, so `extra` is blocked; got {problems:#?}"
     );
     assert!(
         problems[0].contains("Asm.a.t") && problems[0].contains("#11848"),
@@ -1231,10 +1260,8 @@ fn with_a_search_that_states_a_tolerance_a_number_waits_for_the_real_search() {
     }
 }
 
-/// Run on the test solver, and on the solve crate's kinds, where the
-/// entry's need of `objective`, a word of solve-on-the-core, loads it: each
-/// takes the candidates (the reference since leaf ε₂, #11840) and gives the
-/// same one problem.
+/// Run on the solve crate's kinds, whose reference tries the candidates
+/// (leaf ε₂, #11840): the number about the halved root is the one problem.
 #[test]
 fn in_the_reference_a_number_about_a_halved_root_waits_for_leaf_zeta() {
     let expectations = format!(
@@ -1271,7 +1298,7 @@ presence = "present"
         runs.iter().map(|ready| ready.run).collect::<Vec<_>>(),
         [Run::Reference]
     );
-    let problems: Vec<String> = evaluate_problems_on(&entry, runs[0], Solver::TestSolver)
+    let problems: Vec<String> = evaluate_problems(&entry, runs[0])
         .iter()
         .map(ToString::to_string)
         .collect();
@@ -1279,14 +1306,6 @@ presence = "present"
         problems.len(),
         1,
         "only the number about the halved root waits; the presence is compared: {problems:#?}"
-    );
-    let on_the_solve_crate: Vec<String> = evaluate_problems(&entry, runs[0])
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    assert_eq!(
-        on_the_solve_crate, problems,
-        "on the solve crate the reference tries the candidates, and the rows answer alike"
     );
     assert!(
         problems[0].contains("`Asm.a.t`")
