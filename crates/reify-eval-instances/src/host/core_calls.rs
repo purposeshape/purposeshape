@@ -602,7 +602,7 @@ mod tests {
     /// crate's own still as the instance's.
     #[test]
     fn a_solve_s_described_failure_is_answered_as_the_solve_s() {
-        let kind = KindId("instances.test.solve");
+        let kind = KindId("instances.probe.solve");
         let solve = SolveFailure::NotBuiltYet {
             kind: UnbuiltSolve::Solve,
         };
