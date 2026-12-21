@@ -1,113 +1,63 @@
-# tests/infra/run-all-skip-closures.manifest — per-member tracked-file closure
-# for the content-addressed run_all.sh SKIP engine (task 5273, merge-gate-
-# riders PRD §4 rider γ). Read ONLY by run_all.sh's skip engine (via the
-# RUN_ALL_SKIP_CLOSURES_MANIFEST override) and by the under-declaration
-# drift-guard tests/infra/skip_closures_guard.py, whose gate member is
-# tests/infra/test_run_all_skip_closures.sh.
+# tests/infra/run-all-skip-closures.manifest — which run_all.sh members the
+# content-addressed SKIP engine may skip, and the extras their closures need
+# (task 5273, merge-gate-riders PRD §4 rider γ; computed closures since task
+# 12224). Read by tests/infra/skip_closures_guard.py, which computes each
+# rowed member's closure and lints this file; run_all.sh's skip engine reads
+# those closures through its `--print-closures` CLI (RUN_ALL_SKIP_CLOSURES_MANIFEST
+# override). Gate member: tests/infra/test_run_all_skip_closures.sh.
 #
 # ---------------------------------------------------------------------------
 # ROW FORMAT
-#   <test_basename> <path> [<path> ...]
+#   <test_basename> [<path> ...]
 #
-# The listed paths are REPO-RELATIVE (scripts/foo.sh, tests/infra/bar.sh,
-# gui/dist, .gitignore, ...). A DIRECTORY path covers everything under it,
-# recursively: the engine hands it to git as a pathspec, and the drift-guard
-# treats a token under it as covered. Never the reverse: a file entry does not
-# cover its parent, so a member that builds paths under `docs/prds/` needs
-# `docs/prds` (or a parent) in its row. Comment lines (^\s*#) and blank lines
-# are ignored.
+# A row is the member's OPT-IN to content-skipping plus the EXTRAS its trace
+# found beyond its computed closure. The paths are REPO-RELATIVE
+# (scripts/foo.sh, gui/dist, .gitignore, ...). A DIRECTORY path covers
+# everything under it, recursively: the engine hands it to git as a pathspec.
+# Never the reverse: a file entry does not cover its parent, so a member that
+# lists `docs/prds/` needs `docs/prds` (or a parent) in its row. Comment lines
+# (^\s*#) and blank lines are ignored; the last row for a member wins.
 #
-# NEVER WRITE A GLOB (`scripts/*`) — write the directory (`scripts`). The
-# engine word-splits a row UNQUOTED (run_all.sh _ra_skip_closure_specs), so
-# bash pathname-expands a glob against run_all.sh's cwd before git sees it;
-# in the gate that cwd is the repo root. The expansion lists only files on
-# disk at HEAD, so a file DELETED since the green sha (and any dotfile) drops
-# out of the pathspec and its change cannot invalidate the skip — a wrong
-# skip. A directory path has no glob character and reaches git unexpanded.
-# The drift-guard reports a glob entry as `glob-in-row`.
+# NEVER WRITE A GLOB (`scripts/*`) — write the directory (`scripts`). A row
+# records the files and directories a trace saw, never a pattern; the guard
+# reports a glob entry as `glob-in-row`.
 #
 # ---------------------------------------------------------------------------
-# THE COMPLETE closure (soundness INVERSION vs verify-pipeline-infra-tests.txt)
-#   Each row must declare the member's *COMPLETE* tracked-file closure: every
-#   tracked file whose content, if it changed, could change this member's
-#   PASS/FAIL verdict. This is the exact INVERSE of the soundness direction
-#   scripts/verify-pipeline-infra-tests.txt optimizes for: that manifest's
-#   per-test sets are intentionally INCOMPLETE (sound for INCLUSION — "run at
-#   least these" — but UNSOUND for SKIPPING, since a missing entry there just
-#   over-runs, while a missing entry HERE would wrongly SKIP a member whose
-#   real input changed). PRD §4.1. When unsure, DECLARE MORE (over-declaration
-#   is sound — it only forces extra runs; under-declaration is the only bug).
+# THE CLOSURE IS COMPUTED (skip_closures_guard.py's module docstring is the rule)
+#   A rowed member's closure is computed at decision time from its own source:
+#   the direct path tokens of its file and .py sibling (minus the literal
+#   exemptions in tests/infra/run-all-skip-literals.manifest), the code it
+#   reaches, the paths that code names, present or deleted, the runner's own
+#   closure (the guard's IMPLICIT and the code it reaches) and the member's own
+#   file, plus this row's extras. A dependency the computation follows (a path
+#   token, a script-dir reference, or a Python import form the guard's docstring
+#   lists) is covered by construction, so a row never restates one.
+#
+#   The closure must be COMPLETE: every tracked file whose content could change
+#   the member's PASS/FAIL verdict. This is the exact INVERSE of the soundness
+#   direction scripts/verify-pipeline-infra-tests.txt optimizes for: its
+#   per-test sets are sound for INCLUSION ("run at least these"), while a
+#   missing input HERE would wrongly SKIP a member whose real input changed
+#   (PRD §4.1). Over-declaring an extra is sound; under-declaring is the bug.
 #
 # ---------------------------------------------------------------------------
-# SIX IMPLICIT closure members (appended to EVERY row by the engine — never
-# list them here):
-#   1. the member's own file            (<infra_dir>/<basename>)
-#   2. tests/infra/test_helpers.sh      (shared assert/summary harness)
-#   3. tests/infra/run_all.sh           (the runner itself)
-#   4. tests/infra/run-all-classification-lib.sh
-#   5. tests/infra/load_tolerance_lib.sh
-#   6. the two harness manifests:
-#         tests/infra/run-all-classification.manifest
-#         tests/infra/run-all-ambient-vars.manifest
-#   (paths are resolved relative to the invocation's infra dir, so hermetic
-#   fixtures and the real merge both work — see run_all.sh's skip engine.)
-#
-# ---------------------------------------------------------------------------
-# THE INFRA TEMPLATE (every row starts from it; task 9780)
-#   scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock
-#   rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
-# Every row is this template plus the member's specific extras (`gui/dist`
-# for test_gui_dist_gitignored.sh). The template covers the runner and the
-# libs it sources that the engine's implicit set omits, and most member code:
-# helpers, .py siblings, and the scripts a member exercises, such as verify.sh
-# and its libs. It does not cover every code dependency. The drift-guard's
-# code walk names the rest (gui/sidecar/build-sidecar.sh,
-# tests/sync_comments_test.sh), and each goes into the row as an extra.
-# Narrowing a row below the template is a later, separate optimization.
+# EXTRAS NEED TRACE EVIDENCE
+#   The computation cannot see a read through a variable, a git object, a
+#   binary, a directory sweep in walked code, or an import through a sys.path
+#   entry the code adds at run time. tests/infra/skip_closure_trace.py
+#   runs the member under strace and prints each tracked read its computed
+#   closure misses; each becomes an extra here (a directory read as its
+#   directory). Adding a row, and NARROWING one (removing or tightening an
+#   extra), requires the member's skip_closure_trace.py evidence, cited in the
+#   commit that changes the row, not merely a green guard.
 #
 # ---------------------------------------------------------------------------
 # FAIL-OPEN
 #   A member with NO row here is UNMAPPED and NEVER skips (the engine logs
 #   `RUN (unmapped): <m>` and runs it). A missing/empty manifest degrades to
-#   "every member unmapped" ⇒ the full pool runs, exactly as today. Adding or
-#   narrowing a row only ever ENABLES more skipping; it can never cause an
-#   unmapped member to be skipped.
-#
-# ---------------------------------------------------------------------------
-# CONSERVATIVE-FIRST, NARROW-LATER (PRD §4.1)
-#   Seed rows start broad (a closure equivalent to "everything" is always
-#   correct — it simply never skips on any real delta). Real merge-time
-#   savings come from later narrowing individual rows; an over-broad row is
-#   never wrong, only un-optimized. The under-declaration drift-guard
-#   (tests/infra/skip_closures_guard.py, run by test_run_all_skip_closures.sh)
-#   is RED if any declared closure omits a path it can see the member depend
-#   on (rules below).
-#
-# ---------------------------------------------------------------------------
-# THE DRIFT-GUARD IS BEST-EFFORT, NOT A COMPLETENESS PROOF (soundness caveat)
-#   The drift-guard requires a row to cover two things:
-#   - DIRECT tokens: every anchored repo path in the member's own file and
-#     its tracked same-basename .py sibling, comments included. A path is
-#     anchored by any top-level entry of the tracked tree (a path under a
-#     top-level dir, or a top-level file's name), by the guard's fixed floor
-#     of anchors, or is any `*.toml` name;
-#   - the CODE WALK: every tracked code file (*.sh, *.py, mode 100755) the
-#     member's direct files or the runner's implicit code files reach through
-#     anchored tokens, `$SCRIPT_DIR/<f>` and Python imports, transitively.
-#     Full-line comments and data paths in walked files are not required.
-#   It CANNOT prove a closure is complete. A read through a variable, a git
-#   object or a tool, a path built at runtime, and every binary the member
-#   executes are invisible to it, yet omitting such an input is exactly the
-#   under-declaration that causes a wrongly-SKIPPED member (a silent loss of
-#   test coverage — the one true bug of this file). Adding a row therefore
-#   needs the member's strace evidence (openat and execve) as well as a clean
-#   guard. THEREFORE treat a green guard as a net, not a proof:
-#   NARROWING a row (removing/tightening paths) REQUIRES human review of the
-#   member's ACTUAL runtime inputs, not merely a green guard run. Over-
-#   declaration is always sound; when in doubt keep the row broad (CONSERVATIVE-
-#   FIRST, above). Every row below was audited by task 9780: a source read,
-#   a clean guard CLI dry-run (skip_closures_guard.py --manifest/--literals),
-#   and one strace run of the member (openat and execve).
+#   "every member unmapped" ⇒ the full pool runs. A failing closure computer
+#   runs the full pool too, with one WARNING line. The engine's age/merge
+#   backstop (PRD §4.2(5)) re-runs a skipped member at least daily.
 #
 # ---------------------------------------------------------------------------
 # A WARM SKIP MUST NEVER GIVE A DIFFERENT VERDICT THAN A COLD RUN
@@ -149,31 +99,30 @@
 #   (malformed-exclusion). Literal exemptions for the guard live in
 #   tests/infra/run-all-skip-literals.manifest.
 #
-# An edit here selects tests/infra/test_run_all_skip_closures.sh at task tier
-# (its row in scripts/verify-pipeline-infra-tests.txt), so an under-declared
-# row meets the guard before the merge gate.
+# An edit here changes skip decisions, so it selects the guard's and the
+# engine's suites at task tier (rows in scripts/verify-pipeline-infra-tests.txt).
 
-# --- audited rows (the infra template + extras; task 9780) ---------------------
-test_agent_cache_redirect.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/sidecar/build-sidecar.sh
-test_docs_truth_sweep.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore docs/prds/a.md docs/prds/b.md docs/prds/c.md docs/prds/old.md docs/prds/x.capability-manifest.md
-test_git_rerere_guard.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/sidecar/build-sidecar.sh
-test_gui_dist_gitignored.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/dist
-test_jobserver_balancer.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore docs/cgroup-slice-topology.md plans/load-throttle-harmonisation-prd.md
-test_no_bare_holder_sleep_grace.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
-test_portable_mtime.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
-test_portable_sha256.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
-test_refresh_warm_base.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
-test_release_alpha.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/sidecar/build-sidecar.sh
-test_review_readme.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore crates/reify-cli/src/scratch.rs gui/sidecar/build-sidecar.sh
-test_run_all_classification.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
-test_seed_warm_base_initial.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
-test_seed_warm_lane.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore crates/foo crates/cxx/build.rs crates/k/cpp/wrapper.cpp data/OUT_DIR tests/bin_probe_hyphen.rs tests/bin_probe_underscore.rs tests/comment_only.rs tests/concat_continuation.rs tests/env_probe.rs tests/plain.rs tests/trailing_comment.rs docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md
-test_test_helpers.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/sidecar/build-sidecar.sh
-test_verify_pipeline_guard.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/sidecar/build-sidecar.sh tests/sync_comments_test.sh
-test_verify_role_policy.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore nextest.toml
-test_warm_lane_audit.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore data/other data/queue docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md
-test_warm_lane_degenerate_ref.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
-test_warm_lane_source_integrity.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
+# --- audited rows (opt-in + trace-evidenced extras; task 12224) --------------
+test_agent_cache_redirect.sh
+test_docs_truth_sweep.sh scripts/lib_portable.sh
+test_git_rerere_guard.sh
+test_gui_dist_gitignored.sh
+test_jobserver_balancer.sh
+test_no_bare_holder_sleep_grace.sh
+test_portable_mtime.sh
+test_portable_sha256.sh
+test_refresh_warm_base.sh scripts/cargo_depinfo.py scripts/drop-canon-invocation-files.py scripts/evict-dirty-target-units.py scripts/lib.sh scripts/lib_portable.sh scripts/prune-unconsulted-target.sh scripts/tree-sitter-freshness.sh
+test_release_alpha.sh
+test_review_readme.sh scripts/reify-bin-freshness.sh
+test_run_all_classification.sh
+test_seed_warm_base_initial.sh scripts/cargo_depinfo.py scripts/drop-canon-invocation-files.py scripts/evict-dirty-target-units.py scripts/lib.sh scripts/lib_portable.sh scripts/lib_warm_lane_worktrees.sh scripts/prune-unconsulted-target.sh scripts/tree-sitter-freshness.sh scripts/warm-lane-preflight.sh
+test_seed_warm_lane.sh scripts/cargo_depinfo.py scripts/lib_worktree_hooks_pin.sh scripts/reify_verify scripts/relocate-depinfo-paths.py scripts/seed_timing_record.py
+test_test_helpers.sh
+test_verify_pipeline_guard.sh scripts/reify_verify
+test_verify_role_policy.sh scripts/reify_path_attribution.py scripts/reify_verify
+test_warm_lane_audit.sh
+test_warm_lane_degenerate_ref.sh
+test_warm_lane_source_integrity.sh
 
 # --- AUDITED-NO-ROW (audited; an E1-E4 input, see the rubric above) ----------
 # AUDITED-NO-ROW test_affected_crates_lib.sh E1 runs `cargo fetch --locked` over the real workspace against the real CARGO_HOME (test_affected_crates_lib.sh _acl_fetch_cargo_inputs, the "Cargo inputs" block)

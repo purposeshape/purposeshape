@@ -489,12 +489,25 @@ tests/infra/run-all-spawn-weights.manifest    tests/infra/test_run_all_spawn_ord
 # its flaky ledger and content-skip state through it, and its own .py suite and
 # the main-checkout resolver it sources select its wrapper.
 tests/infra/run-all-ledger-paths-lib.sh    tests/infra/test_run_all*.sh
-# Task 9780: the content-skip closures manifest, its guard-only literal exemptions,
-# the guard and its suite select the closure-completeness guard's wrapper.
-tests/infra/run-all-skip-closures.manifest    tests/infra/test_run_all_skip_closures.sh
-tests/infra/run-all-skip-literals.manifest    tests/infra/test_run_all_skip_closures.sh
-tests/infra/skip_closures_guard.py    tests/infra/test_run_all_skip_closures.sh
+# Tasks 9780, 12224: the content-skip closures manifest, its literal exemptions
+# and the guard that computes every closure from them change skip decisions, so
+# each selects both the guard's wrapper and the engine's suite; the guard's own
+# suite selects its wrapper.
+tests/infra/run-all-skip-closures.manifest    tests/infra/test_run_all_*skip*.sh
+tests/infra/run-all-skip-literals.manifest    tests/infra/test_run_all_*skip*.sh
+tests/infra/skip_closures_guard.py    tests/infra/test_run_all_*skip*.sh
 tests/infra/test_run_all_skip_closures.py    tests/infra/test_run_all_skip_closures.sh
+# Task 12224: the content-skip trace audit tool and its suite select its wrapper,
+# and so does the guard the tool imports its closures and git helper from. The
+# test-fixture helpers both suites build their fixture repos with (and the
+# hermetic env the tool runs a member in) select both wrappers.
+tests/infra/skip_closure_trace.py    tests/infra/test_skip_closure_trace.sh
+tests/infra/test_skip_closure_trace.py    tests/infra/test_skip_closure_trace.sh
+tests/infra/skip_closures_guard.py    tests/infra/test_skip_closure_trace.sh
+tests/infra/tree_under_test.py    tests/infra/test_run_all_skip_closures.sh
+tests/infra/tree_under_test.py    tests/infra/test_skip_closure_trace.sh
+tests/infra/verify_ledger_env.py    tests/infra/test_run_all_skip_closures.sh
+tests/infra/verify_ledger_env.py    tests/infra/test_skip_closure_trace.sh
 tests/infra/test_run_all_classification.sh     tests/infra/test_run_all_classification.sh
 
 # Task 5252 mechanical early gate: fail verify (naming the offending file) when
