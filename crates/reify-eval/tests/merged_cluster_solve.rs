@@ -31,8 +31,8 @@ use reify_eval::journal::EventKind;
 use reify_ir::{
     BestFoundReason, BinOp, CompiledExpr, CompiledExprKind, ConstraintSolver, DeterminacyState,
     ObjectiveCombination, ObjectiveSense, ObjectiveSet, ObjectiveTerm, OptimalityStatus,
-    RankedCandidate, RankedSolveResult, ResolutionProblem, SnapshotProvenance, SolveResult,
-    UndefCause, Value,
+    RankedCandidate, RankedSolveResult, ResolutionProblem, SnapshotProvenance, SolveFailure,
+    SolveResult, UndefCause, Value,
 };
 use reify_test_support::{
     CompiledModuleBuilder, MockConstraintChecker, MultiCallSpyConstraintSolver,
@@ -1180,17 +1180,13 @@ fn merged_cluster_infeasible_propagates_diagnostics_and_failed_autos_for_every_m
     let causes = engine.undef_causes();
     assert_eq!(
         causes.get(&a_k),
-        Some(&UndefCause::SolveFailed {
-            detail: "infeasible".to_string()
-        }),
-        "A.k must be recorded as SolveFailed(\"infeasible\") -- got {:?}",
+        Some(&UndefCause::SolveFailed(SolveFailure::Infeasible)),
+        "A.k must be recorded as SolveFailed(Infeasible) -- got {:?}",
         causes.get(&a_k),
     );
     assert_eq!(
         causes.get(&b_m),
-        Some(&UndefCause::SolveFailed {
-            detail: "infeasible".to_string()
-        }),
+        Some(&UndefCause::SolveFailed(SolveFailure::Infeasible)),
         "B.m must ALSO be recorded as SolveFailed -- not just the \
          first-in-order cluster member; got {:?}",
         causes.get(&b_m),
@@ -1232,22 +1228,18 @@ fn merged_cluster_no_progress_propagates_diagnostic_and_failed_autos_for_every_m
         result.diagnostics,
     );
 
-    let expected_detail = format!("no progress: {stall}");
+    let expected = UndefCause::SolveFailed(SolveFailure::NoProgress(stall));
     let causes = engine.undef_causes();
     assert_eq!(
         causes.get(&a_k),
-        Some(&UndefCause::SolveFailed {
-            detail: expected_detail.clone()
-        }),
+        Some(&expected),
         "A.k must be recorded as SolveFailed with the NoProgress reason -- \
          got {:?}",
         causes.get(&a_k),
     );
     assert_eq!(
         causes.get(&b_m),
-        Some(&UndefCause::SolveFailed {
-            detail: expected_detail
-        }),
+        Some(&expected),
         "B.m must ALSO be recorded as SolveFailed -- not just the \
          first-in-order cluster member; got {:?}",
         causes.get(&b_m),

@@ -131,7 +131,9 @@ mod tests {
     use std::collections::HashMap;
 
     use reify_core::{SourceSpan, ValueCellId};
-    use reify_ir::{DeterminacyState, PersistentMap, UndefCause, Value};
+    use reify_ir::{
+        DeterminacyState, NoProgressReason, PersistentMap, SolveFailure, UndefCause, Value,
+    };
 
     use super::{format_undef_causes, trace_undef_causes};
     use crate::deps::DependencyMap;
@@ -188,6 +190,20 @@ mod tests {
         assert!(
             body.to_lowercase().contains("undef"),
             "expected 'undef' phrase in {body:?}"
+        );
+    }
+
+    /// (d) SolveFailed renders "solve failed: " plus the carried failure's
+    /// Display, for both failure kinds, joined with ", " in input order.
+    #[test]
+    fn format_solve_failed_renders_the_typed_failure() {
+        let causes = vec![
+            UndefCause::SolveFailed(SolveFailure::Infeasible),
+            UndefCause::SolveFailed(SolveFailure::NoProgress(NoProgressReason::NoBestParam)),
+        ];
+        assert_eq!(
+            format_undef_causes(&causes).as_deref(),
+            Some("solve failed: infeasible, solve failed: no progress: solver returned no solution"),
         );
     }
 
@@ -451,9 +467,9 @@ mod tests {
         );
     }
 
-    // ── INDEPENDENCE: same-detail SolveFailed on distinct cells ──────────────
+    // ── INDEPENDENCE: same-failure SolveFailed on distinct cells ─────────────
 
-    /// INDEPENDENCE: two independent cells each with SolveFailed{detail:"inf"} →
+    /// INDEPENDENCE: two independent cells each with SolveFailed(Infeasible) →
     /// BOTH returned, not collapsed (dedup by cell, not by cause value).
     #[test]
     fn independence_same_detail_solve_failed() {
@@ -464,18 +480,8 @@ mod tests {
         let dep_map = make_dep_map(&[(z.clone(), vec![x.clone(), y.clone()])]);
 
         let mut origins = HashMap::new();
-        origins.insert(
-            x.clone(),
-            UndefCause::SolveFailed {
-                detail: "infeasible".to_string(),
-            },
-        );
-        origins.insert(
-            y.clone(),
-            UndefCause::SolveFailed {
-                detail: "infeasible".to_string(),
-            },
-        );
+        origins.insert(x.clone(), UndefCause::SolveFailed(SolveFailure::Infeasible));
+        origins.insert(y.clone(), UndefCause::SolveFailed(SolveFailure::Infeasible));
 
         let mut values = PersistentMap::new();
         undef_cell(&mut values, x.clone());
@@ -493,7 +499,7 @@ mod tests {
         assert!(
             result
                 .iter()
-                .all(|r| matches!(r, UndefCause::SolveFailed { .. })),
+                .all(|r| matches!(r, UndefCause::SolveFailed(SolveFailure::Infeasible))),
             "INDEPENDENCE: both must be SolveFailed: {:?}",
             result
         );

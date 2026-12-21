@@ -37,7 +37,7 @@ use std::collections::BTreeSet;
 
 use reify_core::{Diagnostic, ValueCellId};
 use reify_eval::Engine;
-use reify_ir::{ExportFormat, UndefCause};
+use reify_ir::{ExportFormat, SolveFailure, UndefCause};
 use reify_test_support::{
     MockConstraintChecker, MockConstraintSolver, MockGeometryKernel, collect_errors,
     bootstrap_compile_source_with_stdlib,
@@ -216,8 +216,8 @@ fn bt4_tracer_surfaces_solve_origins() {
         "trace_undef_causes(k) must surface AwaitingSolve, got {k_causes:?}"
     );
 
-    // (b) infeasible solve on auto param "x" → tracer surfaces SolveFailed
-    // with a non-empty detail string.
+    // (b) infeasible solve on auto param "x" → tracer surfaces
+    // SolveFailed(Infeasible).
     let solve_failed = solve_failed_module();
     let solver = MockConstraintSolver::new_infeasible(vec![Diagnostic::error(
         "constraints are infeasible",
@@ -231,11 +231,12 @@ fn bt4_tracer_surfaces_solve_origins() {
     let x_causes = engine2.trace_undef_causes(&x_id);
     let solve_failed_cause = x_causes
         .iter()
-        .find(|c| matches!(c, UndefCause::SolveFailed { .. }))
+        .find(|c| matches!(c, UndefCause::SolveFailed(_)))
         .unwrap_or_else(|| {
             panic!("trace_undef_causes(x) must surface SolveFailed, got {x_causes:?}")
         });
-    if let UndefCause::SolveFailed { detail } = solve_failed_cause {
-        assert!(!detail.is_empty(), "SolveFailed.detail must not be empty");
-    }
+    assert_eq!(
+        solve_failed_cause,
+        &UndefCause::SolveFailed(SolveFailure::Infeasible)
+    );
 }
