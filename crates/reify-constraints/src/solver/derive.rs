@@ -920,11 +920,9 @@ pub(super) enum Determinedness {
 /// The two paths therefore give opposite verdicts on the same §11.6 question,
 /// and that divergence is ACCEPTED here rather than fixed:
 ///
-/// - the widening is MONOTONE. Before #5711 amendment 2 the γ path was 100%
-///   `ConstraintNonUnique` for every strict auto (see the A/B table on
-///   `verify_uniqueness`), so a flat-blend model reported an error then and
-///   reports `Solved` now — no previously-`Solved` γ model changes verdict, and
-///   no non-γ verdict is touched at all;
+/// - the widening is MONOTONE: it can only turn a γ `ConstraintNonUnique`
+///   into `Solved`. No previously-`Solved` γ model changes verdict, and no
+///   non-γ verdict is touched at all;
 /// - closing it means evaluating the blend, and the blend is exactly the
 ///   seed-dependent dispatch this branch exists to route AROUND. Sampling it at
 ///   the interval endpoints would re-introduce a weaker version of the
