@@ -40,6 +40,7 @@ What stays as in plain `reify eval`:
 | `bodies`: bbox, volume, centroid | `mesh_properties` unit tests (`a_cube_has_its_bbox_volume_and_centre`, `translating_a_cube_shifts_its_centroid_and_keeps_its_volume`, `an_unwelded_triangle_soup_measures_as_its_welded_cube`, `an_empty_mesh_has_no_bbox_volume_or_centroid`, `a_flat_quad_has_a_bbox_but_no_volume_or_centroid`, `a_tilted_flat_quad_has_no_volume_or_centroid`, `a_cube_missing_any_one_face_has_no_volume_or_centroid`, `an_open_ended_square_tube_has_no_volume_or_centroid`, `a_cube_with_one_face_wound_inward_has_no_volume_or_centroid`); e2e `bodies_carry_world_frame_bboxes_and_a_density_derived_mass` |
 | `bodies`: identity, module, mass | `body_census` unit tests `bodies_are_sorted_by_path_and_carry_their_identity_and_measures`, `mass_is_volume_times_the_instances_own_material_density_else_null`, `an_unparsable_entity_path_keeps_the_body_with_a_null_instance`; e2e `bodies_carry_world_frame_bboxes_and_a_density_derived_mass` |
 | `census` | `body_census` unit tests `census_counts_instances_and_bodies_per_module_and_template`, `a_template_with_no_module_binding_renders_module_null`; e2e `census_attributes_imported_templates_to_their_module` |
+| `surfacing_errors` | `design_report` unit test `surfacing_errors_keep_only_the_errors_the_tessellating_pass_adds`; e2e `surfacing_errors_are_empty_when_every_body_surfaces` |
 | A body's `template` is its declaring template | `crates/reify-eval/tests/sub_placement_surfacing.rs::every_surface_names_the_template_of_its_realization` |
 | Determinism and ordering | e2e `the_report_is_deterministic_and_every_section_is_sorted` |
 
@@ -107,13 +108,19 @@ One row per `(module, template)` among the bodies, sorted by
 
 ### `surfacing_errors`
 
-The Error-severity messages of the tessellating pass that produces `bodies`,
-sorted. That pass's values and other diagnostics are dropped, so
-`diagnostic_counts` and the exit code are unaffected. The pass re-runs the
-constraint check, so a violated constraint's message (for example
-`constraint Printer#constraint[0] violated`) appears here as well as in
-`constraints` and on stderr. Any other entry is a failure to surface a body.
-Empty when `realized` is `false`.
+The Error messages of the tessellating pass that produces `bodies`, sorted,
+keeping only those that:
+
+- the front end did not already report (matched on severity, code and
+  message), and
+- are not constraint verdicts (`ConstraintViolated`, `ConstraintIndeterminate`),
+  which the `constraints` table carries.
+
+An error the front end printed is counted in `diagnostic_counts` and not
+repeated here, so an empty list means the second pass found no failure beyond
+the evaluation's. That pass's values and other diagnostics are dropped, so
+`diagnostic_counts` and the exit code are unaffected. Empty when `realized` is
+`false`.
 
 ### `undef_cells`
 

@@ -111,6 +111,16 @@ fn constraint_claim_in(d: &reify_core::Diagnostic) -> Option<(ConstraintClaim, &
     Some((claim, &rest[..end]))
 }
 
+/// Whether `d` is a constraint verdict: its code is the code of some
+/// [`ConstraintClaim`], whatever its message. Judged on the code alone, not the
+/// message grammar, so the id-less GD&T `Conforms ...` verdicts and the
+/// `evaluated to non-boolean value` error count too.
+pub(crate) fn is_constraint_verdict(d: &reify_core::Diagnostic) -> bool {
+    ConstraintClaim::ALL
+        .into_iter()
+        .any(|claim| d.code == Some(claim.code()))
+}
+
 /// The verdicts of the authoritative entries holding each subject, keyed by
 /// subject, for exactly the `subjects` given.
 type HolderVerdicts<'s> = std::collections::HashMap<&'s str, Vec<reify_ir::Satisfaction>>;

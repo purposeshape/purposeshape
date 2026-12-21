@@ -310,10 +310,11 @@ fn print_diagnostics(diagnostics: &[Diagnostic]) {
 ///
 /// A realized design is surfaced by a second, tessellating realization pass on
 /// the same engine, run last so the undef causes and the constraint table read
-/// the front end's evaluation. Only its meshes and its Error messages
-/// (`surfacing_errors`) are kept: its values and other diagnostics are
-/// dropped, so the report's values, `diagnostic_counts` and exit code stay
-/// plain `reify eval`'s.
+/// the front end's evaluation. From that pass only the meshes and the Error
+/// diagnostics it adds (`surfacing_errors`) are kept. That excludes anything
+/// the front end already reported and any constraint verdict. Its values and
+/// other diagnostics are dropped, so the report's values, `diagnostic_counts`
+/// and exit code stay plain `reify eval`'s.
 fn emit_report(
     front_end: &mut FrontEnd,
     program: &CompiledProgram,

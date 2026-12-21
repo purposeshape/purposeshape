@@ -13,6 +13,7 @@ use reify_ir::{IndeterminateReason, Satisfaction, UndefCause};
 use serde_json::{Value as Json, json};
 
 use crate::body_census::BodyCensus;
+use crate::check_verdict::{is_constraint_verdict, strip_diagnostics_reproduced_by};
 use crate::constraint_report::format_undef_cause;
 
 /// The schema id every report carries under `schema`.
@@ -38,8 +39,10 @@ pub(crate) struct DesignReport {
     /// The bodies a tessellating realization pass surfaced, and their count
     /// per `(module, template)`; empty when the design was not realized.
     pub(crate) body_census: BodyCensus,
-    /// The Error messages of that tessellating pass, sorted. Its other
-    /// diagnostics are not counted: `diagnostic_counts` mirrors plain eval.
+    /// The Error messages that tessellating pass adds ([`surfacing_errors`]):
+    /// none the front end already reported and no constraint verdict, sorted.
+    /// The pass's diagnostics are not counted: `diagnostic_counts` mirrors
+    /// plain eval.
     pub(crate) surfacing_errors: Vec<String>,
 }
 
@@ -188,17 +191,22 @@ impl DiagnosticCounts {
     }
 }
 
-/// The `surfacing_errors` of a tessellating pass whose diagnostics are
-/// `surfacing_pass`, after a front end that reported `front_end`: the pass's
-/// Error messages, sorted.
+/// The Error messages the tessellating pass ADDS, sorted. `surfacing_pass` is
+/// that pass's diagnostics, and `front_end` is what the front end reported.
+///
+/// An entry the front end reproduces (same severity, code and message, per
+/// [`strip_diagnostics_reproduced_by`]) is dropped: it is already on stderr and
+/// in `diagnostic_counts`. A constraint verdict ([`is_constraint_verdict`]) is
+/// dropped too, because the `constraints` table carries it. What is left is a
+/// failure of the second pass itself, such as a body that did not surface.
 pub(crate) fn surfacing_errors(
     surfacing_pass: &[Diagnostic],
-    _front_end: &[Diagnostic],
+    front_end: &[Diagnostic],
 ) -> Vec<String> {
-    let mut errors: Vec<String> = surfacing_pass
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .map(|d| d.message.clone())
+    let mut errors: Vec<String> = strip_diagnostics_reproduced_by(surfacing_pass, front_end)
+        .into_iter()
+        .filter(|d| d.severity == Severity::Error && !is_constraint_verdict(d))
+        .map(|d| d.message)
         .collect();
     errors.sort();
     errors
