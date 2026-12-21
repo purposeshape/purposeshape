@@ -1135,36 +1135,90 @@ fn infer_mul_div_result_bool_operand_is_none() {
     );
 }
 
-/// `ScalarParam(Q) * ScalarParam(Q)` is deliberately left unhandled: the
-/// combined dimension ("Q²") is not representable by `ScalarParam`'s
-/// bare-name form (see the doc comment on `infer_mul_div_result`'s
-/// `ScalarParam` arms in `operator_typing.rs`) — a
-/// static representational gap, not a runtime error, so the `expr.rs`
-/// guard defers (gradualism skip) rather than poisoning; regression pin
-/// for that documented decision at the `infer_mul_div_result` level. See
-/// `infer_binop_type_scalar_param_times_scalar_param_propagates_q` below
-/// for the corresponding `infer_binop_type`-level pin of what the
-/// deferral actually resolves to.
+/// `ScalarParam(Q) * ScalarParam(Q)` needs Q², which `Scalar<Q>` cannot
+/// express: a compound-dimension refusal, not a runtime operand-kind one.
 #[test]
-fn infer_mul_div_result_scalar_param_times_scalar_param_is_none() {
+fn infer_mul_div_result_scalar_param_times_scalar_param_is_compound() {
     let q = Type::ScalarParam("Q".to_string());
     assert_eq!(
         infer_mul_div_result(BinOp::Mul, &q, &q),
-        Err(MulDivRefusal::OperandKinds)
+        Err(MulDivRefusal::CompoundDimensionParam)
     );
 }
 
-/// `Int / ScalarParam(Q)` is deliberately left unhandled: the `Int ⊗
-/// ScalarParam` arms of `infer_mul_div_result` (`operator_typing.rs`)
-/// cover only `Mul` (dimension-preserving); `Div`
-/// (reciprocal dimension) has no `ScalarParam` arm — regression pin for
-/// that documented decision.
+/// `Int / ScalarParam(Q)` needs Q⁻¹: a compound-dimension refusal.
 #[test]
-fn infer_mul_div_result_int_div_scalar_param_is_none() {
+fn infer_mul_div_result_int_div_scalar_param_is_compound() {
     let q = Type::ScalarParam("Q".to_string());
     assert_eq!(
         infer_mul_div_result(BinOp::Div, &Type::Int, &q),
-        Err(MulDivRefusal::OperandKinds)
+        Err(MulDivRefusal::CompoundDimensionParam)
+    );
+}
+
+/// `ScalarParam(Q) / ScalarParam(Q)` (one param) is dimensionless at every
+/// binding of Q, so it types as Real.
+#[test]
+fn infer_mul_div_result_same_scalar_param_quotient_is_dimensionless() {
+    let q = Type::ScalarParam("Q".to_string());
+    assert_eq!(
+        infer_mul_div_result(BinOp::Div, &q, &q),
+        Ok(Type::dimensionless_scalar())
+    );
+}
+
+/// Two DISTINCT dimension params combine to Q·P or Q/P, under either op.
+#[test]
+fn infer_mul_div_result_distinct_scalar_params_are_compound() {
+    let q = Type::ScalarParam("Q".to_string());
+    let p = Type::ScalarParam("P".to_string());
+    for op in [BinOp::Mul, BinOp::Div] {
+        assert_eq!(
+            infer_mul_div_result(op, &q, &p),
+            Err(MulDivRefusal::CompoundDimensionParam),
+            "{op:?}"
+        );
+    }
+}
+
+/// A dimension param against a DIMENSIONED concrete scalar combines to
+/// Q·Length, Q/Length or Length/Q, in either order and under either op.
+#[test]
+fn infer_mul_div_result_scalar_param_with_dimensioned_scalar_is_compound() {
+    let q = Type::ScalarParam("Q".to_string());
+    let len = Type::length();
+    for op in [BinOp::Mul, BinOp::Div] {
+        assert_eq!(
+            infer_mul_div_result(op, &q, &len),
+            Err(MulDivRefusal::CompoundDimensionParam),
+            "{op:?}: Scalar<Q> ⊗ Length"
+        );
+        assert_eq!(
+            infer_mul_div_result(op, &len, &q),
+            Err(MulDivRefusal::CompoundDimensionParam),
+            "{op:?}: Length ⊗ Scalar<Q>"
+        );
+    }
+}
+
+/// `ScalarParam(Q) / Real` preserves Q: a dimensionless divisor.
+#[test]
+fn infer_mul_div_result_scalar_param_div_dimensionless_preserves_q() {
+    let q = Type::ScalarParam("Q".to_string());
+    assert_eq!(
+        infer_mul_div_result(BinOp::Div, &q, &Type::dimensionless_scalar()),
+        Ok(q)
+    );
+}
+
+/// The aggregate scale arm recurses over its quantity, so `Vector3<Q> *
+/// Length` reports the compound refusal of `Q * Length`.
+#[test]
+fn infer_mul_div_result_vector_of_scalar_param_times_length_is_compound() {
+    let v = Type::vec3(Type::ScalarParam("Q".to_string()));
+    assert_eq!(
+        infer_mul_div_result(BinOp::Mul, &v, &Type::length()),
+        Err(MulDivRefusal::CompoundDimensionParam)
     );
 }
 
@@ -1253,30 +1307,29 @@ fn infer_binop_type_projection_mul_scalar_propagates_projection_not_int() {
     );
 }
 
-/// `ScalarParam(Q) * ScalarParam(Q)` (e.g. the body of
-/// `fn area<Q: Dimension>(x: Scalar<Q>) { x * x }`, before a concrete arg
-/// substitutes `Q`) must propagate the `ScalarParam` itself, NOT collapse
-/// to the `Type::Int` placeholder — same gradualism-leak class as the
-/// `Type::Projection` pins above, closed for `Type::ScalarParam` by
-/// amendment round 3. The `expr.rs` operand-kind guard now skips
-/// `Type::ScalarParam` operands (mirrors its `Type::Projection` skip), so
-/// an unqualified `Int` result would otherwise leak downstream unpoisoned,
-/// risking a spurious cascade on a later dimensioned op. Regression pin
-/// for the `Type::ScalarParam` arm in `mul_div_result_or_placeholder`.
+/// `ScalarParam(Q) * ScalarParam(Q)` (the body of `fn area<Q: Dimension>(x:
+/// Scalar<Q>) { x * x }`) is poisoned, never typed as a Q² value under `Scalar<Q>`.
 #[test]
-fn infer_binop_type_scalar_param_times_scalar_param_propagates_q_not_int() {
+fn infer_binop_type_scalar_param_times_scalar_param_is_error() {
     let q = Type::ScalarParam("Q".to_string());
-    assert_eq!(infer_binop_type(BinOp::Mul, &q, &q), q);
+    assert_eq!(infer_binop_type(BinOp::Mul, &q, &q), Type::Error);
 }
 
-/// `Int / ScalarParam(Q)` counterpart: also propagates the `ScalarParam`,
-/// not `Int` — pins the `Div` non-commutative-reciprocal case (no
-/// `ScalarParam` Div arm exists, see `infer_mul_div_result`) through the
-/// same placeholder path.
+/// `Int / ScalarParam(Q)` (a Q⁻¹ value) is poisoned, never typed `Scalar<Q>`.
 #[test]
-fn infer_binop_type_int_div_scalar_param_propagates_q_not_int() {
+fn infer_binop_type_int_div_scalar_param_is_error() {
     let q = Type::ScalarParam("Q".to_string());
-    assert_eq!(infer_binop_type(BinOp::Div, &Type::Int, &q), q);
+    assert_eq!(infer_binop_type(BinOp::Div, &Type::Int, &q), Type::Error);
+}
+
+/// The compound refusal resolves to `Type::Error`, never to an operand's type.
+#[test]
+fn mul_div_result_or_placeholder_compound_dimension_param_is_error() {
+    let q = Type::ScalarParam("Q".to_string());
+    assert_eq!(
+        mul_div_result_or_placeholder(Err(MulDivRefusal::CompoundDimensionParam), &q, &q),
+        Type::Error
+    );
 }
 
 /// `Type::Error * Int` (e.g. `undef * 5`, since `undef` compiles to
