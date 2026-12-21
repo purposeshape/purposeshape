@@ -108,7 +108,7 @@ The defect is owned by task #6584 (the old compiler's order-sensitive typing of 
 
 ## Coverage record
 
-Last confirmed on 2026-12-14 with the branch that added I12 to I16 (task #11994) rebased onto main `279134e4f2` ("Merge task/5969 into main"): every walk passed there with every count it requires above zero. On main, the sync commit is the merge that landed that branch, `git log -1 --format=%H --grep='^Merge task/11994 into main' main`. On the branch of task #11841 (solve-on-the-core ε₃), which moved the check's hosts from the test solver of decision D8 to the reference of crates/reify-eval-solve and deleted the test solver, every walk passed again with every count above zero and every law's pair count unchanged; the sync commit was not moved. The check describes these:
+Last confirmed on 2026-12-14 with the branch that added I12 to I16 (task #11994) rebased onto main `279134e4f2` ("Merge task/5969 into main"): every walk passed there with every count it requires above zero. On main, the sync commit is the merge that landed that branch, `git log -1 --format=%H --grep='^Merge task/11994 into main' main`. On the branch of task #11841 (solve-on-the-core ε₃), which moved the check's hosts from the test solver of decision D8 to the reference of crates/reify-eval-solve and deleted the test solver, every walk passed again with every count above zero and every law's pair count unchanged, and the rows of "Shown to fail" that rest on a solve were applied again. That branch added the three reify-eval-solve files to this record, so their sync commit is the merge that landed it, `git log -1 --format=%H --grep='^Merge task/11841 into main' main`. For everything else the sync commit stays the merge of #11994, since the other rows were not applied again there. The deletion of `src/test_solver/` that the first command below prints is that branch's, and it was confirmed there. The check describes these:
 
 | Crate | What |
 |---|---|
@@ -124,13 +124,14 @@ Last confirmed on 2026-12-14 with the branch that added I12 to I16 (task #11994)
 | `reify-eval-source/src/default_roots.rs`, `member_table.rs`, `guard.rs`, `group.rs`, `braces.rs`, `auto_placement.rs`, `can_read.rs`, `unit_content.rs`, `reached_functions.rs`, `recursion.rs` | the second output: member tables, guards and groups, braces, where an `auto` belongs, what a constraint can read, a unit's content, the default roots |
 | `reify-expr/src/lib.rs` | under a reader that may answer "not here yet": `eval_binop`, `eval_kleene` and `decided_by_left`, `evaluate_if_reading_every_operand`, `eval_quantifier` and `QuantifierFold`, `eval_user_function_call` |
 
-To see whether the covered code moved since the sync commit:
+To see whether the covered code moved since its sync commit, run one command per sync commit:
 
 ```
-git diff --stat "$(git log -1 --format=%H --grep='^Merge task/11994 into main' main)" -- crates/reify-eval-instances/src crates/reify-eval-source/src crates/reify-expr/src/lib.rs crates/reify-expr/src/making.rs crates/reify-eval-solve/src/reference.rs crates/reify-eval-solve/src/acceptance.rs crates/reify-eval-solve/src/answers.rs
+git diff --stat "$(git log -1 --format=%H --grep='^Merge task/11994 into main' main)" -- crates/reify-eval-instances/src crates/reify-eval-source/src crates/reify-expr/src/lib.rs crates/reify-expr/src/making.rs
+git diff --stat "$(git log -1 --format=%H --grep='^Merge task/11841 into main' main)" -- crates/reify-eval-solve/src/reference.rs crates/reify-eval-solve/src/acceptance.rs crates/reify-eval-solve/src/answers.rs
 ```
 
-If it prints anything, read the diff against this record before trusting a pass. Move the sync commit forward only after you have confirmed, at the new commit, that the laws still reach the code that changed: the check passes, the counts are above zero, and for a change to a rule the broken variant for that rule below still fails. Use `/maintain-formal-verification-skill` to do that as a pass of its own.
+If either prints anything, read the diff against this record before trusting a pass. Move a sync commit forward only after you have confirmed, at the new commit, that the laws still reach the code that changed: the check passes, the counts are above zero, and for a change to a rule the broken variant for that rule below still fails. Use `/maintain-formal-verification-skill` to do that as a pass of its own.
 
 ## Shown to fail
 
