@@ -309,17 +309,27 @@ fn strip_reify_comments_removes_a_block_comment_and_preserves_line_count() {
 
 /// A row missing its `-->` separator PANICS rather than being skipped.
 ///
-/// The documented safety property of [`rejected_form_rows`] — "a scraper that
-/// silently drops what it cannot parse is how a gate goes vacuous while still
-/// looking like it is doing work" — asserted directly. Without this control that
-/// property is only prose: a `continue` in place of the `panic!` would make a
-/// malformed row invisible, and every floor in the smoke files would still be
-/// satisfied by the well-formed rows around it.
+/// The documented safety property of [`form_rows`] — "a scraper that silently
+/// drops what it cannot parse is how a gate goes vacuous while still looking
+/// like it is doing work" — asserted through the fenced wrapper
+/// [`rejected_form_rows`], which delegates each fence to it. Without this
+/// control that property is only prose: a `continue` in place of the `panic!`
+/// would make a malformed row invisible, and every floor in the smoke files
+/// would still be satisfied by the well-formed rows around it.
 #[test]
 #[should_panic(expected = "has a row this scan cannot read")]
 fn rejected_form_rows_panics_on_a_row_missing_its_separator() {
     let markdown = format!("```{SYNTHETIC_TAG}\nbox(0, 0, 0)\n```\n");
     let _ = rejected_form_rows(&markdown, SYNTHETIC_TAG, SYNTHETIC_CHUNK);
+}
+
+/// The same no-silent-drop property, pinned at [`form_rows`]' own seam: an
+/// unfenced block (an exemplar's uncommented anti-pattern block) with a row
+/// missing its `-->` separator PANICS rather than being skipped.
+#[test]
+#[should_panic(expected = "has a row this scan cannot read")]
+fn form_rows_panics_on_an_unfenced_row_missing_its_separator() {
+    let _ = form_rows("box(0, 0, 0)\n", SYNTHETIC_CHUNK);
 }
 
 /// A well-formed synthetic block scrapes to trimmed `(rejected, accepted)`

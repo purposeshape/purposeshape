@@ -68,7 +68,7 @@ use crate::chunk_cite_gate::assert_cited_paths_resolve;
 use crate::chunk_io::{ANGLES_CHUNK_PATH, read_chunk};
 use crate::chunk_markdown::section_body;
 use crate::doc_forms::{callee_names, fence_call_forms, span_callee};
-use crate::exemplar_blocks::{anti_pattern_block, read_exemplar};
+use crate::exemplar_blocks::{BLOCK_LINE_PREFIX, anti_pattern_block, read_exemplar};
 use crate::quoted_diagnostics::{
     QUOTED_OUTPUT_TAG, assert_invalid_samples_print_what_is_quoted, quoted_text_lines,
 };
@@ -185,6 +185,7 @@ fn documented_bare_angle_forms_are_actually_rejected() {
     assert_rows_hold_the_angle_rule(
         &angle_rejected_rows(),
         &format!("{ANGLES_CHUNK_PATH}'s ```{ANGLE_REJECTED_TAG} block"),
+        "the fence was deleted or retagged (its info string is matched BYTE-EXACTLY)",
         MINIMUM_REJECTED_ANGLE_ROWS,
         ANGLE_GATED_CALLEES,
     );
@@ -196,18 +197,22 @@ fn documented_bare_angle_forms_are_actually_rejected() {
 /// column that compiles clean; and a row opening with every call in
 /// `required_callees`. The one statement of that contract, shared by the
 /// chunk's block and the exemplar's.
+///
+/// `how_lost` is the caller's own account of how its block can drop out of the
+/// scrape, which differs by source: a chunk's fence goes missing one way, an
+/// exemplar's commented block another. The floor's panic quotes it.
 fn assert_rows_hold_the_angle_rule(
     rows: &[(String, String)],
     source: &str,
+    how_lost: &str,
     min_rows: usize,
     required_callees: &[&str],
 ) {
     assert!(
         rows.len() >= min_rows,
         "only {} bare-angle row(s) scraped from {source} — expected at least {min_rows}. \
-         Either the block was deleted or retagged (a fence's info string is matched \
-         BYTE-EXACTLY), or a row was removed while the angle rule still names its position. \
-         Rows seen: {rows:?}",
+         Either {how_lost}, or a row was removed while the angle rule still names its \
+         position. Rows seen: {rows:?}",
         rows.len()
     );
 
@@ -251,8 +256,9 @@ fn assert_rows_hold_the_angle_rule(
 /// whose commented anti-pattern block is a run of `bare --> dimensioned` rows.
 const ANGLES_EXEMPLAR_PATH: &str = "examples/best_practices/angles_and_torque.ri";
 
-/// The floor on the exemplar's rows: one per [`EXEMPLAR_GATED_CALLEES`] entry.
-const MINIMUM_EXEMPLAR_ANGLE_ROWS: usize = 3;
+/// The floor on the exemplar's rows: one per [`EXEMPLAR_GATED_CALLEES`] entry,
+/// derived from that list so a callee added there raises the floor with it.
+const MINIMUM_EXEMPLAR_ANGLE_ROWS: usize = EXEMPLAR_GATED_CALLEES.len();
 
 /// The calls the exemplar's anti-pattern rows must keep showing a bare angle at.
 const EXEMPLAR_GATED_CALLEES: &[&str] = &["rotate", "revolve", "circular_pattern"];
@@ -271,6 +277,10 @@ fn exemplar_bare_angle_rows_are_rejected_and_their_migrations_compile() {
     assert_rows_hold_the_angle_rule(
         &form_rows(&block, &label),
         &label,
+        &format!(
+            "a row lost its {BLOCK_LINE_PREFIX:?} prefix (re-indented), or a plain `//` line \
+             now splits the run, which ends at the first line without that prefix"
+        ),
         MINIMUM_EXEMPLAR_ANGLE_ROWS,
         EXEMPLAR_GATED_CALLEES,
     );
