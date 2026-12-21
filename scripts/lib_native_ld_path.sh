@@ -4,15 +4,22 @@
 #
 #   cargo-target   any binary cargo/nextest runs: the deps dir if it holds
 #                  libTKernel.so*, then the snap OCCT lib dir if present and
-#                  no system OCCT dir holds libTKernel.so.
+#                  no non-snap OCCT lib dir holds libTKernel.so.
 #   workspace-bin  reify / reify-gui: the snap dir under that same condition,
 #                  never the deps conda prefix.
 #
 # Pure bash and table-free, because .cargo/run-with-occt.sh sources it for
-# every test process; so the system-dir default and the libTKernel.so sentinel
-# are a copy of native-deps.toml's occt row. Sets NO shell options. Knobs:
-# REIFY_NATIVE_LD_SNAP_DIR, REIFY_NATIVE_LD_DEPS_DIR,
-# REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS (colon-separated; all read at call time).
+# every test process; so the default OCCT dir list and the libTKernel.so
+# sentinel are a copy of native-deps.toml's occt row: the default is the row's
+# lib_candidates outside the snap root, in order (since #8269 led by the deps
+# prefix /opt/reify-deps/lib), held equal to the row by
+# tests/infra/test_verify_ld_library_path_scope.sh G14. So the snap is
+# withheld whenever the deps dir holds libTKernel.so, exactly as build-time
+# discovery links the deps OCCT ahead of any snap. Sets NO shell options.
+# Knobs: REIFY_NATIVE_LD_SNAP_DIR, REIFY_NATIVE_LD_DEPS_DIR,
+# REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS (colon-separated; every non-snap OCCT lib
+# dir of the occt row — the "system" in its name is the contrast with the snap;
+# an empty value means the default). All are read at call time.
 #
 # Why: docs/notes/native-dep-loader-path.md
 
@@ -22,17 +29,49 @@ if [ "${_REIFY_LIB_NATIVE_LD_PATH_SH_SOURCED:-}" = "1" ]; then
 fi
 _REIFY_LIB_NATIVE_LD_PATH_SH_SOURCED=1
 
+# The occt row's lib_candidates outside the snap root, in order: the default
+# when REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS is unset or empty.
+_NATIVE_LD_PATH_DEFAULT_OCCT_DIRS=/opt/reify-deps/lib:/usr/lib/x86_64-linux-gnu:/usr/lib:/usr/local/lib
+
+# _native_ld_path_occt_dirs_collect <out-array-name>
+#
+# Fills the named array with the effective non-snap OCCT lib dirs, in order:
+# the knob's colon-separated list, or the default. Empty entries are dropped.
+_native_ld_path_occt_dirs_collect() {
+    local -n _nlp_occt_out="$1"
+    _nlp_occt_out=()
+    local IFS=:
+    local -a listed
+    read -r -a listed <<< "${REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS:-$_NATIVE_LD_PATH_DEFAULT_OCCT_DIRS}"
+    local dir
+    for dir in ${listed[@]+"${listed[@]}"}; do
+        if [ -n "$dir" ]; then
+            _nlp_occt_out+=("$dir")
+        fi
+    done
+}
+
+# native_ld_path_occt_dirs
+#
+# Prints the effective non-snap OCCT lib dirs one per line, in order.
+native_ld_path_occt_dirs() {
+    local -a dirs
+    _native_ld_path_occt_dirs_collect dirs
+    if [ "${#dirs[@]}" -gt 0 ]; then
+        printf '%s\n' "${dirs[@]}"
+    fi
+}
+
 # _native_ld_path_system_occt_present
 #
-# True when a system OCCT lib dir holds the exact file libTKernel.so, the
-# build-time discovery sentinel.
+# True when a non-snap OCCT lib dir (native_ld_path_occt_dirs) holds the exact
+# file libTKernel.so, the build-time discovery sentinel.
 _native_ld_path_system_occt_present() {
-    local IFS=:
-    local -a system_dirs
-    read -r -a system_dirs <<< "${REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS:-/usr/lib/x86_64-linux-gnu:/usr/lib:/usr/local/lib}"
+    local -a occt_dirs
+    _native_ld_path_occt_dirs_collect occt_dirs
     local dir
-    for dir in ${system_dirs[@]+"${system_dirs[@]}"}; do
-        if [ -n "$dir" ] && [ -e "$dir/libTKernel.so" ]; then
+    for dir in ${occt_dirs[@]+"${occt_dirs[@]}"}; do
+        if [ -e "$dir/libTKernel.so" ]; then
             return 0
         fi
     done
