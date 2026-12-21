@@ -12,7 +12,7 @@ use crate::args::split_cfg_args_or_usage;
 use crate::body_census::{BodyCensus, template_modules};
 use crate::check_verdict::has_error_diagnostic;
 use crate::constraint_report::format_undef_cause;
-use crate::design_report::{DesignReport, DiagnosticCounts, UndefCell};
+use crate::design_report::{DesignReport, DiagnosticCounts, UndefCell, surfacing_errors};
 use crate::geometry_routing::{FrontEnd, geometry_routed_front_end};
 use crate::help::EVAL_USAGE;
 use crate::{configured_eval_engine, parse_and_prepare_program};
@@ -346,12 +346,7 @@ fn emit_report(
         let surfaced = front_end
             .engine
             .tessellate_realizations(&front_end.evaluated);
-        let errors = surfaced
-            .diagnostics
-            .into_iter()
-            .filter(|d| d.severity == Severity::Error)
-            .map(|d| d.message)
-            .collect();
+        let errors = surfacing_errors(&surfaced.diagnostics, &front_end.diagnostics);
         (surfaced.meshes, errors)
     } else {
         (Vec::new(), Vec::new())

@@ -263,6 +263,24 @@ fn constraint_table_carries_realized_verdicts() {
     assert_eq!(base_volume["status"], "satisfied", "{ctx}");
 }
 
+#[test]
+fn surfacing_errors_are_empty_when_every_body_surfaces() {
+    let (out, doc) = report(&[]);
+    let ctx = context(&out);
+    // The precondition that makes this test prove verdicts do not leak.
+    assert!(
+        doc["constraints"]
+            .as_array()
+            .is_some_and(|cs| cs.iter().any(|c| c["status"] == "violated")),
+        "the fixture must carry a violated constraint;\n{ctx}"
+    );
+    assert_eq!(
+        doc["surfacing_errors"],
+        serde_json::json!([]),
+        "every fixture body surfaces, so the second pass adds no error;\n{ctx}"
+    );
+}
+
 /// The one body whose `instance` is `instance`.
 fn body<'a>(doc: &'a Json, instance: &str) -> &'a Json {
     doc["bodies"]

@@ -188,6 +188,22 @@ impl DiagnosticCounts {
     }
 }
 
+/// The `surfacing_errors` of a tessellating pass whose diagnostics are
+/// `surfacing_pass`, after a front end that reported `front_end`: the pass's
+/// Error messages, sorted.
+pub(crate) fn surfacing_errors(
+    surfacing_pass: &[Diagnostic],
+    _front_end: &[Diagnostic],
+) -> Vec<String> {
+    let mut errors: Vec<String> = surfacing_pass
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| d.message.clone())
+        .collect();
+    errors.sort();
+    errors
+}
+
 /// A code's serde wire name (`DiagnosticCode` renames to PascalCase).
 fn code_wire_name(code: DiagnosticCode) -> String {
     match serde_json::to_value(code) {
@@ -203,7 +219,9 @@ mod tests {
     use reify_ir::{IndeterminateReason, Satisfaction, TransientReason, UndefCause};
     use serde_json::json;
 
-    use super::{DiagnosticCounts, constraint_json, sort_constraints, undef_cause_json};
+    use super::{
+        DiagnosticCounts, constraint_json, sort_constraints, surfacing_errors, undef_cause_json,
+    };
 
     #[test]
     fn diagnostic_counts_group_each_severity_by_wire_code_with_uncoded_apart() {
@@ -370,6 +388,42 @@ mod tests {
         assert_eq!(
             ids,
             ["A#constraint[2]", "A#constraint[10]", "B#constraint[0]"]
+        );
+    }
+
+    #[test]
+    fn surfacing_errors_keep_only_the_errors_the_tessellating_pass_adds() {
+        let unknown_sub = "sub-component \"b\" references unknown structure";
+        let violated = |index: u32| {
+            Diagnostic::error(format!("constraint P#constraint[{index}] violated"))
+                .with_code(DiagnosticCode::ConstraintViolated)
+        };
+        let front_end = [
+            Diagnostic::error(unknown_sub),
+            violated(0),
+            Diagnostic::warning("front-end note"),
+        ];
+        let surfacing_pass = [
+            // (1) and (2): the front end already reported these.
+            Diagnostic::error(unknown_sub),
+            violated(0),
+            // (3): a verdict that differs between the passes.
+            violated(2),
+            // (4) and (5): not Errors.
+            Diagnostic::warning("constraint P#constraint[1] indeterminate: undefined inputs: P.x")
+                .with_code(DiagnosticCode::ConstraintIndeterminate),
+            Diagnostic::warning("tessellation note"),
+            // (6) and (7): what the pass adds.
+            Diagnostic::error("failed to tessellate P#realization[0]"),
+            Diagnostic::error("missing required member P.width")
+                .with_code(DiagnosticCode::MissingRequiredMember),
+        ];
+        assert_eq!(
+            surfacing_errors(&surfacing_pass, &front_end),
+            [
+                "failed to tessellate P#realization[0]",
+                "missing required member P.width",
+            ]
         );
     }
 }
