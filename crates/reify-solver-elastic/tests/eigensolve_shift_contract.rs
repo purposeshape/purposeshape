@@ -2004,7 +2004,8 @@ fn lanczos_provenance_below_the_first_mode_on_non_identity_b() {
 ///   It pins the OUTCOME only: with the far-side shortcut removed, the Cholesky
 ///   of `K − λ_pos·B` is singular to rounding and was measured to succeed on this
 ///   fixture, so this arm alone does not distinguish the shortcut from a lucky
-///   factorization.
+///   factorization. The shortcut itself is pinned by factorization count in
+///   `eigensolve_try_shift_invert.rs`.
 /// - **(iii)** σ = 0.5·λ_pos, n_modes = 1 → {λ_pos}; λ_neg is absent but has
 ///   LARGER |λ| → `false`. This pins a reflected-bound check rather than an "any
 ///   far-side eigenvalue is absent" rule.

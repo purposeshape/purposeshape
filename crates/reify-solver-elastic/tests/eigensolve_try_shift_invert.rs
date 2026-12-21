@@ -29,7 +29,8 @@
 //! numbers. The driver's fault probe counts factorizations instead, so
 //! factor-once is pinned by count, for both Lanczos operators (`B = cI` and
 //! `B ≠ cI`), at σ = 0 and on the shifted pencil (where the C5 reflected-bound
-//! factorization of `K − tB` is the one deliberate second matrix, #7508).
+//! factorization of `K − tB` is the one deliberate second matrix, #7508, and
+//! the count also pins the far-side shortcut that skips it).
 //!
 //! # Fixture
 //!
@@ -41,12 +42,12 @@
 
 use faer::sparse::{SparseRowMat, Triplet};
 use reify_solver_elastic::eigensolve::test_support::{
-    graded_diagonal_b_pencil, identity as identity_of, laplacian_lambda, laplacian_lambdas,
-    laplacian_pencil,
+    graded_diagonal_b_pencil, identity as identity_of, indefinite_b_pencil, laplacian_lambda,
+    laplacian_lambdas, laplacian_pencil,
 };
 use reify_solver_elastic::eigensolve::{
-    EigenSolverOptions, EigenSolverResult, ShiftInvertFailure, solve_eigen_shift_invert,
-    try_solve_eigen_shift_invert,
+    EigenSolverOptions, EigenSolverResult, ShiftInvertFailure, solve_eigen_dense,
+    solve_eigen_shift_invert, try_solve_eigen_shift_invert,
 };
 use reify_solver_elastic::linear_solve::fault_injection::{FaultProbe, ReservationSite};
 use reify_test_support::panic_message_of;
@@ -337,6 +338,105 @@ fn each_spd_factorisation_runs_once_through_the_crate_cholesky_driver() {
                  driver",
             );
         }
+    }
+}
+
+/// C5's far-side shortcut, pinned by COUNT: when the returned min-|λ| mode
+/// already lies on the far side of zero from σ, C2 has covered the far side and
+/// no reflected-bound factorization runs — only `K − σB` is factored (PRD §6 C5
+/// amendment, #7508).
+///
+/// The shortcut is load-bearing: without it the reflected bound t would sit ON
+/// that returned eigenvalue, where `K − tB` is singular to rounding and its
+/// Cholesky outcome is noise. The outcome test
+/// (`lanczos_provenance_counts_the_far_side_of_zero_on_an_indefinite_pencil`,
+/// arm (ii), in `eigensolve_shift_contract.rs`) cannot see that, because on its
+/// fixture the near-singular Cholesky was measured to succeed. The count can.
+///
+/// `indefinite_b_pencil(136)` at σ = 0.95·λ_neg, where λ_neg is the negative
+/// eigenvalue nearest zero and the smallest positive λ_pos has smaller |λ|. Two
+/// modes return {λ_neg, λ_pos}, whose min-|λ| mode λ_pos is on the far side: one
+/// factorization. The contrast arm, one mode, returns {λ_neg} on σ's own side
+/// and must factor the reflected bound as well: two.
+#[test]
+fn a_far_side_min_abs_lambda_mode_needs_no_reflected_bound_factorisation() {
+    let (k, b) = indefinite_b_pencil(136);
+    let spectrum_opts = EigenSolverOptions {
+        n_modes: k.nrows(),
+        ..opts()
+    };
+    let spectrum = solve_eigen_dense(&k, &b, spectrum_opts).eigenvalues;
+    let lambda_pos = spectrum
+        .iter()
+        .copied()
+        .filter(|&lam| lam > 0.0)
+        .fold(f64::INFINITY, f64::min);
+    let lambda_neg = spectrum
+        .iter()
+        .copied()
+        .filter(|&lam| lam < 0.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        lambda_pos < lambda_neg.abs(),
+        "fixture premise: the smallest positive λ = {lambda_pos:.6e} must have smaller |λ| \
+         than the negative λ nearest zero = {lambda_neg:.6e}",
+    );
+    let sigma = 0.95 * lambda_neg;
+
+    for (n_modes, min_abs_on_far_side, factorizations, arm) in [
+        (
+            2,
+            true,
+            1,
+            "window reaches across zero: shortcut, no reflected bound",
+        ),
+        (1, false, 2, "window on σ's side: reflected bound factored"),
+    ] {
+        let ctx = format!("{arm}; σ = {sigma:.6e}, n_modes = {n_modes}");
+        let probe = FaultProbe::new();
+        let _guard = probe.install();
+
+        let got = try_solve_eigen_shift_invert(
+            &k,
+            &b,
+            EigenSolverOptions {
+                n_modes,
+                ..opts_at(sigma)
+            },
+        )
+        .unwrap_or_else(|e| {
+            panic!("{ctx}: K − σB is SPD here, so the solve must succeed; got {e:?}")
+        });
+
+        // The counts below depend on these premises, so they are checked
+        // first: the far-side evidence runs only on a converged result, and
+        // which side the returned min-|λ| mode lies on picks the branch.
+        assert!(
+            got.converged,
+            "{ctx}: fixture premise — the Lanczos solve must converge"
+        );
+        assert_eq!(
+            got.eigenvalues[0] > 0.0,
+            min_abs_on_far_side,
+            "{ctx}: fixture premise — returned {:?}; the min-|λ| mode must lie on the {} \
+             side of zero",
+            got.eigenvalues,
+            if min_abs_on_far_side {
+                "far (positive)"
+            } else {
+                "near (negative)"
+            },
+        );
+        assert_eq!(
+            probe.symbolic_calls(),
+            factorizations,
+            "{ctx}: expected {factorizations} symbolic analysis/analyses",
+        );
+        assert_eq!(
+            probe.numeric_calls(),
+            factorizations,
+            "{ctx}: expected {factorizations} numeric factorization(s)",
+        );
     }
 }
 
