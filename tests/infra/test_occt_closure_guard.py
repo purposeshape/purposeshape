@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""The OCCT closure guard, scripts/occt_closure.py (task #7440).
+"""The OCCT closure guard, scripts/occt_closure.py (tasks #7440, #8269).
 
-The reify process maps two OCCT builds: system 7.8 through reify's own NEEDED
-entries, and the deps tree's 7.9 through libgmsh. scripts/occt_closure.py
-walks a resolved NEEDED closure with bare `ldd` and holds that split to the
-interim rule: libgmsh brings exactly the pinned OCCT, and a workspace binary's
-closure is exactly {linked, pin} at major.minor.
+The reify process maps exactly one OCCT: the deps tree's build, which
+reify-kernel-occt links directly and libgmsh loads too. scripts/occt_closure.py
+walks a resolved NEEDED closure with bare `ldd` and holds it to that rule:
+libgmsh brings exactly the pinned OCCT, and a workspace binary's closure holds
+exactly one OCCT copy, at exactly the pin, linked at the pin's major.minor.
 
 Every fixture is a real ELF stub built by tests/infra/occt_closure_fixtures.py,
-and the gmsh pin is read from the walker's own `pinned` subcommand, never
-restated here. stdlib unittest only: the gate's /usr/bin/python3 has no pytest.
+and the pin is read from the walker's own `pinned` subcommand, never restated
+here. stdlib unittest only: the gate's /usr/bin/python3 has no pytest.
 """
 
 import importlib.util
@@ -60,7 +60,8 @@ PIN = run_walker("pinned").stdout.strip()
 PIN_MAJMIN = major_minor(PIN)
 # A patch release at the pin's major.minor that is not the pin.
 PIN_SIBLING = PIN_MAJMIN + ".99"
-# The system side reify links in the interim, and a version neither side is.
+# The system OCCT reify linked before #8269 (now the negative case), and a
+# version that is neither.
 LINKED_FULL = "7.8.1"
 LINKED = major_minor(LINKED_FULL)
 FOREIGN = "8.0.1"
@@ -84,13 +85,13 @@ class FixtureDirTestCase(unittest.TestCase):
 
 
 class PinnedTest(unittest.TestCase):
-    def test_pinned_prints_the_one_gmsh_pin(self):
+    def test_pinned_prints_the_one_process_pin(self):
         result = run_walker("pinned")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(PIN, "the walker's `pinned` printed nothing")
-        self.assertEqual(PIN, oc.INTERIM_GMSH_OCCT)
+        self.assertEqual(PIN, oc.PROCESS_OCCT)
         self.assertEqual(len(PIN.split(".")), 3, f"the pin {PIN!r} must be exact (x.y.z)")
-        self.assertNotEqual(PIN_MAJMIN, LINKED, "the interim split needs two major.minors")
+        self.assertNotEqual(PIN_MAJMIN, LINKED, "the old system OCCT must be off the pin")
         self.assertNotEqual(major_minor(FOREIGN), PIN_MAJMIN)
 
 
@@ -192,38 +193,62 @@ class BinaryTest(FixtureDirTestCase):
             runpath = "$ORIGIN:" + gmsh_dir
         return fx.binary_elf(self.path("reify"), needed, runpath=runpath)
 
-    def test_the_interim_split_passes(self):
+    def test_one_occt_at_the_pin_passes(self):
+        # The exe and libgmsh both NEED libTKernel.so.<pin major.minor>, so the
+        # loader maps that soname once and bare ldd lists one libTKernel line.
+        exe = self.binary([PIN], [PIN])
+        for linked in (PIN_MAJMIN, PIN):
+            with self.subTest(linked=linked):
+                self.assert_walker(
+                    run_walker("binary", exe, "--linked", linked),
+                    0,
+                    stdout=[PIN, fx.occt_copy_path(self.tmp, PIN)],
+                )
+
+    def test_the_old_split_fails_naming_both_copies(self):
         exe = self.binary([LINKED_FULL], [PIN])
         self.assert_walker(
-            run_walker("binary", exe, "--linked", LINKED), 0, stdout=[LINKED_FULL, PIN]
+            run_walker("binary", exe, "--linked", LINKED),
+            1,
+            stderr=[
+                LINKED_FULL,
+                PIN,
+                fx.occt_copy_path(self.tmp, LINKED_FULL),
+                fx.occt_copy_path(self.path("gmsh"), PIN),
+            ],
         )
 
-    def test_a_conda_shaped_linked_soname_compares_at_major_minor(self):
-        exe = self.binary([LINKED_FULL], [PIN])
-        self.assert_walker(run_walker("binary", exe, "--linked", LINKED_FULL), 0)
+    def test_linked_off_the_pin_fails(self):
+        exe = self.binary([PIN], [PIN])
+        self.assert_walker(
+            run_walker("binary", exe, "--linked", LINKED), 1, stderr=[LINKED, PIN]
+        )
 
     def test_a_third_copy_fails(self):
-        exe = self.binary([LINKED_FULL, FOREIGN], [PIN])
+        exe = self.binary([PIN, FOREIGN], [PIN])
         self.assert_walker(
-            run_walker("binary", exe, "--linked", LINKED), 1, stderr=[FOREIGN, PIN, LINKED]
+            run_walker("binary", exe, "--linked", PIN_MAJMIN), 1, stderr=[FOREIGN, PIN]
         )
 
-    def test_a_gmsh_side_copy_off_the_pin_fails_naming_both(self):
-        exe = self.binary([LINKED_FULL], [PIN_SIBLING])
+    def test_a_pin_sibling_copy_fails_naming_both(self):
+        exe = self.binary([PIN_SIBLING], [PIN_SIBLING])
         self.assert_walker(
-            run_walker("binary", exe, "--linked", LINKED), 1, stderr=[PIN, PIN_SIBLING]
+            run_walker("binary", exe, "--linked", PIN_MAJMIN),
+            1,
+            stderr=[PIN, PIN_SIBLING, fx.occt_copy_path(self.tmp, PIN_SIBLING)],
         )
 
-    def test_a_binary_without_the_linked_copy_fails(self):
-        exe = self.binary([], [PIN])
-        self.assert_walker(run_walker("binary", exe, "--linked", LINKED), 1, stderr=[LINKED, PIN])
-
+    def test_a_binary_with_no_occt_copy_fails(self):
+        exe = self.binary([], None)
+        self.assert_walker(
+            run_walker("binary", exe, "--linked", PIN_MAJMIN), 1, stderr=[PIN, "none"]
+        )
 
 PREFLIGHT = os.path.join(ROOT, "scripts", "check-manifold-deps.sh")
 # The closure arm's [ok] record and its failure texts; each negative case pairs
 # its exit assert with one of these, so an upstream arm's exit cannot pass it.
 CLOSURE_OK = "OCCT closure:"
-CLOSURE_SPLIT = "interim OCCT split"
+CLOSURE_SPLIT = "OCCT closure is broken"
 CLOSURE_UNWALKABLE = "cannot walk the OCCT closure of"
 
 
