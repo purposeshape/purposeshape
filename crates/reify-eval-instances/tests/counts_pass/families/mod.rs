@@ -18,21 +18,23 @@ pub mod ties;
 use crate::design::Design;
 use crate::judge::Reach;
 
+/// A count a walk reaches, by its name in words.
+pub type Count = (&'static str, fn(&Reach) -> usize);
+
 /// A family: its designs, and the counts its walk must keep above zero,
 /// so that a family whose designs stopped reaching what it is about does
 /// not pass.
 pub struct Family {
     pub name: &'static str,
     pub designs: fn() -> Vec<Design>,
-    pub must_reach: &'static [(&'static str, fn(&Reach) -> usize)],
+    pub must_reach: &'static [Count],
 }
 
-const VARYING: (&str, fn(&Reach) -> usize) = ("a constraint varying", |reach| reach.varying);
-pub const DECIDED: (&str, fn(&Reach) -> usize) =
-    ("a decided run judged for the harm", |reach| reach.decided);
-const SHARED: (&str, fn(&Reach) -> usize) = ("two unknowns sharing a link", |reach| reach.shared);
-const PLACES: (&str, fn(&Reach) -> usize) = ("a gap's place varying", |reach| reach.varying_places);
-const TERMS: (&str, fn(&Reach) -> usize) = ("a term varying", |reach| reach.varying_terms);
+const VARYING: Count = ("a constraint varying", |reach| reach.varying);
+pub const DECIDED: Count = ("a decided run judged for the harm", |reach| reach.decided);
+const SHARED: Count = ("two unknowns sharing a link", |reach| reach.shared);
+const PLACES: Count = ("a gap's place varying", |reach| reach.varying_places);
+const TERMS: Count = ("a term varying", |reach| reach.varying_terms);
 
 pub const EXPRESSION: Family = Family {
     name: "expression",
