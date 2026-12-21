@@ -5,10 +5,12 @@ use reify_eval_core::{
 use super::super::case::{Case, HostEvent, Then};
 use super::super::design::*;
 use super::super::expected::Invalid;
-use super::super::mismatch::Mismatch;
+use super::super::faulty_logs::{FaultyProbe, TrialsReversed, faulty_design};
+use super::super::mismatch::{Mismatch, MismatchKind};
 use super::super::reach::{Reach, Shape};
 use super::super::seen::Seen;
-use super::{check, toy_core};
+use super::super::under_probe::{p, three_views};
+use super::{check, core_with_probe, toy_core};
 use crate::toy;
 
 /// Root scope "r" with a cell "a" over "x" and a cell "b" adding "a"
@@ -1381,6 +1383,40 @@ fn a_probe_told_twice_on_one_snapshot_is_compared_once_and_on_two_snapshots_on_e
             2,
             "{shape:?}: compared on snapshot 0 and on its edit"
         );
+    }
+}
+
+#[test]
+fn a_probe_log_that_contradicts_the_edited_snapshot_is_reported_by_the_comparison_ahead_of_check_1()
+{
+    let case = Case {
+        inputs: faulty_design(),
+        events: vec![evaluate_on(0, vec![r(&["p"])], Then::End)],
+    };
+    let faulty = check(&case, &core_with_probe::<FaultyProbe<TrialsReversed>>);
+    let mismatch = faulty.expect_err("each trial's reads are logged under the other candidate");
+    assert_eq!(
+        mismatch.kind(),
+        MismatchKind::EditedSnapshot,
+        "the comparison, which shares no rule with the core, reports first: {mismatch}"
+    );
+}
+
+#[test]
+fn a_probe_s_nested_trials_are_compared_and_each_nesting_shape_counted() {
+    let case = Case {
+        inputs: three_views(true),
+        events: vec![evaluate_on(0, vec![p()], Then::End)],
+    };
+    let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    for shape in [
+        Shape::EditedTrialThreeViewsDeep,
+        Shape::EditedTrialReachedFollower,
+        Shape::EditedTrialReachedDeferredFromTwoViews,
+        Shape::EditedTrialAnswerStayed,
+        Shape::EditedTrialLoopAccepted,
+    ] {
+        assert!(reach.count(shape) > 0, "{shape:?}: {reach:?}");
     }
 }
 

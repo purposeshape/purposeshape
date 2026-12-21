@@ -25,16 +25,16 @@
 //! shares no rule with the core.
 
 use std::any::type_name;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use reify_eval_core::Kind;
+use reify_eval_core::{Kind, Step};
 
 use super::dependence::{Seeds, Trace, declaration_depended, depended};
 use super::design::{Key, ModelPath, PartType, Start, ToyKind};
 use super::edited_snapshot::EditedSnapshot;
 use super::expected::Expect;
 use super::reach::Shape;
-use super::reference::Trial;
+use super::reference::{Reference, Trial};
 use crate::probe::Probe;
 use crate::slow;
 use crate::toy;
@@ -71,48 +71,18 @@ pub fn compared(trial: &Trial, opener: &ModelPath, edited: &EditedSnapshot) -> C
             })
         })
         .collect();
-    let shapes = shapes(trial, &reads);
+    let shapes = shapes(trial, reads.iter().map(|read| &read.place));
     Compared { reads, shapes }
 }
 
 /// Every path of `trial` a compared read must not be, nor reach.
 fn excluded(trial: &Trial, opener: &ModelPath, edited: &EditedSnapshot) -> BTreeSet<ModelPath> {
     let trace = trial.reference();
-    let supposed: BTreeSet<&ModelPath> = trial.supposed().collect();
-    let replaced_steps = |node: &ModelPath| {
-        let named = trace.inputs_read_by(node).filter_map(|key| match key {
-            Key::Named(name) => edited.replaced().get(name),
-            _ => None,
-        });
-        named.flatten().cloned().collect::<Vec<_>>()
-    };
-    let read_edited: BTreeSet<&ModelPath> = trace
-        .worked_out()
-        .filter(|node| !replaced_steps(node).is_empty())
-        .collect();
-    let unsupposed: BTreeSet<ModelPath> = read_edited
-        .iter()
-        .flat_map(|node| {
-            replaced_steps(node)
-                .into_iter()
-                .map(|step| node.child(step))
-        })
-        .filter(|place| !supposed.contains(place))
-        .collect();
-    let readers: Vec<&ModelPath> = trace
-        .worked_out()
-        .filter(|node| {
-            trace
-                .places_reached(node)
-                .any(|place| read_edited.contains(place))
-                || trace
-                    .read_through(node)
-                    .any(|declarer| supposed.contains(declarer) || unsupposed.contains(declarer))
-        })
-        .collect();
+    let supposed: BTreeSet<ModelPath> = trial.supposed().cloned().collect();
+    let artifacts = edit_artifacts(trace, &supposed, edited.replaced());
     let mut seeds = openers(trial, opener);
-    seeds.extend(readers.into_iter().cloned());
-    seeds.extend(unsupposed);
+    seeds.extend(artifacts.readers);
+    seeds.extend(artifacts.unsupposed);
     let mut excluded = depended(
         trace,
         &Seeds {
@@ -121,8 +91,69 @@ fn excluded(trial: &Trial, opener: &ModelPath, edited: &EditedSnapshot) -> BTree
         },
     );
     excluded.extend(seeds);
-    excluded.extend(read_edited.into_iter().cloned());
+    excluded.extend(artifacts.read_edited);
     excluded
+}
+
+/// What an in-place edit changes in a trace beyond the places it holds,
+/// none of which a compared read may reach.
+pub(crate) struct EditArtifacts {
+    /// Each node that read an edited members input as data. The children
+    /// its answer declares keep their declarations, the replaced aside.
+    pub read_edited: BTreeSet<ModelPath>,
+    /// Each node at a replaced step of such a node that the edit does not
+    /// hold: a sibling instance of a held place.
+    pub unsupposed: BTreeSet<ModelPath>,
+    /// Each node whose work reached such a node, or that read a passed
+    /// binding through a replaced declaration.
+    pub readers: BTreeSet<ModelPath>,
+}
+
+/// The artifacts in `trace` of an edit holding the places `held`, which
+/// replaced the steps `replaced` of each members input it names.
+pub(crate) fn edit_artifacts(
+    trace: &Reference,
+    held: &BTreeSet<ModelPath>,
+    replaced: &BTreeMap<String, BTreeSet<Step>>,
+) -> EditArtifacts {
+    let replaced_steps = |node: &ModelPath| {
+        let named = trace.inputs_read_by(node).filter_map(|key| match key {
+            Key::Named(name) => replaced.get(name),
+            _ => None,
+        });
+        named.flatten().cloned().collect::<Vec<_>>()
+    };
+    let read_edited: BTreeSet<ModelPath> = trace
+        .worked_out()
+        .filter(|node| !replaced_steps(node).is_empty())
+        .cloned()
+        .collect();
+    let unsupposed: BTreeSet<ModelPath> = read_edited
+        .iter()
+        .flat_map(|node| {
+            replaced_steps(node)
+                .into_iter()
+                .map(|step| node.child(step))
+        })
+        .filter(|place| !held.contains(place))
+        .collect();
+    let readers = trace
+        .worked_out()
+        .filter(|node| {
+            trace
+                .places_reached(node)
+                .any(|place| read_edited.contains(place))
+                || trace
+                    .read_through(node)
+                    .any(|declarer| held.contains(declarer) || unsupposed.contains(declarer))
+        })
+        .cloned()
+        .collect();
+    EditArtifacts {
+        read_edited,
+        unsupposed,
+        readers,
+    }
 }
 
 /// `opener`, every probe and solve `trial` answered, and every path it
@@ -137,8 +168,11 @@ fn openers(trial: &Trial, opener: &ModelPath) -> BTreeSet<ModelPath> {
     openers
 }
 
-/// The shapes `reads` of `trial` reached.
-fn shapes(trial: &Trial, reads: &[Read]) -> BTreeSet<Shape> {
+/// The on-trial shapes the reads of `trial` at `places` reached.
+pub(crate) fn shapes<'a>(
+    trial: &Trial,
+    places: impl IntoIterator<Item = &'a ModelPath>,
+) -> BTreeSet<Shape> {
     let trace = trial.reference();
     let own_seeds = trial.own_seeds();
     let own = depended(trace, &own_seeds);
@@ -154,8 +188,8 @@ fn shapes(trial: &Trial, reads: &[Read]) -> BTreeSet<Shape> {
         .collect();
     let on_trial = |node: &ModelPath| work_depended(trace, &own, &own_seeds, node);
     let mut shapes = BTreeSet::new();
-    for read in reads {
-        for ancestor in ancestors(&read.place).filter(on_trial) {
+    for read_place in places {
+        for ancestor in ancestors(read_place).filter(on_trial) {
             match trial.answer(&ancestor).and_then(|answered| answered.node) {
                 Some(ToyKind::Collection) => shapes.insert(Shape::EditedTrialCountOnTrial),
                 Some(ToyKind::Guard) => shapes.insert(Shape::EditedTrialGuardOnTrial),
@@ -164,7 +198,7 @@ fn shapes(trial: &Trial, reads: &[Read]) -> BTreeSet<Shape> {
         }
         let reached = reaching
             .iter()
-            .filter(|(_, _, reached_from)| reached_from.contains(&read.place));
+            .filter(|(_, _, reached_from)| reached_from.contains(read_place));
         for (place, outcome, _) in reached {
             if below_absent(trial, place) {
                 shapes.insert(Shape::EditedTrialSupposedBelowAbsentParent);

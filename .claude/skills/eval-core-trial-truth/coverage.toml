@@ -133,32 +133,36 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/edited_snapshot.rs'
-blob = '99c8f7a199f9d296503dbdea83ca7d2da9172da2'
+blob = 'fa0aee50df001d20d82230f4beac83e7b4cdb7df'
 what = '''
-the edited snapshot each trial is judged against'''
+the edited snapshot each trial is judged against (`EditedSnapshot::of`,
+which since #11251 builds through `in_place`, shared with `of_chain`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/single_view_reads.rs'
-blob = '8ee1161fe25bbf40cc89ac6754bafa04508db1d8'
+blob = '504d4e5d940196411e06894350164ff104af9ce6'
 what = '''
-which reads the edited snapshot speaks for'''
+which reads the edited snapshot speaks for (`compared`, `excluded`, and
+since #11251 `edit_artifacts`, which `chain_reads` shares)'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/dependence.rs'
-blob = '7b924d1ff9b5710c7227a5af10324b2c3c89b1c4'
+blob = '4991d84f5e03aad874fa04d471a6eaa913319bb5'
 what = '''
 the trace's rule for K3 and K4, in the ruled words of contract 6's "What
-"depended" means"'''
+"depended" means"; since #11251 stated once, `depended` and
+`declaration_depended` reading it through `sources` and
+`declaration_sources`'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/reference.rs'
-blob = 'bc63f2d0bb89722365956bcdcc9b1a4197f1d344'
+blob = 'c58daf2da9783d31decdcd35d9c1802c7a95bae1'
 what = '''
 each trial's structure, as the reference interpreter gives it'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/edited_trials.rs'
-blob = '2e962febcaa33614855b310b6fb8cce6da00f39c'
+blob = 'f3e16207ac85d95eddc337e44834193b2b51c66d'
 what = '''
 `sight`'''
 
@@ -177,9 +181,10 @@ and `toy::BESIDE`'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/constant.rs'
-blob = '7b2b6ceecdac684a0673161cda197fedac7229ad'
+blob = '8eb476aaf5779de2342da6bc6829cad80f3594e6'
 what = '''
 the constant kind (`Constant`, `constant_of`, `constant_absent`,
-`constant_failure`, `with_constants`): the node that holds each place a trial
+`constant_failure`, `with_constants`, and since #11251 `Constant<Solution>`,
+which holds a held opener's answer): the node that holds each place a trial
 supposes in the edited snapshot, answering the supposed outcome and declaring
 children as that value does'''

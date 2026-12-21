@@ -5,6 +5,7 @@ use std::fmt;
 
 use reify_eval_core::{Answer, ClaimFailure, KindId, Path, Read, Rederived, RequestError, Step};
 
+use super::accepted_trial::Unaccepted;
 use super::design::ModelPath;
 use super::edited_trials::Contradiction;
 use super::expected::Invalid;
@@ -188,14 +189,25 @@ pub enum Mismatch {
         kind: KindId,
         failure: ClaimFailure,
     },
-    /// A read a probe's trial made through its one view differs from what a
-    /// fresh core with no view answers at its place on the trial's edited
-    /// snapshot, or, flagged not depended, on the unedited snapshot
-    /// (catalogue C14).
+    /// A read a probe's trial, or a trial nested in one, made through its
+    /// view differs from what a fresh core with no view answers at its
+    /// place on the edited snapshot of the chain of trials it was made in,
+    /// or, flagged not depended, on the enclosing chain's edited snapshot,
+    /// the snapshot itself for a probe's trial (catalogue C14). The
+    /// contradiction names the chain.
     EditedSnapshot {
         event: usize,
         snapshot: usize,
         contradiction: Box<Contradiction>,
+    },
+    /// On a solve's first answer on a snapshot, a read of its accepted
+    /// trial whose constraint does not hold on the snapshot, or whose
+    /// answer there is not what the trial saw, on a core the session's
+    /// factory builds (`accepted_trial`).
+    AcceptedTrial {
+        event: usize,
+        snapshot: usize,
+        unaccepted: Box<Unaccepted>,
     },
     /// The core told at the warm node or warm-started solve at `path` an
     /// answer outside the node's tolerance of its cold value, as the
@@ -262,6 +274,7 @@ pub enum MismatchKind {
     Disagreed,
     ClaimFailed,
     EditedSnapshot,
+    AcceptedTrial,
     OutsideTolerance,
     Kernel,
     Reads,
@@ -291,11 +304,28 @@ impl Mismatch {
             Mismatch::Disagreed { .. } => MismatchKind::Disagreed,
             Mismatch::ClaimFailed { .. } => MismatchKind::ClaimFailed,
             Mismatch::EditedSnapshot { .. } => MismatchKind::EditedSnapshot,
+            Mismatch::AcceptedTrial { .. } => MismatchKind::AcceptedTrial,
             Mismatch::OutsideTolerance { .. } => MismatchKind::OutsideTolerance,
             Mismatch::Kernel { .. } => MismatchKind::Kernel,
             Mismatch::Reads { .. } => MismatchKind::Reads,
             Mismatch::Readers { .. } => MismatchKind::Readers,
             Mismatch::Released(_) => MismatchKind::Released,
+        }
+    }
+
+    /// Whether `other` is the same failure, for the shrinker: for an
+    /// accepted-trial mismatch, one with an equal `Unaccepted` (the same
+    /// solve, place, check, what was seen and what was answered), whatever
+    /// its event and snapshot; for every other kind, one of the same kind.
+    pub fn alike(&self, other: &Mismatch) -> bool {
+        match (self, other) {
+            (
+                Mismatch::AcceptedTrial { unaccepted, .. },
+                Mismatch::AcceptedTrial {
+                    unaccepted: other, ..
+                },
+            ) => unaccepted == other,
+            _ => self.kind() == other.kind(),
         }
     }
 }
@@ -488,6 +518,14 @@ impl fmt::Display for Mismatch {
                 f,
                 "after event {event}, on snapshot {snapshot}: {contradiction}"
             ),
+            Mismatch::AcceptedTrial {
+                event,
+                snapshot,
+                unaccepted,
+            } => write!(
+                f,
+                "after event {event}, on snapshot {snapshot}: {unaccepted}"
+            ),
             Mismatch::OutsideTolerance {
                 event,
                 snapshot,
@@ -570,4 +608,85 @@ fn things(things: &[Thing]) -> String {
         .map(Thing::to_string)
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+mod tests {
+    use super::super::accepted_trial::{Unaccepted, Which};
+    use super::super::design::{ModelPath, path, step};
+    use super::Mismatch;
+    use crate::held_record::Thing;
+    use crate::probe::Sight;
+
+    /// The place `name` under the root r.
+    fn at(name: &str) -> ModelPath {
+        path("r", [step(name)])
+    }
+
+    /// An accepted-trial mismatch after event `event` on snapshot
+    /// `snapshot`: the solve at `solve` read `place`, failed `which`, saw
+    /// `saw` and the snapshot answers `answer`.
+    fn accepted(
+        (event, snapshot): (usize, usize),
+        (solve, place): (&str, &str),
+        which: Which,
+        (saw, answer): (i64, i64),
+    ) -> Mismatch {
+        Mismatch::AcceptedTrial {
+            event,
+            snapshot,
+            unaccepted: Box::new(Unaccepted {
+                solve: at(solve),
+                place: at(place),
+                which,
+                saw: Sight::Int(saw),
+                answer: Sight::Int(answer),
+            }),
+        }
+    }
+
+    #[test]
+    fn an_accepted_trial_mismatch_is_alike_only_with_one_of_the_same_solve_place_check_and_values()
+    {
+        let seen = accepted((46, 19), ("solve", "k"), Which::AnswerAsSeen, (0, 1));
+        let shrunk = accepted((2, 1), ("solve", "k"), Which::AnswerAsSeen, (0, 1));
+        assert!(seen.alike(&shrunk), "shrinking drops events");
+        let drifted = accepted((1, 1), ("solve", "k"), Which::AnswerAsSeen, (8, 0));
+        assert!(
+            !seen.alike(&drifted),
+            "seed 4's printed case drifted from saw 0, answers 1 to saw 8, answers 0"
+        );
+        let answered = accepted((46, 19), ("solve", "k"), Which::AnswerAsSeen, (0, 2));
+        assert!(!seen.alike(&answered));
+        let place = accepted((46, 19), ("solve", "n"), Which::AnswerAsSeen, (0, 1));
+        assert!(!seen.alike(&place));
+        let solve = accepted((46, 19), ("other", "k"), Which::AnswerAsSeen, (0, 1));
+        assert!(!seen.alike(&solve));
+        let which = accepted((46, 19), ("solve", "k"), Which::ConstraintHolds, (0, 1));
+        assert!(!seen.alike(&which));
+        let unanswered = Mismatch::Unanswered {
+            event: 46,
+            snapshot: 19,
+            path: at("k"),
+        };
+        assert!(!seen.alike(&unanswered));
+    }
+
+    #[test]
+    fn a_mismatch_of_another_kind_is_alike_with_any_of_its_kind() {
+        let unanswered = |event, snapshot, name| Mismatch::Unanswered {
+            event,
+            snapshot,
+            path: at(name),
+        };
+        let seen = unanswered(46, 19, "k");
+        assert!(seen.alike(&unanswered(2, 1, "n")));
+        let kernel = Mismatch::Kernel {
+            event: 46,
+            outlived: vec![Thing(1)],
+            predeceased: vec![],
+        };
+        assert!(!seen.alike(&kernel));
+        let accepted = accepted((46, 19), ("solve", "k"), Which::AnswerAsSeen, (0, 1));
+        assert!(!seen.alike(&accepted));
+    }
 }

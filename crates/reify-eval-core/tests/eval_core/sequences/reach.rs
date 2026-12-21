@@ -320,9 +320,37 @@ shapes! {
     /// answers.
     EditedTrialSupposedOtherType,
     /// A read an edited snapshot spoke for that the probe flagged as not
-    /// depending on its view, which a fresh core on the unedited snapshot
+    /// depending on its own view, which a fresh core on the enclosing
+    /// chain's edited snapshot, the snapshot itself for a probe's trial,
     /// answered alike.
     EditedTrialReadDidNotDepend,
+    /// A read a chain of trials made three views deep or more that its
+    /// edited snapshot spoke for and a fresh core answered alike.
+    EditedTrialThreeViewsDeep,
+    /// A compared read of a chain of trials that reached a view-opener
+    /// which followed the trial.
+    EditedTrialReachedFollower,
+    /// A compared read of a trial nested in another that reached a
+    /// view-opener deferred to an enclosing trial's state, not the
+    /// snapshot's.
+    EditedTrialReachedDeferredFromTwoViews,
+    /// A compared read that reached a view-opener an opener of its chain
+    /// took in, held in the edited snapshot at its answer there (the answer
+    /// that stays).
+    EditedTrialAnswerStayed,
+    /// A read on a loop between two openers, each meeting the other's
+    /// unknown only through its own view, whose failure the comparison
+    /// accepted.
+    EditedTrialLoopAccepted,
+    /// A solve's first answer on a snapshot whose accepted trial the two
+    /// answer-only checks judged: its constraints hold on the snapshot, and
+    /// each place it read answers there what the trial saw.
+    AcceptedTrialChecked,
+    /// A solve's first answer on a snapshot whose accepted trial the two
+    /// answer-only checks left out: a warm-started solve whose trials met a
+    /// view-opener that opened a view of its own, its run filed nowhere
+    /// (`filed_nowhere`).
+    AcceptedTrialLeftOutFiledNowhere,
     /// A final or pending answer at a node other than a slow one, told to
     /// a request shown an intermediate answer there before: a reader shown
     /// what a slow node's partial gives it (contract 9).

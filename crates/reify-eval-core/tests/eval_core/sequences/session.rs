@@ -37,6 +37,7 @@ use reify_eval_kind_checks::{
     Answered, At, FreshMismatch, OnePerRequest, Order, fresh_check, order_check,
 };
 
+use super::accepted_trial::{self, Checked};
 use super::answer_reads;
 use super::case::{Case, HostEvent, Then};
 use super::charge::charged;
@@ -177,6 +178,15 @@ fn is_nondeterministic_shape_value(reference: &mut Reference, place: &ModelPath)
     })
 }
 
+/// Whether the probe's log `log` holds as many trials as `expected`, the
+/// reference's, and as many reads in each: the edited-snapshot comparison
+/// pairs each logged read with the one the reference made beside it, and a
+/// log of another shape is check 1's to report.
+fn same_shape(log: &Log, expected: &Log) -> bool {
+    let reads = |log: &Log| log.0.iter().map(Vec::len).collect::<Vec<_>>();
+    reads(log) == reads(expected)
+}
+
 /// Whether `read` is the failure of a limit setting.
 fn is_limit_failure(read: &Expect) -> bool {
     matches!(
@@ -242,7 +252,7 @@ enum FreshCheck {
 pub fn check(case: &Case, make_core: &MakeCore) -> Result<Reach, Mismatch> {
     let (world, faults) = (toy::World::default(), toy::Faults::default());
     let core = make_core(Store::default(), &world, &faults);
-    let mut session = Session::new(case, core, world.clone(), faults);
+    let mut session = Session::new(case, make_core, core, world.clone(), faults);
     for (at, event) in case.events.iter().enumerate() {
         session.host_event(at, event)?;
         session.released_once(at, event)?;
@@ -351,7 +361,9 @@ struct ToldSolve {
     path: ModelPath,
 }
 
-struct Session {
+struct Session<'m> {
+    /// How the session builds a core, for the checks that build their own.
+    make_core: &'m MakeCore,
     core: Core,
     models: Vec<Inputs>,
     /// The snapshot each snapshot was edited from; none for the first.
@@ -395,8 +407,14 @@ struct Session {
     reach: Reach,
 }
 
-impl Session {
-    fn new(case: &Case, mut core: Core, world: toy::World, faults: toy::Faults) -> Self {
+impl<'m> Session<'m> {
+    fn new(
+        case: &Case,
+        make_core: &'m MakeCore,
+        mut core: Core,
+        world: toy::World,
+        faults: toy::Faults,
+    ) -> Self {
         let models = case.snapshots();
         let initial = core.snapshot(to_core(&models[0]));
         let edits = case.events.iter().filter_map(|event| match event {
@@ -408,6 +426,7 @@ impl Session {
             edited_from: [None].into_iter().chain(edits).collect(),
             models,
             snapshots: vec![initial],
+            make_core,
             core,
             requests: BTreeMap::new(),
             demanded: BTreeMap::new(),
@@ -1348,8 +1367,15 @@ impl Session {
             .or_default()
             .push(core.clone());
         let warm = warm_reads(self.reference(snapshot), &model_path);
+        let reference = Seen::of_expected(&expected.outcome);
+        let first = self.answered.insert((snapshot, path.clone()));
+        if first
+            && let (Seen::Log(log), Seen::Log(expected)) = (&core, &reference)
+            && same_shape(log, expected)
+        {
+            self.edited_trials_census(at, snapshot, &model_path, log)?;
+        }
         if !warm.unhanded {
-            let reference = Seen::of_expected(&expected.outcome);
             if core != reference {
                 return Err(Mismatch::Reference {
                     event: at,
@@ -1374,10 +1400,6 @@ impl Session {
         if was_shown && self.is_reader(snapshot, &model_path) {
             self.reach.reached(Shape::ReaderShownBeforeFinal);
         }
-        let first = self.answered.insert((snapshot, path.clone()));
-        if first && let Seen::Log(log) = &core {
-            self.edited_trials_census(at, snapshot, &model_path, log)?;
-        }
         if first {
             self.reach.path_answered();
             self.first.push(Answered {
@@ -1389,6 +1411,7 @@ impl Session {
             self.opened(request).told_solve = true;
             if first {
                 self.rested_on_census(snapshot, &model_path);
+                self.accepted_trial_census(at, snapshot, &model_path, &expected.outcome)?;
             }
             self.sibling_census(opened_at, snapshot, &model_path);
             self.told_solves.push(ToldSolve {
@@ -1408,10 +1431,15 @@ impl Session {
     }
 
     /// Compares the trials the probe at `probe` ran on snapshot `snapshot`,
-    /// whose log the core told after event `at`, with their edited
-    /// snapshots, and counts the shapes the compared reads reached
-    /// (catalogue C14). Check 1 has passed, so a later answer at the same
-    /// place is the same log and is not compared again.
+    /// whose log the core told after event `at`, and the trials nested in
+    /// them, with their edited snapshots, and counts the shapes the
+    /// compared reads reached (catalogue C14). It runs on the probe's first
+    /// answer on the snapshot, once the reference has answered the probe,
+    /// whose trials it needs, and before check 1 compares the core's answer
+    /// with the reference's: the comparison is the witness that shares no
+    /// rule with the core, so a fault both see is reported as the
+    /// comparison's. Check 1 then holds a later answer at the same place to
+    /// the same log, so it is not compared again.
     fn edited_trials_census(
         &mut self,
         at: usize,
@@ -1431,6 +1459,44 @@ impl Session {
         for shape in shapes {
             self.reach.reached(shape);
         }
+        Ok(())
+    }
+
+    /// Checks the accepted trial of the solve at `solve`, answered
+    /// `outcome` on snapshot `snapshot` after event `at`, on a core the
+    /// session's factory builds as check 2's is built, on the session
+    /// core's selection of the results not claimed deterministic, in the
+    /// session's world (`accepted_trial`), and counts the check where it
+    /// applied, or the solve it left out where its run is filed nowhere.
+    fn accepted_trial_census(
+        &mut self,
+        at: usize,
+        snapshot: usize,
+        solve: &ModelPath,
+        outcome: &Expect,
+    ) -> Result<(), Mismatch> {
+        let Some(reference) = self.references[snapshot].as_ref() else {
+            unreachable!("check 1 answered the solve with the snapshot's reference")
+        };
+        let model = &self.models[snapshot];
+        let (core, make_core, world) = (&self.core, self.make_core, &self.world);
+        let handed = || {
+            let selected = core.selected_store(|result| !result.deterministic());
+            make_core(selected, world, &toy::Faults::default())
+        };
+        let shape = match accepted_trial::check(model, reference, solve, outcome, handed) {
+            Checked::NotApplicable => return Ok(()),
+            Checked::LeftOut => Shape::AcceptedTrialLeftOutFiledNowhere,
+            Checked::Passed => Shape::AcceptedTrialChecked,
+            Checked::Failed(unaccepted) => {
+                return Err(Mismatch::AcceptedTrial {
+                    event: at,
+                    snapshot,
+                    unaccepted,
+                });
+            }
+        };
+        self.reach.reached(shape);
         Ok(())
     }
 
