@@ -5,9 +5,6 @@
 //! Container<A>`). Every such site lowers its written type arguments through
 //! the two functions here, so all of them resolve a written argument the same
 //! way.
-//!
-//! The module imports nothing from `crate::entity`: `entity.rs` and
-//! `compile_builder/auto_type_param_phase.rs` import downward from it.
 
 use reify_core::{Diagnostic, DiagnosticLabel, Severity, SourceSpan, Type};
 
