@@ -56,7 +56,11 @@ re-run, then only to a task that waits on that section), `take_in` and
 section), `trim`, `prune`, `end`, `drop_unawaited_work` and `drop_loose_work`
 (since #11524, in place of `drop_work_not_awaited`; which nodes they withdraw
 is decided by `Waits::is_demanded`, in `waits.rs` and `waits/demanded.rs`) as
-far as they let a holder go, `take_events`, `into_store`, `selected_store`;
+far as they let a holder go, and, since Leo's ruling of 2026-12-20 on
+esc-11524-8, `hand_in` (F), `settled` (S) and `state_fingerprint`'s
+description of `loose` (C), which only add a node key to `loose`, take one out
+or read it, and let no holder go; `take_events`, `into_store`,
+`selected_store`;
 that `resources` is the last field of `Executor`, so every other holder is
 dropped before the resources are stopped'''
 

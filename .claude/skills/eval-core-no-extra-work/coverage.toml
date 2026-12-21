@@ -19,11 +19,18 @@ what = '''
 made, then a standing run), `join_or_miss`, `miss`, `start` (where bodies are
 counted), `found`, `step_check`, `reply_to_body`, `release_joined`,
 `remove_reader`, the `Ask::Read` arm of `advance`; `needed`, `sync_roots`,
-`note_started`, `drop_unawaited_work` and `drop_loose_work` (since #11524, in
-place of `awaited_work`, `drop_unwanted_work` and `drop_work_not_awaited`: each
-node of `loose`, what a change to the wait relation handed back as loosened and
-what came into progress undemanded, withdrawn and abandoned while in progress
-and not `Waits::is_demanded`, at the events where the whole pass ran; since
+`hand_in`, `note_started`, `settled`, `drop_unawaited_work` and
+`drop_loose_work` (since #11524, in place of `awaited_work`,
+`drop_unwanted_work` and `drop_work_not_awaited`: each node of `loose`, what a
+change to the wait relation handed back as loosened and what came into progress
+undemanded, withdrawn and abandoned while in progress and not
+`Waits::is_demanded`, at the events where the whole pass ran; since Leo's
+ruling of 2026-12-20 on esc-11524-8, F: every node goes into `loose` through
+`hand_in`, which takes it only while it is in progress and no demanded path
+waits on it, and `note_started` hands a node in at every way into progress,
+`start` and `defer` included; S: a node answered (`pass_on`, `walk_ended`) or
+failed outside the inputs (`end_outside`) leaves `loose` by `settled`; each
+node a drop takes out of `loose` is a bookkeeping step, a leftover too; since
 #11524's review, with debug assertions on, `check_loose` panics where a node in
 progress that no demanded path waits on is not in `loose` as `drop_loose_work`
 starts, and `check_wanted_marks` where the nodes `Mark::Wanted` is on are not

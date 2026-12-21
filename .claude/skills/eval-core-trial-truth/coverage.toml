@@ -88,7 +88,10 @@ declaration, in that order), `await_opener`, `defer`, `pass_on`, `declare`,
 `dependence_so_far`, `await_reading`, `resume_reader`, the `ViewRead` arm of
 `advance` and its closing of dropped views, `break_rings` as far as it gives a
 ring's nodes a level, `follow` and `step_check` as far as a lookup under a view
-defers or misses and a stored opener is found again'''
+defers or misses and a stored opener is found again; since #11524 `ensure`,
+`await_opener`, `defer`, `pass_on` and `break_rings` also hand nodes to `loose`
+(`hand_in`, `note_started`) and take an answered one out (`settled`), which
+decides only which work a drop withdraws and gives no answer a level'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'

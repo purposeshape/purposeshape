@@ -240,8 +240,13 @@ would on opening its first view there, `serve::view_read::opens`: `defer` or
 `join_or_miss`, `open_check` (with the core's kinds), `next_record`, `found`
 (with the key the result was found at, since #11996), `miss` (its run stands
 where its lookup missed, `start`), `finish`, `withdraw` (with
-`recipe_so_far`; since #11524 what ending its waits loosened joins
-`loose`), `remove_reader` and `release_joined`, which release a
+`recipe_so_far`; since #11524 what ending its waits loosened is handed to
+`loose`, by `hand_in` since Leo's ruling of 2026-12-20 on esc-11524-8 (F),
+which takes a node in only while it is in progress and no demanded path waits
+on it; `start` and `defer` hand their node in too, by `note_started`, and a
+node answered or failed outside the inputs leaves `loose`, by `settled` (S):
+`loose` decides which work is withdrawn, never what is kept, filed or found),
+`remove_reader` and `release_joined`, which release a
 run's joiners however it ends, the `Ask::Read` arm of `advance`, which releases
 them at the run's request, and drops the run there when nothing else waits on
 it (`drop_work_if_unwanted`), the kinds `work` gives `recorder::answered`,
