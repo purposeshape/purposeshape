@@ -480,12 +480,12 @@ fn emit_tbb_pin(link_arg: &str) -> bool {
 /// Read the SONAME suffix encoded into the canonical symlink for `lib_name`
 /// at `lib_dir`. Used by `reify-kernel-occt/build.rs` to pin OCCT linkage to
 /// the exact filename that exists at the resolved `lib_dir` (e.g.
-/// `:libTKernel.so.7.8`) — defending against conda-forge's
-/// `/opt/reify-deps/lib` (which ships OCCT 7.9 as a transitive dep of gmsh)
-/// shadowing system OCCT 7.8.
+/// `:libTKernel.so.7.9.3` in the conda `/opt/reify-deps/lib` the occt row
+/// leads with), so no other `-L` dir of the link can supply OCCT.
 ///
-/// Returns the trailing version segment (everything after `lib<name>.so.`),
-/// e.g. `"7.8"` on a system where `libTKernel.so → libTKernel.so.7.8`. Returns
+/// Returns the trailing version segment (everything after `lib<name>.so.`):
+/// `"7.9.3"` in the conda one-hop layout `libTKernel.so → libTKernel.so.7.9.3`,
+/// `"7.8"` in a Debian two-hop layout `libTKernel.so → libTKernel.so.7.8`. Returns
 /// `None` if the symlink is missing, unreadable, or has no version suffix —
 /// callers fall back to a hard-coded default.
 pub fn read_soname_version(lib_dir: &Path, lib_name: &str) -> Option<String> {

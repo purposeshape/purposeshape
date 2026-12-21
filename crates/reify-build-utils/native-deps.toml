@@ -12,10 +12,13 @@
 # include_env, lib_env and cfg are identifiers; neither sentinel is empty (an
 # empty one would let any existing candidate dir resolve).
 #
-# occt lists system paths and never /opt/reify-deps: that conda prefix ships
-#   OCCT 7.9 (a transitive dep of gmsh) while reify links system OCCT 7.8.
-# gmsh and openvdb lead with /opt/reify-deps, where their conda-forge installs
-#   live (apt's copies are stale).
+# occt, gmsh and openvdb all lead with /opt/reify-deps, where their conda-forge
+#   installs live (apt's gmsh/openvdb are stale).
+# occt: since #8269 reify links the conda OCCT that gmsh depends on, so the
+#   process maps one OCCT; its version is pinned in environment.yml and
+#   environment.linux-64.lock. The system and snap entries after it are
+#   fallbacks, which scripts/check-manifold-deps.sh rejects unless they carry
+#   its accepted SONAME.
 # openvdb's lib order is not gmsh's: /usr/local/lib comes ahead of
 #   /usr/lib/x86_64-linux-gnu.
 #
@@ -28,11 +31,13 @@ include_env = "OCCT_INCLUDE_DIR"
 lib_env = "OCCT_LIB_DIR"
 cfg = "has_occt"
 include_candidates = [
+    "/opt/reify-deps/include/opencascade",
     "/usr/include/opencascade",
     "/usr/local/include/opencascade",
     "/snap/freecad/current/usr/include/opencascade",
 ]
 lib_candidates = [
+    "/opt/reify-deps/lib",
     "/usr/lib/x86_64-linux-gnu",
     "/usr/lib",
     "/usr/local/lib",

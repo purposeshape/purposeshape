@@ -89,7 +89,7 @@ pub fn boolean_pass_count() -> u64 {
 }
 
 /// The OCCT SONAME version this build links (`libTKernel.so.<version>`, e.g.
-/// `"7.8"`), as build.rs pinned it.
+/// `"7.9.3"`), as build.rs pinned it.
 pub fn occt_soname() -> &'static str {
     env!("REIFY_OCCT_SONAME")
 }

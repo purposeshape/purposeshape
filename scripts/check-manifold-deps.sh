@@ -36,12 +36,13 @@
 #      fail-closed through NATIVE_DEP_ARMS: an unreadable table, a row with no
 #      arm, or an arm with no row reds the guard before arm 1 runs.
 #
-#      occt (task #6343). Presence, plus a version pin: reify pins OCCT
-#      nowhere else in-tree, so a distro upgrade that moves the version
-#      relinks the kernel with nothing louder than a `cargo:warning`. The XDE toolkits build.rs links for
-#      the STEP assembly reader (the row's xde_toolkits) are fatal when absent
-#      and recorded when present; gmsh loads its own 7.9 copies of them beside
-#      these in-process (hazard: docs/prds/v0_6/step-assembly-import.md §3.1).
+#      occt (tasks #6343, #8269). Presence, plus a version pin: no Cargo.toml
+#      pins OCCT, so an env refresh or a fallback candidate that moves the
+#      version relinks the kernel with nothing louder than a `cargo:warning`.
+#      The row leads with /opt/reify-deps since #8269: reify links the conda
+#      OCCT that gmsh loads, so these are the process's only OCCT toolkits.
+#      The XDE toolkits build.rs links for the STEP assembly reader (the
+#      row's xde_toolkits) are fatal when absent and recorded when present.
 #
 #      gmsh (task #6493). Presence again, one dep over. PRESENCE is fatal; the
 #      resolved SONAME is RECORDED but deliberately NOT pinned to an accepted
@@ -281,23 +282,23 @@ esac
 # either shape: widening it with a conda-shaped `7.9.3` yields `7.9`, which is
 # what a resolved `7.9.3` projects to as well.
 #
-# WHY THIS IS A HARD PIN, not a warning: reify pins OCCT nowhere else in-tree
-# (there is no version constraint in any Cargo.toml, and nothing else in the
-# verify plan looks at OCCT at all), so a plain distro `apt upgrade` silently
-# relinks the kernel against a new OCCT. That is the exact event build.rs's
-# read_soname_version fallback anticipates, and a suite that passes against
-# the new OCCT says nothing about which version it ran on.
+# WHY THIS IS A HARD PIN, not a warning: no Cargo.toml pins OCCT, so a
+# re-solved deps env, or a host where the row's deps-tree candidate is absent
+# and a system/snap fallback resolves instead, silently relinks the kernel
+# against another OCCT. That is the exact event build.rs's read_soname_version
+# fallback anticipates, and a suite that passes against the new OCCT says
+# nothing about which version it ran on.
 #
-# ON A LEGITIMATE BUMP: widening this array is the sanctioned response — but
+# ON A LEGITIMATE BUMP: moving this array is the sanctioned response — but
 # only AFTER re-validating the OCCT-sensitive pins against the new version
 # (task 6184's STEP plane-angle unit pin, and the reify-kernel-occt geometry
 # suites). An array rather than a scalar so an operator can accept two
-# versions during a migration; either way, widening it is a one-line diff a
-# reviewer sees. scripts/setup-dev.sh's OCCT block provisions from the same
-# expectation (at major.minor — its dpkg parse is `grep -oP '\d+\.\d+'`), and
-# tests/infra/test_occt_deps_preflight.sh asserts that value still projects
-# into this set — bump the two together.
-OCCT_ACCEPTED_SONAMES=(7.8)
+# versions during a migration; either way, moving it is a one-line diff a
+# reviewer sees. The same OCCT is named by environment.yml's `occt=`, the
+# environment.linux-64.lock package scripts/setup-dev.sh installs, and
+# scripts/occt_closure.py's PROCESS_OCCT; tests/infra/test_occt_deps_preflight.sh
+# holds all four to one version (this set at major.minor) — bump them together.
+OCCT_ACCEPTED_SONAMES=(7.9)
 
 # occt_majmin <version> — the MAJOR.MINOR projection acceptance compares on.
 # BOTH the resolved SONAME and every OCCT_ACCEPTED_SONAMES entry go through it,
@@ -308,11 +309,10 @@ occt_majmin() {
 }
 
 occt_install_hint() {
-    err "Install the OCCT ${OCCT_ACCEPTED_SONAMES[0]} dev packages — scripts/setup-dev.sh's OCCT block does exactly this:"
-    err "    sudo add-apt-repository -y ppa:freecad-maintainers/occt-releases"
-    err "    sudo apt-get install -y libocct-foundation-dev libocct-modeling-algorithms-dev \\"
-    err "                            libocct-modeling-data-dev libocct-data-exchange-dev"
-    err "Or point $OCCT_INCLUDE_ENV / $OCCT_LIB_ENV at an existing install."
+    err "Provision the conda-forge reify-deps env — scripts/setup-dev.sh creates /opt/reify-deps"
+    err "from environment.linux-64.lock, which carries OCCT ${OCCT_ACCEPTED_SONAMES[0]} (the OCCT gmsh loads too):"
+    err "    ./scripts/setup-dev.sh"
+    err "Or point $OCCT_INCLUDE_ENV / $OCCT_LIB_ENV at an existing OCCT ${OCCT_ACCEPTED_SONAMES[0]} install."
 }
 
 occt_hint() {
@@ -551,8 +551,8 @@ dep_presence_arm() {
 # NOT SHARED WITH OCCT, deliberately: occt_hint/occt_install_hint stay on
 # their own. OCCT is reached from three failure paths (both halves
 # unresolved, undeterminable SONAME, SONAME drift) with genuinely different
-# prose per path, and it is apt-provisioned rather than conda-forge — it
-# shares no sentence with these two.
+# prose per path, and its hint names the accepted SONAME rather than a
+# conda/apt version pair.
 #
 # The surfaces clause is taken as TRAILING VARARGS, one per output line, so each
 # dep keeps its own hand-wrapping instead of rendering as a single over-long
@@ -564,7 +564,7 @@ dep_hint() {
     local cfg="${!cfg_ref}" line
 
     err "Provision the conda-forge reify-deps env — scripts/setup-dev.sh's"
-    err "'conda-forge env: gmsh + openvdb' block does exactly this, installing"
+    err "'conda-forge env: gmsh + openvdb + occt' block does exactly this, installing"
     err "$row $conda_ver into /opt/reify-deps (apt's $row is stale at $apt_ver):"
     err "    ./scripts/setup-dev.sh"
     err "Or point ${!inc_env_ref} / ${!lib_env_ref} at an existing install."
@@ -655,9 +655,10 @@ occt_arm() {
         occt_install_hint
         err "If it WAS intended: re-validate the OCCT-sensitive pins against $soname_ver"
         err " (the STEP plane-angle unit pin, the reify-kernel-occt geometry suites), then"
-        err " widen OCCT_ACCEPTED_SONAMES in scripts/check-manifold-deps.sh and bump"
-        err " scripts/setup-dev.sh's OCCT block to match — tests/infra/"
-        err " test_occt_deps_preflight.sh asserts the two agree."
+        err " move OCCT_ACCEPTED_SONAMES in scripts/check-manifold-deps.sh together with"
+        err " environment.yml's occt=, environment.linux-64.lock and PROCESS_OCCT in"
+        err " scripts/occt_closure.py — tests/infra/test_occt_deps_preflight.sh asserts"
+        err " the four agree."
         exit 1
     fi
 
@@ -683,7 +684,6 @@ occt_arm() {
         err "WHY THIS IS FATAL: crates/reify-kernel-occt/build.rs links it verbatim, so its absence is a"
         err " cryptic link failure of every OCCT-touching crate deep in the build; it carries the XDE"
         err " document framework the STEP assembly reader uses."
-        err "TKXCAF ships in libocct-data-exchange-<ver>, TKLCAF in libocct-ocaf-<ver>."
         occt_install_hint
         exit 1
     fi
