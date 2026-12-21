@@ -1991,6 +1991,10 @@ fn lanczos_provenance_below_the_first_mode_on_non_identity_b() {
 /// - **(ii)** same σ, n_modes = 2 → {λ_neg, λ_pos}; the first mode is present →
 ///   `false`. The window already reaches across zero, so the reflected bound
 ///   would sit ON λ_pos; this arm pins that Lanczos does not over-report there.
+///   It pins the OUTCOME only: with the far-side shortcut removed, the Cholesky
+///   of `K − λ_pos·B` is singular to rounding and was measured to succeed on this
+///   fixture, so this arm alone does not distinguish the shortcut from a lucky
+///   factorization.
 /// - **(iii)** σ = 0.5·λ_pos, n_modes = 1 → {λ_pos}; λ_neg is absent but has
 ///   LARGER |λ| → `false`. This pins a reflected-bound check rather than an "any
 ///   far-side eigenvalue is absent" rule.

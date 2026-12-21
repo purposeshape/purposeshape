@@ -28,7 +28,8 @@
 //! deterministic, so the probe-then-refactor shape would return bit-identical
 //! numbers. The driver's fault probe counts factorizations instead, so
 //! factor-once is pinned by count, for both Lanczos operators (`B = cI` and
-//! `B ≠ cI`), at σ = 0 and on the shifted pencil.
+//! `B ≠ cI`), at σ = 0 and on the shifted pencil (where the C5 reflected-bound
+//! factorization of `K − tB` is the one deliberate second matrix, #7508).
 //!
 //! # Fixture
 //!
@@ -304,13 +305,15 @@ fn try_level_distinguishes_a_non_spd_k_from_a_singular_shift() {
 // probe counts each factorization and can inject a resource failure into it.
 // ---------------------------------------------------------------------------
 
-/// Each solve factors its SPD matrix (`K` at σ = 0, `K − σB` below λ₁) once,
-/// through the crate's Cholesky driver: one symbolic analysis and one numeric
-/// factorization, both seen by the installed probe.
+/// Each solve factors each SPD matrix it needs once, through the crate's
+/// Cholesky driver: `K` at σ = 0; below λ₁, `K − σB` and then `K − tB` at the
+/// reflected bound `t = −λ₁`, the C5 far-side evidence (PRD §6 C5 amendment,
+/// #7508). One symbolic analysis and one numeric factorization per matrix, all
+/// seen by the installed probe.
 #[test]
 fn each_spd_factorisation_runs_once_through_the_crate_cholesky_driver() {
     for (label, (k, b)) in one_pencil_per_operator() {
-        for sigma in [0.0, sigma_below_the_first_mode()] {
+        for (sigma, factorizations) in [(0.0, 1), (sigma_below_the_first_mode(), 2)] {
             let probe = FaultProbe::new();
             let _guard = probe.install();
 
@@ -322,15 +325,16 @@ fn each_spd_factorisation_runs_once_through_the_crate_cholesky_driver() {
             );
             assert_eq!(
                 probe.symbolic_calls(),
-                1,
-                "{label}, σ = {sigma}: the SPD factorization must run exactly one symbolic \
-                 analysis through the crate's Cholesky driver",
+                factorizations,
+                "{label}, σ = {sigma}: each of the {factorizations} SPD factorization(s) \
+                 must run exactly one symbolic analysis through the crate's Cholesky driver",
             );
             assert_eq!(
                 probe.numeric_calls(),
-                1,
-                "{label}, σ = {sigma}: the SPD factorization must run exactly one numeric \
-                 factorization through the crate's Cholesky driver",
+                factorizations,
+                "{label}, σ = {sigma}: each of the {factorizations} SPD factorization(s) \
+                 must run exactly one numeric factorization through the crate's Cholesky \
+                 driver",
             );
         }
     }

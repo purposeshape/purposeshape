@@ -517,7 +517,9 @@ fn solve_with_operator<O: PencilOperator>(
     // collapsed into an unconditional LU: by Sylvester's law of inertia its
     // SUCCESS proves `K − σB` is positive definite, which is exactly the
     // statement that no eigenvalue of the pencil lies between zero and σ.  That
-    // one bit is the C5 discriminator `with_provenance` reads off this dispatch.
+    // bit is NECESSARY for C5's `false`, not sufficient: under C3's |λ| order
+    // the first mode can lie on the far side of zero from σ, which
+    // `far_side_of_zero_is_covered` checks below (PRD §6 C5 amendment, #7508).
     //
     // PRD §5.3 PART A — the one singular-shift case faer reports directly —
     // lives in `lu_of_indefinite_shifted_pencil`.
@@ -548,7 +550,59 @@ fn solve_with_operator<O: PencilOperator>(
         return Err(ShiftInvertFailure::ShiftAtEigenvalue { sigma });
     }
 
-    Ok(with_provenance(result, sigma, cholesky_succeeded))
+    // C5: Cholesky at σ rules out the interval between zero and σ; the
+    // far-side check completes it.  `&&` keeps the LU arm free of the extra
+    // factorization — that arm already reports `true`.
+    let nothing_skipped =
+        cholesky_succeeded && far_side_of_zero_is_covered(k, b, sigma, &result.eigenvalues);
+    Ok(with_provenance(result, sigma, nothing_skipped))
+}
+
+/// Whether no eigenvalue on the far side of zero from σ has smaller `|λ|` than
+/// every returned one — the half of C5's `false` that a Cholesky of `K − σB`
+/// cannot see.  `eigenvalues` is the returned set in C3's `|λ|` order.
+///
+/// If the returned min-`|λ|` eigenvalue is zero or itself on the far side, C2
+/// (nearest σ) already returned everything nearer zero than it.  Otherwise
+/// factor `K − tB` at the reflected bound `t = −sign(σ)·min|λ|`: for a definite
+/// pencil, `K − σB` SPD and `K − tB` SPD ⇔ no eigenvalue lies between t and σ,
+/// with no need for K SPD.  Full argument: PRD §6 C5 amendment (#7508).
+///
+/// # Panics
+///
+/// On a non-numeric (resource/index) factorization failure, like the `K − σB`
+/// factorization in [`solve_with_operator`].
+fn far_side_of_zero_is_covered(
+    k: &SparseRowMat<usize, f64>,
+    b: &SparseRowMat<usize, f64>,
+    sigma: f64,
+    eigenvalues: &[f64],
+) -> bool {
+    // No returned mode is no evidence: stay conservative.  (The C6 guard
+    // already refuses an empty σ≠0 spectrum before this point.)
+    let Some(&first) = eigenvalues.first() else {
+        return false;
+    };
+    // Load-bearing, not an optimization: without it t would be the returned
+    // eigenvalue itself, where `K − tB` is singular to rounding and Cholesky
+    // success is decided by noise rather than established.
+    if first == 0.0 || first.signum() != sigma.signum() {
+        return true;
+    }
+    let t = -sigma.signum() * first.abs();
+    let reflected = shifted_pencil(k, b, t);
+    match SplitCholesky::try_new_col_major(reflected.as_ref()) {
+        Ok(_) => true,
+        // An eigenvalue lies between t and σ, on the far side of zero, with
+        // smaller |λ| than every returned one.
+        Err(SparseLltError::Numeric(_)) => false,
+        Err(e @ SparseLltError::Generic(_)) => panic!(
+            "eigensolve: sparse Cholesky of K − tB at the reflected bound t = {t} \
+             failed for a non-numeric reason ({e:?}) — this is a resource/index \
+             failure (allocation or index overflow), NOT a property of the pencil; \
+             do not report it as a skipped mode"
+        ),
+    }
 }
 
 /// A Cholesky of `K` itself: a NUMERIC failure is the documented
@@ -745,7 +799,8 @@ fn routes_to_dense_fallback(n: usize, n_modes: usize) -> bool {
 }
 
 /// Replace the generic core's conservative C5 answer with the one this module's
-/// dispatch can ESTABLISH from which factorization succeeded.
+/// dispatch can ESTABLISH from which factorizations succeeded (Cholesky of
+/// `K − σB`, plus [`far_side_of_zero_is_covered`] on that arm).
 ///
 /// Rebuilt immutably rather than mutated after the fact: the core's result is a
 /// value, and a caller reading the intermediate would see a field this module
@@ -758,12 +813,12 @@ fn routes_to_dense_fallback(n: usize, n_modes: usize) -> bool {
 fn with_provenance(
     result: EigenSolverResult,
     sigma: f64,
-    cholesky_succeeded: bool,
+    nothing_skipped_established: bool,
 ) -> EigenSolverResult {
     EigenSolverResult {
         shift_skipped_modes: shift_provenance_from_factorization(
             sigma,
-            cholesky_succeeded,
+            nothing_skipped_established,
         ),
         ..result
     }

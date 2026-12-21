@@ -387,8 +387,11 @@ pub fn conservative_shift_provenance(sigma: f64) -> bool {
 /// `cholesky_succeeded` is about the matrix the dispatch actually factored —
 /// `K − σB`, which at σ=0 is `K` itself.
 #[inline]
-pub(super) fn shift_provenance_from_factorization(sigma: f64, cholesky_succeeded: bool) -> bool {
-    // σ=0: established `false` with no evidence needed — the open interval
-    // strictly between 0 and 0 is empty.
-    sigma != 0.0 && !cholesky_succeeded
+pub(super) fn shift_provenance_from_factorization(
+    sigma: f64,
+    nothing_skipped_established: bool,
+) -> bool {
+    // σ=0: established `false` with no evidence needed — C2 then selects by
+    // |λ| itself, so nothing nearer zero can be absent.
+    sigma != 0.0 && !nothing_skipped_established
 }
