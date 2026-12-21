@@ -579,10 +579,27 @@ mod tests {
     /// parts are listed, so each seed's candidates are split over three
     /// arms and each arm stays well inside its nextest ceiling on a loaded
     /// verify host (docs/prds/offline-deep-test-lane.md, DA6: add arms here
-    /// rather than raise the ceiling).
+    /// rather than raise the ceiling). The listed arms must be 0 up to their
+    /// count, each once: a repeated arm in place of a skipped one keeps the
+    /// count, and would leave the skipped arm's candidates unjudged with
+    /// every arm green, so the build stops on it instead.
     macro_rules! gate_shards {
         ($($shard:literal => $test:ident),+ $(,)?) => {
             const SHARDS: u64 = [$($shard),+].len() as u64;
+            const _: () = {
+                let listed: [u64; SHARDS as usize] = [$($shard),+];
+                let mut seen = [false; SHARDS as usize];
+                let mut at = 0;
+                while at < listed.len() {
+                    let shard = listed[at] as usize;
+                    assert!(
+                        shard < listed.len() && !seen[shard],
+                        "gate_shards! lists each arm from 0 up to its count once"
+                    );
+                    seen[shard] = true;
+                    at += 1;
+                }
+            };
             $(
                 #[test]
                 fn $test() {
