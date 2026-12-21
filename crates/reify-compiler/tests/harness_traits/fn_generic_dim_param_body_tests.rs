@@ -226,3 +226,64 @@ fn dim_param_dimension_preserving_arithmetic_stays_scalar_q() {
         );
     }
 }
+
+// ── Defect B: `^` on a `Scalar<Q>` base ───────────────────────────────────────
+
+/// `x ^ n` over `x : Scalar<Q>` needs Qⁿ, a compound dimension, for every
+/// exponent but the integer literals 0 and 1: `x ^ 2` is `x * x` spelled
+/// differently, so it is rejected the same way.
+#[test]
+fn dim_param_power_other_than_zero_or_one_is_rejected() {
+    const ONE: &str = "fn f<Q: Dimension>(x: Scalar<Q>) -> Scalar<Q>";
+    const WITH_K: &str = "fn f<Q: Dimension>(x: Scalar<Q>, k: Int) -> Scalar<Q>";
+    for (label, source) in [
+        ("square", format!("{ONE} {{ x ^ 2 }}")),
+        ("cube", format!("{ONE} {{ x ^ 3 }}")),
+        ("reciprocal", format!("{ONE} {{ x ^ -1 }}")),
+        ("real exponent", format!("{ONE} {{ x ^ 0.5 }}")),
+        ("non-literal exponent", format!("{WITH_K} {{ x ^ k }}")),
+        (
+            "square with a call site",
+            "fn sq<Q: Dimension>(x: Scalar<Q>) -> Scalar<Q> { x ^ 2 } \
+             structure S { let a = sq(2mm) }"
+                .to_string(),
+        ),
+    ] {
+        let check = faithful(&source);
+        assert!(
+            !errors_with_code(&check, DiagnosticCode::DimParamCompound).is_empty(),
+            "{label}: `{source}` must raise a DimParamCompound error; errors: {:?}",
+            check.errors()
+        );
+    }
+}
+
+/// `x ^ 1` is `x` (keeps Q) and `x ^ 0` is dimensionless at every binding of
+/// Q (Real): both compile clean. Non-vacuity guard for the rejection above.
+#[test]
+fn dim_param_power_one_is_scalar_q_and_power_zero_is_real() {
+    for (body, signature, expected) in [
+        (
+            "x ^ 1",
+            "fn f<Q: Dimension>(x: Scalar<Q>) -> Scalar<Q>",
+            Type::ScalarParam("Q".to_string()),
+        ),
+        (
+            "x ^ 0",
+            "fn f<Q: Dimension>(x: Scalar<Q>) -> Real",
+            Type::dimensionless_scalar(),
+        ),
+    ] {
+        let check = faithful(&format!("{signature} {{ {body} }}"));
+        let errors = check.errors();
+        assert!(
+            errors.is_empty(),
+            "`{body}` must compile with no Error diagnostics, got: {errors:?}"
+        );
+        assert_eq!(
+            body_type(check.entry(), "f"),
+            expected,
+            "`{body}` has the wrong body type"
+        );
+    }
+}
