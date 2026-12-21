@@ -503,9 +503,6 @@ crates/reify-compiler/tests/harness_units_materials/materials_fea_tests.rs :: st
 crates/reify-compiler/tests/harness_units_materials/materials_fea_tests.rs :: trait_requirements.rs:152
 crates/reify-compiler/tests/harness_units_materials/materials_fea_tests.rs :: type_resolution.rs:658
 crates/reify-compiler/tests/harness_units_materials/money_arithmetic_tests.rs :: expr.rs:264
-crates/reify-constraints/src/cpsat.rs :: constraint.rs:349
-crates/reify-constraints/src/cpsat.rs :: constraint.rs:564
-crates/reify-constraints/src/cpsat.rs :: ranked.rs:83
 crates/reify-constraints/src/dual_jacobian.rs :: reify-ir/src/expr.rs:209
 crates/reify-constraints/tests/objective_seed_parking_triage.rs :: crates/reify-constraints/src/solver.rs:1585
 crates/reify-constraints/tests/objective_seed_parking_triage.rs :: crates/reify-constraints/src/solver.rs:239
