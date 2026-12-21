@@ -293,7 +293,13 @@ impl fmt::Display for SolveFailure {
 }
 
 /// Renders a list of cell ids as `[a, b]`.
-struct CellIdList<'a>(&'a [ValueCellId]);
+///
+/// The one home of the list rendering in mixed-solve messages: both
+/// [`MixedNoProgress`] reasons render their `enumerated` list through it, and
+/// so do the mixed solve's aggregate `Infeasible` diagnostics, so the messages
+/// of one walk name its autos alike.
+#[derive(Debug, Clone, Copy)]
+pub struct CellIdList<'a>(pub &'a [ValueCellId]);
 
 impl fmt::Display for CellIdList<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

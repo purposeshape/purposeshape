@@ -93,8 +93,8 @@ pub use constraint::{
 };
 pub use resolution_profile::{IterationBudget, ResolutionProfile, StalenessPolicy};
 pub use solve_failure::{
-    AbstentionPoint, MixedLeafUndecided, MixedNoProgress, NoProgressReason, ObjectiveAbstention,
-    SolveFailure, SolveSpaceNoProgress,
+    AbstentionPoint, CellIdList, MixedLeafUndecided, MixedNoProgress, NoProgressReason,
+    ObjectiveAbstention, SolveFailure, SolveSpaceNoProgress,
 };
 pub use solve_termination::{
     BudgetExhaustion, InfeasibilityCertificate, NonFiniteEntry, NonFiniteEvaluation,

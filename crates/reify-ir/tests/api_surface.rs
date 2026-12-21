@@ -273,13 +273,14 @@ use reify_ir::ranked::{
 
 // ── solve_failure (flat form) ────────────────────────────────────────────────
 use reify_ir::{
-    AbstentionPoint, MixedLeafUndecided, MixedNoProgress, NoProgressReason, ObjectiveAbstention,
-    SolveFailure, SolveSpaceNoProgress,
+    AbstentionPoint, CellIdList, MixedLeafUndecided, MixedNoProgress, NoProgressReason,
+    ObjectiveAbstention, SolveFailure, SolveSpaceNoProgress,
 };
 
 // ── solve_failure (module-path form) ─────────────────────────────────────────
 use reify_ir::solve_failure::{
     AbstentionPoint as AbstentionPointMod,
+    CellIdList as CellIdListMod,
     MixedLeafUndecided as MixedLeafUndecidedMod,
     MixedNoProgress as MixedNoProgressMod,
     NoProgressReason as NoProgressReasonMod,
@@ -800,10 +801,13 @@ fn ranked_types_in_scope() {
 }
 
 /// The typed solve-failure cause (task 9298, ruling K3-D4) is CONTRACT: the
-/// engine and both undef-cause renderers in other crates match on it.
+/// engine and both undef-cause renderers in other crates match on it, and
+/// reify-constraints' mixed solve renders its aggregate messages' auto list
+/// through `CellIdList`.
 #[test]
 fn solve_failure_types_in_scope() {
     let _: fn() -> Option<AbstentionPoint> = || None;
+    let _: fn() -> Option<CellIdList<'static>> = || None;
     let _: fn() -> Option<MixedLeafUndecided> = || None;
     let _: fn() -> Option<MixedNoProgress> = || None;
     let _: fn() -> Option<NoProgressReason> = || None;
@@ -811,6 +815,7 @@ fn solve_failure_types_in_scope() {
     let _: fn() -> Option<SolveFailure> = || None;
     let _: fn() -> Option<SolveSpaceNoProgress> = || None;
     let _: fn() -> Option<AbstentionPointMod> = || None;
+    let _: fn() -> Option<CellIdListMod<'static>> = || None;
     let _: fn() -> Option<MixedLeafUndecidedMod> = || None;
     let _: fn() -> Option<MixedNoProgressMod> = || None;
     let _: fn() -> Option<NoProgressReasonMod> = || None;

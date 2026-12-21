@@ -9,9 +9,9 @@ use crate::dependent_reads::{dependent_cell_auto_reads, reach_of, value_ref_ids_
 use crate::{CpSatSolver, DimensionalSolver};
 use reify_core::{ConstraintNodeId, Diagnostic, DiagnosticCode, Severity, ValueCellId};
 use reify_ir::{
-    AutoParam, BestFoundReason, CompiledExpr, Completeness, ComputeDispatch, ConstraintSolver,
-    MixedLeafUndecided, MixedNoProgress, NoProgressReason, OptimalityStatus, RankedCandidate,
-    RankedSolveResult, ResolutionProblem, SolveResult, Value,
+    AutoParam, BestFoundReason, CellIdList, CompiledExpr, Completeness, ComputeDispatch,
+    ConstraintSolver, MixedLeafUndecided, MixedNoProgress, NoProgressReason, OptimalityStatus,
+    RankedCandidate, RankedSolveResult, ResolutionProblem, SolveResult, Value,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -460,7 +460,7 @@ fn verdict(
             }),
         };
     }
-    let enumerated = listed(&enumerated);
+    let enumerated = CellIdList(&enumerated);
     let leaves = walk.leaves_tried;
     let aggregate = match (shared_failure_code(&walk.failure_codes), walk.first_failure) {
         (Some(code), Some(first)) => Diagnostic::error(format!(
@@ -490,13 +490,6 @@ fn enumerated_autos(problem: &ResolutionProblem, split: &MixedSplit) -> Vec<Valu
         .collect()
 }
 
-/// Cell ids as `[a, b]`, for the aggregate `Infeasible` message; the same
-/// rendering `MixedNoProgress`'s `Display` gives its `enumerated` list.
-fn listed(ids: &[ValueCellId]) -> String {
-    let ids: Vec<String> = ids.iter().map(ValueCellId::to_string).collect();
-    format!("[{}]", ids.join(", "))
-}
-
 /// The code every failing leaf's errors shared, if there is one.
 fn shared_failure_code(codes: &[Option<DiagnosticCode>]) -> Option<DiagnosticCode> {
     match codes.split_first() {
@@ -518,9 +511,9 @@ mod tests {
     };
     use reify_core::{ConstraintNodeId, Diagnostic, DiagnosticCode, Severity, Type, ValueCellId};
     use reify_ir::{
-        AutoParam, BestFoundReason, BinOp, CompiledExpr, ConstraintSolver, ObjectiveSense,
-        ObjectiveSet, OptimalityStatus, RankedCandidate, RankedSolveResult, ResolutionProblem,
-        SolveResult, Value,
+        AutoParam, BestFoundReason, BinOp, CellIdList, CompiledExpr, ConstraintSolver,
+        ObjectiveSense, ObjectiveSet, OptimalityStatus, RankedCandidate, RankedSolveResult,
+        ResolutionProblem, SolveResult, Value,
     };
     use reify_test_support::{
         binop, cnid, conditional_expr, eq, ge, le, literal, value_ref_typed, vcid,
@@ -918,6 +911,13 @@ mod tests {
                 assert_eq!(
                     diagnostics[0].code, leaf_code,
                     "every leaf failed with the same code, so the aggregate carries it",
+                );
+                let enumerated = CellIdList(&[vcid(ENTITY, "up")]).to_string();
+                assert!(
+                    diagnostics[0].message.contains(&enumerated),
+                    "the aggregate lists the enumerated autos as the walk's no-progress \
+                     reasons do ({enumerated}); got {:?}",
+                    diagnostics[0].message,
                 );
             }
             other => panic!("expected SolveResult::Infeasible; got {other:?}"),

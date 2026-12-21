@@ -14,8 +14,8 @@
 
 use reify_core::identity::ValueCellId;
 use reify_ir::{
-    AbstentionPoint, MixedLeafUndecided, MixedNoProgress, NoProgressReason, ObjectiveAbstention,
-    SolveFailure, SolveSpaceNoProgress,
+    AbstentionPoint, CellIdList, MixedLeafUndecided, MixedNoProgress, NoProgressReason,
+    ObjectiveAbstention, SolveFailure, SolveSpaceNoProgress,
 };
 use std::collections::HashSet;
 
@@ -180,6 +180,22 @@ fn solvespace_reasons_render_byte_for_byte() {
 }
 
 // ── NoProgressReason: mixed solve ────────────────────────────────────────────
+
+/// The list rendering both mixed no-progress reasons and mixed_solve's
+/// aggregate `Infeasible` messages share: bracketed, comma-space separated, in
+/// the given order.
+#[test]
+fn cell_id_list_renders_bracketed_and_comma_space_separated() {
+    assert_eq!(CellIdList(&[]).to_string(), "[]");
+    assert_eq!(
+        CellIdList(&[ValueCellId::new("S", "up")]).to_string(),
+        "[S.up]"
+    );
+    assert_eq!(
+        CellIdList(&[ValueCellId::new("S", "b"), ValueCellId::new("S", "a")]).to_string(),
+        "[S.b, S.a]"
+    );
+}
 
 #[test]
 fn mixed_enumeration_budget_exhausted_renders_one_enumerated_auto() {
