@@ -61,36 +61,31 @@ impl On<'_> {
         self.depended.contains(path) || self.openers.contains(path)
     }
 
-    /// Whether the declaration of `path` depended.
+    /// Whether one direct source depended: a read place or a parent when it
+    /// is on, a declaration when it depended.
+    fn source<T: Trace>(&self, trace: &T, source: &Source<'_>) -> bool {
+        match source {
+            Source::Read(place) => self.holds(place),
+            Source::Parent(parent) => self.holds(parent),
+            Source::Declaration(path) => self.declaration(trace, path),
+        }
+    }
+
+    /// Whether the declaration of `path` depended: whether one of its
+    /// `declaration_sources` did. The rule has this one body; `sources`
+    /// and `declaration_sources` below are what it reads.
     fn declaration<T: Trace>(&self, trace: &T, path: &ModelPath) -> bool {
-        match trace.declaring_run(path) {
-            Some((call, reached_before)) => self
-                .run_depended_after(trace, call)
-                .is_some_and(|reached| reached <= reached_before),
-            None => path.parent().is_some_and(|(parent, _)| self.holds(&parent)),
-        }
+        declaration_sources(trace, path)
+            .iter()
+            .any(|found| self.source(trace, found))
     }
 
-    /// How many places the run of the call at `call` had been given the
-    /// answers of once it first depended: none if its declaration did;
-    /// nothing if it never did.
-    fn run_depended_after<T: Trace>(&self, trace: &T, call: &ModelPath) -> Option<usize> {
-        if self.declaration(trace, call) {
-            return Some(0);
-        }
-        let first = trace
-            .places_reached(call)
-            .position(|place| self.holds(place))?;
-        Some(first + 1)
-    }
-
-    /// Whether `path` depends on what is on.
+    /// Whether `path` depends on what is on: whether one of its `sources`
+    /// did.
     fn depends<T: Trace>(&self, trace: &T, path: &ModelPath) -> bool {
-        self.declaration(trace, path)
-            || trace.places_reached(path).any(|place| self.holds(place))
-            || trace
-                .read_through(path)
-                .any(|declarer| self.declaration(trace, declarer))
+        sources(trace, path)
+            .iter()
+            .any(|found| self.source(trace, found))
     }
 }
 
@@ -132,7 +127,9 @@ pub fn declaration_depended<T: Trace>(
     on.declaration(trace, path)
 }
 
-/// One thing a path depends on directly, by the rule above read backward.
+/// One thing a path depends on directly. `depended` and
+/// `declaration_depended` read the rule through these, so the rule is
+/// stated once, here and in `sources` and `declaration_sources`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Source<'t> {
     /// A place the path's work reached, or one the run that declared it
@@ -148,7 +145,8 @@ pub enum Source<'t> {
 /// What the path at `path` of `trace` depends on directly: its
 /// declaration's sources, each place its work reached, and the declaration
 /// of each declarer it read a passed binding through. A path depended on a
-/// substitution, by `depended`, exactly when one of these did.
+/// substitution, by `depended`, exactly when one of these did, because
+/// `depended` asks these.
 pub fn sources<'t, T: Trace>(trace: &'t T, path: &ModelPath) -> Vec<Source<'t>> {
     let mut found = declaration_sources(trace, path);
     found.extend(trace.places_reached(path).map(Source::Read));
