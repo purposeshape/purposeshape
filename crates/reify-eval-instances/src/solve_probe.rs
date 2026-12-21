@@ -22,6 +22,13 @@
 //! too, but for its instance's cell `total`, read through its trial. It
 //! opens two trials of all its own unknowns and walks the part made of
 //! them, asked for measures and terms ([`trial_walk::Asks`]).
+//!
+//! The deciding probe ([`DecidingProbeKind`]) reads what a body reads before
+//! its first trial and decides each own unknown by its name, walking
+//! nothing, so a test can read what a decided unknown's readers answer in
+//! an instance with subs. A sub's placement written `at auto` is one such
+//! reader: on the solve crate's kinds its unknown answers "not built yet"
+//! naming leaf φ (#11860), so no corpus runner scenario sees it decided.
 
 use reify_core::PathStep;
 use reify_eval_core::{
@@ -604,14 +611,62 @@ async fn term_probed(cx: &Cx) -> Result<TermProbeAnswer, ReadFailed> {
     Ok(TermProbeAnswer { trials })
 }
 
+/// A solve that reads what a body reads before its first trial, then
+/// decides each of its own unknowns by its name ([`decision_for`]), whether
+/// or not its problem lists children, and walks nothing.
+pub(crate) struct DecidingProbeKind;
+
+impl Kind for DecidingProbeKind {
+    type Out = ProbeDecisions;
+    const ID: KindId = KindId("instances.test.deciding-probe");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<ProbeDecisions> {
+        match decided_by_name(cx).await {
+            Ok(decisions) => core_seam::value(decisions),
+            Err(failed) => core_seam::blocked_by(failed.at().clone()),
+        }
+    }
+
+    fn content(out: &ProbeDecisions) -> Option<Hash128> {
+        Some(content_of(&format!("{out:?}")))
+    }
+
+    fn declares(out: &ProbeDecisions, step: &Step) -> Option<Declaration> {
+        out.declares(step)
+    }
+
+    fn steps(out: &ProbeDecisions) -> impl Iterator<Item = Step> {
+        out.steps().collect::<Vec<_>>().into_iter()
+    }
+
+    fn size(out: &ProbeDecisions) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.0.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+}
+
+async fn decided_by_name(cx: &Cx) -> Result<ProbeDecisions, ReadFailed> {
+    let problem = before_trial::problem(cx).await?;
+    before_trial::given(cx, &problem).await?;
+    let mut decisions = Vec::new();
+    for unknown in problem.unknowns() {
+        if before_trial::presence(cx, unknown).await == Presence::Own {
+            decisions.push((unknown.step(), decision_for(&member_name(&unknown))));
+        }
+    }
+    Ok(ProbeDecisions(decisions))
+}
+
 #[cfg(test)]
 mod tests {
     use std::str::FromStr;
 
     use reify_core::InstancePath;
     use reify_eval_core::Kind;
+    use reify_ir::Value;
 
-    use super::NotBuiltSolveKind;
+    use super::{DECIDED, DecidingProbeKind, NotBuiltSolveKind, ProbeDecisionKind};
     use crate::host::{AnswerFailure, Host, HostAnswer, Loaded, Registration, Settings, Totals};
     use crate::member_kinds::MemberKinds;
     use crate::solve_failure::{SolveFailure, UnbuiltSolve};
@@ -711,5 +766,45 @@ mod tests {
             answer(&mut host, &loaded, "Asm.x"),
             HostAnswer::Failed(AnswerFailure::Blocked)
         );
+    }
+
+    /// A sub placed `at auto` under a guard that holds.
+    const PLACED_AT_AUTO: &str = "structure def Beam { param len : Length = 1mm }\nstructure def \
+                                  Asm { param on : Bool = true   sub b : Beam where on at auto }\n";
+
+    /// A sub's placement written `at auto` reads the instance's own unknown
+    /// at `/auto[name/at]`, so once a solve decides that unknown the
+    /// placement answers the decided value, whichever is asked first. The
+    /// corpus runner's `at auto` scenario asserted this on the test solver;
+    /// on the solve crate's kinds the unknown answers "not built yet" naming
+    /// leaf φ (#11860), so this probe decides it in its place.
+    #[test]
+    fn a_placement_written_at_auto_answers_its_unknown_s_decision() {
+        let kinds = MemberKinds::built().with_solves(DecidingProbeKind::ID);
+        let decided = HostAnswer::Value(Value::Int(DECIDED));
+        for order in [
+            ["Asm/auto[b/at]", "Asm/at[b]"],
+            ["Asm/at[b]", "Asm/auto[b/at]"],
+        ] {
+            let mut host = Host::debugging_with(
+                Registration::new()
+                    .kind::<DecidingProbeKind>()
+                    .kind::<ProbeDecisionKind>(),
+            );
+            let loaded = host.load(
+                &compiled(PLACED_AT_AUTO),
+                &kinds,
+                &[in_entry("Asm")],
+                &Settings::default(),
+            );
+            for at in order {
+                assert_eq!(
+                    answer(&mut host, &loaded, at),
+                    decided,
+                    "{at}, asked in the order {order:?}"
+                );
+            }
+            assert!(host.take_reports().is_empty());
+        }
     }
 }

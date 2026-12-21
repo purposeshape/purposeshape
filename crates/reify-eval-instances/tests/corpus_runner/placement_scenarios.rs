@@ -57,7 +57,10 @@ fn placement_site(sub: &str) -> AutoSite {
 /// under the sub's guards: its `problem` lists it, and the placement reads
 /// its decision. The solve crate's reference answers a pose unknown "not
 /// built yet", naming the leaf that builds pose unknowns (leaf φ, #11860),
-/// even with a list given, and the placement reading it is blocked. With no
+/// even with a list given, and the placement reading it is blocked. That
+/// the placement answers its unknown's decided value is held in src, where
+/// a probe decides it: `solve_probe::tests::
+/// a_placement_written_at_auto_answers_its_unknown_s_decision`. With no
 /// solve supplied, the unknown and the placement reading it are blocked,
 /// each counted once, as is `/solves`, which the summary reads since `Asm`
 /// writes an unknown (PRD solve-on-the-core 5.4).
