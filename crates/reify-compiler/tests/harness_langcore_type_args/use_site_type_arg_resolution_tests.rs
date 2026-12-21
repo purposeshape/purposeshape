@@ -89,13 +89,15 @@ fn fixture() -> &'static str {
     "#
 }
 
+/// The checked source: the shared fixture followed by `use_sites`.
+fn fixture_source(use_sites: &str) -> String {
+    format!("{}\n{}", fixture(), use_sites)
+}
+
 /// Check the shared fixture plus `use_sites`, as `reify check` does (the
 /// stdlib is visible).
 fn compile_with_fixture(use_sites: &str) -> FaithfulCheck {
-    check_source_as(
-        "use_site_type_arg_resolution",
-        &format!("{}\n{}", fixture(), use_sites),
-    )
+    check_source_as("use_site_type_arg_resolution", &fixture_source(use_sites))
 }
 
 /// The sub-component named `sub` inside the compiled `owner` template.
@@ -318,12 +320,17 @@ fn nested_applied_use_site_type_args_get_bound_checks() {
         let check = compile_with_fixture(use_site);
         let module = check.entry();
         let bound_errors = coded_errors(module, DiagnosticCode::TypeArgBound);
+        assert_eq!(
+            bound_errors.len(),
+            1,
+            "{label}: Pair<Widget> must emit exactly one TypeArgBound error; \
+             got: {bound_errors:?}"
+        );
         assert!(
-            bound_errors
-                .iter()
-                .any(|m| m.contains("'Widget'") && m.contains("'Pair'")),
-            "{label}: Pair<Widget> must emit a TypeArgBound error naming 'Widget' and \
-             'Pair'; got: {bound_errors:?}"
+            bound_errors[0].contains("'Widget'") && bound_errors[0].contains("'Pair'"),
+            "{label}: the TypeArgBound error must name 'Widget' and 'Pair'; \
+             got: {:?}",
+            bound_errors[0]
         );
     }
 
@@ -335,4 +342,96 @@ fn nested_applied_use_site_type_args_get_bound_checks() {
         Vec::<&str>::new(),
         "control: Box<Pair<Bolt>> satisfies every bound"
     );
+}
+
+/// An applied node written at a use site and seeded into an `auto:`
+/// monomorph is bound-checked exactly once, at the use site (review defect
+/// `review:7839:16f6092b7a88`). A node only the substitution creates is still
+/// judged in the monomorph, and a concrete node written in the generic is
+/// judged once, by the generic. Each case is its own module.
+#[test]
+fn applied_node_seeded_into_a_monomorph_is_judged_once() {
+    // (label, CELL written in the generic, ARG written at the use site,
+    //  expected TypeArgBound errors, whether they must sit at the use site)
+    let cases = [
+        (
+            "(i) bare T cell",
+            "param slot_t : T",
+            "Pair<Widget>",
+            1,
+            true,
+        ),
+        (
+            "(ii) T embedded in a cell",
+            "param xs : List<T>",
+            "Pair<Widget>",
+            1,
+            true,
+        ),
+        (
+            "(iii) node created by the substitution",
+            "param px : Pair<T>",
+            "Widget",
+            1,
+            false,
+        ),
+        (
+            "(iv) concrete node in the generic",
+            "param z : Pair<Widget>",
+            "Bolt",
+            1,
+            false,
+        ),
+        ("control", "param slot_t : T", "Pair<Bolt>", 0, false),
+    ];
+    for (label, cell, arg, expected, at_use_site) in cases {
+        let source = fixture_source(&format!(
+            "trait Gasket {{}}
+            structure def GasketA : Gasket {{ param g : Real = 1.0 }}
+            structure def Bracket<T, U: Gasket> {{ {cell}  param slot_u : U }}
+            structure def Assembly {{ sub w = Bracket<{arg}, auto: Gasket>() }}"
+        ));
+        let use_site_start = u32::try_from(
+            source
+                .find("structure def Assembly")
+                .expect("the use site is in the source"),
+        )
+        .expect("the source fits a u32 offset");
+        let check = check_source_as("use_site_type_arg_resolution", &source);
+        let module = check.entry();
+
+        let bound_errors: Vec<_> = module
+            .diagnostics
+            .iter()
+            .filter(|d| {
+                d.severity == Severity::Error && d.code == Some(DiagnosticCode::TypeArgBound)
+            })
+            .collect();
+        let messages: Vec<&str> = bound_errors.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            bound_errors.len(),
+            expected,
+            "{label}: expected exactly {expected} TypeArgBound error(s); got: {messages:?}"
+        );
+        if expected == 0 {
+            continue;
+        }
+        let error = bound_errors[0];
+        assert!(
+            error.message.contains("'Widget'") && error.message.contains("'Pair'"),
+            "{label}: the TypeArgBound error must name 'Widget' and 'Pair'; got: {:?}",
+            error.message
+        );
+        if at_use_site {
+            assert!(
+                !error.labels.is_empty(),
+                "{label}: the TypeArgBound error must carry a label; got: {error:?}"
+            );
+            assert!(
+                error.labels.iter().all(|l| l.span.start >= use_site_start),
+                "{label}: the TypeArgBound error must sit at the use site (at or after \
+                 byte {use_site_start}), not on Bracket's cell; got: {error:?}"
+            );
+        }
+    }
 }
