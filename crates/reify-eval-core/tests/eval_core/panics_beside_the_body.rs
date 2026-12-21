@@ -47,6 +47,15 @@ thread_local! {
     /// How many times the steps of a `StepsPanicsMidway` value panicked on
     /// this thread.
     static STEPS_MIDWAY_PANICS: Counted<u64> = const { Counted::new(0) };
+    /// How many times an iterator `PanicsOnDrop` panicked in its drop on
+    /// this thread.
+    static STEPS_DROP_PANICS: Counted<u64> = const { Counted::new(0) };
+    /// How many times an iterator `PanicsOnDrop` panicked before its drop,
+    /// as it was asked for a step, on this thread.
+    static STEPS_BEFORE_DROP_PANICS: Counted<u64> = const { Counted::new(0) };
+    /// Whether the last iterator `PanicsOnDrop` dropped on this thread had
+    /// given all its steps; `None` before any was dropped.
+    static STEPS_DROPPED_AT_THE_END: Counted<Option<bool>> = const { Counted::new(None) };
     /// How many times `LateSteps::steps` was called on this thread.
     static LATE_STEPS_CALLS: Counted<u64> = const { Counted::new(0) };
     /// How many times `LateSteps::steps` panicked on this thread.
@@ -802,6 +811,192 @@ fn a_steps_that_panics_under_a_children_setting_gives_the_node_a_failure_naming_
     a_count_of_children_meets_a_panic_in_steps_of::<StepsPanicsMidway>(
         "toy steps broke midway",
         &STEPS_MIDWAY_PANICS,
+    );
+}
+
+/// The steps of a value of `Members`, given one by one; asked for the
+/// step after `panics_at` steps, it panics. Its drop panics, breaking O17
+/// on purpose, after noting in `STEPS_DROPPED_AT_THE_END` whether it had
+/// given all its steps.
+struct PanicsOnDrop {
+    steps: std::vec::IntoIter<Step>,
+    given: usize,
+    panics_at: Option<usize>,
+    at_the_end: bool,
+}
+
+impl PanicsOnDrop {
+    fn over(out: &Members, panics_at: Option<usize>) -> Self {
+        Self {
+            steps: out.0.keys().cloned().collect::<Vec<_>>().into_iter(),
+            given: 0,
+            panics_at,
+            at_the_end: false,
+        }
+    }
+}
+
+impl Iterator for PanicsOnDrop {
+    type Item = Step;
+
+    fn next(&mut self) -> Option<Step> {
+        if self.panics_at == Some(self.given) {
+            counted_panic(
+                &STEPS_BEFORE_DROP_PANICS,
+                "toy steps broke before it was dropped",
+            );
+        }
+        let step = self.steps.next();
+        self.given += usize::from(step.is_some());
+        self.at_the_end = step.is_none();
+        step
+    }
+}
+
+impl Drop for PanicsOnDrop {
+    fn drop(&mut self) {
+        STEPS_DROPPED_AT_THE_END.with(|at_the_end| at_the_end.set(Some(self.at_the_end)));
+        counted_panic(&STEPS_DROP_PANICS, "toy steps broke as it was dropped");
+    }
+}
+
+/// `StepsPanicsAtOnce`, but its `steps` gives an iterator that gives every
+/// step and panics when it is dropped (`PanicsOnDrop`).
+struct StepsPanicsOnDrop;
+
+impl Kind for StepsPanicsOnDrop {
+    type Out = Members;
+    const ID: KindId = KindId("test.steps_panics_on_drop");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Members> {
+        members_read(cx).await
+    }
+
+    fn content(out: &Members) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn declares(out: &Members, step: &Step) -> Option<Declaration> {
+        out.0.get(step).cloned()
+    }
+
+    fn steps(out: &Members) -> impl Iterator<Item = Step> {
+        PanicsOnDrop::over(out, None)
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// `StepsPanicsOnDrop`, but its iterator also panics when asked for the
+/// second step, before it is dropped (`PanicsOnDrop`).
+struct StepsPanicsBeforeAndOnDrop;
+
+impl Kind for StepsPanicsBeforeAndOnDrop {
+    type Out = Members;
+    const ID: KindId = KindId("test.steps_panics_before_and_on_drop");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Members> {
+        members_read(cx).await
+    }
+
+    fn content(out: &Members) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn declares(out: &Members, step: &Step) -> Option<Declaration> {
+        out.0.get(step).cloned()
+    }
+
+    fn steps(out: &Members) -> impl Iterator<Item = Step> {
+        PanicsOnDrop::over(out, Some(1))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// A children setting of one, below the node's two members: the count
+/// stops at the second step, the node declaring more than the setting
+/// allows, and drops the kind's iterator before its steps run out. Its drop
+/// panics, so the node answers the failure naming `steps`, not the failure
+/// of too many children, and the next turn returns.
+#[test]
+fn a_count_that_stops_early_and_meets_a_panic_as_the_steps_are_dropped_gives_the_node_a_failure_naming_steps()
+ {
+    STEPS_DROP_PANICS.with(|panics| panics.set(0));
+    STEPS_DROPPED_AT_THE_END.with(|at_the_end| at_the_end.set(None));
+    let mut core = toy::with_cell()
+        .kind::<StepsPanicsOnDrop>()
+        .expect("distinct kinds")
+        .build();
+    let mut inputs = node_over_members(StepsPanicsOnDrop::ID, false);
+    inputs.push(toy::limit(Limit::ChildrenPerNode, 1));
+    let snapshot = core.snapshot(inputs);
+    let node = toy::at("node");
+
+    let answer = toy::answer_alone(&mut core, &snapshot, &node);
+    assert_failed_naming(
+        answer,
+        BesideBody::Steps,
+        "toy steps broke as it was dropped",
+    );
+    assert_eq!(core.turn(), Turn::Idle, "the next turn returns");
+    assert!(panicked(&STEPS_DROP_PANICS) >= 1, "the drop panicked");
+    assert_eq!(
+        STEPS_DROPPED_AT_THE_END.with(Counted::get),
+        Some(false),
+        "the count stopped before the steps ran out"
+    );
+}
+
+/// The children setting `CHILDREN`, above the node's two members: the
+/// count runs to the end of the steps, and the kind's iterator, dropped
+/// then, panics; the node answers the failure naming `steps`, as where
+/// `steps` itself panics (`a_count_of_children_meets_a_panic_in_steps_of`).
+#[test]
+fn a_count_that_runs_to_the_end_and_meets_a_panic_as_the_steps_are_dropped_gives_the_node_a_failure_naming_steps()
+ {
+    STEPS_DROP_PANICS.with(|panics| panics.set(0));
+    STEPS_DROPPED_AT_THE_END.with(|at_the_end| at_the_end.set(None));
+    a_count_of_children_meets_a_panic_in_steps_of::<StepsPanicsOnDrop>(
+        "toy steps broke as it was dropped",
+        &STEPS_DROP_PANICS,
+    );
+    assert_eq!(
+        STEPS_DROPPED_AT_THE_END.with(Counted::get),
+        Some(true),
+        "the count ran to the end of the steps"
+    );
+}
+
+/// The kind's iterator panics as it is asked for the second step, and then
+/// again as it is dropped: the node answers the failure naming `steps`
+/// with the first panic's message, and the second panic does not leave
+/// the core either.
+#[test]
+fn a_count_whose_steps_panic_and_then_panic_again_as_they_are_dropped_gives_the_node_the_first_panic()
+ {
+    STEPS_BEFORE_DROP_PANICS.with(|panics| panics.set(0));
+    STEPS_DROP_PANICS.with(|panics| panics.set(0));
+    STEPS_DROPPED_AT_THE_END.with(|at_the_end| at_the_end.set(None));
+    a_count_of_children_meets_a_panic_in_steps_of::<StepsPanicsBeforeAndOnDrop>(
+        "toy steps broke before it was dropped",
+        &STEPS_BEFORE_DROP_PANICS,
+    );
+    assert_eq!(
+        panicked(&STEPS_DROP_PANICS),
+        panicked(&STEPS_BEFORE_DROP_PANICS),
+        "each iterator that panicked was dropped, and panicked again"
+    );
+    assert_eq!(
+        STEPS_DROPPED_AT_THE_END.with(Counted::get),
+        Some(false),
+        "the iterator was dropped before its steps ran out"
     );
 }
 

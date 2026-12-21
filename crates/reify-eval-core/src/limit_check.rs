@@ -12,6 +12,8 @@
 //! snapshot, given in its index only (contract 9; Leo's ruling of
 //! 2026-12-20, esc-12076-3).
 
+use std::ops::ControlFlow;
+
 use crate::content::Content;
 use crate::failure::{BesideBody, Failure, Panicked};
 use crate::index::{Entry, Index};
@@ -113,7 +115,7 @@ fn comes_out_otherwise(
     let children_changed = from.children_per_node() != to.children_per_node();
     let too_deep = || matches!(entry.outcome, Outcome::Failure(Failure::TooDeep { .. }));
     let deep_now = || entry.declaration.is_some() && depth(depth_of, to).is_some();
-    let too_many = || {
+    let count_failed = || {
         matches!(
             entry.outcome,
             Outcome::Failure(
@@ -130,7 +132,7 @@ fn comes_out_otherwise(
             .is_some_and(|limit| declares_more_than(entry, limit, kinds).unwrap_or(true))
     };
     (depth_changed && (too_deep() || deep_now()))
-        || (children_changed && (too_many() || many_now()))
+        || (children_changed && (count_failed() || many_now()))
         || ((depth_changed || children_changed) && entry.opened_view())
 }
 
@@ -138,8 +140,9 @@ fn comes_out_otherwise(
 /// declares more than `limit` distinct children, by its run or its value.
 /// A kind's steps are distinct, so a step of the value's is counted unless
 /// the run declared it too. A supposed value not of the kind's `Out`
-/// declares none. The panic, where the kind's `steps` panicked before the
-/// count was done: it is never counted as a step.
+/// declares none. The panic, where the kind's `steps`, the iterator it
+/// gave, or that iterator's drop panicked, before the count was done or as
+/// it stopped: it is never counted as a step.
 fn declares_more_than(entry: &Entry, limit: u64, kinds: &Kinds) -> Result<bool, Panicked> {
     let (Outcome::Value(value), Some(declaration)) = (&entry.outcome, &entry.declaration) else {
         return Ok(false);
@@ -158,15 +161,15 @@ fn declares_more_than(entry: &Entry, limit: u64, kinds: &Kinds) -> Result<bool, 
         return Ok(true);
     };
     let mut counted = 0;
-    for step in kind.steps(&**value) {
-        let step = step?;
+    let flow = kind.for_each_step(&**value, &mut |step| {
         if by_run.contains(&step) {
-            continue;
+            return ControlFlow::Continue(());
         }
         if counted == past_the_run {
-            return Ok(true);
+            return ControlFlow::Break(());
         }
         counted += 1;
-    }
-    Ok(false)
+        ControlFlow::Continue(())
+    })?;
+    Ok(flow.is_break())
 }
