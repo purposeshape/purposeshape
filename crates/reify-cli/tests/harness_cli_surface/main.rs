@@ -15,6 +15,7 @@ mod cli_help;
 mod cli_lsp;
 mod cli_lsp_protocol;
 mod cli_smoke;
+mod cli_solve_failed_cause_rendering;
 mod cli_test_report_explain_doc_multi_file;
 mod cross_surface_resolution_parity;
 #[cfg(target_os = "linux")]

@@ -3,8 +3,8 @@
 use reify_constraints::SolveSpaceSolver;
 use reify_core::{ContentHash, DiagnosticCode, DimensionVector, Type, ValueCellId};
 use reify_ir::{
-    AutoParam, CompiledExpr, CompiledExprKind, ConstraintSolver, ResolutionProblem, SolveResult,
-    Value, ValueMap,
+    AutoParam, CompiledExpr, CompiledExprKind, ConstraintSolver, NoProgressReason,
+    ResolutionProblem, SolveResult, SolveSpaceNoProgress, Value, ValueMap,
 };
 use reify_test_support::*;
 
@@ -194,10 +194,9 @@ fn solve_unrecognized_pattern_falls_through() {
     let result = solver.solve(&problem);
     match result {
         SolveResult::NoProgress { reason } => {
-            assert!(
-                reason.contains("unrecognized"),
-                "reason should mention unrecognized, got: {}",
+            assert_eq!(
                 reason,
+                NoProgressReason::SolveSpace(SolveSpaceNoProgress::UnrecognizedPattern),
             );
         }
         other => panic!(
@@ -229,18 +228,13 @@ fn solve_returns_no_progress_for_non_auto_coordinate() {
     let result = solver.solve(&problem);
     match result {
         SolveResult::NoProgress { reason } => {
-            // The non-auto ValueRef (fy) causes pattern recognition to fail,
-            // so the reason is "unrecognized geometric constraint pattern".
-            assert!(
-                !reason.is_empty(),
-                "NoProgress reason should be non-empty, got empty string"
-            );
-            // Verify it's not a spurious "no constraints recognized" failure
-            // — we DO have a constraint, it's just unrecognizable.
-            assert!(
-                reason.contains("unrecognized"),
-                "reason should explain why progress was impossible, got: {}",
-                reason
+            // The non-auto ValueRef (fy) causes pattern recognition to fail, so
+            // the reason is an unrecognized pattern — and, implied by the
+            // equality, not a spurious `NoPatternsRecognized`: we DO have a
+            // constraint, it's just unrecognizable.
+            assert_eq!(
+                reason,
+                NoProgressReason::SolveSpace(SolveSpaceNoProgress::UnrecognizedPattern),
             );
         }
         other => panic!(
@@ -701,10 +695,9 @@ fn non_numeric_coord_returns_none() {
     let result = solver.solve(&problem);
     match result {
         SolveResult::NoProgress { reason } => {
-            assert!(
-                reason.contains("unrecognized"),
-                "reason should mention unrecognized pattern, got: {}",
+            assert_eq!(
                 reason,
+                NoProgressReason::SolveSpace(SolveSpaceNoProgress::UnrecognizedPattern),
             );
         }
         other => panic!(

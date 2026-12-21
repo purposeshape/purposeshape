@@ -8,6 +8,7 @@ use crate::indeterminate::{ComputeFailureKind, IndeterminateReason};
 use reify_core::dimension::DimensionVector;
 use reify_core::identity::{ConstraintNodeId, ValueCellId};
 use crate::persistent::PersistentMap;
+use crate::solve_failure::NoProgressReason;
 use reify_core::ty::Type;
 use crate::value::{DeterminacyState, Satisfaction, Value, ValueMap};
 
@@ -342,8 +343,9 @@ pub enum SolveResult {
     },
     /// The solver made no progress (e.g., iteration limit reached).
     NoProgress {
-        /// Human-readable reason for no progress.
-        reason: String,
+        /// Why the solver declined to answer; its `Display` is the
+        /// user-facing reason.
+        reason: NoProgressReason,
     },
 }
 
@@ -365,6 +367,77 @@ impl SolveResult {
             }
             SolveResult::NoProgress { reason } => {
                 Some(crate::ranked::RankedSolveResult::NoProgress { reason })
+            }
+        }
+    }
+}
+
+impl crate::ranked::RankedCandidate {
+    /// The one candidate → [`SolveResult::Solved`] projection: the candidate's
+    /// values and its own `unique` flag, moved out of the candidate.
+    pub fn into_solved(self) -> SolveResult {
+        SolveResult::Solved {
+            values: self.values,
+            unique: self.unique,
+        }
+    }
+
+    /// [`Self::into_solved`] for a borrowed candidate, for a caller that keeps
+    /// the candidate set: it clones the candidate's values.
+    pub fn to_solved(&self) -> SolveResult {
+        self.clone().into_solved()
+    }
+}
+
+impl crate::ranked::RankedSolveResult {
+    /// The one ranked → plain downgrade, the inverse direction of
+    /// [`SolveResult::into_ranked_pass_through`]: `Ranked` becomes its winner
+    /// (`candidates[0]`, I2 checked by [`Self::winner`]) as `Solved`;
+    /// `Infeasible` and `NoProgress` map 1:1.
+    ///
+    /// Drops `optimality` and `completeness`; a caller that needs the status
+    /// reads [`Self::optimality`] first. The winner's values are moved, not
+    /// cloned.
+    #[track_caller]
+    pub fn into_winner(self) -> SolveResult {
+        match self.into_ranked_parts() {
+            // I2 (non-empty) was asserted by `into_ranked_parts`.
+            Ok((mut candidates, _)) => candidates.swap_remove(0).into_solved(),
+            Err(failed) => failed,
+        }
+    }
+
+    /// Split a ranked result for a caller that keeps the whole candidate set:
+    /// `Ranked` yields `Ok((candidates, optimality))`, with `candidates`
+    /// non-empty (I2, asserted by [`Self::winner`]) and best-first, so
+    /// `candidates[0]` is the winner; `Infeasible` and `NoProgress` yield
+    /// `Err` already downgraded to their [`SolveResult`] arm, as
+    /// [`Self::into_winner`] would.
+    ///
+    /// Drops `completeness`.
+    #[track_caller]
+    pub fn into_ranked_parts(
+        self,
+    ) -> Result<
+        (
+            Vec<crate::ranked::RankedCandidate>,
+            crate::ranked::OptimalityStatus,
+        ),
+        SolveResult,
+    > {
+        // The I2 check; the winner itself is read by the caller.
+        let _ = self.winner();
+        match self {
+            crate::ranked::RankedSolveResult::Ranked {
+                candidates,
+                optimality,
+                ..
+            } => Ok((candidates, optimality)),
+            crate::ranked::RankedSolveResult::Infeasible { diagnostics } => {
+                Err(SolveResult::Infeasible { diagnostics })
+            }
+            crate::ranked::RankedSolveResult::NoProgress { reason } => {
+                Err(SolveResult::NoProgress { reason })
             }
         }
     }
@@ -913,11 +986,11 @@ mod tests {
     #[test]
     fn solve_result_no_progress() {
         let result = SolveResult::NoProgress {
-            reason: "iteration limit reached".to_string(),
+            reason: crate::NoProgressReason::NoBestParam,
         };
         match &result {
             SolveResult::NoProgress { reason } => {
-                assert_eq!(reason, "iteration limit reached");
+                assert_eq!(reason, &crate::NoProgressReason::NoBestParam);
             }
             _ => panic!("expected NoProgress"),
         }
@@ -926,7 +999,7 @@ mod tests {
     #[test]
     fn solve_result_clone() {
         let result = SolveResult::NoProgress {
-            reason: "test".to_string(),
+            reason: crate::NoProgressReason::ExecutorError("test".into()),
         };
         let result2 = result.clone();
         let d1 = format!("{:?}", result);
@@ -939,7 +1012,7 @@ mod tests {
     impl ConstraintSolver for MockSolver {
         fn solve(&self, _problem: &ResolutionProblem) -> SolveResult {
             SolveResult::NoProgress {
-                reason: "mock".to_string(),
+                reason: crate::NoProgressReason::ExecutorError("mock".into()),
             }
         }
     }
@@ -957,7 +1030,12 @@ mod tests {
         };
         let result = solver.solve(&problem);
         match result {
-            SolveResult::NoProgress { reason } => assert_eq!(reason, "mock"),
+            SolveResult::NoProgress { reason } => {
+                assert_eq!(
+                    reason,
+                    crate::NoProgressReason::ExecutorError("mock".into())
+                )
+            }
             _ => panic!("expected NoProgress"),
         }
     }
@@ -1061,7 +1139,7 @@ mod tests {
     }
 
     struct MockNoProgressReasonSolver {
-        reason: String,
+        reason: crate::NoProgressReason,
     }
 
     impl ConstraintSolver for MockNoProgressReasonSolver {
@@ -1269,7 +1347,7 @@ mod tests {
         use crate::ranked::RankedSolveResult;
 
         let solver = MockNoProgressReasonSolver {
-            reason: "iteration limit, no feasible point".to_string(),
+            reason: crate::NoProgressReason::NoBestParam,
         };
         let problem = ResolutionProblem {
             dependent_cells: Vec::new(),
@@ -1283,7 +1361,11 @@ mod tests {
         let ranked = solver.solve_ranked(&problem);
         match &ranked {
             RankedSolveResult::NoProgress { reason } => {
-                assert_eq!(reason, "iteration limit, no feasible point", "reason must be preserved");
+                assert_eq!(
+                    reason,
+                    &crate::NoProgressReason::NoBestParam,
+                    "the typed reason must be preserved"
+                );
             }
             _ => panic!("expected NoProgress, got {:?}", ranked),
         }

@@ -1727,7 +1727,9 @@ fn eval_diag_format_solver_infeasible() {
 /// that the injected solver was actually dispatched.
 #[test]
 fn eval_diag_format_solver_no_progress() {
-    let solver = MockConstraintSolver::new_no_progress("iteration limit reached");
+    let solver = MockConstraintSolver::new_no_progress(reify_ir::NoProgressReason::ExecutorError(
+        "iteration limit reached".into(),
+    ));
     let (counter, diags) = run_solver_on_constrained_auto_param(solver);
 
     assert!(
