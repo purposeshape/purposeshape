@@ -14,7 +14,7 @@ use reify_eval_core::{
     Input, InputKey, Kind, KindId, Outcome, Path, Produced, Ref, SnapshotId,
 };
 
-use crate::probe::{self, Log, Probe, Saw};
+use crate::probe::{self, Log, Probe, Saw, Sight};
 use crate::toy::{self, Cell, Collection, Contented, Elements, Part, Problem, Solution};
 
 /// A test-local stand-in for a tolerant computation (catalogue, leaf ο):
@@ -566,14 +566,23 @@ impl Kind for HeldContentPanics {
 
 /// The model of the test above, with a kind whose `content` panics on the
 /// result held at the key once the second run there has ended: comparing
-/// the held result with the second run's meets the panic. The host call
-/// returns; the second run answers the held result, and the claim is not
-/// shown false on a content the core could not compute (PROPOSED reading,
-/// #12076).
+/// the held result with the second run's meets the panic. As Leo ruled
+/// (2026-12-20, esc-12076-3, Q1 = B), a panic in a function beside the body
+/// on a result already stored is a failure at the path that needed it,
+/// given in the snapshot's index only: the second run's node answers the
+/// failure naming `content` in place of the held result, so slot/run, which
+/// reads it, is blocked under the second trial, and no claim is shown
+/// false. The host call returns.
 #[test]
-fn a_held_result_whose_content_panics_when_compared_with_a_later_run_answers_the_held_result_and_shows_no_claim_false()
+fn a_held_result_whose_content_panics_when_compared_with_a_later_run_gives_that_run_s_node_a_failure_naming_content()
  {
     let held = vec![Saw::int(1, true)];
+    let blocked = vec![Saw::of(
+        Sight::Failed(Failure::BlockedBy {
+            at: Ref::binding("solve"),
+        }),
+        true,
+    )];
 
     NUMBERED.with(|runs| runs.set(0));
     HELD_CONTENT_PANICS.with(|panics| panics.set(0));
@@ -589,8 +598,8 @@ fn a_held_result_whose_content_panics_when_compared_with_a_later_run_answers_the
     );
     assert_eq!(
         log,
-        Log(vec![held.clone(), held]),
-        "the second run answers with the result held at its key, numbered 1"
+        Log(vec![held, blocked]),
+        "under the second trial the solve's node answers the failure naming content, so slot/run is blocked by it"
     );
     assert_eq!(
         claims_of_kind_failed(&events, HeldContentPanics::ID),

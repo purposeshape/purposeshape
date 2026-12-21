@@ -926,3 +926,101 @@ fn the_debug_mode_reports_a_disagreement_where_re_counting_a_node_s_children_mee
         "the re-derivation's call of steps panicked"
     );
 }
+
+thread_local! {
+    /// How many times `DeclaresPanicsOver::declares` panicked on this
+    /// thread.
+    static DECLARES_OVER_PANICS: Counted<u64> = const { Counted::new(0) };
+}
+
+/// Reads the i64 at binding "k", then answers `good_and_bad`, declaring
+/// those members by its value, as a scope does; its `declares` panics at
+/// bad, as `DeclaresPanics`'s does, breaking O17 on purpose. Over a
+/// solve's unknown it depends on each trial's substitution.
+struct DeclaresPanicsOver;
+
+impl Kind for DeclaresPanicsOver {
+    type Out = Members;
+    const ID: KindId = KindId("test.declares_panics_over");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Members> {
+        if let Err(failure) = toy::read_int(cx, "k").await {
+            return Produced::Deterministic(Outcome::Failure(failure));
+        }
+        Produced::Deterministic(Outcome::of(good_and_bad()))
+    }
+
+    fn content(out: &Members) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn declares(out: &Members, step: &Step) -> Option<Declaration> {
+        if *step == Step::named("bad") {
+            counted_panic(&DECLARES_OVER_PANICS, "toy declares broke over k");
+        }
+        out.0.get(step).cloned()
+    }
+
+    fn steps(out: &Members) -> impl Iterator<Item = Step> {
+        out.0.keys().cloned()
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// A solve over k whose one constraint c0 reads p/bad, where p reads k and
+/// its `declares` panics at bad: under each trial p depended on k, and the
+/// path p/bad answers the failure naming `declares`, given in the trial's
+/// index only. A run among whose nodes that depended one answered such a
+/// failure is filed nowhere, as one that met a limit failure is
+/// (rested_on_not_filed.rs), so after an unrelated edit the solve runs
+/// again.
+#[test]
+fn a_solve_under_whose_trials_a_path_below_a_node_that_depended_meets_a_panic_in_declares_runs_again_after_an_unrelated_edit()
+ {
+    DECLARES_OVER_PANICS.with(|panics| panics.set(0));
+    let mut inputs = Vec::from(toy::root_scope(
+        "root",
+        toy::members([
+            ("solve", toy::solve_over(&["k"], &[&["c0"]])),
+            ("k", toy::solved_int(toy::sibling(&["solve"]), 0)),
+            (
+                "p",
+                Declaration::new(DeclaresPanicsOver::ID).bind("k", toy::sibling(&["k"])),
+            ),
+            ("c0", toy::cell_over([toy::sibling(&["p", "bad"])])),
+        ]),
+    ));
+    inputs.push(toy::named("problem", toy::ints(1..=2, 1)));
+    let builder = toy::with_every_kind()
+        .kind::<DeclaresPanicsOver>()
+        .expect("distinct kinds");
+
+    let (work, told) = toy::after_an_unrelated_edit(
+        builder,
+        inputs,
+        &[toy::Solve::ID],
+        &[toy::member("solve")],
+        false,
+    );
+    assert_eq!(
+        told.into_iter().map(toy::failed).collect::<Vec<_>>(),
+        [Failure::OfKind {
+            kind: toy::Solve::ID,
+            code: toy::NO_CANDIDATE_HOLDS,
+        }],
+        "no candidate holds: c0 is blocked under each trial"
+    );
+    assert_eq!(
+        work.runs_of(toy::Solve::ID),
+        1,
+        "a run among whose nodes that depended one answered a failure given in the index only is filed nowhere"
+    );
+    assert!(
+        panicked(&DECLARES_OVER_PANICS) >= 1,
+        "declares met step bad under a trial"
+    );
+}
