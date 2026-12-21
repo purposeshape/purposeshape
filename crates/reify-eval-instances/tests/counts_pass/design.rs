@@ -155,7 +155,10 @@ impl Design {
     /// line; the reference tries the listed values for the owner's unknowns
     /// too, for the check of the harm.
     pub fn with_auto(&self) -> Program {
-        let goal = self.goal.as_ref().map_or(String::new(), |goal| goal.line.to_owned());
+        let goal = self
+            .goal
+            .as_ref()
+            .map_or(String::new(), |goal| goal.line.to_owned());
         let mut text = self.text.replace("{goal}", &goal);
         for unknown in &self.unknowns {
             text = text.replace(&slot(unknown.slot), "auto");
@@ -209,7 +212,9 @@ impl Design {
         self.unknowns
             .iter()
             .zip(combination)
-            .map(|(unknown, &index)| format!("{} = {}", unknown.slot, unknown.values[index].source()))
+            .map(|(unknown, &index)| {
+                format!("{} = {}", unknown.slot, unknown.values[index].source())
+            })
             .collect::<Vec<_>>()
             .join(", ")
     }

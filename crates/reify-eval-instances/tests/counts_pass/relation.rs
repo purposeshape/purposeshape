@@ -37,7 +37,10 @@ impl Reach {
         match self {
             Reach::Whole => true,
             Reach::Moving { unknowns, inputs } => {
-                affectors.unknowns.iter().any(|name| unknowns.contains(name))
+                affectors
+                    .unknowns
+                    .iter()
+                    .any(|name| unknowns.contains(name))
                     || affectors.inputs.iter().any(|input| inputs.contains(input))
             }
         }
@@ -351,21 +354,30 @@ type PlaceMatch = Box<dyn Fn(&Place) -> bool>;
 fn place_holder(place: &InstancePath) -> Option<(InstancePath, PlaceMatch)> {
     let steps = place.steps();
     let (last, before) = steps.split_last()?;
-    let at = |len: usize| InstancePath::from_steps(place.root().clone(), steps[..len].to_vec()).ok();
+    let at =
+        |len: usize| InstancePath::from_steps(place.root().clone(), steps[..len].to_vec()).ok();
     match last {
         PathStep::Member(name) => {
             let name: PathName = name.clone();
-            Some((at(before.len())?, Box::new(move |held| held == &Place::Member(name.clone()))))
+            Some((
+                at(before.len())?,
+                Box::new(move |held| held == &Place::Member(name.clone())),
+            ))
         }
         PathStep::Auto(site) => {
             let site = site.clone();
-            Some((at(before.len())?, Box::new(move |held| held == &Place::Auto(site.clone()))))
+            Some((
+                at(before.len())?,
+                Box::new(move |held| held == &Place::Auto(site.clone())),
+            ))
         }
         PathStep::Constraint(_) => {
             let own = vec![last.clone()];
             Some((
                 at(before.len())?,
-                Box::new(move |held| matches!(held, Place::Constraint(name) if name.typed() == own)),
+                Box::new(
+                    move |held| matches!(held, Place::Constraint(name) if name.typed() == own),
+                ),
             ))
         }
         PathStep::Element(PathElement::Index(_)) => match before.last()? {
@@ -380,7 +392,9 @@ fn place_holder(place: &InstancePath) -> Option<(InstancePath, PlaceMatch)> {
                 let own = vec![before.last()?.clone()];
                 Some((
                     at(before.len() - 1)?,
-                    Box::new(move |held| matches!(held, Place::Constraint(name) if name.typed() == own)),
+                    Box::new(
+                        move |held| matches!(held, Place::Constraint(name) if name.typed() == own),
+                    ),
                 ))
             }
             _ => None,

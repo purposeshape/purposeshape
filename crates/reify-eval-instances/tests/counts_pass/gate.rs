@@ -47,14 +47,29 @@ fn broken_duty(judged: &Judged) -> Option<String> {
     if let Some(fault) = &judged.fault {
         why.push(format!("could not be judged: {fault}"));
     }
-    why.extend(judged.missed.iter().map(|missed| format!("cover: {missed}")));
-    why.extend(judged.too_small.iter().map(|small| format!("groups: {small}")));
+    why.extend(
+        judged
+            .missed
+            .iter()
+            .map(|missed| format!("cover: {missed}")),
+    );
+    why.extend(
+        judged
+            .too_small
+            .iter()
+            .map(|small| format!("groups: {small}")),
+    );
     why.extend(judged.harmed.iter().map(|harm| format!("harm: {harm}")));
     (!why.is_empty()).then(|| format!("`{}`:\n  {}", judged.design, why.join("\n  ")))
 }
 
 fn line(judged: &Judged) -> String {
-    format!("{}: {}; groups {:?}", judged.design, measured(&judged.reached), judged.groups)
+    format!(
+        "{}: {}; groups {:?}",
+        judged.design,
+        measured(&judged.reached),
+        judged.groups
+    )
 }
 
 fn measured(reach: &Reach) -> String {
@@ -127,7 +142,11 @@ pub fn compared_as(as_walked: fn(Pair) -> Pair) {
             broken_duty(&compared.right).map(|why| (why, &pair.right)),
         ];
         for (why, design) in sides.into_iter().flatten() {
-            broken.push(format!("{}: {why}\n  source:\n{}", pair.name, design.with_auto().text));
+            broken.push(format!(
+                "{}: {why}\n  source:\n{}",
+                pair.name,
+                design.with_auto().text
+            ));
         }
         if !compared.differing.is_empty() {
             broken.push(format!(
@@ -139,5 +158,10 @@ pub fn compared_as(as_walked: fn(Pair) -> Pair) {
             ));
         }
     }
-    assert!(broken.is_empty(), "{} pair(s) broke:\n{}", broken.len(), broken.join("\n\n"));
+    assert!(
+        broken.is_empty(),
+        "{} pair(s) broke:\n{}",
+        broken.len(),
+        broken.join("\n\n")
+    );
 }

@@ -324,7 +324,11 @@ fn made_by_members(
             continue;
         }
         for first in 0..2 {
-            for chain in [format!("{first}"), format!("{first},0"), format!("{first},1")] {
+            for chain in [
+                format!("{first}"),
+                format!("{first},0"),
+                format!("{first},1"),
+            ] {
                 let at = path(&format!("{instance}.{}/made[{chain}]", name.as_str()));
                 if matches!(host.answer(loaded, &at), Ok(HostAnswer::Present)) {
                     made.push(at);

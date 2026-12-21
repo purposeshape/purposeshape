@@ -5,8 +5,7 @@ use crate::design::{Design, Literal::Mm};
 
 const VALUES: [crate::design::Literal; 2] = [Mm(10.0), Mm(40.0)];
 
-const PLATE: &str =
-    "structure def Plate { param t : Length   param w : Length = 1mm   constraint t <= 30mm   constraint w >= 2mm }\n";
+const PLATE: &str = "structure def Plate { param t : Length   param w : Length = 1mm   constraint t <= 30mm   constraint w >= 2mm }\n";
 
 pub fn designs() -> Vec<Design> {
     vec![

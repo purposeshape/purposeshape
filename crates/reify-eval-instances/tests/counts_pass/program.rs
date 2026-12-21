@@ -30,8 +30,10 @@ impl Program {
 
     /// The program with the reference trying `values` at `unknown`.
     pub fn trying(mut self, unknown: &str, values: &[crate::design::Literal]) -> Self {
-        self.tried
-            .push((path(unknown), values.iter().map(|value| value.value()).collect()));
+        self.tried.push((
+            path(unknown),
+            values.iter().map(|value| value.value()).collect(),
+        ));
         self
     }
 

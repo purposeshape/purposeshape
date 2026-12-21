@@ -125,14 +125,39 @@ pub fn judged(design: &Design) -> Judged {
         .collect();
     for (index, name) in names.iter().enumerate() {
         let reached = relations.reached(std::slice::from_ref(name));
-        cover(design, &trials, &mut relations, &reached, index, &varying[index], &mut judged);
-        cover_terms(design, &trials, &mut relations, &reached, index, &varying_terms[index], &mut judged);
+        cover(
+            design,
+            &trials,
+            &mut relations,
+            &reached,
+            index,
+            &varying[index],
+            &mut judged,
+        );
+        cover_terms(
+            design,
+            &trials,
+            &mut relations,
+            &reached,
+            index,
+            &varying_terms[index],
+            &mut judged,
+        );
     }
     judged.groups = groups(&mut relations, &names);
-    never_too_small(design, &mut relations, &varying, &varying_terms, &mut judged);
+    never_too_small(
+        design,
+        &mut relations,
+        &varying,
+        &varying_terms,
+        &mut judged,
+    );
     harm(design, &trials, &mut relations, &varying, &mut judged);
     if !relations.unread.is_empty() {
-        judged.fault = Some(format!("a problem could not be read: {:?}", relations.unread));
+        judged.fault = Some(format!(
+            "a problem could not be read: {:?}",
+            relations.unread
+        ));
     }
     judged
 }
@@ -142,10 +167,9 @@ fn varying_constraints(trials: &Trials, index: usize) -> Vec<InstancePath> {
         .constraints
         .iter()
         .filter(|constraint| {
-            trials
-                .neighbours(index)
-                .iter()
-                .any(|(left, right)| left.verdicts.get(*constraint) != right.verdicts.get(*constraint))
+            trials.neighbours(index).iter().any(|(left, right)| {
+                left.verdicts.get(*constraint) != right.verdicts.get(*constraint)
+            })
         })
         .cloned()
         .collect()
@@ -201,9 +225,10 @@ fn cover(
     }
     judged.counted.push(counted);
     for place in &trials.places {
-        let varies = trials.neighbours(index).iter().any(|(left, right)| {
-            left.places.get(place) != right.places.get(place)
-        });
+        let varies = trials
+            .neighbours(index)
+            .iter()
+            .any(|(left, right)| left.places.get(place) != right.places.get(place));
         if !varies {
             continue;
         }
@@ -211,10 +236,12 @@ fn cover(
         if !relations.affects_place(reached, place) {
             judged.missed.push(format!(
                 "a gap starts at `{place}`, which the relation says `{slot}` cannot affect, but {}",
-                witness(design, trials, index, |trial| match trial.places.get(place) {
-                    Some(Held::Value(value)) => format!("{value}"),
-                    Some(Held::Answer(answer)) => answer.clone(),
-                    None => "not asked".to_owned(),
+                witness(design, trials, index, |trial| {
+                    match trial.places.get(place) {
+                        Some(Held::Value(value)) => format!("{value}"),
+                        Some(Held::Answer(answer)) => answer.clone(),
+                        None => "not asked".to_owned(),
+                    }
                 })
             ));
         }
@@ -232,7 +259,10 @@ fn cover_terms(
 ) {
     if let Some(goal) = &design.goal {
         let listed = relations.owner_relation().and_then(|relation| {
-            relation.objectives.first().map(|objective| objective.terms.len())
+            relation
+                .objectives
+                .first()
+                .map(|objective| objective.terms.len())
         });
         if listed != Some(goal.terms.len()) {
             judged.fault = Some(format!(
