@@ -487,6 +487,71 @@ fn an_intermediate_answer_shown_is_in_the_fingerprint() {
     );
 }
 
+thread_local! {
+    /// How many times `ShowingBroken::content` panicked on this thread.
+    static SHOWN_CONTENT_PANICS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// What `ShowingBroken` shows as its partial result.
+const BROKEN_SHOWN: i64 = 7;
+
+/// `Showing`'s body, showing `BROKEN_SHOWN`, under an id of its own; its
+/// `content` panics on the value it shows and on no other, breaking O17 on
+/// purpose.
+struct ShowingBroken;
+
+impl Kind for ShowingBroken {
+    type Out = i64;
+    const ID: KindId = KindId("fingerprint.showing_broken");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        <Showing<BROKEN_SHOWN> as Kind>::run(cx).await
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        if *out == BROKEN_SHOWN {
+            SHOWN_CONTENT_PANICS.with(|panics| panics.set(panics.get() + 1));
+            panic!("toy content broke on the shown value");
+        }
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// A state showing a partial the fingerprint cannot hash, because its
+/// kind's `content` panics on it, is one the fingerprint does not
+/// describe: `state_fingerprint` answers none, and the panic does not leave
+/// the core (contract 9; a value not stored, which Leo's ruling of
+/// 2026-12-20, esc-12076-3, leaves as built).
+#[test]
+fn a_state_showing_a_partial_whose_content_panics_has_no_fingerprint() {
+    SHOWN_CONTENT_PANICS.with(|panics| panics.set(0));
+    let p = Declaration::new(ShowingBroken::ID).bind("n", toy::input("n"));
+    let mut inputs = vec![toy::named("n", 3_i64)];
+    inputs.extend(toy::root_scope("top", toy::members([("p", p)])));
+    let mut host = Host::with_kind::<ShowingBroken>(inputs);
+    let p = toy::below("top", &["p"]);
+    let request = host.open(&[&p], Budget::unlimited());
+    let turned = host.core.turn();
+    assert!(matches!(turned, Turn::SectionsRunning(_)), "{turned:?}");
+    let shown = toy::intermediates(&host.core.take_events(), request.id());
+    let shown: Vec<_> = shown
+        .into_iter()
+        .map(|(path, shown)| (path, shown.downcast::<i64>()))
+        .collect();
+    assert_eq!(shown, [(p, Outcome::of(BROKEN_SHOWN))]);
+
+    assert_eq!(host.core.state_fingerprint(), None);
+    assert!(
+        SHOWN_CONTENT_PANICS.with(|panics| panics.get()) >= 1,
+        "describing the state met the shown value's content"
+    );
+}
+
 #[test]
 fn two_histories_that_show_the_same_partial_have_one_fingerprint() {
     assert_eq!(

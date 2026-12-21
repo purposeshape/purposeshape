@@ -63,10 +63,12 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/resolve.rs'
-blob = '38e82a8657e1c6fa200cdac27e3a2b4dda28edb7'
+blob = '675508bea7cba6d1f847c2167eaaff4f70b3509c'
 what = '''
 `target`, `declared_below` (a path's declaration has the level of its parent's
-answer), `recorded`, `declaration_of`'''
+answer), `recorded`, `declaration_of` (which since #12076 gives the path
+`Failure::FunctionPanicked` where the kind's `declares` panics, as it passes a
+parent's failure down; no family's kind panics)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
@@ -80,7 +82,7 @@ members of its record in a `Trials` (`Views::Opened`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '44788e5ea87f0e461996bf5a02043a3f495bb2eb'
+blob = 'ed6b50c1a43f3152972876f773324bd2ffa83825'
 what = '''
 `read_through_view`, `open_view`, `close`, `ensure`, `resolve`, `work_out` (the
 depth limit, the opener's own path, the supposed outcome, the lookup, an absent
@@ -114,7 +116,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/content.rs'
-blob = 'd7f658ffabdf28518d2b61175e623353e845970e'
+blob = '63de1b841503a4f31aded716a5bd56dd1266c198'
 what = '''
 `Content::of_supposed` (a supposed outcome's content is in the key of whatever
 reads it)'''
@@ -127,9 +129,11 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '45275adb9db309878a6407f335f04be9109ad9b3'
+blob = '88d58c9129b6d4aa11426fa81be18c7049856645'
 what = '''
-`finish::filed` (the level of a finished answer)'''
+`finish::filed` (the level of a finished answer, which the failure
+`Failure::FunctionPanicked` it gives in place of a held result whose `content`
+panics keeps, since #12076)'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/edited_snapshot.rs'

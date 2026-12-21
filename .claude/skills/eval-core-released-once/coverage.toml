@@ -48,7 +48,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '44788e5ea87f0e461996bf5a02043a3f495bb2eb'
+blob = 'ed6b50c1a43f3152972876f773324bd2ffa83825'
 what = '''
 `drain`, `wait`, `deliver_one`, `hand_over` (a product goes to a waiting
 re-run, then only to a task that waits on that section), `take_in` and
@@ -67,7 +67,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/rerun.rs'
-blob = '1cc5f7aef70298ce4670a79ca9f453b0c59804f6'
+blob = '445c0a90921035c4320ad5d6a772f602cc944893'
 what = '''
 `Reruns::deliver`, as far as a re-run is given no other run's product'''
 
@@ -95,7 +95,7 @@ request until its index is pruned)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/intermediate.rs'
-blob = 'bc30c86e20590049e5855af17aa7076f26772504'
+blob = 'ebf8a78c1abd063f69bb4b76478bee828e6d07ab'
 what = '''
 `Intermediates::forget`'''
 

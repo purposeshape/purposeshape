@@ -495,7 +495,8 @@ fn answer_failure(failure: Failure) -> AnswerFailure {
         | Failure::OfKind { .. }
         | Failure::ConflictingChild { .. }
         | Failure::NotSupposable { .. }
-        | Failure::ReadOutsideView => AnswerFailure::Fault(format!("{failure:?}")),
+        | Failure::ReadOutsideView
+        | Failure::FunctionPanicked { .. } => AnswerFailure::Fault(format!("{failure:?}")),
     }
 }
 
@@ -506,7 +507,7 @@ mod tests {
 
     use reify_core::{DimensionVector, InstancePath};
     use reify_eval_core::{
-        ClaimFailure, Cx, Description, Failure, Hash128, Kind, KindId, Produced,
+        BesideBody, ClaimFailure, Cx, Description, Failure, Hash128, Kind, KindId, Produced,
     };
     use reify_eval_source::MemberKind;
     use reify_ir::Value;
@@ -619,6 +620,27 @@ mod tests {
             description: Description::of(instance.clone(), instance.content()),
         };
         assert_eq!(answer_failure(described), AnswerFailure::Instance(instance));
+    }
+
+    /// A panic in a function a kind supplies beside its body, on a result
+    /// already stored, is a failure the core gives in the snapshot's index
+    /// only (contract 9; Leo's ruling of 2026-12-20, esc-12076-3): a bug in
+    /// the kind, so the host answers it as a fault, naming the function and
+    /// carrying the panic's message.
+    #[test]
+    fn a_kind_s_panic_beside_its_body_on_a_stored_result_is_answered_as_a_fault_naming_the_function()
+     {
+        let panicked = Failure::FunctionPanicked {
+            function: BesideBody::Declares,
+            message: "toy declares broke".into(),
+        };
+        match answer_failure(panicked) {
+            AnswerFailure::Fault(text) => {
+                assert!(text.contains("Declares"), "{text}");
+                assert!(text.contains("toy declares broke"), "{text}");
+            }
+            other => panic!("expected a fault, got {other:?}"),
+        }
     }
 
     /// A kind registered from outside that this crate already registers is
