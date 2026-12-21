@@ -498,7 +498,6 @@ crates/reify-compiler/tests/harness_units_materials/cost_aggregation_tests.rs ::
 crates/reify-compiler/tests/harness_units_materials/materials_electrical_optionality_tests.rs :: Cargo.toml:28
 crates/reify-compiler/tests/harness_units_materials/materials_fea_tests.rs :: compiler/src/types.rs:688
 crates/reify-compiler/tests/harness_units_materials/materials_fea_tests.rs :: entity.rs:6186
-crates/reify-compiler/tests/harness_units_materials/materials_fea_tests.rs :: examples/unit_expressions.ri:17
 crates/reify-compiler/tests/harness_units_materials/materials_fea_tests.rs :: materials_mechanical_tests.rs:626
 crates/reify-compiler/tests/harness_units_materials/materials_fea_tests.rs :: stdlib/geometry_traits.ri:84
 crates/reify-compiler/tests/harness_units_materials/materials_fea_tests.rs :: trait_requirements.rs:152
