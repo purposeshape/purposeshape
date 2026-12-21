@@ -523,17 +523,10 @@ mod tests {
         BoundaryAssociation, ElementOrderTag, EntityRef, MeshIdentity, TessellatedBody,
     };
     use reify_test_support::mesh_fixtures::tessellated_box_body;
-    use serde::Serialize;
-    use serde::de::DeserializeOwned;
 
     use super::*;
+    use crate::protocol::through_bytes;
     use crate::{Fault, MeshReport, MeshRequest, SizePolicy};
-
-    /// `value` through bincode 1.3 and back, as a frame carries it.
-    fn through_bytes<T: Serialize + DeserializeOwned>(value: &T) -> T {
-        let bytes = bincode::serialize(value).expect("a wire form serializes");
-        bincode::deserialize(&bytes).expect("a wire form deserializes")
-    }
 
     fn bits32(values: &[f32]) -> Vec<u32> {
         values.iter().map(|value| value.to_bits()).collect()

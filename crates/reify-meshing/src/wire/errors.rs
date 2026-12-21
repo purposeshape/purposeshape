@@ -554,17 +554,10 @@ mod tests {
         EntityRef, IdentityBuildError, IdentityInvariant, MeshStage, TopologyEntityKind,
         TopologyInvariant,
     };
-    use serde::Serialize;
-    use serde::de::DeserializeOwned;
 
     use super::*;
+    use crate::protocol::through_bytes;
     use crate::{MeshError, StartError, WorkerLoss};
-
-    /// `value` through bincode 1.3 and back, as a frame carries it.
-    fn through_bytes<T: Serialize + DeserializeOwned>(value: &T) -> T {
-        let bytes = bincode::serialize(value).expect("a wire form serializes");
-        bincode::deserialize(&bytes).expect("a wire form deserializes")
-    }
 
     /// Hands out distinct numbers, so no two fields of a test value are equal
     /// and a swapped mapping changes the value.

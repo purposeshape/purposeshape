@@ -287,6 +287,18 @@ pub struct ProbeReport {
     pub nodes: usize,
 }
 
+/// `value` written as one frame and read back, through the codec every
+/// frame uses. The round trip the wire forms' tests put each value through.
+#[cfg(test)]
+pub(crate) fn through_bytes<T: Serialize + DeserializeOwned>(value: &T) -> T {
+    let mut stream = Vec::new();
+    write_frame(&mut stream, value).expect("a wire form is written as a frame");
+    let mut unread = stream.as_slice();
+    let back = read_frame(&mut unread).expect("a wire form is read back from its frame");
+    assert!(unread.is_empty(), "one frame holds the whole value");
+    back
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
