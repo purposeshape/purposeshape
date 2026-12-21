@@ -165,26 +165,15 @@
 #     REIFY_NEXTEST_TEST_THREADS_HARD_CAP=8 -> min(8,32)=8.
 #   Neither nproc nor getconf resolves: ${_nproc:-32} last resort -> 32.
 #
-# The mesh worker (task 12319): every test is run under a nextest WRAPPER
-# script, `env REIFY_MESH_WORKER=<worker>`, so the tests that spawn the gmsh
-# meshing worker find the one verify's prebuild made with `fault-injection`.
+# The mesh worker (task 12319): every test runs under a nextest wrapper
+# script, `env REIFY_MESH_WORKER=<worker>`, with the cargo target runner
+# inside it, and the file opens with `experimental = ["wrapper-scripts"]`.
 # <worker> is the caller's REIFY_MESH_WORKER when set and not empty, else
-# $REPO_ROOT/target/debug/reify-mesh-worker. nextest has no per-test env key
-# (an `env` in an override is ignored), and a setup script would add an
-# `@setup-script:<name>` testsuite to the JUnit report the gate counts and
-# confirm-failed reads, where a wrapper adds nothing. The filter is `all()`
-# because a package() filter naming a non-member is a hard config error, and
-# this script is copied into scratch repos. Wrapper scripts are experimental,
-# so the generated file opens with `experimental = ["wrapper-scripts"]`: a
-# top-level key must precede every table. The cargo target runner
-# (.cargo/run-with-occt.sh, which puts the native-dep loader dirs on the path)
-# still runs, inside the wrapper (`target-runner = "within-wrapper"`), because
-# nextest's default for a wrapper is `ignore`, which would drop the runner's
-# loader path for every test. A worker path a TOML basic string
-# cannot hold verbatim (a double quote, a backslash, a control character), or
-# one that is not absolute (each test runs in its package's directory), is
-# refused with exit 64 and nothing on stdout. Guard:
-# tests/infra/test_verify_plan_model.py TestNextestConfigPath.
+# $REPO_ROOT/target/debug/reify-mesh-worker. One that is not absolute, or that
+# a TOML basic string cannot hold verbatim, is refused with exit 64 and
+# nothing on stdout. Why each of these: docs/notes/verify-pipeline-design.md,
+# "The tests' mesh worker is pre-built with its faults and named to every
+# test". Guard: tests/infra/test_verify_plan_model.py TestNextestConfigPath.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -484,11 +473,7 @@ sed -e "s/^occt = { max-threads = [0-9][0-9]* }$/occt = { max-threads = ${cap} }
 # extract its failures before the next pass overwrites the report.
 printf '\n[profile.default.junit]\npath = "reify-confirm.xml"\n' >> "$tmp"
 
-# Every test runs under `env REIFY_MESH_WORKER=<worker>` (header: "The mesh
-# worker"), with the cargo target runner inside it: nextest runs
-# `env REIFY_MESH_WORKER=<worker> <runner> <test-binary> <args>`. env and the
-# runner both exec, so the test keeps its own pid. `within-wrapper` is
-# load-bearing: the default, `ignore`, drops the runner's loader path.
+# The mesh-worker wrapper, applied to every test (header: "The mesh worker").
 printf '\n[scripts.wrapper.reify-mesh-worker]\ncommand = ["env", "REIFY_MESH_WORKER=%s"]\ntarget-runner = "within-wrapper"\n' \
     "$_mesh_worker" >> "$tmp"
 printf '\n[[profile.default.scripts]]\nfilter = "all()"\nrun-wrapper = "reify-mesh-worker"\n' >> "$tmp"
