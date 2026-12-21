@@ -33,22 +33,22 @@ What stays as in plain `reify eval`:
 
 | Section | Guarding test |
 |---------|---------------|
-| One schema document instead of value lines; exit-code parity; `--report` usage errors | `crates/reify-cli/tests/harness_cli_surface/cli_eval_report_json.rs`: `report_json_prints_one_schema_document_instead_of_value_lines`, `report_json_exit_code_matches_plain_eval`, `report_with_an_unknown_or_missing_format_is_a_usage_error` |
+| One schema document instead of value lines; `kernel_registered`; exit-code parity; `--report` usage errors | `crates/reify-cli/tests/harness_cli_surface/cli_eval_report_json.rs`: `report_json_prints_one_schema_document_instead_of_value_lines`, `report_json_exit_code_matches_plain_eval`, `report_with_an_unknown_or_missing_format_is_a_usage_error` |
 | `diagnostic_counts` | `design_report` unit tests `diagnostic_counts_group_each_severity_by_wire_code_with_uncoded_apart`, `diagnostic_counts_of_no_diagnostics_keep_all_three_severities_at_zero`; e2e `diagnostic_counts_total_the_diagnostic_lines_plain_eval_prints` |
 | `undef_cells` | `design_report` unit tests `undef_causes_project_to_kind_cell_and_the_note_text`, `an_op_contract_failure_is_its_own_kind_with_the_note_text`; e2e `undef_cells_name_their_unbound_cause_in_sorted_order`, `explain_undef_widens_the_undef_cells_to_the_unbound_inputs` |
 | `constraints` | `design_report` unit tests `constraint_entries_project_id_label_status_and_reason`, `constraints_sort_by_entity_then_numeric_index`; e2e `constraint_table_carries_realized_verdicts` |
 | `bodies`: bbox, volume, centroid | `mesh_properties` unit tests (`a_cube_has_its_bbox_volume_and_centre`, `translating_a_cube_shifts_its_centroid_and_keeps_its_volume`, `an_unwelded_triangle_soup_measures_as_its_welded_cube`, `an_empty_mesh_has_no_bbox_volume_or_centroid`, `a_flat_quad_has_a_bbox_but_no_volume_or_centroid`, `a_tilted_flat_quad_has_no_volume_or_centroid`, `a_cube_missing_any_one_face_has_no_volume_or_centroid`, `an_open_ended_square_tube_has_no_volume_or_centroid`, `a_cube_with_one_face_wound_inward_has_no_volume_or_centroid`); e2e `bodies_carry_world_frame_bboxes_and_a_density_derived_mass` |
 | `bodies`: identity, module, mass | `body_census` unit tests `bodies_are_sorted_by_path_and_carry_their_identity_and_measures`, `mass_is_volume_times_the_instances_own_material_density_else_null`, `an_unparsable_entity_path_keeps_the_body_with_a_null_instance`; e2e `bodies_carry_world_frame_bboxes_and_a_density_derived_mass` |
-| `census` | `body_census` unit tests `census_counts_instances_and_bodies_per_module_and_template`, `a_template_with_no_module_binding_renders_module_null`; e2e `census_attributes_imported_templates_to_their_module` |
-| `surfacing_errors` | `design_report` unit test `surfacing_errors_keep_only_the_errors_the_tessellating_pass_adds`; e2e `surfacing_errors_are_empty_when_every_body_surfaces` |
+| `census` | `body_census` unit tests `census_counts_instances_and_bodies_per_module_and_template`, `a_template_with_no_module_binding_renders_module_null`, `a_null_module_row_sorts_before_every_named_module`; e2e `census_attributes_imported_templates_to_their_module` |
+| `surfacing_errors` | `design_report` unit test `surfacing_errors_keep_only_the_errors_the_tessellating_pass_adds`; the constraint-verdict test it applies, `check_verdict::is_constraint_verdict_tests`; e2e `surfacing_errors_are_empty_when_every_body_surfaces` |
 | A body's `template` is its declaring template | `crates/reify-eval/tests/sub_placement_surfacing.rs::every_surface_names_the_template_of_its_realization` |
-| Determinism and ordering | e2e `the_report_is_deterministic_and_every_section_is_sorted` |
+| Determinism and ordering | `design_report` unit test `to_json_renders_every_section_sorted_whatever_order_the_fields_hold`; e2e `the_report_is_deterministic_and_every_section_is_sorted` |
 
 The e2e fixture is `crates/reify-cli/tests/fixtures/design_health/` (`main.ri`
 imports `frames.ri`). The unit tests live in each module's `#[cfg(test)] mod
-tests`. Run them with `cargo test -p reify-cli --bin reify design_report
-body_census mesh_properties` and `cargo test -p reify-cli --test
-harness_cli_surface cli_eval_report_json`.
+tests`. Run them with `cargo test -p reify-cli --bin reify -- design_report
+body_census mesh_properties check_verdict::is_constraint_verdict_tests` and
+`cargo test -p reify-cli --test harness_cli_surface cli_eval_report_json`.
 
 ---
 
@@ -66,7 +66,7 @@ meaning: read keys by name.
 | `schema` | string | Always `"reify-design-health/v1"`. A change that breaks this contract bumps the version. |
 | `entry_module` | string | The entry file's declared module path, dotted (`main`, `a.b`). |
 | `realized` | bool | `true` when the design was realized on a kernel-backed engine (a module with geometry). `false` means a pure evaluation, so `bodies`, `census` and `surfacing_errors` are empty. |
-| `kernel` | string or null | The engine's default geometry-kernel registration name. Treat it as an opaque id. `null` when no kernel is registered. |
+| `kernel_registered` | bool | `true` when the engine that evaluated the design has a default geometry kernel registered, the kernel the tessellating pass uses. It says only that a kernel is present, not which one: the engine files its kernel under a synthetic registration name, so the kernel's identity is not readable from it. |
 | `bodies` | array of [body](#bodies) | Every surfaced realization, sorted by `path`. |
 | `census` | array of [census row](#census) | One row per `(module, template)`. |
 | `surfacing_errors` | array of string | See [`surfacing_errors`](#surfacing_errors). Sorted. |
@@ -190,6 +190,15 @@ the tessellating pass's diagnostics are not counted.
   among the values plain `reify eval` prints, must be a structure instance whose
   `density` field is a mass-density scalar. Otherwise `mass` is `null`. A
   material on a parent instance is not inherited by its subs' bodies.
+- **Masses are per body and not additive.** Every surfaced realization of an
+  instance gets `volume` × that instance's density, and the surfaced
+  realizations include the intermediate operands of a boolean and its tool
+  bodies, not only the final part. For `let blank = box(...)`,
+  `let hole = box(...)`, `let part = difference(blank, hole)` under a steel
+  `material`, the instance has three bodies, and the `hole` tool gets a steel
+  mass too. So the sum of `mass` over an instance's bodies is not the
+  instance's mass, and the report does not yet mark which body is the final
+  part.
 - **Tessellation accuracy.** `bbox`, `volume`, `centroid` and `mass` are
   measured on the world-placed tessellated mesh (f32 vertices), not on the
   exact solid. Curved faces carry the tessellation tolerance, and flat-faced

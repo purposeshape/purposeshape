@@ -65,9 +65,9 @@ fn report_json_prints_one_schema_document_instead_of_value_lines() {
         doc["realized"], true,
         "a geometry module is realized;\n{ctx}"
     );
-    assert!(
-        doc["kernel"].is_string() || doc["kernel"].is_null(),
-        "kernel must be a string or null;\n{ctx}"
+    assert_eq!(
+        doc["kernel_registered"], true,
+        "a realized design ran on a kernel-backed engine;\n{ctx}"
     );
     for section in ["bodies", "census", "undef_cells", "constraints"] {
         assert!(
@@ -116,7 +116,13 @@ fn report_with_an_unknown_or_missing_format_is_a_usage_error() {
         let ctx = context(&out);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "{args:?} must fail;\n{ctx}");
-        assert!(stderr.contains(names), "stderr must name `{names}`;\n{ctx}");
+        // The usage text itself names `--report`, so only the error line can
+        // show the refusal names what was wrong.
+        let error_line = stderr.lines().next().unwrap_or_default();
+        assert!(
+            error_line.starts_with("Error:") && error_line.contains(names),
+            "the first stderr line must be an `Error:` naming `{names}`;\n{ctx}"
+        );
         assert!(
             stderr.contains("Usage: reify eval"),
             "stderr must print the eval usage;\n{ctx}"
@@ -398,11 +404,12 @@ fn the_report_is_deterministic_and_every_section_is_sorted() {
         .collect();
     assert!(!paths.is_empty(), "the fixture surfaces bodies;\n{ctx}");
     assert_sorted("bodies", paths, &ctx);
-    let census: Vec<(String, String)> = doc["census"]
+    // `Option` orders `None` first: the documented null-module-first rule.
+    let census: Vec<(Option<&str>, Option<&str>)> = doc["census"]
         .as_array()
         .expect("`census` is an array")
         .iter()
-        .map(|row| (row["module"].to_string(), row["template"].to_string()))
+        .map(|row| (row["module"].as_str(), row["template"].as_str()))
         .collect();
     assert_sorted("census", census, &ctx);
     assert_sorted("undef_cells", undef_cell_names(&doc), &ctx);

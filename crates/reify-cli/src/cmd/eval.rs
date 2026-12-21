@@ -357,7 +357,7 @@ fn emit_report(
     let report = DesignReport {
         entry_module: program.entry().path.to_dotted(),
         realized: front_end.realized,
-        kernel: front_end.engine.default_kernel_name().map(str::to_owned),
+        kernel_registered: front_end.engine.default_kernel_name().is_some(),
         diagnostic_counts: DiagnosticCounts::of(&front_end.diagnostics),
         undef_cells,
         constraints,
