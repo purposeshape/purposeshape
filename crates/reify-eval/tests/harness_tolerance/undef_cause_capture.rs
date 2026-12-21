@@ -158,7 +158,9 @@ fn solve_failed_origin_recorded() {
 fn no_progress_solve_failed_origin_recorded() {
     let module = solve_failed_module();
 
-    let solver = MockConstraintSolver::new_no_progress("iteration limit reached");
+    let solver = MockConstraintSolver::new_no_progress(reify_ir::NoProgressReason::ExecutorError(
+        "iteration limit reached".into(),
+    ));
 
     let mut engine =
         Engine::new(reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH), Box::new(MockConstraintChecker::new()), None).with_solver(Box::new(solver));

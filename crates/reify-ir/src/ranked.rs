@@ -1,7 +1,9 @@
 //! Ranked solve result carrier types (PRD `docs/prds/v0_6/ranked-solve-result.md` §3.1).
 //!
 //! This module is a SIBLING to [`crate::constraint`]'s [`crate::SolveResult`] —
-//! `SolveResult` and [`crate::constraint::ConstraintSolver`] are FROZEN (invariant I1);
+//! `SolveResult` and [`crate::constraint::ConstraintSolver`] are FROZEN (invariant I1),
+//! save that ruling K3-D4 (task 9298) typed `NoProgress`'s reason as a
+//! [`crate::NoProgressReason`] whose `Display` is byte-stable, so behaviour is unchanged;
 //! `RankedSolveResult` and its companions live here to keep `constraint.rs` focused.
 //!
 //! # Deliverables
@@ -215,8 +217,9 @@ pub enum RankedSolveResult {
     },
     /// The solver made no progress (e.g. could not find an initial feasible point).
     NoProgress {
-        /// Brief reason (e.g. `"iteration limit, no feasible point"`).
-        reason: String,
+        /// Why the solver declined to answer; its `Display` is the
+        /// user-facing reason.
+        reason: crate::solve_failure::NoProgressReason,
     },
 }
 

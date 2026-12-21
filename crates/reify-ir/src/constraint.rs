@@ -8,6 +8,7 @@ use crate::indeterminate::{ComputeFailureKind, IndeterminateReason};
 use reify_core::dimension::DimensionVector;
 use reify_core::identity::{ConstraintNodeId, ValueCellId};
 use crate::persistent::PersistentMap;
+use crate::solve_failure::NoProgressReason;
 use reify_core::ty::Type;
 use crate::value::{DeterminacyState, Satisfaction, Value, ValueMap};
 
@@ -342,8 +343,9 @@ pub enum SolveResult {
     },
     /// The solver made no progress (e.g., iteration limit reached).
     NoProgress {
-        /// Human-readable reason for no progress.
-        reason: String,
+        /// Why the solver declined to answer; its `Display` is the
+        /// user-facing reason.
+        reason: NoProgressReason,
     },
 }
 
@@ -994,7 +996,10 @@ mod tests {
         let result = solver.solve(&problem);
         match result {
             SolveResult::NoProgress { reason } => {
-                assert_eq!(reason, crate::NoProgressReason::ExecutorError("mock".into()))
+                assert_eq!(
+                    reason,
+                    crate::NoProgressReason::ExecutorError("mock".into())
+                )
             }
             _ => panic!("expected NoProgress"),
         }

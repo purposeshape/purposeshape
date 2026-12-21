@@ -15,8 +15,8 @@ use argmin::core::{Executor, State, TerminationReason};
 use argmin::solver::neldermead::NelderMead;
 use reify_core::{ConstraintNodeId, DiagnosticCode, ValueCellId};
 use reify_ir::{
-    AutoParam, CompiledExpr, ObjectiveSet, ResolutionProblem, SolveResult, Value, ValueMap,
-    dimension_of,
+    AbstentionPoint, AutoParam, CompiledExpr, NoProgressReason, ObjectiveSet, ResolutionProblem,
+    SolveResult, Value, ValueMap, dimension_of,
 };
 
 use super::cost::{
@@ -795,7 +795,7 @@ pub(super) fn solve_core(
             tracing::warn!(error = %e, n_params, "solver executor failed");
             return (
                 SolveResult::NoProgress {
-                    reason: format!("solver error: {}", e),
+                    reason: NoProgressReason::ExecutorError(e.to_string()),
                 },
                 SolveMeta::default(),
             );
@@ -840,7 +840,7 @@ pub(super) fn solve_core(
             tracing::warn!(n_params, "solver returned no best parameter");
             return (
                 SolveResult::NoProgress {
-                    reason: "solver returned no solution".to_string(),
+                    reason: NoProgressReason::NoBestParam,
                 },
                 meta,
             );
@@ -887,7 +887,10 @@ pub(super) fn solve_core(
             {
                 return (
                     SolveResult::NoProgress {
-                        reason: format!("{cause} at fallback point"),
+                        reason: NoProgressReason::ObjectiveAbstained {
+                            cause,
+                            at: AbstentionPoint::FallbackPoint,
+                        },
                     },
                     meta,
                 );
@@ -942,7 +945,10 @@ pub(super) fn solve_core(
     {
         return (
             SolveResult::NoProgress {
-                reason: format!("{cause} at solution point"),
+                reason: NoProgressReason::ObjectiveAbstained {
+                    cause,
+                    at: AbstentionPoint::SolutionPoint,
+                },
             },
             meta,
         );
@@ -1313,9 +1319,11 @@ mod tests {
     /// this same outcome.
     #[test]
     fn non_finite_objective_fold_at_feasible_initial_returns_no_progress() {
-        use reify_ir::{AbstentionPoint, NoProgressReason, ObjectiveAbstention};
         use reify_core::{ConstraintNodeId, DimensionVector, Type, ValueCellId};
-        use reify_ir::{AutoParam, BinOp, CompiledExpr, ObjectiveSense, ObjectiveSet, Value};
+        use reify_ir::{
+            AbstentionPoint, AutoParam, BinOp, CompiledExpr, NoProgressReason, ObjectiveAbstention,
+            ObjectiveSense, ObjectiveSet, Value,
+        };
 
         let x_id = ValueCellId::new("Part", "x");
 

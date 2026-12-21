@@ -1212,8 +1212,11 @@ fn merged_cluster_no_progress_propagates_diagnostic_and_failed_autos_for_every_m
     let a_k = ValueCellId::new("A", "k");
     let b_m = ValueCellId::new("B", "m");
 
+    let stall = reify_ir::NoProgressReason::ExecutorError(
+        "solver stalled on the merged {A,B} problem".into(),
+    );
     let spy = MultiCallSpyConstraintSolver::new(vec![SolveResult::NoProgress {
-        reason: "solver stalled on the merged {A,B} problem".to_string(),
+        reason: stall.clone(),
     }]);
 
     let mut engine =
@@ -1229,7 +1232,7 @@ fn merged_cluster_no_progress_propagates_diagnostic_and_failed_autos_for_every_m
         result.diagnostics,
     );
 
-    let expected_detail = "no progress: solver stalled on the merged {A,B} problem".to_string();
+    let expected_detail = format!("no progress: {stall}");
     let causes = engine.undef_causes();
     assert_eq!(
         causes.get(&a_k),
@@ -1917,7 +1920,9 @@ fn eval_cached_merged_cluster_no_progress_propagates_diagnostic() {
     let module = two_cycle_cluster_module();
 
     let spy = MultiCallSpyConstraintSolver::new(vec![SolveResult::NoProgress {
-        reason: "solver stalled on the merged {A,B} problem".to_string(),
+        reason: reify_ir::NoProgressReason::ExecutorError(
+            "solver stalled on the merged {A,B} problem".into(),
+        ),
     }]);
     let captured = spy.captured_problems();
 

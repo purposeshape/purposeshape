@@ -10,7 +10,8 @@ use crate::{CpSatSolver, DimensionalSolver};
 use reify_core::{ConstraintNodeId, Diagnostic, DiagnosticCode, Severity, ValueCellId};
 use reify_ir::{
     AutoParam, BestFoundReason, CompiledExpr, Completeness, ComputeDispatch, ConstraintSolver,
-    OptimalityStatus, RankedCandidate, RankedSolveResult, ResolutionProblem, SolveResult, Value,
+    MixedLeafUndecided, MixedNoProgress, NoProgressReason, OptimalityStatus, RankedCandidate,
+    RankedSolveResult, ResolutionProblem, SolveResult, Value,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -131,7 +132,7 @@ enum LeafOutcome {
     /// The residual has no solution, with the leaf's Error diagnostics.
     Failed(Vec<Diagnostic>),
     /// The inner solve declined to answer, and why.
-    Undecided(String),
+    Undecided(MixedLeafUndecided),
 }
 
 impl LeafOutcome {
@@ -144,7 +145,9 @@ impl LeafOutcome {
                 reason: None,
             }),
             SolveResult::Infeasible { diagnostics } => LeafOutcome::Failed(errors(diagnostics)),
-            SolveResult::NoProgress { reason } => LeafOutcome::Undecided(reason),
+            SolveResult::NoProgress { reason } => {
+                LeafOutcome::Undecided(MixedLeafUndecided::Inner(Box::new(reason)))
+            }
         }
     }
 
@@ -167,14 +170,14 @@ impl LeafOutcome {
                         OptimalityStatus::ProvenOptimal | OptimalityStatus::FeasibilityOnly => None,
                     },
                 }),
-                None => {
-                    LeafOutcome::Undecided("the inner solve returned an empty ranking".to_string())
-                }
+                None => LeafOutcome::Undecided(MixedLeafUndecided::EmptyRanking),
             },
             RankedSolveResult::Infeasible { diagnostics } => {
                 LeafOutcome::Failed(errors(diagnostics))
             }
-            RankedSolveResult::NoProgress { reason } => LeafOutcome::Undecided(reason),
+            RankedSolveResult::NoProgress { reason } => {
+                LeafOutcome::Undecided(MixedLeafUndecided::Inner(Box::new(reason)))
+            }
         }
     }
 }
@@ -207,7 +210,7 @@ struct Walk {
     /// solutions (`ConstraintNonUnique`) rather than none.
     non_unique_leaf: bool,
     undecided: usize,
-    first_undecided_reason: Option<String>,
+    first_undecided_reason: Option<MixedLeafUndecided>,
     leaves_tried: usize,
     complete: bool,
 }
@@ -440,24 +443,24 @@ fn verdict(
     let enumerated = enumerated_autos(problem, split);
     if !walk.complete {
         return SolveResult::NoProgress {
-            reason: format!(
-                "mixed solve: enumeration node budget of {node_budget} exhausted after {} \
-                 assignments of the discrete autos {enumerated} with no feasible pair; the \
-                 search was TRUNCATED, so the constraints are not known to be unsatisfiable",
-                walk.leaves_tried,
-            ),
+            reason: NoProgressReason::Mixed(MixedNoProgress::EnumerationBudgetExhausted {
+                node_budget,
+                leaves_tried: walk.leaves_tried,
+                enumerated,
+            }),
         };
     }
-    if let Some(first_reason) = walk.first_undecided_reason {
+    if let Some(first) = walk.first_undecided_reason {
         return SolveResult::NoProgress {
-            reason: format!(
-                "mixed solve: {} of {} assignments of the discrete autos {enumerated} could \
-                 not be decided by the inner solve and none yielded a feasible pair; first \
-                 inner reason: {first_reason}",
-                walk.undecided, walk.leaves_tried,
-            ),
+            reason: NoProgressReason::Mixed(MixedNoProgress::LeavesUndecided {
+                undecided: walk.undecided,
+                leaves_tried: walk.leaves_tried,
+                enumerated,
+                first,
+            }),
         };
     }
+    let enumerated = listed(&enumerated);
     let leaves = walk.leaves_tried;
     let aggregate = match (shared_failure_code(&walk.failure_codes), walk.first_failure) {
         (Some(code), Some(first)) => Diagnostic::error(format!(
@@ -477,14 +480,20 @@ fn verdict(
     }
 }
 
-/// The enumerated autos' ids, for a user-facing message.
-fn enumerated_autos(problem: &ResolutionProblem, split: &MixedSplit) -> String {
-    let ids: Vec<String> = problem
+/// The enumerated autos' ids, in problem order.
+fn enumerated_autos(problem: &ResolutionProblem, split: &MixedSplit) -> Vec<ValueCellId> {
+    problem
         .auto_params
         .iter()
         .filter(|ap| !split.is_residual(&ap.id))
-        .map(|ap| ap.id.to_string())
-        .collect();
+        .map(|ap| ap.id.clone())
+        .collect()
+}
+
+/// Cell ids as `[a, b]`, for the aggregate `Infeasible` message; the same
+/// rendering `MixedNoProgress`'s `Display` gives its `enumerated` list.
+fn listed(ids: &[ValueCellId]) -> String {
+    let ids: Vec<String> = ids.iter().map(ValueCellId::to_string).collect();
     format!("[{}]", ids.join(", "))
 }
 

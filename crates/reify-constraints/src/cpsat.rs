@@ -8,7 +8,7 @@ use crate::dependent_reads::{CellReads, dependent_cell_auto_reads};
 use crate::domain::{Endpoint, IntRangeRefusal, ParamDomain, Refuted};
 use reify_expr::{EvalContext, eval_expr};
 use reify_core::{ConstraintNodeId, Diagnostic, DiagnosticCode, Type, ValueCellId};
-use reify_ir::{AutoParam, BestFoundReason, CompiledExpr, CompiledExprKind, ConstraintSolver, OptimalityStatus, RankedCandidate, RankedSolveResult, ResolutionProblem, SolveResult, Value, ValueMap};
+use reify_ir::{AutoParam, BestFoundReason, CompiledExpr, CompiledExprKind, ConstraintSolver, NoProgressReason, OptimalityStatus, RankedCandidate, RankedSolveResult, ResolutionProblem, SolveResult, Value, ValueMap};
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
 /// Maximum number of integer domain values to enumerate.
@@ -518,7 +518,9 @@ impl SearchRefusal {
     /// home of that mapping, for `solve` and the mixed outer loop alike.
     pub(crate) fn into_solve_result(self) -> SolveResult {
         match self {
-            SearchRefusal::NotEnumerable(reason) => SolveResult::NoProgress { reason },
+            SearchRefusal::NotEnumerable(reason) => SolveResult::NoProgress {
+                reason: NoProgressReason::NotEnumerable(reason),
+            },
             SearchRefusal::Refuted(refuted) => refuted.into_solve_result(),
         }
     }
@@ -1125,7 +1127,7 @@ impl CpSatSolver {
     ///
     /// | enumeration outcome                        | ranked result |
     /// |--------------------------------------------|---------------|
-    /// | `NotEnumerable { reason }`                 | `NoProgress { reason }` — verbatim |
+    /// | `NotEnumerable { reason }`                 | `NoProgress { NotEnumerable(reason) }` — verbatim |
     /// | scored ≥ 1 model                           | `Ranked`, best-first, truncated to the carrier cap |
     /// | scored 0 models (empty, or unscorable)     | [`verdict_from_enumeration`], lifted by [`lift_feasibility`] |
     /// | no objective at all                        | [`CpSatSolver::feasibility_ranking`] |
@@ -1275,7 +1277,9 @@ impl CpSatSolver {
             // for this problem, so the two entry points give a user the same
             // account of the same failure.
             Err(SearchRefusal::NotEnumerable(reason)) => {
-                return RankedSolveResult::NoProgress { reason };
+                return RankedSolveResult::NoProgress {
+                    reason: NoProgressReason::NotEnumerable(reason),
+                };
             }
             // The same `Infeasible` `solve()` reports for a refuted problem.
             Err(SearchRefusal::Refuted(refuted)) => return refuted.into_ranked_result(),
@@ -1558,28 +1562,29 @@ fn verdict_from_enumeration(
     }
 }
 
-/// Why an enumeration declined to answer, in the words a user eventually reads.
+/// Why an enumeration declined to answer; its `Display` is the words a user
+/// eventually reads.
 ///
 /// Reached from ONE call site — [`CpSatSolver::solve_with_budget`] — and that is
 /// the design, not an accident waiting to be inlined: `solve_ranked` gets this
 /// same string by DELEGATING to `solve_with_budget` through
 /// [`CpSatSolver::feasibility_ranking`] rather than by composing its own
 /// account of the same event. Named as a function so that stays visible; a
-/// `format!` buried in a match arm invites the second entry point to grow a
+/// reason built inline in a match arm invites the second entry point to grow a
 /// near-copy that says something subtly different about an identical solve.
 ///
-/// Says explicitly what the search did NOT establish. The failure mode this
-/// message guards against is a reader — or a downstream agent — treating "no
-/// solutions came back" as "there are none".
-fn enumeration_budget_exhausted_reason(problem: &ResolutionProblem, node_budget: usize) -> String {
-    format!(
-        "CpSatSolver: enumeration node budget of {} exhausted while searching {} auto params \
-         with {} constraints; the search was TRUNCATED, so the constraints are not known to be \
-         unsatisfiable",
+/// Its `Display` says explicitly what the search did NOT establish. The
+/// failure mode that message guards against is a reader — or a downstream
+/// agent — treating "no solutions came back" as "there are none".
+fn enumeration_budget_exhausted_reason(
+    problem: &ResolutionProblem,
+    node_budget: usize,
+) -> NoProgressReason {
+    NoProgressReason::EnumerationBudgetExhausted {
         node_budget,
-        problem.auto_params.len(),
-        problem.constraints.len(),
-    )
+        auto_params: problem.auto_params.len(),
+        constraints: problem.constraints.len(),
+    }
 }
 
 impl ConstraintSolver for CpSatSolver {
