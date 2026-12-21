@@ -582,9 +582,8 @@ impl Confirmer {
     /// `parent`, reads as its own declaration in `index`, as
     /// `declared_below` gives it, or ends the re-check: it differs where it
     /// comes with run declarers other than the entry's own, which decide
-    /// which of its reads are back reads, and where the parent's kind's
-    /// `declares` panics on it; it awaits the parent where no run declared
-    /// it and the parent is unanswered.
+    /// which of its reads are back reads; it awaits the parent where no run
+    /// declared it and the parent is unanswered.
     fn reread_own_declaration(
         &self,
         path: PathId,
@@ -596,9 +595,6 @@ impl Confirmer {
         let (read, run_declarers) = match declared_below(path, parent, step, index, kinds) {
             Some(DeclaredBelow::ByRun(declared)) => (declared.read, declared.run_declarers),
             Some(DeclaredBelow::ByParent(declared)) => (declared.read, declared.run_declarers),
-            // The entry is answered again, which meets the panic in the
-            // parent's kind's `declares` and reports it (task #12076).
-            Some(DeclaredBelow::Panicked(_)) => return Err(Check::Differs),
             None => return Err(Check::Awaits(parent)),
         };
         if run_declarers != self.entry.run_declarers {

@@ -495,7 +495,8 @@ fn answer_failure(failure: Failure) -> AnswerFailure {
         | Failure::OfKind { .. }
         | Failure::ConflictingChild { .. }
         | Failure::NotSupposable { .. }
-        | Failure::ReadOutsideView => AnswerFailure::Fault(format!("{failure:?}")),
+        | Failure::ReadOutsideView
+        | Failure::FunctionPanicked { .. } => AnswerFailure::Fault(format!("{failure:?}")),
     }
 }
 

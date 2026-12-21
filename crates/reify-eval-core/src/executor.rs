@@ -675,16 +675,7 @@ impl Executor {
                 Work::Answered(key, entry) => {
                     self.intermediates.forget(key);
                     let limits = self.indexes.of(key.state).limits();
-                    let entry = match limit_check::children(entry, limits, &self.kinds) {
-                        Ok(entry) => entry,
-                        // The kind's `steps` panicked as the node's children
-                        // were counted: the node ends as a body that panics
-                        // does, its stored value kept (task #12076).
-                        Err(panicked) => {
-                            self.end_outside(key, panicked.into());
-                            continue;
-                        }
-                    };
+                    let entry = limit_check::children(entry, limits, &self.kinds);
                     let (kinds, indexes, paths) = (&self.kinds, &self.indexes, &self.paths);
                     let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
                     recorder::answered(key, &entry, kinds, indexes, paths, openers);
@@ -797,12 +788,6 @@ impl Executor {
                         return self.work_out_declared_by_run(key, declared);
                     }
                     Some(DeclaredBelow::ByParent(declared)) => declared,
-                    // The parent's kind's `declares` panicked here: the
-                    // path ends as a body that panics does (task #12076).
-                    Some(DeclaredBelow::Panicked(panicked)) => {
-                        self.end_outside(key, panicked.into());
-                        return None;
-                    }
                     None => unreachable!(
                         "a path no run declared is worked out once its parent is answered"
                     ),

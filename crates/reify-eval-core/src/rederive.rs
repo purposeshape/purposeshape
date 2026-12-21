@@ -29,9 +29,8 @@ pub(crate) enum Verdict {
     Agrees,
     Disagrees(Rederived),
     /// The answer is not one re-derivation can check: a fact about paths,
-    /// never stored (a ring's "cycle", a failure of the depth setting), an
-    /// answer a view-opener's run or records give, or an answer whose
-    /// re-derivation met a panic in a kind's function (task #12076).
+    /// never stored (a ring's "cycle", a failure of the depth setting), or
+    /// an answer a view-opener's run or records give.
     Unchecked,
 }
 
@@ -68,7 +67,7 @@ pub(crate) fn rederive(
 
 /// What the node at `key` is declared as: a root by its snapshot input,
 /// any other path as `declared_below` gives it. None where that gives
-/// none, or where its parent's kind's `declares` panicked.
+/// none.
 fn declared(
     key: NodeKey,
     kinds: &Kinds,
@@ -84,15 +83,13 @@ fn declared(
     let declaration = match declared_below(key.path, parent, step, index, kinds)? {
         DeclaredBelow::ByRun(declared) => Outcome::Value(declared.declaration),
         DeclaredBelow::ByParent(declared) => declared.declaration,
-        DeclaredBelow::Panicked(_) => return None,
     };
     Some(declaration)
 }
 
 /// Follows `store` from the recipe of the node at `key`, declared
 /// `declaration`, to the result filed at the chain's end, and compares it,
-/// after the children setting, with `entry`; no verdict where counting its
-/// children meets a panic in its kind's `steps`.
+/// after the children setting, with `entry`.
 fn follow(
     key: NodeKey,
     entry: &Entry,
@@ -119,9 +116,7 @@ fn follow(
                     asked_last_time: result.asked_last_time,
                     ..Entry::settled(result.outcome.clone(), result.content, entry.dependence)
                 };
-                let Ok(found) = limit_check::children(found, index.limits(), kinds) else {
-                    return Verdict::Unchecked;
-                };
+                let found = limit_check::children(found, index.limits(), kinds);
                 return compare(entry, found.outcome, found.content);
             }
             Some(Stored::Next(wanted)) => Arc::clone(wanted),

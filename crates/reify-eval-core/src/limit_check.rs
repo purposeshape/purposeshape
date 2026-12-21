@@ -7,9 +7,13 @@
 //! differently: a new snapshot whose settings differ from those of the
 //! snapshot it was edited from inherits, and each inherited path whose
 //! check may come out otherwise is answered afresh (`changed_by_settings`).
+//! A count of a node's children that meets a panic in its kind's `steps`
+//! gives a failure of the same sort: a fact about the path in that
+//! snapshot, given in its index only (contract 9; Leo's ruling of
+//! 2026-12-20, esc-12076-3).
 
 use crate::content::Content;
-use crate::failure::{Failure, Panicked};
+use crate::failure::{BesideBody, Failure, Panicked};
 use crate::index::{Entry, Index};
 use crate::kinds::Kinds;
 use crate::limits::Limits;
@@ -34,22 +38,27 @@ pub(crate) fn depth(depth: usize, limits: &Limits) -> Option<Failure> {
 /// setting. A failure, an absent answer, or a value no body produced (by
 /// its own run, or by the run a lookup found) comes back unchanged. The
 /// failure answers with no stored result, so it was answered from no key
-/// (`Entry::stored_at`). The panic, where the kind's `steps` panicked as
-/// they were counted (task #12076).
-pub(crate) fn children(entry: Entry, limits: &Limits, kinds: &Kinds) -> Result<Entry, Panicked> {
+/// (`Entry::stored_at`). Where the kind's `steps` panics as they are
+/// counted, the node is given the failure that names the panic
+/// (`Failure::FunctionPanicked`) in the same way: a fact about the path in
+/// that snapshot, given in its index only, as the limit failure is, while
+/// the store keeps the value (contract 9; Leo's ruling of 2026-12-20,
+/// esc-12076-3).
+pub(crate) fn children(entry: Entry, limits: &Limits, kinds: &Kinds) -> Entry {
     let Some(limit) = limits.children_per_node() else {
-        return Ok(entry);
+        return entry;
     };
-    if !declares_more_than(&entry, limit, kinds)? {
-        return Ok(entry);
-    }
-    let failure = Failure::TooManyChildren { limit };
-    Ok(Entry {
+    let failure = match declares_more_than(&entry, limit, kinds) {
+        Ok(false) => return entry,
+        Ok(true) => Failure::TooManyChildren { limit },
+        Err(panicked) => Failure::from(panicked),
+    };
+    Entry {
         content: Content::of_failure(&failure),
         outcome: Outcome::Failure(failure),
         stored_at: None,
         ..entry
-    })
+    }
 }
 
 /// The entries `inherited`, a new snapshot's index, took over from the
@@ -87,9 +96,12 @@ pub(crate) fn changed_by_settings(
 /// the new children setting allows, now fail. A node that opened a view
 /// is counted whenever a setting changes: the nodes answered in its views
 /// were checked against the settings, which its views read as snapshot
-/// inputs (contract 3.1, 4.4, 6). A count that meets a panic in the kind's
-/// `steps` may come out otherwise: the path is answered afresh, and meets
-/// it there (task #12076).
+/// inputs (contract 3.1, 4.4, 6). A count that met a panic in the kind's
+/// `steps` gave a failure that is a fact about the path under the old
+/// setting, as a limit failure is, so a node that answered it, or one
+/// passed down from a parent, is answered afresh; a count that meets the
+/// panic under the new setting may come out otherwise, and is answered
+/// afresh too (esc-12076-3).
 fn comes_out_otherwise(
     depth_of: usize,
     entry: &Entry,
@@ -104,7 +116,13 @@ fn comes_out_otherwise(
     let too_many = || {
         matches!(
             entry.outcome,
-            Outcome::Failure(Failure::TooManyChildren { .. })
+            Outcome::Failure(
+                Failure::TooManyChildren { .. }
+                    | Failure::FunctionPanicked {
+                        function: BesideBody::Steps,
+                        ..
+                    }
+            )
         )
     };
     let many_now = || {

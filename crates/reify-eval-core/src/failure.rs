@@ -69,6 +69,17 @@ pub enum Failure {
     /// child (O9): from then on it reads only through its views. It names
     /// no path.
     ReadOutsideView,
+    /// The kind's `function`, which it supplies beside its body (contract
+    /// 2.2), panicked with `message` on a result already stored, at the
+    /// path that needed what the function gives (contract 9; Leo's ruling
+    /// of 2026-12-20, esc-12076-3). It names no path. Like `TooDeep`, a
+    /// path is given it in the snapshot's index only, and nothing is filed
+    /// in the store for that path; a reader that answers it as its own, as
+    /// blocked by it, is filed like any other result.
+    FunctionPanicked {
+        function: BesideBody,
+        message: String,
+    },
 }
 
 impl Failure {
@@ -115,6 +126,12 @@ impl Failure {
             Failure::ReadOutsideView => {
                 encoder.tag("failure.read_outside_view");
             }
+            Failure::FunctionPanicked { function, message } => {
+                encoder
+                    .tag("failure.function_panicked")
+                    .text(function.name())
+                    .text(message);
+            }
         }
     }
 }
@@ -133,8 +150,10 @@ pub enum OutsideFailure {
         message: String,
     },
     /// The kind's `function`, which it supplies beside its body (contract
-    /// 2.2), panicked with `message`. The run or the path that needed what
-    /// the function gives is pending with it (contract 9).
+    /// 2.2), panicked with `message` on a value a run had just produced:
+    /// the run ends, nothing is filed for it, and each path that needed it
+    /// is pending with this (contract 9). On a result already stored the
+    /// panic is `Failure::FunctionPanicked` instead.
     FunctionPanicked {
         function: BesideBody,
         message: String,
@@ -162,7 +181,8 @@ pub enum OutsideFailure {
 }
 
 /// A function a kind supplies beside its body (contract 2.2), as a panic
-/// in it is reported (`OutsideFailure::FunctionPanicked`).
+/// in it is reported (`OutsideFailure::FunctionPanicked`,
+/// `Failure::FunctionPanicked`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BesideBody {
     Content,
@@ -171,8 +191,23 @@ pub enum BesideBody {
     Size,
 }
 
+impl BesideBody {
+    /// The function's name, as the kind's interface spells it.
+    pub fn name(self) -> &'static str {
+        match self {
+            BesideBody::Content => "content",
+            BesideBody::Declares => "declares",
+            BesideBody::Steps => "steps",
+            BesideBody::Size => "size",
+        }
+    }
+}
+
 /// A panic the core caught in a function a kind supplies beside its body:
-/// which function, and the panic's message.
+/// which function, and the panic's message. A site that caught it turns it
+/// into an `OutsideFailure` where the function ran on a value a run has
+/// just produced, and into a `Failure` where it ran on a result already
+/// stored (contract 9; Leo's ruling of 2026-12-20, esc-12076-3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Panicked {
     pub function: BesideBody,
@@ -183,6 +218,13 @@ impl From<Panicked> for OutsideFailure {
     fn from(panicked: Panicked) -> Self {
         let Panicked { function, message } = panicked;
         OutsideFailure::FunctionPanicked { function, message }
+    }
+}
+
+impl From<Panicked> for Failure {
+    fn from(panicked: Panicked) -> Self {
+        let Panicked { function, message } = panicked;
+        Failure::FunctionPanicked { function, message }
     }
 }
 

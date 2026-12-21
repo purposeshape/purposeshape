@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::content::Content;
 use crate::declaration::{Binding, Declaration};
-use crate::failure::Panicked;
+use crate::failure::Failure;
 use crate::index::{Declared, Entry, Index};
 use crate::input::{Input, InputKey};
 use crate::kinds::Kinds;
@@ -80,18 +80,13 @@ pub(crate) enum DeclaredBelow {
     /// Any other path: as its parent's answer gives it at its step, with
     /// that answer's dependence and run declarers.
     ByParent(Declared<Outcome<Declaration>>),
-    /// Any other path, where the parent's kind's `declares` panicked at
-    /// its step: the path is pending with the panic, and the parent's
-    /// answer stays (contract 9; PROPOSED reading, task #12076).
-    Panicked(Panicked),
 }
 
 /// What the path at `path`, at `step` below `parent`, is declared as in
 /// `index`: as a run or lookup in this state declared it; else as the
 /// parent's answer records its run declared it, with that answer's
-/// dependence; else as the parent's answer gives it at its step, or the
-/// panic where its kind's `declares` panicked there. None where no run in
-/// this state declared it and its parent is unanswered.
+/// dependence; else as the parent's answer gives it at its step. None
+/// where no run in this state declared it and its parent is unanswered.
 pub(crate) fn declared_below(
     path: PathId,
     parent: PathId,
@@ -106,10 +101,7 @@ pub(crate) fn declared_below(
     if let Some(declared) = recorded(parent, step, answer) {
         return Some(DeclaredBelow::ByRun(declared));
     }
-    let declaration = match declaration_of(step, answer, kinds) {
-        Ok(declaration) => declaration,
-        Err(panicked) => return Some(DeclaredBelow::Panicked(panicked)),
-    };
+    let declaration = declaration_of(step, answer, kinds);
     Some(DeclaredBelow::ByParent(Declared {
         read: declared_content(&declaration),
         declaration,
@@ -136,24 +128,25 @@ pub(crate) fn recorded(parent: PathId, step: &Step, answer: &Entry) -> Option<De
 /// declared it: the declaration its kind gives for that step; absent where
 /// it gives none, where the node is absent, or where its value is not of
 /// its kind's `Out`, as only a supposed value can be; the node's failure
-/// where it failed (design decision). The panic, where the kind's
-/// `declares` panicked.
-pub(crate) fn declaration_of(
-    step: &Step,
-    entry: &Entry,
-    kinds: &Kinds,
-) -> Result<Outcome<Declaration>, Panicked> {
-    let declared = match (&entry.outcome, &entry.declaration) {
+/// where it failed (design decision). Where the kind's `declares` panics,
+/// the failure that names the panic (`Failure::FunctionPanicked`), as a
+/// failure the path is given in the snapshot's index only, just as it is
+/// given its parent's failure (contract 9; Leo's ruling of 2026-12-20,
+/// esc-12076-3).
+pub(crate) fn declaration_of(step: &Step, entry: &Entry, kinds: &Kinds) -> Outcome<Declaration> {
+    match (&entry.outcome, &entry.declaration) {
         (Outcome::Failure(failure), _) => Outcome::Failure(failure.clone()),
         (Outcome::Value(value), Some(node)) => {
             let kind = kinds
                 .get(node.kind())
                 .expect("a node with a declaration has a kind the core was built with");
             if !kind.is_out(&**value) {
-                return Ok(Outcome::Absent);
+                return Outcome::Absent;
             }
-            kind.declares(&**value, step)?
-                .map_or(Outcome::Absent, Outcome::of)
+            match kind.declares(&**value, step) {
+                Ok(declared) => declared.map_or(Outcome::Absent, Outcome::of),
+                Err(panicked) => Outcome::Failure(Failure::from(panicked)),
+            }
         }
         (Outcome::Value(_), None) => {
             unreachable!(
@@ -162,8 +155,7 @@ pub(crate) fn declaration_of(
             )
         }
         (Outcome::Absent, _) => Outcome::Absent,
-    };
-    Ok(declared)
+    }
 }
 
 /// What the root `root` is declared as: its snapshot input in `index`,

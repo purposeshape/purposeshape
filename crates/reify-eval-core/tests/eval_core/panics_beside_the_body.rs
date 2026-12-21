@@ -117,6 +117,17 @@ fn assert_one_disagreement_naming(events: &[Event], at: &Path, function: BesideB
     }
 }
 
+/// `inputs` and the input "unrelated", which nothing reads: a snapshot of
+/// them, made by the core rather than by an edit, has an index of its own
+/// even while one of `inputs` alone is live, since a snapshot is its
+/// inputs' content, so it works out afresh every path it is asked for that
+/// is answered in an index only, and finds what the store holds.
+fn elsewhere(inputs: impl IntoIterator<Item = (InputKey, Input)>) -> Vec<(InputKey, Input)> {
+    let mut inputs: Vec<_> = inputs.into_iter().collect();
+    inputs.push(toy::named("unrelated", 1_i64));
+    inputs
+}
+
 /// Reads the i64 at "x" and answers it, claimed deterministic; its
 /// `content` panics on every value, breaking O17 on purpose.
 struct ContentPanics;
@@ -380,8 +391,9 @@ impl Kind for DeclaresPanics {
 /// out gives that path a failure naming the function, in the snapshot's
 /// index only, and whatever read it answers that it is blocked by it and is
 /// filed; the result itself stays answered and stored. The function is not
-/// called again for that path in that snapshot; a snapshot made again works
-/// the path out afresh and meets the panic again, while the reader's filed
+/// called again for that path in that snapshot. A snapshot with an index of
+/// its own (`elsewhere`) works the path out afresh and meets the panic
+/// again, since the failure was never stored, while the reader's filed
 /// result is found.
 #[test]
 fn a_declares_that_panics_at_a_step_gives_the_path_below_a_failure_naming_declares_and_its_parent_stays_answered()
@@ -443,7 +455,7 @@ fn a_declares_that_panics_at_a_step_gives_the_path_below_a_failure_naming_declar
     );
 
     let cells = core.counters().body_runs(toy::Cell::ID);
-    let again = core.snapshot(inputs());
+    let again = core.snapshot(elsewhere(inputs()));
     let answers = toy::answers_to(&mut core, &again, &[&bad, &r]);
     assert_failed_naming(
         answers[0].clone(),
@@ -452,7 +464,7 @@ fn a_declares_that_panics_at_a_step_gives_the_path_below_a_failure_naming_declar
     );
     assert!(
         panicked(&DECLARES_PANICS) > first,
-        "the failure was never stored, so a snapshot made again works the path out afresh"
+        "the failure was never stored, so a snapshot with an index of its own works the path out afresh"
     );
     assert_eq!(toy::failed(answers[1].clone()), blocked);
     assert_eq!(
@@ -728,8 +740,8 @@ impl Kind for StepsPanicsMidway {
 /// returns; asked again in that snapshot it answers the same and `steps`
 /// is not called again; a snapshot of the same inputs without the setting
 /// answers the stored value, which no run made again; and a snapshot with
-/// the setting made again works the node out afresh and meets the panic
-/// again.
+/// the setting and an index of its own (`elsewhere`) works the node out
+/// afresh and meets the panic again.
 fn a_count_of_children_meets_a_panic_in_steps_of<K: Kind>(
     message: &str,
     panics: &'static LocalKey<Counted<u64>>,
@@ -768,12 +780,12 @@ fn a_count_of_children_meets_a_panic_in_steps_of<K: Kind>(
         "the value the run produced stayed stored"
     );
 
-    let again = core.snapshot(node_over_members(K::ID, true));
+    let again = core.snapshot(elsewhere(node_over_members(K::ID, true)));
     let answer = toy::answer_alone(&mut core, &again, &node);
     assert_failed_naming(answer, BesideBody::Steps, message);
     assert!(
         panicked(panics) > first,
-        "a snapshot made again works the node out afresh"
+        "a snapshot with an index of its own works the node out afresh"
     );
     assert_eq!(core.counters().body_runs(K::ID), 1);
 }
