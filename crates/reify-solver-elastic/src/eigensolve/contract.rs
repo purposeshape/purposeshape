@@ -251,33 +251,22 @@ pub(super) fn order_by_abs_lambda(pairs: &mut [(f64, usize)]) {
     pairs.sort_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
 }
 
-/// **C5 — Provenance.** Whether some eigenvalue of the pencil lies STRICTLY
-/// between zero and σ and is absent from the selected set.
-///
-/// Discrimination is on the `usize` source index, never on float equality of λ:
-/// a pencil with a repeated eigenvalue would otherwise report one of the two
-/// copies as "skipped" while its twin was returned.
-///
-/// Both signs of σ are covered, so a negative shift on the reversed-load
-/// buckling side is handled by the same rule rather than a second one.  That is
-/// a statement about the sign of **σ**, not about the sign of λ: an eigenvalue
-/// on the far side of zero from σ is outside the interval by construction and
-/// is never reported here, even when it is the smallest by `|λ|` and absent from
-/// the selected set.  See the known-gap section on
-/// [`EigenSolverResult::shift_skipped_modes`] — this function implements the PRD
-/// §6 wording verbatim, and closing the gap is a PRD amendment, not a local fix.
-///
-/// At σ=0 the open interval is empty, so this is unconditionally `false` with no
-/// branch — C1 preserved, and that `false` is ESTABLISHED rather than assumed.
-pub(super) fn any_eigenvalue_skipped_between_zero_and_shift(
+/// **C5 — Provenance.** Whether some eigenvalue in `all_pairs` has `|λ|`
+/// STRICTLY less than the smallest `|λ|` in `selected` — i.e. whether the first
+/// mode in C3's order is absent from the selection (PRD §6 C5, as amended by
+/// #7508).  Such an eigenvalue cannot itself be selected, so "absent" needs no
+/// index comparison, and the strict `<` means the other copy of a repeated
+/// first-mode eigenvalue split off by `n_modes` is not "skipped".  At σ=0, C2
+/// selects by `|λ|` itself, so this is `false` with no branch — C1 preserved,
+/// and that `false` is ESTABLISHED rather than assumed.
+pub(super) fn any_eigenvalue_nearer_zero_than_selection(
     all_pairs: &[(f64, usize)],
     selected: &[(f64, usize)],
-    sigma: f64,
 ) -> bool {
-    all_pairs.iter().any(|&(lam, src_col)| {
-        let between = (0.0 < lam && lam < sigma) || (sigma < lam && lam < 0.0);
-        between && !selected.iter().any(|&(_, sel_col)| sel_col == src_col)
-    })
+    let min_abs = selected
+        .iter()
+        .fold(f64::INFINITY, |min, &(lam, _)| min.min(lam.abs()));
+    all_pairs.iter().any(|&(lam, _)| lam.abs() < min_abs)
 }
 
 /// A DOMAIN failure of the shift-invert path — a fact about the (K, B, σ) the
@@ -382,7 +371,7 @@ pub fn conservative_shift_provenance(sigma: f64) -> bool {
 ///
 /// # This predicate is POSITION-based; the dense one is ABSENCE-based
 ///
-/// [`any_eigenvalue_skipped_between_zero_and_shift`] asks whether an eigenvalue
+/// [`any_eigenvalue_nearer_zero_than_selection`] asks whether an eigenvalue
 /// in the interval is ABSENT from the returned set. This one can only ask
 /// whether an eigenvalue is IN the interval at all — it has no spectrum to check
 /// absence against.

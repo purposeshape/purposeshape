@@ -7,7 +7,7 @@ use faer::sparse::SparseRowMat;
 use faer::{Col, Mat, Par};
 
 use super::contract::{
-    EigenSolverOptions, EigenSolverResult, any_eigenvalue_skipped_between_zero_and_shift,
+    EigenSolverOptions, EigenSolverResult, any_eigenvalue_nearer_zero_than_selection,
     check_options_and_shapes, order_by_abs_lambda, select_nearest_to_shift,
 };
 
@@ -133,8 +133,7 @@ pub fn solve_eigen_dense(
     let n_take = select_nearest_to_shift(&mut pairs, opts.sigma, opts.n_modes);
     // C5 is EXACT here, so compute it from the whole vector and its selected
     // prefix while both are still in hand — nothing is re-derived later.
-    let shift_skipped_modes =
-        any_eigenvalue_skipped_between_zero_and_shift(&pairs, &pairs[..n_take], opts.sigma);
+    let shift_skipped_modes = any_eigenvalue_nearer_zero_than_selection(&pairs, &pairs[..n_take]);
     order_by_abs_lambda(&mut pairs[..n_take]);
     let eigenvalues: Vec<f64> = pairs[..n_take].iter().map(|&(lam, _)| lam).collect();
 
