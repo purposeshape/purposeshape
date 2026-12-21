@@ -1032,15 +1032,21 @@ fn an_entry_with_candidates_and_no_search_word_passes_in_its_reference_run() {
     assert!(problems.is_empty(), "unexpected problems: {problems:#?}");
 }
 
-/// Two unknowns of one owner, each forced by a constraint of its own.
-const TWO_FORCED: &str = "structure def Asm { let x : Length = auto  let y : Length = auto  \
-                          constraint x == 1mm  constraint y == 2mm }\n";
+/// Two unknowns of one owner, tied by the one constraint that reads both,
+/// so they are one part and neither is decided without the other.
+const TWO_TIED: &str = "structure def Asm { let x : Length = auto  let y : Length = auto  \
+                        constraint x < y }\n";
 
 /// An entry that needs only the instance plan's words of a solve, and no
 /// word of the solve plan, is run with the reference (leaf ε₃, #11841),
-/// which tries every combination of the listed values
-/// (docs/prds/solve-on-the-core.md 5.5): `x` is decided 1 mm and `y` 2 mm,
-/// though no k-th value of one list fits with the k-th value of the other.
+/// which tries every combination of its part's lists
+/// (docs/prds/solve-on-the-core.md 5.5). Both lists are 1 mm then 2 mm, and
+/// of the four combinations only `x` 1 mm with `y` 2 mm holds `x < y`. So
+/// the two are decided only where the lists' cross product is formed.
+/// Pairing the k-th value of one list with the k-th of the other gives
+/// (1 mm, 1 mm) and (2 mm, 2 mm), and both fail `x < y`. Trying each list
+/// on its own decides neither unknown, since the constraint also reads the
+/// other.
 #[test]
 fn an_entry_needing_only_the_instance_plan_s_solve_words_is_run_with_the_reference_over_every_combination()
  {
@@ -1066,7 +1072,7 @@ value = "1 mm"
 path = "Asm.y"
 value = "2 mm"
 "#;
-    let entry = seeded("seeded-two-forced-unknowns", expectations, TWO_FORCED);
+    let entry = seeded("seeded-two-tied-unknowns", expectations, TWO_TIED);
     let runs = ready_runs_under(
         &entry,
         r#""constraint", "instance", "solve-forced", "unknown""#,
@@ -1081,7 +1087,7 @@ value = "2 mm"
         .collect();
     assert!(
         problems.is_empty(),
-        "every combination of the lists is tried, so `x` and `y` are each decided: \
+        "every combination of the lists is tried, so `x` and `y` are decided together: \
          {problems:#?}"
     );
 }
