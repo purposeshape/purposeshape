@@ -66,9 +66,7 @@ use crate::type_arg_bounds::{
     BuiltinBinding, TypeArgBoundRegistries, check_type_param_bounds, value_cell_builtin_binding,
 };
 use crate::type_compat::implicitly_converts_to;
-use crate::type_resolution::{
-    ResolutionCtx, check_applied_type_arg_bounds, resolve_type_expr, walk_type_for_applied,
-};
+use crate::type_resolution::{ResolutionCtx, check_applied_nodes_in, resolve_type_expr};
 use crate::type_unification::unify;
 use crate::types::{
     CompiledConstraintDef, CompiledField, CompiledForallBody, CompiledGeometryOp, CompiledImport,
@@ -914,6 +912,10 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
     // per-element elaboration (the vector only grows here, so the indices stay
     // valid). The window is the check's own `forall_decl`; see that field.
     let mut ctor_named_arg_kept: Vec<(SourceSpan, usize)> = Vec::new();
+    let registries = TypeArgBoundRegistries {
+        templates: &template_registry,
+        traits: &trait_registry,
+    };
     let pending_bound_checks = std::mem::take(&mut ctx.pending_bound_checks);
     for check in pending_bound_checks {
         match check {
@@ -922,6 +924,13 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
                 target_name,
                 span,
             } => {
+                // An applied structure written in a type argument
+                // (`Box<Pair<Widget>>()`) is checked against its own bounds,
+                // whatever the outer target turns out to be.
+                for arg in &type_args {
+                    let binding = BuiltinBinding::Evidence;
+                    check_applied_nodes_in(arg, binding, registries, &mut ctx.diagnostics, span);
+                }
                 // Resolve type_params from the template registry now that
                 // all structures are compiled.
                 let type_params = if let Some(target) = template_registry.get(target_name.as_str())
@@ -940,10 +949,7 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
                     &type_args,
                     &target_name,
                     BuiltinBinding::Evidence,
-                    TypeArgBoundRegistries {
-                        templates: &template_registry,
-                        traits: &trait_registry,
-                    },
+                    registries,
                     &mut ctx.diagnostics,
                     span,
                 );
@@ -954,15 +960,16 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
                 target_name,
                 span,
             } => {
+                for arg in &type_args {
+                    let binding = BuiltinBinding::Evidence;
+                    check_applied_nodes_in(arg, binding, registries, &mut ctx.diagnostics, span);
+                }
                 check_type_param_bounds(
                     &type_params,
                     &type_args,
                     &target_name,
                     BuiltinBinding::Evidence,
-                    TypeArgBoundRegistries {
-                        templates: &template_registry,
-                        traits: &trait_registry,
-                    },
+                    registries,
                     &mut ctx.diagnostics,
                     span,
                 );
@@ -1033,32 +1040,19 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
     // value-cell types (annotated, or inferred for an un-annotated `let`).
     //
     // After the pending-check drain above, iterate every locally-compiled
-    // structure template's value_cells.  For each cell_type, recursively
-    // enumerate any `Type::Applied{name, args}` nodes and call
-    // `check_applied_type_arg_bounds`, which checks arity and per-arg bounds.
+    // structure template's value_cells and check each cell_type's applied
+    // nodes with `check_applied_nodes_in`.
     //
-    // The `template_registry` and `trait_registry` built above are reused;
-    // diagnostics are collected into a local vec first so that the shared
-    // borrow of ctx.templates (through template_registry) and the mutable
-    // borrow of ctx.diagnostics stay in separate regions.
-    let registries = TypeArgBoundRegistries {
-        templates: &template_registry,
-        traits: &trait_registry,
-    };
+    // The registries built above are reused; diagnostics are collected into a
+    // local vec first so that the shared borrow of ctx.templates (through
+    // template_registry) and the mutable borrow of ctx.diagnostics stay in
+    // separate regions.
     let mut applied_type_diagnostics: Vec<Diagnostic> = Vec::new();
     for template in &ctx.templates {
         for vc in &template.value_cells {
             let binding = value_cell_builtin_binding(vc, &ctx.resolution_functions);
-            walk_type_for_applied(&vc.cell_type, &mut |name, args| {
-                check_applied_type_arg_bounds(
-                    name,
-                    args,
-                    binding,
-                    registries,
-                    &mut applied_type_diagnostics,
-                    vc.span,
-                );
-            });
+            let diagnostics = &mut applied_type_diagnostics;
+            check_applied_nodes_in(&vc.cell_type, binding, registries, diagnostics, vc.span);
         }
     }
     ctx.diagnostics.extend(applied_type_diagnostics);

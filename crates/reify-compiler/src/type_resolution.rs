@@ -4359,9 +4359,8 @@ pub(crate) fn convert_type_params(
 /// `f` is called for the outer `Applied` node first, then for any `Applied`
 /// nodes inside its `args` (depth-first pre-order).
 ///
-/// Used by `phase_pending_bound_checks` (entities_phase.rs) to sweep each
-/// structure template's `value_cell.cell_type` for applied-structure nodes
-/// that need arity and bound validation.
+/// Used by [`check_applied_nodes_in`] to find the applied-structure nodes of a
+/// type that need arity and bound validation.
 pub(crate) fn walk_type_for_applied<'a>(ty: &'a Type, f: &mut impl FnMut(&'a str, &'a [Type])) {
     match ty {
         Type::Applied { name, args } => {
@@ -4500,6 +4499,28 @@ pub(crate) fn check_applied_type_arg_bounds(
                 .map(|d| d.with_code(DiagnosticCode::TypeArgBound)),
         );
     }
+}
+
+/// Check every `Type::Applied` node in `ty`, at any depth, with
+/// [`check_applied_type_arg_bounds`]: the one walk-and-check over a type's
+/// applied structures.
+///
+/// `phase_pending_bound_checks` (entities_phase.rs) runs it over each
+/// structure value-cell type and over each type argument written at a sub or
+/// trait-bound use site, so `Box<Pair<Widget>>()` has its inner `Pair<Widget>`
+/// checked against `Pair`'s own bounds. A resolver-built `Applied` is already
+/// arity-bound, and one whose arity failed resolved to `Type::Error`, which
+/// holds no node to walk, so no arity error is reported twice.
+pub(crate) fn check_applied_nodes_in(
+    ty: &Type,
+    binding: BuiltinBinding,
+    registries: TypeArgBoundRegistries<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+    span: SourceSpan,
+) {
+    walk_type_for_applied(ty, &mut |name, args| {
+        check_applied_type_arg_bounds(name, args, binding, registries, diagnostics, span);
+    });
 }
 
 // ─── task 4796 — def-site validation guard for pub parametric aliases ─────────
