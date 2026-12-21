@@ -19,10 +19,10 @@ use super::contract::{
 /// nearest `opts.sigma` (C2) and presents them ascending by `|λ|` (C3).
 ///
 /// Because `gevd_real` yields the ENTIRE spectrum, this path's
-/// `shift_skipped_modes` answer is EXACT — it compares source indices between
-/// the full spectrum and the selected set — whereas the shift-invert path can
-/// only report a conservative boolean from its Cholesky/LU discriminator
-/// (PRD §5.4 precision limit).
+/// `shift_skipped_modes` answer is EXACT — it compares every `|λ|` of the full
+/// spectrum against the smallest `|λ|` in the selected set (PRD §6 C5, as
+/// amended by #7508) — whereas the shift-invert path can only report a
+/// conservative boolean from its factorizations (PRD §5.4 precision limit).
 ///
 /// Sets `n_converged = 0` (direct path; no iterative budget consumed).
 /// Sets `converged = (n_take == opts.n_modes)` — `false` only when B is

@@ -3534,12 +3534,15 @@ pub enum DiagnosticCode {
     ///
     /// Canonical message form — ONE template with an OPTIONAL count, never two
     /// drifting messages (PRD §5.4 precision limit):
-    /// `"W_ShiftSkippedModes: the shift sigma = <σ> skipped [<N> ]mode(s) below it; the result is a window around sigma, not the bottom of the spectrum"`.
+    /// `"W_ShiftSkippedModes: the shift sigma = <σ> skipped [<N> ]mode(s) nearer zero than the window it returned; the result is a window around sigma, not the bottom of the spectrum"`.
     ///
     /// Emitted as a `Severity::Warning` (PRD-prose mnemonic `W_ShiftSkippedModes`)
     /// when a shifted solve reports `EigenSolverResult.shift_skipped_modes == true`
-    /// — i.e. some eigenvalue of the pencil lies strictly between zero and σ and is
-    /// absent from the returned set.
+    /// — i.e. some eigenvalue of the pencil has `|λ|` below every returned one, so
+    /// the first mode in contract clause C3's `|λ|` order is not in the result
+    /// (contract clause C5, as amended by #7508).  The skipped mode can lie on
+    /// either side of zero, which is why the template says "nearer zero than the
+    /// window" rather than "below σ".
     ///
     /// Advisory, not an error: inspecting a frequency band around σ is a
     /// legitimate use, so a user who never asks "what is the first mode?" is
@@ -3593,7 +3596,7 @@ pub enum DiagnosticCode {
     /// Minted here unemitted by leaf α (#7258).
     ///
     /// Canonical message form:
-    /// `"E_FirstModeNotInShiftedResult: <helper> cannot answer 'what is the first mode?' — the solve used shift sigma = <σ>, which skipped mode(s) below it, so the first mode is not in the result"`.
+    /// `"E_FirstModeNotInShiftedResult: <helper> cannot answer 'what is the first mode?' — the solve used shift sigma = <σ>, which skipped mode(s) nearer zero than the window it returned, so the first mode is not in the result"`.
     ///
     /// Emitted as a `Severity::Error` (PRD-prose mnemonic
     /// `E_FirstModeNotInShiftedResult`) when one of those helpers is handed a
