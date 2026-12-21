@@ -148,6 +148,38 @@ mod tests {
         }
     }
 
+    /// Whether triangle `triangle` (three indices) lies wholly in the plane
+    /// `coordinate[axis] == plane`.
+    fn lies_in(mesh: &Mesh, triangle: &[u32], axis: usize, plane: f32) -> bool {
+        triangle
+            .iter()
+            .all(|&i| mesh.vertices[3 * i as usize + axis] == plane)
+    }
+
+    /// `mesh` without every triangle that lies wholly in the plane
+    /// `coordinate[axis] == plane`: a cube with that face removed. Asserts that
+    /// exactly the face's two triangles went, so a fixture change cannot quietly
+    /// leave the face in.
+    fn without_face(mesh: &Mesh, axis: usize, plane: f32) -> Mesh {
+        let kept: Vec<u32> = mesh
+            .indices
+            .chunks_exact(3)
+            .filter(|triangle| !lies_in(mesh, triangle, axis, plane))
+            .flatten()
+            .copied()
+            .collect();
+        assert_eq!(
+            mesh.indices.len() - kept.len(),
+            6,
+            "removing the face {axis} = {plane} must drop exactly two triangles"
+        );
+        Mesh {
+            vertices: mesh.vertices.clone(),
+            indices: kept,
+            normals: None,
+        }
+    }
+
     fn assert_close(actual: f64, expected: f64, tolerance: f64, what: &str) {
         assert!(
             (actual - expected).abs() <= tolerance,
@@ -239,5 +271,68 @@ mod tests {
         );
         assert_eq!(props.volume, None);
         assert_eq!(props.centroid, None);
+    }
+
+    #[test]
+    fn a_tilted_flat_quad_has_no_volume_or_centroid() {
+        // The plane x + y = SIDE does not contain the bbox minimum, so the
+        // reference-point tetrahedra do not vanish.
+        let s = SIDE;
+        let quad = Mesh {
+            vertices: vec![s, 0.0, 0.0, 0.0, s, 0.0, 0.0, s, s, s, 0.0, s],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            normals: None,
+        };
+        let props = MeshProperties::of(&quad);
+        assert_eq!(
+            props.bbox,
+            Some(Bounds {
+                min: [0.0; 3],
+                max: [side(); 3]
+            })
+        );
+        assert_eq!(props.volume, None, "a flat quad encloses no volume");
+        assert_eq!(props.centroid, None, "a flat quad has no volume centroid");
+    }
+
+    #[test]
+    fn a_cube_missing_any_one_face_has_no_volume_or_centroid() {
+        let full = MeshProperties::of(&cube([0.0; 3]));
+        for axis in 0..3 {
+            for plane in [0.0, SIDE] {
+                let props = MeshProperties::of(&without_face(&cube([0.0; 3]), axis, plane));
+                let what = format!("the cube without its face {axis} = {plane}");
+                assert_eq!(props.bbox, full.bbox, "{what}: bbox");
+                assert_eq!(props.volume, None, "{what}: volume");
+                assert_eq!(props.centroid, None, "{what}: centroid");
+            }
+        }
+    }
+
+    #[test]
+    fn an_open_ended_square_tube_has_no_volume_or_centroid() {
+        // Its vector area is exactly zero, so a closure gate built on a
+        // vector-area sum would accept it.
+        let tube = without_face(&without_face(&cube([0.0; 3]), 2, 0.0), 2, SIDE);
+        let props = MeshProperties::of(&tube);
+        assert_eq!(props.volume, None, "an open tube encloses no volume");
+        assert_eq!(props.centroid, None, "an open tube has no volume centroid");
+    }
+
+    #[test]
+    fn a_cube_with_one_face_wound_inward_has_no_volume_or_centroid() {
+        let outward = cube([0.0; 3]);
+        let mut mesh = cube([0.0; 3]);
+        let mut flipped = 0;
+        for triangle in mesh.indices.chunks_exact_mut(3) {
+            if lies_in(&outward, triangle, 2, SIDE) {
+                triangle.swap(1, 2);
+                flipped += 1;
+            }
+        }
+        assert_eq!(flipped, 2, "the z = SIDE face is two triangles");
+        let props = MeshProperties::of(&mesh);
+        assert_eq!(props.volume, None, "an inconsistently wound cube");
+        assert_eq!(props.centroid, None, "an inconsistently wound cube");
     }
 }

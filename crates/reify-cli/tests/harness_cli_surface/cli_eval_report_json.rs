@@ -316,6 +316,14 @@ fn bodies_carry_world_frame_bboxes_and_a_density_derived_mass() {
             body["bbox"].is_object(),
             "every body has a bbox: {body};\n{ctx}"
         );
+        // Every fixture body is a closed OCCT box, so a closure gate must
+        // accept real kernel output.
+        for key in ["volume", "centroid"] {
+            assert!(
+                !body[key].is_null(),
+                "every closed body has a `{key}`: {body};\n{ctx}"
+            );
+        }
     }
 
     let left = body(&doc, "Printer.frame.left");
