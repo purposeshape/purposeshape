@@ -28,7 +28,7 @@ pub struct Family {
 }
 
 const VARYING: (&str, fn(&Reach) -> usize) = ("a constraint varying", |reach| reach.varying);
-const DECIDED: (&str, fn(&Reach) -> usize) = ("a decided run judged for the harm", |reach| reach.decided);
+pub const DECIDED: (&str, fn(&Reach) -> usize) = ("a decided run judged for the harm", |reach| reach.decided);
 const SHARED: (&str, fn(&Reach) -> usize) = ("two unknowns sharing a link", |reach| reach.shared);
 const PLACES: (&str, fn(&Reach) -> usize) = ("a gap's place varying", |reach| reach.varying_places);
 const TERMS: (&str, fn(&Reach) -> usize) = ("a term varying", |reach| reach.varying_terms);

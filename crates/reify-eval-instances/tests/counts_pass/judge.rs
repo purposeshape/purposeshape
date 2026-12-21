@@ -28,7 +28,6 @@ use reify_eval_instances::{AnswerFailure, HostAnswer, UnknownName};
 use reify_ir::Value;
 
 use crate::design::Design;
-use crate::program::path;
 use crate::relation::{Reaches, Relations};
 use crate::trials::{Held, Seen, TermAt, Trials, worked_out};
 
@@ -423,9 +422,4 @@ fn witness(
                 )
             },
         )
-}
-
-/// The path `text` spells, for families.
-pub fn at(text: &str) -> InstancePath {
-    path(text)
 }

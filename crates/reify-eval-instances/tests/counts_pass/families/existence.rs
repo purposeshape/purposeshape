@@ -3,12 +3,19 @@
 //! constraint never reads the unknown, a count of a collection with a
 //! forall block over it, and a branch choosing between two instances.
 
-use crate::design::{Design, Literal::Int, Literal::Mm};
+use crate::design::{Design, Literal::Bool, Literal::Int, Literal::Mm};
 
 const VALUES: [crate::design::Literal; 2] = [Mm(5.0), Mm(10.0)];
 
 pub fn designs() -> Vec<Design> {
     vec![
+        Design::new(
+            "a boolean unknown as a guard on a sub",
+            "Asm",
+            "structure def Fan { param w : Length = 1mm   constraint w >= 2mm }\n\
+             structure def Asm { let on : Bool = {on}   where on { sub fan : Fan } }",
+        )
+        .unknown("on", "Asm.on", &[Bool(false), Bool(true)]),
         Design::new(
             "a guard on a constraint the unknown does not read",
             "Asm",

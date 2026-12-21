@@ -15,3 +15,4 @@ mod program;
 mod relation;
 mod same;
 mod trials;
+mod wider;

@@ -82,9 +82,6 @@ pub struct Design {
     /// What the reference tries for each unknown of an instance below.
     pub inner: Vec<(&'static str, Vec<Literal>)>,
     pub goal: Option<Goal>,
-    /// Instances to read that no problem or relation names, such as a
-    /// made instance a trial's own relation would have to name.
-    pub also_below: Vec<&'static str>,
 }
 
 impl Design {
@@ -97,7 +94,6 @@ impl Design {
             unknowns: Vec::new(),
             inner: Vec::new(),
             goal: None,
-            also_below: Vec::new(),
         }
     }
 
@@ -125,11 +121,6 @@ impl Design {
             line,
             terms: terms.to_vec(),
         });
-        self
-    }
-
-    pub fn reading_also(mut self, instance: &'static str) -> Self {
-        self.also_below.push(instance);
         self
     }
 
@@ -203,6 +194,16 @@ impl Design {
             })
     }
 
+    /// The design with each of the owner's unknowns over more values: a
+    /// length between and beyond each listed pair, an integer one below and
+    /// one above. What the reference tries below the owner is unchanged.
+    pub fn widened(mut self) -> Self {
+        for unknown in &mut self.unknowns {
+            unknown.values = wider(&unknown.values);
+        }
+        self
+    }
+
     /// The combination `combination` picks, in words.
     pub fn describe(&self, combination: &[usize]) -> String {
         self.unknowns
@@ -216,4 +217,46 @@ impl Design {
 
 fn slot(name: &str) -> String {
     format!("{{{name}}}")
+}
+
+/// `values` with more of their kind: every midpoint of two lengths in
+/// order, and a step beyond each end where it stays positive; for integers,
+/// every one from one below the least (not below zero) to one above the
+/// greatest. Booleans have no more.
+fn wider(values: &[Literal]) -> Vec<Literal> {
+    let lengths: Vec<f64> = values
+        .iter()
+        .filter_map(|value| match value {
+            Literal::Mm(length) => Some(*length),
+            _ => None,
+        })
+        .collect();
+    let integers: Vec<i64> = values
+        .iter()
+        .filter_map(|value| match value {
+            Literal::Int(integer) => Some(*integer),
+            _ => None,
+        })
+        .collect();
+    if lengths.len() == values.len() && lengths.len() >= 2 {
+        let mut sorted = lengths.clone();
+        sorted.sort_by(f64::total_cmp);
+        let step = (sorted[sorted.len() - 1] - sorted[0]) / 2.0;
+        let mut wider = vec![sorted[0] - step];
+        for pair in sorted.windows(2) {
+            wider.extend([pair[0], (pair[0] + pair[1]) / 2.0]);
+        }
+        wider.extend([sorted[sorted.len() - 1], sorted[sorted.len() - 1] + step]);
+        return wider
+            .into_iter()
+            .filter(|length| *length > 0.0)
+            .map(Literal::Mm)
+            .collect();
+    }
+    if integers.len() == values.len() && !integers.is_empty() {
+        let least = (integers.iter().min().copied().unwrap_or(0) - 1).max(0);
+        let greatest = integers.iter().max().copied().unwrap_or(0) + 1;
+        return (least..=greatest).map(Literal::Int).collect();
+    }
+    values.to_vec()
 }

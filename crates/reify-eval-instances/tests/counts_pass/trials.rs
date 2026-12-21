@@ -7,8 +7,8 @@
 //! What a trial records, each at its path below the root:
 //! - every constraint inside the owner, found in any trial, with its state
 //!   there (a forall block's per element);
-//! - where the gap of each undetermined verdict starts (`Host::gap`), and,
-//!   at every place a gap starts in any trial, that place's own answer;
+//! - at every place where the gap of an undetermined verdict starts in any
+//!   trial (`Host::gap`), that place's own answer;
 //! - the value of each term of an objective inside the owner: the owner's
 //!   goal, which the trial writes as a `let` per term, and each objective of
 //!   an instance below, read by `Host::term`.
@@ -55,7 +55,6 @@ pub enum Held {
 pub struct Trial {
     pub combination: Vec<usize>,
     pub verdicts: HashMap<InstancePath, Seen>,
-    pub gaps: HashMap<InstancePath, Vec<InstancePath>>,
     pub places: HashMap<InstancePath, Held>,
     pub terms: HashMap<TermAt, Held>,
 }
@@ -126,7 +125,7 @@ pub fn worked_out(design: &Design) -> Result<Trials, String> {
             .at(&combination)
             .loaded()
             .map_err(|why| format!("at {}: {why}", design.describe(&combination)))?;
-        let (found, found_terms) = inside(&mut host, &loaded, &owner, design);
+        let (found, found_terms) = inside(&mut host, &loaded, &owner);
         for found in found {
             if !constraints.contains(&found) {
                 constraints.push(found);
@@ -143,7 +142,6 @@ pub fn worked_out(design: &Design) -> Result<Trials, String> {
     let mut places: Vec<InstancePath> = Vec::new();
     for (combination, host, loaded) in &mut hosts {
         let mut verdicts = HashMap::new();
-        let mut gaps = HashMap::new();
         for constraint in &constraints {
             let seen = seen(host.answer(loaded, constraint));
             if seen == Seen::Undetermined {
@@ -153,7 +151,6 @@ pub fn worked_out(design: &Design) -> Result<Trials, String> {
                         places.push(start.clone());
                     }
                 }
-                gaps.insert(constraint.clone(), starts);
             }
             verdicts.insert(constraint.clone(), seen);
         }
@@ -174,7 +171,6 @@ pub fn worked_out(design: &Design) -> Result<Trials, String> {
         trials.push(Trial {
             combination: combination.clone(),
             verdicts,
-            gaps,
             places: HashMap::new(),
             terms,
         });
@@ -210,19 +206,17 @@ pub fn joined(instance: &InstancePath, steps: &[PathStep]) -> InstancePath {
 /// Every constraint at or below `owner` in one trial, a forall block's per
 /// element, and every term of an objective below it: those each instance's
 /// problem lists, at each instance its problem names as a child, its
-/// relation names one level below (an instance a `let` makes), or the
-/// design names. How many terms an objective has is read from the trial's
+/// relation names one level below, or a member's made list holds (an
+/// instance a `let` makes). How many terms an objective has is read from the trial's
 /// own relation, which only names them.
 fn inside(
     host: &mut Host,
     loaded: &Loaded,
     owner: &InstancePath,
-    design: &Design,
 ) -> (Vec<InstancePath>, Vec<TermAt>) {
     let mut found = Vec::new();
     let mut terms = Vec::new();
     let mut queue: VecDeque<(InstancePath, usize)> = VecDeque::from([(owner.clone(), 0)]);
-    queue.extend(design.also_below.iter().map(|instance| (path(instance), 1)));
     let mut visited = HashSet::new();
     while let Some((instance, depth)) = queue.pop_front() {
         if !visited.insert(instance.clone()) {

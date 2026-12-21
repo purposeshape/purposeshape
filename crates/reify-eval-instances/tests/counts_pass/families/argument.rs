@@ -76,6 +76,17 @@ pub fn designs() -> Vec<Design> {
         )
         .unknown("u", "Asm.u", &VALUES),
         Design::new(
+            "an owner one level below the root",
+            "Asm",
+            format!(
+                "{PLATE}structure def Mid {{ let u : Length = {{u}}   sub d : Plate {{ t = u }}   \
+                 constraint u >= 30mm }}\n\
+                 structure def Asm {{ sub s : Mid   constraint self.s.d.w >= 2mm }}"
+            ),
+        )
+        .owned_by("Asm.s")
+        .unknown("u", "Asm.s.u", &VALUES),
+        Design::new(
             "two unknowns into one sub",
             "Asm",
             "structure def Pair { param a : Length   param b : Length   constraint a + b <= 30mm }\n\

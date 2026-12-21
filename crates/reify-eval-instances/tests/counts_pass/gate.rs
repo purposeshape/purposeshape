@@ -1,18 +1,24 @@
 //! The walk: each family's designs judged on their own, then the pairs
 //! written two ways. A failure prints every design that broke a duty,
 //! with the source; a pass prints one line per design with the measure.
+//! `wider.rs` walks the same designs over more values.
 
+use crate::design::Design;
 use crate::families::{self, Family};
 use crate::judge::{Judged, Reach, judged};
-use crate::same::{compared, pairs};
+use crate::same::{Pair, compared, pairs};
 
-/// Judges every design of `family`, prints what each reached, and fails
-/// on any fault, broken duty, or count left at zero that the family must
-/// reach.
 fn walked(family: &Family) {
+    walked_as(family, |design| design, &[]);
+}
+
+/// Judges every design of `family`, each as `as_walked` makes it, prints
+/// what each reached, and fails on any fault, broken duty, or count left
+/// at zero that the family must reach, but those `excused` names.
+pub fn walked_as(family: &Family, as_walked: fn(Design) -> Design, excused: &[&str]) {
     let mut total = Reach::default();
     let mut broken = Vec::new();
-    for design in (family.designs)() {
+    for design in (family.designs)().into_iter().map(as_walked) {
         let judged = judged(&design);
         println!("[{}] {}", family.name, line(&judged));
         total.add(judged.reached);
@@ -24,7 +30,7 @@ fn walked(family: &Family) {
     let unreached: Vec<&str> = family
         .must_reach
         .iter()
-        .filter(|(_, count)| count(&total) == 0)
+        .filter(|(name, count)| count(&total) == 0 && !excused.contains(name))
         .map(|(name, _)| *name)
         .collect();
     assert!(
@@ -101,8 +107,14 @@ fn what_ties_unknowns() {
 
 #[test]
 fn the_same_however_written() {
+    compared_as(|pair| pair);
+}
+
+/// Compares every pair, each as `as_walked` makes it, and fails on a
+/// broken duty of either side or a difference between them.
+pub fn compared_as(as_walked: fn(Pair) -> Pair) {
     let mut broken = Vec::new();
-    for pair in pairs() {
+    for pair in pairs().into_iter().map(as_walked) {
         let compared = compared(&pair);
         println!(
             "[same] {}: left {}; right {}",
