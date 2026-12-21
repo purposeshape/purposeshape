@@ -152,7 +152,13 @@ fn fixture_c() -> (SparseRowMat<usize, f64>, SparseRowMat<usize, f64>) {
 /// Not hypothetical: `buckling_kernel` assembles a `neg_sigma` geometric
 /// stiffness for the reversed-load case, which is precisely an indefinite pencil.
 fn fixture_d() -> (SparseRowMat<usize, f64>, SparseRowMat<usize, f64>) {
-    let diag = fixture_d_spectrum();
+    diagonal_pencil_with_identity_b(&fixture_d_spectrum())
+}
+
+/// K = diag(`diag`), B = I: a pencil whose spectrum is exactly `diag`.
+fn diagonal_pencil_with_identity_b(
+    diag: &[f64],
+) -> (SparseRowMat<usize, f64>, SparseRowMat<usize, f64>) {
     let n = diag.len();
     let k_trips: Vec<Triplet<usize, usize, f64>> = diag
         .iter()
@@ -169,6 +175,22 @@ fn fixture_d() -> (SparseRowMat<usize, f64>, SparseRowMat<usize, f64>) {
 /// Fixture D's spectrum, in the diagonal's own order (NOT a contract order).
 fn fixture_d_spectrum() -> [f64; 5] {
     [-2.0, -0.5, 1.0, 3.0, 4.0]
+}
+
+/// Fixture D mirrored: K = diag(2, 0.5, −1, −3, −4), B = I (5×5). Dense path
+/// only.
+///
+/// Fixture D negated. Its first mode in |λ| order (+0.5) lies on the POSITIVE
+/// side of zero, so a NEGATIVE σ can leave it on the far side of zero — the
+/// direction Fixture D, whose first mode is −0.5, cannot show for σ < 0.
+fn fixture_d_mirrored() -> (SparseRowMat<usize, f64>, SparseRowMat<usize, f64>) {
+    diagonal_pencil_with_identity_b(&fixture_d_mirrored_spectrum())
+}
+
+/// Fixture D mirrored's spectrum, in the diagonal's own order (NOT a contract
+/// order).
+fn fixture_d_mirrored_spectrum() -> [f64; 5] {
+    fixture_d_spectrum().map(|lam| -lam)
 }
 
 /// Fixture E: K = tridiag(-1,2,-1) (80×80), B = I **plus corner entries** at
@@ -908,6 +930,79 @@ fn provenance_reports_nothing_skipped_for_a_negative_shift_above_lambda_one() {
         "BT4(e): C5 violated — the open interval (−0.25, 0) contains no eigenvalue of \
          {:?}, so nothing can have been skipped; got true",
         fixture_d_spectrum(),
+    );
+}
+
+/// **BT4(f).** A POSITIVE σ whose window misses the first mode on the far
+/// (negative) side of zero ⟹ skipped.
+///
+/// Fixture D, n_modes=1, σ=0.9. Distances are
+/// {1: 0.1, −0.5: 1.4, 3: 2.1, −2: 2.9, 4: 3.1}, so C2 selects {1}. The first
+/// mode in C3's |λ| order is −0.5 (|λ| = 0.5 < 1), and it is absent. The open
+/// interval (0, 0.9) holds no eigenvalue at all, which is why the pre-#7508
+/// interval rule answered `false` here — the unconservative direction, since a
+/// first-mode helper would read 1 as the first mode. PRD §6 C5 amendment
+/// (#7508), counterexample 1.
+#[test]
+fn provenance_reports_a_far_side_first_mode_skipped_above_zero() {
+    let (k, b) = fixture_d();
+    let result = solve_eigen_dense(
+        &k,
+        &b,
+        EigenSolverOptions {
+            n_modes: 1,
+            tol: 1e-12,
+            max_iters: 1000,
+            sigma: 0.9,
+        },
+    );
+
+    assert_matches_closed_form(&result.eigenvalues, &[1.0], 1e-12, "BT4(f) at σ=0.9");
+    assert_eq!(
+        result.shift, 0.9,
+        "BT4(f): the σ used must be reported as 0.9"
+    );
+    assert!(
+        result.shift_skipped_modes,
+        "BT4(f): C5 violated — λ=−0.5 has |λ| = 0.5, smaller than every |λ| in the \
+         returned set {:?}, and is absent from it, so the first mode was skipped; got \
+         false, which means the predicate ignores the far side of zero from σ",
+        result.eigenvalues,
+    );
+}
+
+/// **BT4(g).** A NEGATIVE σ whose window misses the first mode on the far
+/// (positive) side of zero ⟹ skipped. BT4(f) mirrored.
+///
+/// Fixture D mirrored, n_modes=1, σ=−0.9. C2 selects {−1}. The first mode in
+/// C3's |λ| order is +0.5, and it is absent. The open interval (−0.9, 0) holds
+/// no eigenvalue, so a predicate that looks only between σ and zero answers
+/// `false`.
+#[test]
+fn provenance_reports_a_far_side_first_mode_skipped_below_zero() {
+    let (k, b) = fixture_d_mirrored();
+    let result = solve_eigen_dense(
+        &k,
+        &b,
+        EigenSolverOptions {
+            n_modes: 1,
+            tol: 1e-12,
+            max_iters: 1000,
+            sigma: -0.9,
+        },
+    );
+
+    assert_matches_closed_form(&result.eigenvalues, &[-1.0], 1e-12, "BT4(g) at σ=−0.9");
+    assert_eq!(
+        result.shift, -0.9,
+        "BT4(g): the σ used must be reported as −0.9"
+    );
+    assert!(
+        result.shift_skipped_modes,
+        "BT4(g): C5 violated — λ=+0.5 has |λ| = 0.5, smaller than every |λ| in the \
+         returned set {:?}, and is absent from it, so the first mode was skipped; got \
+         false, which means the predicate ignores the far side of zero from σ",
+        result.eigenvalues,
     );
 }
 
