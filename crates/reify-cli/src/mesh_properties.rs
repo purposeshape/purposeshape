@@ -115,35 +115,22 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 #[cfg(test)]
 mod tests {
     use reify_ir::Mesh;
+    use reify_test_support::mesh_fixtures::prismatic_box_mesh;
 
     use super::{Bounds, MeshProperties};
 
     const SIDE: f32 = 0.01;
 
     /// The cube `origin + [0, SIDE]^3` as 8 shared vertices and 12 outward-wound
-    /// triangles.
+    /// triangles: the workspace box fixture, translated to `origin`.
     fn cube(origin: [f32; 3]) -> Mesh {
-        let [x, y, z] = origin;
-        let s = SIDE;
-        #[rustfmt::skip]
-        let vertices = vec![
-            x, y, z,          x + s, y, z,          x + s, y + s, z,          x, y + s, z,
-            x, y, z + s,      x + s, y, z + s,      x + s, y + s, z + s,      x, y + s, z + s,
-        ];
-        #[rustfmt::skip]
-        let indices = vec![
-            0, 2, 1,  0, 3, 2, // z = 0, facing -z
-            4, 5, 6,  4, 6, 7, // z = s, facing +z
-            0, 1, 5,  0, 5, 4, // y = 0, facing -y
-            3, 7, 6,  3, 6, 2, // y = s, facing +y
-            0, 4, 7,  0, 7, 3, // x = 0, facing -x
-            1, 2, 6,  1, 6, 5, // x = s, facing +x
-        ];
-        Mesh {
-            vertices,
-            indices,
-            normals: None,
+        let mut mesh = prismatic_box_mesh(SIDE, SIDE, SIDE);
+        for vertex in mesh.vertices.chunks_exact_mut(3) {
+            for (coordinate, offset) in vertex.iter_mut().zip(origin) {
+                *coordinate += offset;
+            }
         }
+        mesh
     }
 
     /// The same triangles with every triangle owning its own three vertices,
