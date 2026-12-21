@@ -22,6 +22,11 @@ fn main() {
     // in the binary's DT_RUNPATH ahead of /opt/reify-deps/lib et al.
     reify_build_utils::emit_tbb_pin_for_bins();
 
+    // The system multiarch dir next, ahead of the deps prefix the rpaths below
+    // add (task #8269): that conda prefix ships its own libstdc++/libgcc_s, and
+    // RUNPATH is searched per directory. The rule: emit_system_lib_dir_for_bins.
+    reify_build_utils::emit_system_lib_dir_for_bins();
+
     // A build-script cfg does not propagate to dependents, so this crate
     // requires OpenVDB itself to set `has_openvdb` for its own code. It emits
     // no link args, so it leaves the link-arg order below untouched.

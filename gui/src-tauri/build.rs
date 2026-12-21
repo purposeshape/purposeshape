@@ -32,6 +32,11 @@ fn main() {
         // undefined-symbol crash #5192 fixed for the binary, add
         // emit_tbb_pin_for_tests() here.
         reify_build_utils::emit_tbb_pin_for_bins();
+        // The system multiarch dir next, ahead of the deps prefix (task
+        // #8269): that conda prefix ships its own glib/cairo/dbus/libstdc++,
+        // and system GTK/WebKit must not run on them. The rule:
+        // emit_system_lib_dir_for_bins.
+        reify_build_utils::emit_system_lib_dir_for_bins();
         reify_build_utils::emit_rpath_for_bins(NativeDep::Occt);
         reify_build_utils::emit_rpath_for_bins(NativeDep::Gmsh);
         reify_build_utils::emit_rpath_for_bins(NativeDep::OpenVdb);

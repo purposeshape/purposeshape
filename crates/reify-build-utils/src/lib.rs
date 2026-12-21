@@ -477,6 +477,36 @@ fn emit_tbb_pin(link_arg: &str) -> bool {
     true
 }
 
+/// The system multiarch library dir. The canonical build is scoped to
+/// `x86_64-unknown-linux-gnu`, so this is its one spelling.
+const SYSTEM_LIB_DIR: &str = "/usr/lib/x86_64-linux-gnu";
+
+/// Emit `cargo:rustc-link-arg-bins=-Wl,-rpath,/usr/lib/x86_64-linux-gnu` so
+/// the calling package's bins search the system multiarch dir BEFORE the
+/// conda deps prefix.
+///
+/// THE RULE: a bin's RUNPATH must reach the system multiarch dir before
+/// `/opt/reify-deps/lib`. RUNPATH is searched per directory, not per soname,
+/// so the first dir holding a soname supplies it, and the deps prefix is a
+/// conda prefix that ships its own copies of system sonames (libstdc++,
+/// libgcc_s, and the glib/cairo/dbus family `reify-gui`'s GTK/WebKit stack
+/// NEEDs). Before #8269 OCCT's lib dir was the system dir, which provided
+/// this ordering by accident; since #8269 OCCT's lib dir IS the deps prefix,
+/// so the ordering is stated here. The deps-owned sonames (`libTK*.so.7.9`,
+/// `libgmsh.so.4.15`, `libopenvdb.so.13.0`) have no copy in the system dir,
+/// so they still resolve from the deps prefix; `libtbb.so.12` is taken
+/// earlier still, by [`emit_tbb_pin_for_bins`]'s pin dir.
+///
+/// Call it AFTER [`emit_tbb_pin_for_bins`] and BEFORE the
+/// [`emit_rpath_for_bins`] calls, which yields RUNPATH
+/// `[tbb-pin, /usr/lib/x86_64-linux-gnu, /opt/reify-deps/lib, …]` (`ld`
+/// concatenates `-rpath` occurrences in command-line order). Pinned by the
+/// `*_binds_system_sonames_outside_the_deps_prefix` rpath_smoke tests of
+/// reify-cli and reify-gui.
+pub fn emit_system_lib_dir_for_bins() {
+    println!("cargo:rustc-link-arg-bins=-Wl,-rpath,{SYSTEM_LIB_DIR}");
+}
+
 /// Read the SONAME suffix encoded into the canonical symlink for `lib_name`
 /// at `lib_dir`. Used by `reify-kernel-occt/build.rs` to pin OCCT linkage to
 /// the exact filename that exists at the resolved `lib_dir` (e.g.
