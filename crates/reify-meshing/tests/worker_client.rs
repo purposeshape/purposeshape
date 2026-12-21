@@ -64,6 +64,12 @@ fn fault_injection_worker() -> WorkerProcess {
     worker
 }
 
+/// A report's wire bytes: two reports are bit-equal when these are.
+fn encoded(report: MeshReport) -> Vec<u8> {
+    bincode::serialize(&MeshReportWire::try_from(report).expect("no boundary attribution"))
+        .expect("a report encodes")
+}
+
 fn probe(worker: &mut WorkerProcess) -> ProbeReport {
     worker
         .probe(GENEROUS)
@@ -83,10 +89,6 @@ fn the_handshake_reports_the_protocol_and_the_gmsh_version() {
 fn a_worker_answers_the_same_request_identically_twice() {
     let mut worker = fault_injection_worker();
     let request = common::box_request(COARSE_H);
-    let encoded = |report: MeshReport| {
-        bincode::serialize(&MeshReportWire::try_from(report).expect("no boundary attribution"))
-            .expect("a report encodes")
-    };
     let first = worker
         .mesh(&request, GENEROUS, &never)
         .expect("the box meshes");
@@ -293,17 +295,94 @@ fn a_cancelled_request_ends_its_worker() {
 }
 
 #[test]
-fn at_most_n_workers_run_and_each_answers_as_alone() {
+fn concurrent_requests_on_two_workers_each_answer_as_alone() {
     let service = service(2, GENEROUS);
     let request = common::box_request(COARSE_H);
-    let encoded = |report: MeshReport| {
-        bincode::serialize(&MeshReportWire::try_from(report).expect("no boundary attribution"))
-            .expect("a report encodes")
-    };
     let alone = encoded(service.mesh(&request, &never).expect("the box meshes"));
     let answers: Vec<Vec<u8>> = std::thread::scope(|scope| {
         let asks: Vec<_> = (0..2)
             .map(|_| scope.spawn(|| service.mesh(&request, &never)))
+            .collect();
+        asks.into_iter()
+            .map(|ask| encoded(ask.join().expect("no panic").expect("the box meshes")))
+            .collect()
+    });
+    for answer in answers {
+        assert!(
+            answer == alone,
+            "a concurrent answer differs from the lone one"
+        );
+    }
+}
+
+#[test]
+fn a_second_request_waits_while_the_only_worker_is_busy() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::mpsc;
+
+    let service = service(1, SERVICE_DEADLINE);
+    let request = common::box_request(COARSE_H);
+    let alone = encoded(service.mesh(&request, &never).expect("the box meshes"));
+
+    let b_done = AtomicBool::new(false);
+    let (asked, first_ask) = mpsc::channel::<()>();
+    let (a, b) = std::thread::scope(|scope| {
+        let a = scope.spawn(|| {
+            // Asked only once A holds the worker and has sent its request.
+            let cancelled = || {
+                let _ = asked.send(());
+                b_done.load(SeqCst)
+            };
+            service.mesh(&with_fault(Fault::Hang), &cancelled)
+        });
+        let b = scope.spawn({
+            let (service, request, b_done) = (&service, &request, &b_done);
+            // B owns the receiver: a Receiver is not Sync.
+            move || {
+                first_ask.recv().expect("A asks whether it was cancelled");
+                let answer = service.mesh(request, &never);
+                b_done.store(true, SeqCst);
+                answer
+            }
+        });
+        (
+            a.join().expect("A does not panic"),
+            b.join().expect("B does not panic"),
+        )
+    });
+
+    match a {
+        Err(MeshError::WorkerLost {
+            why: WorkerLoss::Deadline { after },
+        }) => assert_eq!(after, SERVICE_DEADLINE),
+        Err(MeshError::WorkerLost {
+            why: WorkerLoss::Cancelled,
+        }) => panic!(
+            "B finished while A held the only worker, so B meshed on a second worker in a pool \
+             of one"
+        ),
+        other => panic!("expected A to be lost to its deadline, got {other:?}"),
+    }
+    let b = b.expect("B meshes on a fresh worker once A's worker is lost");
+    assert!(encoded(b) == alone, "B's answer differs from the lone one");
+}
+
+#[test]
+fn three_concurrent_requests_on_one_worker_each_answer_as_alone() {
+    use std::sync::Barrier;
+
+    let service = service(1, GENEROUS);
+    let request = common::box_request(COARSE_H);
+    let alone = encoded(service.mesh(&request, &never).expect("the box meshes"));
+    let start = Barrier::new(3);
+    let answers: Vec<Vec<u8>> = std::thread::scope(|scope| {
+        let asks: Vec<_> = (0..3)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    service.mesh(&request, &never)
+                })
+            })
             .collect();
         asks.into_iter()
             .map(|ask| encoded(ask.join().expect("no panic").expect("the box meshes")))
