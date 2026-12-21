@@ -698,6 +698,21 @@ fn clamp_field<D, Q: Dimension>(f: Field<D, Scalar<Q>>, lo: Scalar<Q>, hi: Scala
 
 Using a non-dimension-kinded type parameter in a dimension slot (`Scalar<T>` where `T` has no `Dimension` bound), or using a dimension-kinded parameter as an ordinary type (bare `Q` in a non-dimension position), is a kind misuse and emits `E_DIM_PARAM_KIND`. Dimension-param type arguments are resolved at compile time and erased before evaluation, following the same erasure rule as ordinary type parameters.
 
+**Arithmetic on dimension-kinded values:** Inside a generic function body, a `Scalar<Q>` value's dimension is the one its call site binds `Q` to, erased before evaluation, so an operator over it is typed by these rules:
+
+1. `Scalar<Q>` times or divided by `Int`/`Real`, and `Int`/`Real` times `Scalar<Q>`, is `Scalar<Q>`.
+2. `Scalar<Q> / Scalar<Q>` over the same parameter is `Real`.
+3. `Scalar<Q> ^ 1` is `Scalar<Q>`, and `Scalar<Q> ^ 0` is `Real`.
+4. Every other `*`, `/` or `^` between scalar operands that involves a dimension parameter is rejected with `E_DIM_PARAM_COMPOUND`, because its result needs a compound dimension (Q², Q·Length, Q⁻¹, Q·P) that `Scalar<Q>` cannot express: for example `x * x`, `x * 2mm`, `1 / x`, `x / y` for distinct parameters, and `x ^ 2`. Compound dimension expressions on parameters are out of scope (`docs/prds/v0_6/generic-user-functions.md` §11).
+5. A literal `0` beside a `Scalar<Q>` operand in a comparison or in `+`/`-` takes the argument's dimension at run time, so `x > 0` behaves as in the monomorphic twin. Mechanism: `docs/notes/dimensioned-zero-coercion.md`.
+
+```
+fn area_q<Q: Dimension>(x: Scalar<Q>) -> Scalar<Q> { x * x }        // E_DIM_PARAM_COMPOUND: needs Q²
+fn ratio<Q: Dimension>(a: Scalar<Q>, b: Scalar<Q>) -> Real { a / b }  // accepted: Real
+
+ratio(6mm, 2mm)   // evaluates to 3.0
+```
+
 **Inference-only call sites (v1):** There is no turbofish syntax (`f<Length>(x)`) for explicit type arguments at call sites. All type arguments are inferred solely from the value arguments (D9). Explicit call-site type arguments are a future addition.
 
 **`auto` deferral for function type parameters:** The `auto`-on-type-parameter form (`fn f<auto T: Trait>(…)`) described for *structure* type parameters earlier in §3.9 is **not** available for function type parameters in v0.6. Both `auto` type-params on functions and explicit call-site type arguments are deferred out of scope.

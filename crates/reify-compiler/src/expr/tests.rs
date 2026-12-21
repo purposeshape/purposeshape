@@ -1725,21 +1725,14 @@ structure S {
     );
 }
 
-/// End-to-end anti-cascade SKIP regression for the Mul/Div operand-kind
-/// guard's gradualism, complementing the HARD-ERROR test above:
 /// `Scalar<Q> * Scalar<Q>` inside a dimension-kinded generic fn body —
-/// `Type::ScalarParam("Q")` on both sides, before any call site
-/// substitutes a concrete dimension for `Q` — must NOT emit
-/// `ArithOperandKind` through the real `bootstrap_compile_source` pipeline. Mirrors
-/// `comparison_operand_guard_tests.rs`'s
-/// `scalar_param_order_comparison_in_generic_fn_is_accepted` (the Cmp
-/// guard's sibling regression for the same `std.fields::threshold<D, Q:
-/// Dimension>`-shaped body), but for the Mul/Div guard's own
-/// `is_gradual_operand` check, which was previously exercised only
-/// at the `infer_mul_div_result`/`mul_div_result_or_placeholder` unit
-/// level, never through the actual guard in `compile_binop`.
+/// `Type::ScalarParam("Q")` on both sides — goes through the real Mul/Div
+/// operand-kind guard in `compile_expr_guarded_with_expected_inner`'s
+/// binary-operator arm: it is runtime-legal, so it never emits
+/// `ArithOperandKind`, but its Q² result is not expressible as `Scalar<Q>`,
+/// so the guard emits `DimParamCompound` and poisons the result.
 #[test]
-fn scalar_param_times_scalar_param_in_generic_fn_emits_no_arith_operand_kind() {
+fn scalar_param_times_scalar_param_in_generic_fn_is_a_compound_dimension_not_arith_operand_kind() {
     use reify_test_support::bootstrap_compile_source;
 
     let source = r#"
@@ -1757,15 +1750,21 @@ fn area<Q: Dimension>(x: Scalar<Q>) -> Scalar<Q> {
     assert_eq!(
         arith_count, 0,
         "`Scalar<Q> * Scalar<Q>` inside a generic fn body must NOT emit \
-         ArithOperandKind (gradualism skip on ScalarParam operands); got \
+         ArithOperandKind (the pairing is runtime-legal); got \
          {arith_count}: {:?}",
         compiled.diagnostics
     );
 
-    // Half two of the contract: the guard must not just stay silent, but
-    // also must NOT poison — `x * x`'s result_type should propagate the
-    // ScalarParam itself (`mul_div_result_or_placeholder`'s skip-set
-    // fallback), not collapse to Type::Error nor leak Type::Int.
+    // Half two: the Q² value is never typed `Scalar<Q>`. The guard reports
+    // the compound dimension and poisons the result.
+    assert!(
+        compiled
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Some(DiagnosticCode::DimParamCompound)),
+        "`x * x` must emit DimParamCompound; got: {:?}",
+        compiled.diagnostics
+    );
     let area_fn = compiled
         .functions
         .iter()
@@ -1773,9 +1772,8 @@ fn area<Q: Dimension>(x: Scalar<Q>) -> Scalar<Q> {
         .expect("area function should be compiled");
     assert_eq!(
         area_fn.body.result_expr.result_type,
-        Type::ScalarParam("Q".to_string()),
-        "`x * x` must propagate ScalarParam(\"Q\"), not poison to \
-         Type::Error nor collapse to Type::Int; got: {:?}",
+        Type::Error,
+        "`x * x` must poison to Type::Error, never propagate ScalarParam(\"Q\"); got: {:?}",
         area_fn.body.result_expr.result_type
     );
 }

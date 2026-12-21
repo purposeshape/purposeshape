@@ -1964,6 +1964,45 @@ pub enum DiagnosticCode {
     /// The PRD-prose mnemonic for this code is `E_DIM_PARAM_KIND`
     /// (severity convention: `W_*` → Warning, `E_*` → Error).
     DimParamKind,
+    /// An arithmetic operator in a dimension-generic fn body needs a compound
+    /// dimension of a dimension parameter (Q², Q·Length, Q⁻¹, Q·P, Q/P), which
+    /// `Scalar<Q>` cannot express.
+    ///
+    /// Origin: `crates/reify-compiler/src/expr.rs`,
+    /// `compile_expr_guarded_with_expected_inner`'s binary-operator arm. The
+    /// Mul/Div operand-kind guard emits it when
+    /// `operator_typing::infer_mul_div_result` returns
+    /// `MulDivRefusal::CompoundDimensionParam`. Examples, over
+    /// `x : Scalar<Q>`: `x * x`, `x * 2mm`, `1 / x`, and `x / y` with
+    /// `y : Scalar<P>`. The same arm's `BinOp::Pow` refinement emits it for a
+    /// `Scalar<Q>` base whose exponent is anything but the integer literal 0
+    /// or 1 (`x ^ 2`, `x ^ -1`, `x ^ 0.5`, `x ^ k`), via
+    /// `operator_typing::scalar_param_pow_result` returning `None`.
+    ///
+    /// Canonical message forms. For `*`/`/`, naming the operator and both
+    /// operand types:
+    ///   `"`<left>` <op> `<right>` needs a compound dimension of a dimension parameter, which is not supported"`
+    /// For `^`, naming the integer-literal exponent (or, for any other
+    /// exponent, its type followed by `(not an integer literal)`) and the
+    /// allowed set:
+    ///   `"`<base>` ^ `<n>` needs a compound dimension of a dimension parameter, which is not supported: only `^ 0` and `^ 1` are typeable on a `<base>` base"`
+    /// Both carry a label `"compound dimension on a dimension parameter"` on
+    /// the operator node (spec §3.9.1; generic-user-functions PRD §11 scopes
+    /// dimension arithmetic on parameters out).
+    ///
+    /// Severity: Error. The result type is poisoned to `Type::Error`
+    /// (anti-cascade), so a chain such as `x * x * x` reports once.
+    ///
+    /// Not gradual-skipped: the rule is `operator_typing::infer_mul_div_result`'s.
+    ///
+    /// Distinct from [`ArithOperandKind`], which means the runtime has no arm
+    /// for the operand kinds (every pairing here is runtime-legal; only the
+    /// static type cannot express its result), and from [`DimParamKind`], a
+    /// kind misuse in a signature.
+    ///
+    /// The PRD-prose mnemonic for this code is `E_DIM_PARAM_COMPOUND`
+    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    DimParamCompound,
     /// A generic function call binds the same type parameter to two different
     /// concrete types across its arguments (call-site type-argument inference
     /// conflict).
@@ -6565,6 +6604,7 @@ impl DiagnosticCode {
             "E_ENUM_UNKNOWN_TYPE_PARAM",
         ),
         (DiagnosticCode::DimParamKind, "E_DIM_PARAM_KIND"),
+        (DiagnosticCode::DimParamCompound, "E_DIM_PARAM_COMPOUND"),
         (DiagnosticCode::FnTypeArgConflict, "E_FN_TYPE_ARG_CONFLICT"),
         (DiagnosticCode::FallbackType, "E_FALLBACK_TYPE"),
         (
