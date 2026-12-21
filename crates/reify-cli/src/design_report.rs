@@ -1,9 +1,10 @@
 //! The design-health manifest `reify eval --report json` prints (task 5390).
 //!
 //! One JSON document, schema id [`SCHEMA_ID`]; its keys, units, ordering rules
-//! and documented limits are in `docs/design-health-report.md`. Every section
-//! is built from sorted collections so two runs over the same design print
-//! byte-identical output.
+//! and documented limits are in `docs/design-health-report.md`. Two runs over
+//! the same design print byte-identical output because every section is put in
+//! order where it is rendered to JSON ([`DesignReport::to_json`] and the
+//! `*_json` projections it calls), never by the code that produces it.
 
 use std::collections::BTreeMap;
 
@@ -26,43 +27,48 @@ pub(crate) struct DesignReport {
     /// Whether the design was realized on a kernel-backed engine (a module
     /// with geometry); `false` means a pure evaluation with no bodies.
     pub(crate) realized: bool,
-    /// The engine's default geometry kernel, when one is registered.
-    pub(crate) kernel: Option<String>,
+    /// Whether the engine has a default geometry kernel registered. Only
+    /// presence: the engine files its kernel under a synthetic registration
+    /// name, so it cannot say which kernel it is.
+    pub(crate) kernel_registered: bool,
     /// The diagnostics `reify eval` printed to stderr, counted.
     pub(crate) diagnostic_counts: DiagnosticCounts,
-    /// The undef cells `reify eval` explains, in its (Display-sorted) order.
+    /// The undef cells `reify eval` explains, in any order;
+    /// [`to_json`](Self::to_json) renders them sorted by cell.
     pub(crate) undef_cells: Vec<UndefCell>,
     /// The constraint graph re-checked against the evaluated (and, for a
-    /// geometry module, realized) values; [`to_json`](Self::to_json) renders
-    /// it in [`sort_constraints`] order.
+    /// geometry module, realized) values, in any order;
+    /// [`to_json`](Self::to_json) renders them in [`sort_constraints`] order.
     pub(crate) constraints: Vec<ConstraintCheckEntry>,
     /// The bodies a tessellating realization pass surfaced, and their count
     /// per `(module, template)`; empty when the design was not realized.
     pub(crate) body_census: BodyCensus,
     /// The Error messages that tessellating pass adds ([`surfacing_errors`]):
-    /// none the front end already reported and no constraint verdict, sorted.
-    /// The pass's diagnostics are not counted: `diagnostic_counts` mirrors
-    /// plain eval.
+    /// none the front end already reported and no constraint verdict, in any
+    /// order; [`to_json`](Self::to_json) renders them sorted. The pass's
+    /// diagnostics are not counted: `diagnostic_counts` mirrors plain eval.
     pub(crate) surfacing_errors: Vec<String>,
 }
 
 impl DesignReport {
-    /// The report as one JSON object.
+    /// The report as one JSON object, every section sorted here or in the
+    /// projection it is rendered by, whatever order the fields hold.
     pub(crate) fn to_json(&self) -> Json {
-        let undef_cells: Vec<Json> = self.undef_cells.iter().map(UndefCell::to_json).collect();
+        let mut undef_cells: Vec<&UndefCell> = self.undef_cells.iter().collect();
+        undef_cells.sort_by_cached_key(|undef| undef.cell.to_string());
+        let undef_cells: Vec<Json> = undef_cells.into_iter().map(UndefCell::to_json).collect();
         let mut constraints = self.constraints.clone();
         sort_constraints(&mut constraints);
         let constraints: Vec<Json> = constraints.iter().map(constraint_json).collect();
-        let mut body_census = self.body_census.to_json();
         let mut surfacing_errors = self.surfacing_errors.clone();
         surfacing_errors.sort();
         json!({
             "schema": SCHEMA_ID,
             "entry_module": self.entry_module,
             "realized": self.realized,
-            "kernel": self.kernel,
-            "bodies": body_census["bodies"].take(),
-            "census": body_census["census"].take(),
+            "kernel_registered": self.kernel_registered,
+            "bodies": self.body_census.bodies_json(),
+            "census": self.body_census.census_json(),
             "surfacing_errors": surfacing_errors,
             "undef_cells": undef_cells,
             "constraints": constraints,
@@ -140,11 +146,38 @@ pub(crate) fn constraint_json(entry: &ConstraintCheckEntry) -> Json {
     })
 }
 
+/// Every [`Severity`]: the keys `diagnostic_counts` always carries. reify_core
+/// has no `Severity::ALL`, so [`severity_slot`] and the check below it keep
+/// this list whole.
+const ALL_SEVERITIES: [Severity; 3] = [Severity::Error, Severity::Warning, Severity::Info];
+
+/// The position of `severity` in [`ALL_SEVERITIES`], which is where
+/// [`DiagnosticCounts`] stores its counts. The match has no wildcard arm, so a
+/// new `Severity` variant fails to compile here, beside the list it must join,
+/// rather than reaching `diagnostic_counts` only when a diagnostic of it
+/// occurs.
+const fn severity_slot(severity: Severity) -> usize {
+    match severity {
+        Severity::Error => 0,
+        Severity::Warning => 1,
+        Severity::Info => 2,
+    }
+}
+
+// Every listed severity sits in its own slot, so the list and the match agree.
+const _: () = {
+    let mut slot = 0;
+    while slot < ALL_SEVERITIES.len() {
+        assert!(severity_slot(ALL_SEVERITIES[slot]) == slot);
+        slot += 1;
+    }
+};
+
 /// Diagnostics counted per severity: by wire code, plus the uncoded ones.
 pub(crate) struct DiagnosticCounts {
-    /// Keyed by [`Severity::as_wire_str`]; every severity is present, so a
-    /// count moving off zero is a value change, never a new key.
-    by_severity: BTreeMap<&'static str, SeverityCounts>,
+    /// Indexed by [`severity_slot`], so every severity is present and a count
+    /// moving off zero is a value change, never a new key.
+    by_severity: [SeverityCounts; ALL_SEVERITIES.len()],
 }
 
 #[derive(Default)]
@@ -156,15 +189,10 @@ struct SeverityCounts {
 
 impl DiagnosticCounts {
     pub(crate) fn of(diagnostics: &[Diagnostic]) -> Self {
-        let mut by_severity: BTreeMap<&'static str, SeverityCounts> =
-            [Severity::Error, Severity::Warning, Severity::Info]
-                .into_iter()
-                .map(|severity| (severity.as_wire_str(), SeverityCounts::default()))
-                .collect();
+        let mut by_severity: [SeverityCounts; ALL_SEVERITIES.len()] =
+            std::array::from_fn(|_| SeverityCounts::default());
         for diagnostic in diagnostics {
-            let counts = by_severity
-                .entry(diagnostic.severity.as_wire_str())
-                .or_default();
+            let counts = &mut by_severity[severity_slot(diagnostic.severity)];
             match diagnostic.code {
                 Some(code) => *counts.by_code.entry(code_wire_name(code)).or_default() += 1,
                 None => counts.uncoded += 1,
@@ -173,26 +201,29 @@ impl DiagnosticCounts {
         Self { by_severity }
     }
 
+    /// `{<severity wire name>: {"by_code": {...}, "uncoded": n}}`, the
+    /// severities in wire-name order.
     pub(crate) fn to_json(&self) -> Json {
-        Json::Object(
-            self.by_severity
-                .iter()
-                .map(|(severity, counts)| {
-                    let by_code: serde_json::Map<String, Json> = counts
-                        .by_code
-                        .iter()
-                        .map(|(code, n)| (code.clone(), json!(n)))
-                        .collect();
-                    let counts = json!({"by_code": by_code, "uncoded": counts.uncoded});
-                    ((*severity).to_owned(), counts)
-                })
-                .collect(),
-        )
+        let by_severity: BTreeMap<&'static str, Json> = ALL_SEVERITIES
+            .iter()
+            .zip(&self.by_severity)
+            .map(|(severity, counts)| {
+                let by_code: serde_json::Map<String, Json> = counts
+                    .by_code
+                    .iter()
+                    .map(|(code, n)| (code.clone(), json!(n)))
+                    .collect();
+                let counts = json!({"by_code": by_code, "uncoded": counts.uncoded});
+                (severity.as_wire_str(), counts)
+            })
+            .collect();
+        json!(by_severity)
     }
 }
 
-/// The Error messages the tessellating pass ADDS, sorted. `surfacing_pass` is
-/// that pass's diagnostics, and `front_end` is what the front end reported.
+/// The Error messages the tessellating pass ADDS, in that pass's order (the
+/// report sorts them at render). `surfacing_pass` is that pass's diagnostics,
+/// and `front_end` is what the front end reported.
 ///
 /// An entry the front end reproduces (same severity, code and message, per
 /// [`strip_diagnostics_reproduced_by`]) is dropped: it is already on stderr and
@@ -203,13 +234,11 @@ pub(crate) fn surfacing_errors(
     surfacing_pass: &[Diagnostic],
     front_end: &[Diagnostic],
 ) -> Vec<String> {
-    let mut errors: Vec<String> = strip_diagnostics_reproduced_by(surfacing_pass, front_end)
+    strip_diagnostics_reproduced_by(surfacing_pass, front_end)
         .into_iter()
         .filter(|d| d.severity == Severity::Error && !is_constraint_verdict(d))
         .map(|d| d.message)
-        .collect();
-    errors.sort();
-    errors
+        .collect()
 }
 
 /// A code's serde wire name (`DiagnosticCode` renames to PascalCase).
@@ -222,14 +251,18 @@ fn code_wire_name(code: DiagnosticCode) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use reify_core::{ConstraintNodeId, Diagnostic, DiagnosticCode, SourceSpan, ValueCellId};
     use reify_eval::ConstraintCheckEntry;
-    use reify_ir::{IndeterminateReason, Satisfaction, TransientReason, UndefCause};
-    use serde_json::json;
+    use reify_ir::{IndeterminateReason, Satisfaction, TransientReason, UndefCause, ValueMap};
+    use serde_json::{Value as Json, json};
 
     use super::{
-        DiagnosticCounts, constraint_json, sort_constraints, surfacing_errors, undef_cause_json,
+        DesignReport, DiagnosticCounts, UndefCell, constraint_json, sort_constraints,
+        surfacing_errors, undef_cause_json,
     };
+    use crate::body_census::BodyCensus;
 
     #[test]
     fn diagnostic_counts_group_each_severity_by_wire_code_with_uncoded_apart() {
@@ -433,5 +466,46 @@ mod tests {
                 "missing required member P.width",
             ]
         );
+    }
+
+    #[test]
+    fn to_json_renders_every_section_sorted_whatever_order_the_fields_hold() {
+        let undef = |member: &str| UndefCell {
+            cell: ValueCellId::new("P", member),
+            causes: Vec::new(),
+        };
+        let constraint = |index: u32| {
+            ConstraintCheckEntry::new(
+                ConstraintNodeId::new("P", index),
+                None,
+                Satisfaction::Satisfied,
+                None,
+            )
+        };
+        let report = DesignReport {
+            entry_module: "main".to_string(),
+            realized: true,
+            kernel_registered: true,
+            diagnostic_counts: DiagnosticCounts::of(&[]),
+            undef_cells: vec![undef("z"), undef("a")],
+            constraints: vec![constraint(10), constraint(2)],
+            body_census: BodyCensus::of(&[], &BTreeMap::new(), &ValueMap::new()),
+            surfacing_errors: vec!["z failed".to_string(), "a failed".to_string()],
+        }
+        .to_json();
+
+        let field = |section: &str, key: &str| -> Vec<Json> {
+            let items = report[section].as_array().expect("an array section");
+            items.iter().map(|item| item[key].clone()).collect()
+        };
+        assert_eq!(field("undef_cells", "cell"), [json!("P.a"), json!("P.z")]);
+        assert_eq!(
+            field("constraints", "id"),
+            [json!("P#constraint[2]"), json!("P#constraint[10]")]
+        );
+        assert_eq!(report["surfacing_errors"], json!(["a failed", "z failed"]));
+        assert_eq!(report["bodies"], json!([]));
+        assert_eq!(report["census"], json!([]));
+        assert_eq!(report["kernel_registered"], true);
     }
 }

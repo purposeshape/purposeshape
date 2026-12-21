@@ -614,3 +614,5 @@ mod drop_falsified_constraint_diagnostics_tests;
 mod merge_post_build_verdicts_tests;
 #[cfg(test)]
 mod d2_pass_ordering_tests;
+#[cfg(test)]
+mod is_constraint_verdict_tests;

@@ -32,7 +32,8 @@ pub(crate) fn template_modules(program: &CompiledProgram) -> BTreeMap<String, St
         .collect()
 }
 
-/// The surfaced bodies of one realized design, sorted by entity path.
+/// The surfaced bodies of one realized design, held in surfacing order and
+/// rendered sorted by the `*_json` projections.
 pub(crate) struct BodyCensus {
     bodies: Vec<Body>,
 }
@@ -61,7 +62,7 @@ impl BodyCensus {
         template_modules: &BTreeMap<String, String>,
         values: &ValueMap,
     ) -> Self {
-        let mut bodies: Vec<Body> = surfaces
+        let bodies = surfaces
             .iter()
             .map(|surface| {
                 let node: Option<RealizationNodeId> = surface.entity_path.parse().ok();
@@ -80,19 +81,20 @@ impl BodyCensus {
                 }
             })
             .collect();
-        bodies.sort_by(|a, b| a.path.cmp(&b.path));
         Self { bodies }
     }
 
-    /// `{"bodies": [...], "census": [...]}`: every body, then one row per
-    /// `(module, template)` (a null module first) counting its distinct
-    /// instances and its bodies.
-    pub(crate) fn to_json(&self) -> Json {
-        let bodies: Vec<Json> = self.bodies.iter().map(Body::to_json).collect();
-        json!({"bodies": bodies, "census": self.census_json()})
+    /// The report's `bodies` section: every body, sorted by `path`.
+    pub(crate) fn bodies_json(&self) -> Vec<Json> {
+        let mut bodies: Vec<&Body> = self.bodies.iter().collect();
+        bodies.sort_by(|a, b| a.path.cmp(&b.path));
+        bodies.into_iter().map(Body::to_json).collect()
     }
 
-    fn census_json(&self) -> Vec<Json> {
+    /// The report's `census` section: one row per `(module, template)`, in
+    /// that order (a null module first), counting its distinct instances and
+    /// its bodies.
+    pub(crate) fn census_json(&self) -> Vec<Json> {
         #[derive(Default)]
         struct Row<'a> {
             instances: BTreeSet<&'a str>,
@@ -224,7 +226,7 @@ mod tests {
         values
     }
 
-    fn report() -> Json {
+    fn census() -> BodyCensus {
         // Deliberately out of path order.
         let surfaces = [
             surface("A.f.r#realization[0]", "Rail", [0.0, 0.05, 0.0]),
@@ -232,13 +234,12 @@ mod tests {
             surface("A.f.l#realization[0]", "Rail", [0.0, 0.0, 0.0]),
             surface("A.f#realization[1]", "Frame", [0.0, 0.0, 0.02]),
         ];
-        BodyCensus::of(&surfaces, &modules(), &steel_on_a()).to_json()
+        BodyCensus::of(&surfaces, &modules(), &steel_on_a())
     }
 
     #[test]
     fn bodies_are_sorted_by_path_and_carry_their_identity_and_measures() {
-        let report = report();
-        let bodies = report["bodies"].as_array().expect("bodies is an array");
+        let bodies = census().bodies_json();
         let paths: Vec<&str> = bodies.iter().map(|b| b["path"].as_str().unwrap()).collect();
         assert_eq!(
             paths,
@@ -273,7 +274,7 @@ mod tests {
         let centroid = frame["centroid"].as_array().expect("a centroid triple");
         assert_eq!(centroid.len(), 3);
 
-        for body in bodies {
+        for body in &bodies {
             for key in ["bbox", "volume", "centroid", "mass"] {
                 assert!(body.get(key).is_some(), "{key} missing from {body}");
             }
@@ -282,8 +283,7 @@ mod tests {
 
     #[test]
     fn mass_is_volume_times_the_instances_own_material_density_else_null() {
-        let report = report();
-        for body in report["bodies"].as_array().unwrap() {
+        for body in census().bodies_json() {
             if body["instance"] == "A" {
                 let volume = body["volume"].as_f64().unwrap();
                 assert_eq!(body["mass"].as_f64(), Some(volume * 7850.0), "{body}");
@@ -296,7 +296,7 @@ mod tests {
     #[test]
     fn census_counts_instances_and_bodies_per_module_and_template() {
         assert_eq!(
-            report()["census"],
+            Json::Array(census().census_json()),
             json!([
                 {"module": "frames", "template": "Frame", "instances": 1, "bodies": 1,
                  "instance_paths": ["A.f"]},
@@ -311,21 +311,38 @@ mod tests {
     #[test]
     fn a_template_with_no_module_binding_renders_module_null() {
         let surfaces = [surface("B#realization[0]", "Orphan", [0.0; 3])];
-        let report = BodyCensus::of(&surfaces, &modules(), &ValueMap::new()).to_json();
-        assert_eq!(report["bodies"][0]["module"], Json::Null);
-        assert_eq!(report["census"][0]["module"], Json::Null);
-        assert_eq!(report["census"][0]["template"], "Orphan");
+        let census = BodyCensus::of(&surfaces, &modules(), &ValueMap::new());
+        assert_eq!(census.bodies_json()[0]["module"], Json::Null);
+        let rows = census.census_json();
+        assert_eq!(rows[0]["module"], Json::Null);
+        assert_eq!(rows[0]["template"], "Orphan");
+    }
+
+    #[test]
+    fn a_null_module_row_sorts_before_every_named_module() {
+        let surfaces = [
+            surface("A.f#realization[0]", "Frame", [0.0; 3]),
+            surface("B#realization[0]", "Orphan", [0.0; 3]),
+        ];
+        let census = BodyCensus::of(&surfaces, &modules(), &ValueMap::new());
+        let row_modules: Vec<Json> = census
+            .census_json()
+            .iter()
+            .map(|row| row["module"].clone())
+            .collect();
+        assert_eq!(row_modules, [Json::Null, json!("frames")]);
     }
 
     #[test]
     fn an_unparsable_entity_path_keeps_the_body_with_a_null_instance() {
         let surfaces = [surface("not a realization path", "Rail", [0.0; 3])];
-        let report = BodyCensus::of(&surfaces, &modules(), &ValueMap::new()).to_json();
-        let body = &report["bodies"][0];
+        let census = BodyCensus::of(&surfaces, &modules(), &ValueMap::new());
+        let body = &census.bodies_json()[0];
         assert_eq!(body["path"], "not a realization path");
         assert_eq!(body["instance"], Json::Null);
         assert_eq!(body["realization"], Json::Null);
-        assert_eq!(report["census"][0]["bodies"], 1);
-        assert_eq!(report["census"][0]["instances"], 0);
+        let rows = census.census_json();
+        assert_eq!(rows[0]["bodies"], 1);
+        assert_eq!(rows[0]["instances"], 0);
     }
 }
