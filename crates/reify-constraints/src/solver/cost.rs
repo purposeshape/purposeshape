@@ -236,7 +236,7 @@ pub(crate) fn eval_objective_set(
     // Abstaining here is a deliberate BEHAVIOUR change at every caller that
     // consumed the score, not a type-level no-op, and each reclassification is
     // separately pinned. Which callers, what each now returns, what the
-    // unguarded code returned in its place (MEASURED, not assumed), and the
+    // unguarded code returned in its place, and the
     // test that holds each one are recorded together in the PRD under decision
     // 4 — one inventory, in the place that already owns the evidence.
     //
@@ -401,7 +401,7 @@ mod tests {
         real_auto_param, real_lit, real_ref, trial_model, weighted_set,
     };
 
-    // ---- eval_objective_set I-UNITS coherence backstop (task 5018, step-7 RED / step-8 GREEN) ----
+    // ---- eval_objective_set I-UNITS coherence backstop ----
 
     /// Pins the fold-site `debug_assert!` backstop at the canonical site
     /// (`eval_objective_set`): a `WeightedSum` `ObjectiveSet` whose terms mix
@@ -759,10 +759,10 @@ mod tests {
         );
     }
 
-    /// The COST-SURFACE half of task #6377's reclassification, which nothing
-    /// pinned before this amendment: `cost_function_penalizes_undef_objective`
-    /// above covers only the undefined-TERM cause and keeps passing with the
-    /// accumulator guard removed.
+    /// The COST-SURFACE half of task #6377's reclassification:
+    /// `cost_function_penalizes_undef_objective` above covers only the
+    /// undefined-TERM cause and keeps passing with the accumulator guard
+    /// removed.
     ///
     /// Here the objective expression is a perfectly ordinary finite `x` and the
     /// fold goes to `-inf` in the accumulator. That direction is the one worth
@@ -838,13 +838,12 @@ mod tests {
         assert_eq!(simplex.len(), 4, "3D simplex must have N+1=4 vertices");
     }
 
-    // ---- multistart_points unit tests (task δ #5016, step-1 RED / step-2 GREEN) ----
+    // ---- multistart_points unit tests ----
     //
     // `multistart_points` is the pure deterministic seed generator behind
     // `DimensionalSolver::solve_ranked`'s best-of-K multistart (PRD §5.3, §11 Q4).
     // These tests pin its K-count, seed-first ordering, bounds containment,
-    // determinism, and corner/midpoint anchor shape before any call site wires it
-    // into `solve_ranked` (step-3/4).
+    // determinism, and corner/midpoint anchor shape.
 
     /// Builds a 2-param length `ResolutionProblem` with distinct per-axis bounds and a
     /// `current_values` seed that sits off both axes' bounds-midpoints, so the seed
@@ -992,7 +991,7 @@ mod tests {
         );
     }
 
-    /// Task #5618 step-7: the per-axis corner anchors must sample the
+    /// The per-axis corner anchors must sample the
     /// CONSTRAINT-DERIVED box, not `default_bounds_for`.
     ///
     /// `two_param_multistart_problem` above has an EMPTY constraint list, so the
@@ -1091,12 +1090,10 @@ mod tests {
 
     // ---- end multistart_points unit tests ----
 
-    /// [step-3 RED, step-4 GREEN] Discrete (Int) auto param with inequality constraints:
+    /// Discrete (Int) auto param with inequality constraints:
     /// `build_centrality_objective` must return `None` (continuous-only guard, PRD B7).
     ///
-    /// Before step-4 adds the Type::Scalar check, the function has no discrete-type
-    /// guard and returns Some(centrality) for any param type → this assertion fails (RED).
-    /// After step-4 inserts the Type::Scalar guard, Int params short-circuit to None (GREEN).
+    /// The `Type::Scalar` guard makes a discrete param short-circuit to `None`.
     #[test]
     fn centrality_objective_none_for_discrete_param() {
         use reify_core::{ConstraintNodeId, Type, ValueCellId};
@@ -1131,7 +1128,7 @@ mod tests {
         );
     }
 
-    /// [step-3 GREEN immediately] Scalar auto param with equality-only constraints:
+    /// Scalar auto param with equality-only constraints:
     /// `build_centrality_objective` must return `None` (no inequality slacks → first-feasible).
     ///
     /// `centrality_gate` declines a scope with no inequality slack, and an `==`

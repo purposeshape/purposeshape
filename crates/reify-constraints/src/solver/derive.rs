@@ -440,13 +440,13 @@ impl Walk<'_> {
 /// ([`default_bounded_strict`]) needs in order to reserve an ENTRY for
 /// params positively confirmed unbounded.
 ///
-/// ACCEPTED CONSEQUENCE (review, robustness): because the rule is general, a γ
+/// ACCEPTED CONSEQUENCE: because the rule is general, a γ
 /// model carrying ONE unreadable constraint abstains for every strict auto that
 /// constraint mentions — including one whose sides really are
 /// `default_bounds_for`'s. That over-abstention is the deliberate direction of
 /// error: it can only turn a `ConstraintNonUnique` error into a `Solved`
 /// verdict, never the reverse, and the alternative (reading a blind spot as
-/// evidence) was MEASURED to reject valid, bounded models. Narrowing it means
+/// evidence) would reject valid, bounded models. Narrowing it means
 /// teaching the derivation the missing shapes, not tightening the test here.
 /// PINNED in `tests/cost_robustness_tradeoff_blend.rs`:
 /// `gamma_one_sided_plus_unreadable_conjunct_abstains_to_solved` builds the
@@ -897,11 +897,12 @@ pub(super) enum Determinedness {
 ///   rule). Letting one
 ///   masquerade as "the user did not bound this side" converts a valid, bounded
 ///   γ model into a user-facing `error: strict auto parameter resolution is not
-///   uniquely determined`. MEASURED before the fix, on this branch: γ +
-///   `1mm<x<4mm ∧ y>1mm ∧ y < 5mm - x` reported `ConstraintNonUnique` even
-///   though the region is bounded (x>1mm ⇒ y<4mm) and the plain-`Minimize` path
-///   accepted the IDENTICAL constraints. An ENTRY is thereby reserved for params
-///   the derivation POSITIVELY confirms are constraint-unbounded on a side.
+///   uniquely determined`. For example, γ + `1mm<x<4mm ∧ y>1mm ∧
+///   y < 5mm - x` is bounded (x>1mm ⇒ y<4mm), and the plain-`Minimize` path
+///   accepts the IDENTICAL constraints; reading its blind spot as a missing
+///   side would report `ConstraintNonUnique`. An ENTRY is thereby reserved
+///   for params the derivation POSITIVELY confirms are constraint-unbounded on
+///   a side.
 ///
 /// Abstention is checked per-param against a MISSING SIDE, not against "no
 /// interval data at all": in the coupled example above `x` has a readable
@@ -999,7 +1000,7 @@ mod tests {
         }
     }
 
-    // ---- default_bounded_strict tests (task #5711, amendment 2) ----
+    // ---- default_bounded_strict tests ----
     //
     // `default_bounded_strict` is the pure evidence function behind the γ
     // (`cost_robustness_tradeoff`) branch of `verify_uniqueness`. The
@@ -1387,7 +1388,7 @@ mod tests {
     /// no bound". `Or` compiles to no relation and is NOT split like `And`, so
     /// `q >= 1 OR q <= 4` bounds nothing while mentioning
     /// `q`. Pins the true reach of the abstention rather than leaving it
-    /// inferred from the enumeration (review, robustness).
+    /// inferred from the enumeration.
     #[test]
     fn blind_spots_flags_or_disjunction() {
         use reify_core::Type;
@@ -1519,21 +1520,6 @@ mod tests {
     /// is which sides and which blind spots the derivation produces for this
     /// model, and a hand-built table would pin the prediction instead of the
     /// behaviour.
-    ///
-    /// MEASURED, same fixture, by flipping only
-    /// `DerivationCtx::varies_with_solve` back to its pre-#6146 body
-    /// (`auto_index.contains_key(id)`) and re-running:
-    ///
-    /// | | `a`'s interval | abstention set | γ verdict |
-    /// |---|---|---|---|
-    /// | BEFORE | `lo = Some((0.0075, false))`, `hi = None` | `{}` | `ConstraintNonUnique` |
-    /// | AFTER  | `lo = None`, `hi = None` | `{0}` | `Solved` |
-    ///
-    /// BEFORE, the bogus bound populated `lo`, so the blind-spot walk
-    /// saw a readable side and withheld the abstention — and the model errored
-    /// on the strength of a bound the user never wrote. AFTER, `a` derives
-    /// neither side, lands in the blind spots, and the blind-spot abstention
-    /// counts it as bracketed.
     ///
     /// The direction is MONOTONE, which is the test's actual point: the fix
     /// only GROWS the blind-spot set, and a blind spot can only move a param
@@ -2583,7 +2569,7 @@ mod tests {
         );
     }
 
-    // ---- extract_initial_point derived seeding (task #5618, step-3/step-4) ----
+    // ---- extract_initial_point derived seeding ----
 
     /// Length auto param.
     fn length_auto(id: reify_core::ValueCellId) -> reify_ir::AutoParam {
