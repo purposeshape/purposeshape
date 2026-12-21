@@ -435,3 +435,71 @@ fn applied_node_seeded_into_a_monomorph_is_judged_once() {
         }
     }
 }
+
+/// In a monomorph cell, only an argument the substitution can change the
+/// verdict of is judged again: one written as a forwarded type parameter. An
+/// argument written concrete (`Widget`) or applied (`Holder<T>`, judged by its
+/// unchanged head) keeps the verdict the generic's own sweep already reported,
+/// even when a sibling or nested argument of the same node is substituted
+/// (review defect `review:7839:16f6092b7a88`). Each case is its own module and
+/// expects exactly one TypeArgBound error, naming the argument and the
+/// template.
+#[test]
+fn monomorph_rejudges_only_forwarded_arguments() {
+    // (label, CELL written in the generic, use sites, argument, template)
+    let cases = [
+        (
+            "concrete sibling of a forwarded argument",
+            "param d : Duo<T, Widget>",
+            "structure def Assembly { sub w = Bracket<Bolt, auto: Gasket>() }",
+            "'Widget'",
+            "'Duo'",
+        ),
+        (
+            "applied argument over a forwarded parameter",
+            "param z : Pair<Holder<T>>",
+            "structure def Assembly { sub w = Bracket<Bolt, auto: Gasket>() }",
+            "'Holder'",
+            "'Pair'",
+        ),
+        (
+            "concrete sibling, two monomorphs",
+            "param d : Duo<T, Widget>",
+            "structure def Assembly {
+                sub w = Bracket<Bolt, auto: Gasket>()
+                sub v = Bracket<Wrap<Bolt>, auto: Gasket>()
+            }",
+            "'Widget'",
+            "'Duo'",
+        ),
+    ];
+    for (label, cell, use_sites, argument, template) in cases {
+        let check = compile_with_fixture(&format!(
+            "trait Gasket {{}}
+            structure def GasketA : Gasket {{ param g : Real = 1.0 }}
+            structure def Duo<A: Sturdy, B: Sturdy> {{ param n : Real = 1.0 }}
+            structure def Bracket<T, U: Gasket> {{ {cell}  param slot_u : U }}
+            {use_sites}"
+        ));
+        let module = check.entry();
+        let bound_errors = coded_errors(module, DiagnosticCode::TypeArgBound);
+        assert_eq!(
+            bound_errors.len(),
+            1,
+            "{label}: expected exactly one TypeArgBound error; got: {bound_errors:?}; \
+             all errors: {:?}",
+            error_messages(module)
+        );
+        assert!(
+            bound_errors[0].contains(argument) && bound_errors[0].contains(template),
+            "{label}: the TypeArgBound error must name {argument} and {template}; got: {:?}",
+            bound_errors[0]
+        );
+        assert_eq!(
+            error_messages(module).len(),
+            1,
+            "{label}: the TypeArgBound error must be the only error; got: {:?}",
+            error_messages(module)
+        );
+    }
+}
