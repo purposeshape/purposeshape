@@ -175,6 +175,39 @@ fn poll_readable(fd: &impl AsRawFd, timeout: Duration) -> io::Result<bool> {
     }
 }
 
+/// Waits up to `grace` on a pidfd for `child` to end, without reaping it.
+/// `false` if it runs on, or if its end cannot be awaited.
+fn awaits_exit(child: &Child, grace: Duration) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(child.id()) else {
+        return false;
+    };
+    // SAFETY: pidfd_open takes a pid and flags and returns a new descriptor
+    // or -1. `child` is not reaped yet, so `pid` is still its own.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    let Ok(fd) = i32::try_from(fd) else {
+        return false;
+    };
+    if fd < 0 {
+        return false;
+    }
+    // SAFETY: pidfd_open succeeded, so `fd` is open and owned by no one else.
+    let pidfd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let started = Instant::now();
+    loop {
+        let remaining = grace.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return false;
+        }
+        // A pidfd is readable once its process has ended. A timeout ends the
+        // loop above; an interrupted wait goes round again.
+        match poll_readable(&pidfd, remaining) {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(_) => return false,
+        }
+    }
+}
+
 /// One worker process.
 pub struct WorkerProcess {
     program: PathBuf,
@@ -457,10 +490,16 @@ impl WorkerProcess {
                 },
             },
         };
-        self.requests = None;
-        self.life = None;
+        self.close_pipes();
         self.lost = Some(loss.clone());
         loss
+    }
+
+    /// Closes the request pipe and the life pipe, on whose end-of-file the
+    /// worker ends itself.
+    fn close_pipes(&mut self) {
+        self.requests = None;
+        self.life = None;
     }
 }
 
@@ -470,28 +509,18 @@ fn garbled(reason: impl ToString) -> Lost {
 
 impl Drop for WorkerProcess {
     /// Closes the request pipe and the life pipe, on which the worker ends
-    /// itself, and reaps it; a worker still running after [`DROP_GRACE`] is
-    /// killed. The worker is reaped before this returns.
+    /// itself, and reaps it; a worker still running after [`DROP_GRACE`], or
+    /// whose end cannot be awaited, is killed. The worker is reaped before
+    /// this returns.
     fn drop(&mut self) {
         if self.lost.is_some() {
             return;
         }
-        self.requests = None;
-        self.life = None;
-        let closed = Instant::now();
-        loop {
-            match self.child.try_wait() {
-                Ok(Some(_)) => return,
-                Ok(None) if closed.elapsed() < DROP_GRACE => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                _ => {
-                    let _ = self.child.kill();
-                    let _ = self.child.wait();
-                    return;
-                }
-            }
+        self.close_pipes();
+        if !awaits_exit(&self.child, DROP_GRACE) {
+            let _ = self.child.kill();
         }
+        let _ = self.child.wait();
     }
 }
 
@@ -674,6 +703,17 @@ impl WorkerMeshService {
     }
 }
 
+impl Drop for WorkerMeshService {
+    /// Closes every worker's pipes before any is reaped, so the workers end
+    /// together; each is then reaped as the pool drops.
+    fn drop(&mut self) {
+        let pool = self.pool.get_mut().unwrap_or_else(PoisonError::into_inner);
+        for worker in &mut pool.idle {
+            worker.close_pipes();
+        }
+    }
+}
+
 /// One worker taken from the pool for one request. Dropping it gives the
 /// worker back, or, when the worker was lost or the request panicked,
 /// discards it and frees its slot.
@@ -784,5 +824,24 @@ mod tests {
                 tried: vec![missing]
             })
         );
+    }
+
+    #[test]
+    fn a_child_that_ends_is_awaited_unreaped_and_one_that_runs_on_is_not() {
+        let mut ended = Command::new("sh")
+            .args(["-c", "exit 7"])
+            .spawn()
+            .expect("spawn sh");
+        assert!(awaits_exit(&ended, Duration::from_secs(60)));
+        // Not reaped by the wait: the reaping wait still finds its status.
+        assert_eq!(ended.wait().expect("reap sh").code(), Some(7));
+
+        let mut running = Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("spawn sleep");
+        assert!(!awaits_exit(&running, Duration::from_millis(10)));
+        running.kill().expect("kill sleep");
+        running.wait().expect("reap sleep");
     }
 }
