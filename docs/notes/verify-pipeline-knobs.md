@@ -230,7 +230,7 @@ The six `LD_LIBRARY_PATH="" sqlite3` workarounds in `tests/infra/test_reify_audi
 
 ## Selective-infra leaf walls (task 10313)
 
-Every selective-infra member runs as `timeout --kill-after=60 10m ... bash <member>` except the ones named here. `tests/infra/test_tree_sitter_build_rs.sh` and `tests/infra/test_tree_sitter_generate_stamp.sh` get **30m**. The wall is per member, chosen by `scripts/reify_verify/selection.py::LONG_LEAF_WALLS` / `_leaf_wall`. It matches the member against the leaf's glob, not the glob against a list of exact paths: a map row selecting the member through a wildcard (say `tests/infra/test_tree_sitter_*.sh`) gives that whole loop the member's wall, so a new row can never quietly cut the member at 10m. `tests/infra/test_verify_plan_cases.py::TestSelectiveInfraLeafWalls` pins each 30m member beside a 10m sibling for an exact-path row, and the 30m for a wildcard row. A member cut by its wall exits 124, and `verify.sh` reports that as `FAILED (exit 124)` (each plan line keeps its own status; see `docs/notes/orphaned-test-binary-reaper.md`, Layer A).
+Every selective-infra member runs as `timeout --kill-after=60 10m ... bash <member>` except the ones named here. `tests/infra/test_tree_sitter_build_rs.sh`, `tests/infra/test_tree_sitter_generate_stamp.sh` and `tests/infra/test_verify_scope.sh` get **30m**. The only infra-map glob that selects `test_verify_scope.sh` is the family wildcard `tests/infra/test_verify_*.sh`, so every `test_verify_*.sh` selective loop runs under 30m while that entry stands (see the task 10087 paragraph below). The wall is per member, chosen by `scripts/reify_verify/selection.py::LONG_LEAF_WALLS` / `_leaf_wall`. It matches the member against the leaf's glob, not the glob against a list of exact paths: a map row selecting the member through a wildcard (say `tests/infra/test_tree_sitter_*.sh`) gives that whole loop the member's wall, so a new row can never quietly cut the member at 10m. `tests/infra/test_verify_plan_cases.py::TestSelectiveInfraLeafWalls` pins each 30m member beside a 10m sibling for an exact-path row, and the 30m for a wildcard row. A member cut by its wall exits 124, and `verify.sh` reports that as `FAILED (exit 124)` (each plan line keeps its own status; see `docs/notes/orphaned-test-binary-reaper.md`, Layer A).
 
 **Derivation of the 30m.** Measured on `test_tree_sitter_pipeline.sh` before #8725 split it into members; `test_tree_sitter_build_rs.sh` inherited all 9 cold builds and the 300s per-build bound, so it inherits the wall.
 - Standalone in a task lane, the suite took 183s for 49/49 cases, with the loadavg falling from 167 to 97. Its 9 `mk_ts_build_fixture` cold builds were about 80s of that.
@@ -245,6 +245,14 @@ If it is ever cut at 30m, measure again and re-derive; do not multiply. The wall
 - `test_tree_sitter_pipeline.sh`: 120s, 122 passed, loadavg about 200.
 - `test_tree_sitter_freshness.sh`: 96s, 119 passed, loadavg 128-138.
 - `test_tree_sitter_test_lib.sh`: 24s, 2 passed, loadavg 138-143.
+
+**test_verify_scope.sh (task 10087).** One file of roughly 210 `--print-plan` captures (0.6-1.3s wall, about 0.3s user CPU each) over about 21 fixture builds (about 9.6s each).
+- Standalone, base 9d5b7ee6bc4 in a task lane on 32 cores: 739s, rc=0, 486 passed, loadavg 155-185. PDIAG-DRIFT alone took 112s, one capture per pdiag.rs corpus path.
+- At higher load (task 12226's debugger): 819s and 940s at loadavg 260-300, and 1612s beside a second copy of itself.
+- In the merge-tier full pool its median is 524s (`tests/infra/run-all-spawn-weights.manifest`), against run_all.sh's 1200s `REIFY_RUN_ALL_MEMBER_TIMEOUT`. A selective-leaf wall does not change that budget.
+- So it is far over the 150s rule even at ordinary load, and past the 10m wall itself. 30m (1800s) covers the worst observed run, 1612s.
+
+The entry is a bridge until #9113 partitions the member over a fixture lib. By #9113's planned partitions, the 739s run split 169s staged family, 462s branch and diff-status (the long pole, at risk of passing 10m on its own at loadavg 260-300), 52s narrowing/merge, 26s VS and 20s GV. When each partition measures inside 10m with margin, remove the entry and this paragraph; #12693 owns that.
 
 ## Merge-gate breadth: `merge_verify_workspace` (task 9871)
 
