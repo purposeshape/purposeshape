@@ -1964,6 +1964,44 @@ pub enum DiagnosticCode {
     /// The PRD-prose mnemonic for this code is `E_DIM_PARAM_KIND`
     /// (severity convention: `W_*` → Warning, `E_*` → Error).
     DimParamKind,
+    /// An arithmetic operator in a dimension-generic fn body needs a compound
+    /// dimension of a dimension parameter (Q², Q·Length, Q⁻¹, Q·P, Q/P), which
+    /// `Scalar<Q>` cannot express.
+    ///
+    /// Origin: `crates/reify-compiler/src/expr.rs`, the `compile_binop`
+    /// `BinOp::Mul`/`BinOp::Div` guard, via
+    /// `operator_typing::infer_mul_div_result` returning
+    /// `MulDivRefusal::CompoundDimensionParam`. Examples, over
+    /// `x : Scalar<Q>`: `x * x`, `x * 2mm`, `1 / x`, and `x / y` with
+    /// `y : Scalar<P>`.
+    ///
+    /// Canonical message form, naming the operator and both operand types:
+    ///   `"`<left>` <op> `<right>` needs a compound dimension of a dimension parameter, which is not supported"`
+    /// with a label `"compound dimension on a dimension parameter"` on the
+    /// operator node (spec §3.9.1; generic-user-functions PRD §11 scopes
+    /// dimension arithmetic on parameters out).
+    ///
+    /// Severity: Error. The result type is poisoned to `Type::Error`
+    /// (anti-cascade), so a chain such as `x * x * x` reports once.
+    ///
+    /// Emitted although `Type::ScalarParam` is in the Mul/Div guard's
+    /// gradualism skip-set (`operator_typing::is_gradual_operand`): the
+    /// skip defers pairings that may be legal once Q binds, while this one
+    /// is decidable now, because its result is a compound dimension at
+    /// every binding of Q.
+    ///
+    /// Distinct from [`ArithOperandKind`], which means the runtime has no arm
+    /// for the operand kinds (every pairing here is runtime-legal; only the
+    /// static type cannot express its result), and from [`DimParamKind`], a
+    /// kind misuse in a signature.
+    ///
+    /// Minted (introduced by #7837) rather than reusing [`ArithOperandKind`]:
+    /// reusing it would state a false invariant (no runtime arm) about a
+    /// pairing the runtime evaluates.
+    ///
+    /// The PRD-prose mnemonic for this code is `E_DIM_PARAM_COMPOUND`
+    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    DimParamCompound,
     /// A generic function call binds the same type parameter to two different
     /// concrete types across its arguments (call-site type-argument inference
     /// conflict).
@@ -6565,6 +6603,7 @@ impl DiagnosticCode {
             "E_ENUM_UNKNOWN_TYPE_PARAM",
         ),
         (DiagnosticCode::DimParamKind, "E_DIM_PARAM_KIND"),
+        (DiagnosticCode::DimParamCompound, "E_DIM_PARAM_COMPOUND"),
         (DiagnosticCode::FnTypeArgConflict, "E_FN_TYPE_ARG_CONFLICT"),
         (DiagnosticCode::FallbackType, "E_FALLBACK_TYPE"),
         (

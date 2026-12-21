@@ -73,8 +73,8 @@ use crate::overload_resolution::{
 };
 use crate::poison::{
     keyed_computed_index_poison, keyed_missing_key_poison, make_poison_literal, make_poison_type,
-    poison_arith_operand_kind, poison_builtin_dimension_overflow, poison_dimension_overflow,
-    propagate_poison,
+    poison_arith_operand_kind, poison_builtin_dimension_overflow, poison_dim_param_compound,
+    poison_dimension_overflow, propagate_poison,
 };
 use crate::relation_signatures;
 use crate::reserved_names::{
@@ -1565,6 +1565,13 @@ fn compile_expr_guarded_with_expected_inner(
                     // (`Err(DimensionOverflow)`) is poisoned with its own code,
                     // `E_DIMENSION_EXPONENT_OVERFLOW`; no operand of that pairing is a
                     // gradualism skip, since only concrete dimensions can overflow.
+                    //
+                    // A pairing whose result needs a compound dimension of a dimension
+                    // parameter (`Err(CompoundDimensionParam)`, e.g. `x * x` over
+                    // `x : Scalar<Q>`) is poisoned with `E_DIM_PARAM_COMPOUND`. It is NOT
+                    // gradual-skipped although `ScalarParam` is a gradual operand: the
+                    // skip defers what Q's binding could still make legal, and this
+                    // result is compound at every binding.
                     if let Some(Err(MulDivRefusal::OperandKinds)) = &mul_div_inferred
                         && !is_gradual_operand(&compiled_left.result_type)
                         && !is_gradual_operand(&compiled_right.result_type)
@@ -1578,6 +1585,16 @@ fn compile_expr_guarded_with_expected_inner(
                         );
                     } else if let Some(Err(MulDivRefusal::DimensionOverflow)) = &mul_div_inferred {
                         result_type = poison_dimension_overflow(
+                            diagnostics,
+                            op,
+                            &compiled_left.result_type,
+                            &compiled_right.result_type,
+                            expr.span,
+                        );
+                    } else if let Some(Err(MulDivRefusal::CompoundDimensionParam)) =
+                        &mul_div_inferred
+                    {
+                        result_type = poison_dim_param_compound(
                             diagnostics,
                             op,
                             &compiled_left.result_type,

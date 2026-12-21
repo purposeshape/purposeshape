@@ -216,6 +216,31 @@ pub(crate) fn poison_dimension_overflow(
     )
 }
 
+/// Emit the `DimParamCompound` diagnostic for a `*`, `/` or `^` in a
+/// dimension-generic fn body whose result needs a compound dimension of a
+/// dimension parameter (Q², Q·Length, Q⁻¹, Q·P, Q/P), labeled on the operator
+/// node, via [`make_poison_type`], poisoning to `Type::Error`.
+pub(crate) fn poison_dim_param_compound(
+    diagnostics: &mut Vec<Diagnostic>,
+    op: &str,
+    left_ty: &Type,
+    right_ty: &Type,
+    span: reify_core::SourceSpan,
+) -> Type {
+    make_poison_type(
+        diagnostics,
+        Diagnostic::error(format!(
+            "`{left_ty}` {op} `{right_ty}` needs a compound dimension of a dimension \
+             parameter, which is not supported",
+        ))
+        .with_code(DiagnosticCode::DimParamCompound)
+        .with_label(DiagnosticLabel::new(
+            span,
+            "compound dimension on a dimension parameter",
+        )),
+    )
+}
+
 /// Emit the `DimensionExponentOverflow` diagnostic for a math builtin call
 /// whose result dimension has an exponent that does not fit `Rational`,
 /// naming the builtin and its argument types, labeled on the call node, via
