@@ -1,6 +1,6 @@
-//! Pin: the `reify` workspace binary embeds a RUNPATH entry and does NOT
-//! link conda-forge OCCT 7.9 (which would tie it to the
-//! `/etc/ld.so.conf.d/reify-deps.conf` system linker cache entry).
+//! Pin: the `reify` workspace binary embeds a RUNPATH entry and maps exactly
+//! one OCCT, the deps tree's, which it links and libgmsh loads too (task
+//! #8269); `scripts/occt_closure.py` owns that rule and its pin.
 //!
 //! This test is the binary-side complement to
 //! `crates/reify-kernel-gmsh/tests/rpath_smoke.rs`, which only inspects an
@@ -32,52 +32,14 @@ fn reify_binary_embeds_runpath() {
     );
 }
 
-/// The `reify` binary's NEEDED entries for OCCT libs must reference the
-/// system SONAME (e.g. `libTKernel.so.7.8`), never `.7.9`. Regression guard
-/// for Bug 2: the conda env at `/opt/reify-deps/lib` ships OCCT 7.9 as a
-/// transitive dep of gmsh=4.15.2; without SONAME pinning in
-/// `crates/reify-kernel-occt/build.rs`, the conda OCCT 7.9 silently shadows
-/// the system OCCT 7.8 in the link.
-///
-/// The test is skipped when no OCCT NEEDED entries are present (e.g. a
-/// stub-only build with OCCT undetected at build time).
+/// One OCCT in process (tasks #7440, #8269): the binary's resolved NEEDED
+/// closure maps exactly one OCCT copy, at the exact pin
+/// `scripts/occt_closure.py` owns (PROCESS_OCCT), and the SONAME this build
+/// links (`reify_kernel_occt::occt_soname()`) is at the pin's major.minor. That
+/// walker is the one place the rule and the pin live, so this test restates
+/// neither version. It skips only when python3 cannot be spawned.
 #[test]
-fn reify_binary_does_not_link_conda_occt_7_9() {
-    let exe = &reify_exe();
-    let Some(stdout) = readelf_d(exe) else {
-        return;
-    };
-    let needed_tk: Vec<&str> = stdout
-        .lines()
-        .filter(|l| l.contains("(NEEDED)") && l.contains("libTK"))
-        .collect();
-    if needed_tk.is_empty() {
-        eprintln!("no NEEDED libTK* entries in {exe}; OCCT likely stubbed — skipping");
-        return;
-    }
-    let leaks_7_9: Vec<&&str> = needed_tk.iter().filter(|l| l.contains(".7.9")).collect();
-    assert!(
-        leaks_7_9.is_empty(),
-        "{exe} NEEDS conda-forge OCCT 7.9 libs (set by SONAME pinning bug \
-         in reify-kernel-occt/build.rs):\n{leaks}\n\nFull NEEDED libTK* \
-         lines:\n{all}",
-        leaks = leaks_7_9
-            .iter()
-            .map(|l| l.to_string())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        all = needed_tk.join("\n"),
-    );
-}
-
-/// The interim OCCT split (task #7440): the binary's resolved NEEDED closure
-/// maps exactly two OCCT copies, the system one this build links
-/// (`reify_kernel_occt::occt_soname()`, at major.minor) and libgmsh's, at the
-/// exact pin `scripts/occt_closure.py` owns. That walker is the one place the
-/// rule and the pin live, so this test restates neither version. It skips
-/// only when python3 cannot be spawned.
-#[test]
-fn reify_binary_occt_closure_is_the_interim_split() {
+fn reify_binary_maps_exactly_one_occt() {
     let exe = reify_exe();
     let Some((ok, report)) = occt_closure_walk(&repo_root(), &exe) else {
         return;
@@ -85,6 +47,43 @@ fn reify_binary_occt_closure_is_the_interim_split() {
     assert!(
         ok,
         "scripts/occt_closure.py rejects the OCCT closure of {exe}:\n{report}"
+    );
+}
+
+/// The kernel stamp (task #8269): `reify_kernel_occt::OCCT_KERNEL_VERSION`,
+/// the OCC_VERSION_COMPLETE the C++ wrapper compiled against, is exactly the
+/// process OCCT pin `scripts/occt_closure.py pinned` prints. It skips only when
+/// python3 cannot be spawned, as `occt_closure_walk` does.
+#[test]
+fn occt_kernel_version_is_the_process_occt() {
+    let walker = repo_root().join("scripts/occt_closure.py");
+    let output = match Command::new("python3")
+        .arg("-I")
+        .arg(&walker)
+        .arg("pinned")
+        .output()
+    {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("python3 cannot be spawned ({e}); skipping");
+            return;
+        }
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{walker:?} pinned exited {:?}:\n--- stdout ---\n{stdout}\n--- stderr ---\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let pin = stdout.trim();
+    assert_eq!(
+        reify_kernel_occt::OCCT_KERNEL_VERSION,
+        pin,
+        "reify-kernel-occt compiled against OCCT {} (OCCT_KERNEL_VERSION), but the process \
+         OCCT pin (scripts/occt_closure.py PROCESS_OCCT) is {pin}: the kernel must build \
+         against the one OCCT the process maps",
+        reify_kernel_occt::OCCT_KERNEL_VERSION
     );
 }
 

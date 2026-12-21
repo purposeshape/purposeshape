@@ -1,5 +1,5 @@
-//! Pin: the `reify-gui` workspace binary embeds a RUNPATH entry and does
-//! NOT link conda-forge OCCT 7.9. Mirrors
+//! Pin: the `reify-gui` workspace binary embeds a RUNPATH entry and maps
+//! exactly one OCCT, the deps tree's (task #8269). Mirrors
 //! `crates/reify-cli/tests/harness_cli_surface/rpath_smoke.rs`; see its module doc for full
 //! rationale. Only runs when the `gui` feature is enabled (the binary
 //! requires it via `required-features`).
@@ -23,36 +23,12 @@ fn reify_gui_binary_embeds_runpath() {
     );
 }
 
-#[test]
-fn reify_gui_binary_does_not_link_conda_occt_7_9() {
-    let exe = &reify_gui_exe();
-    let Some(stdout) = readelf_d(exe) else {
-        return;
-    };
-    let needed_tk: Vec<&str> = stdout
-        .lines()
-        .filter(|l| l.contains("(NEEDED)") && l.contains("libTK"))
-        .collect();
-    if needed_tk.is_empty() {
-        eprintln!("no NEEDED libTK* entries in {exe}; OCCT likely stubbed — skipping");
-        return;
-    }
-    let leaks_7_9: Vec<&&str> = needed_tk.iter().filter(|l| l.contains(".7.9")).collect();
-    assert!(
-        leaks_7_9.is_empty(),
-        "{exe} NEEDS conda-forge OCCT 7.9 libs:\n{leaks}\n\nFull NEEDED \
-         libTK* lines:\n{all}",
-        leaks = leaks_7_9.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n"),
-        all = needed_tk.join("\n"),
-    );
-}
-
-/// The interim OCCT split (task #7440); mirrors the reify-cli test of the
-/// same shape. `scripts/occt_closure.py` owns the rule and the pin, so this
+/// One OCCT in process (tasks #7440, #8269); mirrors the reify-cli test of
+/// the same shape. `scripts/occt_closure.py` owns the rule and the pin, so this
 /// test restates neither version. It skips only when python3 cannot be
 /// spawned.
 #[test]
-fn reify_gui_binary_occt_closure_is_the_interim_split() {
+fn reify_gui_binary_maps_exactly_one_occt() {
     let exe = reify_gui_exe();
     let walker =
         reify_test_support::workspace_root::workspace_root().join("scripts/occt_closure.py");
