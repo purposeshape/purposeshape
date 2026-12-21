@@ -67,11 +67,7 @@ fn a_probe_sees_absent_or_the_failure_at_the_unknown_and_each_cell_over_it_follo
         sights(answer(&probe_over_u_r(), &at("r", &["p"]))),
         vec![
             vec![Sight::Absent, Sight::Int(0), Sight::Int(0)],
-            vec![
-                Sight::Failed(toy::unassigned()),
-                blocked.clone(),
-                blocked
-            ],
+            vec![Sight::Failed(toy::unassigned()), blocked.clone(), blocked],
         ]
     );
 }
@@ -112,10 +108,7 @@ fn a_solve_passes_over_an_unassigned_part_its_constraint_reads_and_decides_an_ab
         answer(&design, &at("r", &["s"])),
         value(COLD_SOLVE, Out::Solution(vec![Part::Absent]))
     );
-    assert_eq!(
-        answer(&design, &at("r", &["n"])),
-        absent(Some(SOLVED_INT))
-    );
+    assert_eq!(answer(&design, &at("r", &["n"])), absent(Some(SOLVED_INT)));
     assert_eq!(answer(&design, &at("r", &["k"])), int_of(ToyKind::Cell, 0));
 }
 

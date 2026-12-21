@@ -27,6 +27,13 @@
 //! the trial, so a trial that reads it halts as a ring that the solve's
 //! own frame answers "cycle" (contract 7.7).
 //!
+//! A candidate's part may leave its unknown absent or unassigned, as a
+//! solver may leave an unknown it did not assign (contract 8). The trial
+//! supposes that outcome at the unknown's place, absent or the failure
+//! `toy::unassigned()`, as it supposes a value. The solve reads its
+//! constraints as always: one reading absent holds and one reading a
+//! failure does not. A solved part of such a part answers that outcome.
+//!
 //! Beside each answer the memo keeps its level: how deep the deepest
 //! supposition it depended on is, none being the snapshot's level and a
 //! trial opened in a reference of level k being at level k+1. A solve met
@@ -64,7 +71,7 @@ use super::design::{
     call_step, constraint, unknown,
 };
 use super::expected::{
-    Expect, Expected, Invalid, Out, Typed, out_of, part_out, typed_bool, typed_calls, typed_decl,
+    Expect, Expected, Invalid, Out, Typed, out_of, part_expect, typed_bool, typed_calls, typed_decl,
     typed_int, typed_members, typed_problem, typed_shape, typed_solution,
 };
 use crate::probe::{Log, Saw, Sight};
@@ -1502,7 +1509,9 @@ impl Reference {
     }
 
     /// The outcome a trial of the solve at `at` supposes at each place its
-    /// unknowns name: `candidate`'s parts, one each. An unknown naming no
+    /// unknowns name: `candidate`'s parts' outcomes, one each, absent or
+    /// the failure `toy::unassigned()` for a part that leaves its unknown
+    /// so. An unknown naming no
     /// node's place, or a place an earlier one names, is the solve's
     /// failure (contract 6: what a view substitutes has exactly one path).
     fn substitution(
@@ -1521,7 +1530,7 @@ impl Reference {
             if supposed.contains_key(&place) {
                 return Ok(Err(not_supposable));
             }
-            supposed.insert(place, Expect::Value(part_out(*part)));
+            supposed.insert(place, part_expect(*part));
         }
         Ok(Ok(supposed))
     }
@@ -1675,8 +1684,9 @@ impl Reference {
 
     /// The solution at "solve": absent is its answer, and a failure makes
     /// it blocked by the solve. Then its part at the i64 "part" as
-    /// `part_type`: past the end it is absent, and a part of the other type
-    /// is a wrong type naming both.
+    /// `part_type`: past the end it is absent, an absent or unassigned part
+    /// answers absent or the failure `toy::unassigned()` as it is, and a
+    /// value of the other type is a wrong type naming both.
     fn solved(
         &mut self,
         at: &ModelPath,
@@ -1705,14 +1715,14 @@ impl Reference {
             PartType::Int => type_name::<i64>(),
             PartType::Flag => type_name::<bool>(),
         };
-        Ok(match (part_type, part_out(*part)) {
-            (PartType::Int, value @ Out::Int(_)) | (PartType::Flag, value @ Out::Bool(_)) => {
-                Expect::Value(value)
-            }
-            (_, found) => Expect::Failure(Failure::WrongType {
+        Ok(match (part_type, part_expect(*part)) {
+            (PartType::Int, Expect::Value(value @ Out::Int(_)))
+            | (PartType::Flag, Expect::Value(value @ Out::Bool(_))) => Expect::Value(value),
+            (_, Expect::Value(found)) => Expect::Failure(Failure::WrongType {
                 expected,
                 found: found.type_name(),
             }),
+            (_, no_value @ (Expect::Absent | Expect::Failure(_))) => no_value,
         })
     }
 

@@ -226,6 +226,8 @@ impl fmt::Display for Case<'_> {
                 let value = match part {
                     Part::Int(value) => value.to_string(),
                     Part::Flag(value) => value.to_string(),
+                    Part::Absent => String::from("absent"),
+                    Part::Unassigned => String::from("the failure unassigned"),
                 };
                 format!("{slot} = {value}")
             });
