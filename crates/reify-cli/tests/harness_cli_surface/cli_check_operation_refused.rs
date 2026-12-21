@@ -243,3 +243,66 @@ fn bare_zero_against_a_generic_fn_param_can_be_violated() {
         output.status
     );
 }
+
+const POSITIVE_VIA_DIM_PARAM_FN: &str = "fn pos_b<Q: Dimension>(x: Scalar<Q>) -> Bool { x > 0 }";
+
+/// A bare `0` against a dimension-generic fn param (`x : Scalar<Q>`) takes the
+/// argument's runtime dimension, as it does against a `T` param.
+#[test]
+fn bare_zero_against_a_dimension_generic_fn_param_is_checked_not_refused() {
+    let output = check_module(
+        "dim_param_fn_bare_zero",
+        &format!(
+            "{POSITIVE_VIA_DIM_PARAM_FN}\n\nstructure def Root {{\n    \
+             let b = pos_b(5mm)\n    constraint b\n}}"
+        ),
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let context = format!("\nstdout:\n{stdout}\nstderr:\n{stderr}");
+
+    assert!(
+        stdout.contains("OK Root#constraint[0]"),
+        "expected `OK Root#constraint[0]` on stdout;{context}"
+    );
+    assert!(
+        !stdout.contains("INDETERMINATE"),
+        "a bare zero against a dimension-generic fn param is decided, never refused;{context}"
+    );
+    assert!(
+        output.status.success(),
+        "the check must pass: {:?};{context}",
+        output.status
+    );
+}
+
+/// Non-vacuity guard for the test above: a negative argument VIOLATES it.
+#[test]
+fn bare_zero_against_a_dimension_generic_fn_param_can_be_violated() {
+    let output = check_module(
+        "dim_param_fn_bare_zero_violated",
+        &format!(
+            "{POSITIVE_VIA_DIM_PARAM_FN}\n\nstructure def Root {{\n    \
+             let b = pos_b(-5mm)\n    constraint b\n}}"
+        ),
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let context = format!("\nstdout:\n{stdout}\nstderr:\n{stderr}");
+
+    assert!(
+        stdout.contains("VIOLATED Root#constraint[0]"),
+        "expected the dimension-generic-fn bare-zero constraint VIOLATED;{context}"
+    );
+    assert!(
+        !stdout.contains("INDETERMINATE"),
+        "a bare zero against a dimension-generic fn param is decided, never refused;{context}"
+    );
+    assert!(
+        !output.status.success(),
+        "a violated constraint must fail the check: {:?};{context}",
+        output.status
+    );
+}
