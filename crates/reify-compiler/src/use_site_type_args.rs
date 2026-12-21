@@ -9,7 +9,7 @@
 //! The module imports nothing from `crate::entity`: `entity.rs` and
 //! `compile_builder/auto_type_param_phase.rs` import downward from it.
 
-use reify_core::{Diagnostic, DiagnosticLabel, SourceSpan, Type};
+use reify_core::{Diagnostic, DiagnosticLabel, Severity, SourceSpan, Type};
 
 use crate::type_resolution::{ResolutionCtx, resolve_type_expr};
 
@@ -57,9 +57,10 @@ pub(crate) struct LoweredSubTypeArgs {
 /// user and parametric aliases, parameterized builtins (`List<Length>`) and
 /// applied structures (`Wrap<Widget>`, arity-bound by the resolver) all lower
 /// in full, nested arguments included. When the resolver cannot resolve it:
-/// - if it reported why, the argument lowers to `Type::Error`, so the bound
-///   checks raise no second, misleading error about a structure that does not
-///   exist (`Beam<Rate<Bogus>>` must not become a structure `Rate`);
+/// - if it reported an error, the argument lowers to `Type::Error`, so the
+///   bound checks (which skip `Type::Error` as already diagnosed) raise no
+///   second, misleading error about a structure that does not exist
+///   (`Beam<Rate<Bogus>>` must not become a structure `Rate`);
 /// - otherwise it lowers to `Type::StructureRef(name)`, the legacy shape for an
 ///   unknown bare name, which the later passes diagnose.
 ///
@@ -73,9 +74,13 @@ pub(crate) fn lower_written_type_arg(
 ) -> Type {
     if let reify_ast::TypeExprKind::Named { name, .. } = &ta.kind {
         let reported_before = diagnostics.len();
-        match resolve_type_expr(ta, rctx, diagnostics) {
+        let resolved = resolve_type_expr(ta, rctx, diagnostics);
+        let reported_error = diagnostics[reported_before..]
+            .iter()
+            .any(|d| d.severity == Severity::Error);
+        match resolved {
             Some(ty) => ty,
-            None if diagnostics.len() > reported_before => Type::Error,
+            None if reported_error => Type::Error,
             None => Type::StructureRef(name.clone()),
         }
     } else {
