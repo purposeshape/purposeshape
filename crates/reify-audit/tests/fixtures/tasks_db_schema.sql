@@ -1,5 +1,5 @@
--- The one tasks-table schema for test fixtures (PRD
--- docs/prds/v0_6/run-all-runner-infra-harness.md D12). Two readers:
+-- The one tasks-table schema for test fixtures (the v0_6 run-all-runner
+-- infra-harness PRD, decision D12). Two readers:
 -- crates/reify-audit/tests/common/schema.rs, via include_str!, and
 -- tests/infra/test_lane_task_status.sh, which seeds its fixture from it.
 --
