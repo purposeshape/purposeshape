@@ -51,15 +51,16 @@
 #      openvdb (task #6493). The third instance of gmsh's shape. Presence
 #      fatal, SONAME recorded and not pinned, same reasons.
 #
-#   4. OCCT closure (task #7440). The reify process maps two OCCT builds:
-#      system OCCT through reify's own NEEDED entries, and the deps tree's
-#      through libgmsh. This arm walks the resolved libgmsh's NEEDED closure
-#      with bare ldd (scripts/occt_closure.py) and requires exactly one OCCT
-#      there, at the walker's one exact pin, so a conda refresh cannot change
-#      the OCCT gmsh loads into the process silently. It runs after the row
-#      arms because it walks the libgmsh the gmsh arm resolved; no workspace
-#      binary exists yet, so the binaries' closures are walked after the build
-#      by their rpath_smoke tests. Hazard and guards: docs/notes/occt-dual-load.md.
+#   4. OCCT closure (tasks #7440, #8269). The reify process maps exactly one
+#      OCCT: the deps tree's, which reify-kernel-occt links and libgmsh loads.
+#      This arm walks the resolved libgmsh's NEEDED closure with bare ldd
+#      (scripts/occt_closure.py) and requires exactly one OCCT there, at the
+#      walker's one exact pin (PROCESS_OCCT), so a conda refresh cannot change
+#      the process's OCCT silently. It runs after the row arms because it walks
+#      the libgmsh the gmsh arm resolved; no workspace binary exists yet, so
+#      the binaries' closures (one OCCT, at the pin, linked at its major.minor)
+#      are walked after the build by their rpath_smoke tests. Record and
+#      guards: docs/notes/occt-dual-load.md.
 #
 # Arms run in order — manifold, tbb pin, the table rows in table order, then
 # the OCCT closure —
@@ -715,7 +716,7 @@ openvdb_arm() {
     dep_presence_arm openvdb OpenVDB openvdb_hint
 }
 
-# ---------- 4. OCCT closure (task #7440) ----------
+# ---------- 4. OCCT closure (tasks #7440, #8269) ----------
 #
 # Not a table row: the closure has no include/lib dirs of its own, it is a
 # property of the libgmsh the gmsh row resolves. The gmsh arm has already
@@ -739,13 +740,14 @@ occt_closure_arm() {
             ok "OCCT closure: $record"
             ;;
         1)
-            err "manifold-deps guard: the interim OCCT split is broken at $libgmsh."
-            err "                     libgmsh must carry exactly the OCCT pinned as INTERIM_GMSH_OCCT"
-            err "                     in scripts/occt_closure.py; it loads that OCCT into the reify"
-            err "                     process beside reify's own, so a conda refresh that moves it is"
+            err "manifold-deps guard: the OCCT closure is broken at $libgmsh."
+            err "                     libgmsh must carry exactly the OCCT pinned as PROCESS_OCCT in"
+            err "                     scripts/occt_closure.py: the one OCCT of the reify process, which"
+            err "                     reify-kernel-occt links too, so a conda refresh that moves it is"
             err "                     a silent change of the OCCT running in-process."
             err "                     Restore the deps env (scripts/setup-dev.sh), or re-validate the"
-            err "                     new OCCT and bump INTERIM_GMSH_OCCT (docs/notes/occt-dual-load.md)."
+            err "                     new OCCT and bump PROCESS_OCCT with environment.yml, the lock and"
+            err "                     OCCT_ACCEPTED_SONAMES together (docs/notes/occt-dual-load.md)."
             exit 1
             ;;
         *)
