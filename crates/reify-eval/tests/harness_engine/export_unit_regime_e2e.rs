@@ -38,7 +38,7 @@
 //! cfg.
 
 use reify_test_support::stl_bytes::binary_stl_aabb;
-use reify_test_support::{MockConstraintChecker, parse_and_compile_with_stdlib};
+use reify_test_support::{MockConstraintChecker, bootstrap_parse_and_compile_with_stdlib};
 
 /// The per-axis AABB of every 3D `CARTESIAN_POINT` in a STEP file.
 ///
@@ -108,7 +108,7 @@ fn dsl_millimetre_literals_round_trip_to_millimetre_step_coordinates() {
     // Millimetre DSL literals — the language spec defines `5mm` as a Length
     // whose SI value is 0.005 m, so this box is 0.030 × 0.020 × 0.010 in
     // reify model space by the time it reaches the kernel.
-    let module = parse_and_compile_with_stdlib(
+    let module = bootstrap_parse_and_compile_with_stdlib(
         r#"structure def D {
     let part = box(30mm, 20mm, 10mm)
     sub s = STEPOutput(subject: part, path: "regime.step")
@@ -218,7 +218,7 @@ fn dsl_millimetre_literals_round_trip_to_millimetre_stl_coordinates() {
         return;
     }
 
-    let module = parse_and_compile_with_stdlib(
+    let module = bootstrap_parse_and_compile_with_stdlib(
         r#"structure def D {
     let part = box(30mm, 20mm, 10mm)
     sub s = STLOutput(subject: part, path: "regime.stl")

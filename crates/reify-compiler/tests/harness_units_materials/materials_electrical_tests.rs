@@ -14,7 +14,7 @@ use reify_ast::{ExprKind, UnitExpr};
 use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -281,7 +281,7 @@ structure def Copper : Conductive {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -396,7 +396,7 @@ structure def Glass : Insulating {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -557,7 +557,7 @@ trait CompoundRhsProbe {
     constraint r < 0.0001ohm*m
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()

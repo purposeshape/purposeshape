@@ -15,7 +15,7 @@ use reify_ir::{
     CompiledExpr, CompiledExprKind, DeterminacyPredicateKind, Satisfaction,
     TAG_DETERMINACY_PREDICATE, Value,
 };
-use reify_test_support::{make_engine, parse_and_compile};
+use reify_test_support::{bootstrap_make_engine, bootstrap_parse_and_compile};
 
 /// Absolute path to the example file.
 fn example_path() -> std::path::PathBuf {
@@ -25,9 +25,9 @@ fn example_path() -> std::path::PathBuf {
 // -- Helper -------------------------------------------------------------------
 
 /// Parse, compile, eval, and return the result values map.
-/// Thin wrapper over reify_test_support::eval_source — returns ValueMap instead of EvalResult.
+/// Thin wrapper over reify_test_support::bootstrap_eval_source — returns ValueMap instead of EvalResult.
 fn eval_source(source: &str) -> reify_ir::ValueMap {
-    reify_test_support::eval_source(source).values
+    reify_test_support::bootstrap_eval_source(source).values
 }
 
 // == determined() predicate tests =============================================
@@ -566,8 +566,8 @@ fn determinacy_in_constraint() {
             constraint determined(a)
         }
     "#;
-    let compiled = parse_and_compile(source);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile(source);
+    let mut engine = bootstrap_make_engine();
     let _eval = engine.eval(&compiled);
     let check = engine.check(&compiled);
 
@@ -594,7 +594,7 @@ fn determinacy_ri_parses_and_compiles() {
     let source =
         std::fs::read_to_string(example_path()).expect("examples/m9_determinacy.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     // Should have at least 1 template (DeterminacyDemo structure).
     assert!(
@@ -609,9 +609,9 @@ fn determinacy_ri_all_constraints_satisfied() {
     let source =
         std::fs::read_to_string(example_path()).expect("examples/m9_determinacy.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let _eval = engine.eval(&compiled);
 
     let check = engine.check(&compiled);
@@ -645,7 +645,7 @@ fn determinacy_ri_constraints_satisfied_simple_checker() {
     let source =
         std::fs::read_to_string(example_path()).expect("examples/m9_determinacy.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     // Use SimpleConstraintChecker — the real production checker.
     let checker = SimpleConstraintChecker;
@@ -866,10 +866,10 @@ fn simple_constraint_checker_evaluates_determinacy_predicate() {
             constraint determined(a)
         }
     "#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     // Eval to get the snapshot values (which include determinacy states).
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     let eval_result = engine.eval(&compiled);
 
     // Get constraint expression from the compiled template.

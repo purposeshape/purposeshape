@@ -9,7 +9,7 @@
 //! the corpus's own text.
 
 use reify_core::PathStep;
-use reify_eval_core::Hash128;
+use reify_eval_core::{Failure, Hash128};
 
 use crate::content::content_of;
 
@@ -25,7 +25,10 @@ pub enum SolveFailure {
 /// A kind of problem a solve answers "not built yet" for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UnbuiltSolve {
-    /// Every solve, before the reference is built (#11840).
+    /// Every solve, before the reference was built. Retired: no body
+    /// answers it since the reference (introduced by #11840). It stays only
+    /// because a unit test of `host/core_calls.rs`, a file another task
+    /// holds, names it.
     Solve,
     /// An unknown inside structure that another unknown of the same solve
     /// controls (#11864).
@@ -39,12 +42,20 @@ pub enum UnbuiltSolve {
     PoseUnknowns,
     /// Several tied real unknowns that no objective reads (#12086).
     SeveralTiedRealUnknowns,
+    /// The report for a loop, where a solve answered "cycle" (#11843).
+    LoopReport,
     /// A written objective, or the default, over real unknowns (#11842).
     WrittenObjectiveOrDefault,
     /// The default over real numbers (#11849).
     DefaultOverRealNumbers,
     /// Discrete and real unknowns in one part (#11851).
     DiscreteAndRealInOnePart,
+    /// A part of discrete unknowns for which no candidates are listed: the
+    /// discrete search would derive them (#11847).
+    DiscreteSearch,
+    /// A part of real unknowns for which no candidates are listed: the real
+    /// search would derive them (#11848).
+    RealSearch,
 }
 
 impl SolveFailure {
@@ -67,6 +78,34 @@ impl SolveFailure {
     pub fn content(&self) -> Hash128 {
         content_of(self)
     }
+
+    /// `failure` as a solve's own, which a node reading the solve answers
+    /// as its own rather than blocked by it: the core's cycle, or a failure
+    /// a solve described as a `SolveFailure`; none for every other failure.
+    /// The one home of the rule, for this crate's unknown cell and trial
+    /// walk ([`crate::trial_walk`]) and the solve crate's nodes.
+    pub(crate) fn own_of(failure: &Failure) -> Option<SolvesOwn> {
+        match failure {
+            Failure::Cycle => Some(SolvesOwn::Cycle),
+            Failure::Described { description, .. } => description
+                .read::<SolveFailure>()
+                .map(|failure| SolvesOwn::Solve(failure.clone())),
+            _ => None,
+        }
+    }
+
+    /// Whether `failure` is a solve's own ([`SolveFailure::own_of`]).
+    pub fn is_solves_own(failure: &Failure) -> bool {
+        Self::own_of(failure).is_some()
+    }
+}
+
+/// A solve's own failure ([`SolveFailure::own_of`]): the core's cycle,
+/// kept apart, or one a solve described.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SolvesOwn {
+    Cycle,
+    Solve(SolveFailure),
 }
 
 impl UnbuiltSolve {
@@ -76,7 +115,7 @@ impl UnbuiltSolve {
     /// test here holds. Every other kind's text is provisional: no corpus
     /// row spells it yet, and the row that first pins the kind settles it,
     /// with the test extended to hold it.
-    // G-allow: leaf δ's comparison of a failure's pinned `kind` reads it (#11839)
+    // G-allow: the corpus runner's answer_check compares a failure's pinned `kind` by it
     pub fn text(self) -> &'static str {
         match self {
             UnbuiltSolve::Solve => "a solve before the reference",
@@ -91,9 +130,12 @@ impl UnbuiltSolve {
             UnbuiltSolve::SeveralTiedRealUnknowns => {
                 "several tied real unknowns that no objective reads"
             }
+            UnbuiltSolve::LoopReport => "the report for a loop",
             UnbuiltSolve::WrittenObjectiveOrDefault => "a written objective or the default",
             UnbuiltSolve::DefaultOverRealNumbers => "the default over real numbers",
             UnbuiltSolve::DiscreteAndRealInOnePart => "discrete and real unknowns in one part",
+            UnbuiltSolve::DiscreteSearch => "the search over discrete unknowns",
+            UnbuiltSolve::RealSearch => "the search over real unknowns",
         }
     }
 
@@ -106,9 +148,12 @@ impl UnbuiltSolve {
             | UnbuiltSolve::PoseAndRealInOnePart => 11864,
             UnbuiltSolve::PoseUnknowns => 11860,
             UnbuiltSolve::SeveralTiedRealUnknowns => 12086,
+            UnbuiltSolve::LoopReport => 11843,
             UnbuiltSolve::WrittenObjectiveOrDefault => 11842,
             UnbuiltSolve::DefaultOverRealNumbers => 11849,
             UnbuiltSolve::DiscreteAndRealInOnePart => 11851,
+            UnbuiltSolve::DiscreteSearch => 11847,
+            UnbuiltSolve::RealSearch => 11848,
         }
     }
 }
@@ -116,16 +161,38 @@ impl UnbuiltSolve {
 #[cfg(test)]
 mod tests {
     use reify_core::{PathName, PathStep};
+    use reify_eval_core::{Description, Failure, Hash128, KindId, Ref};
+    use reify_eval_source::MemberKind;
 
     use super::{SolveFailure, UnbuiltSolve};
+    use crate::failure::InstanceFailure;
 
     #[test]
     fn a_solve_not_built_yet_names_the_task_of_its_kind() {
         let failure = SolveFailure::NotBuiltYet {
-            kind: UnbuiltSolve::Solve,
+            kind: UnbuiltSolve::RealSearch,
         };
         assert_eq!(failure.code(), "not-built-yet");
-        assert_eq!(failure.task(), Some(11840));
+        assert_eq!(failure.task(), Some(11848));
+    }
+
+    /// A part for which no candidates are listed waits for the search that
+    /// would derive them: a discrete search (κ₂) or a real search (λ); a
+    /// part holding both sorts waits for ξ.
+    #[test]
+    fn a_part_with_no_candidates_listed_names_the_search_that_would_derive_them() {
+        for (kind, task) in [
+            (UnbuiltSolve::DiscreteSearch, 11847),
+            (UnbuiltSolve::RealSearch, 11848),
+            (UnbuiltSolve::DiscreteAndRealInOnePart, 11851),
+        ] {
+            assert_eq!(kind.task(), task, "{kind:?}");
+            assert!(!kind.text().is_empty(), "{kind:?} has a text");
+        }
+        assert_ne!(
+            UnbuiltSolve::DiscreteSearch.text(),
+            UnbuiltSolve::RealSearch.text()
+        );
     }
 
     /// The three kinds the corpus pins, each with its text exactly as the
@@ -174,10 +241,11 @@ mod tests {
             by: vec![PathStep::Constraint(k)],
         };
         let failures = [
-            not_built(UnbuiltSolve::Solve),
+            not_built(UnbuiltSolve::RealSearch),
             not_built(UnbuiltSolve::SeveralTiedRealUnknowns),
             not_built(UnbuiltSolve::StructureControlledBySameSolve),
             not_built(UnbuiltSolve::PresenceAffectedInGroup),
+            not_built(UnbuiltSolve::LoopReport),
             blocked(0),
             blocked(1),
         ];
@@ -191,5 +259,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The report for a loop is not built yet, and leaf η builds it.
+    #[test]
+    fn the_loop_report_not_built_yet_names_leaf_eta() {
+        assert_eq!(UnbuiltSolve::LoopReport.task(), 11843);
+        assert!(!UnbuiltSolve::LoopReport.text().is_empty());
+    }
+
+    fn described(description: Description) -> Failure {
+        Failure::Described {
+            kind: KindId("test.kind"),
+            code: "test-code",
+            description,
+        }
+    }
+
+    /// A solve's own failure is the core's cycle or one a solve described;
+    /// a blocked-by and another crate's described failure are not.
+    #[test]
+    fn a_solve_s_own_failure_is_a_cycle_or_a_described_solve_failure() {
+        let solve_s = SolveFailure::NotBuiltYet {
+            kind: UnbuiltSolve::RealSearch,
+        };
+        assert!(SolveFailure::is_solves_own(&Failure::Cycle));
+        assert!(SolveFailure::is_solves_own(&described(Description::of(
+            solve_s.clone(),
+            solve_s.content(),
+        ))));
+        assert!(!SolveFailure::is_solves_own(&Failure::BlockedBy {
+            at: Ref::binding("instance"),
+        }));
+        let instance_s = InstanceFailure::NoKindSupplied {
+            member: MemberKind::Cell,
+            under_guard: false,
+        };
+        assert!(!SolveFailure::is_solves_own(&described(Description::of(
+            instance_s,
+            Hash128::from_u128(0),
+        ))));
     }
 }

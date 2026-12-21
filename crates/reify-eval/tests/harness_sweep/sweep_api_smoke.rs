@@ -20,7 +20,7 @@
 use reify_core::ValueCellId;
 use reify_ir::{Value, ValueMap};
 use reify_test_support::{
-    collect_errors, make_simple_engine, parse_and_compile_with_stdlib, read_f64,
+    collect_errors, make_simple_engine, bootstrap_parse_and_compile_with_stdlib, read_f64,
 };
 
 /// Resolve a binding by name from the eval result.
@@ -86,7 +86,7 @@ fn body_0_translation(snapshot: &Value, label: &str) -> [f64; 3] {
 /// list lengths.
 #[test]
 fn sweep_api_round_trip_e2e() {
-    let compiled = parse_and_compile_with_stdlib(HAPPY_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(HAPPY_SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 

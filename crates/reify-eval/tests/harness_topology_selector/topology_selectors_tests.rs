@@ -43,7 +43,7 @@ use reify_eval::Engine;
 use reify_eval::cache::NodeId;
 use reify_ir::value::{LeafQuery, SelectorNode};
 use reify_ir::{ExportFormat, Freshness, Value};
-use reify_test_support::{errors_only, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, bootstrap_parse_and_compile_with_stdlib};
 
 fn box_edges_path() -> std::path::PathBuf {
     reify_test_support::examples_corpus::examples_dir().join("kernel_queries/box_edges.ri")
@@ -128,7 +128,7 @@ fn box_edges_integration_test() {
     // Read and compile unconditionally — fixture-presence CI contract.
     let source = std::fs::read_to_string(box_edges_path())
         .expect("examples/kernel_queries/box_edges.ri should exist (task 3616)");
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "examples/kernel_queries/box_edges.ri should compile with no error diagnostics, got:\n{:#?}",
@@ -191,7 +191,7 @@ fn box_faces_integration_test() {
     // Read and compile unconditionally — fixture-presence CI contract.
     let source = std::fs::read_to_string(box_faces_path())
         .expect("examples/kernel_queries/box_faces.ri should exist (task 3616)");
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "examples/kernel_queries/box_faces.ri should compile with no error diagnostics, got:\n{:#?}",
@@ -256,7 +256,7 @@ fn box_edges_freshness_cascade() {
     // Read and compile unconditionally — fixture-presence CI contract.
     let source = std::fs::read_to_string(box_edges_path())
         .expect("examples/kernel_queries/box_edges.ri should exist (task 3616)");
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "examples/kernel_queries/box_edges.ri should compile with no error diagnostics"

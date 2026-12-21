@@ -13,7 +13,7 @@ use reify_constraints::DimensionalSolver;
 use reify_core::ValueCellId;
 use reify_eval::Engine;
 use reify_ir::{ObjectiveCombination, Value};
-use reify_test_support::{MockConstraintChecker, collect_errors, compile_source_with_stdlib};
+use reify_test_support::{MockConstraintChecker, collect_errors, bootstrap_compile_source_with_stdlib};
 
 fn weighted_fixture_source() -> &'static str {
     include_str!("../fixtures/objective_set_weighted.ri")
@@ -28,7 +28,7 @@ fn centrality_fixture_source() -> &'static str {
 /// synthetic_centrality=false, scope="WeightedObjective".
 #[test]
 fn explicit_objective_records_provenance() {
-    let compiled = compile_source_with_stdlib(weighted_fixture_source());
+    let compiled = bootstrap_compile_source_with_stdlib(weighted_fixture_source());
 
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
@@ -86,7 +86,7 @@ fn explicit_objective_records_provenance() {
 /// synthetic_centrality=true.
 #[test]
 fn synthetic_centrality_records_provenance() {
-    let compiled = compile_source_with_stdlib(centrality_fixture_source());
+    let compiled = bootstrap_compile_source_with_stdlib(centrality_fixture_source());
 
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
@@ -153,7 +153,7 @@ fn synthetic_centrality_records_provenance() {
 fn term_contributions_record_realised_per_term() {
     use reify_ir::ObjectiveSense;
 
-    let compiled = compile_source_with_stdlib(weighted_fixture_source());
+    let compiled = bootstrap_compile_source_with_stdlib(weighted_fixture_source());
 
     let errors = collect_errors(&compiled.diagnostics);
     assert!(

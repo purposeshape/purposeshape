@@ -11,6 +11,7 @@ members = [
     "crates/reify-fdm",
     "crates/reify-gcode",
     "crates/reify-mesh-morph",
+    "crates/reify-meshing",
     "crates/reify-constraints",
     "crates/reify-doc",
     "crates/reify-doc-build",
@@ -66,6 +67,7 @@ reify-eval = { path = "crates/reify-eval" }
 reify-fdm = { path = "crates/reify-fdm" }
 reify-gcode = { path = "crates/reify-gcode" }
 reify-mesh-morph = { path = "crates/reify-mesh-morph" }
+reify-meshing = { path = "crates/reify-meshing" }
 reify-constraints = { path = "crates/reify-constraints" }
 reify-doc = { path = "crates/reify-doc" }
 reify-doc-build = { path = "crates/reify-doc-build" }

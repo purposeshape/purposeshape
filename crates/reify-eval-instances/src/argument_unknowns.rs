@@ -27,7 +27,7 @@ use crate::auto_sites::AutosAt;
 use crate::guards::GuardTest;
 use crate::name_declarations;
 use crate::placement::{Placement, each_member};
-use crate::problem::PlacementAuto;
+use crate::problem::{PlacementAuto, UnknownSort};
 use crate::step_map;
 use crate::table_site::TableSite;
 use crate::written_arguments::WrittenFor;
@@ -46,6 +46,9 @@ pub(crate) struct ArgumentUnknown {
     /// For a single sub's placement written `at auto`, how that `auto` is
     /// written; `None` for every other site.
     pub(crate) placement: Option<PlacementAuto>,
+    /// What it is solved as: an argument's by the type of the parameter
+    /// that receives it, every other `auto` other.
+    pub(crate) sort: UnknownSort,
 }
 
 /// Each `auto` the members of `table`, written at `site`, write as
@@ -87,6 +90,7 @@ pub(crate) fn of_member(
         guards: guards.clone(),
         written_under,
         placement: None,
+        sort: UnknownSort::Other,
     };
     let written = |written_for: WrittenFor, at: Vec<Step>, arguments: &[Argument]| {
         let mut found = Vec::new();
@@ -97,7 +101,14 @@ pub(crate) fn of_member(
                     let braces_guard = step_map::braces_guard(guard.index);
                     at.iter().cloned().chain([braces_guard]).collect()
                 });
-                found.extend(autos_at.whole_argument().map(|whole| unknown(whole, under)));
+                let sort = argument
+                    .parameter_type
+                    .as_ref()
+                    .map_or(UnknownSort::Other, UnknownSort::of);
+                found.extend(autos_at.whole_argument().map(|whole| ArgumentUnknown {
+                    sort,
+                    ..unknown(whole, under)
+                }));
             }
             found.extend(
                 argument

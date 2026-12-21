@@ -14,7 +14,7 @@
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
 use reify_ir::{GeometryOp, Value};
-use reify_test_support::{build_against_mock_kernel, compile_source, parse_and_compile};
+use reify_test_support::{build_against_mock_kernel, bootstrap_compile_source, bootstrap_parse_and_compile};
 
 fn structure_source(call: &str) -> String {
     format!("structure def DirectionPatternPrimitiveForms {{\n    let g = {call}\n}}\n")
@@ -23,7 +23,7 @@ fn structure_source(call: &str) -> String {
 /// Every op `call` emits, built from strict-compiled source with no Error
 /// diagnostics.
 fn clean_ops(call: &str) -> Vec<GeometryOp> {
-    let (diagnostics, ops) = build_against_mock_kernel(parse_and_compile(&structure_source(call)));
+    let (diagnostics, ops) = build_against_mock_kernel(bootstrap_parse_and_compile(&structure_source(call)));
     let errors: Vec<&Diagnostic> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -35,7 +35,7 @@ fn clean_ops(call: &str) -> Vec<GeometryOp> {
 /// The diagnostics and ops of `call`, compiled without asserting a clean
 /// compile, for calls whose rejection happens at build.
 fn lenient_build(call: &str) -> (Vec<Diagnostic>, Vec<GeometryOp>) {
-    build_against_mock_kernel(compile_source(&structure_source(call)))
+    build_against_mock_kernel(bootstrap_compile_source(&structure_source(call)))
 }
 
 #[track_caller]

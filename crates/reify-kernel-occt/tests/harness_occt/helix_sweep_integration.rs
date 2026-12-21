@@ -1,7 +1,7 @@
 //! Integration test: a `helix()` wire must be a usable sweep *and* pipe spine.
 //!
 //! Root-cause discriminator for task #5342. `make_helix_wire`
-//! (crates/reify-kernel-occt/cpp/occt_wrapper.cpp) builds its edge from a
+//! (crates/reify-kernel-occt/cpp/shape_construction.cpp) builds its edge from a
 //! `Geom2d_Line` on a `Geom_CylindricalSurface`; that edge carries only a
 //! pcurve (curve-on-surface) and NO `Geom_Curve` 3D representation. Every
 //! downstream consumer that needs the 3D curve — including

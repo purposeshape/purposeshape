@@ -19,7 +19,7 @@ use reify_compiler::CompiledModule;
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DiagnosticCode, DimensionVector, ModulePath, Severity, ValueCellId};
 use reify_ir::{ExportFormat, Satisfaction, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Absolute path to the fixture file.
 fn fixture_path() -> std::path::PathBuf {
@@ -43,7 +43,7 @@ fn compiled() -> CompiledModule {
     static C: OnceLock<CompiledModule> = OnceLock::new();
     C.get_or_init(|| {
         let src = source();
-        parse_and_compile_with_stdlib(&src)
+        bootstrap_parse_and_compile_with_stdlib(&src)
     })
     .clone()
 }

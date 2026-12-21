@@ -409,7 +409,9 @@ fn p2_element_order_produces_stride_10_tet_indices() {
 /// set.
 ///
 /// The literals are coupled to the gmsh build in `/opt/reify-deps`; a gmsh pin
-/// bump re-captures them.
+/// bump re-captures them. #12559 re-captured the node counts when the readback
+/// stopped returning each node once per entity in its closure; the element
+/// counts did not move.
 #[test]
 fn deterministic_unit_cube_p1_and_p2_meshes_keep_their_node_and_element_counts() {
     struct PinnedCounts {
@@ -423,14 +425,14 @@ fn deterministic_unit_cube_p1_and_p2_meshes_keep_their_node_and_element_counts()
         PinnedCounts {
             order: ElementOrderTag::P1,
             stride: 4,
-            nodes: 272,
+            nodes: 80,
             tet_index_len: 744,
             elements: 186,
         },
         PinnedCounts {
             order: ElementOrderTag::P2,
             stride: 10,
-            nodes: 933,
+            nodes: 423,
             tet_index_len: 1860,
             elements: 186,
         },
@@ -699,7 +701,7 @@ fn mesh_to_volume_leaves_the_gmsh_logger_stopped() {
 /// One of the four per-entry-point outbound guards task #6968 added, all four
 /// sharing the read-back loop
 /// [`clamp_probe::assert_all_size_options_at_gmsh_defaults`], which iterates
-/// the production `mesh_size_scope::GMSH_SIZE_OPTION_DEFAULTS` rather than
+/// the production `option_scope::GMSH_SIZE_OPTION_DEFAULTS` rather than
 /// naming options — so a sixth process-global added to the production list is
 /// asserted against every writer on the day it lands.
 ///
@@ -731,7 +733,7 @@ fn mesh_to_volume_leaves_the_gmsh_logger_stopped() {
 ///
 /// # Measured RED
 ///
-/// With `MeshSizeScope::entered` commented out of `kernel_real::mesh_to_volume`
+/// With `OptionScope::entered` commented out of `kernel_real::mesh_to_volume`
 /// — unit cube, `deterministic: true`, P1, exactly the call below:
 ///
 /// ```text
@@ -756,6 +758,37 @@ fn mesh_to_volume_leaves_every_size_option_at_gmsh_defaults() {
 
     clamp_probe::assert_all_size_options_at_gmsh_defaults(
         "mesh_to_volume(mesh_size: None)",
-        "`MeshSizeScope` in kernel_real.rs",
+        "`OptionScope` in kernel_real.rs",
     );
+}
+
+/// A P2 `mesh_to_volume` leaves every sequence option it writes
+/// (`General.NumThreads`, `Mesh.Algorithm3D`, `Mesh.ElementOrder`,
+/// `General.Terminal`, and `Mesh.RecombinationAlgorithm` though this producer
+/// never writes it) at its resting value. gmsh's option table survives
+/// `gmshClear()`, so a value left behind is inherited by every later caller
+/// that does not write it: `Mesh.ElementOrder` reading 2 here is #7389's leak.
+///
+/// Order-independent, for the reason
+/// [`mesh_to_volume_leaves_every_size_option_at_gmsh_defaults`] gives: once the
+/// scope restores these options, "at the resting value" is what every sibling
+/// in this binary also leaves behind, so the read only re-acquires
+/// `GMSH_LOCK` to avoid racing a mesher mid-flight.
+#[test]
+fn a_p2_mesh_to_volume_leaves_every_sequence_option_at_its_resting_value() {
+    let cube = unit_cube_mesh();
+    GmshKernel::new()
+        .mesh_to_volume(&cube, &MeshingOptions::default(), ElementOrderTag::P2)
+        .expect("P2 mesh_to_volume must succeed for a closed unit-cube surface");
+
+    let _guard = init::GMSH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for (option, resting) in reify_kernel_gmsh::option_scope::SEQUENCE_OPTION_RESTING_VALUES {
+        let observed = ffi::option_get_number(option)
+            .unwrap_or_else(|e| panic!("ffi::option_get_number({option}) failed: {e:?}"));
+        assert_eq!(
+            observed, resting,
+            "a P2 mesh_to_volume must leave {option} at its resting value {resting}; it \
+             reads {observed}"
+        );
+    }
 }

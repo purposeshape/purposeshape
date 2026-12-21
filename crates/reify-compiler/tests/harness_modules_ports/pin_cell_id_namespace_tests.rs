@@ -25,8 +25,8 @@
 //! # COMPILE ONLY
 //!
 //! Every test here compiles `prj/printer_v01/printer.ri` via
-//! `reify_test_support::compile_source_with_stdlib` and inspects the
-//! resulting `CompiledModule` only — never `check_source*`, `eval_source`, or
+//! `reify_test_support::bootstrap_compile_source_with_stdlib` and inspects the
+//! resulting `CompiledModule` only — never `bootstrap_check_source*`, `bootstrap_eval_source`, or
 //! anything that reaches `reify_eval`. printer.ri SIGSEGVs the engine on the
 //! eval/CSG path (#7383); a crashed test process reds the whole merge gate,
 //! not just this file.
@@ -154,7 +154,7 @@ fn scoped_ids_match_the_gui_gates_pin_constants() {
 fn compiled_printer() -> &'static CompiledModule {
     static MODULE: std::sync::OnceLock<CompiledModule> = std::sync::OnceLock::new();
     MODULE.get_or_init(|| {
-        reify_test_support::compile_source_with_stdlib(&read_design_file(PRINTER_RI))
+        reify_test_support::bootstrap_compile_source_with_stdlib(&read_design_file(PRINTER_RI))
     })
 }
 

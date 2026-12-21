@@ -32,10 +32,15 @@
 //! * [`anchors`] — live and tombstoned spec anchors.
 //! * [`fixture`] — typed fixtures; the ONE home of the directive vocabulary.
 //! * [`layout`] — where the suite's files live, and the corpus walk.
-//! * [`observe`] — the runner seam and the runners this tree registers.
+//! * [`observe`] — the runner seam. The bins register no runner; the fast-tier
+//!   `check` runner over reify-test-support's check-faithful rung lives in the
+//!   test targets' shared `tests/support/mod.rs`, since only they may depend on
+//!   that dev-only crate.
 //! * [`verdict`] — the judge and mismatch fingerprints.
 //! * [`baseline`] — the divergence-baseline row grammar and marker.
 //! * [`run`] / [`results`] — the runner and `results.json`.
+//! * [`parity`] — the library-vs-binary parity gate: (severity, code, phase,
+//!   span) multisets compared into the same verdict algebra and baseline.
 //! * [`manifest`] — derive, write and drift-check `manifest.json`.
 //! * [`seeding`] — lane (d)'s seed set, from the baseline's git history.
 //! * [`gate`] — lanes (a), (b), (d) and structural over one corpus run.
@@ -48,11 +53,14 @@
 //! # Obligation 1: the OCCT crate set is a hand-synced pair
 //!
 //! The crate's dependencies are `reify-core`, `reify-git-env`, `serde`,
-//! `serde_json` and `workspace-feature-union` (dev: `tempfile`), so
+//! `serde_json` and `workspace-feature-union` (dev: `tempfile`, and
+//! `reify-test-support` with its `check-faithful` feature only — the fast-tier
+//! runner's compile rung), so
 //! `cargo tree -p reify-spec-conformance -e normal,dev` still reaches no
 //! `reify-kernel-occt` and the crate is NOT occt-touching. The moment it takes a
 //! dependency on `reify-cli`, `reify-eval`, `reify-config`, or
-//! `reify-test-support`-via-eval, it becomes occt-touching and BOTH
+//! `reify-test-support`-via-eval (its `eval-helpers` feature), it becomes
+//! occt-touching and BOTH
 //! `scripts/occt-touching-crates.txt` AND the `package(...)` filter literal in
 //! `.config/nextest.toml`'s occt-group override must be updated in that same
 //! diff — `tests/infra/test_occt_gated_scope.sh` Test 3 asserts the declared
@@ -124,6 +132,7 @@ pub mod gate;
 pub mod layout;
 pub mod manifest;
 pub mod observe;
+pub mod parity;
 pub mod results;
 pub mod run;
 pub mod seeding;

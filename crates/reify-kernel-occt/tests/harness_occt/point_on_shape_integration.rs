@@ -295,7 +295,7 @@ fn wire_kernel() -> (OcctKernel, GeometryHandleId) {
 ///         "point_on_shape: tolerance must be a non-negative finite value");
 /// ```
 ///
-/// The contract is documented at all five layers: `cpp/occt_wrapper.cpp`,
+/// The contract is documented at all five layers: `cpp/shape_queries.cpp`,
 /// `cpp/occt_wrapper.h`, `crates/reify-kernel-occt/src/ffi.rs`,
 /// `crates/reify-kernel-occt/src/lib.rs`, and
 /// `crates/reify-types/src/stubs.rs`.  This test locks the throw site:
@@ -328,7 +328,7 @@ fn point_on_shape_negative_tolerance_returns_error() {
 /// silently producing `false` for every call when `tolerance` is NaN, the
 /// wrapper rejects it with a clear error.
 ///
-/// The contract is documented at all five layers: `cpp/occt_wrapper.cpp`,
+/// The contract is documented at all five layers: `cpp/shape_queries.cpp`,
 /// `cpp/occt_wrapper.h`, `crates/reify-kernel-occt/src/ffi.rs`,
 /// `crates/reify-kernel-occt/src/lib.rs`, and
 /// `crates/reify-types/src/stubs.rs`.
@@ -360,7 +360,7 @@ fn point_on_shape_nan_tolerance_returns_error() {
 /// in IEEE-754).  This test locks the ∞-rejection path complementary to
 /// the negative-finite and NaN sentinels.
 ///
-/// The contract is documented at all five layers: `cpp/occt_wrapper.cpp`,
+/// The contract is documented at all five layers: `cpp/shape_queries.cpp`,
 /// `cpp/occt_wrapper.h`, `crates/reify-kernel-occt/src/ffi.rs`,
 /// `crates/reify-kernel-occt/src/lib.rs`, and
 /// `crates/reify-types/src/stubs.rs`.

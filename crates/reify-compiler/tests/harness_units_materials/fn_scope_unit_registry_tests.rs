@@ -17,7 +17,7 @@ use reify_compiler::CompiledModule;
 use reify_core::{DiagnosticCode, DimensionVector, Type};
 use reify_ir::{CompiledExpr, CompiledFunction};
 use reify_test_support::{
-    compile_source_with_stdlib, diags_with_code, errors_only, get_function_in, get_let_expr_in,
+    bootstrap_compile_source_with_stdlib, diags_with_code, errors_only, get_function_in, get_let_expr_in,
 };
 
 use crate::common::{assert_eq_rel, expect_scalar};
@@ -26,7 +26,7 @@ const REL_TOL: f64 = 1e-12;
 
 /// Compile `source` with the stdlib and assert it reports no Error diagnostic.
 fn compile_clean(source: &str) -> CompiledModule {
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),

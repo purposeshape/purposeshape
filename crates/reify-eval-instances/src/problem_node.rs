@@ -65,7 +65,7 @@ use crate::placement::{Placement, each_member};
 use crate::port_members;
 use crate::problem::{
     ChildInstances, GuardAt, KeyedChild, OutsideReads, Problem, ProblemChild, ProblemConstraint,
-    ProblemObjective, ProblemUnknown, UnknownAt,
+    ProblemObjective, ProblemUnknown, UnknownAt, UnknownSort,
 };
 use crate::problem_relations;
 use crate::step_map;
@@ -78,7 +78,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 12;
+    const VERSION: u32 = 13;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -105,7 +105,8 @@ impl Kind for ProblemKind {
             + std::mem::size_of_val(out.relation.arguments.as_slice())
             + std::mem::size_of_val(out.relation.places.as_slice())
             + std::mem::size_of_val(out.relation.instances_below.as_slice())
-            + std::mem::size_of_val(out.read_at_writer.as_slice());
+            + std::mem::size_of_val(out.read_at_writer.as_slice())
+            + std::mem::size_of_val(out.links.as_slice());
         u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 }
@@ -163,6 +164,7 @@ pub(crate) fn problem_of(
     listing.problem.read_at_writer = read_at_writer(arguments);
     listing.problem.relation =
         problem_relations::relation_of(&listing.problem, table, arguments, braces);
+    listing.problem.links = problem_relations::links_of(&listing.problem, table, arguments, braces);
     Ok(listing.problem)
 }
 
@@ -321,6 +323,7 @@ impl Listing<'_> {
             guards,
             given_under,
             placement: None,
+            sort: UnknownSort::declared(&member.declared_type),
         });
         Ok(())
     }
@@ -384,6 +387,7 @@ fn argument_unknown(written: &ArgumentUnknown) -> ProblemUnknown {
             .collect(),
         given_under: None,
         placement: written.placement.clone(),
+        sort: written.sort,
     }
 }
 
@@ -449,7 +453,8 @@ mod unit_tests {
     use crate::given_arguments::GivenArguments;
     use crate::made_arguments::{MadeArgument, MadeArguments};
     use crate::problem::{
-        ChildInstances, ConstraintShape, GuardAt, PlacementAuto, Problem, ProblemUnknown, UnknownAt,
+        ChildInstances, ConstraintShape, GuardAt, PlacementAuto, Problem, ProblemUnknown,
+        UnknownAt, UnknownSort,
     };
     use crate::step_map;
     use crate::test_support::{
@@ -778,6 +783,7 @@ mod unit_tests {
             guards: vec![GuardAt::own(step_map::guard(0))],
             given_under: None,
             placement: None,
+            sort: UnknownSort::Other,
         };
         assert_eq!(
             unknowns("Made"),
@@ -786,6 +792,7 @@ mod unit_tests {
                 guards: vec![],
                 given_under: None,
                 placement: None,
+                sort: UnknownSort::Other,
             }]
         );
         assert_eq!(unknowns("Guarded"), [guarded(constructor_site("x", None))]);
@@ -938,6 +945,7 @@ mod unit_tests {
                 guards: Vec::new(),
                 given_under: None,
                 placement: None,
+                sort: UnknownSort::Real,
             }]
         );
         assert_eq!(

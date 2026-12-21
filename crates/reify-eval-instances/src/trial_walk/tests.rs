@@ -8,10 +8,11 @@ use super::{DecisionSeen, Measure, Reading, Seen, VerdictCause, VerdictSeen};
 use crate::before_trial::{self, Presence};
 use crate::cause::{Cause, Class};
 use crate::cell_result::CellResult;
-use crate::constraint_name::{TermValue, UnknownName};
+use crate::constraint_name::{Located, PlaceName, TermValue, UnknownName};
 use crate::decision::Decision;
 use crate::host::{Host, HostAnswer, Loaded, Registration, Settings};
 use crate::member_kinds::MemberKinds;
+use crate::solve_failure::{SolveFailure, UnbuiltSolve};
 use crate::solve_probe::{
     GapProbeAnswer, GapProbeKind, GapTrial, GapVerdict, ProbeAnswer, ProbeDecisionKind, ProbeSeen,
     Probed, TermProbeAnswer, TermProbeKind, WalkProbeKind, decision_for,
@@ -440,6 +441,126 @@ fn gap_followed_through_let() {
             "{root} at n = 4: the gap starts at `p` alone, which `n` cannot affect"
         );
     }
+}
+
+/// A counting constraint that fails under a trial is followed to where its
+/// failure starts (solve-left-out/counting-constraint-that-fails-blocks-
+/// the-solve, D10): `S/constraint[2]` reads `blank`, whose cell failed, so
+/// it starts at `S.blank`, which `x` cannot affect, and it is no solve's
+/// own failure.
+#[test]
+fn a_failed_verdict_is_followed_to_where_its_failure_starts() {
+    let answers = gap_probed(
+        "structure def S { param x : Length = auto   let blank = box(10mm, 10mm, 10mm)   \
+         constraint x >= 3mm   constraint x <= 9mm   constraint x * 100mm * 1mm <= \
+         volume(blank) }\n",
+        &["S"],
+    );
+    let at = verdict(
+        trials(&answers, "S"),
+        &Value::length(0.005),
+        &[PathStep::Constraint(2)],
+    );
+    let Seen::Failed(failed) = &at.seen else {
+        panic!("S/constraint[2] fails: {at:?}");
+    };
+    let blank = PlaceName::new(vec![member_step("blank")], Located::Below);
+    assert_eq!(failed.starts(), [blank]);
+    assert_eq!(failed.solves_own(), None);
+    assert_eq!(at.starts, vec![(vec![member("blank")], false)]);
+}
+
+/// A failure that reaches the verdict through a `let` is followed past it
+/// to the cell it starts at: `S/constraint[2]` reads `v`, a `let` that
+/// reads `blank`, whose cell failed, so it starts at `S.blank`, never at
+/// `v`. Whether the part can affect the start is the start's own: `x`
+/// cannot affect `blank` built from constants, and can one built from
+/// `x`.
+#[test]
+fn a_failure_reaching_a_verdict_through_a_let_starts_where_it_failed() {
+    let model = |blank: &str| {
+        format!(
+            "structure def S {{ param x : Length = auto   let blank = {blank}   \
+             let v = volume(blank)   constraint x >= 3mm   constraint x <= 9mm   \
+             constraint x * 100mm * 1mm <= v }}\n"
+        )
+    };
+    let blank = PlaceName::new(vec![member_step("blank")], Located::Below);
+    for (written, affected) in [
+        ("box(10mm, 10mm, 10mm)", false),
+        ("box(x, 10mm, 10mm)", true),
+    ] {
+        let answers = gap_probed(&model(written), &["S"]);
+        let at = verdict(
+            trials(&answers, "S"),
+            &Value::length(0.005),
+            &[PathStep::Constraint(2)],
+        );
+        let Seen::Failed(failed) = &at.seen else {
+            panic!("S/constraint[2] fails with blank = {written}: {at:?}");
+        };
+        assert_eq!(
+            failed.starts(),
+            std::slice::from_ref(&blank),
+            "blank = {written}"
+        );
+        assert_eq!(failed.solves_own(), None, "blank = {written}");
+        assert_eq!(
+            at.starts,
+            vec![(vec![member("blank")], affected)],
+            "blank = {written}"
+        );
+    }
+}
+
+/// A counting constraint whose guard reads a root parameter with no value
+/// is of undetermined presence, and its gap starts at that parameter,
+/// which the part cannot affect.
+#[test]
+fn a_verdict_of_undetermined_presence_has_its_gap() {
+    let answers = gap_probed(
+        "structure def S { param p : Length   param x : Length = auto   constraint x >= 3mm   \
+         constraint x <= 9mm where p > 1mm }\n",
+        &["S"],
+    );
+    let at = verdict(
+        trials(&answers, "S"),
+        &Value::length(0.005),
+        &[PathStep::Constraint(1)],
+    );
+    assert!(
+        matches!(at.seen, Seen::PresenceUndetermined(_)),
+        "S/constraint[1] is of undetermined presence: {at:?}"
+    );
+    assert_eq!(at.starts, vec![(vec![member("p")], false)]);
+}
+
+/// An inner unknown whose solve failed as its own is read as that failure,
+/// not as a failed read: acceptance shows nothing for it (C4).
+#[test]
+fn an_inner_decision_shares_its_solve_s_own_failure() {
+    let answers = gap_probed(
+        "structure def Inner { param fails : Length = auto   param len : Length = 1mm   \
+         constraint fails >= len }\n\
+         structure def Asm { param t : Length = auto   sub b : Inner { len = t }   \
+         constraint t >= 1mm }\n",
+        &["Asm"],
+    );
+    let trial = &trials(&answers, "Asm")[0];
+    let inner: Vec<(Vec<PathStep>, &DecisionSeen)> = trial
+        .inner
+        .iter()
+        .map(|decision| (decision.unknown.typed(), &decision.read))
+        .collect();
+    assert_eq!(
+        inner,
+        [(
+            vec![member("b"), member("fails")],
+            &DecisionSeen::SolvesOwn(SolveFailure::NotBuiltYet {
+                kind: UnbuiltSolve::DiscreteSearch,
+            }),
+        )]
+    );
 }
 
 /// The constraints each of `source`'s `Asm` trials read, by the unknown

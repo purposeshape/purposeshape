@@ -428,8 +428,9 @@ mod tests {
     /// the elastic BODY layout `[material, body, loads, supports, options]`, and
     /// forward `realization_inputs` UNCHANGED so all cases share ONE realized
     /// mesh. The realized AABB ([0,2]×[0,0.5]×[0,0.5]) differs from any plausible
-    /// scalar-dims misread, so EVERY case's resampled §7a bounds_max must equal it
-    /// — proving the shared realized mesh drove each sub-solve.
+    /// scalar-dims misread, so EVERY case's resampled bounds_max (the elastic
+    /// trampoline's `seed_grid`) must equal it — proving the shared realized
+    /// mesh drove each sub-solve.
     ///
     /// RED today: the trampoline validates `value_inputs.len() < 6` (the 4-element
     /// body layout fails arity) and reads `value_inputs[1..4]` as

@@ -1,36 +1,34 @@
 //! The solve's scenarios (docs/prds/instances-on-the-core.md section 10):
 //! an unknown's cell, the `solves` seam it reads its decision from, and the
-//! test solver of decision D8, driven through `Host` over sources the second
-//! output compiles.
+//! solve that decides it, the solve crate's reference over listed
+//! candidates (docs/prds/solve-on-the-core.md 5.5; leaf ε₃, #11841, moved
+//! them off the test solver of decision D8), driven through `Host` over
+//! sources the second output compiles.
 
 use reify_core::{DefinitionName, PathStep};
 use reify_eval_instances::{
     AnswerFailure, ChildInstancesAnswer, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds,
-    ProblemAnswer, Settings, TestCandidates, Totals, Unbuilt, VerdictAnswer,
+    ProblemAnswer, Settings, Totals, Unbuilt, VerdictAnswer,
 };
+use reify_eval_solve::ReferenceCandidates;
 
 use crate::debug_mode::assert_quiet;
 use crate::ordered_answers::{
     answers, assert_in_both_orders, candidates, mm, satisfied, summary_totals,
 };
 use crate::scenario_builders::{compiled, failed, in_entry, path};
-use crate::solving::{SOLVE_KIND, load};
+use crate::solving::{SOLVE_KIND, host_and_kinds, load, solve_kinds};
 
-/// The table of member kinds this crate builds, its solve the test solver.
-fn solving_kinds() -> MemberKinds {
-    MemberKinds::built().with_test_solver()
-}
-
-/// A fresh host whose core evaluates the test solver, loaded with `source`
-/// at `roots` and the candidates `solving`.
-fn solving_host(source: &str, roots: &[&str], solving: &TestCandidates) -> (Host, Loaded) {
+/// A fresh host whose core evaluates the solve crate's kinds, loaded with
+/// `source` at `roots` and the candidates `solving` for the reference.
+fn solving_host(source: &str, roots: &[&str], solving: &ReferenceCandidates) -> (Host, Loaded) {
     let definitions = compiled(source);
     let roots: Vec<DefinitionName> = roots.iter().map(|root| in_entry(root)).collect();
-    let mut host = Host::debugging_with_test_solver();
+    let (mut host, kinds) = host_and_kinds();
     let loaded = load(
         &mut host,
         &definitions,
-        &solving_kinds(),
+        &kinds,
         &roots,
         &Settings::default(),
         Some(solving),
@@ -38,7 +36,7 @@ fn solving_host(source: &str, roots: &[&str], solving: &TestCandidates) -> (Host
     (host, loaded)
 }
 
-/// What `at` answers, and how many times the test solver's solve ran on
+/// What `at` answers, and how many times the solve crate's solve ran on
 /// the host's core to answer it.
 fn answer_and_solve_runs(host: &mut Host, loaded: &Loaded, at: &str) -> (HostAnswer, u64) {
     let before = host.body_runs();
@@ -75,8 +73,9 @@ fn scenario_s7() {
 /// of the instance that wrote it, at `/auto[site]`, blocked with no solve
 /// supplied; the parameter it is written for reads it there and is blocked
 /// too. The summary counts each failure once, where it is: the three
-/// unknowns at `Asm`, and in each Beam its `len`, its constraint and the
-/// verdict on its arguments, which read `len`.
+/// unknowns at `Asm` and `Asm/solves`, which it reads since `Asm` writes an
+/// unknown (PRD solve-on-the-core 5.4), and in each Beam its `len`, its
+/// constraint and the verdict on its arguments, which read `len`.
 #[test]
 fn scenario_s7_unnamed() {
     const SOURCE: &str = "structure def Beam { param len : Length = 50mm   constraint len <= \
@@ -103,17 +102,18 @@ fn scenario_s7_unnamed() {
         let answers = answers(SOURCE, "Asm", &MemberKinds::built(), None, asked);
         assert_eq!(
             summary_totals(answers.last().expect("the summary is asked")),
+            // 12, and `Asm/solves` since PRD solve-on-the-core 5.4.
             Totals {
                 violated: 0,
                 undetermined: 0,
-                failed: 12,
+                failed: 13,
             },
             "asked {asked:?}"
         );
     }
 }
 
-/// Scenario S5: the test solver decides an unknown parameter under the
+/// Scenario S5: the reference decides an unknown parameter under the
 /// constraints of its own definition and of the braces that wrote its sub,
 /// which force a value the definition alone, whose first candidate is
 /// 12 mm, would not choose.
@@ -127,7 +127,7 @@ fn scenario_s5() {
     assert_in_both_orders(
         SOURCE,
         "Rig",
-        &solving_kinds(),
+        &solve_kinds(),
         Some(&solving),
         &[
             ("Rig.motor.shaft_d", HostAnswer::Value(mm(20.0))),
@@ -138,7 +138,7 @@ fn scenario_s5() {
         &["Rig/summary"][..],
         &["Rig.motor.shaft_d", "Rig/summary"][..],
     ] {
-        let answers = answers(SOURCE, "Rig", &solving_kinds(), Some(&solving), asked);
+        let answers = answers(SOURCE, "Rig", &solve_kinds(), Some(&solving), asked);
         assert_eq!(
             summary_totals(answers.last().expect("the summary is asked")),
             Totals::default(),
@@ -148,8 +148,8 @@ fn scenario_s5() {
 }
 
 /// Scenario S3: an unknown whose guard is false is absent, is not
-/// decided, and is left out of its owner's group, which the test solver
-/// matches as the present unknowns alone.
+/// decided, and is left out of its owner's group, which holds the present
+/// unknowns alone.
 #[test]
 fn scenario_s3() {
     const SOURCE: &str = "structure def Asm { param on : Bool = false   let x : Length = auto   \
@@ -160,7 +160,7 @@ fn scenario_s3() {
     assert_in_both_orders(
         SOURCE,
         "Asm",
-        &solving_kinds(),
+        &solve_kinds(),
         Some(&solving),
         &[
             ("Asm.y", HostAnswer::Absent),
@@ -193,7 +193,7 @@ fn scenario_s2() {
     assert_in_both_orders(
         SOURCE,
         "Outer",
-        &solving_kinds(),
+        &solve_kinds(),
         Some(&solving),
         &[
             ("Outer.asm.x", HostAnswer::Value(mm(20.0))),
@@ -204,7 +204,7 @@ fn scenario_s2() {
         ],
     );
     for asked in [&["Outer/summary"][..], &["Outer.seen", "Outer/summary"][..]] {
-        let answers = answers(SOURCE, "Outer", &solving_kinds(), Some(&solving), asked);
+        let answers = answers(SOURCE, "Outer", &solve_kinds(), Some(&solving), asked);
         assert_eq!(
             summary_totals(answers.last().expect("the summary is asked")),
             Totals::default(),
@@ -228,7 +228,7 @@ fn scenario_s8() {
     assert_in_both_orders(
         SOURCE,
         "Asm",
-        &solving_kinds(),
+        &solve_kinds(),
         Some(&solving),
         &[
             ("Asm.a.t", HostAnswer::Value(mm(6.0))),
@@ -237,7 +237,7 @@ fn scenario_s8() {
         ],
     );
     for asked in [&["Asm/summary"][..], &["Asm.b.t", "Asm/summary"][..]] {
-        let answers = answers(SOURCE, "Asm", &solving_kinds(), Some(&solving), asked);
+        let answers = answers(SOURCE, "Asm", &solve_kinds(), Some(&solving), asked);
         assert_eq!(
             summary_totals(answers.last().expect("the summary is asked")),
             Totals::default(),
@@ -327,7 +327,7 @@ fn scenario_s6() {
     assert_in_both_orders(
         MADE,
         "Asm",
-        &solving_kinds(),
+        &solve_kinds(),
         Some(&solving),
         &[
             ("Asm.w", HostAnswer::Value(mm(8.0))),
@@ -347,7 +347,7 @@ fn scenario_s6() {
     assert_in_both_orders(
         BRACES,
         "Rig",
-        &solving_kinds(),
+        &solve_kinds(),
         Some(&solving),
         &[
             ("Rig.w", HostAnswer::Value(mm(10.0))),
@@ -374,7 +374,7 @@ fn scenario_s9() {
     assert_in_both_orders(
         SOURCE,
         "Asm",
-        &solving_kinds(),
+        &solve_kinds(),
         Some(&solving),
         &[
             ("Asm.a.len", HostAnswer::Value(mm(48.0))),
@@ -403,7 +403,7 @@ fn scenario_s10() {
     assert_in_both_orders(
         &source("w"),
         "Asm",
-        &solving_kinds(),
+        &solve_kinds(),
         Some(&solving),
         &[
             ("Asm.w", HostAnswer::Value(mm(8.0))),
@@ -439,7 +439,7 @@ fn a_guarded_braces_default_reads_its_constructor_auto_at_its_owner() {
     assert_in_both_orders(
         SOURCE,
         "Asm",
-        &solving_kinds(),
+        &solve_kinds(),
         Some(&solving),
         &[
             ("Asm.h/auto[p#0.t]", HostAnswer::Value(mm(3.0))),
@@ -492,7 +492,7 @@ fn scenario_s4() {
     assert_in_both_orders(
         SOURCE,
         "Bracket",
-        &solving_kinds(),
+        &solve_kinds(),
         Some(&solving),
         &[
             ("Bracket.t", HostAnswer::Value(mm(2.0))),
@@ -508,7 +508,7 @@ fn scenario_s4() {
     let [HostAnswer::Problem(problem)] = &answers(
         SOURCE,
         "Bracket",
-        &solving_kinds(),
+        &solve_kinds(),
         Some(&solving),
         &["Bracket/problem"],
     )[..] else {

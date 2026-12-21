@@ -433,10 +433,15 @@ Worked, compile-gated exemplar: `examples/best_practices/dimensioned_arguments.r
 ## Angles and Torque
 <!-- ANGLES-XREF -->
 
-At a geometry-operation or topology-selector angle position, write `45deg` or `1.5rad`; a bare
-number there is rejected. A torque is `5Nm` or `5N*m/rad`; `5N*m` is an Energy. Every angle
+Rotating a part by an angle, say 45 degrees: write `45deg` (or a radian value such as `1.5rad`).
+At a geometry-operation or topology-selector angle position a bare number is rejected, not read as
+degrees and not read as radians.
+Rating a torque, such as a motor's torque rating: write `5Nm` or `5N*m/rad`, the same value.
+`5N*m` is an Energy, not a torque: it has no angle divisor, and work = torque × angle. Every angle
 position the rule covers, where a bare angle is still accepted, and the diagnostics both rules
 print are in the `angles` chunk — topic `angles` of `reify_language_reference`.
+
+Worked, compile-gated exemplar: `examples/best_practices/angles_and_torque.ri`.
 
 ## Turning a Ratio into an Angle (and Back)
 

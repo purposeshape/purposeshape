@@ -17,7 +17,7 @@
 
 use reify_core::ValueCellId;
 use reify_ir::{BinOp, CompiledExprKind, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Source fixture: Manifold with a 2-key Keyed<Vent> sub and a value-binder
 /// forall constraint. Both keys satisfy the constraint (5mm > 1mm, 8mm > 1mm).
@@ -43,7 +43,7 @@ structure def Manifold {
 /// values.
 #[test]
 fn keyed_forall_eval_emits_per_member_constraints_and_resolves_cells() {
-    let module = parse_and_compile_with_stdlib(KEYED_FORALL_SRC);
+    let module = bootstrap_parse_and_compile_with_stdlib(KEYED_FORALL_SRC);
     let mut engine = make_simple_engine();
     let result = engine.eval(&module);
 

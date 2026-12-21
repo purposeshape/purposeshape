@@ -27,7 +27,7 @@ use reify_ir::{
 };
 use reify_test_support::kernel_doubles::ObservingKernel;
 use reify_test_support::mocks::{MockGeometryKernel, minimal_valid_mesh};
-use reify_test_support::{compile_source, manufacturing_purpose, mm};
+use reify_test_support::{bootstrap_compile_source, manufacturing_purpose, mm};
 
 type Tessellated = Arc<Mutex<Vec<GeometryHandleId>>>;
 
@@ -150,7 +150,7 @@ pub structure H {
     let b = box(h, 5mm, 5mm)
     let k = translate(b, 1mm, 0mm, 0mm)
 }"#;
-    let mut module = compile_source(SRC);
+    let mut module = bootstrap_compile_source(SRC);
     for (purpose, _) in [("mfg_g", "G"), ("mfg_h", "H")] {
         module
             .compiled_purposes

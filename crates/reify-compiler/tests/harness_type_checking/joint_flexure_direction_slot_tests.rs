@@ -4,7 +4,7 @@
 //! C3 / B6, task ζ-a #9640).
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 /// The user-visible fix hint, hard-coded on purpose: this file is the DRIFT
 /// PIN, so reading `DIRECTION_MIGRATION_HINT` here would make it a tautology.
@@ -46,7 +46,7 @@ fn assert_one_direction_mismatch_naming(errors: &[&Diagnostic], field: &str, cas
 fn a_vector_at_a_joint_ctor_axis_is_one_mismatch_with_the_dir_hint() {
     for arg in ["vec3(0, 1, 0)", "vec3(0, 0, 0)"] {
         let body = format!("let j = Revolute(axis: {arg})");
-        let module = compile_source_with_stdlib(&joint_source(&body));
+        let module = bootstrap_compile_source_with_stdlib(&joint_source(&body));
         let errors = errors_only(&module);
         assert_eq!(
             errors.len(),
@@ -65,7 +65,7 @@ fn a_vector_at_a_joint_ctor_axis_is_one_mismatch_with_the_dir_hint() {
 fn a_non_vector_at_a_joint_ctor_axis_is_one_mismatch_without_the_dir_hint() {
     for arg in ["\"up\"", "5"] {
         let body = format!("let j = Revolute(axis: {arg})");
-        let module = compile_source_with_stdlib(&joint_source(&body));
+        let module = bootstrap_compile_source_with_stdlib(&joint_source(&body));
         let errors = errors_only(&module);
         assert_eq!(
             errors.len(),
@@ -83,7 +83,7 @@ fn a_non_vector_at_a_joint_ctor_axis_is_one_mismatch_without_the_dir_hint() {
 #[test]
 fn planar_reports_one_mismatch_per_vector_axis() {
     let body = "let j = Planar(axis_x: vec3(1, 0, 0), axis_y: vec3(0, 1, 0))";
-    let module = compile_source_with_stdlib(&joint_source(body));
+    let module = bootstrap_compile_source_with_stdlib(&joint_source(body));
     let errors = errors_only(&module);
     assert_eq!(errors.len(), 2, "one Error per vector axis, got {errors:?}");
     for field in ["axis_x", "axis_y"] {
@@ -100,7 +100,7 @@ fn direction_axes_at_joint_ctor_fields_check_clean() {
         "let j = Cylindrical(axis: dir(0, 0, 1))",
         "let j = Planar(axis_x: dir(1, 0, 0), axis_y: dir(0, 1, 0))",
     ] {
-        let module = compile_source_with_stdlib(&joint_source(body));
+        let module = bootstrap_compile_source_with_stdlib(&joint_source(body));
         let errors = errors_only(&module);
         assert!(
             errors.is_empty(),
@@ -120,7 +120,7 @@ fn builtin_source(call: &str) -> String {
 }
 
 fn assert_one_slot_mismatch(call: &str, prefix: &str, vector_hint: bool) {
-    let module = compile_source_with_stdlib(&builtin_source(call));
+    let module = bootstrap_compile_source_with_stdlib(&builtin_source(call));
     let errors = errors_only(&module);
     assert_eq!(
         errors.len(),
@@ -145,7 +145,7 @@ fn assert_one_slot_mismatch(call: &str, prefix: &str, vector_hint: bool) {
 }
 
 fn assert_builtin_checks_clean(call: &str) {
-    let module = compile_source_with_stdlib(&builtin_source(call));
+    let module = bootstrap_compile_source_with_stdlib(&builtin_source(call));
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -173,7 +173,7 @@ fn a_vector_at_a_joint_builtin_axis_is_one_mismatch_with_the_dir_hint() {
 #[test]
 fn planar_builtin_reports_one_mismatch_per_vector_axis() {
     let call = "planar(vec3(1, 0, 0), vec3(0, 1, 0), 0mm .. 1mm, 0mm .. 1mm, 0rad .. 1rad)";
-    let module = compile_source_with_stdlib(&builtin_source(call));
+    let module = bootstrap_compile_source_with_stdlib(&builtin_source(call));
     let errors = errors_only(&module);
     assert_eq!(errors.len(), 2, "one Error per vector axis, got {errors:?}");
     for prefix in [

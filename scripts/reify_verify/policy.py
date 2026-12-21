@@ -29,7 +29,7 @@ class UnknownRoleError(ValueError):
 
 
 def parse_role(raw: str | None) -> Role:
-    """None or "" is task, as bash's ${DF_VERIFY_ROLE:-task}."""
+    """None or empty is task."""
     if not raw:
         return Role.TASK
     try:
@@ -99,8 +99,8 @@ IDLE_PRIO = PrioClass("idle", "nice -n 19 ionice -c3 ", "nice -n 19 ", True)
 
 def refuse_fail_fast_recording(owner: str, records: bool, fail_fast: bool) -> None:
     """A fail-fast pass stops at its first failure and exits as a full failing run does, so
-    its manifest would name one failing id as if it were all of them (bash's B11 write
-    gate, which D3 splits over two fields)."""
+    its manifest would name one failing id as if it were all of them (the manifest's write
+    gate, which PRD D3 splits over two role fields)."""
     if records and fail_fast:
         raise ValueError(
             f"{owner}: a run that records a confirm manifest runs --no-fail-fast "

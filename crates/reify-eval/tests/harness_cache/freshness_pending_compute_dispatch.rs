@@ -15,7 +15,7 @@ use reify_eval::cache::{CachedResult, NodeCache, NodeId};
 use reify_eval::deps::DependencyTrace;
 use reify_eval::{CancellationHandle, ComputeFn, ComputeOutcome, RealizationReadHandle};
 use reify_ir::{DeterminacyState, Freshness, OpaqueState, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── step-8: RED — run_compute_dispatch begin→trampoline→complete pipeline ─────
 
@@ -192,7 +192,7 @@ fn identity_fn(
 #[test]
 fn e2e_optimized_fn_eval_pins_pending_lifecycle_via_run_compute_dispatch() {
     let source = include_str!("../fixtures/compute_identity.ri");
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     engine.register_compute_fn("test::identity", identity_fn as ComputeFn);

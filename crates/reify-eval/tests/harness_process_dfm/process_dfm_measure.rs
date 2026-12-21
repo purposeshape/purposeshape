@@ -8,7 +8,7 @@
 //!
 //! - **No-kernel C1 no-op** (step-5 / step-6): verifies that when there is no
 //!   geometry kernel, `measure_dfm_rules` is a complete no-op — no false
-//!   violation, no DFM diagnostic.  Uses `check_source_with_stdlib` (a
+//!   violation, no DFM diagnostic.  Uses `bootstrap_check_source_with_stdlib` (a
 //!   no-kernel `SimpleConstraintChecker` engine).
 //!
 //! - **OCCT-gated overhang tests** (step-7 / step-8): build a solid with a face
@@ -21,7 +21,7 @@
 //!   expect `E_DFM_UNDERCUT`; a conforming part → expect nothing.
 //!   Gated on `reify_kernel_occt::OCCT_AVAILABLE`.
 
-use reify_test_support::check_source_with_stdlib;
+use reify_test_support::bootstrap_check_source_with_stdlib;
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -60,7 +60,7 @@ fn assert_dfm_diagnostic_count(result: &reify_eval::CheckResult, substr: &str, c
 // ── step-5 / step-6: no-kernel C1 no-op ──────────────────────────────────────
 
 /// A DFMRule bound to an Adding process and a Solid part — but run through the
-/// no-kernel `SimpleConstraintChecker` engine (via `check_source_with_stdlib`).
+/// no-kernel `SimpleConstraintChecker` engine (via `bootstrap_check_source_with_stdlib`).
 ///
 /// C1 invariant: no kernel → no live geometry handle → `measure_dfm_rules` is
 /// a complete no-op.  The result must contain NO `_DFM_OVERHANG`,
@@ -96,7 +96,7 @@ structure def OverhangCheck : DFMRule {
 }
 "#;
 
-    let result = check_source_with_stdlib(source);
+    let result = bootstrap_check_source_with_stdlib(source);
 
     // C1: no false violation — none of the DFM diagnostic codes present.
     assert_no_dfm_diagnostic(&result, "_DFM_OVERHANG");
@@ -134,7 +134,7 @@ fn make_occt_engine() -> reify_eval::Engine {
 /// Using `reify_syntax::parse` directly would miss the enum namespace context
 /// and produce "unresolved name: DFMSeverity" errors.
 fn compile_with_stdlib(source: &str) -> reify_compiler::CompiledModule {
-    reify_test_support::parse_and_compile_with_stdlib(source)
+    reify_test_support::bootstrap_parse_and_compile_with_stdlib(source)
 }
 
 /// A box bottom face (normal -Z) dips 90° past the build plane.
@@ -525,7 +525,7 @@ structure def ThicknessRule : DFMRule {
 }
 "#;
 
-    let result = check_source_with_stdlib(source);
+    let result = bootstrap_check_source_with_stdlib(source);
 
     // C1: no false violation — the thickness diagnostic codes must not appear.
     assert_no_dfm_diagnostic(&result, "_DFM_MIN_WALL");

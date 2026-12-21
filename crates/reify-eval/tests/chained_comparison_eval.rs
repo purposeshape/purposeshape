@@ -8,7 +8,7 @@
 
 use reify_core::{ModulePath, Severity, ValueCellId};
 use reify_ir::Value;
-use reify_test_support::eval_source;
+use reify_test_support::bootstrap_eval_source;
 
 // ── step-1: chain_range_satisfied ─────────────────────────────────────────
 
@@ -16,7 +16,7 @@ use reify_test_support::eval_source;
 /// Desugars to And(Lt(2mm, 5mm), Lt(5mm, 10mm)); both true ⇒ true.
 #[test]
 fn chain_range_satisfied() {
-    let result = eval_source(
+    let result = bootstrap_eval_source(
         r#"
 structure S {
     param thickness : Length = 5mm
@@ -43,7 +43,7 @@ structure S {
 /// Lt(2mm, 1mm) is false; And short-circuits to false.
 #[test]
 fn chain_range_violated_below() {
-    let result = eval_source(
+    let result = bootstrap_eval_source(
         r#"
 structure S {
     param thickness : Length = 1mm
@@ -70,7 +70,7 @@ structure S {
 /// Lt(2mm, 15mm) is true but Lt(15mm, 10mm) is false ⇒ And is false.
 #[test]
 fn chain_range_violated_above() {
-    let result = eval_source(
+    let result = bootstrap_eval_source(
         r#"
 structure S {
     param thickness : Length = 15mm
@@ -97,7 +97,7 @@ structure S {
 /// Strict `<` excludes the lower boundary: Lt(2mm, 2mm) = false.
 #[test]
 fn chain_boundary_strict_lt_at_lower() {
-    let result = eval_source(
+    let result = bootstrap_eval_source(
         r#"
 structure S {
     param thickness : Length = 2mm
@@ -124,7 +124,7 @@ structure S {
 /// Strict `<` excludes the upper boundary: Lt(10mm, 10mm) = false.
 #[test]
 fn chain_boundary_strict_lt_at_upper() {
-    let result = eval_source(
+    let result = bootstrap_eval_source(
         r#"
 structure S {
     param thickness : Length = 10mm
@@ -151,7 +151,7 @@ structure S {
 /// Desugars to And(And(Lt(1,2), Lt(2,3)), Lt(3,4)); all true ⇒ true.
 #[test]
 fn three_element_chain_all_satisfied() {
-    let result = eval_source(
+    let result = bootstrap_eval_source(
         r#"
 structure S {
     param a : Int = 1
@@ -181,7 +181,7 @@ structure S {
 /// Lt(5,3) is false, making the And-chain false.
 #[test]
 fn three_element_chain_middle_violated() {
-    let result = eval_source(
+    let result = bootstrap_eval_source(
         r#"
 structure S {
     param a : Int = 1
@@ -211,7 +211,7 @@ structure S {
 /// Le(5,5) is true (boundary included), Lt(5,10) is true ⇒ And is true.
 #[test]
 fn mixed_operators_le_lt_boundary() {
-    let result = eval_source(
+    let result = bootstrap_eval_source(
         r#"
 structure S {
     param a : Int = 5
@@ -240,7 +240,7 @@ structure S {
 /// Le(5,4) is false ⇒ And short-circuits to false.
 #[test]
 fn mixed_operators_le_lt_violated() {
-    let result = eval_source(
+    let result = bootstrap_eval_source(
         r#"
 structure S {
     param a : Int = 5
@@ -269,7 +269,7 @@ structure S {
 /// Lt(0, Undef) → Undef; And(Undef, ...) → Undef (Kleene logic).
 #[test]
 fn undef_middle_position() {
-    let result = eval_source(
+    let result = bootstrap_eval_source(
         r#"
 structure S {
     param x : Int = auto

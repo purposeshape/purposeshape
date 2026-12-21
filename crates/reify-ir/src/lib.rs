@@ -52,6 +52,7 @@ pub mod reflective_query;
 pub mod resolution_profile;
 pub mod ri_literal;
 pub mod sampled;
+pub mod solve_failure;
 pub mod solve_termination;
 pub mod structure_registry;
 pub mod structure_type_id;
@@ -79,6 +80,9 @@ pub use boundary_attachment::{BoundaryAssociation, NodeAttachment};
 pub use geometry::boundary_topology::{
     BoundaryTopology, EdgeKind, EdgePath, TessellatedBody, TopologyBuildError, TopologyInvariant,
 };
+pub use geometry::mesh_identity::{
+    EntityRef, IdentityBuildError, IdentityInvariant, MeshIdentity, TopologyEntityKind,
+};
 pub use constraint::{
     AutoParam, ComputeDispatch, ComputeDispatchFailure, ComputeDispatchOutcome,
     ConstraintChecker, ConstraintDiagnostics, ConstraintDomain,
@@ -88,6 +92,10 @@ pub use constraint::{
     TermContribution, dimension_of, objective_terms_coherent,
 };
 pub use resolution_profile::{IterationBudget, ResolutionProfile, StalenessPolicy};
+pub use solve_failure::{
+    AbstentionPoint, CellIdList, MixedLeafUndecided, MixedNoProgress, NoProgressReason,
+    ObjectiveAbstention, SolveFailure, SolveSpaceNoProgress,
+};
 pub use solve_termination::{
     BudgetExhaustion, InfeasibilityCertificate, NonFiniteEntry, NonFiniteEvaluation,
     ResidualSource, RowBlame, SolveFailureCause, SolveStall,
@@ -110,7 +118,7 @@ pub use geometry::{
     FeatureId, GeometryError, GeometryHandle, GeometryHandleId,
     GeometryKernel, GeometryOp, GeometryQuery, HistoryRecord, KernelAttributeHook, KernelFault,
     KernelAttributeOutcome, KernelHandle, KernelId, KernelRegistration, LocalFeatureOpHistoryRecords,
-    LoftOpHistoryRecords, Mesh, ModEntry, Operation, ThreeMfOptions, ThreeMfWarning, write_3mf, write_stl_ascii, write_stl_binary,
+    LoftOpHistoryRecords, Mesh, MeshStage, ModEntry, Operation, ThreeMfOptions, ThreeMfWarning, write_3mf, write_stl_ascii, write_stl_binary,
     require_triangles_for_export,
     QueryCapability, QueryError, ReprKind, ResultFaceDescriptor, Role, StepSchema, SweepOpHistoryRecords, TessError,
     TopologyAttribute, TopologyAttributeTable, VolumeConnectivity, VolumeMesh, VoxelResolution, debug_assert_query_many_invariant,

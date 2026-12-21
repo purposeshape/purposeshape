@@ -70,6 +70,7 @@ mod member_path;
 pub mod module_dag;
 mod module_dir;
 mod module_pragmas;
+mod name_uses;
 pub mod name_env;
 mod operator_typing;
 mod orientation_signatures;

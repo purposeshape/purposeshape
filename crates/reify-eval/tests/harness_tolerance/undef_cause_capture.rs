@@ -9,16 +9,16 @@
 
 use reify_core::{Diagnostic, ValueCellId};
 use reify_eval::Engine;
-use reify_ir::UndefCause;
+use reify_ir::{NoProgressReason, SolveFailure, UndefCause};
 use reify_test_support::{
-    MockConstraintChecker, MockConstraintSolver, collect_errors, compile_source_with_stdlib,
+    MockConstraintChecker, MockConstraintSolver, collect_errors, bootstrap_compile_source_with_stdlib,
 };
 
 // ── Helper: load and compile the Layer-1 fixture ─────────────────────────────
 
 fn layer1_module() -> reify_compiler::CompiledModule {
     let src = include_str!("../fixtures/undef_causes_layer1.ri");
-    let m = compile_source_with_stdlib(src);
+    let m = bootstrap_compile_source_with_stdlib(src);
     let errors = collect_errors(&m.diagnostics);
     assert!(
         errors.is_empty(),
@@ -29,7 +29,7 @@ fn layer1_module() -> reify_compiler::CompiledModule {
 
 fn solve_failed_module() -> reify_compiler::CompiledModule {
     let src = include_str!("../fixtures/undef_cause_solve_failed.ri");
-    let m = compile_source_with_stdlib(src);
+    let m = bootstrap_compile_source_with_stdlib(src);
     let errors = collect_errors(&m.diagnostics);
     assert!(
         errors.is_empty(),
@@ -121,7 +121,7 @@ fn layer1_non_solver_origins_recorded() {
 // ── A2: SolveFailed — infeasible solver path (step-5 / step-6) ───────────────
 
 /// Evaluating SolveFail with MockConstraintSolver::new_infeasible records
-/// SolveFailed (not AwaitingSolve) for the auto param "x".
+/// SolveFailed(Infeasible) (not AwaitingSolve) for the auto param "x".
 #[test]
 fn solve_failed_origin_recorded() {
     let module = solve_failed_module();
@@ -137,28 +137,24 @@ fn solve_failed_origin_recorded() {
     let causes = engine.undef_causes();
     let x_id = ValueCellId::new("SolveFail", "x");
 
-    assert!(
-        matches!(causes.get(&x_id), Some(UndefCause::SolveFailed { .. })),
-        "expected SolveFailed for 'x' after infeasible solve, got {:?}",
-        causes.get(&x_id)
+    assert_eq!(
+        causes.get(&x_id),
+        Some(&UndefCause::SolveFailed(SolveFailure::Infeasible)),
+        "expected SolveFailed(Infeasible) for 'x' after infeasible solve"
     );
-
-    // Verify the detail string is non-empty / coarse.
-    if let Some(UndefCause::SolveFailed { detail }) = causes.get(&x_id) {
-        assert!(!detail.is_empty(), "SolveFailed.detail must not be empty");
-    }
 }
 
 // ── A2: SolveFailed — no-progress solver path ────────────────────────────────
 
 /// Evaluating SolveFail with MockConstraintSolver::new_no_progress records
-/// SolveFailed (not AwaitingSolve) for the auto param "x", with a detail
-/// string beginning "no progress:".
+/// SolveFailed(NoProgress(reason)) (not AwaitingSolve) for the auto param
+/// "x", carrying exactly the reason the solver returned.
 #[test]
 fn no_progress_solve_failed_origin_recorded() {
     let module = solve_failed_module();
 
-    let solver = MockConstraintSolver::new_no_progress("iteration limit reached");
+    let reason = NoProgressReason::ExecutorError("iteration limit reached".into());
+    let solver = MockConstraintSolver::new_no_progress(reason.clone());
 
     let mut engine =
         Engine::new(reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH), Box::new(MockConstraintChecker::new()), None).with_solver(Box::new(solver));
@@ -168,19 +164,11 @@ fn no_progress_solve_failed_origin_recorded() {
     let causes = engine.undef_causes();
     let x_id = ValueCellId::new("SolveFail", "x");
 
-    assert!(
-        matches!(causes.get(&x_id), Some(UndefCause::SolveFailed { .. })),
-        "expected SolveFailed for 'x' after no-progress solve, got {:?}",
-        causes.get(&x_id)
+    assert_eq!(
+        causes.get(&x_id),
+        Some(&UndefCause::SolveFailed(SolveFailure::NoProgress(reason))),
+        "expected SolveFailed(NoProgress(<the solver's reason>)) for 'x' after no-progress solve"
     );
-
-    // The detail string must begin "no progress:" to distinguish from Infeasible.
-    if let Some(UndefCause::SolveFailed { detail }) = causes.get(&x_id) {
-        assert!(
-            detail.starts_with("no progress:"),
-            "NoProgress detail must start with 'no progress:', got: {detail:?}"
-        );
-    }
 }
 
 // ── A1/BT8: transparency lock (step-7) ───────────────────────────────────────

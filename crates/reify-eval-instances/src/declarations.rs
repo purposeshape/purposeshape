@@ -777,6 +777,10 @@ pub(crate) struct SummaryReads {
     pub(crate) non_member_cells: Vec<Step>,
     pub(crate) blocks: Vec<Step>,
     pub(crate) purposes: Vec<Step>,
+    /// Whether it reads the instance's planning node, `solves`: where the
+    /// instance writes an unknown or an objective (PRD solve-on-the-core
+    /// 5.4).
+    pub(crate) solves: bool,
 }
 
 /// The summary of its declarer, reading what `reads` says.

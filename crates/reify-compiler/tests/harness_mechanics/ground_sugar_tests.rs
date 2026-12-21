@@ -20,7 +20,7 @@
 
 use reify_core::{DiagnosticCode, Severity, Type};
 use reify_ir::{CompiledExpr, CompiledExprKind, Value};
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 /// The two `frame` operands of a desugared `ground`/`fix`, classified by their
 /// compiled shape so the test does not over-bind on value-cell id internals.
@@ -79,7 +79,7 @@ structure S {{
     relate {{ {verb}(a) }}
 }}"#
     );
-    let compiled = compile_source(&src);
+    let compiled = bootstrap_compile_source(&src);
     let s = compiled
         .templates
         .iter()

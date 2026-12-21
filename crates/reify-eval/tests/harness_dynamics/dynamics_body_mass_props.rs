@@ -21,7 +21,7 @@
 
 use reify_core::{DiagnosticCode, DimensionVector, Severity, ValueCellId};
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{MockGeometryKernel, errors_only, parse_and_compile_with_stdlib};
+use reify_test_support::{MockGeometryKernel, errors_only, bootstrap_parse_and_compile_with_stdlib};
 
 /// A body with no `Material` (hence no `Material.density`) is passed to
 /// `body_mass_props` — the fn-level density ladder now produces a hard
@@ -34,7 +34,7 @@ fn body_mass_props_without_material_density_errors_with_no_density() {
         let body = box(50mm, 30mm, 10mm)\n    \
         let mp = body_mass_props(body)\n}";
 
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "MassPropsBox should compile with no error-severity diagnostics, got:\n{:#?}",
@@ -126,7 +126,7 @@ fn body_mass_props_box_evals_to_computed_mass_properties() {
 
     // Validate compilation unconditionally — a grammar/signature regression
     // must fail on every runner, not just those with OCCT.
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "MassPropsBox should compile with no error-severity diagnostics, got:\n{:#?}",

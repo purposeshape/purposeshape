@@ -14,7 +14,7 @@ use std::ops::ControlFlow;
 use reify_core::{ContentHash, ModulePath, PortDirection, SourceSpan, SpannedIdent};
 
 use crate::assignment_path::AssignmentPath;
-use crate::ast::{Expr, TypeExpr};
+use crate::ast::{Expr, TypeExpr, TypeExprKind};
 use crate::import_kind::ImportKind;
 use crate::parse_error::ParseError;
 
@@ -639,6 +639,21 @@ pub struct SubDecl {
 }
 
 impl SubDecl {
+    /// The structure each instance of this sub is: a keyed sub's element
+    /// structure from `type_args[0]` (its `structure_name` is the `Keyed`
+    /// wrapper), otherwise `structure_name`; the AST twin of the compiler's
+    /// `SubComponentDecl::element_structure_name`. A `List<T>` sub already
+    /// holds `T` in `structure_name`.
+    pub fn element_structure_name(&self) -> &str {
+        match (
+            self.keyed_members.is_empty(),
+            self.type_args.first().map(|t| &t.kind),
+        ) {
+            (false, Some(TypeExprKind::Named { name, .. })) => name,
+            _ => &self.structure_name,
+        }
+    }
+
     /// Each braces assignment as `(name, value, guard)`, in source order.
     ///
     /// Panics if `spec_param_overrides` and `spec_param_override_guards`
@@ -2653,6 +2668,78 @@ mod assignment_names_tests {
         }
         derivation.param_resets = vec![path("z"), path("mid.leaf.w")];
         assert_eq!(names(&sub), ["leaf.t", "w", "z", "mid.leaf.w"]);
+    }
+}
+
+#[cfg(test)]
+mod element_structure_name_tests {
+    use super::member_test_fixtures::{sub_with_body, sub_with_keyed_members};
+    use super::{SubDecl, TypeExpr, TypeExprKind};
+    use reify_core::SourceSpan;
+
+    fn type_arg(kind: TypeExprKind) -> TypeExpr {
+        TypeExpr {
+            kind,
+            span: SourceSpan::new(0, 1),
+        }
+    }
+
+    fn named(name: &str) -> TypeExpr {
+        type_arg(TypeExprKind::Named {
+            name: name.into(),
+            type_args: vec![],
+        })
+    }
+
+    #[test]
+    fn a_keyed_sub_yields_its_element_structure_from_the_first_type_argument() {
+        let sub = SubDecl {
+            structure_name: "Keyed".to_string(),
+            type_args: vec![named("Vent")],
+            ..sub_with_keyed_members("vents", vec![("a", vec![])])
+        };
+        assert_eq!(sub.element_structure_name(), "Vent");
+    }
+
+    #[test]
+    fn a_non_keyed_sub_with_a_named_type_argument_yields_its_structure_name() {
+        let sub = SubDecl {
+            structure_name: "Wrapper".to_string(),
+            type_args: vec![named("C")],
+            ..sub_with_body("w", None)
+        };
+        assert_eq!(sub.element_structure_name(), "Wrapper");
+    }
+
+    #[test]
+    fn a_keyed_sub_whose_first_type_argument_is_not_named_yields_its_structure_name() {
+        let sub = SubDecl {
+            structure_name: "Keyed".to_string(),
+            type_args: vec![type_arg(TypeExprKind::IntegerLiteral(2))],
+            ..sub_with_keyed_members("vents", vec![("a", vec![])])
+        };
+        assert_eq!(sub.element_structure_name(), "Keyed");
+    }
+
+    #[test]
+    fn a_plain_sub_yields_its_structure_name() {
+        let sub = SubDecl {
+            structure_name: "Later".to_string(),
+            ..sub_with_body("l", None)
+        };
+        assert_eq!(sub.element_structure_name(), "Later");
+    }
+
+    #[test]
+    fn a_collection_sub_yields_its_element_structure_name() {
+        // `lower_sub` gives `sub bolts: List<Bolt>` `structure_name: "Bolt"`
+        // and `is_collection: true`.
+        let sub = SubDecl {
+            structure_name: "Bolt".to_string(),
+            is_collection: true,
+            ..sub_with_body("bolts", None)
+        };
+        assert_eq!(sub.element_structure_name(), "Bolt");
     }
 }
 

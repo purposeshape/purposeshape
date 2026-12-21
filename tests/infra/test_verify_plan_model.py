@@ -39,6 +39,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import MappingProxyType
 from unittest import mock
 
 INFRA_DIR = Path(__file__).resolve().parent
@@ -769,7 +770,9 @@ def region_inputs(role: Role, raw_env=None, **overrides) -> testregion.RegionInp
         release_declared=("reify-doc",),
         release_delta_skips=False,
         reaches_gui=True,
-        walls=testregion.PassWalls("60m", "90m", "30m"),
+        walls=testregion.PassWalls(
+            profile=MappingProxyType({Profile.DEBUG: "60m", Profile.RELEASE: "90m"}), gui_feature="30m"
+        ),
         prio="",
         test_threads=None,
         heavy_filter="H",
@@ -1003,6 +1006,44 @@ class TestRunnerArm(unittest.TestCase):
         )
         self.assertIsNone(region.gui_feature, "premise: no gui-feature pass")
         self.assertIsNone(region.runner.config)
+
+
+class TestWallsByProfile(unittest.TestCase):
+    """Each profile's test wall is one entry of a record keyed by Profile, never a per-profile field."""
+
+    def test_each_profile_pass_takes_its_profiles_wall(self):
+        walls = testregion.PassWalls(
+            profile=MappingProxyType({Profile.DEBUG: "61m", Profile.RELEASE: "91m"}), gui_feature="31m"
+        )
+        region = testregion.resolve(region_inputs(Role.MERGE, walls=walls))
+        self.assertIsInstance(region, testregion.TestRegion)
+        specs = [spec for spec in region.passes if isinstance(spec, PassSpec)]
+        self.assertEqual(
+            {spec.profile for spec in specs}, set(Profile), "premise: the region runs a pass per profile"
+        )
+        for spec in specs:
+            with self.subTest(profile=spec.profile.value):
+                self.assertEqual(spec.wall, walls.profile[spec.profile])
+        self.assertIsNotNone(region.gui_feature, "premise: merge runs the gui-feature pass")
+        self.assertEqual(region.gui_feature.wall, "31m")
+
+    def test_the_build_walls_key_every_profiles_test_wall(self):
+        env = base_env()
+        offline = policy.ROLE_TABLE[Role.OFFLINE]
+        self.assertNotEqual(
+            policy.test_wall(offline, Profile.DEBUG, env).value,
+            policy.test_wall(policy.ROLE_TABLE[Role.MERGE], Profile.DEBUG, env).value,
+            "premise: offline's role default differs from the knob default",
+        )
+        for role in Role:
+            role_policy = policy.ROLE_TABLE[role]
+            walls, _ = build.Walls.resolve(role_policy, env)
+            with self.subTest(role=role.value):
+                self.assertEqual(set(walls.test), set(Profile))
+                for profile in Profile:
+                    self.assertEqual(
+                        walls.test[profile], policy.test_wall(role_policy, profile, env).value
+                    )
 
 
 class TestRolePolicyInvariants(unittest.TestCase):

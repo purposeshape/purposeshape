@@ -16,10 +16,11 @@
 //! a trial each name what they read by importing downward.
 
 use reify_core::PathStep;
-use reify_eval_core::Step;
+use reify_eval_core::{Hash128, Step};
 use reify_ir::Value;
 
 use crate::cause::{Cause, Class};
+use crate::content::content_of;
 use crate::step_map;
 
 /// A constraint's verdict below the owner: a constraint, a block's
@@ -120,6 +121,16 @@ impl UnknownName {
     pub fn typed(&self) -> Vec<PathStep> {
         typed(&self.steps)
     }
+
+    /// Its steps below the owner, as the core takes them.
+    pub(crate) fn steps(&self) -> &[Step] {
+        &self.steps
+    }
+
+    // G-allow: the planning node of reify-eval-solve binds a decision node's unknown as a constant with it
+    pub fn content(&self) -> Hash128 {
+        content_of(self)
+    }
 }
 
 /// An objective term's cell below the owner (PRD solve-on-the-core 5.6,
@@ -146,19 +157,19 @@ impl TermName {
     }
 
     /// The instance holding it, its steps below the owner typed.
-    // G-allow: a solve names the terms it compares candidates by through it (ε₂ #11840)
+    // G-allow: leaf ζ's comparison names the terms it compares candidates by through it (reify-eval-solve, #11842)
     pub fn typed(&self) -> Vec<PathStep> {
         typed(&self.instance)
     }
 
     /// Its objective's position among the instance's objectives.
-    // G-allow: a solve groups terms by objective through it (ε₂ #11840)
+    // G-allow: leaf ζ's comparison groups terms by objective through it (reify-eval-solve, #11842)
     pub fn objective(&self) -> usize {
         self.objective
     }
 
     /// Its position among its objective's terms.
-    // G-allow: a solve names the terms it compares candidates by through it (ε₂ #11840)
+    // G-allow: leaf ζ's comparison names the terms it compares candidates by through it (reify-eval-solve, #11842)
     pub fn term(&self) -> usize {
         self.term
     }

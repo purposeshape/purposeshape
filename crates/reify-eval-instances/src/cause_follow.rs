@@ -235,6 +235,30 @@ impl Following {
         Some(following)
     }
 
+    /// The following of the guard cell at `guard`, read undefined, of the
+    /// verdict of undetermined presence at `verdict`: the cell's cause is
+    /// followed as an undetermined verdict's is. A guard cell is no place a
+    /// relation lists, so it is no first hop and no start: the gap has no
+    /// first hop, and where nothing else is found it starts at the verdict.
+    pub(crate) fn of_guard(verdict: Vec<Step>, guard: Vec<Step>, undefined: &Undefined) -> Self {
+        let mut following = Self {
+            verdict: verdict.clone(),
+            ready: VecDeque::new(),
+            asked: Vec::new(),
+            problems: HashMap::new(),
+            followed: HashSet::from([verdict, guard.clone()]),
+            first_hop: Vec::new(),
+            starts: Vec::new(),
+        };
+        following.ready.push_back(Task::Explain {
+            at: guard,
+            node: Node::Cell,
+            undefined: undefined.clone(),
+            about: Vec::new(),
+        });
+        following
+    }
+
     /// The reads still missing, or the end.
     pub(crate) fn next(&mut self) -> Next {
         while let Some(task) = self.ready.pop_front() {
@@ -482,6 +506,49 @@ impl Following {
         if !self.first_hop.contains(&place) {
             self.first_hop.push(place);
         }
+    }
+}
+
+/// Where a ref is, placed below the owner by the binding placement causes
+/// are followed by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Placed {
+    Below(Vec<Step>),
+    /// A name of the owner's writer, outside the owner.
+    Outside,
+    /// A binding that cannot be placed.
+    Unplaced,
+}
+
+/// The node a failure is read at: a verdict's, or any other node's, read
+/// as a cell's is.
+fn node(verdict: bool) -> Node {
+    if verdict { Node::Verdict } else { Node::Cell }
+}
+
+/// The instance whose problem placing a ref read by the node at `at` (a
+/// verdict where `verdict`) needs, where it needs one.
+pub(crate) fn problem_for(at: &[Step], verdict: bool) -> Option<Vec<Step>> {
+    let node = node(verdict);
+    needs_problem(at, node).then(|| instance_of(at, node))
+}
+
+/// Where `read`, a ref the node at `at` (a verdict where `verdict`) read,
+/// is below the owner, the problem of the node's instance `problem` where
+/// [`problem_for`] names one: what a core failure's blocked-by is followed
+/// through.
+pub(crate) fn placed(at: &[Step], verdict: bool, problem: Option<&Problem>, read: &Ref) -> Placed {
+    let node = node(verdict);
+    match base(
+        at,
+        node,
+        &instance_of(at, node),
+        problem,
+        read.binding_name(),
+    ) {
+        Base::Below(base) => Placed::Below(joined(&base, read.steps())),
+        Base::Outside => Placed::Outside,
+        Base::Unplaced => Placed::Unplaced,
     }
 }
 

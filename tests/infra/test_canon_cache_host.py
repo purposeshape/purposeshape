@@ -15,12 +15,18 @@ the second build misses nothing and hits exactly what the first build missed.
 WHAT RUNS THIS: run_all.sh discovers `test_*.sh` only, so the discovered member
 is the thin wrapper tests/infra/test_canon_cache_host.sh.
 
-Each missing prerequisite skips with its name: bwrap cannot enter a mount
-namespace (a landlock sandbox, an absent binary), rclone is not on PATH, or the
-pinned CARGO_HOME's registry cache cannot lock the workspace offline; the
-landlock rows also skip where landlock is unavailable.
+Each HostCacheCase class skips naming its missing prerequisite: bwrap cannot
+enter a mount namespace (a landlock sandbox, an absent binary), rclone is not on
+PATH, or the pinned CARGO_HOME's registry cache cannot lock the workspace
+offline; the landlock rows also skip where landlock is unavailable.
+
+RealServerSession runs wherever a real sccache is on PATH, with no CANON, so a
+host that skips the namespace cases still checks that a private session leaves
+nothing behind in its build directory; it skips only when no real sccache is on
+PATH.
 """
 
+import dataclasses
 import os
 import signal
 import subprocess
@@ -108,8 +114,9 @@ class HostCacheCase(unittest.TestCase):
         self.assertEqual(len(rows), 1, rows)
         return rows[0]
 
-    def sockets(self, tree):
-        return sorted(path.name for path in Path(self.target(tree)).glob(".reify-sccache.*.sock"))
+    def server_leftovers(self, tree):
+        """Every `.reify-sccache.*` name left in the tree's target: a socket, its lock, a server's stderr."""
+        return sorted(path.name for path in Path(self.target(tree)).glob(".reify-sccache.*"))
 
     def socket_prefix(self):
         """What SCCACHE_SERVER_UDS of every server and client at this test's CANON starts with."""
@@ -133,7 +140,7 @@ class SharedStore(HostCacheCase):
         for tree in (tree_a, tree_b):
             with self.subTest(tree=tree):
                 self.assertEqual(Path(self.target(tree), STAMP).read_text(), self.canon + "\n")
-                self.assertEqual(self.sockets(tree), [])
+                self.assertEqual(self.server_leftovers(tree), [])
 
     def test_a_stopped_store_falls_back_to_the_local_cache(self):
         self.store.stop()
@@ -213,8 +220,7 @@ class Teardown(HostCacheCase):
         os.killpg(build.pid, signal.SIGINT)
         _, stderr = build.communicate()
         self.assertNotEqual(build.returncode, 0, stderr)
-        leftovers = sorted(path.name for path in Path(self.target(tree)).glob(".reify-sccache.*"))
-        self.assertEqual(leftovers, [], stderr)
+        self.assertEqual(self.server_leftovers(tree), [], stderr)
         self.assertEqual(len(cfx.read_journal(self.target(tree))), 1, stderr)
         self.assertEqual(cfx.wait_until_none_name(self.socket_prefix()), [])
 
@@ -243,8 +249,7 @@ class Teardown(HostCacheCase):
         os.kill(outer.pid, signum)
         _, stderr = outer.communicate()
         self.assertEqual(outer.returncode, fx.namespace_death_status(signum), stderr)
-        leftovers = sorted(path.name for path in Path(self.target(tree)).glob(".reify-sccache.*"))
-        self.assertEqual(leftovers, [], stderr)
+        self.assertEqual(self.server_leftovers(tree), [], stderr)
         self.assertEqual(len(cfx.read_journal(self.target(tree))), 1, stderr)
         self.assertEqual(cfx.wait_until_none_name(self.socket_prefix()), [])
 
@@ -271,15 +276,14 @@ class Teardown(HostCacheCase):
         stdout, stderr = caller.communicate()
         self.assertEqual(caller.returncode, -signal.SIGINT, stderr)
         self.assertNotIn("CONTINUED", stdout)
-        leftovers = sorted(path.name for path in Path(self.target(tree)).glob(".reify-sccache.*"))
-        self.assertEqual(leftovers, [], stderr)
+        self.assertEqual(self.server_leftovers(tree), [], stderr)
         self.assertEqual(len(cfx.read_journal(self.target(tree))), 1, stderr)
         self.assertEqual(cfx.wait_until_none_name(self.socket_prefix()), [])
 
     def test_a_normal_exit_leaves_no_socket_and_no_process_naming_it(self):
         tree = self.make_tree("tree-n")
         self.assert_passed_at_canon(self.cargo_test(tree))
-        self.assertEqual(self.sockets(tree), [])
+        self.assertEqual(self.server_leftovers(tree), [])
         self.assertEqual(cfx.wait_until_none_name(self.socket_prefix()), [])
 
     def open_when_read(self, fifo, build):
@@ -360,6 +364,42 @@ class SandboxedAgent(HostCacheCase):
         )
         self.assertEqual((row["policy"], row["misses"]), ("mixed", 0), row)
         self.assertGreater(row["hits"], 0, row)
+
+
+class RealServerSession(unittest.TestCase):
+    """The host's real sccache under open_session/close, outside any namespace: nothing is left behind.
+
+    The build directory must end EMPTY, not merely free of known names, so a
+    future sccache that writes a new file beside its socket reds here.
+    """
+
+    def setUp(self):
+        self.canon_cache = fx.load_canon_cache()
+        self.sccache = self.canon_cache.resolve_real_sccache(os.environ.get("PATH", ""))
+        if self.sccache is None:
+            self.skipTest("no real sccache on PATH")
+        tmp = tempfile.TemporaryDirectory(prefix="test-canon-cache-real-server-")
+        self.addCleanup(tmp.cleanup)
+        self.tmp = os.path.realpath(tmp.name)
+
+    def test_a_local_fallback_session_leaves_its_build_directory_empty(self):
+        cc = self.canon_cache
+        build = os.path.join(self.tmp, "build")
+        session = cc.open_session(
+            cc.Policy.SHARED,
+            cc.CacheSettings(fallback_dir=os.path.join(self.tmp, "fallback")),
+            canon_build_dir=build,
+            sccache=self.sccache,
+            env={"PATH": os.environ["PATH"], "HOME": self.tmp},
+            knobs=dataclasses.replace(
+                cc.SessionKnobs(), start_lock=os.path.join(self.tmp, "start.lock"), tmp_root=self.tmp
+            ),
+        )
+        self.addCleanup(session.close)
+        self.assertTrue(cc.answers(session.environment.server.socket), sorted(os.listdir(build)))
+        outcome = session.close()
+        self.assertIs(outcome.backend, cc.Backend.LOCAL_FALLBACK)
+        self.assertEqual(sorted(os.listdir(build)), [], f"{self.sccache} left these behind")
 
 
 if __name__ == "__main__":

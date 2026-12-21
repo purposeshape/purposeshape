@@ -5,7 +5,7 @@
 
 use reify_core::Severity;
 use reify_ir::{BinOp, CompiledExprKind};
-use reify_test_support::compile_first_template;
+use reify_test_support::bootstrap_compile_first_template;
 
 /// step-1: `constraint a < b < c` desugars to `And(Lt(a,b), Lt(b,c))`.
 #[test]
@@ -18,7 +18,7 @@ structure S {
     constraint a < b < c
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     // No error diagnostics expected
     let errors: Vec<_> = diagnostics
@@ -91,7 +91,7 @@ structure S {
     constraint a < b <= c
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -140,7 +140,7 @@ structure S {
     constraint a < b < c < d
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -205,7 +205,7 @@ structure S {
     constraint a == b == c
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -254,7 +254,7 @@ structure S {
     constraint a < b + c < d
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -320,7 +320,7 @@ structure S {
     constraint (a + b) < c
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -361,7 +361,7 @@ structure S {
     constraint a < b
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -406,7 +406,7 @@ structure S {
     constraint 2mm < thickness < 10mm
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -447,7 +447,7 @@ structure S {
     let in_range = 0 < x < 100
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()

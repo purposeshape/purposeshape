@@ -55,8 +55,10 @@
 //!
 //! Every instance declares `summary`, `arguments`, the built-in verdict on
 //! its arguments, `as-value`, itself read as a value, `problem`, what it
-//! tells a solve, and `solves`, the solve its unknowns read their decisions
-//! from ([`declarations::solves`]), neither of which the summary reads. It
+//! tells a solve, which the summary does not read, and `solves`, the solve
+//! its unknowns read their decisions from ([`declarations::solves`]), which
+//! the summary reads only where the instance writes an unknown or an
+//! objective, judged from its declarations (PRD solve-on-the-core 5.4). It
 //! knows whether its declarer gave it that declarer's solve by a marker its
 //! declaration holds, never by reading that solve. A named unknown, a
 //! `param` whose default is `auto` given no argument or a typed `let` of
@@ -132,7 +134,8 @@ use crate::guards::GuardTest;
 use crate::kind_ids;
 use crate::made_arguments::MadeArguments;
 use crate::member_evaluation::{
-    DeclaredMember, Evaluation, Scope, declared_members, no_kind_supplied, written_with_no_unit,
+    DeclaredMember, Evaluation, Scope, declared_members, no_kind_supplied,
+    writes_unknown_or_objective, written_with_no_unit,
 };
 use crate::member_kinds::MemberKinds;
 use crate::member_lists;
@@ -192,6 +195,8 @@ struct Declared {
     purposes: Vec<DeclaredPurpose>,
     connectors: Vec<DeclaredConnector>,
     ats: Vec<DeclaredAt>,
+    /// Whether the table writes an unknown or an objective.
+    writes_unknown_or_objective: bool,
 }
 
 /// A constraint, and the guard cells it is declared under.
@@ -243,7 +248,7 @@ enum ConstraintEvaluation {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 25;
+    const VERSION: u32 = 26;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -398,6 +403,7 @@ impl PresentInstance {
                 .collect(),
             blocks: steps_of(blocks),
             purposes: applied_purpose::steps(&self.own.purposes).collect(),
+            solves: self.own.writes_unknown_or_objective || self.braces.writes_unknown_or_objective,
         }
     }
 
@@ -626,12 +632,20 @@ impl Written<'_> {
 impl Declared {
     /// What `table`, written where `scope` says, declares.
     fn of(table: &MemberTable, member_kinds: &MemberKinds, scope: &Scope<'_>) -> Self {
+        let members = declared_members(table, member_kinds, scope);
+        let autos = argument_unknowns::of_table(table, scope.site);
         Declared {
-            members: declared_members(table, member_kinds, scope),
+            writes_unknown_or_objective: writes_unknown_or_objective(
+                table,
+                scope.site,
+                &members,
+                !autos.is_empty(),
+            ),
+            members,
             constraints: declared_constraints(table, member_kinds, scope.site),
             counts: declared_counts(table, member_kinds, scope.site),
             guards: declared_guards(table, scope.site),
-            autos: argument_unknowns::of_table(table, scope.site),
+            autos,
             purposes: applied_purpose::declared(table, member_kinds, scope.site),
             connectors: connectors::declared(table, member_kinds, scope.site),
             ats: at_cells::declared(table, scope.site),
@@ -1208,7 +1222,7 @@ mod tests {
 
     #[test]
     fn a_sub_s_solve_is_passed_its_declarer_s_solve_and_a_root_s_is_not() {
-        const SOLVE: KindId = KindId("instances.test.solve");
+        const SOLVE: KindId = KindId("instances.probe.solve");
         let solves_row = MemberKinds::built().with_solves(SOLVE);
         let present = |given_solves: bool| {
             let definitions = compiled(UNKNOWNS);

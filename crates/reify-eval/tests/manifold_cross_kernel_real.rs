@@ -28,7 +28,7 @@
 //!
 //! - Linker anchor pattern: `crates/reify-kernel-manifold/tests/dispatcher_integration.rs:66-97`
 //! - Engine routing pattern: `crates/reify-eval/tests/cross_kernel_handoff.rs:196-381`
-//! - OCCT-available gate + include_str! + parse_and_compile_with_stdlib:
+//! - OCCT-available gate + include_str! + bootstrap_parse_and_compile_with_stdlib:
 //!   `crates/reify-eval/tests/harness_geometry/geometry_query_kernel_dispatch.rs:28-52`
 //! - manufacturing_purpose injection: `crates/reify-eval/tests/harness_geometry/geometry_query_kernel_dispatch.rs:406-420`
 //! - Kernel-direct box/translate/tessellate: `crates/reify-kernel-occt/tests/harness_occt/interference_integration.rs:29-58`
@@ -40,7 +40,7 @@ use reify_ir::{
     ExportFormat, GeometryError, GeometryKernel, GeometryOp, KernelId, MeshIngest, ReprKind, Value,
 };
 use reify_kernel_manifold::ManifoldKernel;
-use reify_test_support::{errors_only, manufacturing_purpose, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, manufacturing_purpose, bootstrap_parse_and_compile_with_stdlib};
 
 // ── Item 2: engine routing ──────────────────────────────────────────────────
 
@@ -98,7 +98,7 @@ fn engine_routes_overlapping_box_union_to_manifold_mesh() {
     // ── (4) Compile the fixture ───────────────────────────────────────────
     // include_str! is a compile-time macro: if the fixture does not exist,
     // this file fails to compile → RED before step-2 creates the fixture.
-    let mut compiled = parse_and_compile_with_stdlib(include_str!(
+    let mut compiled = bootstrap_parse_and_compile_with_stdlib(include_str!(
         "../../../examples/multi_kernel/manifold_boolean.ri"
     ));
     assert!(
@@ -473,10 +473,10 @@ fn build_mixed_kernel_attribute_selectors_fixture() -> (
     // ── Compile the fixture ──────────────────────────────────────────────
     // include_str! is a compile-time macro: if the fixture does not exist,
     // this file fails to compile → RED before step-2 creates it.
-    let mut compiled = parse_and_compile_with_stdlib(include_str!(
+    let mut compiled = bootstrap_parse_and_compile_with_stdlib(include_str!(
         "../../../examples/multi_kernel/attribute_selectors.ri"
     ));
-    // Belt-and-suspenders: parse_and_compile_with_stdlib already panics
+    // Belt-and-suspenders: bootstrap_parse_and_compile_with_stdlib already panics
     // internally on any error-severity diagnostic (reify-test-support
     // helpers.rs:390-395), so this can never observe a non-empty result here.
     // Kept as an explicit, self-documenting guard — matching the convention
@@ -769,7 +769,7 @@ fn build_stl_exports_the_manifold_union_body() {
         return;
     }
 
-    let compiled = parse_and_compile_with_stdlib(include_str!(
+    let compiled = bootstrap_parse_and_compile_with_stdlib(include_str!(
         "../../../examples/multi_kernel/manifold_boolean.ri"
     ));
     let mut engine = reify_eval::Engine::with_registered_kernels(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker));

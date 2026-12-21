@@ -1,4 +1,4 @@
-//! A finite, dimensionless, unit, signed 3-vector whose only constructor
+//! A finite, dimensionless, unit, signed 3-vector whose only minting path
 //! normalises (docs/prds/v0_6/direction-typing.md §5 C2). The type is
 //! Value-free: the `&Value` readers live in `direction_decode`, which keeps this
 //! module a leaf of reify-ir's module graph (INV-ARCH-1).
@@ -6,22 +6,31 @@
 use std::fmt;
 
 use reify_core::direction::DIRECTION_DEGENERACY_FLOOR;
+use reify_core::vecmath::{Parallel, unit_cross};
 
 /// One divide leaves the magnitude within 1.5 ulp of 1, inside this band, so
 /// `from_vector`'s output is a fixed point of `from_vector`.
 const UNIT_FAST_PATH_TOLERANCE: f64 = 4.0 * f64::EPSILON;
 
 /// A unit direction. The invariant — every component finite, magnitude 1 to
-/// within 4 ulp, no `-0.0` — holds because `from_vector` is the only
-/// constructor; under it, derived numeric `==` coincides with bit identity.
+/// within 4 ulp, no `-0.0` — holds because `from_vector` is the only minting
+/// path (`from_cross` judges a pair and then mints through it); under it,
+/// derived numeric `==` coincides with bit identity.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UnitVec3([f64; 3]);
 
 /// Why a vector has no unit direction.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DirectionFault {
-    Degenerate { magnitude: f64 },
+    Degenerate {
+        magnitude: f64,
+    },
     NonFinite,
+    /// `from_cross`'s operands are parallel: the sine of the angle between
+    /// them is at or below `reify_core::vecmath::PARALLEL_SINE_TOLERANCE`.
+    Parallel {
+        sine: f64,
+    },
 }
 
 impl fmt::Display for DirectionFault {
@@ -33,6 +42,7 @@ impl fmt::Display for DirectionFault {
                  {DIRECTION_DEGENERACY_FLOOR:e}"
             ),
             DirectionFault::NonFinite => write!(f, "direction has a non-finite component"),
+            DirectionFault::Parallel { sine } => Parallel { sine: *sine }.fmt(f),
         }
     }
 }
@@ -58,6 +68,19 @@ impl UnitVec3 {
             return Ok(UnitVec3(canonical(v)));
         }
         Ok(UnitVec3(canonical(v.map(|c| c / mag))))
+    }
+
+    /// The unit direction of `a × b`, judged by the one degeneracy rule for a
+    /// direction derived from two vectors (`reify_core::vecmath::unit_cross`):
+    /// `Parallel` when the sine of the angle between them is at or below the
+    /// parallel tolerance. The rule is dimensionless, with no absolute floor.
+    pub fn from_cross(a: [f64; 3], b: [f64; 3]) -> Result<UnitVec3, DirectionFault> {
+        if a.iter().chain(&b).any(|c| !c.is_finite()) {
+            return Err(DirectionFault::NonFinite);
+        }
+        let c = unit_cross(a, b).map_err(|p| DirectionFault::Parallel { sine: p.sine })?;
+        // `c` has magnitude 1, so `from_vector`'s floor cannot fire.
+        UnitVec3::from_vector(c)
     }
 
     /// Exact: negation leaves every squared term bitwise unchanged.
@@ -283,5 +306,96 @@ mod tests {
             "{message}"
         );
         assert!(DirectionFault::NonFinite.to_string().contains("non-finite"));
+    }
+
+    // ── from_cross: the one degeneracy rule for a pair of vectors ───────────
+
+    /// A unit vector in the xz-plane, `angle` radians from +z towards +x.
+    fn tilted_from_z(angle: f64) -> [f64; 3] {
+        [angle.sin(), 0.0, angle.cos()]
+    }
+
+    #[test]
+    fn from_cross_of_perpendicular_axes_is_the_minted_unit() {
+        let u = UnitVec3::from_cross([0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+            .expect("perpendicular axes span a direction");
+        assert_eq!(bits(u), bits(unit([0.0, 1.0, 0.0])));
+    }
+
+    /// The raw cross product of the 1 µm edges has magnitude 1e-12, which
+    /// `from_vector`'s absolute floor refuses; the pair rule has no floor.
+    #[test]
+    fn from_cross_accepts_the_one_micrometre_edge_pair() {
+        let (a, b) = ([1e-6, 0.0, 0.0], [0.0, 1e-6, 0.0]);
+        assert!(UnitVec3::from_vector(cross_raw(a, b)).is_err());
+        let u = UnitVec3::from_cross(a, b).expect("the 1 um edges are perpendicular");
+        assert_eq!(u.components(), [0.0, 0.0, 1.0]);
+    }
+
+    fn cross_raw(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    }
+
+    #[test]
+    fn from_cross_refuses_operands_1e_10_rad_apart_as_parallel() {
+        let fault = UnitVec3::from_cross([0.0, 0.0, 1.0], tilted_from_z(1e-10)).unwrap_err();
+        let DirectionFault::Parallel { sine } = fault else {
+            panic!("expected Parallel, got {fault:?}");
+        };
+        assert!((sine - 1e-10).abs() <= 1e-20, "sine {sine:e}");
+
+        let message = fault.to_string();
+        assert!(message.contains(&format!("{sine:e}")), "{message}");
+        assert!(
+            message.contains(&format!(
+                "{:e}",
+                reify_core::vecmath::PARALLEL_SINE_TOLERANCE
+            )),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn from_cross_of_a_non_finite_operand_is_non_finite() {
+        let good = [1.0, 0.0, 0.0];
+        for bad in [
+            [f64::NAN, 0.0, 0.0],
+            [0.0, f64::INFINITY, 0.0],
+            [0.0, 0.0, f64::NEG_INFINITY],
+        ] {
+            assert_eq!(
+                UnitVec3::from_cross(bad, good),
+                Err(DirectionFault::NonFinite),
+                "{bad:?} first"
+            );
+            assert_eq!(
+                UnitVec3::from_cross(good, bad),
+                Err(DirectionFault::NonFinite),
+                "{bad:?} second"
+            );
+        }
+    }
+
+    #[test]
+    fn from_cross_is_a_fixed_point_of_from_vector() {
+        let pairs = [
+            ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            ([1e-6, 0.0, 0.0], [0.0, 1e-6, 0.0]),
+            ([0.0, 0.0, 1.0], tilted_from_z(1e-6)),
+            ([1.0, 2.0, 3.0], [-4.0, 0.5, 2.0]),
+            ([1e200, 1e200, 0.0], [-1e200, 1e200, 0.0]),
+        ];
+        let sampled = seeded_sample(2000);
+        let sampled_pairs = sampled.chunks_exact(2).map(|p| (p[0], p[1]));
+        for (a, b) in pairs.into_iter().chain(sampled_pairs) {
+            let Ok(u) = UnitVec3::from_cross(a, b) else {
+                continue;
+            };
+            assert_eq!(bits(unit(u.components())), bits(u), "{a:?} x {b:?}");
+        }
     }
 }

@@ -10,7 +10,7 @@
 //! whose per-point value is the pointwise max/min of the two input fields.
 //!
 //! Model: `compose_example_smoke.rs` — same
-//! `parse_and_compile_with_stdlib` → `Engine::eval` + `Engine::check` →
+//! `bootstrap_parse_and_compile_with_stdlib` → `Engine::eval` + `Engine::check` →
 //! `Satisfaction::Satisfied` pattern.
 //!
 //! The test is RED before step-10's `pointwise_max`/`pointwise_min` `.ri` fns land:
@@ -21,7 +21,7 @@ use reify_compiler::CompiledModule;
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::Severity;
 use reify_ir::Satisfaction;
-use reify_test_support::{errors_only, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, bootstrap_parse_and_compile_with_stdlib};
 
 /// Absolute path to the fixture.
 fn fixture_path() -> std::path::PathBuf {
@@ -35,7 +35,7 @@ fn compile_pointwise_fixture() -> CompiledModule {
     let source = std::fs::read_to_string(fixture_path())
         .expect("examples/fields/pointwise_field_combinators.ri should exist");
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     assert!(
         errors_only(&compiled).is_empty(),

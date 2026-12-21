@@ -3,14 +3,14 @@
 //! Tests for compiling `field def` declarations into CompiledField entries.
 
 use reify_core::{DiagnosticCode, FIELD_ENTITY_PREFIX, Severity, SourceSpan, Type, ValueCellId};
-use reify_test_support::{compile_source, compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source, bootstrap_compile_source_with_stdlib, errors_only};
 
 // ── Step 13: compile analytical field ──────────────────────────────────
 
 #[test]
 fn compile_field_analytical() {
     let module =
-        compile_source("field def temp : Point3 -> Length { source = analytical { |p| 1.0m } }");
+        bootstrap_compile_source("field def temp : Point3 -> Length { source = analytical { |p| 1.0m } }");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -47,7 +47,7 @@ fn compile_field_analytical() {
 #[test]
 fn compile_field_resolves_parameterised_domain_and_codomain() {
     let scalar_codomain =
-        compile_source("field def pf : Point3<Length> -> Real { source = analytical { |p| 1.0 } }");
+        bootstrap_compile_source("field def pf : Point3<Length> -> Real { source = analytical { |p| 1.0 } }");
     let field = &scalar_codomain.fields[0];
     assert_eq!(field.domain_type, Type::point3(Type::length()));
     assert_eq!(field.codomain_type, Type::dimensionless_scalar());
@@ -57,7 +57,7 @@ fn compile_field_resolves_parameterised_domain_and_codomain() {
         scalar_codomain.diagnostics
     );
 
-    let vector_codomain = compile_source(
+    let vector_codomain = bootstrap_compile_source(
         "field def pv : Point3<Length> -> Vector3<Length> { source = analytical { |p| vec3(1m, 2m, 3m) } }",
     );
     let field = &vector_codomain.fields[0];
@@ -73,7 +73,7 @@ fn compile_field_resolves_parameterised_domain_and_codomain() {
 #[test]
 fn compile_field_poisons_an_unresolved_applied_type_with_one_error() {
     let bad_arg_src = "field def pb : Point3<Bogus> -> Real { source = analytical { |p| 1.0 } }";
-    let bad_arg = compile_source(bad_arg_src);
+    let bad_arg = bootstrap_compile_source(bad_arg_src);
     assert_eq!(bad_arg.fields[0].domain_type, Type::Error);
     let [root_cause] = bad_arg.diagnostics.as_slice() else {
         panic!(
@@ -89,7 +89,7 @@ fn compile_field_poisons_an_unresolved_applied_type_with_one_error() {
     );
 
     let bad_name =
-        compile_source("field def pc : Real -> Bogus<Length> { source = analytical { |p| 1.0 } }");
+        bootstrap_compile_source("field def pc : Real -> Bogus<Length> { source = analytical { |p| 1.0 } }");
     assert_eq!(bad_name.fields[0].codomain_type, Type::Error);
     let [unresolved] = bad_name.diagnostics.as_slice() else {
         panic!(
@@ -115,9 +115,9 @@ fn compile_field_sampled_with_well_formed_config_compiles_clean() {
     // pinned by separate tests in `crates/reify-eval/tests/field_eval_tests.rs`.
     //
     // `bbox`/`point3` are stdlib builtins, so this test uses
-    // `compile_source_with_stdlib` to make those names resolve. (Steps 9/10
+    // `bootstrap_compile_source_with_stdlib` to make those names resolve. (Steps 9/10
     // wire the eval-time parsing that consumes the BoundingBox/Point shapes.)
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"field def f : Real -> Real { source = sampled { grid = "RegularGrid1" bounds = bbox(point3(0.0m, 0.0m, 0.0m), point3(2.0m, 0.0m, 0.0m)) spacing = 1.0m interpolation = "Linear" data = [0.0, 1.0, 2.0] } }"#,
     );
 
@@ -178,7 +178,7 @@ fn compile_field_sampled_rejects_missing_data_key() {
     // five required keys is absent, exactly one error per missing key is
     // emitted. This source provides every required key except `data`, so we
     // expect exactly one error whose message mentions `data`.
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"field def f : Real -> Real { source = sampled { grid = "RegularGrid1" bounds = bbox(point3(0.0m, 0.0m, 0.0m), point3(2.0m, 0.0m, 0.0m)) spacing = 1.0m interpolation = "Linear" } }"#,
     );
 
@@ -222,7 +222,7 @@ fn compile_field_sampled_rejects_missing_bounds_key() {
     // Pins step-8b's expansion of REQUIRED_KEYS to include `bounds`. Source
     // omits `bounds` but provides every other required key, so we expect
     // exactly one error whose message mentions `bounds`.
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"field def f : Real -> Real { source = sampled { grid = "RegularGrid1" spacing = 1.0m interpolation = "Linear" data = [0.0, 1.0, 2.0] } }"#,
     );
 
@@ -258,7 +258,7 @@ fn compile_field_sampled_rejects_missing_spacing_key() {
     // Pins step-8b's expansion of REQUIRED_KEYS to include `spacing`. Source
     // omits `spacing` but provides every other required key, so we expect
     // exactly one error whose message mentions `spacing`.
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"field def f : Real -> Real { source = sampled { grid = "RegularGrid1" bounds = bbox(point3(0.0m, 0.0m, 0.0m), point3(2.0m, 0.0m, 0.0m)) interpolation = "Linear" data = [0.0, 1.0, 2.0] } }"#,
     );
 
@@ -296,7 +296,7 @@ fn compile_field_sampled_rejects_unknown_key() {
     // mentioning both `unknown` and the offending key name. The five required
     // keys are still present in the source so the missing-key check doesn't
     // fire and confuse the diagnostic count.
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"field def f : Real -> Real { source = sampled { grid = "RegularGrid1" bounds = bbox(point3(0.0m, 0.0m, 0.0m), point3(2.0m, 0.0m, 0.0m)) spacing = 1.0m interpolation = "Linear" data = [0.0, 1.0, 2.0] resolution = 100 } }"#,
     );
 
@@ -333,7 +333,7 @@ fn compile_field_sampled_unknown_key_with_broken_value_does_not_cascade() {
     // compiles the dropped value would surface an extra "unresolved name"
     // error from `nonexistent_func()`, breaking this test.  The five
     // required keys are present so missing-key errors do not fire.
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"field def f : Real -> Real { source = sampled { grid = "RegularGrid1" bounds = bbox(point3(0.0m, 0.0m, 0.0m), point3(2.0m, 0.0m, 0.0m)) spacing = 1.0m interpolation = "Linear" data = [0.0, 1.0, 2.0] bogus_key = nonexistent_func() } }"#,
     );
 
@@ -359,7 +359,7 @@ fn compile_field_sampled_duplicate_key_with_broken_value_does_not_cascade() {
     // Sister test to the unknown-key no-cascade pin: a duplicate key whose
     // value is a deliberately broken expression should not surface the
     // unresolved-name error (functions.rs:343-344 drops without compiling).
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"field def f : Real -> Real { source = sampled { grid = "RegularGrid1" grid = nonexistent_func() bounds = bbox(point3(0.0m, 0.0m, 0.0m), point3(2.0m, 0.0m, 0.0m)) spacing = 1.0m interpolation = "Linear" data = [0.0, 1.0, 2.0] } }"#,
     );
 
@@ -385,7 +385,7 @@ fn compile_field_sampled_rejects_duplicate_grid_key() {
     // Pins the v0.2 behavior: duplicate keys (e.g. two `grid = ...` lines)
     // produce a duplicate-key error referencing the offending key. The four
     // other required keys are present so missing-key errors do not fire.
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"field def f : Real -> Real { source = sampled { grid = "RegularGrid1" grid = "RegularGrid1" bounds = bbox(point3(0.0m, 0.0m, 0.0m), point3(2.0m, 0.0m, 0.0m)) spacing = 1.0m interpolation = "Linear" data = [0.0, 1.0, 2.0] } }"#,
     );
 
@@ -421,7 +421,7 @@ fn compile_field_compose_type_check_valid() {
     // Field<Point3, Length> composed with Field<Length, Length> is valid:
     // codomain of first (Length) matches domain of second (Length).
     // Result should be Field<Point3, Length>.
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 field def f1 : Point3 -> Length { source = analytical { |p| 1.0m } }
 field def f2 : Length -> Length { source = analytical { |x| 1.0m } }
@@ -461,7 +461,7 @@ fn compile_field_compose_type_mismatch() {
     // Field<Point3, Vector3> composed with Field<Scalar, Scalar> is INVALID:
     // codomain of first (Vector3) != domain of second (Scalar).
     // Should produce a type error diagnostic.
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 field def f1 : Point3 -> Vector3 { source = analytical { |p| p } }
 field def f2 : Length -> Length { source = analytical { |x| x } }
@@ -492,7 +492,7 @@ fn compose_type_check_nested_in_match() {
     // Field composition mismatch nested inside a match arm body.
     // The current walk_field_composition misses Match variants;
     // after rewriting to use CompiledExpr::walk, it will be caught.
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 enum Mode { A, B }
 
@@ -520,7 +520,7 @@ field def bad_nested : Point3 -> Length {
 
 #[test]
 fn compile_duplicate_field_names() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 field def temp : Point3 -> Length { source = analytical { |p| p } }
 field def temp : Length -> Length { source = analytical { |x| x } }
@@ -552,7 +552,7 @@ fn compile_field_analytical_codomain_dimension_mismatch_emits_diagnostic() {
     // Body returns Real (param x has default Real type), codomain declared as Length (Scalar[m]).
     // implicitly_converts_to(Real, Scalar[LENGTH]) is false → FieldCodomainMismatch.
     let module =
-        compile_source("field def temp : Real -> Length { source = analytical { |x| x } }");
+        bootstrap_compile_source("field def temp : Real -> Length { source = analytical { |x| x } }");
 
     let has_mismatch = module.diagnostics.iter().any(|d| {
         d.severity == reify_core::Severity::Error
@@ -601,7 +601,7 @@ fn compile_field_analytical_codomain_dimension_mismatch_emits_diagnostic() {
 fn compile_field_analytical_matching_codomain_does_not_emit_mismatch() {
     // Body returns Real (2.5 * x + 1.0), codomain declared as Real — types match.
     // No FieldCodomainMismatch diagnostic should be emitted.
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "field def linear : Real -> Real { source = analytical { |x| 2.5 * x + 1.0 } }",
     );
 
@@ -632,7 +632,7 @@ fn compile_field_analytical_int_body_widens_to_real_codomain() {
     // the *only* thing that keeps this source valid. Removing that arm would
     // cause field_codomain_compatible to return false and emit
     // DiagnosticCode::FieldCodomainMismatch, making this test fail.
-    let module = compile_source("field def f : Real -> Real { source = analytical { |x| 1 } }");
+    let module = bootstrap_compile_source("field def f : Real -> Real { source = analytical { |x| 1 } }");
 
     let has_mismatch = module
         .diagnostics
@@ -667,7 +667,7 @@ fn compile_field_analytical_int_body_widens_to_real_codomain() {
 
 #[test]
 fn compile_field_composed_lambda_captures_referenced_fields() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 field def f1 : Real -> Real { source = analytical { |p| p } }
 field def f2 : Real -> Real { source = analytical { |x| x } }
@@ -734,7 +734,7 @@ field def f3 : Real -> Real { source = composed { |p| f2(f1(p)) } }
 
 #[test]
 fn compile_field_imported_well_formed_no_error() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"field def f : Point3 -> Length { source = imported { path = "x.vdb" format = OpenVDB grid = "density" } }"#,
     );
 
@@ -783,7 +783,7 @@ fn compile_field_imported_well_formed_no_error() {
 
 #[test]
 fn compile_field_imported_missing_path_emits_error() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"field def f : Point3 -> Length { source = imported { format = OpenVDB grid = "density" } }"#,
     );
     let errors = errors_only(&module);
@@ -800,7 +800,7 @@ fn compile_field_imported_missing_path_emits_error() {
 
 #[test]
 fn compile_field_imported_missing_format_emits_error() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"field def f : Point3 -> Length { source = imported { path = "x.vdb" grid = "density" } }"#,
     );
     let errors = errors_only(&module);
@@ -817,7 +817,7 @@ fn compile_field_imported_missing_format_emits_error() {
 
 #[test]
 fn compile_field_imported_missing_grid_emits_error() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"field def f : Point3 -> Length { source = imported { path = "x.vdb" format = OpenVDB } }"#,
     );
     let errors = errors_only(&module);
@@ -834,7 +834,7 @@ fn compile_field_imported_missing_grid_emits_error() {
 
 #[test]
 fn compile_field_imported_unsupported_format_emits_error() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"field def f : Point3 -> Length { source = imported { path = "x.hdf5" format = HDF5 grid = "density" } }"#,
     );
     let errors = errors_only(&module);

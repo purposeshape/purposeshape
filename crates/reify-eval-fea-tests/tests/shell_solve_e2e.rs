@@ -54,7 +54,7 @@ fn shell_engine() -> reify_eval::Engine {
 /// feeding the `solver::elastic_static` FEA node.
 #[test]
 fn shell_fixture_wires_extract_node_into_elastic_static() {
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(shell_source());
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(shell_source());
     let mut engine = shell_engine();
     let eval_result = engine.eval(&compiled);
 
@@ -169,7 +169,7 @@ fn struct_field(val: &Value, key: &str) -> Option<Value> {
 /// top-channel von Mises.
 #[test]
 fn shell_fixture_surfaces_shell_channels_with_in_band_von_mises() {
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(shell_source());
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(shell_source());
     let mut engine = shell_engine();
     let eval_result = engine.eval(&compiled);
 

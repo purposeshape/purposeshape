@@ -14,7 +14,7 @@ use reify_eval::graph::EvaluationGraph;
 use reify_eval::{DefEnv, Engine, SolverPosture};
 use reify_ir::MemberKey;
 use reify_test_support::mocks::MockConstraintChecker;
-use reify_test_support::{compile_source, parse_and_compile_with_stdlib};
+use reify_test_support::{bootstrap_compile_source, bootstrap_parse_and_compile_with_stdlib};
 
 // ── Sources ───────────────────────────────────────────────────────────────────
 
@@ -144,9 +144,9 @@ structure def Manifold {
 ///   - "invalid port reference" Error diagnostic IS present
 #[test]
 fn keyed_connect_desugars_to_key_addressed_port() {
-    // compile_source: does NOT panic on Error diagnostics (the RED-phase
+    // bootstrap_compile_source: does NOT panic on Error diagnostics (the RED-phase
     // "invalid port reference" Error must not abort the test).
-    let module = compile_source(KEYED_CONNECT_SRC);
+    let module = bootstrap_compile_source(KEYED_CONNECT_SRC);
 
     // Find the Manifold template.
     let manifold = module
@@ -195,9 +195,9 @@ fn keyed_connect_desugars_to_key_addressed_port() {
 /// stable. This test demonstrates the headline of the PRD's G2 gate.
 #[test]
 fn keyed_member_identity_stable_across_sibling_add() {
-    // compile_source: does NOT panic on Error (keyed connect is RED Error).
-    let m1 = compile_source(M1_SRC);
-    let m2 = compile_source(M2_SRC);
+    // bootstrap_compile_source: does NOT panic on Error (keyed connect is RED Error).
+    let m1 = bootstrap_compile_source(M1_SRC);
+    let m2 = bootstrap_compile_source(M2_SRC);
 
     // Build evaluation graphs from the compiled templates.
     let g1 = EvaluationGraph::from_env(DefEnv::of_module(&m1, &[]));
@@ -274,10 +274,10 @@ fn keyed_member_identity_stable_across_sibling_add() {
 /// from_env. RED today: keyed_subs stays empty (population not yet
 /// implemented).
 ///
-/// Uses `parse_and_compile_with_stdlib` (clean source, no connect, no missing key).
+/// Uses `bootstrap_parse_and_compile_with_stdlib` (clean source, no connect, no missing key).
 #[test]
 fn from_templates_registers_keyed_sub_with_member_keys() {
-    let module = parse_and_compile_with_stdlib(KEYED_CLEAN_SRC);
+    let module = bootstrap_parse_and_compile_with_stdlib(KEYED_CLEAN_SRC);
     let graph = EvaluationGraph::from_env(DefEnv::of_module(&module, &[]));
 
     // There must be exactly one keyed_subs entry for the Manifold.vents sub.
@@ -321,10 +321,10 @@ fn from_templates_registers_keyed_sub_with_member_keys() {
 /// `is_some()` and enable the full Rule 3b end-to-end test when the backfill is
 /// wired.
 ///
-/// Uses `compile_source` (non-panicking) — the source may emit diagnostics.
+/// Uses `bootstrap_compile_source` (non-panicking) — the source may emit diagnostics.
 #[test]
 fn from_templates_keyed_sub_count_cell_is_none_backfill_not_yet_wired() {
-    let module = compile_source(KEYED_COUNT_CONSTRAINT_SRC);
+    let module = bootstrap_compile_source(KEYED_COUNT_CONSTRAINT_SRC);
     let graph = EvaluationGraph::from_env(DefEnv::of_module(&module, &[]));
 
     let info = graph
@@ -348,7 +348,7 @@ fn from_templates_keyed_sub_count_cell_is_none_backfill_not_yet_wired() {
 /// unknown structure on the warm path.
 #[test]
 fn eval_cached_resolves_a_keyed_sub_by_its_element_structure() {
-    let module = parse_and_compile_with_stdlib(KEYED_CLEAN_SRC);
+    let module = bootstrap_parse_and_compile_with_stdlib(KEYED_CLEAN_SRC);
     let mut engine = Engine::new(
         SolverPosture::SolverFree,
         Box::new(MockConstraintChecker::new()),

@@ -26,7 +26,7 @@ use reify_core::identity::{RealizationNodeId, ValueCellId};
 use reify_eval::Engine;
 use reify_eval::cache::{CachedResult, NodeId};
 use reify_ir::Value;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 fn assert_no_compile_errors(compiled: &reify_compiler::CompiledModule) {
     let errors: Vec<_> = compiled
@@ -66,7 +66,7 @@ const SRC_SCALAR_LET: &str = r#"structure def Widget {
 /// GeometryHandle once its backing realization is gone.
 #[test]
 fn scalar_conversion_does_not_leave_a_stale_geometry_handle() {
-    let compiled_geo = compile_source_with_stdlib(SRC_GEOMETRY_LET);
+    let compiled_geo = bootstrap_compile_source_with_stdlib(SRC_GEOMETRY_LET);
     assert_no_compile_errors(&compiled_geo);
 
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
@@ -95,7 +95,7 @@ fn scalar_conversion_does_not_leave_a_stale_geometry_handle() {
     // Edit: `loc_box` becomes a plain scalar let. Its backing RealizationDecl
     // disappears; the value cell survives under the same name (now
     // Type::Real, default_expr = 1.0).
-    let compiled_scalar = compile_source_with_stdlib(SRC_SCALAR_LET);
+    let compiled_scalar = bootstrap_compile_source_with_stdlib(SRC_SCALAR_LET);
     assert_no_compile_errors(&compiled_scalar);
     let edited = engine
         .edit_source(&compiled_scalar)
@@ -163,7 +163,7 @@ fn removed_realization_donates_invalidation_to_surviving_let_backed_geometry_cel
     let b = box(width, width, width)
 }"#;
 
-    let compiled_a = compile_source_with_stdlib(SRC_A);
+    let compiled_a = bootstrap_compile_source_with_stdlib(SRC_A);
     assert_no_compile_errors(&compiled_a);
 
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
@@ -193,7 +193,7 @@ fn removed_realization_donates_invalidation_to_surviving_let_backed_geometry_cel
 
     // Edit: drop `a`. Widget#1 disappears (b reindexes to Widget#0);
     // Widget.b survives byte-identical.
-    let compiled_b = compile_source_with_stdlib(SRC_B);
+    let compiled_b = bootstrap_compile_source_with_stdlib(SRC_B);
     assert_no_compile_errors(&compiled_b);
     let edited = engine
         .edit_source(&compiled_b)

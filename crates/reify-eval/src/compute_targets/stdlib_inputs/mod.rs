@@ -23,6 +23,7 @@ mod elastic_material;
 mod elastic_options;
 mod fdm;
 mod honored_set;
+mod load_case;
 mod loads;
 mod point_target;
 mod supports;
@@ -41,6 +42,7 @@ pub(crate) use elastic_options::{
 };
 pub(crate) use fdm::{AsPrintedOptions, FdmProcess};
 pub(crate) use honored_set::check_honored_set;
+pub(crate) use load_case::{LoadCaseParts, NamedLoadCase, decode_load_cases};
 pub(crate) use loads::{
     DecodedLoads, GravitySpec, LoadPath, LoadSpec, PointLoadSpec, PressureDirection,
     PressureLoadSpec, decode_loads,

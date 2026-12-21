@@ -9,7 +9,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::ValueCellId;
 use reify_eval::{BuildResult, Engine, SolverPosture};
 use reify_ir::Value;
-use reify_test_support::parse_and_compile_with_stdlib;
+use reify_test_support::bootstrap_parse_and_compile_with_stdlib;
 
 const BOX_VOLUME_M3: f64 = 0.040 * 0.030 * 0.010;
 const OFFCUT_REL_TOL: f64 = 1e-10;
@@ -20,7 +20,7 @@ fn realize_fixture() -> BuildResult {
         .join("tests/prd-gate/fixtures/mwaste_stocked_extents.ri");
     let source = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     let mut engine = Engine::new(
         SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),

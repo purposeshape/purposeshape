@@ -29,8 +29,8 @@
 use reify_ir::Value;
 
 use crate::laws::Law;
-use crate::pair::{Held, LeftOut, Pair};
-use crate::program::{Program, mm};
+use crate::pair::{Added, Held, LeftOut, Pair};
+use crate::program::{Program, mm, path};
 use crate::reached::Reach;
 use crate::said::values_said;
 
@@ -159,7 +159,11 @@ fn named_once_passed_twice(thickness: &str) -> Pair {
 /// The model of the ruling on Q-I3. `Motor` decides its own `shaft_d` from
 /// 4 mm to 5 mm, and is given a flange made from it, whose `d >= 5mm` only
 /// checks, being the writer's. Named, the flange is made in the rig. Either
-/// way the motor takes the first candidate within its own bounds.
+/// way the motor decides `shaft_d` within its own bounds alone. Where two
+/// listed values fit them, the reference decides none (a real unknown that
+/// differs across the values that fit), so the cell `f` the named form adds
+/// reads a failure and fails, and the rig's summary counts it there (a
+/// summary counts a cell the rewrite adds where it failed).
 fn the_argument_reads_the_receivers_unknown() -> Vec<Pair> {
     let program = |rig: &str| {
         Program::new(
@@ -205,7 +209,10 @@ fn the_argument_reads_the_receivers_unknown() -> Vec<Pair> {
                     "Rig.f/made[0]/constraint[0]",
                 ),
             ],
-            left_out: LeftOut::class(),
+            left_out: LeftOut {
+                class: true,
+                added: vec![Added::Cell(path("Rig.f"))],
+            },
         })
         .collect()
 }

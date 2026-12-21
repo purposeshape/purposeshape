@@ -5,7 +5,7 @@
 
 use reify_compiler::geometry_traits_inference::{GeomDim, try_infer_traits_for_function_call};
 use reify_compiler::{CompiledGeometryOp, GEOMETRY_FUNCTION_NAMES, ModifyKind};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 /// zone_slab must appear in GEOMETRY_FUNCTION_NAMES (which backs is_geometry_function).
 #[test]
@@ -27,7 +27,7 @@ structure S {
     let s = zone_slab(f, 2mm)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     assert!(
         errors_only(&module).is_empty(),
         "unexpected compile errors: {:?}",

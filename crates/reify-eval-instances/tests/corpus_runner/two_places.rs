@@ -16,8 +16,9 @@
 //! two-places test offered to every crate that writes kinds
 //! (`reify_eval_kind_checks::same_evaluation`).
 //!
-//! An entry is loaded as evaluate_step loads it, on the test solver with
-//! its `[candidates]`; a solve asks its candidates by content, not by
+//! An entry is loaded as evaluate_step loads it, on the solve crate's kinds
+//! (solving.rs) with its `[candidates]` for the reference (leaf ε₂,
+//! #11840); a solve asks its candidates by its unknown's step, not by
 //! path, so the second place needs none of its own. An entry is eligible
 //! when it has a path under a declared root, no compile-error row and no
 //! `[settings]`, and each held root is a definition of the entry module
@@ -77,7 +78,7 @@ use crate::declared_roots::{declared_roots, named_roots};
 use crate::evaluate_step::{demanded, path_rows};
 use crate::expectation::Form;
 use crate::ready::{ReadyEntry, ready_entries};
-use crate::solving::{SOLVE_KIND, entry_candidates, load, solving_host_and_kinds};
+use crate::solving::{SOLVE_KIND, entry_candidates, host_and_kinds, load};
 
 /// The sub of each holder that is the second place of its root.
 const SECOND_PLACE: &str = "r";
@@ -169,7 +170,7 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
         Err(refused) => return Some((Checked::default(), vec![refused])),
     };
 
-    let (mut host, kinds) = solving_host_and_kinds();
+    let (mut host, kinds) = host_and_kinds();
     let loaded_roots: Vec<DefinitionName> = declared
         .into_iter()
         .chain(held.iter().map(|held| held.holder.clone()))

@@ -42,8 +42,6 @@ use crate::core_seam::Read;
 use crate::measured::Measured;
 use crate::member_kinds::MemberKinds;
 use crate::step_map;
-#[cfg(any(test, feature = "test-solver"))]
-use crate::test_solver::TestCandidates;
 use crate::verdict::Verdict;
 use core_calls::OnCore;
 
@@ -150,17 +148,6 @@ impl Host {
         }
     }
 
-    /// A host in the debug mode `debugging` sets, whose core also evaluates
-    /// the test solver of decision D8, which a table of member kinds filled
-    /// `with_test_solver` names.
-    // G-allow: the corpus runner loads its entries on it (decision D8), each in the debug mode
-    #[cfg(any(test, feature = "test-solver"))]
-    pub fn debugging_with_test_solver() -> Self {
-        Self {
-            on_core: OnCore::debugging_with_test_solver(),
-        }
-    }
-
     /// The program of `definitions`, its members evaluated by
     /// `member_kinds`, with an instance at each of `roots` it defines,
     /// under the limits of `settings`.
@@ -202,28 +189,6 @@ impl Host {
             roots,
             settings,
             inputs.inputs.clone(),
-        )
-    }
-
-    /// The program `load` loads, with `candidates` for the test solver
-    /// to try.
-    // G-allow: the corpus runner loads its entries with their candidates (decision D8)
-    #[cfg(any(test, feature = "test-solver"))]
-    pub fn load_solving(
-        &mut self,
-        definitions: &DefinitionList,
-        member_kinds: &MemberKinds,
-        roots: &[DefinitionName],
-        settings: &Settings,
-        candidates: &TestCandidates,
-    ) -> Loaded {
-        let (key, input) = candidates.input();
-        self.load_with_inputs(
-            definitions,
-            member_kinds,
-            roots,
-            settings,
-            &SnapshotInputs::new().with(key, input),
         )
     }
 
@@ -559,7 +524,7 @@ mod tests {
     }
 
     /// A kind at `solves` that declares a child bound to the probe's
-    /// snapshot input, as the test solver declares its candidates' node,
+    /// snapshot input, as a solve may declare a node of what it is given,
     /// and answers the child's value.
     struct InputSolveKind;
 

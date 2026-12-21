@@ -10,6 +10,8 @@
 //! BUILT datum values, so a projected axis's direction sense is never
 //! hard-coded.
 
+// bootstrap-rung:allow — compiler/eval internals: asserts the CompiledGeometryOp lowering, the build-time probe decode and OCCT Engine::build output, none of which check_faithful produces (it stops after compiling); the faithful user-facing gate is reify-cli's cli_datum_anchored_zones.rs
+
 use std::collections::HashMap;
 
 use reify_compiler::{CompiledGeometryOp, CurveKind};
@@ -17,7 +19,7 @@ use reify_core::Diagnostic;
 use reify_ir::{ExportFormat, GeometryOp, Value, ValueMap};
 use reify_test_support::mesh_fixtures::assert_rel;
 use reify_test_support::{
-    collect_errors, compile_source_with_stdlib, parse_and_compile_with_stdlib,
+    collect_errors, bootstrap_compile_source_with_stdlib, bootstrap_parse_and_compile_with_stdlib,
 };
 
 const PI: f64 = std::f64::consts::PI;
@@ -63,7 +65,7 @@ fn probe(op: &CompiledGeometryOp) -> (Result<GeometryOp, String>, Vec<Diagnostic
 }
 
 fn probe_line_segment(call: &str) -> (Result<GeometryOp, String>, Vec<Diagnostic>) {
-    let compiled = parse_and_compile_with_stdlib(&structure_with(&format!("    let w = {call}")));
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&structure_with(&format!("    let w = {call}")));
     probe(&the_curve_op(&compiled))
 }
 
@@ -83,7 +85,7 @@ fn assert_point_near(actual: [f64; 3], expected: [f64; 3], tol: f64, what: &str)
 
 #[test]
 fn axis_form_lowers_to_one_line_segment_curve_named_axis_start_end() {
-    let compiled = parse_and_compile_with_stdlib(&structure_with(
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&structure_with(
         "    let w = line_segment(axis_through(point3(1mm, 2mm, 3mm), point3(1mm, 2mm, 13mm)), 5mm, 25mm)",
     ));
     match the_curve_op(&compiled) {
@@ -141,7 +143,7 @@ fn axis_form_rejects_a_zero_length_segment() {
 
 #[test]
 fn line_segment_with_two_arguments_names_both_forms() {
-    let compiled = compile_source_with_stdlib(&structure_with(
+    let compiled = bootstrap_compile_source_with_stdlib(&structure_with(
         "    let w = line_segment(axis_z(point3(0mm, 0mm, 0mm)), 1mm)",
     ));
     let errors = collect_errors(&compiled.diagnostics);
@@ -170,7 +172,7 @@ fn occt_engine() -> reify_eval::Engine {
 
 /// Every value cell of `S`, built through OCCT with zero Error diagnostics.
 fn build_cells(body: &str) -> HashMap<String, Value> {
-    let compiled = parse_and_compile_with_stdlib(&structure_with(body));
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&structure_with(body));
     let result = occt_engine().build(&compiled, ExportFormat::Step);
     let errors = collect_errors(&result.diagnostics);
     assert!(errors.is_empty(), "unexpected build errors: {errors:#?}");

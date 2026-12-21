@@ -25,7 +25,7 @@ use reify_stdlib::loop_closure_solver::{
 };
 use reify_stdlib::loop_closure_value::JointValue;
 use reify_test_support::{
-    CapturingSubscriberBuilder, collect_errors, make_simple_engine, parse_and_compile_with_stdlib,
+    CapturingSubscriberBuilder, collect_errors, make_simple_engine, bootstrap_parse_and_compile_with_stdlib,
 };
 
 /// Source for the KCC-γ step-13 planar-in-loop e2e fixture: a structure with a
@@ -72,7 +72,7 @@ fn get_value<'a>(values: &'a ValueMap, name: &str) -> &'a Value {
 #[test]
 fn loop_closure_machinery_solves_single_prismatic_loop_e2e() {
     // Compile + eval the joint Maps.
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
     let eval_errors = collect_errors(&result.diagnostics);
@@ -151,7 +151,7 @@ fn loop_closure_machinery_solves_single_prismatic_loop_e2e() {
 #[test]
 fn loop_closure_machinery_solves_planar_in_loop_e2e() {
     // Compile + eval the joint Maps.
-    let compiled = parse_and_compile_with_stdlib(PLANAR_LOOP_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(PLANAR_LOOP_SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
     let eval_errors = collect_errors(&result.diagnostics);
@@ -318,7 +318,7 @@ fn assert_refused_arg_is_named(
     use reify_ir::UndefCause;
     use reify_ir::arg_acceptance::{Acceptance, accept_arg};
 
-    let module = parse_and_compile_with_stdlib(source);
+    let module = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     engine.set_capture_undef_causes(true);
     let result = engine.eval(&module);
@@ -436,7 +436,7 @@ structure def PrismaticLoopIdyn {
     let forces = inverse_dynamics(m, traj)
 }
 "#;
-    let module = parse_and_compile_with_stdlib(source);
+    let module = bootstrap_parse_and_compile_with_stdlib(source);
     let result = make_simple_engine().eval(&module);
     assert!(
         !get_value_from(&result.values, "PrismaticLoopIdyn", "forces").is_undef(),

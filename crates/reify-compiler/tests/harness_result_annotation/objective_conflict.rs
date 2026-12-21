@@ -45,7 +45,7 @@
 //! into "any objective the checker cannot follow".
 
 use reify_core::{DiagnosticCode, ModulePath, Severity};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -540,7 +540,7 @@ pub structure def Widget {
     minimize k
 }
 "#;
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     assert_template_has_objective(&compiled, "Widget");
     assert_no_inert(
         &compiled,
@@ -571,7 +571,7 @@ structure Root {
     sub w : Widget {}
 }
 "#;
-    assert_one_inert_error(&compile_source_with_stdlib(src), "Widget", &["k"], &["k"]);
+    assert_one_inert_error(&bootstrap_compile_source_with_stdlib(src), "Widget", &["k"], &["k"]);
 }
 
 /// A `pub` imported generic, monomorphised into this module, stays clean.
@@ -654,7 +654,7 @@ structure DicMinNoAutos {
 "#;
 
     assert_one_inert_error(
-        &compile_source_with_stdlib(src),
+        &bootstrap_compile_source_with_stdlib(src),
         "DicMinNoAutos",
         &["k"],
         &["k"],
@@ -681,7 +681,7 @@ structure DicMinUnread {
 "#;
 
     assert_one_inert_error(
-        &compile_source_with_stdlib(src),
+        &bootstrap_compile_source_with_stdlib(src),
         "DicMinUnread",
         &["k"],
         &["k"],
@@ -707,7 +707,7 @@ structure DicMinUnconstrained {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     assert_template_has_objective(&compiled, "DicMinUnconstrained");
     assert_no_inert(&compiled, "the objective reads the auto `a` directly");
 }
@@ -726,7 +726,7 @@ fn objective_through_a_let_that_reads_an_auto_is_not_inert() {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     assert_template_has_objective(&compiled, "Indirect");
     assert_no_inert(&compiled, "the objective reaches auto `a` through the let `v`");
 }
@@ -752,7 +752,7 @@ structure RivetedPanel {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     assert_template_has_objective(&compiled, "RivetedPanel");
     assert_no_inert(
         &compiled,
@@ -778,7 +778,7 @@ purpose lightweight(subject : Structure) {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     assert_purpose_has_objective(&compiled, "lightweight");
     assert_no_inert(&compiled, "a purpose objective is not a template objective");
 }
@@ -797,7 +797,7 @@ purpose tiny(subject : Structure) {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     assert_purpose_has_objective(&compiled, "tiny");
     assert_no_inert(&compiled, "a literal objective references no cell");
 }
@@ -823,7 +823,7 @@ structure Parent {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     assert_template_has_objective(&compiled, "Child");
 
     // Anti-vacuity: the override must really have landed in the PARENT as a
@@ -867,7 +867,7 @@ structure A {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
 
     assert_no_inert(&compiled, "a sub-body objective is dropped, not inert");
     assert_eq!(
@@ -975,7 +975,7 @@ structure UnguardedAutoLet {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     assert_template_has_objective(&compiled, "UnguardedAutoLet");
     assert_no_inert(
         &compiled,
@@ -1002,7 +1002,7 @@ structure GuardedAutoParam {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     assert_template_has_objective(&compiled, "GuardedAutoParam");
     assert_no_inert(
         &compiled,
@@ -1037,7 +1037,7 @@ structure GuardedAutoParamShape {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     let template = compiled
         .templates
         .iter()
@@ -1092,7 +1092,7 @@ structure GuardedAutoLet {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     assert_template_has_objective(&compiled, "GuardedAutoLet");
     assert_no_inert(
         &compiled,
@@ -1119,7 +1119,7 @@ structure GuardedElseAutoLet {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     assert_template_has_objective(&compiled, "GuardedElseAutoLet");
     assert_no_inert(
         &compiled,
@@ -1146,7 +1146,7 @@ structure GuardedAutoFreeLet {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     assert_template_has_objective(&compiled, "GuardedAutoFreeLet");
     assert_no_inert(
         &compiled,
@@ -1176,7 +1176,7 @@ structure GuardedButInert {
 "#;
 
     assert_one_inert_error(
-        &compile_source_with_stdlib(src),
+        &bootstrap_compile_source_with_stdlib(src),
         "GuardedButInert",
         &["k"],
         &["k"],
@@ -1229,7 +1229,7 @@ structure P {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     assert_template_has_objective(&compiled, "P");
     assert_no_inert(
         &compiled,
@@ -1259,7 +1259,7 @@ structure P {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     assert_template_has_objective(&compiled, "P");
     assert_no_inert(
         &compiled,
@@ -1296,7 +1296,7 @@ structure C {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     assert_template_has_objective(&compiled, "P");
     assert_no_inert(
         &compiled,
@@ -1328,7 +1328,7 @@ structure InertNoSubs {
 "#;
 
     assert_one_inert_error(
-        &compile_source_with_stdlib(src),
+        &bootstrap_compile_source_with_stdlib(src),
         "InertNoSubs",
         &["bore_q"],
         &["bore_q"],
@@ -1367,7 +1367,7 @@ structure HasSubs {
 }
 "#;
 
-    assert_one_inert_error(&compile_source_with_stdlib(src), "HasSubs", &["k"], &["k"]);
+    assert_one_inert_error(&bootstrap_compile_source_with_stdlib(src), "HasSubs", &["k"], &["k"]);
 }
 
 // ── RENDERING: what the message names, and what it tells the reader to edit ──
@@ -1393,7 +1393,7 @@ structure InertLetIndirect {
 "#;
 
     assert_one_inert_error(
-        &compile_source_with_stdlib(src),
+        &bootstrap_compile_source_with_stdlib(src),
         "InertLetIndirect",
         &["v"],
         &["k"],
@@ -1418,7 +1418,7 @@ structure InertTwoReads {
 "#;
 
     assert_one_inert_error(
-        &compile_source_with_stdlib(src),
+        &bootstrap_compile_source_with_stdlib(src),
         "InertTwoReads",
         &["a", "b"],
         &["a", "b"],
@@ -1449,7 +1449,7 @@ structure SecondInert {
     minimize j
 }
 "#;
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     let found = inert_diags(&compiled);
     assert_eq!(
         found.len(),

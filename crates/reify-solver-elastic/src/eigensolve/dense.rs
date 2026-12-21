@@ -7,7 +7,7 @@ use faer::sparse::SparseRowMat;
 use faer::{Col, Mat, Par};
 
 use super::contract::{
-    EigenSolverOptions, EigenSolverResult, any_eigenvalue_skipped_between_zero_and_shift,
+    EigenSolverOptions, EigenSolverResult, any_eigenvalue_nearer_zero_than_selection,
     check_options_and_shapes, order_by_abs_lambda, select_nearest_to_shift,
 };
 
@@ -19,10 +19,10 @@ use super::contract::{
 /// nearest `opts.sigma` (C2) and presents them ascending by `|λ|` (C3).
 ///
 /// Because `gevd_real` yields the ENTIRE spectrum, this path's
-/// `shift_skipped_modes` answer is EXACT — it compares source indices between
-/// the full spectrum and the selected set — whereas the shift-invert path can
-/// only report a conservative boolean from its Cholesky/LU discriminator
-/// (PRD §5.4 precision limit).
+/// `shift_skipped_modes` answer is EXACT — it compares every `|λ|` of the full
+/// spectrum against the smallest `|λ|` in the selected set (PRD §6 C5, as
+/// amended by #7508) — whereas the shift-invert path can only report a
+/// conservative boolean from its factorizations (PRD §5.4 precision limit).
 ///
 /// Sets `n_converged = 0` (direct path; no iterative budget consumed).
 /// Sets `converged = (n_take == opts.n_modes)` — `false` only when B is
@@ -133,8 +133,7 @@ pub fn solve_eigen_dense(
     let n_take = select_nearest_to_shift(&mut pairs, opts.sigma, opts.n_modes);
     // C5 is EXACT here, so compute it from the whole vector and its selected
     // prefix while both are still in hand — nothing is re-derived later.
-    let shift_skipped_modes =
-        any_eigenvalue_skipped_between_zero_and_shift(&pairs, &pairs[..n_take], opts.sigma);
+    let shift_skipped_modes = any_eigenvalue_nearer_zero_than_selection(&pairs, &pairs[..n_take]);
     order_by_abs_lambda(&mut pairs[..n_take]);
     let eigenvalues: Vec<f64> = pairs[..n_take].iter().map(|&(lam, _)| lam).collect();
 

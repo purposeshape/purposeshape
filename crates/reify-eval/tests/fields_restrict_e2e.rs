@@ -19,7 +19,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::{RealizationNodeId, ValueCellId};
 use reify_expr::ContainmentQuery;
 use reify_ir::{ExportFormat, GeometryHandleId, Value};
-use reify_test_support::{errors_only, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, bootstrap_parse_and_compile_with_stdlib};
 
 fn contains_box_path() -> std::path::PathBuf {
     reify_test_support::examples_corpus::examples_dir().join("kernel_queries/contains_box.ri")
@@ -51,7 +51,7 @@ fn engine_containment_query_impl_dispatches_correctly() {
     // Fixture compilation is kernel-independent — validate unconditionally.
     let source = std::fs::read_to_string(contains_box_path())
         .expect("examples/kernel_queries/contains_box.ri should exist");
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "contains_box.ri should compile with no errors, got:\n{:#?}",
@@ -143,7 +143,7 @@ fn engine_containment_query_impl_dispatches_correctly() {
 fn restrict_field_b5_integration() {
     let source = std::fs::read_to_string(restrict_path())
         .expect("examples/fields/restrict.ri should exist (task 4222 pre-1)");
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "examples/fields/restrict.ri should compile with no errors, got:\n{:#?}",

@@ -4,8 +4,8 @@
 
 use reify_core::*;
 use reify_test_support::{
-    assert_has_diagnostic, assert_no_diagnostic, compile_first_template, compile_source,
-    compile_source_with_stdlib,
+    assert_has_diagnostic, assert_no_diagnostic, bootstrap_compile_first_template, bootstrap_compile_source,
+    bootstrap_compile_source_with_stdlib,
 };
 
 // ── Step 13: compile_connect_generates_connection ────────────────────
@@ -21,7 +21,7 @@ structure def S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -66,7 +66,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     // Get the S template (second one, after BoltSet)
     let s_template = module
         .templates
@@ -119,7 +119,7 @@ structure def S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -163,7 +163,7 @@ structure def S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     // Should have an error about incompatible port directions (In -> In)
     let dir_errors: Vec<_> = diagnostics
@@ -204,7 +204,7 @@ structure def Asm {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let asm = module
         .templates
         .iter()
@@ -277,7 +277,7 @@ structure def Manifold {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_has_diagnostic(
         &module.diagnostics,
         Severity::Error,
@@ -303,7 +303,7 @@ structure def Manifold {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_has_diagnostic(
         &module.diagnostics,
         Severity::Error,
@@ -326,7 +326,7 @@ structure def S {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     assert_has_diagnostic(
         &diagnostics,
         Severity::Error,
@@ -356,7 +356,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_has_diagnostic(
         &module.diagnostics,
         Severity::Error,
@@ -383,7 +383,7 @@ structure def Manifold {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_has_diagnostic(
         &module.diagnostics,
         Severity::Error,
@@ -417,7 +417,7 @@ structure def Asm {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let asm = module
         .templates
         .iter()
@@ -465,7 +465,7 @@ structure def Asm {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_no_diagnostic(
         &module.diagnostics,
         Severity::Error,
@@ -473,17 +473,14 @@ structure def Asm {
     );
 }
 
-/// KNOWN GAP, pinned so it cannot change unobserved: the dotted check is
-/// DECLARATION-ORDER dependent. Entities compile in source order, so a child
-/// structure declared AFTER its parent is not in `compiled_templates` when the
-/// Sub pre-pass runs; `sub_port_directions` gets no entry and the endpoint stays
-/// unchecked.
-///
-/// This is `compile_connect_dotted_direction_error` verbatim with `Leaf` moved
-/// below `Asm` — same source, opposite verdict. Deferred to #7374; when that
-/// lands this test flips to expecting the error.
+/// The dotted check does not depend on declaration order: this is
+/// `compile_connect_dotted_direction_error` verbatim with `Leaf` moved below
+/// `Asm`, and it draws the same verdict. The unified pass compiles a
+/// structure's local sub targets before it (`compile_builder/pass_schedule.rs`,
+/// task 6960), so `Leaf`'s ports are recorded when `Asm`'s Sub pre-pass runs.
+/// Before that, this order left the endpoint unchecked (the #7374 gap).
 #[test]
-fn compile_connect_dotted_child_declared_later_unchecked() {
+fn compile_connect_dotted_child_declared_later_is_checked() {
     let source = r#"
 trait T { param d : Length }
 structure def Asm {
@@ -496,19 +493,20 @@ structure def Leaf {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let asm = module
         .templates
         .iter()
         .find(|t| t.name == "Asm")
         .expect("expected template Asm");
 
-    assert_no_diagnostic(
+    assert_has_diagnostic(
         &module.diagnostics,
         Severity::Error,
         "incompatible port directions",
     );
-    assert_compat_constraint_literal(asm, true);
+    assert_eq!(asm.connections.len(), 1);
+    assert_compat_constraint_literal(asm, false);
 }
 
 /// A dotted endpoint naming a member that is NOT a port (`w` is a param) is left
@@ -533,7 +531,7 @@ structure def Asm {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -557,7 +555,7 @@ structure def S {
 }
 "#;
 
-    let (_template, diagnostics) = compile_first_template(source);
+    let (_template, diagnostics) = bootstrap_compile_first_template(source);
     assert_has_diagnostic(&diagnostics, Severity::Error, "undefined port 'self.typo'");
 }
 
@@ -587,7 +585,7 @@ fn undefined_port_errors_across_leaf_subs(leaf_body: &str, left: &str, right: &s
          structure def Leaf {{\n{leaf_body}\n}}\n\
          structure def Asm {{\n    sub e1 : Leaf\n    sub e2 : Leaf\n    connect {left} -> {right}\n}}\n"
     );
-    undefined_port_errors(&compile_source(&source).diagnostics)
+    undefined_port_errors(&bootstrap_compile_source(&source).diagnostics)
 }
 
 /// The #7880 probe verbatim: `motor` resolved to `Nema17`, which declares no
@@ -607,7 +605,7 @@ structure def MotorMount {
 }
 "#;
 
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     assert_has_diagnostic(
         &module.diagnostics,
         Severity::Error,
@@ -643,7 +641,7 @@ structure def Manifold {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_has_diagnostic(
         &module.diagnostics,
         Severity::Error,
@@ -670,7 +668,7 @@ structure def Manifold {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_has_diagnostic(
         &module.diagnostics,
         Severity::Error,
@@ -695,7 +693,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_has_diagnostic(
         &module.diagnostics,
         Severity::Error,
@@ -813,13 +811,12 @@ fn compile_connect_dotted_declared_match_arm_cluster_member_is_not_undefined() {
     );
 }
 
-/// Deliberate pass (1), the negative control for the absence contract: with
-/// `Leaf` declared below `Asm` the child is not resolvable when `Asm` compiles,
-/// so even a true miss is left unchecked. GREEN before and after #7880; flips
-/// to expecting the error when #7374 lands (see
-/// `compile_connect_dotted_child_declared_later_unchecked`).
+/// A true miss is diagnosed whatever the declaration order: with `Leaf` declared
+/// below `Asm`, `e1.typo` draws the same error as when `Leaf` comes first,
+/// because the unified pass compiles `Leaf` before `Asm` (task 6960; see
+/// `compile_connect_dotted_child_declared_later_is_checked`).
 #[test]
-fn compile_connect_dotted_undeclared_member_child_declared_later_unchecked() {
+fn compile_connect_dotted_undeclared_member_child_declared_later_is_undefined() {
     let source = r#"
 trait T { param d : Length }
 structure def Asm {
@@ -832,8 +829,11 @@ structure def Leaf {
 }
 "#;
 
-    let module = compile_source(source);
-    assert_no_diagnostic(&module.diagnostics, Severity::Error, "undefined port");
+    let module = bootstrap_compile_source(source);
+    assert_eq!(
+        undefined_port_errors(&module.diagnostics),
+        vec![E1_TYPO_UNDEFINED]
+    );
 }
 
 /// A match-arm sub is a sub too: `s.typo` names nothing either arm declares.
@@ -859,7 +859,7 @@ structure def Asm {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_has_diagnostic(
         &module.diagnostics,
         Severity::Error,
@@ -895,7 +895,7 @@ structure def Asm {{
 }}
 "#
         );
-        undefined_port_errors(&compile_source(&source).diagnostics)
+        undefined_port_errors(&bootstrap_compile_source(&source).diagnostics)
     };
 
     assert_eq!(undefined_port_errors("s.q"), Vec::<String>::new());
@@ -905,11 +905,39 @@ structure def Asm {{
     );
 }
 
-/// Deliberate pass (3): `SlowLeaf` is declared after `Asm`, so that arm's child
-/// is unresolvable and the whole cluster reads as "not resolvable here" — the
-/// same shape as #7374. GREEN before and after the match-arm member-name entry.
+/// Deliberate pass (3): the `Slow` arm names a structure the module does not
+/// define, so that arm's child is unresolvable and the whole cluster reads as
+/// "not resolvable here". GREEN before and after the match-arm member-name
+/// entry.
 #[test]
 fn compile_connect_match_arm_sub_with_unresolvable_arm_unchecked() {
+    let source = r#"
+enum Mode { Fast, Slow }
+trait T { param d : Length }
+structure def FastLeaf {
+    port p : in T { param d : Length = 1mm }
+}
+structure def Asm {
+    param mode : Mode = Mode.Fast
+    match mode {
+        Fast => sub s : FastLeaf,
+        Slow => sub s : NoSuchLeaf
+    }
+    port src : out T { param d : Length = 1mm }
+    connect src -> s.typo
+}
+"#;
+
+    let module = bootstrap_compile_source(source);
+    assert_no_diagnostic(&module.diagnostics, Severity::Error, "undefined port");
+}
+
+/// An arm structure declared after `Asm` is resolvable: the unified pass
+/// compiles it first (task 6960), so `s.typo` draws the same error as in
+/// `compile_connect_match_arm_sub_undeclared_member_error`, where both arm
+/// structures come first. Before that, this order read as pass (3).
+#[test]
+fn compile_connect_match_arm_sub_with_arm_declared_later_is_checked() {
     let source = r#"
 enum Mode { Fast, Slow }
 trait T { param d : Length }
@@ -930,8 +958,11 @@ structure def SlowLeaf {
 }
 "#;
 
-    let module = compile_source(source);
-    assert_no_diagnostic(&module.diagnostics, Severity::Error, "undefined port");
+    let module = bootstrap_compile_source(source);
+    assert_eq!(
+        undefined_port_errors(&module.diagnostics),
+        vec!["undefined port 's.typo' in connect statement"]
+    );
 }
 
 // ── Step 23: connector_sub_content_hash_includes_type_and_params ─────
@@ -955,7 +986,7 @@ structure def S2 {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -1019,8 +1050,8 @@ structure def S {
 }
 "#;
 
-    let (t1, diag1) = compile_first_template(source1);
-    let (t2, diag2) = compile_first_template(source2);
+    let (t1, diag1) = bootstrap_compile_first_template(source1);
+    let (t2, diag2) = bootstrap_compile_first_template(source2);
 
     let errors1: Vec<_> = diag1
         .iter()
@@ -1062,8 +1093,8 @@ structure def S {
 }
 "#;
 
-    let (t1, diag1) = compile_first_template(source1);
-    let (t2, diag2) = compile_first_template(source2);
+    let (t1, diag1) = bootstrap_compile_first_template(source1);
+    let (t2, diag2) = bootstrap_compile_first_template(source2);
 
     let errors1: Vec<_> = diag1
         .iter()
@@ -1097,7 +1128,7 @@ structure def S {
     connect a <- b
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     let errors: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -1122,7 +1153,7 @@ structure def S {
     connect a <- b
 }
 "#;
-    let (_template, diagnostics) = compile_first_template(source);
+    let (_template, diagnostics) = bootstrap_compile_first_template(source);
     let dir_errors: Vec<_> = diagnostics
         .iter()
         .filter(|d| {
@@ -1148,7 +1179,7 @@ structure def S {
     connect a <-> b
 }
 "#;
-    let (_template, diagnostics) = compile_first_template(source);
+    let (_template, diagnostics) = bootstrap_compile_first_template(source);
     let dir_errors: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error && d.message.contains("bidirectional connect"))
@@ -1172,7 +1203,7 @@ structure def S {
     connect a -> b { shaft -> input_bore }
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     let errors: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -1196,7 +1227,7 @@ structure def S {
     connect a -> nonexistent
 }
 "#;
-    let (_template, diagnostics) = compile_first_template(source);
+    let (_template, diagnostics) = bootstrap_compile_first_template(source);
     let undef_errors = undefined_port_errors(&diagnostics);
     assert!(
         !undef_errors.is_empty(),
@@ -1223,7 +1254,7 @@ structure def S2 {
     connect a -> b : BoltSet { grade = 10.9 }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -1274,7 +1305,7 @@ structure def S {
     chain a -> b -> c
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     let errors: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -1312,7 +1343,7 @@ structure def S {
     connect a -> b
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     let errors: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -1358,7 +1389,7 @@ structure def Assembly {
     connect motor.shaft -> gear.input
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let asm = module
         .templates
         .iter()
@@ -1406,7 +1437,7 @@ structure def S {
     connect a -> b { d -> d }
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     let errors: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -1446,7 +1477,7 @@ structure def S {
     connect a -> b
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     // No unmatched-member warnings
     let unmatched_warnings: Vec<_> = diagnostics
         .iter()
@@ -1485,7 +1516,7 @@ structure def S {
     connect a -> b
 }
 "#;
-    let (_template, diagnostics) = compile_first_template(source);
+    let (_template, diagnostics) = bootstrap_compile_first_template(source);
     let warnings: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Warning)
@@ -1535,7 +1566,7 @@ structure def S {
     connect a -> b
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     let errors: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -1568,7 +1599,7 @@ structure def S {
     connect a -> b
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     let errors: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -1596,7 +1627,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let s_template = module
         .templates
         .iter()
@@ -1655,7 +1686,7 @@ structure def S {
     connect a <-> b
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     let errors: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -1698,7 +1729,7 @@ structure def S {
     connect a <- b
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     let errors: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -1754,7 +1785,7 @@ structure def S {
     chain a -> b -> c
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     let errors: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -1803,7 +1834,7 @@ structure def S {
     connect a -> b { d -> d, length -> length }
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     let errors: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -1835,7 +1866,7 @@ structure def S {
     connect a <- b { d -> d }
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     let errors: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -1868,7 +1899,7 @@ structure def S {
     connect a <-> b { d -> d }
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     let errors: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -1914,7 +1945,7 @@ structure def S {
     connect a -> b : BoltSet { grade = 10.9, count = 6.0, d -> d, length_m -> length_m }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let s_template = module
         .templates
         .iter()
@@ -1975,7 +2006,7 @@ structure def S {
     connect a -> b { d -> d }
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     let errors: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -2045,7 +2076,7 @@ structure def S {
     connect a -> b { ghost -> phantom }
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     // No error: mapping member names are not validated against port.members
     let errors: Vec<_> = diagnostics
         .iter()
@@ -2078,7 +2109,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let s_template = module
         .templates
         .iter()
@@ -2131,7 +2162,7 @@ structure def S {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
     let located_warnings: Vec<_> = diagnostics
         .iter()
         .filter(|d| {
@@ -2169,7 +2200,7 @@ structure def S {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
     let located_warnings: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Warning && d.message.contains("LocatedPort"))
@@ -2197,7 +2228,7 @@ structure def S {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
     let located_warnings: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Warning && d.message.contains("LocatedPort"))
@@ -2227,7 +2258,7 @@ structure def S {
 structure def ForwardConnector { param grade : Real = 8.8 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -2284,7 +2315,7 @@ structure def S {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
     let located_warnings: Vec<_> = diagnostics
         .iter()
         .filter(|d| {
@@ -2330,7 +2361,7 @@ structure def Assembly {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -2371,7 +2402,7 @@ structure def S {
     connect a -> b
 }
 "#;
-    let (_template, diagnostics) = compile_first_template(source);
+    let (_template, diagnostics) = bootstrap_compile_first_template(source);
 
     assert_has_diagnostic(
         &diagnostics,
@@ -2402,7 +2433,7 @@ structure def S {
     connect a <- b
 }
 "#;
-    let (_template, diagnostics) = compile_first_template(source);
+    let (_template, diagnostics) = bootstrap_compile_first_template(source);
 
     assert_has_diagnostic(
         &diagnostics,
@@ -2433,7 +2464,7 @@ structure def S {
     connect a <-> b
 }
 "#;
-    let (_template, diagnostics) = compile_first_template(source);
+    let (_template, diagnostics) = bootstrap_compile_first_template(source);
 
     assert_has_diagnostic(
         &diagnostics,
@@ -2457,7 +2488,7 @@ structure def S {
     connect a -> b
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     let errors: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -2482,7 +2513,7 @@ structure def S {
     connect a -> nonexistent
 }
 "#;
-    let (_template, diagnostics) = compile_first_template(source);
+    let (_template, diagnostics) = bootstrap_compile_first_template(source);
     let undef_errors = undefined_port_errors(&diagnostics);
     assert!(
         !undef_errors.is_empty(),
@@ -2523,7 +2554,7 @@ structure def Assembly {
     connect motor.shaft -> gear.input
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let asm = module
         .templates
         .iter()
@@ -2578,7 +2609,7 @@ structure def Coupler {
     connect a -> motor.shaft
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let coupler = module
         .templates
         .iter()
@@ -2622,7 +2653,7 @@ structure def S {
     connect a -> missing
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     // (1) undefined-port error emitted for 'missing'
     let undef_errors = undefined_port_errors(&diagnostics);
     assert!(
@@ -2663,7 +2694,7 @@ structure def S {
     connect a -> b
 }
 "#;
-    let (_template, diagnostics) = compile_first_template(source);
+    let (_template, diagnostics) = bootstrap_compile_first_template(source);
 
     assert_no_diagnostic(
         &diagnostics,
@@ -2700,7 +2731,7 @@ structure def S {
     connect feed -> inlet
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     let errors: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -2757,7 +2788,7 @@ structure def S {{
 }}
 "#
         );
-        let (template, diagnostics) = compile_first_template(&source);
+        let (template, diagnostics) = bootstrap_compile_first_template(&source);
         let errors: Vec<_> = diagnostics
             .iter()
             .filter(|d| d.severity == Severity::Error)
@@ -2797,7 +2828,7 @@ structure def S {{
 }}
 "#
         );
-        let (template, diagnostics) = compile_first_template(&source);
+        let (template, diagnostics) = bootstrap_compile_first_template(&source);
         let errors: Vec<_> = diagnostics
             .iter()
             .filter(|d| d.severity == Severity::Error)
@@ -2845,7 +2876,7 @@ structure def S {{
 }}
 "#
         );
-        let (_, diagnostics) = compile_first_template(&source);
+        let (_, diagnostics) = bootstrap_compile_first_template(&source);
         let located_warnings: Vec<_> = diagnostics
             .iter()
             .filter(|d| {
@@ -2904,7 +2935,7 @@ struct ConnectVerdict {
 }
 
 fn connect_verdict(source: &str, entity: &str) -> ConnectVerdict {
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let template = template_named(&module, entity);
     ConnectVerdict {
         errors: reify_test_support::errors_only(&module)
@@ -2986,7 +3017,7 @@ structure def Asm {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = reify_test_support::errors_only(&module);
     let asm = template_named(&module, "Asm");
 
@@ -3033,7 +3064,7 @@ fn compile_connect_endpoint_rooted_at_an_undeclared_name_is_an_undefined_port() 
         ("let s = Shaft()\n    connect s.end -> hub.feed", "s.end"),
     ];
     for (asm_lines, endpoint) in undeclared_roots {
-        let module = compile_source(&rooted_endpoint_source(asm_lines, ""));
+        let module = bootstrap_compile_source(&rooted_endpoint_source(asm_lines, ""));
         assert_eq!(
             undefined_port_errors(&module.diagnostics),
             vec![format!("undefined port '{endpoint}' in connect statement")],
@@ -3041,7 +3072,7 @@ fn compile_connect_endpoint_rooted_at_an_undeclared_name_is_an_undefined_port() 
         );
     }
 
-    let module = compile_source(&rooted_endpoint_source(
+    let module = bootstrap_compile_source(&rooted_endpoint_source(
         "connect ghost.outlet -> hub.feed",
         "",
     ));
@@ -3062,7 +3093,7 @@ fn compile_connect_endpoint_rooted_at_an_undeclared_name_is_an_undefined_port() 
         ),
     ];
     for (asm_lines, after_asm) in declared_roots {
-        let module = compile_source(&rooted_endpoint_source(asm_lines, after_asm));
+        let module = bootstrap_compile_source(&rooted_endpoint_source(asm_lines, after_asm));
         let errors = reify_test_support::errors_only(&module);
         assert!(
             errors.is_empty(),
@@ -3103,7 +3134,7 @@ structure def S {{
 #[test]
 fn compile_connect_endpoint_naming_a_whole_collection_is_refused() {
     for vents_decl in [LIST_VENTS, KEYED_VENTS] {
-        let module = compile_source(&whole_collection_source(
+        let module = bootstrap_compile_source(&whole_collection_source(
             vents_decl,
             "connect vents.outlet -> hub.feed",
         ));
@@ -3131,7 +3162,7 @@ fn compile_connect_endpoint_naming_a_whole_collection_is_refused() {
         "sub one = Vent()\n    connect one.outlet -> hub.feed",
     ];
     for asm_lines in one_occurrence {
-        let module = compile_source(&whole_collection_source(LIST_VENTS, asm_lines));
+        let module = bootstrap_compile_source(&whole_collection_source(LIST_VENTS, asm_lines));
         let errors = reify_test_support::errors_only(&module);
         assert!(errors.is_empty(), "`{asm_lines}`: got {errors:?}");
     }
@@ -3144,7 +3175,7 @@ fn compile_connect_endpoint_naming_a_whole_collection_is_refused() {
 #[test]
 fn chain_dotted_element_naming_a_whole_collection_is_refused() {
     for vents_decl in [LIST_VENTS, KEYED_VENTS] {
-        let module = compile_source(&whole_collection_source(
+        let module = bootstrap_compile_source(&whole_collection_source(
             vents_decl,
             "chain vents.outlet -> hub",
         ));

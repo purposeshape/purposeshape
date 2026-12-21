@@ -20,20 +20,22 @@
 //! - `assert_single_declaration_error`, called directly;
 //! - `panic_message_of`'s two strict-failure panics ("returned normally",
 //!   "neither a &str nor a String"), called directly;
-//! - the parse/compile chains (`parse_and_compile`, `compile_source`,
-//!   `compile_source_named` and `compile_source_with_prelude`, plus the
+//! - the parse/compile chains (`bootstrap_parse_and_compile`, `bootstrap_compile_source`,
+//!   `bootstrap_compile_source_named` and `bootstrap_compile_source_with_prelude`, plus the
 //!   `_with_stdlib` twins of the first two),
 //!   each parse or compile failure driven through the longest public chain
 //!   that reaches it;
-//! - `parse_compile_expect_err`, called directly;
-//! - `compile_first_template` and `compile_template`, called directly;
-//! - the `eval-helpers` wrappers `eval_source`, `check_source` and
-//!   `check_source_with_stdlib`, on the compile-error panic they forward, plus
-//!   `eval_source`'s own eval-phase panic.
+//! - `bootstrap_parse_compile_expect_err`, called directly;
+//! - `bootstrap_compile_first_template` and `bootstrap_compile_template`, called directly;
+//! - the `eval-helpers` wrappers `bootstrap_eval_source`, `bootstrap_check_source` and
+//!   `bootstrap_check_source_with_stdlib`, on the compile-error panic they forward, plus
+//!   `bootstrap_eval_source`'s own eval-phase panic.
 //!
 //! Each guard asserts the reported location plus a SHORT payload substring —
 //! never full message prose, per the wording rule `dimensioned_assertions.rs`
 //! already follows.
+
+// bootstrap-rung:allow — pins the bootstrap rungs' own #[track_caller] panic locations
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
@@ -148,7 +150,7 @@ fn require_default_expr_panic_reports_caller_not_helper_module() {
 #[cfg(feature = "eval-helpers")]
 #[test]
 fn cell_value_panic_reports_caller_not_helper_module() {
-    let result = reify_test_support::eval_source("structure S { let x = 1.0 }");
+    let result = reify_test_support::bootstrap_eval_source("structure S { let x = 1.0 }");
 
     let site = panic_site(|| {
         reify_test_support::cell_value(&result, "Nope", "missing");
@@ -172,7 +174,7 @@ fn get_value_cell_empty_module_panic_reports_caller_not_helper_module() {
 
 #[test]
 fn get_value_cell_missing_cell_panic_reports_caller_not_helper_module() {
-    let module = reify_test_support::compile_source("structure S { let x = 1.0 }");
+    let module = reify_test_support::bootstrap_compile_source("structure S { let x = 1.0 }");
 
     let site = panic_site(|| {
         reify_test_support::get_value_cell(&module, "missing");
@@ -183,7 +185,7 @@ fn get_value_cell_missing_cell_panic_reports_caller_not_helper_module() {
 
 #[test]
 fn get_value_cell_in_missing_template_panic_reports_caller_not_helper_module() {
-    let module = reify_test_support::compile_source("structure S { let x = 1.0 }");
+    let module = reify_test_support::bootstrap_compile_source("structure S { let x = 1.0 }");
 
     let site = panic_site(|| {
         reify_test_support::get_value_cell_in(&module, "DoesNotExist", "x");
@@ -194,7 +196,7 @@ fn get_value_cell_in_missing_template_panic_reports_caller_not_helper_module() {
 
 #[test]
 fn get_let_expr_in_missing_cell_panic_reports_caller_not_helper_module() {
-    let module = reify_test_support::compile_source("structure S { let x = 1.0 }");
+    let module = reify_test_support::bootstrap_compile_source("structure S { let x = 1.0 }");
 
     let site = panic_site(|| {
         reify_test_support::get_let_expr_in(&module, "S", "missing");
@@ -282,7 +284,7 @@ const EVAL_ERROR_SOURCE: &str = "structure S {\n    let a = b + 1.0\n    let b =
 #[test]
 fn parse_and_compile_with_stdlib_compile_error_panic_reports_caller_not_helper_module() {
     let site = panic_site(|| {
-        reify_test_support::parse_and_compile_with_stdlib(COMPILE_ERROR_SOURCE);
+        reify_test_support::bootstrap_parse_and_compile_with_stdlib(COMPILE_ERROR_SOURCE);
     });
 
     assert_attributed_here(&site, "compile errors");
@@ -291,7 +293,7 @@ fn parse_and_compile_with_stdlib_compile_error_panic_reports_caller_not_helper_m
 #[test]
 fn compile_source_with_stdlib_parse_error_panic_reports_caller_not_helper_module() {
     let site = panic_site(|| {
-        reify_test_support::compile_source_with_stdlib(PARSE_ERROR_SOURCE);
+        reify_test_support::bootstrap_compile_source_with_stdlib(PARSE_ERROR_SOURCE);
     });
 
     assert_attributed_here(&site, "parse errors");
@@ -300,7 +302,7 @@ fn compile_source_with_stdlib_parse_error_panic_reports_caller_not_helper_module
 #[test]
 fn parse_and_compile_with_stdlib_parse_error_panic_reports_caller_not_helper_module() {
     let site = panic_site(|| {
-        reify_test_support::parse_and_compile_with_stdlib(PARSE_ERROR_SOURCE);
+        reify_test_support::bootstrap_parse_and_compile_with_stdlib(PARSE_ERROR_SOURCE);
     });
 
     assert_attributed_here(&site, "parse errors");
@@ -309,7 +311,7 @@ fn parse_and_compile_with_stdlib_parse_error_panic_reports_caller_not_helper_mod
 #[test]
 fn parse_and_compile_compile_error_panic_reports_caller_not_helper_module() {
     let site = panic_site(|| {
-        reify_test_support::parse_and_compile(COMPILE_ERROR_SOURCE);
+        reify_test_support::bootstrap_parse_and_compile(COMPILE_ERROR_SOURCE);
     });
 
     assert_attributed_here(&site, "compile errors");
@@ -318,7 +320,7 @@ fn parse_and_compile_compile_error_panic_reports_caller_not_helper_module() {
 #[test]
 fn parse_and_compile_parse_error_panic_reports_caller_not_helper_module() {
     let site = panic_site(|| {
-        reify_test_support::parse_and_compile(PARSE_ERROR_SOURCE);
+        reify_test_support::bootstrap_parse_and_compile(PARSE_ERROR_SOURCE);
     });
 
     assert_attributed_here(&site, "parse errors");
@@ -327,7 +329,7 @@ fn parse_and_compile_parse_error_panic_reports_caller_not_helper_module() {
 #[test]
 fn compile_source_named_parse_error_panic_reports_caller_not_helper_module() {
     let site = panic_site(|| {
-        reify_test_support::compile_source_named(PARSE_ERROR_SOURCE, "named");
+        reify_test_support::bootstrap_compile_source_named(PARSE_ERROR_SOURCE, "named");
     });
 
     assert_attributed_here(&site, "parse errors");
@@ -336,7 +338,7 @@ fn compile_source_named_parse_error_panic_reports_caller_not_helper_module() {
 #[test]
 fn compile_source_with_prelude_parse_error_panic_reports_caller_not_helper_module() {
     let site = panic_site(|| {
-        reify_test_support::compile_source_with_prelude(PARSE_ERROR_SOURCE, &[]);
+        reify_test_support::bootstrap_compile_source_with_prelude(PARSE_ERROR_SOURCE, &[]);
     });
 
     assert_attributed_here(&site, "parse errors");
@@ -345,7 +347,7 @@ fn compile_source_with_prelude_parse_error_panic_reports_caller_not_helper_modul
 #[test]
 fn parse_compile_expect_err_clean_source_panic_reports_caller_not_helper_module() {
     let site = panic_site(|| {
-        reify_test_support::parse_compile_expect_err("structure S { let x = 1.0 }", "");
+        reify_test_support::bootstrap_parse_compile_expect_err("structure S { let x = 1.0 }", "");
     });
 
     assert_attributed_here(&site, "expected at least one compile error");
@@ -354,7 +356,7 @@ fn parse_compile_expect_err_clean_source_panic_reports_caller_not_helper_module(
 #[test]
 fn compile_first_template_no_template_panic_reports_caller_not_helper_module() {
     let site = panic_site(|| {
-        reify_test_support::compile_first_template("");
+        reify_test_support::bootstrap_compile_first_template("");
     });
 
     assert_attributed_here(&site, "no templates");
@@ -363,7 +365,7 @@ fn compile_first_template_no_template_panic_reports_caller_not_helper_module() {
 #[test]
 fn compile_template_missing_name_panic_reports_caller_not_helper_module() {
     let site = panic_site(|| {
-        reify_test_support::compile_template("structure S { let x = 1.0 }", "Nope");
+        reify_test_support::bootstrap_compile_template("structure S { let x = 1.0 }", "Nope");
     });
 
     assert_attributed_here(&site, "not found");
@@ -373,7 +375,7 @@ fn compile_template_missing_name_panic_reports_caller_not_helper_module() {
 #[test]
 fn eval_source_compile_error_panic_reports_caller_not_helper_module() {
     let site = panic_site(|| {
-        reify_test_support::eval_source(COMPILE_ERROR_SOURCE);
+        reify_test_support::bootstrap_eval_source(COMPILE_ERROR_SOURCE);
     });
 
     assert_attributed_here(&site, "compile errors");
@@ -383,7 +385,7 @@ fn eval_source_compile_error_panic_reports_caller_not_helper_module() {
 #[test]
 fn eval_source_eval_error_panic_reports_caller_not_helper_module() {
     let site = panic_site(|| {
-        reify_test_support::eval_source(EVAL_ERROR_SOURCE);
+        reify_test_support::bootstrap_eval_source(EVAL_ERROR_SOURCE);
     });
 
     assert_attributed_here(&site, "eval-phase errors");
@@ -393,7 +395,7 @@ fn eval_source_eval_error_panic_reports_caller_not_helper_module() {
 #[test]
 fn check_source_compile_error_panic_reports_caller_not_helper_module() {
     let site = panic_site(|| {
-        reify_test_support::check_source(COMPILE_ERROR_SOURCE);
+        reify_test_support::bootstrap_check_source(COMPILE_ERROR_SOURCE);
     });
 
     assert_attributed_here(&site, "compile errors");
@@ -403,7 +405,7 @@ fn check_source_compile_error_panic_reports_caller_not_helper_module() {
 #[test]
 fn check_source_with_stdlib_compile_error_panic_reports_caller_not_helper_module() {
     let site = panic_site(|| {
-        reify_test_support::check_source_with_stdlib(COMPILE_ERROR_SOURCE);
+        reify_test_support::bootstrap_check_source_with_stdlib(COMPILE_ERROR_SOURCE);
     });
 
     assert_attributed_here(&site, "compile errors");

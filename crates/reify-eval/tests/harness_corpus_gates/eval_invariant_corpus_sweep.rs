@@ -880,7 +880,7 @@ fn one_corpus_evaluation_feeds_both_invariant_checkers() {
     let path = root.join(rel);
     let source = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
-    let compiled = reify_test_support::compile_source_with_stdlib(&source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(&source);
     let errors = reify_test_support::collect_errors(&compiled.diagnostics);
     assert!(errors.is_empty(), "{rel} must compile cleanly: {errors:#?}");
 
@@ -1172,7 +1172,7 @@ fn sweep_file(file: &CorpusFile) -> FileSweep {
     let source = std::fs::read_to_string(&file.path)
         .unwrap_or_else(|e| panic!("reading {}: {e}", file.path.display()));
 
-    let compiled = reify_test_support::compile_source_with_stdlib(&source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(&source);
     if !reify_test_support::collect_errors(&compiled.diagnostics).is_empty() {
         return FileSweep::CompileError;
     }

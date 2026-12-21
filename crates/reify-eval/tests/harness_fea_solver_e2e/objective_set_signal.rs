@@ -19,7 +19,7 @@ use reify_constraints::DimensionalSolver;
 use reify_core::ValueCellId;
 use reify_eval::Engine;
 use reify_ir::Value;
-use reify_test_support::{MockConstraintChecker, collect_errors, compile_source_with_stdlib};
+use reify_test_support::{MockConstraintChecker, collect_errors, bootstrap_compile_source_with_stdlib};
 
 fn weighted_fixture_source() -> &'static str {
     include_str!("../fixtures/objective_set_weighted.ri")
@@ -40,7 +40,7 @@ fn weighted_fixture_source() -> &'static str {
 /// Expected (first-principles): mass < 5 mm, stiffness > 46 mm.
 #[test]
 fn weighted_objective_resolves_to_corner() {
-    let compiled = compile_source_with_stdlib(weighted_fixture_source());
+    let compiled = bootstrap_compile_source_with_stdlib(weighted_fixture_source());
 
     let errors = collect_errors(&compiled.diagnostics);
     assert!(

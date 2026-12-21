@@ -7,7 +7,7 @@
 //! mod tests are companion contracts for the same migration.
 
 use reify_core::Severity;
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 // ── (a) Real + Dimensionless addition must compile clean ─────────────────────
 //
@@ -26,7 +26,7 @@ occurrence def Widget {
     let c = a + b
 }
 ";
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -55,7 +55,7 @@ occurrence def Widget {
     let c = b + 1
 }
 ";
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -84,7 +84,7 @@ occurrence def Widget {
     let c = a + 1
 }
 ";
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -116,7 +116,7 @@ occurrence def Widget {
     let c = length_val + r
 }
 ";
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let errors: Vec<_> = compiled
         .diagnostics

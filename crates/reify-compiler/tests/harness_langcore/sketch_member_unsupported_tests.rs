@@ -34,7 +34,7 @@
 //! would re-open the silent-no-op hole from the other side.
 
 use reify_core::Severity;
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::{bootstrap_compile_source, errors_only};
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -78,7 +78,7 @@ fn structure_level_sketch_block_is_rejected_loudly() {
         fix(a)
     }
 }"#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let found = sketch_unsupported_errors(&module);
 
     assert!(
@@ -104,7 +104,7 @@ fn the_rejection_label_covers_the_sketch_block() {
         fix(a)
     }
 }"#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let found = sketch_unsupported_errors(&module);
     let diag = found
         .first()
@@ -148,7 +148,7 @@ fn sketch_block_inside_a_guarded_block_is_rejected_loudly() {
         }
     }
 }"#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let found = sketch_unsupported_errors(&module);
 
     assert!(
@@ -175,7 +175,7 @@ fn exactly_one_diagnostic_per_sketch_block() {
         horizontal(ab)
     }
 }"#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let found = sketch_unsupported_errors(&module);
 
     assert_eq!(
@@ -202,7 +202,7 @@ fn two_sketch_blocks_draw_two_diagnostics() {
         fix(b)
     }
 }"#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let found = sketch_unsupported_errors(&module);
 
     assert_eq!(
@@ -327,7 +327,7 @@ fn without_sketch_block(source: &str) -> String {
 /// The single sketch rejection in `source`, asserting it is the ONLY error and
 /// that the same source minus the block compiles clean.
 fn only_error_is_one_sketch_rejection(position: &str, source: &str) -> reify_core::Diagnostic {
-    let control = compile_source(&without_sketch_block(source));
+    let control = bootstrap_compile_source(&without_sketch_block(source));
     assert!(
         errors_only(&control).is_empty(),
         "NON-VACUITY ({position}): the source must compile clean without its sketch block, \
@@ -335,7 +335,7 @@ fn only_error_is_one_sketch_rejection(position: &str, source: &str) -> reify_cor
         control.diagnostics
     );
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let found = sketch_unsupported_errors(&module);
     assert_eq!(
         found.len(),
@@ -425,7 +425,7 @@ fn exactly_one_diagnostic_per_sketch_block_in_a_specialization_body() {
             PURPOSE_NESTED_SPEC_BODY_SKETCH,
         ),
     ] {
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
         let found = sketch_unsupported_errors(&module);
         assert_eq!(
             found.len(),
@@ -462,7 +462,7 @@ fn every_sketch_rejection_site_shares_one_message() {
     ]
     .into_iter()
     .map(|(position, source)| {
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
         let found = sketch_unsupported_errors(&module);
         let diag = found.first().unwrap_or_else(|| {
             panic!(

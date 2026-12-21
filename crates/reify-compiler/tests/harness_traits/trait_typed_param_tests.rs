@@ -9,7 +9,7 @@
 
 use reify_compiler::RequirementKind;
 use reify_core::{DiagnosticCode, Severity, Type};
-use reify_test_support::{compile_source, compile_source_with_stdlib};
+use reify_test_support::{bootstrap_compile_source, bootstrap_compile_source_with_stdlib};
 
 /// Structure member: `param m : MaterialSpec` should resolve to `Type::TraitObject("MaterialSpec")`.
 #[test]
@@ -17,7 +17,7 @@ fn structure_param_with_trait_type_resolves_to_trait_object() {
     let source = r#"
         structure def HasMaterial { param m : MaterialSpec }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -61,7 +61,7 @@ fn guarded_param_with_trait_type_resolves_to_trait_object() {
             }
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -103,7 +103,7 @@ fn trait_member_with_trait_type_resolves_to_trait_object() {
     let source = r#"
         trait Assembly { param m : MaterialSpec }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -146,7 +146,7 @@ fn structure_conforming_to_trait_with_trait_typed_member_compiles() {
         trait HasMaterial { param material : MaterialSpec }
         structure def Part : HasMaterial { param material : MaterialSpec }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -188,7 +188,7 @@ fn port_member_param_with_trait_type_resolves_to_trait_object() {
             port p : in PortType { param m : MaterialSpec }
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -236,7 +236,7 @@ fn structure_param_with_unknown_trait_name_emits_unresolved_type_diagnostic() {
     let source = r#"
         structure def Broken { param m : NoSuchTrait }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -261,14 +261,14 @@ fn structure_param_with_unknown_trait_name_emits_unresolved_type_diagnostic() {
 fn alias_wins_over_trait_name_for_param_type() {
     // Both the alias and the trait share the name "Material"; the alias is
     // defined locally and should take precedence over the local trait.
-    // Using `compile_source` (no stdlib) keeps the test self-contained —
+    // Using `bootstrap_compile_source` (no stdlib) keeps the test self-contained —
     // only the names declared inline are visible.
     let source = r#"
         trait Material {}
         type Material = Real
         structure def Part { param m : Material }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let template = module
         .templates
@@ -314,7 +314,7 @@ fn sub_component_arg_for_trait_typed_param_rejects_non_conforming_struct() {
             sub x = Host(m: NotAMaterial())
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -350,7 +350,7 @@ fn sub_component_arg_for_trait_typed_param_accepts_conforming_struct() {
             sub x = Host(m: Steel())
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -383,7 +383,7 @@ fn trait_object_arg_accepted_for_trait_typed_param_via_refinement() {
             sub h = Host(m: p)
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -425,7 +425,7 @@ fn sub_component_arg_conforming_via_refinement_chain_accepted() {
             sub x = Host(m: Rigid())
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -466,7 +466,7 @@ fn sub_component_arg_real_literal_for_trait_typed_param_emits_conformance_error(
             sub x = Host(m: 1.0)
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -502,7 +502,7 @@ fn sub_component_arg_structure_instantiation_with_args_accepted() {
             sub x = Host(m: Steel(density: 1000kg/m^3))
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -538,7 +538,7 @@ fn option_trait_typed_param_rejects_some_with_non_conforming_struct() {
             sub x = Host(m: some(NotAMaterial()))
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -570,7 +570,7 @@ fn option_trait_typed_param_accepts_some_with_conforming_struct() {
             sub x = Host(m: some(Steel()))
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -594,7 +594,7 @@ fn option_trait_typed_param_accepts_none() {
             sub x = Host(m: none)
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -625,7 +625,7 @@ fn list_trait_typed_param_rejects_non_conforming_element() {
             sub x = Host(ms: [Steel(), NotAMaterial()])
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -656,7 +656,7 @@ fn list_trait_typed_param_accepts_all_conforming_elements() {
             sub x = Host(ms: [Steel(), Steel(density: 1000kg/m^3)])
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -679,7 +679,7 @@ fn list_trait_typed_param_accepts_empty_list() {
             sub x = Host(ms: [])
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     // Empty list may emit a Warning about "cannot infer element type" but
     // should emit no Error-severity diagnostics.
@@ -712,7 +712,7 @@ fn set_trait_typed_param_rejects_non_conforming_element() {
             sub x = Host(ms: set{Steel(), NotAMaterial()})
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -743,7 +743,7 @@ fn set_trait_typed_param_accepts_all_conforming_elements() {
             sub x = Host(ms: set{Steel(), Steel(density: 1000kg/m^3)})
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -774,7 +774,7 @@ fn map_trait_typed_param_rejects_non_conforming_value() {
             sub x = Host(ms: map{"good" => Steel(), "bad" => NotAMaterial()})
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -805,7 +805,7 @@ fn map_trait_typed_param_accepts_all_conforming_values() {
             sub x = Host(ms: map{"a" => Steel(), "b" => Steel(density: 1000kg/m^3)})
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -838,7 +838,7 @@ fn option_traitobject_param_resolves_to_option_traitobject() {
         trait MyTrait {}
         structure def Host { param m : Option<MyTrait> }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -878,7 +878,7 @@ fn list_traitobject_param_resolves_to_list_traitobject() {
         trait MyTrait {}
         structure def Host { param m : List<MyTrait> }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -918,7 +918,7 @@ fn set_traitobject_param_resolves_to_set_traitobject() {
         trait MyTrait {}
         structure def Host { param m : Set<MyTrait> }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -958,7 +958,7 @@ fn map_string_to_traitobject_param_resolves_to_map_string_traitobject() {
         trait MyTrait {}
         structure def Host { param m : Map<String, MyTrait> }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -1021,7 +1021,7 @@ fn option_trait_typed_param_accepts_valueref_of_conforming_subtrait() {
             sub h = Host(m: p)
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -1054,7 +1054,7 @@ fn option_trait_typed_param_rejects_valueref_of_non_conforming_trait() {
             sub h = Host(m: p)
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -1101,7 +1101,7 @@ fn nested_wrapper_list_option_rejects_non_conforming_inner_element() {
             sub x = Host(ms: [some(Steel()), none, some(NotAMaterial())])
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -1133,7 +1133,7 @@ fn nested_wrapper_list_option_accepts_all_conforming_inner_elements() {
             sub x = Host(ms: [some(Steel()), none, some(Steel(density: 1000kg/m^3))])
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -1169,7 +1169,7 @@ fn nested_wrapper_list_option_accepts_all_conforming_inner_elements() {
 /// 4. `emit_leaf_conformance_for_arg_type(Inert, Carrier)` →
 ///    `trait_satisfies("Inert", "Carrier")` → false → emits diagnostic.
 ///
-/// Uses `compile_source` (no stdlib) to avoid name conflicts with stdlib structures.
+/// Uses `bootstrap_compile_source` (no stdlib) to avoid name conflicts with stdlib structures.
 #[test]
 fn nested_wrapper_type_level_list_option_rejects_valueref_of_non_conforming_trait() {
     let source = r#"
@@ -1181,7 +1181,7 @@ fn nested_wrapper_type_level_list_option_rejects_valueref_of_non_conforming_trai
             sub h = Host(ms: p)
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -1212,7 +1212,7 @@ fn nested_wrapper_type_level_list_option_rejects_valueref_of_non_conforming_trai
 /// 4. `emit_leaf_conformance_for_arg_type(Rigid, Carrier)` →
 ///    `trait_satisfies("Rigid", "Carrier")` → true → passes.
 ///
-/// Uses `compile_source` (no stdlib) to avoid name conflicts with stdlib structures.
+/// Uses `bootstrap_compile_source` (no stdlib) to avoid name conflicts with stdlib structures.
 #[test]
 fn nested_wrapper_type_level_list_option_accepts_valueref_of_conforming_subtrait() {
     let source = r#"
@@ -1224,7 +1224,7 @@ fn nested_wrapper_type_level_list_option_accepts_valueref_of_conforming_subtrait
             sub h = Host(ms: p)
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -1267,7 +1267,7 @@ fn bare_conforming_struct_to_option_trait_param_is_implicit_some_clean() {
             sub x = Host(m: Steel())
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     // Zero ctor-conformance diagnostics at ANY severity: implicit-Some of a
     // conforming struct is clean (no error, no warning).
@@ -1312,7 +1312,7 @@ fn list_literal_passed_to_option_trait_param_emits_shape_mismatch() {
             sub x = Host(m: [Steel()])
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -1357,7 +1357,7 @@ fn map_literal_passed_to_list_trait_param_emits_shape_mismatch() {
             sub x = Host(ms: map{"k" => Steel()})
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -1391,7 +1391,7 @@ fn map_literal_passed_to_list_trait_param_emits_shape_mismatch() {
 /// 2. `walk_param_against_arg_type(Option<Material>, List<Material>)` →
 ///    `(Option, List)` — no match → fallback `_` → emits.
 ///
-/// Uses `compile_source` (no stdlib) — inline trait only.
+/// Uses `bootstrap_compile_source` (no stdlib) — inline trait only.
 #[test]
 fn valueref_of_list_passed_to_option_slot_emits_shape_mismatch() {
     let source = r#"
@@ -1402,7 +1402,7 @@ fn valueref_of_list_passed_to_option_slot_emits_shape_mismatch() {
             sub h = Host(m: p)
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // Reshaped by task 5302 α: a `List<Material>` ValueRef is not a valid
     // single-value implicit-Some for `Option<Material>`. The Option-unwrap arm
@@ -1454,7 +1454,7 @@ fn valueref_of_list_passed_to_set_trait_param_emits_shape_mismatch() {
             sub h = Host(ms: p)
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -1499,7 +1499,7 @@ fn valueref_of_list_passed_to_map_trait_param_emits_shape_mismatch() {
             sub h = Host(ms: p)
         }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -1552,7 +1552,7 @@ fn map_trait_typed_param_rejects_non_conforming_key() {
             sub x = Host(ms: map{Steel() => "good", NotAMaterial() => "bad"})
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -1595,7 +1595,7 @@ fn option_list_trait_typed_param_rejects_non_conforming_inner_element() {
             sub x = Host(ms: some([Steel(), NotAMaterial()]))
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -1634,7 +1634,7 @@ fn option_list_trait_typed_param_accepts_all_conforming_inner_elements() {
             sub x = Host(ms: some([Steel(), Steel(density: 1000kg/m^3)]))
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -1668,7 +1668,7 @@ fn trait_param_option_pressure_resolves_to_option_scalar() {
             param yield_stress : Option<Pressure>
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -1719,7 +1719,7 @@ fn trait_param_list_traitobject_resolves_through_parameterized_path() {
             param ms : List<MaterialSpec>
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -1787,7 +1787,7 @@ fn structure_conforming_with_option_pressure_param_resolves_in_conformance_check
             param yield_stress : Option<Pressure> = some(250MPa)
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -1827,7 +1827,7 @@ fn structure_conforming_with_list_traitobject_param_resolves_in_conformance_chec
             param ms : List<MaterialSpec> = []
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics

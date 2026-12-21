@@ -454,20 +454,29 @@ fn ctor_type_params<'p>(
     if rctx.written_defaults == WrittenDefaults::Lower {
         return Cow::Owned(lowered);
     }
+    // A constructor with no written default has nothing to resolve (the common
+    // case), and a parameter after the last default is never in scope for one,
+    // so the loop stops there and a defaultless constructor builds no set.
+    let Some(last_defaulted) = decls.iter().rposition(|decl| decl.default.is_some()) else {
+        return Cow::Owned(lowered);
+    };
     let base = rctx.without_params().lowering_written_defaults();
-    for (i, decl) in decls.iter().enumerate() {
-        let Some(default) = decl.default.as_ref() else {
-            continue;
-        };
-        let earlier: HashSet<String> = decls[..i].iter().map(|d| d.name.clone()).collect();
-        let mut scratch = Vec::new();
-        if let Some(resolved) = resolve_type_expr(
-            default,
-            &base.with_plain_type_params(&earlier),
-            &mut scratch,
-        ) {
-            lowered[i].default = Some(resolved);
+    // The parameters declared before the one being resolved, grown as the loop
+    // advances. A parameter joins only AFTER its own default is resolved, so a
+    // default never sees its own parameter or a later sibling.
+    let mut earlier: HashSet<String> = HashSet::with_capacity(last_defaulted);
+    for (i, decl) in decls[..=last_defaulted].iter().enumerate() {
+        if let Some(default) = decl.default.as_ref() {
+            let mut scratch = Vec::new();
+            if let Some(resolved) = resolve_type_expr(
+                default,
+                &base.with_plain_type_params(&earlier),
+                &mut scratch,
+            ) {
+                lowered[i].default = Some(resolved);
+            }
         }
+        earlier.insert(decl.name.clone());
     }
     Cow::Owned(lowered)
 }
@@ -2039,16 +2048,14 @@ pub(crate) fn resolve_type_alias_expr(
                 // count, its diagnostic in `tmp_diags`. Under Propagate the
                 // body is the Error and the diagnostic surfaces here, so
                 // `type Bad = P<Int, Int>` stays loud at its definition and
-                // no use site reports it again. Under Defer the Error is NOT
-                // stored as the body: a parametric alias resolved whole to
-                // Error is never instantiated, so every use would check
-                // clean. Nor may it fall to the simple-name tail below, which
-                // answers `P`'s own body when that body resolved whole
-                // (`type P<T> = List<Length>`), so `W` would silently become
-                // it. The body stays unresolved (`None`, its diagnostic
-                // discarded), and the use-site instantiation (A2 in
-                // resolve_type_alias_expr_with_subst) reports the coded error
-                // at the use span.
+                // no use site reports it again. Under Defer the body stays
+                // unresolved (`None`, its diagnostic discarded) rather than
+                // being stored as the Error. It may not fall to the
+                // simple-name tail below, which answers `P`'s own body when
+                // that body resolved whole (`type P<T> = List<Length>`), so
+                // `W` would silently become it. The use-site instantiation
+                // (A2 in resolve_type_alias_expr_with_subst) reports the coded
+                // error once, at the use span.
                 match bound {
                     Some(ty) if ty.is_error() => {
                         if inner_diag_policy == AliasInnerDiagPolicy::Propagate {
@@ -2296,8 +2303,11 @@ fn names_shadowing_enum(
 /// 3a. A type parameter, a non-parametric alias or a builtin given type
 ///    arguments is one coded arity error and `Type::Error` (task 9358 α₁).
 ///
-/// 3. `resolve_type_with_aliases` — builtins, type params, resolved aliases,
-///    structures, traits.
+/// 3. `resolve_type_with_aliases` — builtins, type params, resolved
+///    NON-parametric aliases, structures, traits. A parametric alias's entry is
+///    hidden here, so the `resolve_type_expr` caller's parametric-alias arm
+///    instantiates every use of one, even when the alias DFS resolved its body
+///    whole.
 ///
 /// 4. Shadowing-enum override (task #5429; PRD
 ///    docs/prds/v0_6/uniform-member-access.md §4 M5 / D8): a user enum
@@ -2490,13 +2500,19 @@ fn resolve_entity_name_with_shadowing(
     // anything else `resolve_type_with_aliases` resolves (a builtin such as
     // `Int`, `Length` or `Orientation`) takes no type arguments, so the written
     // ones are one coded arity error, not silently dropped. A parametric alias
-    // and an unknown name fall through: `resolve_type_expr`'s parametric-alias
-    // arm and the callers' unresolved handling still run. A parametric alias is
-    // never a builtin here, even when the alias DFS resolved its body whole
-    // because the body names no parameter (`type Gq<T> = List<Length>`), which
-    // `resolve_type_with_aliases` would otherwise answer.
+    // falls through to step 3, while an unknown applied name returns `None`
+    // here, leaving each caller's own unresolved handling to report it. In the
+    // `resolve_type_expr` caller a parametric alias reaching here is
+    // instantiated by that caller's parametric-alias arm, since step 3 below
+    // hides its entry. That includes one whose body the alias DFS resolved
+    // whole because the body names no parameter (`type Gq<T> = List<Length>`).
+    // The alias-body caller (`resolve_type_alias_expr_with_subst`) binds an
+    // applied parametric alias in its own arm before calling this helper, so
+    // none reaches here from it.
+    //
+    // The one alias lookup serves this step and step 3.
+    let alias = rctx.aliases.lookup(name);
     if !type_args.is_empty() {
-        let alias = rctx.aliases.lookup(name);
         let kind = if rctx.type_params.contains(name) {
             Some(TypeCtorKind::TypeParam)
         } else if let Some(entry) = alias {
@@ -2504,7 +2520,9 @@ fn resolve_entity_name_with_shadowing(
         } else if resolve_type_with_aliases(name, rctx).is_some() {
             Some(TypeCtorKind::Builtin)
         } else {
-            None
+            // Unknown in every namespace: step 3 would repeat this lookup in the
+            // same context, and the bare-enum fallback skips an applied name.
+            return None;
         };
         if let Some(kind) = kind {
             let ctor = TypeCtor { kind, name };
@@ -2517,8 +2535,22 @@ fn resolve_entity_name_with_shadowing(
         }
     }
 
-    // Step 3 — builtins, type params, resolved aliases, structures, traits.
-    if let Some(ty) = resolve_type_with_aliases(name, rctx) {
+    // Step 3 — builtins, type params, NON-parametric aliases, structures,
+    // traits. A parametric alias's entry is hidden from this simple-name step:
+    // the name resolves in a context with no aliases, so a type parameter,
+    // structure or builtin of the same name still wins, and otherwise the name
+    // falls through. In the `resolve_type_expr` caller its parametric-alias arm
+    // then instantiates the use, deciding both its count and its bare form. In
+    // the alias-body caller an applied parametric alias was already bound by
+    // that caller's own arm, and a bare one falls through to `None`, just as a
+    // bare alias whose body names its parameter does.
+    let simple = match alias {
+        Some(entry) if !entry.type_params.is_empty() => {
+            resolve_type_with_aliases(name, &rctx.with_aliases(&NO_ALIASES))
+        }
+        _ => resolve_type_with_aliases(name, rctx),
+    };
+    if let Some(ty) = simple {
         if matches!(ty, Type::StructureRef(_)) && names_shadowing_enum(name, type_args, rctx) {
             return Some(
                 resolve_fallback_bare_enum(name, rctx, diagnostics, span)
@@ -7680,4 +7712,87 @@ mod tests {
             "a sibling type parameter named P outranks the shadowing enum P"
         );
     }
+
+    // ── Which parameters a written default sees (`ctor_type_params`) ──
+
+    /// A type parameter `name` whose default is `List<arg>`.
+    fn list_default_param(name: &str, arg: &str) -> reify_ast::TypeParamDecl {
+        reify_ast::TypeParamDecl {
+            default: Some(applied_type_expr("List", &[arg])),
+            ..type_param_decl(name, None)
+        }
+    }
+
+    /// `ctor_type_params`' resolved defaults of a local constructor declaring
+    /// `decls`, in declaration order.
+    fn resolved_defaults(decls: Vec<reify_ast::TypeParamDecl>) -> Vec<Option<Type>> {
+        ctor_type_params(&CtorTypeParams::Written(decls), &ResolutionCtx::empty())
+            .iter()
+            .map(|tp| tp.default.clone())
+            .collect()
+    }
+
+    /// Only the parameters declared EARLIER than a default are in scope for it.
+    /// An earlier sibling is (the control, which proves the probe can see a
+    /// type parameter at all); the parameter's own name and a later sibling are
+    /// not, so a default naming either keeps the lowering instead of resolving to
+    /// a `TypeParam`.
+    #[test]
+    fn ctor_type_params_default_sees_only_earlier_params() {
+        let list_of = |ty: Type| Some(Type::List(Box::new(ty)));
+        let type_param = |name: &str| Type::TypeParam(name.to_string());
+
+        // Control: `<T, L = List<T>>` — `T` is an earlier sibling.
+        let earlier = resolved_defaults(vec![
+            type_param_decl("T", None),
+            list_default_param("L", "T"),
+        ]);
+        assert_eq!(
+            earlier,
+            vec![None, list_of(type_param("T"))],
+            "an earlier sibling is in scope for a default"
+        );
+
+        // `<T = List<T>>` — a default naming its own parameter.
+        let own = resolved_defaults(vec![list_default_param("T", "T")]);
+        assert_ne!(
+            own,
+            vec![list_of(type_param("T"))],
+            "a parameter's own name must not be in scope for its own default"
+        );
+
+        // `<A = List<B>, B>` — a default naming a LATER sibling.
+        let later = resolved_defaults(vec![
+            list_default_param("A", "B"),
+            type_param_decl("B", None),
+        ]);
+        assert_ne!(
+            later,
+            vec![list_of(type_param("B")), None],
+            "a later sibling must not be in scope for an earlier default"
+        );
+    }
+
+    /// A constructor with no written default resolves nothing: its parameters
+    /// come back exactly as `convert_type_params` lowered them, and a parameter
+    /// after the last default keeps its (absent) default.
+    #[test]
+    fn ctor_type_params_without_a_default_is_the_lowering() {
+        let rctx = ResolutionCtx::empty();
+
+        let none = vec![type_param_decl("A", None), type_param_decl("B", None)];
+        assert_eq!(resolved_defaults(none.clone()), vec![None, None]);
+
+        let trailing = vec![list_default_param("A", "Int"), type_param_decl("B", None)];
+        let resolved = resolved_defaults(trailing.clone());
+        assert_eq!(resolved.len(), trailing.len());
+        assert_eq!(resolved[0], Some(Type::List(Box::new(Type::Int))));
+        assert_eq!(
+            resolved[1],
+            convert_type_params(&trailing, &rctx)[1].default
+        );
+    }
 }
+
+#[cfg(test)]
+mod ctor_default_tests;

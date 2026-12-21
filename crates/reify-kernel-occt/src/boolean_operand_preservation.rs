@@ -6,7 +6,7 @@
 //! and vertex tolerances to close near-misses. The edit lands on the shared
 //! TShape, so it reaches every shape holding it, the cached operand behind a
 //! stored handle included. One policy point governs it: `build_bop_algorithm`
-//! in `cpp/occt_wrapper.cpp`, the only place a BOP algorithm is `Build()`-ed,
+//! in `cpp/boolean_ops.cpp`, the only place a BOP algorithm is `Build()`-ed,
 //! sets `SetNonDestructive` per algorithm, so OCCT copies only the sub-shapes it
 //! would otherwise edit. That covers every binary boolean and its
 //! `*_with_history` sibling, the single-pass `fuse_shape_list` behind

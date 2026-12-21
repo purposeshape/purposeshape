@@ -5,10 +5,11 @@
 # contract; task 5177 wiring of the 4749 seam).
 #
 # Fully hermetic: builds its own throwaway Taskmaster-shaped SQLite fixture in a
-# mktemp dir (via python3's stdlib sqlite3) and points the oracle at it with
-# REIFY_LANE_TASK_DB, so it NEVER reads the real .taskmaster store. No PATH
-# stubbing needed — the oracle's own read engines (sqlite3 CLI / python3) are
-# exercised against the fixture.
+# mktemp dir (via python3's stdlib sqlite3), seeding its `tasks` table from the
+# one shared test schema, crates/reify-audit/tests/fixtures/tasks_db_schema.sql,
+# and points the oracle at it with REIFY_LANE_TASK_DB, so it NEVER reads the
+# real .taskmaster store. No PATH stubbing needed — the oracle's own read
+# engines (sqlite3 CLI / python3) are exercised against the fixture.
 #
 # run_oracle captures:
 #   OUT — captured stdout (the printed status, whitespace-trimmed by the script)
@@ -31,6 +32,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 SCRIPT="$REPO_ROOT/scripts/lane-task-status.sh"
+TASKS_DB_SCHEMA_SQL="$REPO_ROOT/crates/reify-audit/tests/fixtures/tasks_db_schema.sql"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || {
     echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"
@@ -47,6 +49,10 @@ echo "=== scripts/lane-task-status.sh hermetic tests (task 5177) ==="
 }
 command -v python3 >/dev/null 2>&1 || {
     echo "ERROR: python3 required to build the hermetic fixture DB"
+    exit 1
+}
+[ -f "$TASKS_DB_SCHEMA_SQL" ] || {
+    echo "ERROR: shared tasks-table test schema not found at $TASKS_DB_SCHEMA_SQL"
     exit 1
 }
 
@@ -66,17 +72,15 @@ _TMPDIRS+=("$WORK")
 
 DB="$WORK/tasks.db"
 
-# Build the fixture: a `tasks` table mirroring the real Taskmaster schema's
+# Build the fixture: a `tasks` table from the shared test schema
+# ($TASKS_DB_SCHEMA_SQL), which mirrors the real Taskmaster schema's
 # load-bearing columns (tag, id, status + PRIMARY KEY(tag, id)). Two tags so
 # Block D can prove tag isolation. Statuses cover both terminal and every
 # non-terminal value the real store uses.
-python3 - "$DB" <<'PY'
-import sqlite3, sys
+python3 - "$DB" "$TASKS_DB_SCHEMA_SQL" <<'PY'
+import pathlib, sqlite3, sys
 con = sqlite3.connect(sys.argv[1])
-con.execute(
-    "CREATE TABLE tasks (tag TEXT NOT NULL, id INTEGER NOT NULL, "
-    "title TEXT, status TEXT NOT NULL, PRIMARY KEY (tag, id))"
-)
+con.executescript(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
 rows = [
     ("master", 100, "done"),
     ("master", 101, "cancelled"),

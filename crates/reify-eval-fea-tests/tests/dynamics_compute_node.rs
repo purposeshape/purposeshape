@@ -26,7 +26,7 @@ use reify_core::ValueCellId;
 use reify_eval::cache::NodeId;
 use reify_eval::compute_targets::register_compute_fns;
 use reify_ir::{Freshness, Value};
-use reify_test_support::{errors_only, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Static single-pendulum ground truth: `τ = m·g·L·sin(30°) = 1·9.81·0.1·0.5`.
 const STATIC_TORQUE: f64 = 0.4905;
@@ -88,7 +88,7 @@ fn field<'a>(v: &'a Value, type_name: &str, member: &str) -> &'a Value {
 /// torque. RED at step-13 on assertion (b) (no annotation/registration yet).
 #[test]
 fn inverse_dynamics_lowers_to_compute_node_and_holds_static_torque() {
-    let compiled = parse_and_compile_with_stdlib(FIXTURE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(FIXTURE);
     assert!(
         errors_only(&compiled).is_empty(),
         "fixture must compile with no error-severity diagnostics, got:\n{:#?}",

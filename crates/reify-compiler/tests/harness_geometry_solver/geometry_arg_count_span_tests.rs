@@ -9,7 +9,7 @@
 //! shell/thicken/draft tests serve as regression guards — labels are already
 //! attached via `compile_modify_op`; these tests lock in that behavior.
 
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::{bootstrap_compile_source, errors_only};
 
 /// Compile `source`, locate the first error whose message contains `needle`,
 /// and assert it carries at least one diagnostic label with a non-empty span.
@@ -20,7 +20,7 @@ use reify_test_support::{compile_source, errors_only};
 /// trivial.
 #[track_caller]
 fn assert_arg_count_label(source: &str, needle: &str) {
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let first = errors

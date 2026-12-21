@@ -24,7 +24,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::ValueCellId;
 use reify_eval::{BuildScheduler, Engine};
 use reify_ir::{ExportFormat, GeometryHandleId, GeometryKernel, Value};
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Helper — create a fresh engine with a RecordingKernel wired under `scheduler`.
@@ -65,7 +65,7 @@ fn engine_with_recording_kernel(
 /// module.  RED until step-2 fixes the `*step_handles.last()` export bug.
 #[test]
 fn build_snapshot_multi_entity_export_uses_compound() {
-    let compiled = compile_source(MULTI_ENTITY_EXPORT_SRC);
+    let compiled = bootstrap_compile_source(MULTI_ENTITY_EXPORT_SRC);
     let (mut engine, exported, compounds) =
         engine_with_recording_kernel(BuildScheduler::UnifiedDag);
 
@@ -245,7 +245,7 @@ fn tessellate_snapshot_matches_cold_and_is_scheduler_agnostic() {
         summary
     }
 
-    let compiled = reify_test_support::compile_source(MULTI_REALIZATION_SRC);
+    let compiled = reify_test_support::bootstrap_compile_source(MULTI_REALIZATION_SRC);
 
     // ── LegacyMultiPass ──
     let mut legacy_engine = {

@@ -40,30 +40,38 @@ pub(crate) fn wrap_form(form: &str) -> String {
 }
 
 /// The `(rejected, accepted)` rows of `chunk`'s blocks tagged byte-exactly
-/// `tag` (```` ```reify-rejected ````, ```` ```reify-rejected-angle ````, …).
+/// `tag` (```` ```reify-rejected ````, ```` ```reify-rejected-angle ````, …):
+/// [`form_rows`] over each such fence.
+pub(crate) fn rejected_form_rows(markdown: &str, tag: &str, chunk: &str) -> Vec<(String, String)> {
+    tagged_fence_bodies(markdown, tag, chunk)
+        .iter()
+        .flat_map(|fence| form_rows(fence, &format!("{chunk}'s ```{tag} block")))
+        .collect()
+}
+
+/// The trimmed `(rejected, accepted)` pairs of `block`, one per non-blank line
+/// once `//` and `/* */` annotations are stripped. `label` names the block in a
+/// panic: a chunk's fence, or an exemplar's commented anti-pattern block.
 ///
 /// PANICS on a non-empty row that is not a pair, rather than skipping it. A
 /// scraper that silently drops what it cannot parse is how a gate goes vacuous
 /// while still looking like it is doing work.
-pub(crate) fn rejected_form_rows(markdown: &str, tag: &str, chunk: &str) -> Vec<(String, String)> {
+pub(crate) fn form_rows(block: &str, label: &str) -> Vec<(String, String)> {
     let mut rows: Vec<(String, String)> = Vec::new();
-
-    for fence in tagged_fence_bodies(markdown, tag, chunk) {
-        for line in strip_reify_comments(&fence).lines() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            let Some((rejected, accepted)) = line.split_once(ROW_SEPARATOR) else {
-                panic!(
-                    "{chunk}'s ```{tag} block has a row this scan cannot \
-                     read: {line:?}. Every non-blank row must pair a rejected form with its \
-                     accepted migration, separated by `{ROW_SEPARATOR}`, WHOLE ON ONE LINE — a \
-                     wrapped row is invisible here. Annotate with `//` if a row needs prose."
-                )
-            };
-            rows.push((rejected.trim().to_string(), accepted.trim().to_string()));
+    for line in strip_reify_comments(block).lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
         }
+        let Some((rejected, accepted)) = line.split_once(ROW_SEPARATOR) else {
+            panic!(
+                "{label} has a row this scan cannot read: {line:?}. Every non-blank row must \
+                 pair a rejected form with its accepted migration, separated by \
+                 `{ROW_SEPARATOR}`, WHOLE ON ONE LINE — a wrapped row is invisible here. \
+                 Annotate with `//` if a row needs prose."
+            )
+        };
+        rows.push((rejected.trim().to_string(), accepted.trim().to_string()));
     }
     rows
 }
@@ -72,7 +80,7 @@ pub(crate) fn rejected_form_rows(markdown: &str, tag: &str, chunk: &str) -> Vec<
 /// newlines included — is left exactly where it was, so a row still reads like
 /// the chunk's own line in a panic message.
 ///
-/// [`rejected_form_rows`]' one helper. A ```` ```reify-rejected ```` or
+/// [`form_rows`]' one helper. A ```` ```reify-rejected ```` or
 /// ```` ```reify-rejected-at-eval ```` row (`form --> form // note`) is not
 /// Reify source, so no parser reads it, and its annotations are removed as
 /// text. Handles both comment forms the grammar defines
@@ -242,8 +250,8 @@ pub(crate) fn assert_rejected_as_documented(form: &str, chunk: &str, slot: &Slot
 
 // --- Scanner unit tests ------------------------------------------------------
 //
-// `rejected_form_rows`, `strip_reify_comments`, `squash_whitespace` and
-// `wrap_form` are this module's own hand-rolled text helpers, and every
+// `rejected_form_rows`, `form_rows`, `strip_reify_comments`, `squash_whitespace`
+// and `wrap_form` are this module's own hand-rolled text helpers, and every
 // rejection assertion the chunk smoke files make is downstream of one of them.
 // They are pinned DIRECTLY here rather than only through a chunk. The failure
 // these guard against is self-concealing: a helper that quietly stopped
@@ -301,17 +309,27 @@ fn strip_reify_comments_removes_a_block_comment_and_preserves_line_count() {
 
 /// A row missing its `-->` separator PANICS rather than being skipped.
 ///
-/// The documented safety property of [`rejected_form_rows`] — "a scraper that
-/// silently drops what it cannot parse is how a gate goes vacuous while still
-/// looking like it is doing work" — asserted directly. Without this control that
-/// property is only prose: a `continue` in place of the `panic!` would make a
-/// malformed row invisible, and every floor in the smoke files would still be
-/// satisfied by the well-formed rows around it.
+/// The documented safety property of [`form_rows`] — "a scraper that silently
+/// drops what it cannot parse is how a gate goes vacuous while still looking
+/// like it is doing work" — asserted through the fenced wrapper
+/// [`rejected_form_rows`], which delegates each fence to it. Without this
+/// control that property is only prose: a `continue` in place of the `panic!`
+/// would make a malformed row invisible, and every floor in the smoke files
+/// would still be satisfied by the well-formed rows around it.
 #[test]
 #[should_panic(expected = "has a row this scan cannot read")]
 fn rejected_form_rows_panics_on_a_row_missing_its_separator() {
     let markdown = format!("```{SYNTHETIC_TAG}\nbox(0, 0, 0)\n```\n");
     let _ = rejected_form_rows(&markdown, SYNTHETIC_TAG, SYNTHETIC_CHUNK);
+}
+
+/// The same no-silent-drop property, pinned at [`form_rows`]' own seam: an
+/// unfenced block (an exemplar's uncommented anti-pattern block) with a row
+/// missing its `-->` separator PANICS rather than being skipped.
+#[test]
+#[should_panic(expected = "has a row this scan cannot read")]
+fn form_rows_panics_on_an_unfenced_row_missing_its_separator() {
+    let _ = form_rows("box(0, 0, 0)\n", SYNTHETIC_CHUNK);
 }
 
 /// A well-formed synthetic block scrapes to trimmed `(rejected, accepted)`
@@ -327,6 +345,28 @@ fn rejected_form_rows_pairs_the_two_columns_and_ignores_annotations() {
     assert_eq!(
         rejected_form_rows(&markdown, SYNTHETIC_TAG, SYNTHETIC_CHUNK),
         vec![("box(0, 0, 0)".to_string(), "box(0mm, 0mm, 0mm)".to_string())]
+    );
+}
+
+/// `form_rows` pairs a block that is not a fence — an exemplar's uncommented
+/// anti-pattern block — directly, with its annotations stripped and blank lines
+/// skipped, so a caller with no markdown around its rows reads them the same way.
+#[test]
+fn form_rows_pairs_a_non_fenced_block_directly() {
+    let block = format!(
+        "rotate(g, dir(0, 0, 1), 45)  {ROW_SEPARATOR}  rotate(g, dir(0, 0, 1), 45deg) // a note\n\
+         \n\
+         box(0, 0, 0) {ROW_SEPARATOR} box(0mm, 0mm, 0mm)\n"
+    );
+    assert_eq!(
+        form_rows(&block, SYNTHETIC_CHUNK),
+        vec![
+            (
+                "rotate(g, dir(0, 0, 1), 45)".to_string(),
+                "rotate(g, dir(0, 0, 1), 45deg)".to_string()
+            ),
+            ("box(0, 0, 0)".to_string(), "box(0mm, 0mm, 0mm)".to_string()),
+        ]
     );
 }
 

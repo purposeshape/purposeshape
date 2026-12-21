@@ -15,7 +15,7 @@
 
 use reify_core::ValueCellId;
 use reify_ir::{PersistentMap, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// `PersistentMap<String, Value>::get` is keyed by `&String`; this lets tests
 /// index `StructureInstance.fields` with a string literal.
@@ -55,7 +55,7 @@ structure def {fixture_name} {{
 "
     );
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 

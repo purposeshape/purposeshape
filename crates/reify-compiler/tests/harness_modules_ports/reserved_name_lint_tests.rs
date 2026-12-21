@@ -9,7 +9,7 @@
 
 use reify_compiler::{TopologyTemplate, ValueCellDecl, ValueCellKind};
 use reify_core::{DiagnosticCode, Severity, Type};
-use reify_test_support::{compile_source, compile_source_with_stdlib, errors_only, warnings_only};
+use reify_test_support::{bootstrap_compile_source, bootstrap_compile_source_with_stdlib, errors_only, warnings_only};
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -48,7 +48,7 @@ fn enum_named_after_builtin_emits_reserved_type_name_warning() {
     let source = r#"
 enum Direction { In, Out }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let reserved: Vec<_> = warnings
         .iter()
@@ -93,7 +93,7 @@ enum Direction { In, Out }
 #[test]
 fn structure_named_frame_emits_reserved_type_name_warning() {
     let source = "structure Frame {}";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let reserved = reserved_name_warnings(&warnings);
     assert_eq!(
@@ -113,7 +113,7 @@ fn structure_named_frame_emits_reserved_type_name_warning() {
 #[test]
 fn trait_named_axis_emits_reserved_type_name_warning() {
     let source = "trait Axis {}";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let reserved = reserved_name_warnings(&warnings);
     assert_eq!(
@@ -133,7 +133,7 @@ fn trait_named_axis_emits_reserved_type_name_warning() {
 #[test]
 fn occurrence_named_solid_emits_reserved_type_name_warning() {
     let source = "occurrence def Solid {}";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let reserved = reserved_name_warnings(&warnings);
     assert_eq!(
@@ -153,7 +153,7 @@ fn occurrence_named_solid_emits_reserved_type_name_warning() {
 #[test]
 fn enum_named_force_dimension_emits_reserved_type_name_warning() {
     let source = "enum Force { A, B }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let reserved = reserved_name_warnings(&warnings);
     assert_eq!(
@@ -171,7 +171,7 @@ fn enum_named_force_dimension_emits_reserved_type_name_warning() {
 #[test]
 fn enum_polarity_emits_no_reserved_type_name_warning() {
     let source = "enum Polarity { In, Out }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let reserved = reserved_name_warnings(&warnings);
     assert_eq!(
@@ -188,7 +188,7 @@ fn enum_polarity_emits_no_reserved_type_name_warning() {
 #[test]
 fn structure_bracket_emits_no_reserved_type_name_warning() {
     let source = "structure Bracket {}";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let reserved = reserved_name_warnings(&warnings);
     assert_eq!(
@@ -213,7 +213,7 @@ structure Beam {
     param d : Direction = Direction.In
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -254,7 +254,7 @@ structure Beam {
 #[test]
 fn type_alias_named_after_builtin_emits_reserved_type_name_warning() {
     let source = "type Direction = Bool";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let reserved = reserved_name_warnings(&warnings);
     assert_eq!(
@@ -326,7 +326,7 @@ structure Beam {
     param d : Direction
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // No errors expected (warning-only guarantee).
     let errors: Vec<_> = module
@@ -408,7 +408,7 @@ fn orientation_declaration_draws_reserved_type_name_warning() {
              structure S {\n    param o : Orientation3 = orient_identity()\n}",
         ),
     ] {
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         let reserved = reserved_type_name_diagnostics(&module);
         assert_eq!(
             reserved.len(),
@@ -445,7 +445,7 @@ fn orientation_declaration_draws_reserved_type_name_warning() {
     // draw NO ReservedTypeName warning, so the assertions above cannot pass
     // by the lint firing indiscriminately. Counted at ANY severity, like the
     // per-row count above, so a wrongly-graded emission cannot slip past it.
-    let control = compile_source_with_stdlib("structure def Rotor {}");
+    let control = bootstrap_compile_source_with_stdlib("structure def Rotor {}");
     let control_reserved = reserved_type_name_diagnostics(&control);
     assert!(
         control_reserved.is_empty(),
@@ -481,7 +481,7 @@ fn orientation_annotations_compile_clean() {
              structure S {\n    param o : Rot = orient_identity()\n}",
         ),
     ] {
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         let errors = errors_only(&module);
         assert!(
             errors.is_empty(),
@@ -504,7 +504,7 @@ fn orientation_annotations_compile_clean() {
     // `param` position (unlike a joint `with` DOF slot, where it degrades
     // silently to `Type::Error`).
     let control =
-        compile_source_with_stdlib("structure S {\n    param o : Blorp = orient_identity()\n}");
+        bootstrap_compile_source_with_stdlib("structure S {\n    param o : Blorp = orient_identity()\n}");
     let control_errors = errors_only(&control);
     assert!(
         control_errors
@@ -535,7 +535,7 @@ fn orientation_with_type_args_is_one_builtin_arity_error() {
             1,
         ),
     ] {
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         let errors = errors_only(&module);
         let expected = format!(
             "E_TYPE_ARG_ARITY: builtin type 'Orientation' expects 0 type argument(s), got {got}"

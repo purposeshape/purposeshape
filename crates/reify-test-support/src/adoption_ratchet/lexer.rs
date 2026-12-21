@@ -1,26 +1,31 @@
 //! Splits Rust source into lines, each in a code view and a doc view.
+//!
+//! Crate-visible: the rung ratchet (`crate::rung_ratchet`) reads call sites
+//! through the same code view, so there is one lexer.
 
-pub(super) fn is_ident_char(c: char) -> bool {
+pub(crate) fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
 /// One source line in two views: `code` has comments removed and string and
 /// char literal contents blanked; `doc` is the text of the doc comments on it,
-/// empty when there are none.
-pub(super) struct Line {
-    pub(super) raw: String,
-    pub(super) code: String,
-    pub(super) doc: String,
+/// empty when there are none. `comment` is the text after the `//` of the line
+/// comment (doc or plain) that ends the line, empty when there is none.
+pub(crate) struct Line {
+    pub(crate) raw: String,
+    pub(crate) code: String,
+    pub(crate) doc: String,
+    pub(crate) comment: String,
 }
 
 /// The lines of a text, and whether the text ends outside every literal and
 /// comment (compilable Rust always does).
-pub(super) struct Lexed {
-    pub(super) lines: Vec<Line>,
-    pub(super) ends_in_code: bool,
+pub(crate) struct Lexed {
+    pub(crate) lines: Vec<Line>,
+    pub(crate) ends_in_code: bool,
 }
 
-pub(super) fn lex(text: &str) -> Lexed {
+pub(crate) fn lex(text: &str) -> Lexed {
     let mut carry = Carry::Code;
     let lines = text.lines().map(|raw| lex_line(&mut carry, raw)).collect();
     Lexed {
@@ -47,13 +52,14 @@ enum BlockKind {
 
 enum Scan {
     Advance(usize),
-    LineComment { doc: String },
+    LineComment { doc: String, text: String },
 }
 
 fn lex_line(carry: &mut Carry, raw: &str) -> Line {
     let chars: Vec<char> = raw.chars().collect();
     let mut code = String::new();
     let mut doc = String::new();
+    let mut comment = String::new();
     let mut at = 0;
     while at < chars.len() {
         let scan = match *carry {
@@ -64,8 +70,12 @@ fn lex_line(carry: &mut Carry, raw: &str) -> Line {
         };
         match scan {
             Scan::Advance(width) => at += width,
-            Scan::LineComment { doc: text } => {
+            Scan::LineComment {
+                doc: text,
+                text: all,
+            } => {
                 doc.push_str(&text);
+                comment = all;
                 break;
             }
         }
@@ -74,6 +84,7 @@ fn lex_line(carry: &mut Carry, raw: &str) -> Line {
         raw: raw.to_string(),
         code,
         doc,
+        comment,
     }
 }
 
@@ -88,6 +99,7 @@ fn scan_code(carry: &mut Carry, chars: &[char], at: usize, code: &mut String) ->
     if starts_at(chars, at, "//") {
         return Scan::LineComment {
             doc: doc_text(&chars[at + 2..]).unwrap_or_default(),
+            text: chars[at + 2..].iter().collect(),
         };
     }
     if starts_at(chars, at, "/*") {
@@ -333,6 +345,20 @@ mod tests {
             assert_eq!(line.doc, "", "{:?}", line.raw);
         }
         assert_eq!(lines[1].code.trim(), "fn g() {}");
+    }
+
+    #[test]
+    fn comment_view_holds_the_text_of_a_line_comment_but_not_of_a_string() {
+        let lines = lex(&[
+            "let x = 1; // plain note",
+            "/// doc note",
+            r#"let s = "// not a comment";"#,
+            "/* block */ let y = 2;",
+        ]
+        .join("\n"))
+        .lines;
+        let comments: Vec<&str> = lines.iter().map(|line| line.comment.as_str()).collect();
+        assert_eq!(comments, [" plain note", "/ doc note", "", ""]);
     }
 
     #[test]

@@ -13,7 +13,7 @@
 use reify_core::ValueCellId;
 use reify_eval::EvalResult;
 use reify_ir::{Satisfaction, UndefCause, Value};
-use reify_test_support::{cell_value, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{cell_value, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Three wrappers of stdlib `.ri` fns: a generic field combinator, a zero-arg
 /// list constant, and an expression over one that `sqrt` can fail.
@@ -117,7 +117,7 @@ fn assert_wrapped_equals_direct(result: &EvalResult, structure: &str, direct: &s
 
 #[test]
 fn wrapped_stdlib_fns_equal_direct_calls_in_value_position() {
-    let compiled = parse_and_compile_with_stdlib(WRAPPERS_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(WRAPPERS_SRC);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -137,7 +137,7 @@ fn wrapped_stdlib_fns_equal_direct_calls_in_value_position() {
 
 #[test]
 fn wrapped_stdlib_fns_are_satisfied_in_constraint_position() {
-    let compiled = parse_and_compile_with_stdlib(WRAPPERS_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(WRAPPERS_SRC);
     let mut engine = make_simple_engine();
     engine.eval(&compiled);
     let check = engine.check(&compiled);
@@ -168,7 +168,7 @@ fn wrapped_stdlib_fns_are_satisfied_in_constraint_position() {
 /// and no Undef cell of the structure is left without one.
 #[test]
 fn remaining_undef_in_a_stdlib_wrapper_carries_provenance() {
-    let compiled = parse_and_compile_with_stdlib(WRAPPERS_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(WRAPPERS_SRC);
     let mut engine = make_simple_engine();
     engine.set_capture_undef_causes(true);
     let result = engine.eval(&compiled);
@@ -205,7 +205,7 @@ fn remaining_undef_in_a_stdlib_wrapper_carries_provenance() {
 
 #[test]
 fn fn_body_ctor_of_same_module_structure_resolves_its_stdlib_default() {
-    let compiled = parse_and_compile_with_stdlib(HOLDER_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(HOLDER_SRC);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -219,7 +219,7 @@ fn fn_body_ctor_of_same_module_structure_resolves_its_stdlib_default() {
 /// at runtime, from inside the earlier wrapper too.
 #[test]
 fn later_declared_user_shadow_wins_at_runtime() {
-    let compiled = parse_and_compile_with_stdlib(LATER_SHADOW_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(LATER_SHADOW_SRC);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -231,7 +231,7 @@ fn later_declared_user_shadow_wins_at_runtime() {
 /// indexing it is Undef.
 #[test]
 fn later_declared_retyped_shadow_wins_at_runtime_despite_the_wrapper_type() {
-    let compiled = parse_and_compile_with_stdlib(LATER_RETYPED_SHADOW_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(LATER_RETYPED_SHADOW_SRC);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -249,7 +249,7 @@ fn later_declared_retyped_shadow_wins_at_runtime_despite_the_wrapper_type() {
 
 #[test]
 fn trait_static_fn_wrapping_a_stdlib_fn_equals_the_direct_call() {
-    let compiled = parse_and_compile_with_stdlib(TRAIT_STATIC_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(TRAIT_STATIC_SRC);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 

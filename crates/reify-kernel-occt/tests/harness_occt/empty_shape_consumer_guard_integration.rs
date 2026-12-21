@@ -39,7 +39,7 @@ use reify_kernel_occt::OcctKernel;
 use reify_test_support::stl_bytes::binary_stl_aabb;
 
 /// Build an axis-aligned cube of side `side`, centred on the origin
-/// (`make_box` centres its output — cpp/occt_wrapper.cpp).
+/// (`make_box` centres its output — cpp/shape_construction.cpp).
 fn cube(kernel: &mut OcctKernel, side: f64) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::Box {

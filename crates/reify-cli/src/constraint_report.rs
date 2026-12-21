@@ -18,7 +18,7 @@ use crate::check_verdict::{
 /// |---|---|
 /// | `Unbound { param }` | `"<entity>.<member> unbound"` |
 /// | `AwaitingSolve { param }` | `"<entity>.<member> awaiting solve"` |
-/// | `SolveFailed { detail }` | `"solve failed: <detail>"` |
+/// | `SolveFailed(failure)` | `"solve failed: <failure>"` |
 /// | `OpContractFailed { code, .. }` | `"op contract failed (<code:?>)"` |
 /// | `UserUndef { .. }` | `"explicit undef"` |
 /// | `AwaitingRealization` | `"awaiting realization"` |
@@ -30,7 +30,7 @@ pub(crate) fn format_undef_cause(cause: &UndefCause) -> String {
     match cause {
         UndefCause::Unbound { param, .. } => format!("{param} unbound"),
         UndefCause::AwaitingSolve { param } => format!("{param} awaiting solve"),
-        UndefCause::SolveFailed { detail } => format!("solve failed: {detail}"),
+        UndefCause::SolveFailed(failure) => format!("solve failed: {failure}"),
         UndefCause::OpContractFailed { code, .. } => format!("op contract failed ({code:?})"),
         UndefCause::UserUndef { .. } => "explicit undef".to_string(),
         UndefCause::AwaitingRealization => "awaiting realization".to_string(),
@@ -881,7 +881,9 @@ mod finish_build_tests {
 mod format_undef_cause_tests {
     use super::format_undef_cause;
     use reify_core::{DiagnosticCode, SourceSpan, ValueCellId};
-    use reify_ir::UndefCause;
+    use reify_ir::{
+        AbstentionPoint, NoProgressReason, ObjectiveAbstention, SolveFailure, UndefCause,
+    };
 
     fn cell(entity: &str, member: &str) -> ValueCellId {
         ValueCellId::new(entity, member)
@@ -910,13 +912,28 @@ mod format_undef_cause_tests {
         assert_eq!(format_undef_cause(&cause), "S.k awaiting solve");
     }
 
-    /// SolveFailed: renders as "solve failed: <detail>".
+    /// SolveFailed(Infeasible): renders as "solve failed: infeasible".
     #[test]
     fn solve_failed_renders_detail() {
-        let cause = UndefCause::SolveFailed {
-            detail: "infeasible".to_string(),
-        };
+        let cause = UndefCause::SolveFailed(SolveFailure::Infeasible);
         assert_eq!(format_undef_cause(&cause), "solve failed: infeasible");
+    }
+
+    /// SolveFailed(NoProgress(reason)): renders as "solve failed: no progress:
+    /// <reason>", byte for byte the text the engine recorded before the cause
+    /// was typed.
+    #[test]
+    fn solve_failed_no_progress_renders_reason() {
+        let cause = UndefCause::SolveFailed(SolveFailure::NoProgress(
+            NoProgressReason::ObjectiveAbstained {
+                cause: ObjectiveAbstention::Undefined,
+                at: AbstentionPoint::SolutionPoint,
+            },
+        ));
+        assert_eq!(
+            format_undef_cause(&cause),
+            "solve failed: no progress: objective expression evaluated to undefined at solution point"
+        );
     }
 
     /// UserUndef: renders as "explicit undef".

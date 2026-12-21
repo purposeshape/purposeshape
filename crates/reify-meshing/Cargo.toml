@@ -1,0 +1,10 @@
+[package]
+name = "reify-meshing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The meshing service's request, error and size-policy types, shared by the engine and the gmsh worker (docs/prds/fea-on-the-core.md)"
+
+[dependencies]
+workspace-feature-union.workspace = true
+reify-ir.workspace = true

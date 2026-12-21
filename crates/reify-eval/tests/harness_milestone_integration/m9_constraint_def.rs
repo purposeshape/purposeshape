@@ -6,7 +6,7 @@
 
 use reify_core::{ModulePath, ValueCellId};
 use reify_ir::Satisfaction;
-use reify_test_support::{check_source, make_simple_engine, parse_and_compile};
+use reify_test_support::{bootstrap_check_source, make_simple_engine, bootstrap_parse_and_compile};
 
 /// Absolute path to the example file.
 fn example_path() -> std::path::PathBuf {
@@ -38,7 +38,7 @@ fn constraint_def_ri_compiles_no_errors() {
     let source =
         std::fs::read_to_string(example_path()).expect("examples/m9_constraint_def.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     // Must have at least one template (structure)
     assert!(
@@ -55,7 +55,7 @@ fn constraint_def_all_constraints_satisfied() {
     let source =
         std::fs::read_to_string(example_path()).expect("examples/m9_constraint_def.ri should exist");
 
-    let check_result = check_source(&source);
+    let check_result = bootstrap_check_source(&source);
 
     // Must have at least some constraint results (file has active constraints)
     assert!(
@@ -83,7 +83,7 @@ fn single_predicate_values() {
     let source =
         std::fs::read_to_string(example_path()).expect("examples/m9_constraint_def.ri should exist");
 
-    let check_result = check_source(&source);
+    let check_result = bootstrap_check_source(&source);
 
     // Wall.thickness = 5mm = 0.005 m (SI)
     let thickness_id = ValueCellId::new("Wall", "thickness");
@@ -134,7 +134,7 @@ fn multi_param_bounded_values() {
     let source =
         std::fs::read_to_string(example_path()).expect("examples/m9_constraint_def.ri should exist");
 
-    let check_result = check_source(&source);
+    let check_result = bootstrap_check_source(&source);
 
     // Pipe.diameter = 20mm = 0.020 m (SI)
     let diameter_id = ValueCellId::new("Pipe", "diameter");
@@ -182,7 +182,7 @@ fn conjunction_predicate_labels() {
     let source =
         std::fs::read_to_string(example_path()).expect("examples/m9_constraint_def.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
     let mut engine = make_simple_engine();
     let check_result = engine.check(&compiled);
 
@@ -220,7 +220,7 @@ fn reused_def_both_structures() {
     let source =
         std::fs::read_to_string(example_path()).expect("examples/m9_constraint_def.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
     let mut engine = make_simple_engine();
     let check_result = engine.check(&compiled);
 
@@ -255,7 +255,7 @@ fn named_args_order_independent() {
     let source =
         std::fs::read_to_string(example_path()).expect("examples/m9_constraint_def.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
     let mut engine = make_simple_engine();
     let check_result = engine.check(&compiled);
 
@@ -293,7 +293,7 @@ fn total_constraint_count() {
     let source =
         std::fs::read_to_string(example_path()).expect("examples/m9_constraint_def.ri should exist");
 
-    let check_result = check_source(&source);
+    let check_result = bootstrap_check_source(&source);
 
     assert!(
         check_result.constraint_results.len() >= 8,
@@ -321,7 +321,7 @@ fn guarded_constraint_inactive() {
     let source =
         std::fs::read_to_string(example_path()).expect("examples/m9_constraint_def.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
     let mut engine = make_simple_engine();
     let check_result = engine.check(&compiled);
 
@@ -355,7 +355,7 @@ fn guarded_constraint_active_is_checked_and_satisfied() {
     let source =
         std::fs::read_to_string(example_path()).expect("examples/m9_constraint_def.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
     let mut engine = make_simple_engine();
     let check_result = engine.check(&compiled);
 

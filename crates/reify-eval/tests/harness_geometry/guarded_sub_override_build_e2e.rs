@@ -7,7 +7,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::{Diagnostic, Severity};
 use reify_eval::{Engine, SolverPosture};
 use reify_ir::{ExportFormat, GeometryOp, Value};
-use reify_test_support::{MockGeometryKernel, compile_source};
+use reify_test_support::{MockGeometryKernel, bootstrap_compile_source};
 
 const SIZE_TOLERANCE_M: f64 = 1e-12;
 
@@ -23,7 +23,7 @@ fn compiled_tower(depth: i64, extra_source: &str) -> CompiledModule {
 }}
 {extra_source}"
     );
-    let compiled = compile_source(&source);
+    let compiled = bootstrap_compile_source(&source);
     assert_no_errors(&compiled.diagnostics, "Tower compile");
     compiled
 }
@@ -148,7 +148,7 @@ fn guard_declined_grandchild_of_an_admitted_child_surfaces_no_body() {
 #[test]
 #[ignore = "blocked on #9547 — the surfacing walk recurses into a guard-declined sub, so Tree.child.leaf and Tree.child.tip surface phantom bodies"]
 fn guard_declined_child_surfaces_nothing_from_its_subtree() {
-    let compiled = compile_source(
+    let compiled = bootstrap_compile_source(
         "structure def Leaf {
     param w : Length = 1mm
     let body = box(w, w, w)

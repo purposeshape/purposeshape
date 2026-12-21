@@ -32,7 +32,7 @@ use reify_eval_source::DefinitionList;
 use reify_ir::Value;
 
 use crate::compile_step::{compiled, entry_file};
-use crate::corpus_tree::LoadedEntry;
+use crate::corpus_tree::{self, LoadedEntry};
 use crate::decision_form::{DecisionWord, ValuePart};
 use crate::declared_roots::declared_roots;
 use crate::evaluate_step::{Answers, demanded, path_rows};
@@ -281,6 +281,24 @@ fn relation_rows_missed(entry: &LoadedEntry, read: &Read) -> Vec<String> {
             Some(format!("`{at}`: {missed}"))
         })
         .collect()
+}
+
+/// The catalogue's named-function model. `scenario_corpus` leaves it out:
+/// it is disputed under esc-11840-1 over its verdict row's path alone (the
+/// plate `mk(u)` makes is `AsmN.d/made[0,0]`, PRD 5.3), while its source and
+/// its `AsmN.u` row, which the catalogue's models read, stand.
+const NAMED_FUNCTION: &str = "solve-counts/instance-made-behind-named-function";
+
+/// `entries` and the named-function model's entry, loaded from the whole
+/// corpus, for the catalogue's models.
+fn with_named_function(entries: &[LoadedEntry]) -> Vec<LoadedEntry> {
+    let (all, problems) = corpus_tree::load_corpus(&corpus_tree::corpus_root());
+    assert!(problems.is_empty(), "the corpus loads: {problems:#?}");
+    let named = all
+        .into_iter()
+        .find(|entry| entry.id.to_string() == NAMED_FUNCTION)
+        .unwrap_or_else(|| panic!("the corpus has the entry `{NAMED_FUNCTION}`"));
+    entries.iter().cloned().chain([named]).collect()
 }
 
 /// The entry `id` of `entries`.
@@ -546,7 +564,7 @@ fn the_catalogues_models(entries: &[LoadedEntry], all: &[LoadedEntry]) -> Vec<St
     ));
     missed.extend(alike(
         entries,
-        ("solve-counts/instance-made-behind-named-function", "AsmN"),
+        (NAMED_FUNCTION, "AsmN"),
         (sub_and_value, "AsmV"),
         "the pass behind \"counts\" reads through a named user function that makes the \
          instance, so the value form made by a call answers as the constructor form does",
@@ -706,7 +724,7 @@ fn the_catalogues_models(entries: &[LoadedEntry], all: &[LoadedEntry]) -> Vec<St
     // settles by building whether the pass reads through the named
     // function, and pins the row." It reads through `mk`, so `AsmN.u` is a
     // decided 20 mm, as `AsmV`'s.
-    let named = entry(entries, "solve-counts/instance-made-behind-named-function");
+    let named = entry(entries, NAMED_FUNCTION);
     let twenty = expected_value::parse("20 mm").expect("20 mm is a value");
     let pinned = named.record.expect.iter().any(|row| {
         row.after_edit.is_none()
@@ -745,7 +763,7 @@ fn counts_relation_of_the_corpus() {
                 .map(|what| format!("{}: {what}", entry.id)),
         );
     }
-    missed.extend(the_catalogues_models(&entries, &all));
+    missed.extend(the_catalogues_models(&with_named_function(&entries), &all));
     assert!(
         missed.is_empty(),
         "{} problems:\n{}",

@@ -19,7 +19,7 @@ use reify_compiler::{CompiledModule, GuardedDeclGroup};
 use reify_core::{ContentHash, ModulePath, Severity, SourceSpan, Type};
 use reify_ir::Value;
 use reify_test_support::{
-    cell_value, compile_source_with_stdlib, make_engine, parse_and_compile_with_stdlib,
+    cell_value, bootstrap_compile_source_with_stdlib, bootstrap_make_engine, bootstrap_parse_and_compile_with_stdlib,
 };
 
 // ─── AST construction helpers ────────────────────────────────────────────────
@@ -698,8 +698,8 @@ fn bolt_over_result_param(default: &str) -> String {
 /// What each `head` arm guard of `Bolt` evaluates to under the engine, in arm
 /// order.
 fn evaluated_head_arm_guards(source: &str) -> Vec<Value> {
-    let compiled = parse_and_compile_with_stdlib(source);
-    let result = make_engine().eval(&compiled);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
+    let result = bootstrap_make_engine().eval(&compiled);
     head_cluster(&compiled)
         .arms
         .iter()
@@ -714,7 +714,7 @@ fn evaluated_head_arm_guards(source: &str) -> Vec<Value> {
 /// the same two-arm cluster as a bare-enum discriminant.
 #[test]
 fn match_arm_decl_group_applied_generic_enum_param_discriminant_registers_cluster() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
         structure def HexHead {}
         structure def SocketHead {}
@@ -736,7 +736,7 @@ fn match_arm_decl_group_applied_generic_enum_param_discriminant_registers_cluste
 /// registers no cluster.
 #[test]
 fn match_arm_decl_group_applied_generic_enum_param_non_exhaustive_emits_diagnostic() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
         structure def HexHead {}
         structure def SocketHead {}
@@ -770,7 +770,7 @@ fn match_arm_decl_group_applied_generic_enum_param_non_exhaustive_emits_diagnost
 /// Must stay green once δ types a `let`-bound enum construction as `Type::Applied`.
 #[test]
 fn match_arm_decl_group_let_bound_generic_enum_construction_registers_cluster() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
         structure def HexHead {}
         structure def SocketHead {}
@@ -792,7 +792,7 @@ fn match_arm_decl_group_let_bound_generic_enum_construction_registers_cluster() 
 /// Applied type.
 #[test]
 fn match_arm_decl_group_applied_generic_structure_discriminant_emits_diagnostic() {
-    let compiled = compile_source_with_stdlib(
+    let compiled = bootstrap_compile_source_with_stdlib(
         r#"
         structure def HexHead {}
         structure def Holder<T> { param v : T }

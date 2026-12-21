@@ -600,7 +600,7 @@ fn seeded_kind_mismatch_composition_undef_is_unexempted_without_caller_disciplin
             .join("tests/fixtures/selectors/bt1_wrong_kind_union.ri"),
     )
     .expect("fixture bt1_wrong_kind_union.ri must exist");
-    let compiled = reify_test_support::compile_source_with_stdlib(&source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(&source);
 
     // Leg 1: the compiler ALWAYS rejects this before eval.
     let errors = reify_test_support::collect_errors(&compiled.diagnostics);
@@ -671,7 +671,7 @@ fn deliberately_undef_fixtures_report_zero_violations() {
         let source = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("reading fixture {name}.ri at {}: {e}", path.display()));
 
-        let compiled = reify_test_support::compile_source_with_stdlib(&source);
+        let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(&source);
         let errors = reify_test_support::collect_errors(&compiled.diagnostics);
         assert!(
             errors.is_empty(),
@@ -823,7 +823,7 @@ struct BuildSurfaceOutcome {
 /// error there means the LIST is stale — a defect to surface loudly, not a file
 /// to quietly drop.
 fn build_surface_violations(source: &str, register_compute: bool) -> BuildSurfaceOutcome {
-    let compiled = reify_test_support::compile_source_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(source);
     let errors = reify_test_support::collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),
@@ -1445,7 +1445,7 @@ fn build_surface_cases() -> Vec<(&'static BuildSurfaceCase, &'static str)> {
 /// `solve_elastic_static` x3, `solve_load_cases` x2 all name a single target),
 /// so the result is sorted + deduped. 16 distinct targets today.
 fn stdlib_optimized_fns() -> Vec<(String, String)> {
-    let module = reify_test_support::compile_source_with_stdlib("structure def SurveyProbe {}");
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib("structure def SurveyProbe {}");
     let mut pairs: Vec<(String, String)> = reify_test_support::prelude_backed_functions(&module)
         .into_iter()
         .filter_map(|f| f.optimized_target.map(|target| (f.name, target)))
@@ -2106,7 +2106,7 @@ fn instance_scope_optimized_cells_report_no_stale_undef_in_either_arm() {
         }
     "#;
 
-    let compiled = reify_test_support::compile_source_with_stdlib(source);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(source);
     let errors = reify_test_support::collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),

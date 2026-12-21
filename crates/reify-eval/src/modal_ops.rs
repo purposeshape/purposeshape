@@ -614,8 +614,8 @@ pub(crate) fn eigensolve_modal(
     }
 
     // Shift provenance (PRD contract clause C5): the returned set is a WINDOW
-    // around σ, not the bottom of the spectrum, because some eigenvalue lies
-    // between zero and σ and is absent from it. Advisory, not an error —
+    // around σ, not the bottom of the spectrum, because the first mode in |λ|
+    // order is absent from it (contract clause C5). Advisory, not an error —
     // inspecting a band around σ is a legitimate use.
     //
     // σ is named from `eig.shift` — the shift ACTUALLY used, per that field's
@@ -4213,7 +4213,7 @@ mod tests {
         eigensolve_modal(&assembly, reference_direction, bcs, eigen_opts)
     }
 
-    /// step-3 (RED → GREEN in step-4): shape + sanity pin for `solve_modal_core`.
+    /// Shape + sanity pin for `solve_modal_core`.
     ///
     /// Coarse root-clamped block fixture (X = length = 20 mm beam axis,
     /// Y = width = 50 mm, Z = height = 100 mm bending axis). The internal
@@ -4305,7 +4305,7 @@ mod tests {
         }
     }
 
-    /// step-3 (RED → GREEN in step-4): the `assemble_modal_km` ↔
+    /// The `assemble_modal_km` ↔
     /// `eigensolve_modal` split that lets the warm-state cache hold the
     /// BC-/n_modes-independent assembled `(K, M)`.
     ///
@@ -4325,9 +4325,6 @@ mod tests {
     ///     max(64, 2·n_modes)` — so the lowest eigenpair of the fixed pencil is
     ///     identical regardless of the requested count). This is the cache's
     ///     reason for being: amortize the assembly across an `n_modes` sweep.
-    ///
-    /// RED: `assemble_modal_km` / `eigensolve_modal` / `ModalAssembly` do not
-    /// exist until step-4.
     #[test]
     fn assemble_then_eigensolve_splits_core_and_reuses_assembly() {
         let length = 0.02_f64; // X — beam axis
@@ -4732,7 +4729,7 @@ mod tests {
         }
     }
 
-    /// step-5 (RED → GREEN in step-6): the cache-aware core `run_modal_analysis`
+    /// The cache-aware core `run_modal_analysis`
     /// donates a `ModalAnalysisCache` warm state and reuses it when only
     /// `n_modes` changes.
     ///
@@ -4744,9 +4741,6 @@ mod tests {
     ///     (`reused_assembly == true`), Completes, and returns the NEW mode count
     ///     — the assembly was amortized across the `n_modes` change (the PRD
     ///     amortization goal).
-    ///
-    /// RED: `run_modal_analysis` / `ModalTrampolineRun` / `ModalAnalysisCache` do
-    /// not exist until step-6.
     #[test]
     fn run_modal_analysis_caches_and_reuses_assembly_across_n_modes() {
         let handle = CancellationHandle::new();
@@ -4794,7 +4788,7 @@ mod tests {
         );
     }
 
-    /// step-7κ (RED → GREEN in step-8): the cache key discriminates EXACTLY the
+    /// The cache key discriminates EXACTLY the
     /// `(K, M)`-determining inputs — geometry + material + element_order — and
     /// nothing else.
     ///
@@ -4879,16 +4873,13 @@ mod tests {
         );
     }
 
-    /// step-9 (RED → GREEN in step-10): cooperative cancellation in
+    /// Cooperative cancellation in
     /// `run_modal_analysis`.
     ///
     /// (a) A pre-cancelled handle short-circuits to `ComputeOutcome::Cancelled`
     ///     (before the costly eigensolve completes). (b) Regression: a fresh
     ///     handle still Completes — the added coarse polls don't break the happy
     ///     path.
-    ///
-    /// RED: the core ignores the handle until step-10, so a pre-cancelled run
-    /// still Completes (assertion (a) fails).
     #[test]
     fn run_modal_analysis_honors_cancellation() {
         let inputs = modal_inputs(0.02, 0.05, 0.1, STEEL_DENSITY, 2, None);
@@ -4914,7 +4905,7 @@ mod tests {
         );
     }
 
-    /// step-7 (RED → GREEN in step-8): the P2 (`ElementOrder::P2`) path of
+    /// The P2 (`ElementOrder::P2`) path of
     /// `solve_modal_core`.
     ///
     /// A STRUCTURAL pin, not an accuracy check — the headline P2 modal-frequency
@@ -4939,9 +4930,6 @@ mod tests {
     /// same promoted `(nodes_p2, tets_p2)` is then passed to `solve_modal_core` as
     /// a `ModalMesh::P2`, so the BC DOF indices line up with the assembled K/M node
     /// numbering by construction (a single shared promotion, no internal re-walk).
-    ///
-    /// RED: `solve_modal_core` has no `element_order` parameter / no P2 branch yet
-    /// (compile-fail).
     #[test]
     fn solve_modal_core_p2_path_returns_well_shaped_promoted_result() {
         let length = 0.02_f64; // X — beam axis (short → coarse promoted mesh)
@@ -5048,15 +5036,14 @@ mod tests {
         }
     }
 
-    /// step-5 (RED → GREEN in step-6): mass-normalization invariant.
+    /// Mass-normalization invariant.
     ///
     /// On the same coarse root-clamped fixture, after normalization each mode
     /// must have unit M-generalized mass `φ_free_iᵀ·M_free·φ_free_i = 1` (sound
     /// by construction: φ is divided by √(generalized mass) — pinned at 1e-12),
     /// and distinct modes must be M-orthogonal `φ_iᵀ·M_free·φ_j ≈ 0` (looser
     /// 1e-8: depends on the solver's orthogonalization, not a by-construction
-    /// identity). RED: the raw eigenvectors carry arbitrary scale, so the
-    /// diagonal generalized mass is not 1.
+    /// identity).
     #[test]
     fn solve_modal_core_modes_are_mass_normalized() {
         let length = 0.02_f64;
@@ -5105,7 +5092,7 @@ mod tests {
         }
     }
 
-    /// step-7 (RED → GREEN in step-8): participation-mass completeness identity.
+    /// Participation-mass completeness identity.
     ///
     /// On the coarse root-clamped fixture solved for the FULL spectrum
     /// (`n_modes = n_free`, dense path), the per-mode effective masses must
@@ -5124,9 +5111,6 @@ mod tests {
     /// This pins the participation computation and the normalization together
     /// with a deterministic, by-construction-exact assertion (design_decision
     /// #5; avoids the fuzzy "≥99% capture" bound).
-    ///
-    /// RED: `participation_mass` (and the `reference_direction` parameter) are
-    /// absent until step 8.
     #[test]
     fn solve_modal_core_participation_mass_satisfies_completeness() {
         let length = 0.02_f64;
@@ -5198,7 +5182,7 @@ mod tests {
         );
     }
 
-    /// step-9 (RED → GREEN in step-10): rigid-body-mode diagnostic.
+    /// Rigid-body-mode diagnostic.
     ///
     /// An UNCONSTRAINED fixture (empty BCs) admits the six rigid-body modes of a
     /// free 3-D body (ω ≈ 0). The dense generalized path handles the singular
@@ -5210,7 +5194,7 @@ mod tests {
     ///
     /// The near-zero tolerance (1.0 rad/s ≈ 0.16 Hz) sits in the measured
     /// 7-decade gap between the rigid modes (ω ≤ ~1e-2 rad/s) and the first
-    /// flexible mode (ω ≥ ~1e5 rad/s). RED: the `diagnostics` field is absent.
+    /// flexible mode (ω ≥ ~1e5 rad/s).
     #[test]
     fn solve_modal_core_flags_rigid_body_modes_when_unconstrained() {
         let length = 0.02_f64;
@@ -5261,14 +5245,13 @@ mod tests {
         );
     }
 
-    /// step-9 (RED → GREEN in step-10): convergence-shortfall diagnostic.
+    /// Convergence-shortfall diagnostic.
     ///
     /// Requesting more modes than the free-DOF count can yield (`n_modes` ≫
     /// `n_free` on the clamped fixture) makes the eigensolver return fewer modes
     /// than requested (`converged == false`). `solve_modal_core` must surface a
     /// `Warning` diagnostic coded [`DiagnosticCode::ModalConvergence`]. The
-    /// clamped fixture has no rigid-body modes, isolating this signal. RED: the
-    /// `diagnostics` field is absent.
+    /// clamped fixture has no rigid-body modes, isolating this signal.
     #[test]
     fn solve_modal_core_flags_convergence_shortfall_when_over_requested() {
         let length = 0.02_f64;
@@ -5735,8 +5718,8 @@ mod tests {
     /// `n_dofs = 2562`, `n_constrained = 14`), comfortably above any defensible
     /// dense-fallback ceiling, so it pins that the guarded path degrades
     /// gracefully instead of densifying. Pre-fix it panics at the same
-    /// `eigensolve.rs:660` (`NonPositivePivot { index: 2542 }`) in ~221 ms — RED
-    /// as a fast panic, not as a hang.
+    /// `eigensolve.rs:660` (`NonPositivePivot { index: 2542 }`) in ~221 ms — a
+    /// fast panic, not a hang.
     ///
     /// This is route 1 into the over-ceiling branch — `try_solve_eigen_shift_invert`
     /// MEASURES K as non-SPD and returns `None`. It constrains 14 DOFs, so
@@ -6589,7 +6572,7 @@ mod tests {
     ///
     /// The two dispatch arms compute `shift_skipped_modes` by structurally
     /// different predicates — the dense arm's
-    /// `any_eigenvalue_skipped_between_zero_and_shift` is ABSENCE-based and
+    /// `any_eigenvalue_nearer_zero_than_selection` is ABSENCE-based and
     /// exact, the Lanczos arm's `shift_provenance_from_factorization` is
     /// Cholesky/LU-based and conservative. Every other test here (and the
     /// committed `.ri` fixture pair, deliberately sized to n_free = 504) routes
@@ -6598,8 +6581,8 @@ mod tests {
     ///
     /// `n_free = 63 ≤ max(64, 2·n_modes)` takes the small-model dense arm before
     /// any factorization is attempted. σ between λ₃ and λ₄ with `n_modes = 2`
-    /// selects {λ₃, λ₄} and leaves λ₁, λ₂ inside `(0, σ)` and ABSENT — exactly
-    /// the condition that predicate tests.
+    /// selects {λ₃, λ₄} and leaves λ₁, λ₂ nearer zero than the window and
+    /// ABSENT — exactly the condition that predicate tests.
     #[test]
     fn shift_skipped_modes_warns_once_on_the_dense_path() {
         const N_NODES: usize = 23;
@@ -6871,7 +6854,7 @@ mod tests {
         let _ = super::modal_failure(vec![Diagnostic::warning("W_Probe: advisory")]);
     }
 
-    /// step-11 (RED → GREEN in step-12): no-mass-matrix density guard at the
+    /// No-mass-matrix density guard at the
     /// trampoline boundary.
     ///
     /// The consistent mass matrix `M` cannot be assembled without a positive
@@ -6882,8 +6865,6 @@ mod tests {
     /// than panicking or assembling/eigensolving. A positive density passes the
     /// guard and yields `Ok(density)` (PRD diagnostics; the Error carries
     /// [`DiagnosticCode::ModalNoMassMatrix`]).
-    ///
-    /// RED: `require_mass_density` is absent until step 12.
     #[test]
     fn trampoline_density_guard_flags_missing_or_nonpositive_density() {
         // (a) missing `density` field → Failed with E_ModalNoMassMatrix.
@@ -7352,8 +7333,6 @@ mod tests {
     /// `Scalar`, a non-number) is a refused input rather than a non-conformer,
     /// pinned through the trampoline by
     /// `material_damping_refuses_a_loss_factor_the_spec_refuses`.
-    ///
-    /// RED before step-6: `extract_loss_factor` does not exist.
     #[test]
     fn extract_loss_factor_reads_conformers_and_rejects_non_conformers() {
         /// A material-shaped instance carrying exactly the given `loss_factor`
@@ -7467,9 +7446,6 @@ mod tests {
     /// deleted that `#[cfg(test)]` helper and re-targeted the claim here, since
     /// a helper compiled out of the shipped build cannot witness a
     /// shipped-behaviour regression.)
-    ///
-    /// RED before step-4: `DampingKind::Material` does not exist, so this does
-    /// not compile.
     #[test]
     fn classify_damping_material_arm_carries_recursive_extra() {
         /// `MaterialDamping { … }` options value, from the `extra` field list.
@@ -8478,9 +8454,6 @@ mod tests {
     /// author-surface `MaterialDamping()` carries) and `extra: RayleighDamping`
     /// must be completely silent, and the code must not fire at all for
     /// `NoDamping` / `RayleighDamping` / absent TOP-level descriptors.
-    ///
-    /// RED before step-12: the code does not exist, and step-8 drops the nested
-    /// descriptor silently.
     #[test]
     fn trampoline_warns_when_material_dampings_extra_is_unsupported() {
         const CODE: DiagnosticCode = DiagnosticCode::ModalDampingUnsupportedExtra;
@@ -8837,9 +8810,6 @@ mod tests {
     /// `cmd_eval`'s severity gate turns any Error-severity diagnostic into a
     /// process exit code of 1 — verified independently on this branch by
     /// observing `reify eval` return 1 on an `E_ModalNoModesComputed` Error.
-    ///
-    /// RED before step-10: measured on this branch, this exact shape yields a
-    /// full modes list with ζ = 0 and zero diagnostics.
     #[test]
     fn trampoline_rejects_material_damping_over_a_non_damped_material() {
         const CODE: DiagnosticCode = DiagnosticCode::ModalDampingMaterialNotDamped;
@@ -9122,17 +9092,14 @@ mod tests {
     /// varies between them is the descriptor:
     ///   - `NoDamping`       → ζ == 0.0 exactly            (B4 regression)
     ///   - `RayleighDamping` → ζ == β·ω/2                  (B4 regression)
-    ///   - `MaterialDamping` → ζ == η/2, mode-independent  (B5, RED before step-8)
+    ///   - `MaterialDamping` → ζ == η/2, mode-independent  (B5)
     ///   - `MaterialDamping{extra: Rayleigh}`
-    ///     → ζ == η/2 + β·ω/2                              (B7, RED before step-8)
+    ///     → ζ == η/2 + β·ω/2                              (B7)
     ///
     /// η comes from the fixture constant the material is BUILT from rather than
     /// a transcribed literal, and ω is recomputed from the SAME f64 the producer
     /// wrote into `Mode.frequency`, so 1e-9 relative is an fp-associativity
     /// guard rather than a fitted tolerance — same discipline as the e2e.
-    ///
-    /// RED before step-8: measured on this branch, both MaterialDamping arms
-    /// yield ζ = 0 for every mode with zero diagnostics.
     #[test]
     fn trampoline_composes_material_damping_additively_with_extra() {
         const ETA: f64 = 0.0006;
@@ -9267,7 +9234,7 @@ mod tests {
     /// Discrimination CHECKED, not assumed: reverting [`run_modal_analysis`]'s
     /// per-mode `total_damping_ratio(..)` call to the step-8
     /// `plan.zeta_material + rayleigh_damping_ratio(..)` form makes this test
-    /// RED at mode 0, so it genuinely pins the floor rather than passing on both
+    /// fail at mode 0, so it genuinely pins the floor rather than passing on both
     /// sides of the fix. (The revert was local and is not committed.)
     #[test]
     fn trampoline_floors_material_damping_for_rigid_body_modes() {
@@ -9600,7 +9567,7 @@ mod tests {
         }
     }
 
-    /// step-1 (RED → GREEN in step-2): trampoline serializes Mode.shape as a
+    /// Trampoline serializes Mode.shape as a
     /// per-node `Value::List<Vector3<Dimensionless>>`.
     ///
     /// Structural checks: shape is `Value::List` of length `n_nodes`; each
@@ -9713,7 +9680,7 @@ mod tests {
         }
     }
 
-    /// step-1 (RED → GREEN in step-2): trampoline's serialized `modes[0].shape`
+    /// Trampoline's serialized `modes[0].shape`
     /// equals `solve_modal_core` phi_full[0] reshaped to `List<Vector3>`.
     ///
     /// Both paths use the same deterministic dense eigensolver with identical
@@ -9811,7 +9778,7 @@ mod tests {
         );
     }
 
-    /// step-9 (RED → GREEN in step-10): the trampoline honors
+    /// The trampoline honors
     /// `ModalOptions.element_order` end-to-end.
     ///
     /// `solve_modal_analysis_trampoline` must read the `element_order` enum field
@@ -9826,12 +9793,6 @@ mod tests {
     /// (= node count): P2 > P1. Both must Complete with a non-empty modes list and
     /// no Error diagnostics (the exact P2 mass is PD, so the eigensolve runs clean)
     /// — i.e. the P2 path genuinely ran rather than silently falling back to P1.
-    ///
-    /// RED: the trampoline hard-codes `ElementOrder::P1` and ignores the field, so
-    /// the `element_order = P2` run produces the SAME (P1) node count as the
-    /// default run — the `p2 == promoted` / `p2 > p1` assertions fail until step 10
-    /// wires the `element_order` read (and the promoted-node-set BC realization)
-    /// through.
     #[test]
     fn trampoline_honors_element_order_p2() {
         let length = 0.02_f64; // X — beam axis (short → coarse promoted mesh)
@@ -10079,7 +10040,7 @@ mod tests {
         )
     }
 
-    /// step-11 (RED → GREEN in step-12): the `transient_response` trampoline
+    /// The `transient_response` trampoline
     /// happy path produces a well-shaped `DisplacementTimeHistory`.
     ///
     /// Build a synthetic 2-mode ModalResult (known frequency / damping_ratio /
@@ -10091,9 +10052,6 @@ mod tests {
     ///   - each `mode_coords` inner length == n_times,
     ///   - `modal_result` is echoed (a 2-mode ModalResult),
     ///   - every modal coordinate (and time sample) is finite.
-    ///
-    /// RED: the step-10 stub returns a degenerate empty history (0 samples / 0
-    /// modes), so the length assertions fail.
     #[test]
     fn transient_response_happy_path_shapes_displacement_history() {
         // Two modes, each a 3-node shape; node 2 is the fundamental antinode
@@ -10211,7 +10169,7 @@ mod tests {
         }
     }
 
-    /// step-13 (RED → GREEN in step-14): the `transient_response` trampoline's
+    /// The `transient_response` trampoline's
     /// empty-forcing guard fires `E_TransientForcingMissing`.
     ///
     /// A `ForcingTimeHistory` whose `sources` list is empty is built directly
@@ -10644,7 +10602,7 @@ mod tests {
         }
     }
 
-    /// step-15 (RED → GREEN in step-16): `displacement_at` reconstructs the exact
+    /// `displacement_at` reconstructs the exact
     /// Φ-projected single-location series u(tⱼ) = Σᵢ (Φᵢ[node]·dir)·mode_coords[i][j],
     /// returning a non-Undef `List<Length>` (PRD §5.2) — covering the task's
     /// "displacement_at returns the Φ-projected time history, not Undef" premise.
@@ -10658,8 +10616,6 @@ mod tests {
     /// closed-form reconstruction. The two cases resolve to DIFFERENT nodes
     /// (1 vs 2) and so yield different series — proving the resolver discriminates
     /// explicit-index from antinode.
-    ///
-    /// RED: the step-10 stub returns an empty list (length 0, not n_times).
     #[test]
     fn displacement_at_reconstructs_phi_projected_series() {
         let fx = TwoModeTipFixture::new();
@@ -10863,7 +10819,7 @@ mod tests {
         );
     }
 
-    // ── task λ: run_transient_response cache-hit tests (RED → GREEN step-6) ──
+    // ── task λ: run_transient_response cache-hit tests ──
 
     /// Build a `value_inputs` slice for `run_transient_response` / `solve_transient_response_trampoline`:
     /// `[modal_result, forcing, t_start, t_end, dt]`.
@@ -11434,7 +11390,7 @@ mod tests {
         }
     }
 
-    /// step-5λ (RED → GREEN in step-6): cache-hit test for `run_transient_response`.
+    /// Cache-hit test for `run_transient_response`.
     ///
     /// (1) Cold call (prior=None) → `reused_setup == false`, Completes, donates a
     ///     `new_warm_state` that `downcast_ref::<TransientCache>()` and whose
@@ -11447,9 +11403,6 @@ mod tests {
     /// Discrimination: with the F1 cache as prior, (a) different mode `frequency_hz`
     /// → MISS (`reused_setup == false`); (b) different `dt` → MISS; (c) different
     /// `t_end` → MISS.
-    ///
-    /// RED: `run_transient_response` / `TransientTrampolineRun` / `TransientCache`
-    /// are absent — fails to compile.
     #[test]
     fn run_transient_response_caches_and_reuses_setup() {
         // 2-mode ModalResult: 3-node shapes, node 2 is the tip antinode.
@@ -11591,9 +11544,9 @@ mod tests {
         );
     }
 
-    // ── task λ step-7: cancellation tests (RED → GREEN in step-8) ────────────
+    // ── task λ: cancellation tests ────────────────────────────────────────────
 
-    /// step-7λ (RED → GREEN in step-8): cooperative cancellation in
+    /// Cooperative cancellation in
     /// `run_transient_response`.
     ///
     /// (a) A pre-cancelled `CancellationHandle` with valid 2-mode ModalResult
@@ -11601,9 +11554,6 @@ mod tests {
     ///     and `reused_setup == false` (a cancelled run reuses nothing).
     /// (b) Regression: a fresh handle still yields `ComputeOutcome::Completed`
     ///     (the added polls leave the happy path intact).
-    ///
-    /// RED: step-6's core ignores the handle at entry, so a pre-cancelled run
-    /// still Completes (assertion (a) fails).
     #[test]
     fn run_transient_response_honors_cancellation() {
         let mode0 = mode_struct(40.0, 0.01, &[0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 1.0]);
@@ -11645,7 +11595,7 @@ mod tests {
         struct_instance("Body", vec![("material".to_string(), material)])
     }
 
-    /// task-4470 step-3 (RED → GREEN in step-4): assert that a single
+    /// Task #4470: assert that a single
     /// `ElasticMaterial` Value with a **positive** dimensioned-Scalar `density`
     /// yields **identical** density values from both the modal and dynamics
     /// resolution paths, and that the two paths diverge by design at the
@@ -11669,7 +11619,6 @@ mod tests {
     /// `crates/reify-stdlib/src/dynamics/mass_props.rs`, which covers the case
     /// modal intentionally never exercises (modal passes `explicit = None`).
     ///
-    /// RED: `crate::dynamics_ops::resolve_body_density` is private until
     /// step-4 bumps it to `pub(crate)` → compile error.
     #[test]
     fn cross_path_density_convergence_modal_equals_dynamics() {
@@ -11889,13 +11838,11 @@ mod tests {
         Value::Map(mech)
     }
 
-    /// Step-3 RED / Step-4 GREEN: `assemble_mechanism_km` returns the correct
+    /// `assemble_mechanism_km` returns the correct
     /// diagonal K and M for a one-body mechanism.
     ///
     /// Case A: flexure joint with spring_rate k → n_dof=1, M[0,0]=m, K[0,0]=k.
     /// Case B: rigid joint (no spring_rate) → n_dof=1, M[0,0]=m, K[0,0]=0.
-    ///
-    /// RED until step-4 adds `assemble_mechanism_km`.
     #[test]
     fn assemble_mechanism_km_returns_diagonal_k_and_m() {
         let m_val = 0.5_f64;
@@ -12352,7 +12299,7 @@ mod tests {
         Value::Map(mech)
     }
 
-    /// Step-5 RED / Step-6 GREEN: `solve_mechanism_modal_trampoline` returns
+    /// `solve_mechanism_modal_trampoline` returns
     /// the correct first-mode frequency for a flexure-jointed mechanism.
     ///
     /// Mirrors `joint_stiffness_modal_frequency.rs` (the κ-kernel test):
@@ -12366,8 +12313,6 @@ mod tests {
     /// Case B (n_dof=2 → direct solve, no pad): two bodies with distinct
     ///   spring rates k0,k1 and masses m0,m1 such that √(k0/m0) < √(k1/m1).
     ///   Asserts modes[0].frequency ≈ √(k0/m0)/(2π) (lowest mode, ascending).
-    ///
-    /// RED until step-6 implements run_mechanism_modal / solve_mechanism_modal_trampoline.
     #[test]
     fn mechanism_modal_first_mode_frequency() {
         use std::f64::consts::PI;
@@ -12485,10 +12430,8 @@ mod tests {
         }
     }
 
-    // ── step-7 test (RED until step-8) ───────────────────────────────────────
+    // ── ModalResult topology field ───────────────────────────────────────────
 
-    /// RED: the ModalResult producer does not add a topology field yet.
-    ///
     /// Drive run_modal_analysis with minimal valid modal inputs and assert
     /// that the resulting ModalResult StructureInstance always contains a
     /// `topology` field (the stable always-present contract for R3b).
@@ -12566,14 +12509,13 @@ mod tests {
         );
     }
 
-    /// Task #6875 step-3 (RED → GREEN in step-4): the mechanism-modal producer
+    /// Task #6875: the mechanism-modal producer
     /// honors `ModalOptions.damping` per mode AND echoes the descriptor itself
     /// back on `ModalResult.damping`, exactly as the FEA path does.
     ///
-    /// The echo is a distinct behaviour from the per-mode ζ landed in step-2:
-    /// step-2 only touched `Mode.damping_ratio`, so this test is still RED on
-    /// its `damping` assertions until step-4 replaces the hardcoded
-    /// `("damping", Value::Undef)` in the step-(6) result_fields map.
+    /// The echo is a distinct behaviour from the per-mode ζ: that is
+    /// `Mode.damping_ratio`, while the echo is the result's own `damping`
+    /// field.
     ///
     /// Case A pins that ζ is genuinely *per mode* (a two-body mechanism whose
     /// modes have different ω must get different ζ), so a single hoisted
@@ -12684,10 +12626,8 @@ mod tests {
                  hoisted constant would give {zetas:?}",
             );
 
-            // ── THE STEP-3 RED ────────────────────────────────────────────────
             // ModalResult.damping must echo the caller's descriptor verbatim,
-            // as `run_modal_analysis` does. RED while the
-            // mechanism producer hardcodes Value::Undef.
+            // as `run_modal_analysis` does.
             assert_eq!(
                 data.fields.get("damping"),
                 Some(&rayleigh_damping(alpha, beta)),
@@ -13273,7 +13213,7 @@ mod tests {
         );
     }
 
-    /// Task #6875 step-5 (RED → GREEN in step-6): an unrecognised
+    /// Task #6875: an unrecognised
     /// `DampingDescriptor` refinement must be reported, never silently zeroed.
     ///
     /// The original `(α, β)`-only read discriminated on the runtime `type_name`
@@ -13626,7 +13566,7 @@ mod tests {
         }
     }
 
-    /// step-1 (RED → GREEN in step-2): `frequency_ascending_order` returns the
+    /// `frequency_ascending_order` returns the
     /// permutation that sorts frequencies ascending — the same reorder the
     /// :454-457 debug_assert exists to enforce after `eigensolve_modal` applies
     /// it via `permute_by`.
@@ -13662,7 +13602,7 @@ mod tests {
         );
     }
 
-    /// step-3 (RED → GREEN in step-4): a non-finite frequency must fail
+    /// A non-finite frequency must fail
     /// closed — `frequency_ascending_order` skips the resort (returns
     /// `None`, so the caller preserves the eigensolver's own ascending-|λ|
     /// order instead of resorting around the NaN) and emits a WARN, rather

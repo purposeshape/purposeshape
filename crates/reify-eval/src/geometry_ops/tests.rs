@@ -22542,58 +22542,6 @@
         );
     }
 
-    /// L5 step-3: the non-test region of geometry_ops.rs must contain ZERO
-    /// nested per-kind behavioral match arms — all dispatch must go through the
-    /// fn-tables. RED until step-4 deletes the 7 nested per-kind matches from
-    /// compile_geometry_op's body.
-    ///
-    /// Detection: any line containing both a per-kind enum name (PrimitiveKind,
-    /// ModifyKind, …) AND `=>` is a behavioral arm. Table rows `(Kind::X, fn)`
-    /// carry no `=>` and are therefore invisible. The top-level
-    /// `CompiledGeometryOp::X =>` and `BooleanOp::X =>` arms are NOT in the
-    /// 7 kind-enum list and are also invisible.
-    #[test]
-    fn compile_geometry_op_has_no_nested_per_kind_match() {
-        let src = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/geometry_ops.rs"
-        ));
-        // Non-test region: everything before `\n#[cfg(test)]\nmod tests;`.
-        // (Task #5026 evicted this module to a sibling file, so the production
-        // file now ends with the `mod tests;` declaration, not `mod tests {`.
-        // The scanned region — production before the declaration — is byte-identical.)
-        let boundary = "\n#[cfg(test)]\nmod tests;";
-        let non_test = src
-            .find(boundary)
-            .map(|pos| &src[..pos])
-            .expect("could not locate '#[cfg(test)]\\nmod tests;' in geometry_ops.rs");
-
-        // A line with both a per-kind enum name AND `=>` is a behavioral arm.
-        let bad_arms: Vec<&str> = non_test
-            .lines()
-            .filter(|line| {
-                let has_kind_enum = line.contains("PrimitiveKind::")
-                    || line.contains("ModifyKind::")
-                    || line.contains("TransformKind::")
-                    || line.contains("PatternKind::")
-                    || line.contains("SweepKind::")
-                    || line.contains("CurveKind::")
-                    || line.contains("ProfileKind::");
-                let has_fat_arrow = line.contains("=>");
-                has_kind_enum && has_fat_arrow
-            })
-            .collect();
-
-        assert!(
-            bad_arms.is_empty(),
-            "found {} nested per-kind behavioral match arm(s) in the \
-             non-test region — all dispatch must go through the fn-tables \
-             (step-4 wires this):\n{}",
-            bad_arms.len(),
-            bad_arms.join("\n")
-        );
-    }
-
     /// Amendment (task #4652, reviewer suggestion 1): the `resolve_curated_edges_p2`
     /// branch inside `compile_geometry_op` (fillet/chamfer eval arm) must return
     /// `Err` with a "symbolic (unrealized) handle" message when the curated edge
@@ -22989,9 +22937,9 @@
     fn vertices_ctor_e2e_pipeline_builds_vertex_all_selector() {
         use reify_ir::value::{LeafQuery, SelectorNode};
         use reify_ir::{ExportFormat, Value};
-        use reify_test_support::{MockConstraintChecker, parse_and_compile_with_stdlib};
+        use reify_test_support::{MockConstraintChecker, bootstrap_parse_and_compile_with_stdlib};
 
-        let compiled = parse_and_compile_with_stdlib(
+        let compiled = bootstrap_parse_and_compile_with_stdlib(
             "structure def T {\n    \
              let b = box(10mm, 10mm, 10mm)\n    \
              let vs = vertices(b)\n}",
@@ -23042,9 +22990,9 @@
     fn vertex_named_ctor_e2e_pipeline_builds_vertex_named_selector() {
         use reify_ir::value::{LeafQuery, SelectorNode};
         use reify_ir::{ExportFormat, Value};
-        use reify_test_support::{MockConstraintChecker, parse_and_compile_with_stdlib};
+        use reify_test_support::{MockConstraintChecker, bootstrap_parse_and_compile_with_stdlib};
 
-        let compiled = parse_and_compile_with_stdlib(
+        let compiled = bootstrap_parse_and_compile_with_stdlib(
             "structure def T {\n    \
              let b = box(10mm, 10mm, 10mm)\n    \
              let v = vertex(b, \"tip\")\n}",

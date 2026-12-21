@@ -68,6 +68,7 @@ use reify_core::overload::{
     slot_matches_exact_tier, slot_matches_head_tier, slot_matches_wildcard_tier,
 };
 use reify_core::scalar_tolerance::scalars_equal;
+use reify_core::vecmath::{quat_mul, quat_rotate};
 use reify_ir::datum_projection::{FeatureDatumMember, ReceiverKind};
 use reify_ir::realized_query::{RealizedQueryKind, SelectorCoercion};
 use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledPattern, CtorGeometryLet, DeterminacyPredicateKind, DeterminacyState, FieldSourceKind, InterpolationKind, PersistentMap, SampledField, SampledGridKind, SelectorKind, StructureInstanceData, StructureTypeId, UnOp, UndefCause, Value, ValueMap, quaternion_is_finite};
@@ -4707,30 +4708,6 @@ pub(crate) fn eval_sub(lv: &Value, rv: &Value) -> Value {
     }
 }
 
-// ── Quaternion math helpers (private, for Transform evaluation) ──────────────
-
-/// Hamilton product of two quaternions (w, x, y, z).
-fn quat_mul_t(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
-    (
-        a.0 * b.0 - a.1 * b.1 - a.2 * b.2 - a.3 * b.3,
-        a.0 * b.1 + a.1 * b.0 + a.2 * b.3 - a.3 * b.2,
-        a.0 * b.2 - a.1 * b.3 + a.2 * b.0 + a.3 * b.1,
-        a.0 * b.3 + a.1 * b.2 - a.2 * b.1 + a.3 * b.0,
-    )
-}
-
-/// Quaternion conjugate (inverse for unit quaternions).
-fn quat_conj(q: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
-    (q.0, -q.1, -q.2, -q.3)
-}
-
-/// Rotate a 3D vector (vx, vy, vz) by unit quaternion q: q * (0,v) * conj(q).
-fn quat_rotate(q: (f64, f64, f64, f64), vx: f64, vy: f64, vz: f64) -> (f64, f64, f64) {
-    let v_quat = (0.0, vx, vy, vz);
-    let result = quat_mul_t(quat_mul_t(q, v_quat), quat_conj(q));
-    (result.1, result.2, result.3)
-}
-
 /// Extract (f64, f64, f64) triple and DimensionVector from a 3-element Value slice.
 /// Returns None if the slice has wrong length or contains non-numeric values.
 fn vec3_components(items: &[Value]) -> Option<(f64, f64, f64, DimensionVector)> {
@@ -4930,9 +4907,9 @@ pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
                 if norm < f64::EPSILON {
                     return Value::Undef;
                 }
-                let q = (w / norm, x / norm, y / norm, z / norm);
+                let q = [w / norm, x / norm, y / norm, z / norm];
                 if let Some((vx, vy, vz, dim)) = vec3_components(components) {
-                    let (rx, ry, rz) = quat_rotate(q, vx, vy, vz);
+                    let [rx, ry, rz] = quat_rotate(q, [vx, vy, vz]);
                     Value::Vector(make_components_3(rx, ry, rz, dim))
                 } else {
                     Value::Undef
@@ -4957,7 +4934,7 @@ pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
                 if norm < f64::EPSILON {
                     return Value::Undef;
                 }
-                let q = (w / norm, x / norm, y / norm, z / norm);
+                let q = [w / norm, x / norm, y / norm, z / norm];
                 if let Some((px, py, pz, p_dim)) = vec3_components(components) {
                     if let Value::Vector(t_items) = translation.as_ref() {
                         if let Some((tx, ty, tz, t_dim)) = vec3_components(t_items) {
@@ -4965,7 +4942,7 @@ pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
                             if p_dim != t_dim {
                                 return Value::Undef;
                             }
-                            let (rx, ry, rz) = quat_rotate(q, px, py, pz);
+                            let [rx, ry, rz] = quat_rotate(q, [px, py, pz]);
                             Value::Point(make_components_3(rx + tx, ry + ty, rz + tz, p_dim))
                         } else {
                             Value::Undef
@@ -5024,9 +5001,9 @@ pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
                         if q1_norm < f64::EPSILON {
                             return Value::Undef;
                         }
-                        let q1_n = (w1 / q1_norm, x1 / q1_norm, y1 / q1_norm, z1 / q1_norm);
+                        let q1_n = [w1 / q1_norm, x1 / q1_norm, y1 / q1_norm, z1 / q1_norm];
                         // Compose rotations: R = R1 * R2
-                        let (rw, rx, ry, rz) = quat_mul_t(q1_n, (*w2, *x2, *y2, *z2));
+                        let [rw, rx, ry, rz] = quat_mul(q1_n, [*w2, *x2, *y2, *z2]);
                         // Normalize result quaternion (reject NaN/Inf/zero-length)
                         if !quaternion_is_finite(rw, rx, ry, rz) {
                             return Value::Undef;
@@ -5037,7 +5014,7 @@ pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
                         }
                         let (rw, rx, ry, rz) = (rw / norm, rx / norm, ry / norm, rz / norm);
                         // Compose translations: t = R1 * t2 + t1
-                        let (rt2x, rt2y, rt2z) = quat_rotate(q1_n, t2x, t2y, t2z);
+                        let [rt2x, rt2y, rt2z] = quat_rotate(q1_n, [t2x, t2y, t2z]);
                         Value::Transform {
                             rotation: Box::new(Value::Orientation {
                                 w: rw,
@@ -9133,7 +9110,7 @@ mod tests {
     //
     // The compile guard (step-2) already rejects out-of-i8-range integer literal
     // exponents on dimensioned bases, so this path is not normally reachable via
-    // `eval_source`/`parse_and_compile`.  It is a defense-in-depth guard tested
+    // `bootstrap_eval_source`/`bootstrap_parse_and_compile`.  It is a defense-in-depth guard tested
     // here by calling `eval_pow` directly from the in-crate `mod tests`
     // (`use super::*`).
 

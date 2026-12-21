@@ -2,11 +2,14 @@
 //! #11838): a constraint's measure implies the state its verdict has.
 //!
 //! Over every entry a whole-corpus scenario compiles
-//! (scenario_corpus.rs), on the host and inputs the entry's own evaluation
-//! uses (solving.rs, with the entry's candidates), every constraint each
-//! declared root's `problem` lists, recursively through each single sub,
-//! and each element constraint of a forall block that answers, is asked
-//! its verdict and its measure (`Host::measure`). Where the verdict has a
+//! (scenario_corpus.rs), on the solve crate's kinds with the entry's
+//! candidates for the reference (solving.rs; leaf ε₃, #11841), every
+//! constraint each declared root's `problem` lists,
+//! recursively through each single sub, and each element constraint of a
+//! forall block that answers, is asked its verdict and its measure
+//! (`Host::measure`). A constraint that reads an unknown the reference
+//! cannot decide, one of a kind of problem not built yet or one with no
+//! list, is blocked, so its verdict has no state. Where the verdict has a
 //! state, the measure's implied state, the Kleene fold of the language's
 //! comparison table over the connectives as written, is that state; where
 //! there is no measure, the constraint's compiled unit, its `let`s looked
@@ -40,7 +43,7 @@ use crate::corpus_tree::LoadedEntry;
 use crate::declared_roots::declared_roots;
 use crate::evaluate_step::{path_rows, settings};
 use crate::scenario_corpus::scenario_corpus;
-use crate::solving::{entry_candidates, load, solving_host_and_kinds};
+use crate::solving::{entry_candidates, host_and_kinds, load};
 
 /// How deep a chain of single subs, or of `let`s looked through, is
 /// followed: deeper than any corpus entry writes.
@@ -48,6 +51,15 @@ const DEEPEST: usize = 16;
 
 /// How many elements of one forall block are asked.
 const MOST_ELEMENTS: u64 = 64;
+
+/// The fewest measures the scenario compares over the corpus. It compared
+/// 622 on the test solver, which gave every listed unknown a value, at the
+/// base of leaf ε₃ (#11841), and 284 on the reference once ε₃ moved it
+/// there, since a constraint reading an unknown the reference cannot decide
+/// is blocked and has no measure. The floor sits below 284 with room for
+/// corpus edits; a later leaf that builds a kind of problem raises the
+/// count, and a fall below the floor is a loss of the scenario's reach.
+const FEWEST_MEASURES: usize = 250;
 
 /// What the scenario met over the corpus: each problem, naming its entry
 /// and path, and how many measures it compared.
@@ -88,7 +100,11 @@ fn scenario_i7() {
         met.problems.len(),
         met.problems.join("\n")
     );
-    assert!(met.measures > 0, "some corpus constraint has a measure");
+    assert!(
+        met.measures >= FEWEST_MEASURES,
+        "the scenario compares at least {FEWEST_MEASURES} measures over the corpus, not {}",
+        met.measures
+    );
 }
 
 /// What `entry` adds to `met`, where its source compiles.
@@ -109,7 +125,7 @@ fn entry_met(entry: &LoadedEntry, met: &mut Met) {
     if roots.is_empty() {
         roots = default_roots(&definitions);
     }
-    let (mut host, kinds) = solving_host_and_kinds();
+    let (mut host, kinds) = host_and_kinds();
     let loaded = load(
         &mut host,
         &definitions,

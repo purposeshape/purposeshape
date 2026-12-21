@@ -41,7 +41,7 @@
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity, ValueCellId};
 use reify_eval::Engine;
-use reify_test_support::{MockConstraintChecker, compile_source_with_stdlib};
+use reify_test_support::{MockConstraintChecker, bootstrap_compile_source_with_stdlib};
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -68,7 +68,7 @@ fn eval_with_solver(source: &str) -> reify_eval::EvalResult {
 /// survives into a post-`eval()` observation, and it is what makes their
 /// anti-vacuity assertion possible (see `assert_merged_cluster_spanned`).
 fn eval_with_solver_keeping_engine(source: &str) -> (Engine, reify_eval::EvalResult) {
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<&Diagnostic> = compiled
         .diagnostics
         .iter()

@@ -890,7 +890,7 @@ fn compose_all_nan_rotation_returns_undef() {
 
 /// Identity * Transform-with-NaN-rotation should return Undef.
 /// Complements compose_nan_rotation_returns_undef which tests NaN on the LHS;
-/// this ensures the RHS NaN propagates through quat_mul_t and is caught by
+/// this ensures the RHS NaN propagates through `reify_core::vecmath::quat_mul` and is caught by
 /// the post-multiply finiteness check.
 #[test]
 fn compose_rhs_nan_rotation_returns_undef() {

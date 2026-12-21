@@ -650,7 +650,7 @@ fn origin_tiers_classify_by_first_path_segment() {
 
 #[test]
 fn a_compiled_enum_records_whether_it_was_declared_pub() {
-    let module = reify_test_support::compile_source_named(
+    let module = reify_test_support::bootstrap_compile_source_named(
         "pub enum Shown { A }\nenum Kept { B }\n",
         "enum_visibility",
     );

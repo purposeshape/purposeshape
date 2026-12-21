@@ -559,7 +559,7 @@ class Refused:
 def unquotable_knob(values: Iterable[tuple[str, str]], quote: str) -> Refused | None:
     """The refusal for the first (knob name, value) whose value holds `quote`, which its step renders it inside.
 
-    bash would print the broken line; the plan refuses it instead, exit 1.
+    The plan refuses it, exit 1, rather than render a broken line.
     """
     for name, value in values:
         if quote in value:
