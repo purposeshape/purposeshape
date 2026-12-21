@@ -704,6 +704,72 @@ fn syntactic_zero_binop_one_minus_one_is_false() {
     assert!(!is_syntactic_zero_literal(&expr));
 }
 
+// ── `^` exponent helpers (task #7837) ─────────────────────────────────────
+
+fn int_literal(value: f64, is_real: bool) -> reify_ast::Expr {
+    make_ast_expr(reify_ast::ExprKind::NumberLiteral { value, is_real })
+}
+
+fn ident(name: &str) -> reify_ast::Expr {
+    make_ast_expr(reify_ast::ExprKind::Ident(name.to_string()))
+}
+
+fn negated(operand: reify_ast::Expr) -> reify_ast::Expr {
+    make_ast_expr(reify_ast::ExprKind::UnOp {
+        op: "-".to_string(),
+        operand: Box::new(operand),
+    })
+}
+
+/// An `is_real: false` literal is its own exponent, and a unary `-` over one
+/// negates it (`5mm ^ -2` parses as `5mm ^ (-2)`).
+#[test]
+fn integer_literal_exponent_reads_an_int_literal_and_a_negated_one() {
+    assert_eq!(integer_literal_exponent(&int_literal(2.0, false)), Some(2));
+    assert_eq!(integer_literal_exponent(&int_literal(0.0, false)), Some(0));
+    assert_eq!(
+        integer_literal_exponent(&negated(int_literal(3.0, false))),
+        Some(-3)
+    );
+}
+
+/// A real literal (`0.5`, and `2.0` too), a negated real literal and a
+/// non-literal exponent are not integer literals.
+#[test]
+fn integer_literal_exponent_is_none_for_real_and_non_literal_exponents() {
+    for (label, expr) in [
+        ("0.5", int_literal(0.5, true)),
+        ("2.0", int_literal(2.0, true)),
+        ("-2.0", negated(int_literal(2.0, true))),
+        ("k", ident("k")),
+        ("-k", negated(ident("k"))),
+    ] {
+        assert_eq!(integer_literal_exponent(&expr), None, "{label}");
+    }
+}
+
+/// `Scalar<Q> ^ 1` keeps Q and `Scalar<Q> ^ 0` is dimensionless.
+#[test]
+fn scalar_param_pow_result_types_power_one_and_power_zero() {
+    assert_eq!(
+        scalar_param_pow_result("Q", Some(1)),
+        Some(Type::ScalarParam("Q".to_string()))
+    );
+    assert_eq!(
+        scalar_param_pow_result("Q", Some(0)),
+        Some(Type::dimensionless_scalar())
+    );
+}
+
+/// Every other exponent, and an exponent that is not an integer literal,
+/// needs a compound dimension of Q.
+#[test]
+fn scalar_param_pow_result_is_none_for_every_other_exponent() {
+    for exponent in [Some(2), Some(-1), Some(3), None] {
+        assert_eq!(scalar_param_pow_result("Q", exponent), None, "{exponent:?}");
+    }
+}
+
 // ── task-4490: is_orderable_scalar / is_equatable_kind predicates ─────────
 //
 // These unit tests document and pin the allowlist contracts for the two

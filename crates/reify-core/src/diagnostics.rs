@@ -1978,10 +1978,15 @@ pub enum DiagnosticCode {
     /// integer literal 0 or 1 (`x ^ 2`, `x ^ -1`, `x ^ 0.5`, `x ^ k`), via
     /// `operator_typing::scalar_param_pow_result` returning `None`.
     ///
-    /// Canonical message form, naming the operator and both operand types:
+    /// Canonical message forms. For `*`/`/`, naming the operator and both
+    /// operand types:
     ///   `"`<left>` <op> `<right>` needs a compound dimension of a dimension parameter, which is not supported"`
-    /// with a label `"compound dimension on a dimension parameter"` on the
-    /// operator node (spec §3.9.1; generic-user-functions PRD §11 scopes
+    /// For `^`, naming the integer-literal exponent (or, for any other
+    /// exponent, its type followed by `(not an integer literal)`) and the
+    /// allowed set:
+    ///   `"`<base>` ^ `<n>` needs a compound dimension of a dimension parameter, which is not supported: only `^ 0` and `^ 1` are typeable on a `<base>` base"`
+    /// Both carry a label `"compound dimension on a dimension parameter"` on
+    /// the operator node (spec §3.9.1; generic-user-functions PRD §11 scopes
     /// dimension arithmetic on parameters out).
     ///
     /// Severity: Error. The result type is poisoned to `Type::Error`

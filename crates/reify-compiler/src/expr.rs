@@ -75,7 +75,7 @@ use crate::overload_resolution::{
 use crate::poison::{
     keyed_computed_index_poison, keyed_missing_key_poison, make_poison_literal, make_poison_type,
     poison_arith_operand_kind, poison_builtin_dimension_overflow, poison_dim_param_compound,
-    poison_dimension_overflow, propagate_poison,
+    poison_dim_param_compound_pow, poison_dimension_overflow, propagate_poison,
 };
 use crate::relation_signatures;
 use crate::reserved_names::{
@@ -1333,28 +1333,22 @@ fn compile_expr_guarded_with_expected_inner(
                             }
                     }
 
-                    // `Scalar<Q> ^ n` in a dimension-generic fn body: Q is erased before
-                    // evaluation (spec §3.9.1), so only `^ 1` (Scalar<Q>) and `^ 0` (Real)
-                    // are typeable. Any other exponent needs Qⁿ, a compound dimension of
-                    // the parameter, and is poisoned with `E_DIM_PARAM_COMPOUND`, as
-                    // `x * x` is in the Mul/Div guard. The rule is
-                    // `operator_typing::scalar_param_pow_result`. An already-poisoned
-                    // exponent stays silent (anti-cascade).
+                    // `Scalar<Q> ^ n`: rule in `operator_typing::scalar_param_pow_result`.
                     if bin_op == BinOp::Pow
                         && let Type::ScalarParam(param) = &compiled_left.result_type
                         && !compiled_right.result_type.is_error()
                     {
-                        result_type =
-                            match scalar_param_pow_result(param, integer_literal_exponent(right)) {
-                                Some(ty) => ty,
-                                None => poison_dim_param_compound(
-                                    diagnostics,
-                                    op,
-                                    &compiled_left.result_type,
-                                    &compiled_right.result_type,
-                                    expr.span,
-                                ),
-                            };
+                        let exponent = integer_literal_exponent(right);
+                        result_type = match scalar_param_pow_result(param, exponent) {
+                            Some(ty) => ty,
+                            None => poison_dim_param_compound_pow(
+                                diagnostics,
+                                &compiled_left.result_type,
+                                exponent,
+                                &compiled_right.result_type,
+                                expr.span,
+                            ),
+                        };
                     }
 
                     // Int-only guard for modulo (task-3916 / spec §5.1 / E_MODULO_REQUIRES_INT).
