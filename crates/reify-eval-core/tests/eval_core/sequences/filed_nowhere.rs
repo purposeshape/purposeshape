@@ -37,7 +37,19 @@ pub fn warm_solve_filed_nowhere(reference: &Reference, solve: &ModelPath) -> boo
 /// (`RestedOn`) is such an answer. Each member is answered outside the
 /// trials first, so that a solve only a trial reached is judged too.
 pub fn worked_out_from_an_answer_in_no_store(reference: &mut Reference, path: &ModelPath) -> bool {
-    let _judged_by_the_case_check = reference.answer(path);
+    worked_out_from_answers_in_no_store(reference, std::slice::from_ref(path)).contains(path)
+}
+
+/// The places among `paths` for which `worked_out_from_an_answer_in_no_store`
+/// holds, decided together, so that what the answers reached is judged once
+/// for all of them.
+pub fn worked_out_from_answers_in_no_store(
+    reference: &mut Reference,
+    paths: &[ModelPath],
+) -> BTreeSet<ModelPath> {
+    for path in paths {
+        let _judged_by_the_case_check = reference.answer(path);
+    }
     let openers = openers_with_their_members_answered(reference);
     let shared: &Reference = reference;
     let filed_nowhere: BTreeSet<ModelPath> = shared
@@ -49,11 +61,9 @@ pub fn worked_out_from_an_answer_in_no_store(reference: &mut Reference, path: &M
         supposed: filed_nowhere,
         openers: BTreeSet::new(),
     };
+    let mut worked_out_from = BTreeSet::new();
     while !seeds.supposed.is_empty() {
-        let worked_out_from = depended(&*reference, &seeds);
-        if worked_out_from.contains(path) {
-            return true;
-        }
+        worked_out_from = depended(&*reference, &seeds);
         let resting: Vec<ModelPath> = openers
             .iter()
             .filter(|opener| !worked_out_from.contains(*opener))
@@ -67,11 +77,15 @@ pub fn worked_out_from_an_answer_in_no_store(reference: &mut Reference, path: &M
             .cloned()
             .collect();
         if resting.is_empty() {
-            return false;
+            break;
         }
         seeds.supposed.extend(resting);
     }
-    false
+    paths
+        .iter()
+        .filter(|path| worked_out_from.contains(*path))
+        .cloned()
+        .collect()
 }
 
 /// The view-openers `reference` has run trials of, once each node member
