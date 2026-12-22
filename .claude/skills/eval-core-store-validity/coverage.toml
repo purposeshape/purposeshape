@@ -5,7 +5,7 @@
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '09879c43ce35aab6a2ec82c43a736de9caa27ab3'
+blob = '02d179f6faf3c5c3f270c2cf201e81754b723429'
 what = '''
 `Store`, `StoredResult` (with its claim of determinism,
 `StoredResult::deterministic`, and its value borrowed for the call that shows
@@ -14,9 +14,9 @@ it, none for a failure or an absent outcome, `StoredResult::value`, since
 `file_rested_on` keep at a key and return, the first filed there, with that key
 (`Answering::At`, since #11996), or the run's own result returned unfiled where
 the key holds a request or records, or where `file_rested_on` files nothing
-(`Answering::Unfiled`); the result of a record `file_rested_on` displaces past
-the setting, removed with what only it reaches (`remove_result`,
-`remove_results`, since #10573)'''
+(`Answering::Unfiled`); every record `file_rested_on` keeps at a key that
+differs from those there, none displaced (since #11997), so a record leaves
+only when a trim removes its result'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/key.rs'
@@ -289,13 +289,13 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/builder.rs'
-blob = 'f36a123733faf1aa26e3091c0e04418632ac9303'
+blob = 'de73fc1dfeef141fbd1f6e432e928a5f1b221cb4'
 what = '''
-`Builder::rested_on_alternatives`, `Builder::on_store`'''
+`Builder::on_store`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = 'de38a370ec379193242de0ae3ed646f71923f044'
+blob = '237a8cf6ceed227e9f70441d8a0f61c074ccec00'
 what = '''
 `Core::reads` and `readers` (since #10576; no walk of this check calls them),
 `Core::selected_store` (with the host's obligation that a result holding a

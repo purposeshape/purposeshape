@@ -267,7 +267,11 @@ impl Core {
     }
 
     /// The core's results, as a store another core can be built on
-    /// (`Builder::on_store`); the core is gone. A result that holds a thing
+    /// (`Builder::on_store`); the core is gone. The store carries the
+    /// results it holds and nothing for an answer in no store, one whose
+    /// run was filed nowhere (contract 6, "When nothing is filed"): a core
+    /// built on it works such an answer out itself (contract 2.4, 5.6;
+    /// Leo's ruling of 2026-12-17 on esc-11997-3). A result that holds a thing
     /// inside a resource stays good only beside this core's resource, which
     /// stays on its thread while the store holds its things (contract 5.5),
     /// or beside a resource of the same type in the same reach
@@ -286,7 +290,11 @@ impl Core {
     /// results that were not, so that the new core evaluates as this one
     /// did given those results. A view-opener whose trials took a result
     /// that is not deterministic is not deterministic, whatever its body
-    /// claims, so it is among them. A result that holds a thing inside a
+    /// claims, so where its run is filed its result is among them. The
+    /// store carries nothing for an answer in no store, one whose run was
+    /// filed nowhere (contract 6, "When nothing is filed"): a core built on
+    /// it works such an answer out itself (contract 2.4, 5.6; Leo's ruling
+    /// of 2026-12-17 on esc-11997-3). A result that holds a thing inside a
     /// resource stays good only where a resource can reach that thing, as
     /// with `into_store`: the thing names the core and the reach of the
     /// resource that made it, so a host that hands such a result to another

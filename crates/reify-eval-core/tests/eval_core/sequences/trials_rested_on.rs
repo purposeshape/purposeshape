@@ -75,6 +75,14 @@ impl RestedOn {
         Some(rested_on)
     }
 
+    /// The nodes among what the trials rested on.
+    pub fn member_nodes(&self) -> impl Iterator<Item = &ModelPath> {
+        self.members.keys().filter_map(|member| match member {
+            Member::Node(path) => Some(path),
+            Member::Input(_) => None,
+        })
+    }
+
     /// Whether `member` is an input that only calls the trials dropped
     /// read, so that a record of the trials holding no dropped call's
     /// reads would not hold it.
@@ -201,11 +209,7 @@ pub fn member_came_to_read_the_solve(
     earlier: &RestedOn,
     mut reads_the_solve: impl FnMut(&ModelPath) -> bool,
 ) -> bool {
-    let mut nodes = earlier.members.keys().filter_map(|member| match member {
-        Member::Node(path) => Some(path),
-        Member::Input(_) => None,
-    });
-    earlier.filed && nodes.any(&mut reads_the_solve)
+    earlier.filed && earlier.member_nodes().any(&mut reads_the_solve)
 }
 
 /// What a store lookup of a solve compares before its view: the solve's

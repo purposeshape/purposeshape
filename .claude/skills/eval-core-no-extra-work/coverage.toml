@@ -84,7 +84,7 @@ nothing more or less: the run's own result is dropped as before)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '09879c43ce35aab6a2ec82c43a736de9caa27ab3'
+blob = '02d179f6faf3c5c3f270c2cf201e81754b723429'
 what = '''
 `Store::file`, `file_rested_on`, `probe`, `selected`'''
 
@@ -156,7 +156,7 @@ a resource's thread sent included, in whichever call takes the report in'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = 'de38a370ec379193242de0ae3ed646f71923f044'
+blob = '237a8cf6ceed227e9f70441d8a0f61c074ccec00'
 what = '''
 `Core::selected_store`, `Core::trim` (a cause, since #10573); `Core::reads` and
 `readers` (since #10576), host queries that only read a snapshot's index, so
