@@ -996,9 +996,11 @@ const PRIMING: [&str; 3] = ["q1", "q2", "q3"];
 /// x, 7, outside any view: the store holds the request for x
 /// (`Stored::Next`) at the key after a first read of i, where the record of
 /// what p's trials rested on would go on n = i (`Store::file_rested_on`).
-/// p, handed something, reads s and then through its view, so its run on n
-/// = 1, 2 or 3 is filed nowhere (contract 6), and a lookup for it there,
-/// reading its x, 5, finds nothing.
+/// p, handed something, reads s and then through its view. The contract
+/// does not rule a key of a view-opener's first read through a view that
+/// already holds a request (esc-11997-5). As built, `file_rested_on`
+/// returns the run unfiled there, so p's run on n = 1, 2 or 3 is filed
+/// nowhere, and a lookup for it there, reading its x, 5, finds nothing.
 fn steering(n: i64) -> Vec<(InputKey, Input)> {
     let p = Declaration::new(Steered::ID)
         .bind("s", toy::sibling(&["s"]))
@@ -1030,8 +1032,9 @@ fn steering(n: i64) -> Vec<(InputKey, Input)> {
     inputs
 }
 
-/// On a core where p's runs on n = 1, 2 and 3 are filed nowhere
-/// (`steering`), so that p's answers there are held by the indexes alone
+/// On a core where p's runs on n = 1, 2 and 3 are filed nowhere, as the
+/// core is built for a case the contract does not rule (`steering`;
+/// esc-11997-5), so that p's answers there are held by the indexes alone
 /// and none is found in the store, the host holds the snapshot with n = 2
 /// from the start, and first answers q1, q2 and q3 on it. [p] is answered
 /// on n = 4, handed nothing, then on n = `order[0]`, then on n =
@@ -1080,6 +1083,16 @@ fn steered_after(order: [i64; 2]) -> Host {
 /// run's trials read, and what the run was handed from last time steers
 /// which node that is: the two answers at p differ in it alone. No walk
 /// shows it: no walk's kind asks for what it was handed.
+///
+/// The premise is a case the contract does not rule (task 11997's brief,
+/// NOT TO BUILD; reported to Leo as esc-11997-5): `Steered`'s runs differ
+/// at one key by what `previous` hands them, and the test rests on the
+/// core's answer there as built, a run returned unfiled whose answer keeps
+/// its members and names no key. A change that settles that case in
+/// `file_rested_on` or `file_result` breaks this premise, not the
+/// fingerprint. `limit_check::children` is not used: there the opener's
+/// record and result are still filed, so the store would part the two
+/// histories too.
 #[test]
 fn what_a_view_opener_s_trials_rested_on_is_in_the_fingerprint() {
     let (through_b, through_a) = (steered_after([1, 3]), steered_after([3, 1]));
