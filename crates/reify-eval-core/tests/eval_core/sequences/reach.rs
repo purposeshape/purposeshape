@@ -365,6 +365,19 @@ shapes! {
     /// view-opener that opened a view of its own, its run filed nowhere
     /// (`filed_nowhere`).
     AcceptedTrialLeftOutFiledNowhere,
+    /// An answer check 2 left out: one worked out from an answer no store
+    /// can carry, a warm-started solve whose run is filed nowhere or an
+    /// answer that depended on one
+    /// (`filed_nowhere::worked_out_from_an_answer_in_no_store`), which a
+    /// fresh core works out itself (contract 6, "When nothing is filed").
+    FreshCheckLeftOutFiledNowhere,
+    /// As `FreshCheckLeftOutFiledNowhere`, an answer the order check left
+    /// out.
+    OrderCheckLeftOutFiledNowhere,
+    /// An answer at a warm-started solve whose run is filed, for which
+    /// `filed_nowhere::warm_solve_filed_nowhere` does not hold, compared by
+    /// check 2 and by the order check: a store carries it.
+    FiledWarmSolveComparedByBothChecks,
     /// A final or pending answer at a node other than a slow one, told to
     /// a request shown an intermediate answer there before: a reader shown
     /// what a slow node's partial gives it (contract 9).

@@ -3,6 +3,7 @@
 //! and bindings by named steps, and the reference once it has answered a
 //! probe.
 
+use super::case::{HostEvent, Then};
 use super::design::{
     Bind, Decl, Inputs, Key, ModelPath, Part, Start, ToyKind, Val, cell, collection, constant,
     decl, declaration, declarer, index, input, inputs, int, members, named, passed, path, probe,
@@ -24,6 +25,22 @@ pub fn r<'a>(
 /// The path `steps` down from r, each step named.
 pub fn at(steps: &[&str]) -> ModelPath {
     path("r", steps.iter().map(|name| step(name)))
+}
+
+/// A problem of one int unknown trying `ints` in order, with one
+/// constraint.
+pub fn counts(ints: &[i64]) -> Val {
+    problem(ints.iter().map(|int| vec![Part::Int(*int)]), 1)
+}
+
+/// One evaluation demanding r/solve, on snapshot `on`.
+pub fn evaluate_solve(on: usize) -> HostEvent {
+    HostEvent::Evaluate {
+        on,
+        paths: vec![at(&["solve"])],
+        budget: None,
+        then: Then::End,
+    }
 }
 
 /// A binding to the place `steps` down from the declarer, each named.
@@ -54,7 +71,6 @@ pub fn len_k_beside<'a>(
     held: impl IntoIterator<Item = (&'a str, Decl)>,
     others: impl IntoIterator<Item = (Key, Val)>,
 ) -> Inputs {
-    let counts = |ints: &[i64]| problem(ints.iter().map(|int| vec![Part::Int(*int)]), 1);
     let mut element = scope("elem.m");
     element
         .bindings
@@ -98,7 +114,6 @@ pub fn len_k_beside<'a>(
 /// Root scope r: the warm-started solve over n, trying 8 then 6, with the
 /// one constraint k = n - 6; its trials meet no view-opener.
 pub fn warm_solve_meeting_no_view_opener() -> Inputs {
-    let offers = |ints: &[i64]| problem(ints.iter().map(|int| vec![Part::Int(*int)]), 1);
     r(
         [
             (
@@ -108,7 +123,7 @@ pub fn warm_solve_meeting_no_view_opener() -> Inputs {
             ("n", solved_int(read(&["solve"]), 0)),
             ("k", cell([read(&["n"]), constant(int(-6))])),
         ],
-        [(named("problem"), offers(&[8, 6]))],
+        [(named("problem"), counts(&[8, 6]))],
     )
 }
 

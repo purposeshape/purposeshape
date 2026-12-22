@@ -207,7 +207,7 @@ mod tests {
     use super::super::reference::Reference;
     use super::super::session::{self, MakeCore, toy_core};
     use super::super::under_probe::{group_inputs, group_members};
-    use super::super::under_r::{at, len_k, r, read};
+    use super::super::under_r::{at, counts, evaluate_solve, len_k, r, read};
     use super::{Checked, Which, check};
     use crate::probe::{Probe, Sight};
     use crate::slow;
@@ -320,12 +320,6 @@ mod tests {
         let (world, faults) = (toy::World::default(), toy::Faults::default());
         let fresh = || make_core(Store::default(), &world, &faults);
         check(design, &reference, solve, &answer.outcome, fresh)
-    }
-
-    /// A problem of one int unknown trying `ints` in order, with one
-    /// constraint.
-    fn counts(ints: &[i64]) -> Val {
-        problem(ints.iter().map(|int| vec![Part::Int(*int)]), 1)
     }
 
     /// The root r holding the solve "solve" of n, trying `ints`,
@@ -540,16 +534,6 @@ mod tests {
             Sight::Int(1),
             "the fresh core is handed the solve's 6, so n is 7 there, not a cold 9"
         );
-    }
-
-    /// One evaluation demanding r/solve, on snapshot `on`.
-    fn evaluate_solve(on: usize) -> HostEvent {
-        HostEvent::Evaluate {
-            on,
-            paths: vec![at(&["solve"])],
-            budget: None,
-            then: Then::End,
-        }
     }
 
     /// Probe E1 of esc-11251-7: the len/k pattern with its outer solve
