@@ -48,8 +48,8 @@
 //! instance's value and member lists read it, whatever its declarations'
 //! order, rather than leave it out.
 
-use reify_core::{DefinitionName, PathName};
-use reify_eval_core::{Declaration, KindId};
+use reify_core::{DefinitionName, PathName, Type};
+use reify_eval_core::{Declaration, InputKey, KindId};
 use reify_eval_source::{
     ArgumentScope, CollectionMember, DeclaredType, KeyedEntry, Member, MemberKind, MemberTable,
     is_geometry_type,
@@ -92,6 +92,9 @@ pub(crate) struct DeclaredMember {
     evaluated_by: Evaluation,
     guards: Vec<Vec<GuardTest>>,
     role: Role,
+    /// Whether every declaration of its name declares a shape
+    /// ([`is_a_shape`]).
+    shape: bool,
 }
 
 impl DeclaredMember {
@@ -113,6 +116,32 @@ impl DeclaredMember {
     /// instance kind of a definition, a collection of instances, or a port.
     pub(crate) fn declares_a_summary(&self) -> bool {
         self.evaluated_by.declares_a_summary()
+    }
+
+    /// The unit of its own definition a geometry member whose value is a
+    /// shape evaluates for each declaration of its name, in table order,
+    /// where every one evaluates its `let` or its parameter's default
+    /// ([`crate::bodies`]); none for a geometry member given an argument,
+    /// made or opened with one, or with a declaration that gives no value,
+    /// for a selector, a feature or a list, and for any other member.
+    pub(crate) fn own_shape_units(&self) -> Option<Vec<InputKey>> {
+        if !self.shape {
+            return None;
+        }
+        let Evaluation::Geometry {
+            source: CellSource::Own(defaults),
+            ..
+        } = &self.evaluated_by
+        else {
+            return None;
+        };
+        defaults
+            .iter()
+            .map(|default| match default {
+                OwnDefault::InDefinition { unit, .. } => Some(unit.clone()),
+                OwnDefault::InBraces { .. } | OwnDefault::Nothing => None,
+            })
+            .collect()
     }
 
     /// The member, declared at `place`, under the guard tests of its
@@ -239,11 +268,16 @@ pub(crate) fn declared_members(
         .map(|written| {
             let (evaluated_by, guards, role) =
                 evaluation(&written.name, &written.declarations, member_kinds, scope);
+            let shape = written
+                .declarations
+                .iter()
+                .all(|(member, _)| is_a_shape(&member.declared_type));
             DeclaredMember {
                 name: written.name,
                 evaluated_by,
                 guards,
                 role,
+                shape,
             }
         })
         .collect()
@@ -282,6 +316,27 @@ impl Role {
             contained: roles().find_map(|role| role.contained),
         }
     }
+}
+
+/// Whether a member of the table type `declared`, where its row makes it a
+/// geometry member, is a shape: its type is no selector, no feature, and no
+/// list, set, keyed collection or option of geometry. Told apart by
+/// exclusion, since the table gives an untyped `let` of a geometry
+/// built-in's call the expression compiler's dimensionless placeholder
+/// (`reify-eval-source/src/member_kind.rs`, `kind`), not `Geometry`.
+fn is_a_shape(declared: &DeclaredType) -> bool {
+    !matches!(
+        declared,
+        DeclaredType::Value(
+            Type::Feature
+                | Type::Selector(_)
+                | Type::AnySelector
+                | Type::List(_)
+                | Type::Set(_)
+                | Type::Keyed(_)
+                | Type::Option(_)
+        )
+    )
 }
 
 /// How `name`, with `declarations`, is evaluated in `scope`, the guard

@@ -261,6 +261,9 @@ pub enum Form {
     /// A geometry description, by its printed form
     /// (docs/prds/geometry-on-the-core.md 5.4).
     Description(String),
+    /// The names of an instance's members that are bodies, in declaration
+    /// order (docs/prds/geometry-on-the-core.md 5.5), at its `/bodies`.
+    Bodies(Vec<String>),
     Open {
         owner: Option<Owner>,
     },
@@ -359,6 +362,7 @@ impl Form {
             Form::Hint(_) => by_word("hint", Need::DecidedBelow),
             Form::Problem(_) => by_word("problem", Need::Claim),
             Form::Description(_) => by_word("description", Need::GeometryValue),
+            Form::Bodies(_) => by_word("bodies", Need::GeometryValue),
             Form::CompileWarning { raised_by, .. } => vec![Requirement::word(
                 &format!("a `compile_warning` row raised by `{raised_by}`"),
                 *raised_by,
@@ -578,6 +582,7 @@ struct RawExpectation {
     #[serde(default, deserialize_with = "crate::path_text::optional_path")]
     same_as: Option<InstancePath>,
     description: Option<String>,
+    bodies: Option<Vec<String>>,
     open: Option<OpenRow>,
     roots: Option<Vec<String>>,
     compile: Option<Accepted>,
@@ -700,6 +705,7 @@ impl TryFrom<RawExpectation> for Expectation {
             ),
             ("same_as", raw.same_as.map(Form::SameAs)),
             ("description", raw.description.map(Form::Description)),
+            ("bodies", raw.bodies.map(Form::Bodies)),
             (
                 "open",
                 raw.open.map(|open| Form::Open { owner: open.owner }),

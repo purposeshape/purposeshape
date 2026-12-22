@@ -1,7 +1,192 @@
 //! Which members of an instance are bodies (docs/prds/geometry-on-the-core.md
 //! 5.5): a body is drawn and exported where it is made, so a geometry member
 //! is a body of its instance when its description's root operation is made
-//! there. Each instance lists its bodies at its fixed child `/bodies`.
+//! there. Each instance lists its bodies at its fixed child `/bodies`, of
+//! the kind here, which the display list and the export set read (leaf ι,
+//! #12303).
+//!
+//! The rule is static, from the instance's declared members and the units
+//! they evaluate, and never reads a value. A geometry member is a body when
+//! its value is a shape, so a selector, a feature and a list are none; when
+//! it is evaluated from its own definition's unit,
+//! its `let` or its parameter's default taken, for each declaration of its
+//! name ([`candidates`]); and when that unit is no bare read
+//! ([`is_no_bare_read`]): no `ValueRef`, `CrossSubGeometryRef` or member
+//! read, so a read of another member, of another instance's body or of a
+//! member of a value is none. A parameter given an argument its declarer
+//! wrote, or made or opened with one, is no body of its instance: its shape
+//! is made where the argument is written (Q22). Neither is a parameter
+//! defaulted to a bare read (`param b : Solid = a`).
+//!
+//! Whether a member is a shape is told by its table type, by exclusion
+//! (`member_evaluation.rs`, `is_a_shape`): the expression compiler types a
+//! geometry built-in's call as a dimensionless placeholder, in the unit's
+//! tree and in the table's type of an untyped `let`.
+//!
+//! The instance declares `/bodies` holding its candidates as a constant,
+//! each bound its units, which the kind reads, so the instance itself reads
+//! no unit and an edit to a geometry member's unit re-runs only its
+//! `/bodies`. Only the definition's own table is listed, never what is
+//! written in braces.
+
+use reify_core::PathName;
+use reify_eval_core::{
+    Binding, Cx, Declaration, Hash128, Input, InputKey, Kind, KindId, Produced, Ref,
+};
+use reify_eval_source::Unit;
+use reify_ir::{CompiledExpr, CompiledExprKind, Value};
+
+use crate::content::content_of;
+use crate::core_seam;
+use crate::kind_ids;
+use crate::member_evaluation::DeclaredMember;
+
+/// The binding of the candidates an instance's `/bodies` is handed, a
+/// constant ([`Listed`]).
+const BODY_CANDIDATES: &str = "body_candidates";
+
+/// The name of the binding of the `k`th unit, in order, of the candidates
+/// an instance's `/bodies` is handed. Built here alone, and never parsed
+/// back.
+fn body_unit(k: usize) -> String {
+    format!("body_unit[{k}]")
+}
+
+/// The list of its declarer's bodies, handed `candidates`, the declarer's
+/// geometry members evaluated from its own definition's units, as a
+/// constant, and bound each of their units in order, which it reads.
+pub(crate) fn declaration(candidates: &[Candidate]) -> Declaration {
+    let listed = Listed::of(candidates);
+    let declaration = Declaration::new(kind_ids::BODIES).bind(
+        BODY_CANDIDATES,
+        Binding::Constant(Input::of(listed.clone(), listed.content())),
+    );
+    candidates
+        .iter()
+        .flat_map(|candidate| &candidate.units)
+        .enumerate()
+        .fold(declaration, |declaration, (k, unit)| {
+            declaration.bind(body_unit(k), Binding::Input(unit.clone()))
+        })
+}
+
+/// A geometry member that is a body where its units are no bare read: its
+/// name and the unit of each declaration of its name, in table order.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Candidate {
+    name: PathName,
+    units: Vec<InputKey>,
+}
+
+/// The candidates among `members`, an instance's own declared members, in
+/// declaration order: each geometry member whose value is a shape,
+/// evaluated from its own definition's unit, for every declaration of its
+/// name.
+pub(crate) fn candidates(members: &[DeclaredMember]) -> Vec<Candidate> {
+    members
+        .iter()
+        .filter_map(|member| {
+            Some(Candidate {
+                name: member.name().clone(),
+                units: member.own_shape_units()?,
+            })
+        })
+        .collect()
+}
+
+/// What `/bodies` is handed: each candidate's name and how many of its
+/// units, bound in order, are its ([`body_unit`]).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Listed(Vec<(PathName, usize)>);
+
+impl Listed {
+    fn of(candidates: &[Candidate]) -> Self {
+        Self(
+            candidates
+                .iter()
+                .map(|candidate| (candidate.name.clone(), candidate.units.len()))
+                .collect(),
+        )
+    }
+
+    fn content(&self) -> Hash128 {
+        content_of(self)
+    }
+}
+
+/// Whether `unit`'s tree is no bare read: not a read of a value cell
+/// (`ValueRef`), of another instance's geometry (`CrossSubGeometryRef`), or
+/// of a member of a value (an index by a string literal).
+fn is_no_bare_read(unit: &Unit) -> bool {
+    !is_bare_read(&unit.tree)
+}
+
+fn is_bare_read(tree: &CompiledExpr) -> bool {
+    match &tree.kind {
+        CompiledExprKind::ValueRef(_) | CompiledExprKind::CrossSubGeometryRef(_) => true,
+        CompiledExprKind::IndexAccess { index, .. } => {
+            matches!(index.kind, CompiledExprKind::Literal(Value::String(_)))
+        }
+        _ => false,
+    }
+}
+
+/// An instance's members that are bodies, in declaration order.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Bodies(Vec<PathName>);
+
+impl Bodies {
+    /// The names of the bodies, in declaration order.
+    pub(crate) fn names(&self) -> &[PathName] {
+        &self.0
+    }
+
+    pub(crate) fn content(&self) -> Hash128 {
+        content_of(self)
+    }
+}
+
+/// The kind of an instance's `/bodies`: each candidate it is handed none
+/// of whose units is a bare read.
+pub(crate) struct BodiesKind;
+
+impl Kind for BodiesKind {
+    type Out = Bodies;
+    const ID: KindId = kind_ids::BODIES;
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Bodies> {
+        let listed = match core_seam::need::<Listed, _>(cx, &Ref::binding(BODY_CANDIDATES)).await {
+            Ok(listed) => listed,
+            Err(answered) => return answered,
+        };
+        let mut bodies = Vec::new();
+        let mut next = 0;
+        for (name, count) in &listed.0 {
+            let mut body = true;
+            for k in next..next + count {
+                match core_seam::need::<Unit, _>(cx, &Ref::binding(body_unit(k))).await {
+                    Ok(unit) => body &= is_no_bare_read(&unit),
+                    Err(answered) => return answered,
+                }
+            }
+            next += count;
+            if body {
+                bodies.push(name.clone());
+            }
+        }
+        core_seam::value(Bodies(bodies))
+    }
+
+    fn content(out: &Bodies) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(out: &Bodies) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.0.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+}
 
 #[cfg(test)]
 mod tests {

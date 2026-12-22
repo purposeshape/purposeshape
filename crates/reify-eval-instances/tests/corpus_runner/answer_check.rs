@@ -67,6 +67,10 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
             _ => false,
         },
         Form::Description(expected) => return description_mismatch(expected, answer),
+        Form::Bodies(expected) => match answer {
+            HostAnswer::Bodies(answered) => answered == expected,
+            _ => false,
+        },
         Form::Verdict(expected) => match answer {
             HostAnswer::Verdict(answered) => verdict_met(*expected, *answered),
             _ => false,

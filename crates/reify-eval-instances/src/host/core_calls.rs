@@ -46,7 +46,8 @@
 //! - `this_crates_kinds` adds the measure kind of leaf ε₁ (#11838) with one
 //!   more `Registered::kind` call, and the geometry member kind of
 //!   geometry-on-the-core γ (#12296) with another, always registered
-//!   (that plan's 5.1), and γ's tolerance-class kind with one more;
+//!   (that plan's 5.1), and γ's tolerance-class and bodies kinds with one
+//!   more each;
 //! - `body_runs`: the core's count of body runs so far of each kind `new`
 //!   registers, through the one `Registered::kind` call that adds it; a
 //!   later kind leaf adds its kind with one more
@@ -74,6 +75,7 @@ use reify_eval_core::{
 use crate::ambiguous_declaration::AmbiguousDeclaration;
 use crate::arguments_verdict::ArgumentsVerdictKind;
 use crate::as_value::AsValueKind;
+use crate::bodies::BodiesKind;
 use crate::cell::CellKind;
 use crate::collection::CollectionKind;
 use crate::constrained::ConstrainedKind;
@@ -235,6 +237,7 @@ fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
     Registered::default()
         .kind::<ArgumentsVerdictKind>()
         .and_then(Registered::kind::<AsValueKind>)
+        .and_then(Registered::kind::<BodiesKind>)
         .and_then(Registered::kind::<CellKind>)
         .and_then(Registered::kind::<CollectionKind>)
         .and_then(Registered::kind::<ConstrainedKind>)

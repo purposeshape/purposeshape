@@ -9,6 +9,7 @@ use reify_eval_source::{Argument, MemberTable, Sense};
 use reify_expr::kleene::KBool;
 
 use crate::affect::ProblemRelation;
+use crate::bodies::Bodies;
 use crate::cause::Class;
 use crate::cell_result::CellResult;
 use crate::constraint_name::{ConstraintName, UnknownName};
@@ -54,6 +55,9 @@ pub enum HostAnswer {
     Solve(SolveAnswer),
     /// A report node's report.
     Report(ReportAnswer),
+    /// The names of an instance's members that are bodies, in declaration
+    /// order (docs/prds/geometry-on-the-core.md 5.5).
+    Bodies(Vec<String>),
     Failed(AnswerFailure),
     /// No answer follows from the inputs: a failure outside them, as text.
     Pending(String),
@@ -365,6 +369,14 @@ pub(crate) fn of_value(value: &Erased) -> HostAnswer {
         HostAnswer::Value(call.value().clone())
     } else if let Some(class) = any.downcast_ref::<ToleranceClass>() {
         HostAnswer::Value(class.value())
+    } else if let Some(bodies) = any.downcast_ref::<Bodies>() {
+        HostAnswer::Bodies(
+            bodies
+                .names()
+                .iter()
+                .map(|name| name.as_str().to_string())
+                .collect(),
+        )
     } else if let Some(verdict) = any.downcast_ref::<Verdict>() {
         HostAnswer::Verdict(verdict_answer(verdict))
     } else if let Some(summary) = any.downcast_ref::<SummaryResult>() {

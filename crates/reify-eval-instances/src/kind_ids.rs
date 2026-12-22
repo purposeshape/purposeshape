@@ -25,3 +25,4 @@ pub(crate) const UNKNOWN: KindId = KindId("instances.unknown");
 pub(crate) const CONSTRAINED: KindId = KindId("instances.constrained");
 pub(crate) const PORT: KindId = KindId("instances.port");
 pub(crate) const TOLERANCE_CLASS: KindId = KindId("instances.tolerance-class");
+pub(crate) const BODIES: KindId = KindId("instances.bodies");
