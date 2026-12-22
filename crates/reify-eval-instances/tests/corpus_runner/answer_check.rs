@@ -39,8 +39,8 @@
 
 use reify_core::{DimensionVector, InstancePath, PathStep};
 use reify_eval_instances::{
-    AnswerFailure, Class, DecisionAnswer, GroupAnswer, HostAnswer, InstanceFailure, ReasonAnswer,
-    SolveFailure, Totals, VerdictAnswer,
+    AnswerFailure, Class, DecisionAnswer, GroupAnswer, HostAnswer, InstanceFailure, KernelKind,
+    ReasonAnswer, SolveFailure, Totals, VerdictAnswer,
 };
 use reify_ir::Value;
 
@@ -333,7 +333,27 @@ fn failure_not_compared_by(failure: &Failure) -> Option<Owner> {
 }
 
 fn failure_met(row: &Failure, answer: &HostAnswer) -> bool {
-    code_met(row.code, answer) && unbuilt_kind_met(row, answer)
+    code_met(row.code, answer) && unbuilt_kind_met(row, answer) && kernel_met(row, answer)
+}
+
+/// Whether the kernel child or call `row` pins, where it pins one, is what
+/// the "no kind supplied" of the kernel slot `answer` names. `brep` and
+/// `mesh` name a geometry member's kernel children, never a call (no
+/// built-in has either name); any other text names a call by its function.
+fn kernel_met(row: &Failure, answer: &HostAnswer) -> bool {
+    let Some(expected) = row.kernel.as_deref() else {
+        return true;
+    };
+    let HostAnswer::Failed(AnswerFailure::Instance(InstanceFailure::NoKernelKind { kernel })) =
+        answer
+    else {
+        return false;
+    };
+    match kernel {
+        KernelKind::Brep => expected == "brep",
+        KernelKind::Mesh => expected == "mesh",
+        KernelKind::Call(name) => expected == name && !matches!(expected, "brep" | "mesh"),
+    }
 }
 
 /// Whether the task and kind `row` pins, where it pins either, are those
@@ -358,7 +378,9 @@ fn code_met(code: FailureCode, answer: &HostAnswer) -> bool {
         FailureCode::NoKindSupplied => matches!(
             failure,
             AnswerFailure::Instance(
-                InstanceFailure::NoKindSupplied { .. } | InstanceFailure::NotBuilt(_)
+                InstanceFailure::NoKindSupplied { .. }
+                    | InstanceFailure::NotBuilt(_)
+                    | InstanceFailure::NoKernelKind { .. }
             )
         ),
         FailureCode::Cycle => matches!(failure, AnswerFailure::Cycle),
@@ -467,7 +489,7 @@ fn host_class(class: UndeterminedClass) -> Class {
 mod tests {
     use reify_core::{InstancePath, PathName, PathStep};
     use reify_eval_instances::{
-        AnswerFailure, Class, DecisionAnswer, GroupAnswer, HostAnswer, InstanceFailure,
+        AnswerFailure, Class, DecisionAnswer, GroupAnswer, HostAnswer, InstanceFailure, KernelKind,
         PlanningAnswer, ReasonAnswer, SolveFailure, StoppedBy, UnbuiltSolve,
     };
     use reify_eval_source::MemberKind;
@@ -864,6 +886,48 @@ mod tests {
                 "the mismatch must name the expected description, got: {missed}"
             );
         }
+    }
+
+    fn no_kernel_kind(kernel: KernelKind) -> HostAnswer {
+        HostAnswer::Failed(AnswerFailure::Instance(InstanceFailure::NoKernelKind {
+            kernel,
+        }))
+    }
+
+    /// A `no-kind-supplied` row is met by the kernel slot's "no kind
+    /// supplied" as by an empty row's; one pinning `kernel` only by the
+    /// slot's naming that kernel child or call.
+    #[test]
+    fn a_no_kind_supplied_row_pinning_a_kernel_is_met_by_the_slot_naming_it() {
+        let volume = no_kernel_kind(KernelKind::Call("volume".to_string()));
+        assert_eq!(
+            mismatch(&form(r#"failure = "no-kind-supplied""#), &volume),
+            None
+        );
+        let brep = form(r#"failure = { code = "no-kind-supplied", kernel = "brep" }"#);
+        assert_eq!(mismatch(&brep, &no_kernel_kind(KernelKind::Brep)), None);
+        let call = form(r#"failure = { code = "no-kind-supplied", kernel = "volume" }"#);
+        assert_eq!(mismatch(&call, &volume), None);
+        for missed in [
+            no_kernel_kind(KernelKind::Mesh),
+            no_kernel_kind(KernelKind::Call("brep".to_string())),
+            HostAnswer::Failed(AnswerFailure::Instance(InstanceFailure::NoKindSupplied {
+                member: MemberKind::GeometryMember,
+                under_guard: false,
+            })),
+        ] {
+            assert!(mismatch(&brep, &missed).is_some(), "{missed:?}");
+        }
+        assert!(mismatch(&call, &no_kernel_kind(KernelKind::Brep)).is_some());
+        let refused = toml::from_str::<Rows>(
+            "[[expect]]\npath = \"Asm.x\"\nfailure = { code = \"blocked\", kernel = \"brep\" }\n",
+        )
+        .err()
+        .expect("`kernel` beside another code is refused");
+        assert!(
+            refused.to_string().contains("`kernel` is carried only by"),
+            "got: {refused}"
+        );
     }
 
     #[test]

@@ -97,7 +97,7 @@ use reify_ir::{CompiledExpr, CompiledExprKind, Value, ValueMap};
 use super::call::{Call, Called};
 use super::make::{Made, Make};
 use super::open::Open;
-use super::reader::{Answers, Autos, Reader};
+use super::reader::{Answers, Autos, Reader, walked};
 use super::state_tests::{StateTests, constrained, presence, rewritten};
 use super::unbuilt::census;
 use crate::auto_sites::AutosAt;
@@ -208,7 +208,7 @@ impl<'u> Rounds<'u> {
             made: Made::default(),
             opened: HashMap::new(),
             called: HashMap::new(),
-            placed: placements(unit),
+            placed: placements(unit, walked),
             placements: HashMap::new(),
             read: Vec::new(),
             undefined_reads: Vec::new(),

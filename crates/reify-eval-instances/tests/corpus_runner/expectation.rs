@@ -448,7 +448,7 @@ pub enum FailureCode {
 
 /// A failure: its code, and what the code carries where the row pins it.
 /// Written as the bare code, or as `{ code, task?, kind?, objectives?,
-/// blocked_by? }`.
+/// blocked_by?, kernel? }`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Failure {
     pub code: FailureCode,
@@ -460,6 +460,11 @@ pub struct Failure {
     pub objectives: Vec<String>,
     /// What blocks a solve that answers "blocked".
     pub blocked_by: Option<InstancePath>,
+    /// What a "no kind supplied" of the kernel slot names
+    /// (docs/prds/geometry-on-the-core.md 5.5): `brep` or `mesh` of a
+    /// geometry member, or else the name of the function a call's child
+    /// kind would answer.
+    pub kernel: Option<String>,
 }
 
 impl Failure {
@@ -471,6 +476,7 @@ impl Failure {
             (self.task.is_some(), "task", Need::Groups),
             (self.kind.is_some(), "kind", Need::Groups),
             (self.blocked_by.is_some(), "blocked_by", Need::SolveReport),
+            (self.kernel.is_some(), "kernel", Need::GeometryValue),
         ];
         parts
             .into_iter()
@@ -490,6 +496,7 @@ struct RawFailure {
     objectives: Vec<String>,
     #[serde(default, deserialize_with = "crate::path_text::optional_path")]
     blocked_by: Option<InstancePath>,
+    kernel: Option<String>,
 }
 
 impl TryFrom<toml::Value> for Failure {
@@ -507,6 +514,7 @@ impl TryFrom<toml::Value> for Failure {
                     kind: None,
                     objectives: Vec::new(),
                     blocked_by: None,
+                    kernel: None,
                 });
             }
             table => table
@@ -524,12 +532,16 @@ impl TryFrom<toml::Value> for Failure {
         if raw.blocked_by.is_some() && raw.code != FailureCode::Blocked {
             return Err("`blocked_by` is carried only by the failure `blocked`".to_string());
         }
+        if raw.kernel.is_some() && raw.code != FailureCode::NoKindSupplied {
+            return Err("`kernel` is carried only by the failure `no-kind-supplied`".to_string());
+        }
         Ok(Failure {
             code: raw.code,
             task: raw.task,
             kind: raw.kind,
             objectives: raw.objectives,
             blocked_by: raw.blocked_by,
+            kernel: raw.kernel,
         })
     }
 }

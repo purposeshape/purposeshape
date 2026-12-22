@@ -12,4 +12,7 @@ mod state_tests;
 mod round_reads;
 mod unbuilt;
 
+// The placed reads' tests reach a placement as the adapter does; the
+// adapter hands `walked` to `crate::placed_read` itself.
+#[cfg(test)]
 pub(crate) use reader::walked;

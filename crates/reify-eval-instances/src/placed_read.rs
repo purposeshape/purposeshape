@@ -25,15 +25,19 @@ use std::collections::HashMap;
 
 use reify_core::{PathStep, Type, ValueCellId};
 use reify_eval_core::Ref;
-use reify_eval_source::{Reference, ReferenceRead, Unit};
+use reify_eval_source::{Reference, ReferenceRead, ReferenceRoot, Unit};
 use reify_ir::{CompiledExprKind, GeometryDescription, Value};
 
-use crate::adapter::walked;
 use crate::step_map;
 
+/// The core ref path steps reach from a reference's root's binding: the
+/// adapter's `walked`, which its one caller hands in, so this module reads
+/// nothing of the adapter, which reads it.
+pub(crate) type Walked = fn(&ReferenceRoot, &[PathStep]) -> Ref;
+
 /// The placement refs of each placed read of `unit`, by the reference it
-/// reads, outermost first.
-pub(crate) fn placements(unit: &Unit) -> HashMap<ValueCellId, Vec<Ref>> {
+/// reads, outermost first, each reached by `walked`.
+pub(crate) fn placements(unit: &Unit, walked: Walked) -> HashMap<ValueCellId, Vec<Ref>> {
     let mut placed = HashMap::new();
     unit.tree.walk(&mut |node| {
         let id = match &node.kind {
@@ -47,7 +51,7 @@ pub(crate) fn placements(unit: &Unit) -> HashMap<ValueCellId, Vec<Ref>> {
         let Some(reference) = unit.references.get(id) else {
             return;
         };
-        let on_the_way = through_subs(reference);
+        let on_the_way = through_subs(reference, walked);
         if !on_the_way.is_empty() {
             placed.insert(id.clone(), on_the_way);
         }
@@ -57,7 +61,7 @@ pub(crate) fn placements(unit: &Unit) -> HashMap<ValueCellId, Vec<Ref>> {
 
 /// The placement ref of each sub a value read `reference` passes through,
 /// outermost first; none for any other read.
-fn through_subs(reference: &Reference) -> Vec<Ref> {
+fn through_subs(reference: &Reference, walked: Walked) -> Vec<Ref> {
     if reference.read != ReferenceRead::Value {
         return Vec::new();
     }
@@ -110,6 +114,7 @@ mod tests {
     use reify_ir::{GeometryDescription, Value};
 
     use super::{composed, placements};
+    use crate::adapter::walked;
     use crate::declarations::INSTANCE;
     use crate::host::{Host, HostAnswer, Settings};
     use crate::member_kinds::MemberKinds;
@@ -137,7 +142,7 @@ mod tests {
     /// `definition.member`, in no particular order of reads.
     fn placed_in(definition: &str, member: &str) -> Vec<Vec<Ref>> {
         let definitions = compiled(SOURCE);
-        placements(member_unit(&definitions, definition, member))
+        placements(member_unit(&definitions, definition, member), walked)
             .into_values()
             .collect()
     }

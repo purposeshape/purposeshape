@@ -128,13 +128,12 @@ mod tests {
     use crate::cause::Class;
     use crate::cell_result::CellResult;
     use crate::core_seam;
-    use crate::declarations::TOLERANCE;
     use crate::failure::{InstanceFailure, KernelKind};
     use crate::host::{AnswerFailure, Host, HostAnswer, Loaded, Settings};
     use crate::kernel_slot::{CallAnswer, DESCRIPTION, KernelSlot, call_argument};
     use crate::member_kinds::MemberKinds;
     use crate::test_support::{compiled, in_entry};
-    use crate::tolerance_class::ToleranceClass;
+    use crate::tolerance_class::{TOLERANCE, ToleranceClass};
 
     const SOURCE: &str = "structure def Block { param w : Length = 10mm  let body = box(w, w, w) }\n\
                           structure def Bare { param shell : Geometry }\n\

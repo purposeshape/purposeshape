@@ -145,7 +145,7 @@ use crate::made_arguments::{MadeArgument, MadeArguments};
 use crate::member_lists::MemberValues;
 use crate::step_map;
 use crate::subject_bindings::{self, SubjectNames};
-use crate::tolerance_class::ToleranceClass;
+use crate::tolerance_class::{OWN_TOLERANCE, TOLERANCE, ToleranceClass};
 use crate::written_arguments::WrittenArguments;
 use crate::written_braces::WrittenBraces;
 use crate::written_port::WrittenPort;
@@ -180,18 +180,6 @@ pub(crate) const KERNEL: &str = "kernel";
 /// the sub's placement cell through, `/at[name]` below the writer, to
 /// re-express the shape it is handed ([`crate::handed_down`]).
 pub(crate) const PLACED_SUB: &str = "placed_sub";
-/// The tolerance class a node is given (docs/prds/geometry-on-the-core.md
-/// 5.5, Q6). On an instance, the class it takes where its definition writes
-/// none: a root's module class or the default, a constant; a sub's,
-/// collection's, connector's or purpose instance's declarer's `/tolerance`;
-/// a made or opened instance's maker's, passed on. On any other node, the
-/// class of the instance it belongs to: that instance's `/tolerance`, or,
-/// declared by another node, its declarer's, passed on. No kind but the
-/// ones that read the class reads it ([`crate::tolerance_class`]).
-pub(crate) const TOLERANCE: &str = "tolerance";
-/// The class an instance's definition's own body writes, if any: the
-/// snapshot input its `/tolerance` reads ([`own_tolerance_key`]).
-pub(crate) const OWN_TOLERANCE: &str = "own_tolerance";
 /// The unit of a constraint's measure, the list of its comparisons' sides;
 /// bound only on a constraint the second output gave a measure.
 pub(crate) const MEASURE_UNIT: &str = "measure_unit";

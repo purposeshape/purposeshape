@@ -5,7 +5,7 @@
 //!
 //! An instance's class is its definition's own, where its body writes a
 //! block-level `#precision`; else the class it is given by its binding
-//! [`declarations::TOLERANCE`]. A root is given its module's class, or the
+//! [`TOLERANCE`]. A root is given its module's class, or the
 //! default ([`ToleranceClass::DEFAULT`]), as a constant; a sub, a
 //! collection's element, a connector and a purpose instance its declarer's
 //! class, the node `/tolerance` of the instance that declares it; a made
@@ -18,7 +18,7 @@
 //! instance and no cell reads it, and no cell's declaration holds it: a
 //! node declared by an instance is bound the place of that instance's
 //! `/tolerance`, and a node declared by another node is passed its
-//! declarer's binding ([`declarations::UnitPlace`]).
+//! declarer's binding ([`crate::declarations::UnitPlace`]).
 
 use std::hash::{Hash, Hasher};
 
@@ -28,8 +28,21 @@ use reify_ir::Value;
 
 use crate::content::content_of;
 use crate::core_seam;
-use crate::declarations::{self, OWN_TOLERANCE};
 use crate::kind_ids;
+
+/// The tolerance class a node is given (docs/prds/geometry-on-the-core.md
+/// 5.5, Q6). On an instance, the class it takes where its definition writes
+/// none: a root's module class or the default, a constant; a sub's,
+/// collection's, connector's or purpose instance's declarer's `/tolerance`;
+/// a made or opened instance's maker's, passed on. On any other node, the
+/// class of the instance it belongs to: that instance's `/tolerance`, or,
+/// declared by another node, its declarer's, passed on. No kind but the
+/// ones that read the class reads it.
+pub(crate) const TOLERANCE: &str = "tolerance";
+/// The class an instance's definition's own body writes, if any: the
+/// snapshot input its `/tolerance` reads
+/// ([`crate::declarations::own_tolerance_key`]).
+pub(crate) const OWN_TOLERANCE: &str = "own_tolerance";
 
 /// A tolerance class: the length a `#precision` writes, in SI metres. Two
 /// are equal when their bits are (D10), so a class is never rounded and
@@ -88,7 +101,7 @@ impl Hash for ToleranceClass {
 }
 
 /// The class a definition's own body writes, if any: the snapshot input
-/// each definition is given ([`declarations::own_tolerance_key`]).
+/// each definition is given ([`crate::declarations::own_tolerance_key`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct OwnClass(pub(crate) Option<ToleranceClass>);
 
@@ -115,8 +128,7 @@ impl Kind for ToleranceClassKind {
         if let OwnClass(Some(own)) = own {
             return core_seam::value(own);
         }
-        match core_seam::need::<ToleranceClass, _>(cx, &Ref::binding(declarations::TOLERANCE)).await
-        {
+        match core_seam::need::<ToleranceClass, _>(cx, &Ref::binding(TOLERANCE)).await {
             Ok(given) => core_seam::passed_on(given),
             Err(answered) => answered,
         }
