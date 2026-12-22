@@ -293,6 +293,12 @@ pub enum PathStep {
     Tolerance,
     /// The list of the instance's members that are bodies.
     Bodies,
+    /// The instance's display list: its bodies and its single subs, each
+    /// with its mark, a sub with its placement.
+    Display,
+    /// The instance's export set: the bodies to export below it, placed in
+    /// its frame.
+    ExportSet,
 }
 
 /// A root definition and the steps from it.
