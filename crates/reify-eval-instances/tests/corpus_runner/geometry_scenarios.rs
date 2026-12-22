@@ -6,7 +6,7 @@
 //! member row emptied in its own setup.
 
 use reify_eval_instances::{AnswerFailure, HostAnswer, InstanceFailure, KernelKind, Settings};
-use reify_ir::Value;
+use reify_ir::{GeometryDescription, Value};
 
 use crate::debug_mode::assert_quiet;
 use crate::scenario_builders::{compiled, failed, in_entry, path};
@@ -53,4 +53,65 @@ fn scenario_geo_g8() {
         no_kernel_kind(KernelKind::Call("volume".to_string()))
     );
     assert_quiet(&mut host);
+}
+
+/// The answers at `paths` of `source` with a root at `root`, on the
+/// runner's one host, asked in order.
+fn answers(source: &str, root: &str, paths: &[&str]) -> Vec<HostAnswer> {
+    let (mut host, kinds) = host_and_kinds();
+    let loaded = host.load(
+        &compiled(source),
+        &kinds,
+        &[in_entry(root)],
+        &Settings::default(),
+    );
+    let answered = paths
+        .iter()
+        .map(|at| {
+            host.answer(&loaded, &path(at))
+                .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
+        })
+        .collect();
+    assert_quiet(&mut host);
+    answered
+}
+
+/// The description `answer` holds.
+fn description(at: &str, answer: &HostAnswer) -> GeometryDescription {
+    match answer {
+        HostAnswer::Value(Value::Geometry(description)) => description.clone(),
+        other => panic!("`{at}` answers a description, not {other:?}"),
+    }
+}
+
+/// Scenario G2: a placed read. `self.b.body` reads `b`'s body placed by
+/// `b`'s `at`, printed as the placement over the box; `self.a.body`, `a`
+/// written with no `at`, reads `a`'s body unchanged (Q5). Asked in either
+/// order, the answers are the same.
+#[test]
+fn scenario_geo_g2() {
+    const SOURCE: &str = "structure def Peg { param w : Length = 10mm  pub let body = box(w, w, w) }\n\
+                          structure def Pair { sub a : Peg  \
+                          sub b : Peg at transform3(orient_identity(), vec3(50mm, 0mm, 0mm))  \
+                          let ua = self.a.body  let ub = self.b.body }\n";
+    let paths = ["Pair.ub", "Pair/at[b]", "Pair.b.body", "Pair.ua", "Pair.a.body"];
+    let reads_first = answers(SOURCE, "Pair", &paths);
+    let mut members_first = answers(
+        SOURCE,
+        "Pair",
+        &["Pair.a.body", "Pair.ua", "Pair.b.body", "Pair/at[b]", "Pair.ub"],
+    );
+    members_first.reverse();
+    assert_eq!(reads_first, members_first, "asked in either order");
+
+    let HostAnswer::Value(at_b) = &reads_first[1] else {
+        panic!("`Pair/at[b]` answers a value: {:?}", reads_first[1]);
+    };
+    let b_body = description("Pair.b.body", &reads_first[2]);
+    let ub = description("Pair.ub", &reads_first[0]);
+    let expected = GeometryDescription::placed(at_b.clone(), b_body.clone())
+        .expect("a transform places a shape");
+    assert_eq!(ub, expected, "`Pair.ub` is `b`'s body placed by `b`'s `at`");
+    assert_eq!(ub.to_string(), format!("placed({at_b}, {b_body})"));
+    assert_eq!(reads_first[3], reads_first[4], "`Pair.ua` is `Pair.a.body`");
 }

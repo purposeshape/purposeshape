@@ -1005,6 +1005,44 @@ mod tests {
         );
     }
 
+    const PLACED: &str = "structure def Peg { param w : Length = 10mm  pub let body = box(w, w, w) }\n\
+                          structure def Pair { \
+                          sub b : Peg at transform3(orient_identity(), vec3(50mm, 0mm, 0mm))  \
+                          let ub = self.b.body  let uw = self.b.w }\n";
+
+    /// A geometry read through a sub asks its member and the sub's
+    /// placement in one round (rule A), so the placement costs no round.
+    #[test]
+    fn a_placed_read_asks_its_member_and_its_placement_in_one_round() {
+        let definitions = compiled(PLACED);
+        let b = PathName::new("b").expect("an identifier");
+        let (_, needs) = driven(member_unit(&definitions, "Pair", "ub"), |_| {
+            Answered::Value(Value::Undef, None)
+        });
+        assert_eq!(
+            needs,
+            [vec![
+                own(&["b", "body"]),
+                Ref::binding(INSTANCE).step(step_map::at(&b))
+            ]]
+        );
+    }
+
+    /// A read through a sub that is no geometry reads no placement, so it
+    /// does not re-run when the sub moves.
+    #[test]
+    fn a_read_through_a_sub_that_is_no_geometry_reads_no_placement() {
+        let definitions = compiled(PLACED);
+        let (end, needs) = driven(member_unit(&definitions, "Pair", "uw"), |_| {
+            Answered::Value(length(10.0), None)
+        });
+        assert_eq!(needs, [vec![own(&["b", "w"])]]);
+        let Next::Finished(end) = end else {
+            panic!("`Pair.uw` finishes: {end:?}");
+        };
+        assert_eq!(end.read, [own(&["b", "w"])]);
+    }
+
     #[test]
     fn a_unit_with_no_reads_finishes_at_once() {
         let definitions = compiled("structure def A { let k = 2mm * 3 }\n");
