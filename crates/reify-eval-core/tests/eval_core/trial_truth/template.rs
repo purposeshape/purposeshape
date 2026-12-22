@@ -819,7 +819,8 @@ impl Family {
 
 mod tests {
     use super::{
-        Designed, Filling, Hole, KindOfFamily, Member, OpenerDeclared, Scope, Seat, Template,
+        Designed, Filling, Hole, KindOfFamily, Member, OpenerDeclared, Outcomes, Scope, Seat,
+        Template,
     };
     use crate::sequences::design::*;
     use crate::sequences::under_r::{at, r, read};
@@ -1077,15 +1078,35 @@ mod tests {
         assert_eq!(names, ["f", "a", "i", "g", "y", "p"]);
     }
 
+    /// Absent and unassigned are of no type, so a solve family keeps them
+    /// beside its slot's own values; it leaves out only a value of another
+    /// type.
     #[test]
-    fn a_solve_family_leaves_out_an_outcome_of_another_type_than_its_slot_s() {
+    fn a_solve_family_keeps_absent_and_unassigned_and_leaves_out_only_a_value_of_another_type() {
         let family = cells_over_the_unknowns();
-        let outcomes = KindOfFamily::Solve.outcomes(&family.slots[0]);
-        assert!(!outcomes.is_empty());
-        assert!(outcomes.iter().all(|part| matches!(part, Part::Int(_))));
-        assert_eq!(
-            KindOfFamily::Probe.outcomes(&family.slots[0]),
-            family.slots[0].outcomes
+        let a = &family.slots[0];
+        let outcomes = KindOfFamily::Solve.outcomes(a, Outcomes::Every);
+        assert!(outcomes.contains(&Part::Absent), "{outcomes:?}");
+        assert!(outcomes.contains(&Part::Unassigned), "{outcomes:?}");
+        assert!(outcomes.iter().any(|part| matches!(part, Part::Int(_))));
+        assert!(
+            !outcomes.iter().any(|part| matches!(part, Part::Flag(_))),
+            "{outcomes:?}"
         );
+        assert_eq!(KindOfFamily::Probe.outcomes(a, Outcomes::Every), a.outcomes);
+    }
+
+    /// The gate's narrowing of outcomes: the cells family's b plays 3 and
+    /// -500 in the gate, and its whole list in a wider walk.
+    #[test]
+    fn the_gate_plays_three_and_minus_five_hundred_at_the_cells_family_s_b_and_a_wider_walk_every_outcome()
+     {
+        let family = cells_over_the_unknowns();
+        let b = &family.slots[1];
+        assert_eq!(
+            KindOfFamily::Probe.outcomes(b, Outcomes::TheGates),
+            [Part::Int(3), Part::Int(-500)]
+        );
+        assert_eq!(KindOfFamily::Probe.outcomes(b, Outcomes::Every), b.outcomes);
     }
 }

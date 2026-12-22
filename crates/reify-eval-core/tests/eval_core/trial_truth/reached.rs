@@ -115,6 +115,12 @@ pub enum Count {
     Decided,
     DecidedNotAtTheFirst,
     DecidedNotAtTheLast,
+    /// A solve decided on a candidate one of whose parts leaves its
+    /// unknown absent.
+    DecidedOnAnAbsentPart,
+    /// A solve decided on a candidate one of whose parts leaves its
+    /// unknown unassigned.
+    DecidedOnAnUnassignedPart,
     NoCandidateHolds,
     /// A candidate up to the decision rejected, on its edited snapshot,
     /// by a deciding constraint that is not the first of its list.
@@ -137,7 +143,7 @@ pub enum Count {
 }
 
 impl Count {
-    pub const EVERY: [Count; 51] = [
+    pub const EVERY: [Count; 53] = [
         Count::Cases,
         Count::Trials,
         Count::ReadsJudged,
@@ -176,6 +182,8 @@ impl Count {
         Count::Decided,
         Count::DecidedNotAtTheFirst,
         Count::DecidedNotAtTheLast,
+        Count::DecidedOnAnAbsentPart,
+        Count::DecidedOnAnUnassignedPart,
         Count::NoCandidateHolds,
         Count::RejectedNotByTheFirstDeciding,
         Count::K6NotJudged,
@@ -253,6 +261,12 @@ impl Count {
             Count::Decided => "solves decided",
             Count::DecidedNotAtTheFirst => "decided at a candidate not the first",
             Count::DecidedNotAtTheLast => "decided at a candidate not the last",
+            Count::DecidedOnAnAbsentPart => {
+                "solves decided on a candidate leaving an unknown absent"
+            }
+            Count::DecidedOnAnUnassignedPart => {
+                "solves decided on a candidate leaving an unknown unassigned"
+            }
             Count::NoCandidateHolds => "solves where no candidate holds",
             Count::RejectedNotByTheFirstDeciding => {
                 "candidates rejected by a deciding constraint not the first"
