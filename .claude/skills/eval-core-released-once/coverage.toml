@@ -179,7 +179,7 @@ cores, built and dropped in that world before the session goes on'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/session.rs'
-blob = '34582dff5660c38dd3dfb5ec2d1df6a459cb19b1'
+blob = '5131ec126fbc33dfe9de270f1162705d4707b054'
 what = '''
 `Session::released_once` and `trimmed_bare`: where the random-sequence test
 judges the rules of T10 after each host event, and its closing sequence;
