@@ -59,6 +59,14 @@ pub use reader::{
 pub use realized::{RealizedAnswer, RealizedQueries};
 pub use upstream_values_hash::realization_upstream_values_hash;
 
+/// Whether `name` is a selector composition (`union`, `intersect`,
+/// `difference`): the one selector call the evaluator describes when its
+/// operands are selections. A census refusing what the evaluator does not
+/// describe asks this, so the two agree on one name list.
+pub fn is_selector_composition(name: &str) -> bool {
+    reify_builtins::geometry_names::SelectorComposition::named(name).is_some()
+}
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::ControlFlow;

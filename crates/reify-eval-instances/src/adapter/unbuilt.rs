@@ -23,6 +23,7 @@
 //! parameter or a structure value's member, is a read. What only geometry
 //! leaf θ (#12302) routes is refused ([`Unbuilt::SelectorOrGeometry`]): an
 //! ad-hoc selector, a selector resolved to its sub-shapes, `single` of a
+//! selector, a selector call other than a composition taken over another
 //! selector, and any node typed `Feature`.
 //! Inside a function body every state test is refused,
 //! `determined` included: no determinacy map is there, and `determined`
@@ -109,7 +110,10 @@ fn unbuilt_form(
     references: &ReferenceTable,
     functions: &[CompiledFunction],
 ) -> Option<Unbuilt> {
-    if node.result_type == Type::Feature || single_of_a_selector(node) {
+    if node.result_type == Type::Feature
+        || single_of_a_selector(node)
+        || a_selector_over_a_selection(node)
+    {
         return Some(Unbuilt::SelectorOrGeometry);
     }
     match &node.kind {
@@ -174,6 +178,28 @@ fn single_of_a_selector(node: &CompiledExpr) -> bool {
             matches!(argument.result_type, Type::Selector(_))
                 || matches!(
                     argument.kind,
+                    CompiledExprKind::AdHocSelector { .. }
+                        | CompiledExprKind::ResolveSelector { .. }
+                )
+        })
+}
+
+/// Whether `node` is a selector call, not a composition, taken over another
+/// selector (`edges(face(body, "root"))`, `edges(faces(body))`): the
+/// evaluator describes a selector leaf only over a shape, so evaluated it
+/// would answer undefined with no failure. Only a realized shape answers it
+/// (#12302).
+fn a_selector_over_a_selection(node: &CompiledExpr) -> bool {
+    let CompiledExprKind::FunctionCall { function, args } = &node.kind else {
+        return false;
+    };
+    let is_selector = |ty: &Type| matches!(ty, Type::Selector(_) | Type::AnySelector);
+    is_selector(&node.result_type)
+        && !reify_expr::is_selector_composition(&function.name)
+        && args.first().is_some_and(|first| {
+            is_selector(&first.result_type)
+                || matches!(
+                    first.kind,
                     CompiledExprKind::AdHocSelector { .. }
                         | CompiledExprKind::ResolveSelector { .. }
                 )
@@ -479,7 +505,11 @@ mod tests {
                             let resolved = faces(body)[0]  \
                             let one = single(faces(body))  \
                             let one_leaf = single(face(body, \"root\"))  \
-                            let feat = feature(body) }\n";
+                            let feat = feature(body)  \
+                            let top = face(body, \"root\")  \
+                            let e = edges(top)  \
+                            let e2 = edges(faces(body))  \
+                            let u = union(face(body, \"root\"), face(body, \"tip\")) }\n";
 
     fn name(text: &str) -> PathName {
         PathName::new(text).expect("an identifier")
@@ -495,7 +525,7 @@ mod tests {
     /// sub's geometry `let` and a sub's geometry parameter.
     #[test]
     fn what_the_evaluator_describes_or_reads_is_built() {
-        for member in ["body", "f", "t", "c", "d", "ab", "ap"] {
+        for member in ["body", "f", "t", "c", "d", "ab", "ap", "top", "u"] {
             assert_eq!(geometry_census(member), None, "`{member}`");
         }
     }
@@ -546,6 +576,55 @@ mod tests {
             assert_eq!(
                 geometry_census(member),
                 Some(Unbuilt::SelectorOrGeometry),
+                "`{member}`"
+            );
+        }
+    }
+
+    /// A selector call other than a composition taken over another selector
+    /// (the edges of a chosen face, as a fillet takes) is refused, never an
+    /// undefined value: the evaluator describes a selector leaf only over a
+    /// shape (PRD 12.1 rule 6).
+    #[test]
+    fn a_selector_over_a_selection_is_refused() {
+        for member in ["e", "e2"] {
+            assert_eq!(
+                geometry_census(member),
+                Some(Unbuilt::SelectorOrGeometry),
+                "`{member}`"
+            );
+        }
+    }
+
+    /// On the host, such a member answers not built, never `undef`.
+    #[test]
+    fn a_selector_over_a_selection_answers_not_built_on_the_host() {
+        use std::str::FromStr;
+
+        use reify_core::InstancePath;
+
+        use crate::failure::InstanceFailure;
+        use crate::host::{AnswerFailure, Host, HostAnswer, Settings};
+        use crate::member_kinds::MemberKinds;
+
+        let mut host = Host::debugging();
+        let loaded = host.load(
+            &compiled(
+                "structure def B { let body = box(10mm, 10mm, 10mm)  \
+                 let top = face(body, \"root\")  let e = edges(top)  \
+                 let e2 = edges(faces(body)) }\n",
+            ),
+            &MemberKinds::built(),
+            &[in_entry("B")],
+            &Settings::default(),
+        );
+        for member in ["B.e", "B.e2"] {
+            let path = InstancePath::from_str(member).expect("a test path parses");
+            assert_eq!(
+                host.answer(&loaded, &path),
+                Ok(HostAnswer::Failed(AnswerFailure::Instance(
+                    InstanceFailure::NotBuilt(Unbuilt::SelectorOrGeometry)
+                ))),
                 "`{member}`"
             );
         }
