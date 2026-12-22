@@ -787,7 +787,7 @@ mod tests {
         let dir = tempdir();
         let named = file(dir.path(), "named-worker", 0o755);
         file(dir.path(), WORKER_BINARY_NAME, 0o755);
-        let current_exe = dir.path().join("reify");
+        let current_exe = dir.path().join("running-binary");
         assert_eq!(
             discover_worker(Some(named.as_os_str()), &current_exe),
             Ok(named)
@@ -798,7 +798,7 @@ mod tests {
     fn the_sibling_of_the_running_binary_is_the_fallback() {
         let dir = tempdir();
         let sibling = file(dir.path(), WORKER_BINARY_NAME, 0o755);
-        let current_exe = dir.path().join("reify");
+        let current_exe = dir.path().join("running-binary");
         for variable in [None, Some(OsStr::new(""))] {
             assert_eq!(
                 discover_worker(variable, &current_exe),
@@ -811,7 +811,7 @@ mod tests {
     #[test]
     fn no_worker_lists_every_path_tried() {
         let dir = tempdir();
-        let current_exe = dir.path().join("reify");
+        let current_exe = dir.path().join("running-binary");
         let sibling = dir.path().join(WORKER_BINARY_NAME);
         assert_eq!(
             discover_worker(None, &current_exe),
