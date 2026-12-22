@@ -5,15 +5,21 @@
 //! warm-started solve, and a store handed to another core carries nothing
 //! for it (Leo's ruling of 2026-12-17 on esc-11997-3, "Not handed"). The
 //! generator draws one such shape: the nested group's outer solve drawn
-//! warm (`warm_solve_draws`). This is the definition the accepted-trial
-//! check leaves out by (`accepted_trial`).
+//! warm (`warm_solve_draws`). Check 2, the order check (`session`) and the
+//! accepted-trial check (`accepted_trial`) all leave out by this one
+//! definition: an answer worked out from such a solve's answer (contract
+//! 6, "When nothing is filed"; contract 11, G0, as Leo's ruling of
+//! 2026-12-17 on esc-11997-3 states it).
 
+use std::collections::BTreeSet;
+
+use super::dependence::{Seeds, depended};
 use super::design::{ModelPath, Start, ToyKind};
 use super::reference::{Reference, Trial};
+use super::trials_rested_on::RestedOn;
 
 /// Whether the solve at `solve` is warm-started and some trial of it, as
 /// `reference` ran it, met a view-opener that ran trials of its own.
-// TODO(#11997): check 2 and the order check leave out this shape by this definition.
 pub fn warm_solve_filed_nowhere(reference: &Reference, solve: &ModelPath) -> bool {
     let warm = reference
         .declared(solve)
@@ -22,11 +28,83 @@ pub fn warm_solve_filed_nowhere(reference: &Reference, solve: &ModelPath) -> boo
     warm && reference.trials(solve).iter().any(nests)
 }
 
+/// Whether the answer at `path`, as `reference` works it out, is worked out
+/// from an answer no store can carry: `path` is a warm-started solve filed
+/// nowhere (`warm_solve_filed_nowhere`), or its answer depended on one by
+/// the reference's rule of dependence (`dependence`: through what its work
+/// reached, its parent, its declaration or a declarer it read a passed
+/// binding through), or it is a view-opener among whose trials' members
+/// (`RestedOn`) is such an answer. Each member is answered outside the
+/// trials first, so that a solve only a trial reached is judged too.
+pub fn worked_out_from_an_answer_in_no_store(reference: &mut Reference, path: &ModelPath) -> bool {
+    let _judged_by_the_case_check = reference.answer(path);
+    let openers = openers_with_their_members_answered(reference);
+    let shared: &Reference = reference;
+    let filed_nowhere: BTreeSet<ModelPath> = shared
+        .paths_answered()
+        .filter(|place| warm_solve_filed_nowhere(shared, place))
+        .cloned()
+        .collect();
+    let mut seeds = Seeds {
+        supposed: filed_nowhere,
+        openers: BTreeSet::new(),
+    };
+    while !seeds.supposed.is_empty() {
+        let worked_out_from = depended(&*reference, &seeds);
+        if worked_out_from.contains(path) {
+            return true;
+        }
+        let resting: Vec<ModelPath> = openers
+            .iter()
+            .filter(|opener| !worked_out_from.contains(*opener))
+            .filter(|opener| {
+                RestedOn::of(reference, opener).is_some_and(|rested_on| {
+                    rested_on
+                        .member_nodes()
+                        .any(|node| worked_out_from.contains(node))
+                })
+            })
+            .cloned()
+            .collect();
+        if resting.is_empty() {
+            return false;
+        }
+        seeds.supposed.extend(resting);
+    }
+    false
+}
+
+/// The view-openers `reference` has run trials of, once each node member
+/// of what their trials rested on is answered outside the trials too, and
+/// so on for the openers those answers ran.
+fn openers_with_their_members_answered(reference: &mut Reference) -> Vec<ModelPath> {
+    let mut judged = BTreeSet::new();
+    loop {
+        let openers: Vec<ModelPath> = reference
+            .openers_tried()
+            .map(|(opener, _)| opener.clone())
+            .filter(|opener| !judged.contains(opener))
+            .collect();
+        if openers.is_empty() {
+            return judged.into_iter().collect();
+        }
+        for opener in openers {
+            let members: Vec<ModelPath> = RestedOn::of(reference, &opener)
+                .map(|rested_on| rested_on.member_nodes().cloned().collect())
+                .unwrap_or_default();
+            for member in &members {
+                let _judged_by_the_case_check = reference.answer(member);
+            }
+            judged.insert(opener);
+        }
+    }
+}
+
 mod tests {
     use super::super::design::*;
     use super::super::reference::Reference;
     use super::super::under_r::{
-        at, len_k, len_k_beside, probed, warm_solve_meeting_no_view_opener,
+        at, len_k, len_k_beside, probed, read, warm_solve_meeting_no_view_opener,
     };
     use super::{warm_solve_filed_nowhere, worked_out_from_an_answer_in_no_store};
 
@@ -138,6 +216,34 @@ mod tests {
         let (out, kept) = left_out(&design, &[at(&["other"]), at(&["len"])]);
         assert_eq!(out, [at(&["len"])], "len reads the outer solve");
         assert_eq!(kept, [at(&["other"])], "other reads only its input");
+    }
+
+    /// r/t, a cold solve over m whose one constraint c = m + len - 3 reads
+    /// len only through its view: len is a member of what its trials
+    /// rested on, and nothing t reads outside its view reads len.
+    #[test]
+    fn a_view_opener_whose_trials_rested_on_a_reader_of_a_warm_started_solve_filed_nowhere_is_worked_out_from_an_answer_in_no_store()
+     {
+        let offers = problem((0..4).map(|int| vec![Part::Int(int)]), 1);
+        let design = len_k_beside(
+            Start::Warm,
+            [
+                (
+                    "t",
+                    solve(input("t.problem"), [read(&["m"])], [read(&["c"])]),
+                ),
+                ("m", solved_int(read(&["t"]), 0)),
+                ("c", cell([read(&["m"]), read(&["len"]), constant(int(-3))])),
+            ],
+            [(named("t.problem"), offers)],
+        );
+        let (out, kept) = left_out(&design, &[at(&["t"]), at(&["m"])]);
+        assert_eq!(
+            out,
+            [at(&["t"]), at(&["m"])],
+            "t rests on len, and m reads t"
+        );
+        assert_eq!(kept, []);
     }
 
     #[test]

@@ -89,7 +89,10 @@ pub fn len_k_beside<'a>(
         (named("elem.m"), element_members),
         (named("k.problem"), counts(&[0, 1, 2, 3])),
     ];
-    r(own.into_iter().chain(held), own_inputs.into_iter().chain(others))
+    r(
+        own.into_iter().chain(held),
+        own_inputs.into_iter().chain(others),
+    )
 }
 
 /// Root scope r: the warm-started solve over n, trying 8 then 6, with the
