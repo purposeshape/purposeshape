@@ -256,7 +256,11 @@ mod tests {
             inner(),
         ];
         let (out, kept) = left_out(&len_k(Start::Cold), &places);
-        assert_eq!(out, [], "a cold solve's run is filed wherever it nests");
+        assert_eq!(
+            out,
+            [],
+            "a cold solve filed nowhere, over nothing warm, answers deterministically, so a fresh core works out the same answer"
+        );
         assert_eq!(kept, places);
     }
 
