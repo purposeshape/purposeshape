@@ -32,6 +32,7 @@ pub mod sampled;
 mod sampled_fd;
 mod sanitize;
 mod scope_chain;
+pub mod transform_inverse;
 mod upstream_values_hash;
 
 // Task #6672 (solver-unification ε): the forward-mode AD surface.  The AD
