@@ -1107,3 +1107,147 @@ fn each_term_names_its_objective_line_and_writer() {
         "solved at `AsmOwn.p`, its braces line's writer is the owner's writer, outside it"
     );
 }
+
+/// A term undefined for a cause the part cannot affect (`load` given no
+/// value) and one undefined for the part's own unknown (`rail`, which the
+/// term probe's second trial assigns nothing); `AsmY`, `AsmK` and `AsmKX`
+/// for what reads an objective directly (leaf ζ #11842).
+const TERM_GAPS: &str = "structure def Bracket { param t : Length = auto   param load : Force   \
+                         constraint t >= 3mm   constraint t <= 12mm   minimize t * load }\n\
+                         structure def RailPost { param rail : Length = auto   \
+                         param post : Length = auto   minimize rail + post }\n\
+                         structure def BeamL { param len : Length   constraint len >= 10mm   \
+                         constraint len <= 100mm   minimize len }\n\
+                         structure def Beam { param len : Length   param k : Length = auto   \
+                         constraint k >= len / 2   constraint k <= len   minimize k }\n\
+                         structure def Thing { param x : Length   minimize x }\n\
+                         structure def AsmY { sub a : BeamL { len = auto }   \
+                         let y : Length = auto   constraint y <= self.a.len }\n\
+                         structure def AsmK { sub a : Beam { len = auto } }\n\
+                         structure def AsmKX { sub a : Beam { len = auto }   \
+                         sub b : Thing { x = self.a.k } }\n";
+
+/// An undefined term's gap is followed through the trial as an
+/// undetermined verdict's is, and the part is asked of each start: `t * load`
+/// under t = 5 mm starts at `load`, which the part {t} cannot affect; `rail`'s
+/// term with `rail` assigned nothing starts where the part can. A term with
+/// a value has no gap.
+#[test]
+fn an_undefined_terms_gap_is_followed_and_the_part_asked_of_each_start() {
+    let answers = term_probed_at(
+        TERM_GAPS,
+        &["Bracket", "RailPost"],
+        &["Bracket/solves", "RailPost/solves"],
+    );
+    let [bracket, rail_post] = answers.as_slice() else {
+        unreachable!("two solves")
+    };
+    let trial = &bracket.trials[0];
+    let [term] = trial.terms.as_slice() else {
+        panic!("`minimize t * load` is one term: {:?}", trial.terms)
+    };
+    assert!(
+        matches!(term.value, TermValue::Undefined { .. }),
+        "t * load with load given no value: {:?}",
+        term.value
+    );
+    let gap = term.gap.as_ref().expect("an undefined term has its gap");
+    let starts: Vec<Vec<PathStep>> = gap.starts().iter().map(PlaceName::typed).collect();
+    assert_eq!(starts, [vec![member("load")]], "the gap starts at `load`");
+    assert_eq!(
+        trial.term_affects,
+        [vec![false]],
+        "the part {{t}} cannot affect `load`"
+    );
+
+    let trial = &rail_post.trials[1];
+    let [rail, post] = trial.terms.as_slice() else {
+        panic!("`minimize rail + post` is two terms: {:?}", trial.terms)
+    };
+    assert!(matches!(rail.value, TermValue::Undefined { .. }));
+    let rail_starts = rail.gap.as_ref().expect("rail's term has its gap").starts();
+    assert!(!rail_starts.is_empty());
+    assert!(
+        trial.term_affects[0].iter().all(|affects| *affects),
+        "the part can affect where an unassigned own unknown's gap starts: {:?}",
+        trial.term_affects
+    );
+    assert_eq!(post.gap, None, "a term with a value has no gap");
+    assert_eq!(trial.term_affects[1], Vec::<bool>::new());
+}
+
+/// Each term names the part's unknowns that read its objective directly,
+/// composed down to the term's instance as the part's reach is: `BeamL`'s
+/// `minimize len` under `AsmY.a` is read directly by `AsmY`'s unknown of
+/// `a.len` and not by `y`; `Beam`'s `minimize k` under `AsmK.a` is used for
+/// `a.len` but read directly by no unknown of the part, reaching `k` only
+/// through Beam's own solve (specification 1, "Reads directly"); and
+/// under `AsmKX`, `Thing`'s `minimize x`, whose argument `x = self.a.k`
+/// reads `a.len` only through the beam's answer, is used for `a.len` and
+/// read directly by no unknown of the part: the direct reach goes down by
+/// the routes an argument reads directly, not by every route a part can
+/// affect.
+#[test]
+fn each_term_names_the_parts_unknowns_that_read_its_objective_directly() {
+    let answers = term_probed_at(
+        TERM_GAPS,
+        &["AsmY", "AsmK", "AsmKX"],
+        &["AsmY/solves", "AsmK/solves", "AsmKX/solves"],
+    );
+    let [asm_y, asm_k, asm_kx] = answers.as_slice() else {
+        unreachable!("three solves")
+    };
+    let trial = &asm_y.trials[0];
+    let y = vec![member("y")];
+    let len: Vec<&Vec<PathStep>> = trial.part.iter().filter(|unknown| **unknown != y).collect();
+    let [len] = len.as_slice() else {
+        panic!("AsmY's part is `a.len` and `y`: {:?}", trial.part)
+    };
+    let [term] = trial.terms.as_slice() else {
+        panic!(
+            "AsmY's part uses BeamL's `minimize len` alone: {:?}",
+            trial.terms
+        )
+    };
+    assert_eq!(&*term.objective.line, "minimize len");
+    let readers: Vec<Vec<PathStep>> = term
+        .read_directly_by
+        .iter()
+        .map(UnknownName::typed)
+        .collect();
+    assert_eq!(
+        readers,
+        [(*len).clone()],
+        "read directly by `a.len`, not `y`"
+    );
+
+    let trial = &asm_k.trials[0];
+    let [term] = trial.terms.as_slice() else {
+        panic!("AsmK's part uses Beam's `minimize k`: {:?}", trial.terms)
+    };
+    assert_eq!(&*term.objective.line, "minimize k");
+    assert!(
+        term.read_directly_by.is_empty(),
+        "read directly by no unknown of the part: {:?}",
+        term.read_directly_by
+    );
+
+    let trial = &asm_kx.trials[0];
+    let lines: Vec<&str> = trial
+        .terms
+        .iter()
+        .map(|term| &*term.objective.line)
+        .collect();
+    assert!(
+        lines.contains(&"minimize x"),
+        "`minimize x` is used for `a.len` through the beam's answer: {lines:?}"
+    );
+    for term in &trial.terms {
+        assert!(
+            term.read_directly_by.is_empty(),
+            "`{}` is read directly by no unknown of AsmKX's part: {:?}",
+            term.objective.line,
+            term.read_directly_by
+        );
+    }
+}

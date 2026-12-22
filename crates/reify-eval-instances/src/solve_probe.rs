@@ -511,6 +511,11 @@ pub(crate) struct TermProbeAnswer {
 pub(crate) struct TermTrial {
     /// Each term the walk read, in order, as the walk saw it.
     pub(crate) terms: Vec<TermSeen>,
+    /// For each term, whether the part can affect each start of its gap
+    /// ([`Walked::part_can_affect`]); empty for a term with no gap.
+    pub(crate) term_affects: Vec<Vec<bool>>,
+    /// The part's unknowns, typed below the probe's instance, in order.
+    pub(crate) part: Vec<Vec<PathStep>>,
     /// Each verdict the walk read, typed below the probe's instance, with
     /// what it was and its measure.
     pub(crate) verdicts: Vec<(Vec<PathStep>, Seen, Option<Measure>)>,
@@ -589,6 +594,18 @@ async fn term_probed(cx: &Cx) -> Result<TermProbeAnswer, ReadFailed> {
             .0;
         trials.push(TermTrial {
             terms: walked.terms().to_vec(),
+            term_affects: walked
+                .terms()
+                .iter()
+                .map(|seen| {
+                    seen.gap
+                        .iter()
+                        .flat_map(|gap| gap.starts())
+                        .map(|start| walked.part_can_affect(start))
+                        .collect()
+                })
+                .collect(),
+            part: own.iter().map(|unknown| unknown.name().typed()).collect(),
             verdicts: walked
                 .readings()
                 .iter()

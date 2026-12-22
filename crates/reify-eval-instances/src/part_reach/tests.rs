@@ -215,3 +215,60 @@ fn below_an_instance_reached_whole_every_instance_one_level_below_is_reached_who
         "the empty part reaches nothing below Holder"
     );
 }
+
+/// `minimize len` of a `BeamL` whose `len` its holder gives `auto`, and
+/// `minimize k` of a `Beam` whose own unknown `k` its `len` bounds (leaf ζ
+/// #11842).
+const OBJECTIVES: &str = "structure def BeamL { param len : Length   constraint len >= 10mm   \
+     constraint len <= 100mm   minimize len }\n\
+     structure def Beam { param len : Length   param k : Length = auto   \
+     constraint k >= len / 2   constraint k <= len   minimize k }\n\
+     structure def AsmY { sub a : BeamL { len = auto }   let y : Length = auto   \
+     constraint y <= self.a.len }\n\
+     structure def AsmK { sub a : Beam { len = auto } }\n";
+
+/// The relation the host answers with the problem at `path` of
+/// `OBJECTIVES`, the root `root` loaded with no solve kind.
+fn objectives_relation(root: &str, path: &str) -> ProblemRelation {
+    let mut host = Host::debugging();
+    let loaded = host.load(
+        &compiled(OBJECTIVES),
+        &MemberKinds::built(),
+        &[in_entry(root)],
+        &Settings::default(),
+    );
+    let at: InstancePath = path
+        .parse()
+        .unwrap_or_else(|error| panic!("{path} is a path: {error}"));
+    match host.answer(&loaded, &at) {
+        Ok(HostAnswer::Problem(answer)) => answer.relation,
+        other => panic!("the host answers a problem at {path}: {other:?}"),
+    }
+}
+
+/// A part reaching an instance through an argument reads directly an
+/// objective of it that reads that argument's parameter, and not one that
+/// reaches the parameter only through the instance's own solve, which it
+/// still uses (specification 1, "Reads directly").
+#[test]
+fn a_part_reaching_an_instance_through_an_argument_reads_directly_only_what_reads_it() {
+    let through_len = PartReach::Moving {
+        unknowns: Vec::new(),
+        inputs: vec![Input::Parameter(name("len"))],
+    };
+    let beam_l = objectives_relation("AsmY", "AsmY.a/problem");
+    assert_eq!(through_len.uses(&beam_l), [(0, 0)]);
+    assert!(through_len.reads_directly(&beam_l.objectives[0]));
+    let beam = objectives_relation("AsmK", "AsmK.a/problem");
+    assert_eq!(
+        through_len.uses(&beam),
+        [(0, 0)],
+        "`minimize k` is used for `len`"
+    );
+    assert!(
+        !through_len.reads_directly(&beam.objectives[0]),
+        "`minimize k` reaches `len` only through Beam's own solve"
+    );
+    assert!(PartReach::Whole.reads_directly(&beam.objectives[0]));
+    assert!(!PartReach::of_part(&[]).reads_directly(&beam_l.objectives[0]));
+}
