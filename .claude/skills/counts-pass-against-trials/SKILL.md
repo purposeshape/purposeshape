@@ -83,7 +83,7 @@ The normative copy is the head comment of each module of `families/` and of `sam
 
 ## Shown to fail
 
-Each variant was applied to the source as a scratch change on the branch that added the check, based on main `82114923d2`, and the gate was run (`cargo test -p reify-eval-instances --test counts_pass`); the tracked files were clean before and after each. The last sweep, of all ten against the check as it lands, is `final.out` beside the script. The script that applies them is kept outside the repository: `/home/leo/.claude/spawn-briefs/reify-formal-verification/t6-counts-pass/scratch-breaks/run.py` (`COUNTS_PASS_WORKTREE=<worktree> run.py <name>|all`; exact string replacements, refused when one has drifted, a 20-minute limit that kills the process group, restore on exit). A row names every test that failed and what it printed first.
+Each variant was applied to the source as a scratch change on the branch that added the check, based on main `82114923d2`, and the gate was run (`cargo test -p reify-eval-instances --test counts_pass`); the tracked files were clean before and after each. The last sweep, of all eleven (the ten rows below that must fail, and the one after the table that must not), is `final.out` beside the script; only formatting and a type alias of the test code changed between it and the landing. The script that applies them is kept outside the repository: `/home/leo/.claude/spawn-briefs/reify-formal-verification/t6-counts-pass/scratch-breaks/run.py` (`COUNTS_PASS_WORKTREE=<worktree> run.py <name>|all`; exact string replacements, refused when one has drifted, a 20-minute limit that kills the process group, restore on exit). A row names every test that failed and what it printed first.
 
 | Broken variant | Caught by |
 |---|---|
@@ -152,6 +152,7 @@ If it prints anything, read the diff against this record before trusting a pass.
 
 - **Claims by path** (ψ₄, #12087, pending on 2026-12-21): the source does not compile yet.
 - **An instance made inside a function value's body.** The instance plan gives it no path, so its constraints cannot be asked. The function-value design shows only that the unknown's own constraint is counted; that the made instance is reached whole is the corpus runner's (`counts_relation.rs`, written inline under esc-11834-1).
+- **A `let` written before the `let` it reads.** `let y = x + 1mm` written before `let x = u * 2`, beside `constraint y <= 16mm`, is refused on main ("dimension mismatch in comparison: Real vs Scalar[m]", met on 2026-12-21). That is the known defect of task #6584, which `instances-same-meaning` holds as its known finding. So the member-order pair moves constraints, a sub and unknowns, and no such `let`. Once #6584 is settled, add that order to the pair.
 - **"Reads directly"** (specification 1), which the default and the compile reports read: no family asks it.
 - **The cover of places reaches only places a gap is seen to start at.** A place listed wrongly where no trial's gap starts is not judged.
 - **A fault that changes both ways of a pair alike** is cover's to catch, not the pair's.
