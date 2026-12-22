@@ -77,6 +77,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
         branch_conditions,
         braces,
         rejected,
+        aux,
     } = member;
     name.hash(state);
     kind.hash(state);
@@ -102,6 +103,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
     branch_conditions.hash(state);
     hash_braces(braces.as_ref(), state);
     rejected.hash(state);
+    aux.hash(state);
 }
 
 /// A connect's record, hashed as whether there is one, then each field.
