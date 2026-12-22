@@ -9,8 +9,9 @@
 //! unfinished before the core told the node) is not compared; check 3
 //! still applies to it, and check 2 and the order check do unless it is
 //! worked out from an answer no store can carry (`filed_nowhere`). The
-//! session asks the core for each such warm-started solve a demand reaches,
-//! so check 1 compares the answers worked out from it, and the gate holds
+//! session asks the core for each such solve a demanded path is worked out
+//! from (`filed_nowhere::unstored_solves_worked_out_into`), so check 1
+//! compares the answers worked out from it, and the gate holds
 //! at zero the count of answers no check compares (Leo's ruling of
 //! 2026-12-17 on esc-11997-3).
 

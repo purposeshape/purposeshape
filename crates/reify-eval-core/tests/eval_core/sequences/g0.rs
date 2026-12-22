@@ -53,15 +53,15 @@
 //! and count, each answer worked out from an answer no store can carry (a
 //! warm-started solve whose run is filed nowhere, and what depended on
 //! it: `filed_nowhere`), every one of which check 1 compares, the session
-//! asking the core for each such solve its demand reaches (contract 6,
-//! "When nothing is filed"; Leo's ruling of 2026-12-17 on esc-11997-3),
-//! check 3
-//! (the debug mode re-derives every final
-//! answer told from its snapshot's index and agrees), the budget check, and the edited-snapshot comparison, run on every
-//! probe's first answer on each snapshot ahead of check 1: the probe's
-//! trials and the trials nested in them, compared with edited snapshots in
-//! which what an opener took in before its view stays at its answer
-//! (`edited_trials`, catalogue C14),
+//! asking the core for each such solve a demanded path is worked out from
+//! (`filed_nowhere::unstored_solves_worked_out_into`; contract 6, "When
+//! nothing is filed"; Leo's ruling of 2026-12-17 on esc-11997-3), check 3
+//! (the debug mode re-derives every final answer told from its snapshot's
+//! index and agrees), the budget check, and the edited-snapshot
+//! comparison, run on every probe's first answer on each snapshot ahead of
+//! check 1: the probe's trials and the trials nested in them, compared
+//! with edited snapshots in which what an opener took in before its view
+//! stays at its answer (`edited_trials`, catalogue C14),
 //! comparing final answers only: an intermediate answer is recorded, never
 //! compared, and must come before the request's final or pending answer at
 //! its path (contract 9); a pending answer is recorded, never compared, its
