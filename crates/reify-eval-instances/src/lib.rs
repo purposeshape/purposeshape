@@ -31,6 +31,7 @@ mod definition_table;
 mod display_list;
 mod drawn_members;
 mod elements;
+mod export_set;
 mod failure;
 mod forall_block;
 mod forall_values;
