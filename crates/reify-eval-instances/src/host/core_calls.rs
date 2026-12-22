@@ -44,7 +44,9 @@
 //!   order the core told them; none is kept after, so a long-lived host
 //!   whose reader takes them holds none it has read;
 //! - `this_crates_kinds` adds the measure kind of leaf ε₁ (#11838) with one
-//!   more `Registered::kind` call;
+//!   more `Registered::kind` call, and the geometry member kind of
+//!   geometry-on-the-core γ (#12296) with another, always registered
+//!   (that plan's 5.1);
 //! - `body_runs`: the core's count of body runs so far of each kind `new`
 //!   registers, through the one `Registered::kind` call that adds it; a
 //!   later kind leaf adds its kind with one more
@@ -81,6 +83,7 @@ use crate::definition_table::DefinitionTableKind;
 use crate::failure::InstanceFailure;
 use crate::forall_block::ForallBlockKind;
 use crate::forall_values::ForallValuesKind;
+use crate::geometry_member::GeometryMemberKind;
 use crate::host::answer::{self, AnswerFailure, HostAnswer};
 use crate::host::body_runs::BodyRuns;
 use crate::host::core_counts::CoreCounts;
@@ -238,6 +241,7 @@ fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
         .and_then(Registered::kind::<DefinitionTableKind>)
         .and_then(Registered::kind::<ForallBlockKind>)
         .and_then(Registered::kind::<ForallValuesKind>)
+        .and_then(Registered::kind::<GeometryMemberKind>)
         .and_then(Registered::kind::<InstanceKind>)
         .and_then(Registered::kind::<MadeListKind>)
         .and_then(Registered::kind::<MeasureKind>)

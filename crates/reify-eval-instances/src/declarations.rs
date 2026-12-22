@@ -106,20 +106,26 @@
 //! everything the constraint reads through, passed on, and its own place
 //! ([`measure`]), so own, braces and element constraints share one rule.
 //!
-//! A member of a kind supplied from outside this crate, a geometry
-//! member's, that has a unit is bound exactly what a cell of that unit is
-//! bound, its own unit, instance and writer, as the place it is written in
-//! says ([`supplied`]).
+//! A geometry member is bound exactly what a cell from the same source is
+//! bound, and, as a constant, the kinds of its kernel children the kernel
+//! slot names ([`geometry_member`]); each kernel child its description
+//! declares is of the kind the slot names, bound the description as a
+//! constant ([`kernel_child`]). A member of a kind supplied from outside
+//! this crate, a geometry member whose row names one, that has a unit is
+//! bound exactly what a cell of that unit is bound, its own unit, instance
+//! and writer, as the place it is written in says ([`supplied`]).
 
 use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::{Binding, Declaration, Hash128, Input, InputKey, KindId, Ref, Step};
 use reify_eval_source::MeasureShape;
+use reify_ir::GeometryDescription;
 
 use crate::auto_sites::AutosAt;
 use crate::cell_result::CellResult;
 use crate::content::content_of;
 use crate::failure::{InstanceFailure, Unbuilt};
 use crate::guards::GuardTest;
+use crate::kernel_slot::{DESCRIPTION, KernelChildren};
 use crate::kind_ids;
 use crate::made_arguments::{MadeArgument, MadeArguments};
 use crate::member_lists::MemberValues;
@@ -151,6 +157,8 @@ pub(crate) const WRITER: &str = "writer";
 pub(crate) const ELEMENT: &str = "element";
 /// The unit of source a cell or a constraint evaluates.
 pub(crate) const UNIT: &str = "unit";
+/// The kinds of a geometry member's kernel children, a constant.
+pub(crate) const KERNEL: &str = "kernel";
 /// The unit of a constraint's measure, the list of its comparisons' sides;
 /// bound only on a constraint the second output gave a measure.
 pub(crate) const MEASURE_UNIT: &str = "measure_unit";
@@ -506,6 +514,31 @@ pub(crate) fn made_list(made: &MadeList) -> Declaration {
 /// A cell, declared at `place` by its instance, as `source` says.
 pub(crate) fn cell(source: &CellSource, place: &UnitPlace<'_>) -> Declaration {
     bound_like_a_cell(Declaration::new(kind_ids::CELL), source, place)
+}
+
+/// A geometry member, declared at `place` by its instance, bound as a cell
+/// from `source` is, and the kinds of its kernel children, `kernel`.
+pub(crate) fn geometry_member(
+    source: &CellSource,
+    kernel: KernelChildren,
+    place: &UnitPlace<'_>,
+) -> Declaration {
+    bound_like_a_cell(Declaration::new(kind_ids::GEOMETRY_MEMBER), source, place).bind(
+        KERNEL,
+        Binding::Constant(Input::of(kernel, kernel.content())),
+    )
+}
+
+/// A kernel child of a geometry member, of the kind `kind` the kernel slot
+/// names, bound the member's `description` as a constant.
+pub(crate) fn kernel_child(kind: KindId, description: &GeometryDescription) -> Declaration {
+    Declaration::new(kind).bind(
+        DESCRIPTION,
+        Binding::Constant(Input::of(
+            description.clone(),
+            content_of(&description.content()),
+        )),
+    )
 }
 
 /// A member of `kind`, a kind supplied from outside this crate, declared at

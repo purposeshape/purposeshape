@@ -12,10 +12,14 @@
 //! `collection`, to the collection kind; a forall block, to the
 //! forall-block kind (the instance declares a block over a range or a list
 //! of values with the forall-values kind instead); a count constraint,
-//! to the cell kind, since it gives its collection's count cell; and a
-//! `port`, to the port kind, a group of the cells its body writes.
-//! Every other row is empty, the geometry rows, `chain` and a forall-connect
-//! included, and a member whose row is empty answers `no-kind-supplied`.
+//! to the cell kind, since it gives its collection's count cell; a
+//! `port`, to the port kind, a group of the cells its body writes; and a
+//! geometry member, to the geometry member kind, which evaluates its unit
+//! as a cell does (docs/prds/geometry-on-the-core.md 5.5): the row is
+//! always filled, and a test of a member whose row is empty empties it in
+//! its own setup with `without_row` (that plan's 5.1, D26).
+//! Every other row is empty, `chain` and a forall-connect included, and a
+//! member whose row is empty answers `no-kind-supplied`.
 //!
 //! The `solves` row is apart from the rows keyed by `MemberKind`, since
 //! `solves` is no member: it is the kind of every instance's `/solves`, the
@@ -23,21 +27,29 @@
 //! so `/solves` answers no-kind-supplied naming the solve, whose kind the
 //! crate reify-eval-solve supplies (its solve introduced by #11840) by
 //! `with_solves`.
+//!
+//! The kernel slot is apart from the rows too ([`KernelSlot`]): which kind
+//! answers each kernel child a geometry member's description declares, and
+//! each call a unit asks a child kind to answer. It is empty in `built()`,
+//! so those answer `no-kind-supplied` naming the child or the call, and a
+//! geometry host fills it by `with_kernel`.
 
 use reify_eval_core::{Hash128, KindId};
 use reify_eval_source::MemberKind;
 
 use crate::content::content_of;
+use crate::kernel_slot::KernelSlot;
 use crate::kind_ids;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MemberKinds {
     rows: Vec<(MemberKind, KindId)>,
     solves: Option<KindId>,
+    kernel: KernelSlot,
 }
 
 /// The rows this crate builds.
-const BUILT: [(MemberKind, KindId); 10] = [
+const BUILT: [(MemberKind, KindId); 11] = [
     (MemberKind::Sub, kind_ids::INSTANCE),
     (MemberKind::AppliedPurpose, kind_ids::INSTANCE),
     (MemberKind::Cell, kind_ids::CELL),
@@ -51,6 +63,7 @@ const BUILT: [(MemberKind, KindId); 10] = [
     (MemberKind::ForallConstraint, kind_ids::FORALL_BLOCK),
     (MemberKind::CountConstraint, kind_ids::CELL),
     (MemberKind::Port, kind_ids::PORT),
+    (MemberKind::GeometryMember, kind_ids::GEOMETRY_MEMBER),
 ];
 
 impl MemberKinds {
@@ -60,6 +73,7 @@ impl MemberKinds {
         Self {
             rows: BUILT.to_vec(),
             solves: None,
+            kernel: KernelSlot::empty(),
         }
     }
 
@@ -75,6 +89,7 @@ impl MemberKinds {
         Self {
             rows: Vec::new(),
             solves: None,
+            kernel: KernelSlot::empty(),
         }
     }
 
@@ -103,6 +118,18 @@ impl MemberKinds {
         self
     }
 
+    /// This table with `kernel` as its kernel slot, in place of any it had.
+    // G-allow: a geometry host fills the slot with it (geometry-on-the-core 5.1): the corpus runner's geometry_host.rs, and leaf ε (#12298)
+    pub fn with_kernel(mut self, kernel: KernelSlot) -> Self {
+        self.kernel = kernel;
+        self
+    }
+
+    /// The kernel slot: which kind answers each kernel child and each call.
+    pub(crate) fn kernel(&self) -> &KernelSlot {
+        &self.kernel
+    }
+
     /// The kind that evaluates a member of kind `member`; none where its
     /// row is empty.
     pub(crate) fn recipe(&self, member: MemberKind) -> Option<KindId> {
@@ -125,7 +152,6 @@ impl MemberKinds {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel_slot::KernelSlot;
 
     /// A table filled `with_solves` names that kind at every instance's
     /// `solves`; the built table names none.

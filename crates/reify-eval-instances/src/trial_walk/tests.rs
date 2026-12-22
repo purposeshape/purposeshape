@@ -2,6 +2,7 @@ use std::str::FromStr;
 
 use reify_core::{InstancePath, PathElement, PathName, PathStep};
 use reify_eval_core::Ref;
+use reify_eval_source::MemberKind;
 use reify_ir::Value;
 
 use super::{DecisionSeen, Measure, Reading, Seen, VerdictCause, VerdictSeen};
@@ -296,6 +297,16 @@ const GAP_ENTRY: &str =
 /// What the gap probe at `<root>/solves` answers over `source`, loaded
 /// with `roots` its roots, for each of `roots`.
 fn gap_probed(source: &str, roots: &[&str]) -> Vec<(String, GapProbeAnswer)> {
+    gap_probed_with(source, roots, MemberKinds::built())
+}
+
+/// What [`gap_probed`] answers, its members evaluated by `member_kinds`
+/// with the gap probe at `solves`.
+fn gap_probed_with(
+    source: &str,
+    roots: &[&str],
+    member_kinds: MemberKinds,
+) -> Vec<(String, GapProbeAnswer)> {
     let mut host = Host::with_registration(
         Registration::new()
             .kind::<GapProbeKind>()
@@ -303,7 +314,7 @@ fn gap_probed(source: &str, roots: &[&str]) -> Vec<(String, GapProbeAnswer)> {
     );
     let loaded = host.load(
         &compiled(source),
-        &MemberKinds::built().with_solves(GapProbeKind::ID),
+        &member_kinds.with_solves(GapProbeKind::ID),
         &roots.iter().map(|root| in_entry(root)).collect::<Vec<_>>(),
         &Settings::default(),
     );
@@ -443,6 +454,13 @@ fn gap_followed_through_let() {
     }
 }
 
+/// The built table with its geometry member row emptied, so `blank`'s cell
+/// fails: the premise of the two tests below, emptied in their own setup
+/// (geometry-on-the-core 5.1, D26), as their corpus entry empties it.
+fn geometry_row_emptied() -> MemberKinds {
+    MemberKinds::built().without_row(MemberKind::GeometryMember)
+}
+
 /// A counting constraint that fails under a trial is followed to where its
 /// failure starts (solve-left-out/counting-constraint-that-fails-blocks-
 /// the-solve, D10): `S/constraint[2]` reads `blank`, whose cell failed, so
@@ -450,11 +468,12 @@ fn gap_followed_through_let() {
 /// own failure.
 #[test]
 fn a_failed_verdict_is_followed_to_where_its_failure_starts() {
-    let answers = gap_probed(
+    let answers = gap_probed_with(
         "structure def S { param x : Length = auto   let blank = box(10mm, 10mm, 10mm)   \
          constraint x >= 3mm   constraint x <= 9mm   constraint x * 100mm * 1mm <= \
          volume(blank) }\n",
         &["S"],
+        geometry_row_emptied(),
     );
     let at = verdict(
         trials(&answers, "S"),
@@ -490,7 +509,7 @@ fn a_failure_reaching_a_verdict_through_a_let_starts_where_it_failed() {
         ("box(10mm, 10mm, 10mm)", false),
         ("box(x, 10mm, 10mm)", true),
     ] {
-        let answers = gap_probed(&model(written), &["S"]);
+        let answers = gap_probed_with(&model(written), &["S"], geometry_row_emptied());
         let at = verdict(
             trials(&answers, "S"),
             &Value::length(0.005),

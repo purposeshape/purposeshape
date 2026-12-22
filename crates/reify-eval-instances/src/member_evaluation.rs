@@ -26,7 +26,11 @@
 //! it, where one was written, keyed by the writer's definition; else from
 //! the argument it was made with, for an instance made by an expression
 //! ([`crate::made_arguments`]); else from the own unit of its chosen
-//! declaration, keyed by the instance's definition; else from none. A member whose row names a kind
+//! declaration, keyed by the instance's definition; else from none. A
+//! geometry member whose row is this crate's geometry member kind is
+//! evaluated as such a cell is, and declared with a cell's bindings and the
+//! kinds of its kernel children the kernel slot names
+//! ([`declarations::geometry_member`]). A member whose row names a kind
 //! supplied from outside this crate, a geometry member's, is declared with
 //! exactly a cell's bindings for its own unit where it has one
 //! ([`declarations::supplied`]). A guarded braces argument is read under
@@ -54,6 +58,7 @@ use crate::declarations::{
 use crate::failure::{InstanceFailure, Unbuilt};
 use crate::given_arguments::GivenArguments;
 use crate::guards::GuardTest;
+use crate::kernel_slot::KernelChildren;
 use crate::kind_ids;
 use crate::member_kinds::MemberKinds;
 use crate::member_lists::Contained;
@@ -161,6 +166,12 @@ pub(crate) enum Evaluation {
     Supplied { kind: KindId, source: CellSource },
     /// By the cell kind, from `source`.
     Cell(CellSource),
+    /// By the geometry member kind, from `source` as a cell is, its kernel
+    /// children of the kinds `kernel` names.
+    Geometry {
+        source: CellSource,
+        kernel: KernelChildren,
+    },
     /// By the unknown kind.
     Unknown,
     /// By no kind: the member answers this failure.
@@ -177,6 +188,7 @@ impl Evaluation {
             Evaluation::Collection(_) | Evaluation::Port(_) => true,
             Evaluation::Supplied { .. }
             | Evaluation::Cell(_)
+            | Evaluation::Geometry { .. }
             | Evaluation::Unknown
             | Evaluation::Failure(_) => false,
         }
@@ -192,6 +204,9 @@ impl Evaluation {
             Evaluation::Port(port) => declarations::port(port, place),
             Evaluation::Supplied { kind, source } => declarations::supplied(*kind, source, place),
             Evaluation::Cell(source) => declarations::cell(source, place),
+            Evaluation::Geometry { source, kernel } => {
+                declarations::geometry_member(source, *kernel, place)
+            }
             Evaluation::Unknown => declarations::unknown(place, None),
             Evaluation::Failure(failure) => declarations::unsupplied(failure),
         }
@@ -330,9 +345,12 @@ fn several(
 /// definition has none either, and answers the failure that names that
 /// argument. A sub's arguments and braces, those of a keyed collection's
 /// entries, and a port's body are written by the definition whose units
-/// they are. A member whose row names a kind supplied from outside this
-/// crate is bound, where it has a unit, as a cell of that unit is; its own
-/// unit anchors its constructor `auto`s, as a cell's does.
+/// they are. A geometry member whose row is this crate's geometry member
+/// kind is evaluated as a cell of the same declaration is, its kernel
+/// children of the kinds the kernel slot names. A member whose row names a
+/// kind supplied from outside this crate is bound, where it has a unit, as
+/// a cell of that unit is; its own unit anchors its constructor `auto`s, as
+/// a cell's does.
 fn by_row(
     name: &PathName,
     deciding: &Member,
@@ -344,6 +362,15 @@ fn by_row(
     };
     if kind == kind_ids::CELL {
         return cell_evaluation(name, std::slice::from_ref(&deciding), scope);
+    }
+    if kind == kind_ids::GEOMETRY_MEMBER {
+        return match cell_evaluation(name, std::slice::from_ref(&deciding), scope) {
+            Evaluation::Cell(source) => Evaluation::Geometry {
+                source,
+                kernel: member_kinds.kernel().member_children(),
+            },
+            other => other,
+        };
     }
     if !MemberKinds::builds(kind)
         && let Some(unit) = deciding.unit

@@ -86,7 +86,7 @@ pub use constraint_name::{
     ConstraintName, GuardName, PlaceName, TermCause, TermName, TermValue, UnknownName,
 };
 pub use decision::{Decided, Decision, Note, Supposed};
-pub use failure::{CountFailure, InstanceFailure, Unbuilt};
+pub use failure::{CountFailure, InstanceFailure, KernelKind, Unbuilt};
 pub use host::{
     AnswerFailure, BodyRuns, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, CoreCounts,
     CoreReport, DecisionAnswer, DemandError, GapAnswer, GroupAnswer, GroupCounts, Host, HostAnswer,
@@ -95,6 +95,7 @@ pub use host::{
     ReportAnswer, Settings, SnapshotInputs, SolveAnswer, StoredResults, SummaryAnswer, TermAnswer,
     Totals, UnknownAnswer, VerdictAnswer,
 };
+pub use kernel_slot::KernelSlot;
 pub use measured::{Comparison, MeasureTree, Measured};
 pub use member_kinds::MemberKinds;
 pub use problem::{PlacementAuto, PlacementParameter, UnknownSort};

@@ -55,6 +55,9 @@
 //!   (first used by #12012);
 //! - `absent`: the body answers that its node is not there, a member whose
 //!   guard is false (first used by θ₁, #10647);
+//! - `changed`: what another body answered, its value, where it has one,
+//!   changed, its claim of determinism kept (first used by the geometry
+//!   member kind, geometry-on-the-core γ #12296);
 //! - `presence_undetermined`: the body answers that whether its node is
 //!   there is undetermined, described (first used by θ₁, #10647).
 //! - `ambiguous_declaration`: the body answers that two or more of its
@@ -334,6 +337,21 @@ pub(crate) fn value<T: Value>(value: T) -> Produced<T> {
 
 pub(crate) fn passed_on<T: Value>(value: Arc<T>) -> Produced<T> {
     Produced::Deterministic(Outcome::Value(value))
+}
+
+pub(crate) fn changed<T: Value + Clone>(
+    produced: Produced<T>,
+    change: impl FnOnce(T) -> T,
+) -> Produced<T> {
+    let changed = |outcome: Outcome<T>| match outcome {
+        Outcome::Value(value) => Outcome::of(change(Arc::unwrap_or_clone(value))),
+        other => other,
+    };
+    match produced {
+        Produced::Deterministic(outcome) => Produced::Deterministic(changed(outcome)),
+        Produced::NotDeterministic(outcome) => Produced::NotDeterministic(changed(outcome)),
+        Produced::Outside(failure) => Produced::Outside(failure),
+    }
 }
 
 pub(crate) fn absent<T: Value>() -> Produced<T> {

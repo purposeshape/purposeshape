@@ -4,7 +4,9 @@
 //! The first code is `no-kind-supplied` (PRD 5.4): a member that no kind
 //! evaluates, because its row of the table of member kinds is empty, or
 //! because it is written under a guard of a port's body, where no guard
-//! cell is built; or what this crate does not build ([`Unbuilt`]): a cell
+//! cell is built; a kernel child or a call whose kind the kernel slot does
+//! not name ([`KernelKind`], docs/prds/geometry-on-the-core.md 5.5); or
+//! what this crate does not build ([`Unbuilt`]): a cell
 //! whose unit asks something no kind of this crate evaluates yet, which
 //! names it (PRD 5.5), something a sub's declarer wrote for it with no
 //! unit, or several declarations of a name, or several guarded arguments
@@ -35,6 +37,12 @@ pub enum InstanceFailure {
         under_guard: bool,
     },
     NotBuilt(Unbuilt),
+    /// A kernel child of a geometry member's description, or a call a
+    /// unit asks a child kind to answer, whose kind the kernel slot does
+    /// not name (docs/prds/geometry-on-the-core.md 5.5).
+    NoKernelKind {
+        kernel: KernelKind,
+    },
     TypeArgumentUnresolved(UnresolvedTypeArgument),
     Count(CountFailure),
 }
@@ -42,9 +50,9 @@ pub enum InstanceFailure {
 impl InstanceFailure {
     pub fn code(&self) -> &'static str {
         match self {
-            InstanceFailure::NoKindSupplied { .. } | InstanceFailure::NotBuilt(_) => {
-                "no-kind-supplied"
-            }
+            InstanceFailure::NoKindSupplied { .. }
+            | InstanceFailure::NotBuilt(_)
+            | InstanceFailure::NoKernelKind { .. } => "no-kind-supplied",
             InstanceFailure::TypeArgumentUnresolved(_) => "type-argument-unresolved",
             InstanceFailure::Count(CountFailure::NotGiven) => "count-not-given",
             InstanceFailure::Count(CountFailure::GivenMoreThanOnce) => "count-given-more-than-once",
@@ -55,6 +63,15 @@ impl InstanceFailure {
     pub(crate) fn content(&self) -> Hash128 {
         content_of(self)
     }
+}
+
+/// What the kernel slot names no kind for: a geometry member's `brep` or
+/// `mesh`, or a call, by the called function's name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum KernelKind {
+    Brep,
+    Mesh,
+    Call(String),
 }
 
 /// Why a present list collection has no count of its elements.

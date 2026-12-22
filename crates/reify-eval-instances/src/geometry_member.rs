@@ -1,3 +1,107 @@
+//! The geometry member kind (docs/prds/geometry-on-the-core.md 5.5, 5.6): a
+//! `param` or `let` whose value is geometry, evaluated from its unit as a
+//! cell is, by the cell's own body ([`cell::body`]). Its result is a
+//! cell's, so every reader of a cell reads it unchanged: the description
+//! its unit evaluates to, or why it has none.
+//!
+//! A shape description, one that is no selector, declares two kernel
+//! children below the member: `brep`, its realization, and `mesh`, its
+//! tessellation. Each is of the kind the kernel slot names for it, bound
+//! the description as a constant ([`declarations::kernel_child`]); where
+//! the slot names none, it is the unsupplied kind's, answering
+//! `no-kind-supplied` naming the child ([`KernelKind`]). The slot's kinds
+//! reach the result through the member's declaration, a constant binding
+//! it reads ([`declarations::KERNEL`]), since a kind declares its children
+//! from its result alone. A member with no shape, undefined or a
+//! selector, declares neither. Like a cell, a member holding a structure
+//! value declares the instance opened from it at `/open`.
+
+use reify_eval_core::{Cx, Declaration, Hash128, Kind, KindId, Produced, Ref, Step};
+use reify_ir::{GeometryDescription, Value};
+
+use crate::cell::{self, CellKind};
+use crate::cell_result::CellResult;
+use crate::core_seam;
+use crate::declarations::{self, KERNEL};
+use crate::failure::{InstanceFailure, KernelKind};
+use crate::kernel_slot::KernelChildren;
+use crate::kind_ids;
+use crate::step_map;
+
+pub(crate) struct GeometryMemberKind;
+
+impl Kind for GeometryMemberKind {
+    type Out = CellResult;
+    const ID: KindId = kind_ids::GEOMETRY_MEMBER;
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<CellResult> {
+        let kernel = match core_seam::need::<KernelChildren, _>(cx, &Ref::binding(KERNEL)).await {
+            Ok(kernel) => *kernel,
+            Err(answered) => return answered,
+        };
+        core_seam::changed(cell::body(cx, Self::ID).await, |result| {
+            result.with_kernel(kernel)
+        })
+    }
+
+    fn content(out: &CellResult) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    /// `/open`, as a cell's result declares it; and, for a shape
+    /// description, `brep` and `mesh`, each of the kind the slot names, or
+    /// unsupplied naming the child.
+    fn declares(out: &CellResult, step: &Step) -> Option<Declaration> {
+        if let Some(opened) = CellKind::declares(out, step) {
+            return Some(opened);
+        }
+        let (description, kernel) = shape(out)?;
+        if *step == step_map::brep() {
+            Some(kernel_child(kernel.brep, KernelKind::Brep, description))
+        } else if *step == step_map::mesh() {
+            Some(kernel_child(kernel.mesh, KernelKind::Mesh, description))
+        } else {
+            None
+        }
+    }
+
+    fn steps(out: &CellResult) -> impl Iterator<Item = Step> {
+        let kernel = shape(out).map(|_| [step_map::brep(), step_map::mesh()]);
+        CellKind::steps(out).chain(kernel.into_iter().flatten())
+    }
+
+    fn size(out: &CellResult) -> u64 {
+        CellKind::size(out)
+    }
+}
+
+/// The shape description `out` holds and the kinds of its kernel children,
+/// where it holds one: a geometry member's description that is no
+/// selector.
+fn shape(out: &CellResult) -> Option<(&GeometryDescription, &KernelChildren)> {
+    let kernel = out.kernel.as_ref()?;
+    match &out.value {
+        Value::Geometry(description) if description.selector_kind().is_none() => {
+            Some((description, kernel))
+        }
+        _ => None,
+    }
+}
+
+/// The kernel child `child` of a shape `description`: of `kind`, where the
+/// slot names one, else unsupplied naming the child.
+fn kernel_child(
+    kind: Option<KindId>,
+    child: KernelKind,
+    description: &GeometryDescription,
+) -> Declaration {
+    match kind {
+        Some(kind) => declarations::kernel_child(kind, description),
+        None => declarations::unsupplied(&InstanceFailure::NoKernelKind { kernel: child }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::str::FromStr;

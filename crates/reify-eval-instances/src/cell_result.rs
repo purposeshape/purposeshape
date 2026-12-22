@@ -11,6 +11,12 @@
 //! (D10(h)). The value itself carries no class: a structure value stays
 //! equal by content (design 7.1). A cell that reads such a value from
 //! another cell keeps none.
+//!
+//! A geometry member's result also keeps the kinds of the kernel children
+//! its description declares, `brep` and `mesh`, as the kernel slot its
+//! declaration is bound names them ([`crate::geometry_member`]); every
+//! other cell's keeps none. A kind declares its children from its result
+//! alone, so the result is where they are kept.
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
 use reify_eval_core::Hash128;
@@ -18,6 +24,7 @@ use reify_ir::Value;
 
 use crate::cause::{Class, Undefined};
 use crate::content::content_of;
+use crate::kernel_slot::KernelChildren;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CellResult {
@@ -28,6 +35,9 @@ pub(crate) struct CellResult {
     /// Where the value is one the cell made, the class of the arguments it
     /// was made with that had no value; none otherwise.
     pub(crate) made_with: Option<Class>,
+    /// Where the result is a geometry member's, the kinds of the kernel
+    /// children it declares; none for every other cell.
+    pub(crate) kernel: Option<KernelChildren>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -67,6 +77,7 @@ impl CellResult {
                 })
                 .collect(),
             made_with: None,
+            kernel: None,
         }
     }
 
@@ -88,6 +99,15 @@ impl CellResult {
         }
     }
 
+    /// The same result, a geometry member's, declaring its kernel children
+    /// of the kinds `kernel` names.
+    pub(crate) fn with_kernel(self, kernel: KernelChildren) -> Self {
+        Self {
+            kernel: Some(kernel),
+            ..self
+        }
+    }
+
     /// The result of a cell with no value given.
     pub(crate) fn no_value_given(at_root: bool) -> Self {
         Self::new(Value::Undef, Some(Undefined::no_value_given(at_root)), &[])
@@ -99,6 +119,7 @@ impl CellResult {
             &self.undefined,
             &self.diagnostics,
             self.made_with,
+            self.kernel,
         ))
     }
 }

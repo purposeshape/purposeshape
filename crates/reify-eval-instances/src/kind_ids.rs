@@ -9,6 +9,7 @@ pub(crate) const MEMBER_TABLE: KindId = KindId("instances.member-table");
 pub(crate) const INSTANCE: KindId = KindId("instances.instance");
 pub(crate) const UNSUPPLIED: KindId = KindId("instances.unsupplied");
 pub(crate) const CELL: KindId = KindId("instances.cell");
+pub(crate) const GEOMETRY_MEMBER: KindId = KindId("instances.geometry-member");
 pub(crate) const CONSTRAINT: KindId = KindId("instances.constraint");
 pub(crate) const MEASURE: KindId = KindId("instances.measure");
 pub(crate) const ARGUMENTS_VERDICT: KindId = KindId("instances.arguments-verdict");
