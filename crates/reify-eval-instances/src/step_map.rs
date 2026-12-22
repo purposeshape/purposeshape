@@ -1495,6 +1495,42 @@ mod tests {
     }
 
     #[test]
+    fn the_geometry_children_are_fixed_children_and_a_call_is_keyed_by_its_chain() {
+        let c = call_chain(&[1, 0]);
+        assert_eq!(core_steps(&[PathStep::Brep]), Ok(vec![brep()]));
+        assert_eq!(core_steps(&[PathStep::Mesh]), Ok(vec![mesh()]));
+        assert_eq!(core_steps(&[PathStep::Tolerance]), Ok(vec![tolerance()]));
+        assert_eq!(core_steps(&[PathStep::Bodies]), Ok(vec![bodies()]));
+        assert_eq!(
+            core_steps(&[PathStep::Call(c.clone())]),
+            Ok(vec![call(&c)])
+        );
+        let fixed = [brep(), mesh(), tolerance(), bodies()];
+        for (position, step) in fixed.iter().enumerate() {
+            assert_eq!(member_name(step), None, "{step:?}");
+            for other in [summary(), problem(), as_value(), made_list(), open(), solves()] {
+                assert_ne!(*step, other, "{step:?}");
+            }
+            for later in &fixed[position + 1..] {
+                assert_ne!(step, later);
+            }
+        }
+        for (word, step) in [
+            ("brep", brep()),
+            ("mesh", mesh()),
+            ("tolerance", tolerance()),
+            ("bodies", bodies()),
+            ("call", call(&c)),
+        ] {
+            assert_ne!(member(&name(word)), step, "{word}");
+        }
+        assert_ne!(call(&c), made(&c));
+        assert_ne!(call(&c), open_chain(&c));
+        assert_ne!(call(&c), call(&call_chain(&[0, 1])));
+        assert!(!is_made_or_opened(&call(&c)));
+    }
+
+    #[test]
     fn a_root_is_named_by_its_definitions_path_text() {
         for d in definitions() {
             assert_eq!(
