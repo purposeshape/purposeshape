@@ -82,7 +82,7 @@ members of its record in a `Trials` (`Views::Opened`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'ed6b50c1a43f3152972876f773324bd2ffa83825'
+blob = 'e10946eee69f2e4d3ce0204ad3a964f5a0ff3c99'
 what = '''
 `read_through_view`, `open_view`, `close`, `ensure`, `resolve`, `work_out` (the
 depth limit, the opener's own path, the supposed outcome, the lookup, an absent
@@ -132,7 +132,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '88d58c9129b6d4aa11426fa81be18c7049856645'
+blob = '5b19a275a41564dedeeead725c57cfa0eaeb8677'
 what = '''
 `finish::filed` (the level of a finished answer, which the failure
 `Failure::FunctionPanicked` it gives in place of a held result whose `content`
@@ -184,7 +184,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/toy.rs'
-blob = 'd131f84a106a78e9a40dd22fe189828df13a0f27'
+blob = '04b0286fbe9d6bf2919c47276370a040613df712'
 what = '''
 `holds`, `part_as`, the toy kinds, and since #12207 `CallSite::reading_beside`
 and `toy::BESIDE`; since #11593 `Part::Absent` and `Part::Unassigned`,
