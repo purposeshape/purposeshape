@@ -106,11 +106,15 @@ pub enum Val {
     Problem(Problem),
 }
 
-/// One part of a candidate a solve tries, as `toy::Part` is.
+/// One part of a candidate a solve tries, as `toy::Part` is: an int or a
+/// flag; absent; or unassigned, which a trial supposes as the failure
+/// `toy::unassigned()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Part {
     Int(i64),
     Flag(bool),
+    Absent,
+    Unassigned,
 }
 
 /// What a solve solves, as `toy::Problem` is: the candidates it tries, in
@@ -259,6 +263,8 @@ impl Part {
         match self {
             Part::Int(value) => toy::Part::Int(value),
             Part::Flag(value) => toy::Part::Flag(value),
+            Part::Absent => toy::Part::Absent,
+            Part::Unassigned => toy::Part::Unassigned,
         }
     }
 }

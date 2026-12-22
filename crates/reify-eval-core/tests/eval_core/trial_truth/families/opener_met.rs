@@ -78,6 +78,7 @@ pub fn an_opener_met_under_the_trial() -> Family {
                 held: 2,
             },
             outcomes: vec![Part::Int(7), Part::Int(-40), Part::Int(15)],
+            gate_leaves_out: Vec::new(),
         }],
         i_holds: 1000,
         reads: reads(&[&["q"], &["over"], &["a"], &["i"], &["k"], &["none"]]),
