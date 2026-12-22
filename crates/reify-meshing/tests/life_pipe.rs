@@ -39,13 +39,16 @@ fn life_pipe_helper() {
     std::thread::spawn(move || {
         let mut request = common::box_request(0.0625);
         request.fault = Some(Fault::Hang);
-        // Asked once the request is written, and again at every wake.
+        // Asked first before the request is sent, then again at every wake
+        // while its reply is awaited: the second ask comes only once the
+        // request is written.
         let cancelled = || {
             let _ = asked.send(());
             false
         };
         let _ = hung.mesh(&request, Duration::from_secs(24 * 3600), &cancelled);
     });
+    sent.recv().expect("the hang request was about to be sent");
     sent.recv().expect("the hang request was written");
 
     println!("{HELPER_MARKER} {pids}");

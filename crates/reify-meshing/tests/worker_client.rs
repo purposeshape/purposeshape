@@ -342,8 +342,11 @@ fn a_request_cancelled_while_it_waits_for_a_worker_answers_without_one() {
             // B owns the receiver: a Receiver is not Sync.
             move || {
                 // A's first ask comes before it takes the only worker, its
-                // second once it holds it.
-                for _ in 0..2 {
+                // second once it holds it (before the send), its third while
+                // its reply is awaited. The third is made only after the
+                // second has read `b_answered` as false, so A cannot answer
+                // `Cancelled { at: BeforeSend }` whatever the scheduling.
+                for _ in 0..3 {
                     a_asks.recv().expect("A asks whether it was cancelled");
                 }
                 // B's first ask comes before it looks for a worker; from its
