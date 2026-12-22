@@ -418,6 +418,11 @@ struct Session<'m> {
     opened_on: BTreeMap<SnapshotId, u64>,
     /// The first final answer at each path of each snapshot, in order.
     first: Vec<Answered<At, Seen>>,
+    /// Each snapshot and path at which check 1 compared a final answer
+    /// with the reference's. It skips one whose reads reach a warm node or
+    /// a warm-started solve with nothing handed in its snapshot
+    /// (`warm_told`).
+    compared_by_check_1: BTreeSet<(usize, Path)>,
     answered: BTreeSet<(usize, Path)>,
     /// Every solve answer checked, in order.
     told_solves: Vec<ToldSolve>,
@@ -470,6 +475,7 @@ impl<'m> Session<'m> {
             demanded: BTreeMap::new(),
             opened_on: BTreeMap::new(),
             first: Vec::new(),
+            compared_by_check_1: BTreeSet::new(),
             answered: BTreeSet::new(),
             told_solves: Vec::new(),
             warm_told: WarmTold::default(),
@@ -614,7 +620,16 @@ impl<'m> Session<'m> {
     /// if it is still live, and runs the core until it is idle; counts a
     /// path the request gained and was then told.
     fn replace(&mut self, at: usize, of: usize, paths: &[ModelPath]) -> Result<(), Mismatch> {
-        let demanded = self.demand_of(paths);
+        let on = self
+            .requests
+            .values()
+            .find(|opened| opened.event == of)
+            .map(|opened| opened.snapshot);
+        let paths = match on {
+            Some(on) => self.demanding_unstored_solves(on, paths),
+            None => paths.to_vec(),
+        };
+        let demanded = self.demand_of(&paths);
         let opened = self
             .requests
             .iter_mut()
@@ -637,6 +652,32 @@ impl<'m> Session<'m> {
             self.reach.reached(Shape::ReplacedDemandGainedPath);
         }
         Ok(())
+    }
+
+    /// `paths`, demanded on snapshot `on`, and after them each
+    /// warm-started solve they reach (`places_reached`) whose answer no
+    /// store can carry (`filed_nowhere`). Check 2 and the order check leave
+    /// out what is worked out from it, so the core is asked for it too: it
+    /// tells it, the session hands it to the reference (`warm_told`), and
+    /// check 1 compares what reads it.
+    fn demanding_unstored_solves(&mut self, on: usize, paths: &[ModelPath]) -> Vec<ModelPath> {
+        let reference = self.reference(on);
+        let warm_solves: Vec<ModelPath> = places_reached(reference, paths)
+            .into_iter()
+            .filter(|place| !paths.contains(place))
+            .filter(|place| {
+                let declared = reference.declared(place);
+                declared.is_some_and(|decl| decl.kind == ToyKind::Solve(Start::Warm))
+            })
+            .collect();
+        if warm_solves.is_empty() {
+            return paths.to_vec();
+        }
+        let unstored = worked_out_from_answers_in_no_store(reference, &warm_solves);
+        let added = warm_solves
+            .into_iter()
+            .filter(|solve| unstored.contains(solve));
+        paths.iter().cloned().chain(added).collect()
     }
 
     /// `paths`, each by the path the core knows it as, noted as demanded.
@@ -713,7 +754,9 @@ impl<'m> Session<'m> {
     /// count, each answer worked out from an answer no store holds,
     /// whatever it claims: a warm-started solve's first answer, made with
     /// nothing there last time, claims determinism, yet a core asked latest
-    /// first, holding no record of it, starts it from a later answer.
+    /// first, holding no record of it, starts it from a later answer. Check
+    /// 2 also counts each answer it leaves out at which check 1 compared
+    /// nothing (`Reach::compared_by_no_check`), which the gate holds at zero.
     fn fresh_check(
         &mut self,
         check: FreshCheck,
@@ -764,6 +807,14 @@ impl<'m> Session<'m> {
                 );
             }
             FreshCheck::Selection => {
+                let compared_by_check_1 = &self.compared_by_check_1;
+                let uncompared = carried
+                    .left_out
+                    .iter()
+                    .filter(|at| !compared_by_check_1.contains(&(at.snapshot, at.path.clone())))
+                    .count();
+                let uncompared = u64::try_from(uncompared).expect("a count fits u64");
+                self.reach.compared_by_no_check_times(uncompared);
                 if seeded_shapes > 0 {
                     let downstream = self.downstream_of_nondeterministic_shapes(&carried.compared);
                     self.reach
@@ -920,6 +971,7 @@ impl<'m> Session<'m> {
         left_live: bool,
         budget: Option<u64>,
     ) -> RequestId {
+        let paths = &self.demanding_unstored_solves(on, paths);
         let demanded = self.demand_of(paths);
         let snapshot = self.snapshot(at, on).clone();
         let solve_runs = self.solve_runs();
@@ -1474,6 +1526,7 @@ impl<'m> Session<'m> {
                 });
             }
             self.reach.answer_checked(snapshot);
+            self.compared_by_check_1.insert((snapshot, path.clone()));
             if warm.handed {
                 self.reach.reached(Shape::HandedWarmRead);
             }
