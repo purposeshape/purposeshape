@@ -1,3 +1,236 @@
+//! An instance's export set (docs/prds/geometry-on-the-core.md 5.8,
+//! bullet 2): the bodies an export of the instance writes, placed in its
+//! frame, its fixed child `/export-set`. Leaf λ (#12304) and the session's
+//! root export read it.
+//!
+//! The old engine's rule, carried exactly: an instance exports its final
+//! body, the last in declaration order among all its bodies, aux ones
+//! included, then dropped if it is aux
+//! (`geometry_ops.rs::non_final_realization_indices`, esc-3905-277). The
+//! old engine took the highest realization that made a shape; on this core
+//! that is the last body whose read is not absent, so a last body its
+//! guard leaves out is not the final one. Then each single sub not written
+//! `aux` adds its own set, each entry placed by the sub's `at`, in
+//! declaration order, as `surface_export_bodies` leaves out what is aux or
+//! below an aux sub. A collection sub adds nothing (PRD 5.8).
+//!
+//! An entry is a shape description, or undefined with its class: an
+//! undefined final body, a sub's set or placement undefined, or a presence
+//! undetermined. Undefined is no failure, and it is never left out, so an
+//! export answers undefined rather than write a file missing a solid. A
+//! read that failed blocks the set. A final body whose value is defined
+//! and no shape is a defect of the bodies rule, answered
+//! [`Unbuilt::BodyIsNoShape`].
+//!
+//! What the set is made from is handed it as a constant
+//! ([`DrawnMembers`]), and `/bodies` names the bodies. The set reads each
+//! body's node and each placed sub's placement cell as cells in one
+//! request, then each sub's own set in a second.
+
+use std::hash::{Hash, Hasher};
+
+use reify_core::PathName;
+use reify_eval_core::{Binding, Cx, Declaration, Hash128, Input, Kind, KindId, Produced, Ref};
+use reify_ir::{GeometryDescription, Value};
+
+use crate::bodies::Bodies;
+use crate::cause::Class;
+use crate::content::content_of;
+use crate::core_seam::{self, Answered, Read};
+use crate::declarations::INSTANCE;
+use crate::drawn_members::DrawnMembers;
+use crate::failure::{InstanceFailure, Unbuilt};
+use crate::kind_ids;
+use crate::placing;
+use crate::step_map;
+
+/// The binding of what the set is made from, a constant
+/// ([`DrawnMembers`]).
+const DRAWN: &str = "drawn";
+
+/// The export set of its declarer, an instance, made from `drawn`.
+pub(crate) fn declaration(drawn: &DrawnMembers) -> Declaration {
+    Declaration::new(kind_ids::EXPORT_SET)
+        .bind(INSTANCE, Binding::Declarer(Vec::new()))
+        .bind(
+            DRAWN,
+            Binding::Constant(Input::of(drawn.clone(), drawn.content())),
+        )
+}
+
+/// An instance's export set: its own final body, then each of its subs'
+/// sets, placed in its frame.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ExportSet(Vec<Exported>);
+
+impl ExportSet {
+    pub(crate) fn entries(&self) -> &[Exported] {
+        &self.0
+    }
+
+    fn content(&self) -> Hash128 {
+        content_of(self)
+    }
+}
+
+/// One entry of an export set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Exported {
+    /// A shape to export, in the instance's frame.
+    Shape(GeometryDescription),
+    /// A body to export whose shape is undefined, or whose presence is
+    /// undetermined, of this class.
+    Undefined(Class),
+}
+
+/// An entry, hashed as its variant, then a shape's content hash.
+impl Hash for Exported {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match self {
+            Exported::Shape(shape) => {
+                state.write_u8(0);
+                shape.content().hash(state);
+            }
+            Exported::Undefined(class) => {
+                state.write_u8(1);
+                class.hash(state);
+            }
+        }
+    }
+}
+
+/// The kind of an instance's `/export-set`.
+pub(crate) struct ExportSetKind;
+
+impl Kind for ExportSetKind {
+    type Out = ExportSet;
+    const ID: KindId = kind_ids::EXPORT_SET;
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<ExportSet> {
+        let drawn = match core_seam::need::<DrawnMembers, _>(cx, &Ref::binding(DRAWN)).await {
+            Ok(drawn) => drawn,
+            Err(answered) => return answered,
+        };
+        let bodies_at = Ref::binding(INSTANCE).step(step_map::bodies());
+        let bodies = match core_seam::need::<Bodies, _>(cx, &bodies_at).await {
+            Ok(bodies) => bodies,
+            Err(answered) => return answered,
+        };
+        let member = |name: &PathName| Ref::binding(INSTANCE).step(step_map::member(name));
+        let shown: Vec<_> = drawn.subs().iter().filter(|sub| !sub.is_hidden()).collect();
+        let body_at: Vec<Ref> = bodies.names().iter().map(member).collect();
+        let placement_at: Vec<Ref> = shown
+            .iter()
+            .filter(|sub| sub.is_placed())
+            .map(|sub| Ref::binding(INSTANCE).step(step_map::at(sub.name())))
+            .collect();
+        let reads: Vec<Ref> = body_at.iter().chain(&placement_at).cloned().collect();
+        let answered = core_seam::read_cells(cx, &reads).await;
+        let (body_reads, placement_reads) = answered.split_at(body_at.len());
+        let set_at: Vec<Ref> = shown
+            .iter()
+            .map(|sub| member(sub.name()).step(step_map::export_set()))
+            .collect();
+        let sets = core_seam::read_each::<ExportSet>(cx, &set_at).await;
+
+        let mut entries = Vec::new();
+        let last = bodies
+            .names()
+            .iter()
+            .zip(body_reads)
+            .zip(&body_at)
+            .rev()
+            .find(|((_, read), _)| !matches!(read, Answered::Absent));
+        if let Some(((name, read), at)) = last
+            && !drawn.is_hidden(name)
+        {
+            entries.push(match read {
+                Answered::Value(Value::Geometry(shape), _) if shape.selector_kind().is_none() => {
+                    Exported::Shape(shape.clone())
+                }
+                Answered::Undefined(undefined) => Exported::Undefined(undefined.class()),
+                Answered::PresenceUndetermined(class) => Exported::Undefined(*class),
+                Answered::Failed => return core_seam::blocked_by(at.clone()),
+                Answered::Absent => unreachable!("the final body is the last one not absent"),
+                Answered::Value(..) | Answered::NotACell => {
+                    return core_seam::failed(
+                        Self::ID,
+                        &InstanceFailure::NotBuilt(Unbuilt::BodyIsNoShape),
+                    );
+                }
+            });
+        }
+
+        let mut placements = placement_reads.iter().zip(&placement_at);
+        for ((sub, set), set_at) in shown.iter().zip(&sets).zip(&set_at) {
+            let placement = sub.is_placed().then(|| {
+                placements
+                    .next()
+                    .expect("one placement read per placed sub shown, in order")
+            });
+            let set = match set {
+                Read::Value(set) => set,
+                Read::Absent => continue,
+                Read::PresenceUndetermined(class) => {
+                    entries.push(Exported::Undefined(*class));
+                    continue;
+                }
+                Read::Failed => return core_seam::blocked_by(set_at.clone()),
+            };
+            let Some((placement, placement_at)) = placement else {
+                entries.extend(set.entries().iter().cloned());
+                continue;
+            };
+            let undefined = match placement {
+                Answered::Value(at, _) => {
+                    for entry in set.entries() {
+                        entries.push(match placed(at, entry) {
+                            Ok(entry) => entry,
+                            Err(unbuilt) => {
+                                return core_seam::failed(
+                                    Self::ID,
+                                    &InstanceFailure::NotBuilt(unbuilt),
+                                );
+                            }
+                        });
+                    }
+                    continue;
+                }
+                Answered::Undefined(undefined) => undefined.class(),
+                Answered::PresenceUndetermined(class) => *class,
+                Answered::Absent => continue,
+                Answered::Failed | Answered::NotACell => {
+                    return core_seam::blocked_by(placement_at.clone());
+                }
+            };
+            entries.extend(set.entries().iter().map(|_| Exported::Undefined(undefined)));
+        }
+        core_seam::value(ExportSet(entries))
+    }
+
+    fn content(out: &ExportSet) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(out: &ExportSet) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.0.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+}
+
+/// `entry` of a sub's set placed by the sub's placement `at`; an
+/// undefined entry stays undefined.
+fn placed(at: &Value, entry: &Exported) -> Result<Exported, Unbuilt> {
+    match entry {
+        Exported::Shape(shape) => match placing::placed(at, &Value::Geometry(shape.clone()))? {
+            Value::Geometry(placed) => Ok(Exported::Shape(placed)),
+            other => panic!("placing a shape gives a shape, not {other:?}"),
+        },
+        Exported::Undefined(class) => Ok(Exported::Undefined(*class)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::str::FromStr;

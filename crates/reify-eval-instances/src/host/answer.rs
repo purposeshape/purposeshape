@@ -16,6 +16,7 @@ use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::decision::{Decision, Note};
 use crate::display_list::{DisplayList, Drawn, Placement};
 use crate::elements::Elements;
+use crate::export_set::{ExportSet, Exported};
 use crate::failure::InstanceFailure;
 use crate::forall_block::BlockElements;
 use crate::forall_values::BlockValues;
@@ -62,6 +63,10 @@ pub enum HostAnswer {
     /// An instance's display list: its bodies, then its single subs, each
     /// in declaration order (docs/prds/geometry-on-the-core.md 5.8).
     DisplayList(Vec<DrawnAnswer>),
+    /// An instance's export set: its final body unless it is aux, then
+    /// each non-aux single sub's set placed by its `at`, in declaration
+    /// order (docs/prds/geometry-on-the-core.md 5.8).
+    ExportSet(Vec<ExportedAnswer>),
     Failed(AnswerFailure),
     /// No answer follows from the inputs: a failure outside them, as text.
     Pending(String),
@@ -95,6 +100,15 @@ pub enum PlacementAnswer {
     At(reify_ir::Value),
     /// Its placement is undefined, or whether it is there undetermined, of
     /// this class.
+    Undefined(Class),
+}
+
+/// One entry of an instance's export set (geometry-on-the-core 5.8): a
+/// shape in the instance's frame, or a body whose shape is undefined, or
+/// whose presence is undetermined, of this class.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExportedAnswer {
+    Shape(reify_ir::GeometryDescription),
     Undefined(Class),
 }
 
@@ -412,6 +426,16 @@ pub(crate) fn of_value(value: &Erased) -> HostAnswer {
         )
     } else if let Some(list) = any.downcast_ref::<DisplayList>() {
         HostAnswer::DisplayList(list.items().iter().map(drawn_answer).collect())
+    } else if let Some(set) = any.downcast_ref::<ExportSet>() {
+        HostAnswer::ExportSet(
+            set.entries()
+                .iter()
+                .map(|entry| match entry {
+                    Exported::Shape(shape) => ExportedAnswer::Shape(shape.clone()),
+                    Exported::Undefined(class) => ExportedAnswer::Undefined(*class),
+                })
+                .collect(),
+        )
     } else if let Some(verdict) = any.downcast_ref::<Verdict>() {
         HostAnswer::Verdict(verdict_answer(verdict))
     } else if let Some(summary) = any.downcast_ref::<SummaryResult>() {

@@ -227,4 +227,9 @@ pub enum Unbuilt {
     /// (geometry-on-the-core 5.5), reached as an unnumbered make is, so its
     /// call child would have no name.
     UnnumberedCall,
+    /// A member `/bodies` lists whose value is defined and no shape
+    /// description. `bodies.rs` admits only a member whose table type is a
+    /// shape, so this is a defect of that rule: the export set answers it
+    /// rather than export a value that is no shape.
+    BodyIsNoShape,
 }

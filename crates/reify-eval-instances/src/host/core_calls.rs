@@ -47,8 +47,8 @@
 //!   more `Registered::kind` call, and the geometry member kind of
 //!   geometry-on-the-core γ (#12296) with another, always registered
 //!   (that plan's 5.1), and γ's tolerance-class and bodies kinds with one
-//!   more each, and geometry leaf ι's (#12303) display-list kind with one
-//!   more;
+//!   more each, and geometry leaf ι's (#12303) display-list and export-set
+//!   kinds with one more each;
 //! - `body_runs`: the core's count of body runs so far of each kind `new`
 //!   registers, through the one `Registered::kind` call that adds it; a
 //!   later kind leaf adds its kind with one more
@@ -84,6 +84,7 @@ use crate::constraint::ConstraintKind;
 use crate::core_seam::Read;
 use crate::definition_table::DefinitionTableKind;
 use crate::display_list::DisplayListKind;
+use crate::export_set::ExportSetKind;
 use crate::failure::InstanceFailure;
 use crate::forall_block::ForallBlockKind;
 use crate::forall_values::ForallValuesKind;
@@ -246,6 +247,7 @@ fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
         .and_then(Registered::kind::<ConstraintKind>)
         .and_then(Registered::kind::<DefinitionTableKind>)
         .and_then(Registered::kind::<DisplayListKind>)
+        .and_then(Registered::kind::<ExportSetKind>)
         .and_then(Registered::kind::<ForallBlockKind>)
         .and_then(Registered::kind::<ForallValuesKind>)
         .and_then(Registered::kind::<GeometryMemberKind>)

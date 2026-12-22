@@ -89,7 +89,8 @@ impl Reach {
                 | HostAnswer::Solve(_)
                 | HostAnswer::Report(_)
                 | HostAnswer::Bodies(_)
-                | HostAnswer::DisplayList(_),
+                | HostAnswer::DisplayList(_)
+                | HostAnswer::ExportSet(_),
             ) => vec![Reach::Other],
         }
     }

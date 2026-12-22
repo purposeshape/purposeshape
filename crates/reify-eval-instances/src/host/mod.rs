@@ -23,10 +23,10 @@ use reify_eval_source::DefinitionList;
 
 pub use answer::{
     AnswerFailure, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, DecisionAnswer,
-    DrawnAnswer, GapAnswer, GroupAnswer, GroupCounts, HostAnswer, ImpliedState, InnerReasonAnswer,
-    KeyedChildAnswer, LoopReportAnswer, MeasureAnswer, ObjectiveAnswer, OutsideReadsAnswer,
-    PlacementAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, ReportAnswer, SolveAnswer,
-    SummaryAnswer, TermAnswer, Totals, UnknownAnswer, VerdictAnswer,
+    DrawnAnswer, ExportedAnswer, GapAnswer, GroupAnswer, GroupCounts, HostAnswer, ImpliedState,
+    InnerReasonAnswer, KeyedChildAnswer, LoopReportAnswer, MeasureAnswer, ObjectiveAnswer,
+    OutsideReadsAnswer, PlacementAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, ReportAnswer,
+    SolveAnswer, SummaryAnswer, TermAnswer, Totals, UnknownAnswer, VerdictAnswer,
 };
 pub use body_runs::BodyRuns;
 pub use core_calls::Registration;
