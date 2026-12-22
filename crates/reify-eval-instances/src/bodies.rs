@@ -11,9 +11,11 @@
 //! it is evaluated from its own definition's unit,
 //! its `let` or its parameter's default taken, for each declaration of its
 //! name ([`candidates`]); and when that unit is no bare read
-//! ([`is_no_bare_read`]): no `ValueRef`, `CrossSubGeometryRef` or member
-//! read, so a read of another member, of another instance's body or of a
-//! member of a value is none. A parameter given an argument its declarer
+//! ([`is_no_bare_read`]): not a tree every path of which ends in a
+//! `ValueRef`, a `CrossSubGeometryRef` or a member read, so a read of
+//! another member, of another instance's body or of a member of a value is
+//! none, and so is an index into such a read (`let first = parts[0]` of a
+//! list handed down) or a conditional or match whose every arm is one. A parameter given an argument its declarer
 //! wrote, or made or opened with one, is no body of its instance: its shape
 //! is made where the argument is written (Q22). Neither is a parameter
 //! defaulted to a bare read (`param b : Solid = a`).
@@ -114,19 +116,35 @@ impl Listed {
     }
 }
 
-/// Whether `unit`'s tree is no bare read: not a read of a value cell
-/// (`ValueRef`), of another instance's geometry (`CrossSubGeometryRef`), or
-/// of a member of a value (an index by a string literal).
+/// Whether `unit`'s tree is no bare read ([`is_bare_read`]).
 fn is_no_bare_read(unit: &Unit) -> bool {
     !is_bare_read(&unit.tree)
 }
 
+/// Whether every path to `tree`'s value ends in a read, so its shape is
+/// made elsewhere (Q22): a read of a value cell (`ValueRef`), of another
+/// instance's geometry (`CrossSubGeometryRef`), or of a member of a value
+/// (an index by a string literal); an index, by any index, into a read
+/// (`parts[0]` of a list handed down); a list or set literal of reads,
+/// which such an index may take an element of; and a conditional or a
+/// match whose every arm is a read. Anything else, a geometry call above
+/// all, may make its shape here, and the member is a body.
 fn is_bare_read(tree: &CompiledExpr) -> bool {
     match &tree.kind {
         CompiledExprKind::ValueRef(_) | CompiledExprKind::CrossSubGeometryRef(_) => true,
-        CompiledExprKind::IndexAccess { index, .. } => {
+        CompiledExprKind::IndexAccess { object, index } => {
             matches!(index.kind, CompiledExprKind::Literal(Value::String(_)))
+                || is_bare_read(object)
         }
+        CompiledExprKind::ListLiteral(elements) | CompiledExprKind::SetLiteral(elements) => {
+            elements.iter().all(is_bare_read)
+        }
+        CompiledExprKind::Conditional {
+            then_branch,
+            else_branch,
+            ..
+        } => is_bare_read(then_branch) && is_bare_read(else_branch),
+        CompiledExprKind::Match { arms, .. } => arms.iter().all(|arm| is_bare_read(&arm.body)),
         _ => false,
     }
 }
@@ -262,6 +280,36 @@ mod tests {
             answers(&["Both"], &["Both.p/bodies"]),
             [bodies(&["a", "r"])]
         );
+    }
+
+    /// The plate's shape handed down to `h`, as a list and as a parameter,
+    /// is a body of the plate alone (Q22): an element of the list by an
+    /// integer index, a conditional between two reads and a read are none
+    /// of `h`'s bodies.
+    #[test]
+    fn an_element_of_a_list_handed_down_and_a_conditional_of_reads_are_no_bodies() {
+        const HANDED: &str = "structure def Plate { pub let body = box(100mm, 100mm, 5mm) }\n\
+                              structure def Holder { param parts : List<Solid>  param given : Solid  \
+                              param flag : Bool = true  let first = parts[0]  \
+                              let c = if flag then given else given  let alias = given  \
+                              let own = box(1mm, 1mm, 1mm) }\n\
+                              structure def Pair { sub plate : Plate  \
+                              sub h : Holder { parts = [self.plate.body]  given = self.plate.body } }\n";
+        let mut host = Host::new();
+        let loaded = host.load(
+            &compiled(HANDED),
+            &MemberKinds::built(),
+            &[in_entry("Pair")],
+            &Settings::default(),
+        );
+        let answers: Vec<_> = ["Pair.h/bodies", "Pair.plate/bodies"]
+            .iter()
+            .map(|at| {
+                host.answer(&loaded, &path(at))
+                    .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
+            })
+            .collect();
+        assert_eq!(answers, [bodies(&["own"]), bodies(&["body"])]);
     }
 
     /// A sub's body is its own instance's, and an instance with no geometry

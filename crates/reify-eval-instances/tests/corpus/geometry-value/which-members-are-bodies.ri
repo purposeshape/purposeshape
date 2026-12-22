@@ -11,10 +11,14 @@ structure def Part {
     let g = self.s.body
     let alias = a
     let f = face(a, "root")
+    param parts : List<Solid>
+    param flag : Bool = true
+    let first = parts[0]
+    let c = if flag then given else a
 }
 structure def Given {
-    sub p : Part { given = box(3mm, 3mm, 3mm) }
+    sub p : Part { given = box(3mm, 3mm, 3mm)  parts = [box(6mm, 6mm, 6mm)] }
 }
 structure def Both {
-    sub p : Part { given = box(3mm, 3mm, 3mm)  geometry = box(5mm, 5mm, 5mm) }
+    sub p : Part { given = box(3mm, 3mm, 3mm)  geometry = box(5mm, 5mm, 5mm)  parts = [box(6mm, 6mm, 6mm)] }
 }
