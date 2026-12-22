@@ -15,7 +15,7 @@ use super::openers::{
 use super::problem::{Problems, SetsOnTrial};
 use super::reached::Reached;
 use super::reading::{OneViewAtATime, Reading, Views, WalkOfReads, read_through_each};
-use super::template::{Family, Fillings, KindOfFamily};
+use super::template::{Family, Fillings, KindOfFamily, Outcomes};
 use super::walk::{Deciding, Extent, Line, OfTheFillings, Play, walk};
 use crate::probe::{Log, Probe, Saw, Sight};
 use crate::toy::{self, Contented, Part, Problem, Solution, SolvedPart};
@@ -234,6 +234,7 @@ fn a_part_one_more_than_its_part_of_the_decision_fails_k8_and_k9() {
 fn views_held_together_but_read_through_each_other_s_candidates_fail_the_edited_snapshot_check() {
     let extent = Extent {
         fillings: Fillings::TheFirst(1),
+        outcomes: Outcomes::Every,
         lines: vec![Line {
             opener: Opener::Probe,
             fillings: OfTheFillings::Every,

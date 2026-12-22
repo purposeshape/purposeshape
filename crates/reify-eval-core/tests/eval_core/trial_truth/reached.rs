@@ -327,6 +327,16 @@ impl Reached {
         self.add(Count::DecidedNotAtTheFirst, u64::from(not_first));
         let not_last = decided.is_some_and(|at| at + 1 < candidates);
         self.add(Count::DecidedNotAtTheLast, u64::from(not_last));
+        let parts: &[toy::Part] = match decision {
+            Decision::At { parts, .. } => parts,
+            Decision::NoCandidateHolds => &[],
+        };
+        let leaves = |part: toy::Part| u64::from(parts.contains(&part));
+        self.add(Count::DecidedOnAnAbsentPart, leaves(toy::Part::Absent));
+        self.add(
+            Count::DecidedOnAnUnassignedPart,
+            leaves(toy::Part::Unassigned),
+        );
         self.add(
             Count::RejectedNotByTheFirstDeciding,
             judged.rejected_not_by_the_first,
@@ -362,6 +372,12 @@ impl Reached {
     fn trial(&mut self, truth: &Truth, at: usize, trial: &Trial, row: &[Saw]) {
         self.add(Count::Trials, 1);
         self.add(Count::ReadsJudged, row.len() as u64);
+        let supposes = |outcome: &Expect| u64::from(trial.supposing().any(|(_, at)| at == outcome));
+        self.add(Count::TrialsSupposingAbsent, supposes(&Expect::Absent));
+        self.add(
+            Count::TrialsSupposingAFailure,
+            supposes(&Expect::Failure(toy::unassigned())),
+        );
         match &truth.edited[at] {
             Some(edited) => {
                 let compared = edited.compared.len() as u64;

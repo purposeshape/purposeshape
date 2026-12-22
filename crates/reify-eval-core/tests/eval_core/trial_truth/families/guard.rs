@@ -124,11 +124,18 @@ fn the_cell_y(with_a: bool) -> Member {
 /// or a constant false; the members x = cell[Tx] with Tx a constant, a or
 /// i, or x and w reading each other; Ty nothing or a. The slots: f,
 /// supposed true or false, and as a probe family an int; a, supposed two
-/// ints; and as a probe family g/x, an int. It is for a guard the trial
-/// opens and closes; a node that exists only under the trial and reads
-/// nothing supposed; a ring that exists only under the trial; a supposed
-/// place below a parent the trial makes absent, and below one absent in
-/// every trial.
+/// ints; and as a probe family g/x, an int. f and a are also left absent
+/// or unassigned, as a solver leaves an unknown it did not assign
+/// (contract 8). It is for a guard the trial opens and closes; a node
+/// that exists only under the trial and reads nothing supposed; a ring
+/// that exists only under the trial; a supposed place below a parent the
+/// trial makes absent, and below one absent in every trial; a guard on an
+/// absent condition, which is absent, and on a failed one, which it
+/// passes on as its answer; a cell over an absent or failed a.
+///
+/// The gate leaves out f's absent, which closes the guard as false does,
+/// and a's unassigned, which f's stands for (`Outcomes::TheGates`); a
+/// wider walk plays every outcome.
 ///
 /// Where g/x is on trial and the guard is open in the trial, g has read
 /// the members input the edit replaced x in, so its read is left out.
@@ -172,7 +179,14 @@ pub fn a_guard_on_trial() -> Family {
                     of: Scope::R,
                     held: 5,
                 },
-                outcomes: vec![Part::Flag(true), Part::Flag(false), Part::Int(13)],
+                outcomes: vec![
+                    Part::Flag(true),
+                    Part::Flag(false),
+                    Part::Int(13),
+                    Part::Absent,
+                    Part::Unassigned,
+                ],
+                gate_leaves_out: vec![Part::Absent],
             },
             Slot {
                 name: "a",
@@ -181,7 +195,8 @@ pub fn a_guard_on_trial() -> Family {
                     of: Scope::R,
                     held: 2,
                 },
-                outcomes: vec![Part::Int(7), Part::Int(-40)],
+                outcomes: vec![Part::Int(7), Part::Int(-40), Part::Absent, Part::Unassigned],
+                gate_leaves_out: vec![Part::Unassigned],
             },
             Slot {
                 name: "g/x",
@@ -190,6 +205,7 @@ pub fn a_guard_on_trial() -> Family {
                     at: at(&["g", "x"]),
                 },
                 outcomes: vec![Part::Int(50)],
+                gate_leaves_out: Vec::new(),
             },
         ],
         i_holds: 1000,

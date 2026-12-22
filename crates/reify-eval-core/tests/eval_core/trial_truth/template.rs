@@ -252,12 +252,22 @@ pub enum Seat {
 
 /// A place a view may suppose, named `name` in words; the type it answers
 /// in a solve family, where a member on trial is a part read as that type;
-/// where it is; and the outcomes a trial may suppose there.
+/// where it is; the outcomes a trial may suppose there; and those of them
+/// the gate does not play (`Outcomes::TheGates`), which a wider walk does.
 pub struct Slot {
     pub name: &'static str,
     pub of_type: PartType,
     pub seat: Seat,
     pub outcomes: Vec<Part>,
+    pub gate_leaves_out: Vec<Part>,
+}
+
+/// Which of a slot's outcomes a walk plays: every one, or the gate's,
+/// which leave out the slot's `gate_leaves_out`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcomes {
+    Every,
+    TheGates,
 }
 
 impl Slot {
@@ -301,11 +311,15 @@ impl Slot {
     }
 }
 
-/// Whether `part` is of the type `of_type`.
+/// Whether `part` may be supposed at a place of the type `of_type`: a
+/// value of that type, or absent or unassigned, which are of no type and
+/// so of none other than the place's.
 fn takes(of_type: PartType, part: &Part) -> bool {
     matches!(
         (of_type, part),
-        (PartType::Int, Part::Int(_)) | (PartType::Flag, Part::Flag(_))
+        (PartType::Int, Part::Int(_))
+            | (PartType::Flag, Part::Flag(_))
+            | (_, Part::Absent | Part::Unassigned)
     )
 }
 
@@ -421,16 +435,21 @@ impl KindOfFamily {
         }
     }
 
-    /// The outcomes a trial may suppose at `slot`. A solve family leaves
-    /// out an outcome of another type than its slot's: a part given a part
-    /// of the other type answers a failure in the real design, which is
-    /// the kind breaking the rule that a view supposes exactly the content
-    /// its opener's result gives, not the core.
-    pub fn outcomes(self, slot: &Slot) -> Vec<Part> {
-        let outcomes = slot.outcomes.iter().copied();
+    /// The outcomes a trial may suppose at `slot`, of those `outcomes`
+    /// names. A solve family leaves out a value of another type than its
+    /// slot's: a part given a part of the other type answers a failure in
+    /// the real design, which is the kind breaking the rule that a view
+    /// supposes exactly the content its opener's result gives, not the
+    /// core. It keeps absent and unassigned, which a part of either type
+    /// answers as they are (contract 8).
+    pub fn outcomes(self, slot: &Slot, outcomes: Outcomes) -> Vec<Part> {
+        let played = slot.outcomes.iter().copied().filter(|part| match outcomes {
+            Outcomes::Every => true,
+            Outcomes::TheGates => !slot.gate_leaves_out.contains(part),
+        });
         match self {
-            KindOfFamily::Probe => outcomes.collect(),
-            KindOfFamily::Solve => outcomes.filter(|part| slot.takes(part)).collect(),
+            KindOfFamily::Probe => played.collect(),
+            KindOfFamily::Solve => played.filter(|part| slot.takes(part)).collect(),
         }
     }
 
