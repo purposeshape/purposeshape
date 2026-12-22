@@ -1,0 +1,14 @@
+tests = "a collection sub contributes nothing to its declarer's display list or export set; a single sub beside it does."
+rule = "docs/prds/geometry-on-the-core.md 5.8 (\"Collections: the old engine neither draws nor exports the elements of a collection sub (`walk_placed_realizations`: `if sub.is_collection { continue; }`) ... a collection sub contributes nothing to either set. It goes on #10551's list as a known gap the switch keeps\")."
+provenance = "geometry-on-the-core leaf ι (#12303), collections."
+needs = ["instance", "collection", "geometry-value", "display"]
+answer_basis = '''
+traced from PRD 5.8. `Rack` has no body of its own. `pegs` is a collection sub of two elements, and the old rule is carried: it contributes nothing to either set. `one` is a single sub, listed with no `at`, so unplaced, and not aux; its set, its body `box(w, w, w)` with `w` 10 mm, printed `box(0.01 m, 0.01 m, 0.01 m)`, is added unplaced.'''
+
+[[expect]]
+path = "Rack/display"
+display = [{ sub = "one" }]
+
+[[expect]]
+path = "Rack/export-set"
+export_set = ["box(0.01 m, 0.01 m, 0.01 m)"]

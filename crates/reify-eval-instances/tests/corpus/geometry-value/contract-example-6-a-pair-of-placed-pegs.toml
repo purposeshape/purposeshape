@@ -1,0 +1,28 @@
+tests = "contract Example 6: the parent's display list is (a, its transform), (b, its transform), and its export set is each peg's body placed by its peg's `at`; each peg's own list and set hold its own body, unplaced."
+rule = "docs/prds/geometry-on-the-core.md 5.8 (\"The display list of an instance lists every body by step, and each sub by step with its transform\"; \"Each non-`aux` sub contributes its own export set, placed by its `at`\"); docs/evaluation-core-contract.md Example 6 (\"The parent's displayable geometry is a node whose result is a list: (a, its transform), (b, its transform). Making it needs no kernel.\")."
+provenance = "geometry-on-the-core leaf ι (#12303), contract Example 6's display and export rows (leaf ζ₁ #12299 adds `total_vol` and the union's volume)."
+needs = ["instance", "braces", "geometry-value", "display"]
+answer_basis = '''
+traced from PRD 5.5 and 5.8 and contract Example 6, whose text this is but for `pub let body`: the contract's `let body` is private, and spec 7.4 lets no parent read a private member as `self.a.body`, so `total_vol` could not be written over it. `total_vol` is a number, no body, and `a` and `b` are subs, so `Pair` has no body of its own, and its display list is its two subs in declaration order, each with "its transform": the value of its placement cell `Pair/at[a]`, `Pair/at[b]`. `a`'s `at` is `transform3(orient_identity(), vec3(0mm, 0mm, 0mm))`, printed `transform([1, 0, 0, 0]q, vec(0 m, 0 m, 0 m))`; `b`'s moves by (50, 0, 0) mm, printed `transform([1, 0, 0, 0]q, vec(0.05 m, 0 m, 0 m))`, as G2's entry prints it. Neither is written `aux`, so neither is hidden. Each peg's own list holds its one body, `body`, a `let` of a geometry call (5.5), unhidden. `Pair`'s export set is its own final body, of which it has none, then each non-aux sub's set placed by its `at`, in declaration order: `a`'s set is its body `box(w, w, 20mm)` with `w` 10 mm, printed `box(0.01 m, 0.01 m, 0.02 m)`, and `b`'s with `w` 20 mm is `box(0.02 m, 0.02 m, 0.02 m)`; placing is the placed node `placed(<at>, <body>)`, the transform first and unnormalised (5.5), so `a`'s identity `at` still prints as a placed node. `b`'s own set is its body in its own frame, unplaced.'''
+
+[[expect]]
+path = "Pair/display"
+display = [
+    { sub = "a", at = "transform([1, 0, 0, 0]q, vec(0 m, 0 m, 0 m))" },
+    { sub = "b", at = "transform([1, 0, 0, 0]q, vec(0.05 m, 0 m, 0 m))" },
+]
+
+[[expect]]
+path = "Pair.a/display"
+display = [{ body = "body" }]
+
+[[expect]]
+path = "Pair/export-set"
+export_set = [
+    "placed(transform([1, 0, 0, 0]q, vec(0 m, 0 m, 0 m)), box(0.01 m, 0.01 m, 0.02 m))",
+    "placed(transform([1, 0, 0, 0]q, vec(0.05 m, 0 m, 0 m)), box(0.02 m, 0.02 m, 0.02 m))",
+]
+
+[[expect]]
+path = "Pair.b/export-set"
+export_set = ["box(0.02 m, 0.02 m, 0.02 m)"]

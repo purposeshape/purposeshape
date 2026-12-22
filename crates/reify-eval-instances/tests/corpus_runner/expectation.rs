@@ -848,6 +848,7 @@ mod tests {
     use serde::Deserialize;
 
     use super::{Expectation, Form, GateState, ROW_GATES, RowGate};
+    use crate::display_forms::ExpectedDrawn;
     use crate::needs::Need;
 
     #[derive(Deserialize)]
@@ -890,6 +891,104 @@ mod tests {
             refused.to_string().contains("geometry-value"),
             "the refusal names the word, got: {refused}"
         );
+    }
+
+    /// An entry of one `[[expect]]` row at `path` written `form`, needing
+    /// `needs`.
+    fn entry(needs: &str, path: &str, form: &str) -> String {
+        format!(
+            "tests = \"t\"\nrule = \"r\"\nprovenance = \"p\"\nneeds = {needs}\n\
+             answer_basis = \"stated\"\n\n[[expect]]\npath = \"{path}\"\n{form}\n"
+        )
+    }
+
+    /// A `display` row is the geometry plan's (docs/prds/geometry-on-the-core.md
+    /// 5.8): an entry pinning one needs `display`, whose leaf ι (#12303)
+    /// compares it. Its items are read in order, `hidden` false where it is
+    /// not written and a sub's `at` none where it is not.
+    #[test]
+    fn a_display_row_needs_display() {
+        let form = r#"display = [{ body = "a" }, { sub = "b", at = "t", hidden = true }]"#;
+        let loaded = crate::entry::EntryRecord::from_toml(&entry(
+            r#"["instance", "geometry-value", "display"]"#,
+            "Pair/display",
+            form,
+        ))
+        .unwrap_or_else(|error| panic!("a display row needing its word loads: {error}"));
+        let expected = [
+            ExpectedDrawn::Body {
+                name: "a".to_string(),
+                hidden: false,
+            },
+            ExpectedDrawn::Sub {
+                name: "b".to_string(),
+                hidden: true,
+                at: Some("t".to_string()),
+            },
+        ];
+        assert!(
+            matches!(&loaded.expect[0].form, Form::Display(items) if items[..] == expected[..]),
+            "the two items, in order: {:?}",
+            loaded.expect[0].form
+        );
+        let refused = crate::entry::EntryRecord::from_toml(&entry(
+            r#"["instance", "geometry-value"]"#,
+            "Pair/display",
+            form,
+        ))
+        .expect_err("a display row whose entry lacks `display` is refused");
+        assert!(
+            refused.to_string().contains("`display`"),
+            "the refusal names the word, got: {refused}"
+        );
+    }
+
+    /// An `export_set` row is compared by leaf ι (#12303) too: an entry
+    /// pinning one needs `display`. Its descriptions are read in order.
+    #[test]
+    fn an_export_set_row_needs_display() {
+        let form = r#"export_set = ["box(1, 1, 1)"]"#;
+        let loaded = crate::entry::EntryRecord::from_toml(&entry(
+            r#"["instance", "geometry-value", "display"]"#,
+            "Pair/export-set",
+            form,
+        ))
+        .unwrap_or_else(|error| panic!("an export_set row needing its word loads: {error}"));
+        assert!(
+            matches!(&loaded.expect[0].form, Form::ExportSet(set) if set[..] == ["box(1, 1, 1)"]),
+            "the one description: {:?}",
+            loaded.expect[0].form
+        );
+        let refused = crate::entry::EntryRecord::from_toml(&entry(
+            r#"["instance", "geometry-value"]"#,
+            "Pair/export-set",
+            form,
+        ))
+        .expect_err("an export_set row whose entry lacks `display` is refused");
+        assert!(
+            refused.to_string().contains("`display`"),
+            "the refusal names the word, got: {refused}"
+        );
+    }
+
+    /// A display item is a body or a sub, exactly one, and only a sub has a
+    /// placement: an item writing both, neither, or `at` on a body is
+    /// refused, naming the item.
+    #[test]
+    fn a_display_item_that_is_not_one_body_or_one_sub_is_refused_naming_it() {
+        for (item, says) in [
+            (r#"{ body = "a", sub = "b" }"#, "both"),
+            (r#"{ hidden = true }"#, "neither"),
+            (r#"{ body = "a", at = "t" }"#, "`at` on a body"),
+        ] {
+            match read(&format!("display = [{item}]")) {
+                Ok(row) => panic!("a display item writing {says} is refused, got {row:?}"),
+                Err(error) => assert!(
+                    error.contains("display item 1"),
+                    "the refusal of an item writing {says} names the item: {error}"
+                ),
+            }
+        }
     }
 
     #[test]

@@ -1,0 +1,26 @@
+tests = "an `aux let` and an `aux` sub are listed in the display list, marked hidden, and are left out of the export set; an aux sub's own list holds its own bodies, each with its own mark."
+rule = "docs/prds/geometry-on-the-core.md 5.8 (\"An `aux let` or `aux` sub is listed, marked hidden: it is tessellated and shipped hidden, not left out\"; the export set's final body is \"the last body in declaration order among all its bodies, `aux` ones included; then dropped if it is `aux`. Each non-`aux` sub contributes its own export set\"); docs/prds/v0_6/sub-placement-and-surfacing.md §3, rule 2."
+provenance = "geometry-on-the-core leaf ι (#12303), the aux mark."
+needs = ["instance", "geometry-value", "display"]
+answer_basis = '''
+traced from PRD 5.5 and 5.8. `blank` and `plate` are `let`s of geometry calls, so bodies of `Deck` (5.5), listed first in declaration order; `blank` is written `aux`, so it is listed hidden, not left out. `jig` and `peg` are single subs, listed after the bodies in declaration order, with no `at`, so unplaced; `jig` is written `aux`, so hidden. Each item's mark is its own: `jig`'s own list holds its body `body` unhidden, and a drawer hides all below a hidden sub. The export set's final body is the last of `Deck`'s bodies, `plate`, which is not aux, so it is exported: `difference(blank, box(10mm, 10mm, 5mm))` with `blank` 40 x 40 x 5 mm, printed `difference(box(0.04 m, 0.04 m, 0.005 m), box(0.01 m, 0.01 m, 0.005 m))`, each operand printing its own tree. Then each non-aux sub's set: `jig` is aux and adds nothing; `peg` adds its body `box(w, w, w)` with `w` 10 mm, printed `box(0.01 m, 0.01 m, 0.01 m)`, unplaced, since `peg` has no `at`.'''
+
+[[expect]]
+path = "Deck/display"
+display = [
+    { body = "blank", hidden = true },
+    { body = "plate" },
+    { sub = "jig", hidden = true },
+    { sub = "peg" },
+]
+
+[[expect]]
+path = "Deck.jig/display"
+display = [{ body = "body" }]
+
+[[expect]]
+path = "Deck/export-set"
+export_set = [
+    "difference(box(0.04 m, 0.04 m, 0.005 m), box(0.01 m, 0.01 m, 0.005 m))",
+    "box(0.01 m, 0.01 m, 0.01 m)",
+]

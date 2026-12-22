@@ -1,0 +1,10 @@
+structure def Peg {
+    param w : Length = 10mm
+    pub let body = box(w, w, w)
+}
+structure def Deck {
+    aux let blank = box(40mm, 40mm, 5mm)
+    let plate = difference(blank, box(10mm, 10mm, 5mm))
+    aux sub jig : Peg
+    sub peg : Peg
+}
