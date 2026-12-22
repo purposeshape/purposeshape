@@ -25,15 +25,12 @@ use crate::unrepeatable::Origin;
 use crate::waits::Waits;
 
 /// Where a finished body's node is: its path, among the core's paths, in
-/// a state with these limit settings, outside every view or not; and how
-/// many records of what a view-opener's trials rested on the store keeps
-/// per prefix.
+/// a state with these limit settings, outside every view or not.
 pub(crate) struct Place<'a> {
     pub path: PathId,
     pub paths: &'a PathTable,
     pub limits: &'a Limits,
     pub outside_views: bool,
-    pub alternatives: Option<usize>,
 }
 
 /// A finished run's `outcome`, with what it is to the store as its kind's
@@ -175,9 +172,7 @@ pub(crate) fn filed(
         let recorded = recording.finish(place.path, declared, place.limits, place.paths, kinds);
         match recorded {
             Some((rested_on, trials)) => {
-                let alternatives = place.alternatives;
-                let answering =
-                    store.file_rested_on(chain, rested_on, result, alternatives, filing);
+                let answering = store.file_rested_on(chain, rested_on, result, filing);
                 (Views::Opened(Some(trials)), answering)
             }
             None => (Views::Opened(None), Answering::Unfiled(result)),
