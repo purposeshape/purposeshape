@@ -114,7 +114,12 @@ fn an_objective_has_a_unit_and_its_sense() {
     let objectives: Vec<(Option<Sense>, bool)> = table
         .iter()
         .filter(|member| member.kind == MemberKind::Objective)
-        .map(|member| (member.objective, member.unit.is_some()))
+        .map(|member| {
+            (
+                member.objective.as_ref().map(|objective| objective.sense),
+                member.unit.is_some(),
+            )
+        })
         .collect();
     assert_eq!(
         objectives,
@@ -128,7 +133,10 @@ fn an_objective_has_a_unit_and_its_sense() {
         .iter()
         .find(|member| member.kind == MemberKind::Objective)
         .expect("`c`'s braces write an objective");
-    assert_eq!(minimize.objective, Some(Sense::Minimize));
+    assert_eq!(
+        minimize.objective.as_ref().map(|objective| objective.sense),
+        Some(Sense::Minimize)
+    );
     assert!(minimize.unit.is_some());
 }
 

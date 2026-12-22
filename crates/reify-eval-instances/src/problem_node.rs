@@ -239,12 +239,12 @@ impl Listing<'_> {
                 shape: ConstraintForm::of(member).shape(),
             });
         }
-        if let Some(sense) = member.objective {
+        if let Some(objective) = &member.objective {
             let unit = member
                 .unit
                 .ok_or(InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit))?;
             self.problem.objectives.push(ProblemObjective {
-                sense,
+                sense: objective.sense,
                 unit: site.unit(unit),
                 guards: guards.clone(),
             });
