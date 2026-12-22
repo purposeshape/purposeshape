@@ -3,13 +3,28 @@
 //! parameter's cell in one batch. A parameter with a value gives its field
 //! that value; one that is undefined, or whose presence is undetermined,
 //! gives its field undefined, since the value still exists (D13 item 16);
-//! an absent one is left out; a failed one blocks the value. A parameter
-//! whose node is no cell leaves the value not built, naming selectors and
-//! geometry: only a geometry parameter can be one, once a kind evaluates
-//! it, and how a structure value carries it is the geometry design's
-//! (#10611). Until then a geometry parameter's row is empty, so it fails and
-//! blocks the value. Its result is a cell's, so whatever reads a cell reads
-//! it. The summary never reads it.
+//! an absent one is left out; a failed one blocks the value.
+//!
+//! A geometry parameter is a cell's result too, its geometry member's
+//! (docs/prds/geometry-on-the-core.md 5.5), so the value carries it as its
+//! description, in the frame of the instance that made the value: that
+//! instance's own. A placed sub's value holds its body unplaced by its
+//! `at`, which only a read of the member through the sub places
+//! ([`crate::placed_read`]). A made value holds the body its maker gave,
+//! never re-expressed ([`crate::handed_down`]), or the one its default
+//! makes. Where a test's setup empties the geometry member row (that
+//! plan's D26), a geometry parameter fails and blocks the value. A
+//! parameter of an instance's type is a cell holding that instance's
+//! value.
+//!
+//! What is left is a parameter whose node answers no cell's result. None of
+//! this crate's rows evaluates a parameter so: a `param` is a cell or a
+//! geometry member. Only a member kind supplied from outside this crate,
+//! in a row that only a test sets, could be one. It leaves the value not
+//! built, and nothing panics.
+//!
+//! Its result is a cell's, so whatever reads a cell reads it. The summary
+//! never reads it.
 
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
 use reify_ir::Value;
@@ -69,7 +84,8 @@ impl Kind for AsValueKind {
 enum Unmade {
     /// A parameter failed.
     Blocked,
-    /// A parameter's node is no cell.
+    /// A parameter's node answers no cell's result: only a member kind
+    /// supplied from outside this crate could.
     NotBuilt(Unbuilt),
 }
 
@@ -81,6 +97,10 @@ fn field(answered: Answered) -> Result<Option<Value>, Unmade> {
         Answered::Undefined(_) | Answered::PresenceUndetermined(_) => Ok(Some(Value::Undef)),
         Answered::Absent => Ok(None),
         Answered::Failed => Err(Unmade::Blocked),
+        // A parameter whose node answers no cell's result: no row this
+        // crate builds is one, since a geometry parameter is its geometry
+        // member's cell result; only a kind supplied from outside this
+        // crate could be.
         Answered::NotACell => Err(Unmade::NotBuilt(Unbuilt::SelectorOrGeometry)),
     }
 }
@@ -104,11 +124,12 @@ mod tests {
         assert_eq!(field(Answered::Failed), Err(Unmade::Blocked));
     }
 
-    /// Only a geometry parameter's node can be no cell, once a kind
-    /// evaluates one (#10611): the value is then not built, and nothing
-    /// panics.
+    /// A parameter whose node answers no cell's result, which only a member
+    /// kind supplied from outside this crate could be (a geometry parameter
+    /// is its geometry member's cell result), leaves the value not built,
+    /// and nothing panics.
     #[test]
-    fn a_parameter_whose_node_is_no_cell_leaves_the_value_not_built() {
+    fn a_parameter_whose_node_answers_no_cell_result_leaves_the_value_not_built() {
         assert_eq!(
             field(Answered::NotACell),
             Err(Unmade::NotBuilt(Unbuilt::SelectorOrGeometry))
@@ -126,16 +147,24 @@ mod tests {
     /// The answers at `paths` of `SHOP` with a root at `Shop`, asked in
     /// order.
     fn shop_answers(paths: &[&str]) -> Vec<crate::host::HostAnswer> {
+        shop_answers_with(&crate::member_kinds::MemberKinds::built(), paths)
+    }
+
+    /// The answers at `paths` of `SHOP` with a root at `Shop` under
+    /// `kinds`, asked in order.
+    fn shop_answers_with(
+        kinds: &crate::member_kinds::MemberKinds,
+        paths: &[&str],
+    ) -> Vec<crate::host::HostAnswer> {
         use std::str::FromStr;
 
         use crate::host::{Host, Settings};
-        use crate::member_kinds::MemberKinds;
         use crate::test_support::{compiled, in_entry};
 
         let mut host = Host::debugging();
         let loaded = host.load(
             &compiled(SHOP),
-            &MemberKinds::built(),
+            kinds,
             &[in_entry("Shop")],
             &Settings::default(),
         );
@@ -149,6 +178,59 @@ mod tests {
             .collect();
         assert!(host.take_reports().is_empty(), "the core reports nothing");
         answered
+    }
+
+    /// Where a test's setup empties the geometry member row, a geometry
+    /// parameter fails, and the value reading it is blocked.
+    #[test]
+    fn with_the_geometry_row_emptied_a_geometry_parameter_blocks_the_value() {
+        use crate::host::{AnswerFailure, HostAnswer};
+
+        let emptied = crate::member_kinds::MemberKinds::built()
+            .without_row(reify_eval_source::MemberKind::GeometryMember);
+        let answered = shop_answers_with(&emptied, &["Shop.s/as-value", "Shop.s.r"]);
+        assert_eq!(answered[0], HostAnswer::Failed(AnswerFailure::Blocked));
+        assert_eq!(answered[1], HostAnswer::Value(millimetres(2.0)));
+    }
+
+    /// A parameter of an instance's type is a cell holding that instance's
+    /// value, so the value of its holder carries it as a field.
+    #[test]
+    fn a_parameter_of_an_instance_s_type_is_a_cell_holding_its_value() {
+        use std::str::FromStr;
+
+        use crate::host::{Host, Settings};
+        use crate::member_kinds::MemberKinds;
+        use crate::test_support::{compiled, in_entry};
+
+        let source = "structure def Tool { param r : Length = 2mm }\n\
+                      structure def Holder { param t : Tool = Tool() }\n\
+                      structure def Bench { sub h : Holder { t = Tool(r: 5mm) } }\n";
+        let mut host = Host::debugging();
+        let loaded = host.load(
+            &compiled(source),
+            &MemberKinds::built(),
+            &[in_entry("Bench")],
+            &Settings::default(),
+        );
+        let mut answer = |at: &str| {
+            let path = reify_core::InstancePath::from_str(at).expect("a test path parses");
+            let answered = host
+                .answer(&loaded, &path)
+                .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"));
+            value_of(at, &answered)
+        };
+        let t = answer("Bench.h.t");
+        let Value::StructureInstance(tool) = &t else {
+            panic!("`Bench.h.t` is a structure value: {t:?}");
+        };
+        assert_eq!(tool.fields.get("r"), Some(&millimetres(5.0)));
+        let holder = answer("Bench.h/as-value");
+        let Value::StructureInstance(holder) = &holder else {
+            panic!("`Bench.h/as-value` is a structure value: {holder:?}");
+        };
+        assert_eq!(holder.fields.get("t"), Some(&t));
+        assert!(host.take_reports().is_empty(), "the core reports nothing");
     }
 
     /// The value `answer` holds.

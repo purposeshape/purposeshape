@@ -100,10 +100,12 @@ pub enum Unbuilt {
     /// What only geometry leaf θ (#12302) routes: an ad-hoc selector, a
     /// selector resolved to its sub-shapes, `single` of a selector, and any
     /// node typed `Feature`; a selector read through, or handed down to, a
-    /// sub written with `at`, which would need placing; and a parameter read
-    /// into its instance's value whose node is no cell. A shape, a selector
-    /// call over one and a read of another instance's geometry member are
-    /// built (geometry-on-the-core 5.5).
+    /// sub written with `at`, which would need placing. Also a parameter read
+    /// into its instance's value whose node answers no cell's result, which
+    /// no row this crate builds evaluates and only a member kind supplied
+    /// from outside it could. A shape, a selector call over one, a read of
+    /// another instance's geometry member and a geometry parameter read into
+    /// a value are built (geometry-on-the-core 5.5).
     SelectorOrGeometry,
     /// A purpose's reflective query on its subject, or the reflective list
     /// of cells the old engine expands one to: what either means on this
