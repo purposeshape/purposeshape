@@ -10,7 +10,7 @@
 
 use reify_eval_core::{
     Binding, Budget, Builder, Core, Cx, Declaration, Event, Failure, Hash128, Input, InputKey,
-    Kind, KindId, Outcome, Path, Previous, Produced, Ref, Request, Step, Value, Wanted,
+    Kind, KindId, Outcome, Path, Previous, Produced, Ref, Request, Step, Store, Value, Wanted,
 };
 
 use crate::toy::{self, Contented, Got};
@@ -516,10 +516,28 @@ fn r(step: &str) -> Path {
 /// that a deterministic run could not recompute would be told.
 fn told_by_fresh_core(core: &Core, inputs: Vec<(InputKey, Input)>, steps: &[&str]) -> Vec<Got> {
     let handed = core.selected_store(|result| !result.deterministic());
+    told_in_turn_by_core_on(handed, [inputs], steps).remove(0)
+}
+
+/// The answers at the paths `steps` name below "r" to a core built on
+/// `handed` and asked a snapshot of each of `asked` in turn, every snapshot
+/// held to the end: one list for each snapshot.
+fn told_in_turn_by_core_on(
+    handed: Store,
+    asked: impl IntoIterator<Item = Vec<(InputKey, Input)>>,
+    steps: &[&str],
+) -> Vec<Vec<Got>> {
     let mut fresh = builder().on_store(handed).build();
-    let snapshot = fresh.snapshot(inputs);
     let paths: Vec<Path> = steps.iter().map(|step| r(step)).collect();
-    told(&mut fresh, &snapshot, &paths.iter().collect::<Vec<_>>())
+    let paths: Vec<&Path> = paths.iter().collect();
+    let mut held = Vec::new();
+    let mut answers = Vec::new();
+    for inputs in asked {
+        let snapshot = fresh.snapshot(inputs);
+        answers.push(told(&mut fresh, &snapshot, &paths));
+        held.push(snapshot);
+    }
+    answers
 }
 
 /// Whether `k`, an answer of the cell k, is within w's tolerance 1 of the
@@ -700,92 +718,23 @@ fn a_solve_s_answer_still_holds_after_the_trial_result_it_accepted_is_trimmed() 
     );
 }
 
-/// A FINDING put to Leo under PRD section 6 (task #11997, esc-11997-1), not
-/// a ruled answer; it FAILS on this branch by design, and stays failing as written
-/// until Leo rules and a later change lands. The model, with the core
-/// keeping one rested-on alternative: S1, the solve over u = 3, 4, 5 with
-/// offset -4, is told s, u and w (4, 4, 4); its solve result is not
-/// deterministic, since its trials ran w, which asked for last time. S2,
-/// offset -5, is asked s alone, and its request is left live: s answers u =
-/// 5, and S2's record displaces S1's. S3, offset -3, is asked s with S2 and
-/// its request still held: s answers u = 3, and S3's record displaces S2's,
-/// with S2's result, though S2's live index points at it (contract 6
-/// "Alternatives": "dropping the oldest together with its result"; contract
-/// 5.5: a result is kept while a live snapshot's index points at it). A
-/// trim removes the results nothing holds. S2 is asked s, w and k again:
-/// the live index still answers with the displaced result, s = 5. Both
-/// requests end, and a fresh core handed the session's non-deterministic
-/// results (contract 5.6, and G0) is asked s on S2's inputs: the displaced
-/// result is not among them, and its trials, handed none of the solve's
-/// own, find no candidate holds. The two counts of stored non-deterministic
-/// solve results pin the displacement as built; a rule that spares held
-/// records changes them, and not the last assertion (G0).
-#[test]
-fn a_displaced_non_deterministic_solve_answer_is_still_handed_to_a_fresh_core() {
-    let mut core = builder().rested_on_alternatives(1).build();
-    let s1 = core.snapshot(solve_over_warm(&[3, 4, 5], -4));
-    assert_eq!(
-        told(&mut core, &s1, &[&r("s"), &r("u"), &r("w")]),
-        [Got::solution(4), Got::Int(4), Got::Int(4)]
-    );
-    let s2 = toy::edited(&s1, [toy::named("offset", -5_i64)]);
-    let (solving, events) = toy::evaluate_to_idle(&mut core, &s2, &[&r("s")]);
-    let s = toy::got(toy::answer_at(&events, &solving, &r("s")));
-    assert_eq!(s, Got::solution(5), "the trials are cold, w = u");
-    assert_eq!(
-        not_deterministic(&core, toy::Solve::ID),
-        1,
-        "S2's record displaced S1's, with its result"
-    );
-    let s3 = toy::edited(&s2, [toy::named("offset", -3_i64)]);
-    assert_eq!(told(&mut core, &s3, &[&r("s")]), [Got::solution(3)]);
-    assert_eq!(
-        not_deterministic(&core, toy::Solve::ID),
-        1,
-        "S3's record displaced S2's, with its result, though S2 and its request are held"
-    );
-    let trimmed = core.counters().results_trimmed();
-
-    core.trim();
-
-    let trimmed = core.counters().results_trimmed() - trimmed;
-    assert!(trimmed > 0, "the trials' results, which nothing holds");
-    let (reading, events) = toy::evaluate_to_idle(&mut core, &s2, &[&r("s"), &r("w"), &r("k")]);
-    let [session_s, w, k] =
-        [r("s"), r("w"), r("k")].map(|path| toy::got(toy::answer_at(&events, &reading, &path)));
-    core.end(reading);
-    core.end(solving);
-    assert_eq!(
-        session_s, s,
-        "the live index still answers with the displaced result"
-    );
-    assert_eq!(
-        told_by_fresh_core(&core, solve_over_warm(&[3, 4, 5], -5), &["s"]),
-        [s],
-        "a fresh core handed the session's non-deterministic results answers s as the session \
-         did; the session's w = {w:?} and k = {k:?} ({trimmed} results trimmed)"
-    );
-}
-
-/// A FINDING put to Leo under PRD section 6 (task #11997, esc-11997-1), not
-/// a ruled answer; it FAILS on this branch by design, and stays failing as written
-/// until Leo rules and a later change lands. The model of
-/// `a_displaced_non_deterministic_solve_answer_is_still_handed_to_a_fresh_core`
-/// with the solve's run filed nowhere instead of displaced, and no limit on
-/// alternatives: `solve_over_warm_opened_inside`, whose cell k also reads
+/// The case contract 6 "When nothing is filed" names (passage C; Leo's
+/// ruling of 2026-12-17 on esc-11997-3, "Not handed"): a toy solve over a
+/// warm node whose run is filed nowhere, its answer then carried to no
+/// other core. `solve_over_warm_opened_inside`, whose cell k also reads
 /// e/0/v, so that under the outer solve's trial the inner solve t opens its
-/// view inside the outer view (contract 6, "When nothing is filed"). S1,
-/// offset -4, is told s, u, w and k (4, 4, 4, 0), and no non-deterministic
-/// solve result is stored. S2, offset -5, is asked s alone and its request
-/// is left live: s answers u = 5, and still none is stored, since the outer
-/// solve's run is in no store. Before any trim a fresh core handed the
-/// session's non-deterministic results answers s = 5 as well, as it runs
-/// the trials itself: the answer is not handed, and G0 holds. After a trim
-/// removes the trials' results, S2 is asked s, w and k again and the session
-/// still answers s = 5, while the fresh core's trials find no candidate
-/// holds.
+/// view inside the outer view. S1, offset -4, is told s, u, w and k (4, 4,
+/// 4, 0), and no non-deterministic solve result is stored. S2, offset -5,
+/// is asked s alone and its request is left live: s answers u = 5, and
+/// still none is stored, since the outer solve's run is in no store. Before
+/// any trim a fresh core handed the session's non-deterministic results
+/// runs the trials itself and answers s = 5 as well. After a trim removes
+/// the trials' results, S2 is asked s, w and k again and the session still
+/// answers s = 5, while the fresh core's trials find no candidate holds: an
+/// answer 5.6 does not accept. Task #11995 is to make that fresh core
+/// agree, and flips the last assertion.
 #[test]
-fn a_non_deterministic_solve_answer_filed_nowhere_is_still_handed_to_a_fresh_core() {
+fn a_toy_solve_answer_over_a_warm_node_filed_nowhere_is_carried_to_no_other_core() {
     let mut core = builder().build();
     let s1 = core.snapshot(solve_over_warm_opened_inside(&[3, 4, 5], -4));
     assert_eq!(
@@ -818,28 +767,35 @@ fn a_non_deterministic_solve_answer_filed_nowhere_is_still_handed_to_a_fresh_cor
         [r("s"), r("w"), r("k")].map(|path| toy::got(toy::answer_at(&events, &reading, &path)));
     core.end(reading);
     core.end(solving);
-    assert_eq!(session_s, s, "the live index still answers with the same s");
+    assert_eq!(
+        session_s,
+        Got::solution(5),
+        "the live index still answers with the same s"
+    );
     assert_eq!(
         told_by_fresh_core(&core, solve_over_warm_opened_inside(&[3, 4, 5], -5), &["s"]),
-        [s],
-        "a fresh core handed the session's non-deterministic results answers s as the session \
-         did; the session's w = {w:?} and k = {k:?} ({trimmed} results trimmed)"
+        [Got::Failed(Failure::OfKind {
+            kind: toy::Solve::ID,
+            code: toy::NO_CANDIDATE_HOLDS,
+        })],
+        "no store carries s, and the fresh core's trials, after the trim, find no candidate \
+         holds; the session's w = {w:?} and k = {k:?} ({trimmed} results trimmed)"
     );
 }
 
-/// A FINDING put to Leo under PRD section 6 (task #11997, esc-11997-1), not
-/// a ruled answer; it FAILS on this branch by design, and stays failing as written
-/// until Leo rules and a later change lands. The smallest form of the case
-/// of `a_non_deterministic_solve_answer_filed_nowhere_is_still_handed_to_a_fresh_core`,
-/// with no trim and no warm node: `warm_solve_over_u` opened inside a
-/// `nested_opener`. S1, offset -4, is told s = 5: the candidate 3 gives k =
-/// -1, and 5 holds. S2, offset -3: `WarmSolve` is handed last time's 5 and
-/// tries it first; it holds, and s answers 5, though 3 holds now too. The
-/// run is filed nowhere, so no non-deterministic result is stored. A fresh
-/// core handed the session's non-deterministic results has no 5 to be
-/// handed, and answers 3.
+/// The smallest case of an answer carried to no other core, with no trim
+/// and no warm node (Leo's ruling of 2026-12-17 on esc-11997-3, "Not
+/// handed"; contract 6, "When nothing is filed", passage C):
+/// `warm_solve_over_u` opened inside a `nested_opener`. S1, offset -4, is
+/// told s = 5: the candidate 3 gives k = -1, and 5 holds. S2, offset -3:
+/// `WarmSolve` is handed last time's 5 and tries it first; it holds, and s
+/// answers 5, though 3 holds now too. The run is filed nowhere, so no
+/// non-deterministic result is stored, and a fresh core handed the
+/// session's non-deterministic results works s out itself and answers 3,
+/// another acceptable answer: k = u - 3 + e/0/v, and e/0/v is 0, so each
+/// candidate alone holds on S2.
 #[test]
-fn a_warm_started_solve_answer_filed_nowhere_is_still_handed_to_a_fresh_core() {
+fn a_warm_started_solve_answer_filed_nowhere_is_carried_to_no_other_core() {
     let mut core = builder().build();
     let s1 = core.snapshot(warm_solve_over_u(-4, true));
     assert_eq!(told(&mut core, &s1, &[&r("s")]), [Got::solution(5)]);
@@ -856,12 +812,24 @@ fn a_warm_started_solve_answer_filed_nowhere_is_still_handed_to_a_fresh_core() {
     );
     assert_eq!(
         told_by_fresh_core(&core, warm_solve_over_u(-3, true), &["s"]),
-        [Got::solution(5)],
-        "a fresh core handed the session's non-deterministic results answers s as the session did"
+        [Got::solution(3)],
+        "no store carries s = 5, so the fresh core works s out itself"
     );
+    for candidate in [3, 5] {
+        let mut alone = builder().build();
+        let only = toy::edited(
+            &alone.snapshot(warm_solve_over_u(-3, true)),
+            [toy::named("problem", toy::ints([candidate], 1))],
+        );
+        assert_eq!(
+            told(&mut alone, &only, &[&r("s")]),
+            [Got::solution(candidate)],
+            "the candidate {candidate} holds on S2"
+        );
+    }
 }
 
-/// The control of `a_warm_started_solve_answer_filed_nowhere_is_still_handed_to_a_fresh_core`,
+/// The control of `a_warm_started_solve_answer_filed_nowhere_is_carried_to_no_other_core`,
 /// which passes: the same design without the term e/0/v, so s opens no view
 /// inside another and its run is filed. S2's `WarmSolve` result, not
 /// deterministic, is stored, and a fresh core handed it answers s = 5.
@@ -881,6 +849,60 @@ fn a_warm_started_solve_answer_that_is_filed_is_handed_to_a_fresh_core() {
         told_by_fresh_core(&core, warm_solve_over_u(-3, false), &["s"]),
         [Got::solution(5)]
     );
+}
+
+/// The order model of the random-sequence gate's order check, for a
+/// warm-started solve filed nowhere and for one filed alike (Leo's ruling
+/// of 2026-12-17 on esc-11997-3, "Not handed"; contract 6, "When nothing is
+/// filed"). `warm_solve_over_u`: S0, offset -3, is told s = 3, the first
+/// candidate that holds; S1, offset -5, is told s = 5, handed 3, which no
+/// longer holds. A fresh core is handed every stored result of the warm
+/// kinds, whatever its claim, and asked S1's inputs first, then S0's. Filed
+/// nowhere, no warm result is stored: the fresh core answers S1 with 5,
+/// which it then hands its own S0 run, and 5 holds there too, so it answers
+/// 5 where the session answered 3. Filed, the two `WarmSolve` results are
+/// handed, and the fresh core answers 5, then 3, as the session did.
+#[test]
+fn a_warm_started_solve_filed_nowhere_answers_by_its_history_and_one_filed_alike_in_either_order() {
+    for (opened_inside, handed, fresh_s0) in [(true, 0, 5), (false, 2, 3)] {
+        let filed = if opened_inside {
+            "filed nowhere"
+        } else {
+            "filed"
+        };
+        let mut core = builder().build();
+        let s0 = core.snapshot(warm_solve_over_u(-3, opened_inside));
+        assert_eq!(
+            told(&mut core, &s0, &[&r("s")]),
+            [Got::solution(3)],
+            "{filed}"
+        );
+        let s1 = toy::edited(&s0, [toy::named("offset", -5_i64)]);
+        assert_eq!(
+            told(&mut core, &s1, &[&r("s")]),
+            [Got::solution(5)],
+            "{filed}"
+        );
+        let mut warm_results = 0;
+        let store = core.selected_store(|result| {
+            let of_a_warm_kind = [Warm::ID, warm::WarmSolve::ID].contains(&result.kind());
+            warm_results += usize::from(of_a_warm_kind);
+            of_a_warm_kind
+        });
+        assert_eq!(warm_results, handed, "the warm results handed, {filed}");
+        assert_eq!(
+            told_in_turn_by_core_on(
+                store,
+                [
+                    warm_solve_over_u(-5, opened_inside),
+                    warm_solve_over_u(-3, opened_inside)
+                ],
+                &["s"],
+            ),
+            [[Got::solution(5)], [Got::solution(fresh_s0)]],
+            "S1 asked first, then S0, {filed}"
+        );
+    }
 }
 
 /// Whether `request` was ended among `events`.
