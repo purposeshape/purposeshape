@@ -196,8 +196,10 @@ impl Store {
     /// after those already at the key unless an equal one is there, whose
     /// result stays (contract 6, "Alternatives"); a record leaves only when
     /// a trim removes its result (`let_go_upward`). Returns the result kept
-    /// after the record, with its key, as `file` does; `result` unfiled
-    /// where the key of the first read through a view holds no records.
+    /// after the record, with its key, as `file` does. It returns `result`
+    /// unfiled where the key of the first read through a view holds a
+    /// request or a result, and where what is filed at the key after the
+    /// record is no result.
     pub(crate) fn file_rested_on(
         &mut self,
         chain: Chain,
@@ -348,7 +350,7 @@ impl Store {
     /// no lookup can reach once it is gone (`Unrepeatable::remove`),
     /// whatever holds it. Returns how many results it removed. Given no
     /// keys, it returns at once, without counting what each entry leads
-    /// to: every view-opener's filing calls it, mostly with none.
+    /// to: a trim calls it once a pass, and its last pass mostly with none.
     pub(crate) fn remove_results(&mut self, keys: impl IntoIterator<Item = Key>) -> u64 {
         let mut queue: Vec<Key> = keys.into_iter().collect();
         if queue.is_empty() {

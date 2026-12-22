@@ -5,7 +5,7 @@
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = 'ea55a8ccbb4f0013c8f07a82524323690d4b0540'
+blob = '02d179f6faf3c5c3f270c2cf201e81754b723429'
 what = '''
 `Store`, `StoredResult` (with its claim of determinism,
 `StoredResult::deterministic`, and its value borrowed for the call that shows

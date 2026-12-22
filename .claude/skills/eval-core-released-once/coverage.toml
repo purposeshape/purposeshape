@@ -82,7 +82,7 @@ an absent result while an entry of an open index was answered from its key,
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = 'ea55a8ccbb4f0013c8f07a82524323690d4b0540'
+blob = '02d179f6faf3c5c3f270c2cf201e81754b723429'
 what = '''
 `Store::remove_results`, `selected`, `clear`'''
 
@@ -179,7 +179,7 @@ cores, built and dropped in that world before the session goes on'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/session.rs'
-blob = 'bd65790c51152358bd769463933e5bee2007e044'
+blob = '34582dff5660c38dd3dfb5ec2d1df6a459cb19b1'
 what = '''
 `Session::released_once` and `trimmed_bare`: where the random-sequence test
 judges the rules of T10 after each host event, and its closing sequence;
