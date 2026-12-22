@@ -20,8 +20,6 @@
 //! `/tolerance`, and a node declared by another node is passed its
 //! declarer's binding ([`crate::declarations::UnitPlace`]).
 
-use std::hash::{Hash, Hasher};
-
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
 use reify_eval_source::{Definition, PrecisionLength};
 use reify_ir::Value;
@@ -44,21 +42,21 @@ pub(crate) const TOLERANCE: &str = "tolerance";
 /// ([`crate::declarations::own_tolerance_key`]).
 pub(crate) const OWN_TOLERANCE: &str = "own_tolerance";
 
-/// A tolerance class: the length a `#precision` writes, in SI metres. Two
-/// are equal when their bits are (D10), so a class is never rounded and
-/// equal classes key equal results.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ToleranceClass(f64);
+/// A tolerance class: the length a `#precision` writes. Two are equal when
+/// their lengths are, by bits (D10, [`PrecisionLength`]'s equality), so a
+/// class is never rounded and equal classes key equal results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ToleranceClass(PrecisionLength);
 
 impl ToleranceClass {
     /// The class of a root whose module writes no `#precision`: 0.1 mm.
     /// The old engine's `Engine::DEFAULT_TESSELLATION_TOLERANCE` holds it
     /// too: two homes until the switch (#10551).
-    pub(crate) const DEFAULT: ToleranceClass = ToleranceClass(1e-4);
+    pub(crate) const DEFAULT: ToleranceClass = ToleranceClass(PrecisionLength::from_metres(1e-4));
 
     /// The class `length`, as a `#precision` writes it.
     pub(crate) fn written(length: PrecisionLength) -> Self {
-        Self(length.metres())
+        Self(length)
     }
 
     /// The class of `definition`'s own body's `#precision`, if it writes
@@ -78,25 +76,11 @@ impl ToleranceClass {
 
     /// The class as a value: its length.
     pub(crate) fn value(self) -> Value {
-        Value::length(self.0)
+        Value::length(self.0.metres())
     }
 
     pub(crate) fn content(self) -> Hash128 {
         content_of(&self)
-    }
-}
-
-impl PartialEq for ToleranceClass {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.to_bits() == other.0.to_bits()
-    }
-}
-
-impl Eq for ToleranceClass {}
-
-impl Hash for ToleranceClass {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.to_bits().hash(state);
     }
 }
 

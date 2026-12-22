@@ -16,13 +16,15 @@ use reify_compiler::{CompiledModule, parse_precision_pragma};
 
 /// A tolerance class's length as a `#precision` writes it, in SI metres.
 /// Two are equal when their bits are (D10), so equal classes key equal
-/// results and a class is never rounded.
+/// results and a class is never rounded. The one home of that equality:
+/// the instance layer's tolerance class wraps this length and derives its
+/// own from it.
 #[derive(Debug, Clone, Copy)]
 pub struct PrecisionLength(f64);
 
 impl PrecisionLength {
     /// The length of `metres` SI metres.
-    pub fn from_metres(metres: f64) -> Self {
+    pub const fn from_metres(metres: f64) -> Self {
         Self(metres)
     }
 
