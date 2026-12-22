@@ -510,12 +510,13 @@ fn debouncer_a_record_stamped_after_now_is_never_ready_and_reports_a_full_window
 // tests/infra/test_no_new_wallclock_rust_deadlines.sh: a real-clock
 // deadline built by hand off `Instant::now()`, and an UPPER bound
 // compared against a `Duration` (lower bounds are monotone-safe and are
-// not matched). That script's header is the canonical statement of the
-// rules, of the same-line escape comment, of the two shapes a lexical
-// guard cannot see (an upper bound against a named constant, and a
-// construct hand-wrapped across lines), and of the three sanctioned
-// fixes to try before reaching for an escape. Do not restate them here
-// -- read them there, so there is one copy to keep true.
+// not matched). The canonical statement of the rules, of the same-line
+// escape comment, of the shapes a lexical guard cannot see (an upper
+// bound against a named constant, and a construct hand-wrapped across
+// lines), and of the three sanctioned fixes to try before reaching for
+// an escape is tests/infra/wallclock_rust_guard_lib.sh, the engine that
+// script sources. Do not restate them here -- read them there, so there
+// is one copy to keep true.
 //
 // This file carries NO escape: the last one in tree, `far_future_stamp()`,
 // was removed by #9285. Adding one is a deliberate, reviewable act rather
@@ -1547,5 +1548,29 @@ fn a_repoint_at_a_path_naming_no_file_leaves_the_slot_empty() {
     assert!(
         slot.lock().unwrap().is_none(),
         "a re-point at a path naming no file must leave the slot empty, so the previous file is no longer watched"
+    );
+}
+
+// ── Task 12415: stop_watcher empties the slot ──
+
+#[test]
+fn stopping_a_repointed_watcher_empties_its_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = written_and_canonical(dir.path(), "a.ri");
+    let slot = Mutex::new(None::<FileWatcher>);
+
+    if !repoint_or_skip(&slot, &a) {
+        return;
+    }
+    assert!(
+        slot.lock().unwrap().is_some(),
+        "the re-point fills the slot"
+    );
+
+    crate::watcher::stop_watcher(&slot);
+
+    assert!(
+        slot.lock().unwrap().is_none(),
+        "a stopped watcher leaves the slot empty, so no file is watched"
     );
 }

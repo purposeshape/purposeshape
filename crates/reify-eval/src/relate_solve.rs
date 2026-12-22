@@ -35,8 +35,8 @@ use reify_constraints::scaling::{RelateTolerance, ResidualUnit, SolveScaling};
 use reify_constraints::trust_region::SolveBudget;
 use reify_core::{Diagnostic, DiagnosticCode, Type, ValueCellId};
 use reify_ir::{
-    CompiledExpr, CompiledExprKind, ExportFormat, InfeasibilityCertificate, JointKind,
-    NonFiniteEvaluation, ResidualSource, SolveFailureCause, Value, ValueMap,
+    CompiledExpr, CompiledExprKind, InfeasibilityCertificate, JointKind, NonFiniteEvaluation,
+    ResidualSource, SolveFailureCause, Value, ValueMap,
 };
 
 use crate::Engine;
@@ -287,8 +287,9 @@ fn structure_closure(root: &str, module: &CompiledModule) -> HashSet<String> {
 /// For every relation in `scope`, decodes each operand into its `<sub>.<member>`
 /// datum reference ([`decode_operand`]) and realizes the referenced sub's
 /// structure **once** — building it standalone (in its own identity frame) through
-/// the `engine`'s geometry kernel, then projecting the operand's datum member off
-/// the realized structure (the ε feature→datum bridge + β datum projections run
+/// the `engine`'s geometry kernel in a realize-only sub-build (no product
+/// serialization: only the value map is read), then projecting the operand's datum
+/// member off the realized structure (the ε feature→datum bridge + β datum projections run
 /// during that build, so `shank.axis` becomes a concrete `Value::Axis`). Each
 /// referenced structure is built at most once per call (single-shot); multiple
 /// subs of the same structure share its local datums.
@@ -347,6 +348,13 @@ fn scope_operand_refs(scope: &RelateScope) -> Vec<OperandRef> {
 /// (+ their sub-structure deps) keeps the build minimal; building the union ONCE lets
 /// a caller realize many scopes without cloning + rebuilding the whole module per
 /// scope. Empty `refs` ⇒ no build (the value map is empty).
+///
+/// The sub-build is **realize-only** ([`Engine::realize_for_check`]): it runs
+/// realization, handle hydration, post-processes and the re-check exactly as
+/// [`Engine::build`] does, but skips the trailing Phase-B product export. Only
+/// `.values` is read here, so a product serialization would be pure waste — a
+/// STEP temp-file round trip plus the OCCT STEP writer's banner on every eval,
+/// check and build of a module with a `relate {}` block (task #5206).
 fn realize_structures(refs: &[OperandRef], module: &CompiledModule, engine: &mut Engine) -> ValueMap {
     let mut keep = HashSet::new();
     for r in refs {
@@ -357,7 +365,7 @@ fn realize_structures(refs: &[OperandRef], module: &CompiledModule, engine: &mut
     }
     let mut sub_module = module.clone();
     sub_module.templates.retain(|t| keep.contains(&t.name));
-    engine.build(&sub_module, ExportFormat::Step).values
+    engine.realize_for_check(&sub_module).values
 }
 
 /// Resolve each operand `ref` to its realized LOCAL datum from a built `values` map.
@@ -1947,7 +1955,7 @@ mod tests_mounted_joint_cell {
     //!   (d) `mounted_joint_cell("DoesNotExist", "link", &module) == None` — unknown scope → None
 
     use reify_core::ValueCellId;
-    use reify_test_support::parse_and_compile_with_stdlib;
+    use reify_test_support::bootstrap_parse_and_compile_with_stdlib;
 
     use super::mounted_joint_cell;
 
@@ -1980,7 +1988,7 @@ structure Mech {
 "#;
 
     fn compiled_module() -> reify_compiler::CompiledModule {
-        parse_and_compile_with_stdlib(SOURCE)
+        bootstrap_parse_and_compile_with_stdlib(SOURCE)
     }
 
     /// (a) RED test — mounted_joint_cell returns the joint cell that references the
@@ -2049,7 +2057,7 @@ structure Mech2 {
     let j2 = revolute(link.hub_dir, 0rad..2rad)
 }
 "#;
-        let module = parse_and_compile_with_stdlib(MULTI_JOINT_SOURCE);
+        let module = bootstrap_parse_and_compile_with_stdlib(MULTI_JOINT_SOURCE);
         let j_id = ValueCellId::new("Mech2", "j");
         let result = mounted_joint_cell("Mech2", "link", &module);
         assert_eq!(
@@ -2124,7 +2132,7 @@ structure {mech_name} {{
 }}
 "#
             );
-            let module = parse_and_compile_with_stdlib(&source);
+            let module = bootstrap_parse_and_compile_with_stdlib(&source);
             let j_id = ValueCellId::new(&mech_name, "j");
             let result = mounted_joint_cell(&mech_name, "link", &module);
             assert_eq!(
@@ -2166,7 +2174,7 @@ structure MechFixed {
     let j = fixed()
 }
 "#;
-            let module = parse_and_compile_with_stdlib(source);
+            let module = bootstrap_parse_and_compile_with_stdlib(source);
             let result = mounted_joint_cell("MechFixed", "link", &module);
             assert_eq!(
                 result,
@@ -2183,7 +2191,7 @@ mod test_fixtures {
     use std::collections::HashMap;
 
     use reify_ir::Value;
-    use reify_test_support::{direction_val, parse_and_compile_with_stdlib};
+    use reify_test_support::{direction_val, bootstrap_parse_and_compile_with_stdlib};
 
     use super::{RealizedDatums, RelateScope, collect_relate_scope};
 
@@ -2236,7 +2244,7 @@ mod test_fixtures {
     /// rather than as `unwrap` on `None`. A fixture that compiles with errors
     /// panics first, with its diagnostics.
     pub(super) fn relate_scope(source: &str, name: &str) -> RelateScope {
-        let module = parse_and_compile_with_stdlib(source);
+        let module = bootstrap_parse_and_compile_with_stdlib(source);
         let template = module
             .templates
             .iter()

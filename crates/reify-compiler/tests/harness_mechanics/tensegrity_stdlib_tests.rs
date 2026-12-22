@@ -17,7 +17,7 @@
 use reify_compiler::*;
 use reify_core::*;
 use reify_ir::Value;
-use reify_test_support::{collect_errors, compile_source_with_stdlib, make_simple_engine};
+use reify_test_support::{collect_errors, bootstrap_compile_source_with_stdlib, make_simple_engine};
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -952,7 +952,7 @@ structure def LoadCheck {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
 
     // Guard: declaring `membrane_load` / `MembraneLoadResult` must not introduce
     // any Error-severity diagnostic.  (This cannot be the RED signal alone — an

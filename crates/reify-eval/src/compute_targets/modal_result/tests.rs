@@ -3,10 +3,7 @@ use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_ir::{PersistentMap, Value};
 use reify_test_support::result_parity::key_set_parity;
 
-use super::test_support::{
-    assert_declarations_name_registered_producers, assert_declarations_partition,
-    assert_modal_result_parity,
-};
+use super::test_support::assert_modal_result_parity;
 use super::{
     FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS, FREE_VIBRATION_MODE_DISPOSITIONS,
     MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS, MECHANISM_MODAL_MODE_DISPOSITIONS,
@@ -14,6 +11,9 @@ use super::{
     build_mode, decode_modal_result_modes,
 };
 use crate::compute_targets::stdlib_inputs::{DecodeFailure, DecodeStdlibInput, InputDecodeError};
+use crate::compute_targets::test_support::{
+    assert_declarations_name_registered_producers, assert_declarations_partition,
+};
 
 /// A free-vibration (FEA) mode: every field computed.
 fn fea_mode() -> ModeParts {
@@ -143,7 +143,7 @@ fn built_modal_results_write_exactly_the_declared_fields() {
 /// entry beside the builder.
 #[test]
 fn the_topology_undeclared_write_is_admitted_only_by_its_registry_entry() {
-    let engine = reify_test_support::make_engine();
+    let engine = reify_test_support::bootstrap_make_engine();
     let registry = engine.structure_registry();
     let result = build_modal_result(fea_result_parts());
     let mismatch = key_set_parity(registry, &result, &[])

@@ -11,6 +11,7 @@ members = [
     "crates/reify-fdm",
     "crates/reify-gcode",
     "crates/reify-mesh-morph",
+    "crates/reify-meshing",
     "crates/reify-constraints",
     "crates/reify-doc",
     "crates/reify-doc-build",
@@ -41,6 +42,8 @@ members = [
     "crates/reify-version",
     "crates/reify-eval-core",
     "crates/reify-eval-instances",
+    "crates/reify-eval-kind-checks",
+    "crates/reify-eval-solve",
     "crates/reify-eval-source",
     "crates/reify-foreign-module",
     "crates/reify-step-import",
@@ -64,6 +67,7 @@ reify-eval = { path = "crates/reify-eval" }
 reify-fdm = { path = "crates/reify-fdm" }
 reify-gcode = { path = "crates/reify-gcode" }
 reify-mesh-morph = { path = "crates/reify-mesh-morph" }
+reify-meshing = { path = "crates/reify-meshing" }
 reify-constraints = { path = "crates/reify-constraints" }
 reify-doc = { path = "crates/reify-doc" }
 reify-doc-build = { path = "crates/reify-doc-build" }
@@ -91,6 +95,8 @@ reify-exec-lookup = { path = "crates/reify-exec-lookup" }
 reify-version = { path = "crates/reify-version" }
 reify-eval-core = { path = "crates/reify-eval-core" }
 reify-eval-instances = { path = "crates/reify-eval-instances" }
+reify-eval-kind-checks = { path = "crates/reify-eval-kind-checks" }
+reify-eval-solve = { path = "crates/reify-eval-solve" }
 reify-eval-source = { path = "crates/reify-eval-source" }
 reify-foreign-module = { path = "crates/reify-foreign-module" }
 reify-step-import = { path = "crates/reify-step-import" }

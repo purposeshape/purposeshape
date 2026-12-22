@@ -5,8 +5,10 @@
 //!
 //! - it is a place the substitution supposes and that exists in the trial;
 //! - its declaration depended: for a child a call's run declared, when the
-//!   call's declaration did or a place the run reached before it first
-//!   declared the child did; for any other path but a root, when its
+//!   call's declaration did or a place whose answer the run had been given
+//!   before it first declared the child did: a place read in the request
+//!   that declares the child is not yet given then (Leo's ruling of
+//!   2026-12-16, esc-11412-1, Q2); for any other path but a root, when its
 //!   parent did, whose answer declared it;
 //! - a place its work reached depended, or is the path of the view-opener
 //!   whose substitution it is, in progress outside the trial;
@@ -33,8 +35,9 @@ pub trait Trace {
     fn read_through(&self, path: &ModelPath) -> impl Iterator<Item = &ModelPath>;
 
     /// The call whose run declared the child at `path`, if a run did, and
-    /// how many places the call's work had reached when it first declared
-    /// it.
+    /// how many of the places the call's work reached it had been given the
+    /// answers of when it first declared it: those its earlier requests
+    /// reached.
     fn declaring_run(&self, path: &ModelPath) -> Option<(&ModelPath, usize)>;
 }
 
@@ -58,36 +61,31 @@ impl On<'_> {
         self.depended.contains(path) || self.openers.contains(path)
     }
 
-    /// Whether the declaration of `path` depended.
+    /// Whether one direct source depended: a read place or a parent when it
+    /// is on, a declaration when it depended.
+    fn source<T: Trace>(&self, trace: &T, source: &Source<'_>) -> bool {
+        match source {
+            Source::Read(place) => self.holds(place),
+            Source::Parent(parent) => self.holds(parent),
+            Source::Declaration(path) => self.declaration(trace, path),
+        }
+    }
+
+    /// Whether the declaration of `path` depended: whether one of its
+    /// `declaration_sources` did. The rule has this one body; `sources`
+    /// and `declaration_sources` below are what it reads.
     fn declaration<T: Trace>(&self, trace: &T, path: &ModelPath) -> bool {
-        match trace.declaring_run(path) {
-            Some((call, reached_before)) => self
-                .run_depended_after(trace, call)
-                .is_some_and(|reached| reached <= reached_before),
-            None => path.parent().is_some_and(|(parent, _)| self.holds(&parent)),
-        }
+        declaration_sources(trace, path)
+            .iter()
+            .any(|found| self.source(trace, found))
     }
 
-    /// How many places the run of the call at `call` had reached when it
-    /// first depended: none if its declaration did; nothing if it never
+    /// Whether `path` depends on what is on: whether one of its `sources`
     /// did.
-    fn run_depended_after<T: Trace>(&self, trace: &T, call: &ModelPath) -> Option<usize> {
-        if self.declaration(trace, call) {
-            return Some(0);
-        }
-        let first = trace
-            .places_reached(call)
-            .position(|place| self.holds(place))?;
-        Some(first + 1)
-    }
-
-    /// Whether `path` depends on what is on.
     fn depends<T: Trace>(&self, trace: &T, path: &ModelPath) -> bool {
-        self.declaration(trace, path)
-            || trace.places_reached(path).any(|place| self.holds(place))
-            || trace
-                .read_through(path)
-                .any(|declarer| self.declaration(trace, declarer))
+        sources(trace, path)
+            .iter()
+            .any(|found| self.source(trace, found))
     }
 }
 
@@ -129,12 +127,84 @@ pub fn declaration_depended<T: Trace>(
     on.declaration(trace, path)
 }
 
+/// One thing a path depends on directly. `depended` and
+/// `declaration_depended` read the rule through these, so the rule is
+/// stated once, here and in `sources` and `declaration_sources`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source<'t> {
+    /// A place the path's work reached, or one the run that declared it
+    /// reached before declaring it: its answer, read.
+    Read(&'t ModelPath),
+    /// The parent whose answer declared the path.
+    Parent(ModelPath),
+    /// A path whose declaration alone the path depends on: the call whose
+    /// run declared it, or a declarer it read a passed binding through.
+    Declaration(&'t ModelPath),
+}
+
+/// What the path at `path` of `trace` depends on directly: its
+/// declaration's sources, each place its work reached, and the declaration
+/// of each declarer it read a passed binding through. A path depended on a
+/// substitution, by `depended`, exactly when one of these did, because
+/// `depended` asks these.
+pub fn sources<'t, T: Trace>(trace: &'t T, path: &ModelPath) -> Vec<Source<'t>> {
+    let mut found = declaration_sources(trace, path);
+    found.extend(trace.places_reached(path).map(Source::Read));
+    found.extend(trace.read_through(path).map(Source::Declaration));
+    found
+}
+
+/// What the declaration of `path` depends on directly: the call whose run
+/// declared it and the places that run reached before declaring it, or
+/// else its parent; nothing for a root.
+pub fn declaration_sources<'t, T: Trace>(trace: &'t T, path: &ModelPath) -> Vec<Source<'t>> {
+    match trace.declaring_run(path) {
+        Some((call, reached_before)) => std::iter::once(Source::Declaration(call))
+            .chain(
+                trace
+                    .places_reached(call)
+                    .take(reached_before)
+                    .map(Source::Read),
+            )
+            .collect(),
+        None => path
+            .parent()
+            .map(|(parent, _)| Source::Parent(parent))
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// Whether a call's run declared the child at `path` in the same request
+/// as a read whose answer depended, `depended` being what depended in
+/// `trace`: the places the call's work reached after those it had been
+/// given the answers of when it first declared the child, up to the child
+/// itself, are that request's reads. False where no run declared it, or
+/// the call's work never reached it.
+pub fn declared_beside_a_read_that_depended<T: Trace>(
+    trace: &T,
+    depended: &BTreeSet<ModelPath>,
+    path: &ModelPath,
+) -> bool {
+    let Some((call, given_before)) = trace.declaring_run(path) else {
+        return false;
+    };
+    let request: Vec<&ModelPath> = trace.places_reached(call).skip(given_before).collect();
+    let Some(child) = request.iter().position(|place| *place == path) else {
+        return false;
+    };
+    request[..child]
+        .iter()
+        .any(|place| depended.contains(*place))
+}
+
 mod tests {
     use std::collections::BTreeSet;
 
     use super::super::design::*;
     use super::super::reference::{Reference, Trial};
-    use super::{declaration_depended, depended};
+    use super::{declaration_depended, declared_beside_a_read_that_depended, depended};
+    use crate::toy;
 
     /// The path `steps` down from the root r, each step named.
     fn at(steps: &[&str]) -> ModelPath {
@@ -280,6 +350,77 @@ mod tests {
             [false, false, true],
             "the run first depended once it had reached [1] and [2], so only [3] was declared \
              after it did"
+        );
+        let beside =
+            |site: u64| declared_beside_a_read_that_depended(trial.reference(), &own, &child(site));
+        assert_eq!(
+            [1, 2, 3].map(beside),
+            [false, false, false],
+            "each child was declared in a request of its own, [3] after a read that depended"
+        );
+    }
+
+    /// The module's rule for a child's declaration where the run reads a
+    /// place in the request that declares the child.
+    #[test]
+    fn a_child_declared_in_the_request_of_a_read_that_depended_did_not_depend() {
+        let mut over_n = call([input("t")], input("sites"));
+        over_n
+            .bindings
+            .insert(String::from(toy::BESIDE), read(&["n"]));
+        let child = |site: u64| at(&["call"]).child(call_step(&[site], None));
+        let inputs = under_r(
+            [
+                ("s", solve(input("problem"), [read(&["n"])], [read(&["k"])])),
+                ("n", solved_int(read(&["s"]), 0)),
+                ("call", over_n),
+                (
+                    "k",
+                    cell([
+                        read(&["call"]),
+                        declarer([step("call"), call_step(&[1], None)]),
+                    ]),
+                ),
+            ],
+            [
+                (named("t"), int(0)),
+                (
+                    named("sites"),
+                    calls_value([
+                        site(&[1], false, 0, cell([])).reading_beside(),
+                        site(&[2], false, 0, cell([])),
+                    ]),
+                ),
+                (named("problem"), one_candidate(&[1], 1)),
+            ],
+        );
+        let solve = at(&["s"]);
+        let mut reference = Reference::new(inputs);
+        reference.answer(&solve).expect("the design is valid");
+        let [trial] = reference.trials(&solve) else {
+            panic!("one trial")
+        };
+        let own = own(trial);
+        assert_eq!(
+            own,
+            set([at(&["n"]), at(&["call"]), child(2), at(&["k"])]),
+            "the call read n in [1]'s request, so it depended and [2] was declared after"
+        );
+        assert!(
+            !own.contains(&child(1)),
+            "[1] was declared in the request that read n; an answer to that request was not \
+             yet given"
+        );
+        let declaration_on_trial = |site: u64| {
+            declaration_depended(trial.reference(), &own, &trial.own_seeds(), &child(site))
+        };
+        assert_eq!([1, 2].map(declaration_on_trial), [false, true]);
+        let beside =
+            |site: u64| declared_beside_a_read_that_depended(trial.reference(), &own, &child(site));
+        assert_eq!(
+            [1, 2].map(beside),
+            [true, false],
+            "[1] was declared in the request that read n; [2] in a request of its own, after it"
         );
     }
 

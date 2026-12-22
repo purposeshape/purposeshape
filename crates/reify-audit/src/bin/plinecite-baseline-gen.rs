@@ -13,6 +13,14 @@
 //! `--admit-new` writes ALL live debt instead; it is the only way the ledger
 //! grows, and every row it adds must be justified in review.
 //!
+//! A MOVED file's cites are new debt under its new path and its old rows go
+//! stale. `--rename <old>=<new>` (repeatable, one per moved file) carries the
+//! committed rows keyed by exactly `<old>` to `<new>` before the settlement,
+//! so the moved file adds no debt. A pair that re-keys no committed row (a
+//! wrong `<old>`), or none of whose carried rows a live cite matches (a wrong
+//! `<new>`), is refused (exit `2`) with nothing rendered. The High line-cite
+//! finding quotes this command with the citing path filled in.
+//!
 //! The rows are `plinecite::baseline_ledger`, the same derivation
 //! `plinecite::check` settles; the bytes are
 //! `plinecite_baseline::render_baseline`. Argv, the stdout/stderr split and
@@ -23,17 +31,19 @@
 use std::process::ExitCode;
 
 use reify_audit::plinecite::baseline_ledger;
-use reify_audit::plinecite_baseline::{BASELINE_PATH, render_baseline};
-use reify_audit::ratchet_ledger::regenerator::Regenerator;
+use reify_audit::plinecite_baseline::{BASELINE_PATH, CiteRow, render_baseline};
+use reify_audit::ratchet_ledger::regenerator::{Regenerator, RenameFlag};
 
 const USAGE: &str = "\
 Usage: plinecite-baseline-gen [--project-root <path>] [--admit-new] [--write]
+                              [--rename <old>=<new>]...
 Emits the PLINECITE ratchet ledger to stdout, or with --write replaces
 crates/reify-audit/plinecite-baseline.txt in place. Never redirect stdout
 into that file: the shell truncates it before its rows are read.
   default       keep only committed rows that still match a live cite
   --admit-new   ledger ALL live debt (justify every added row in review)
-  --write       replace the ledger file instead of printing it";
+  --write       replace the ledger file instead of printing it
+  --rename      carry a moved file's ledger rows from <old> to <new> (repeatable)";
 
 fn main() -> ExitCode {
     Regenerator {
@@ -45,6 +55,10 @@ fn main() -> ExitCode {
         describe_rows: |rows| format!("{} row(s)", rows.len()),
         remedy: "cite the enclosing symbol, or mark a deliberate dated cite \
                  `plinecite:allow — <reason>`",
+        rename: Some(RenameFlag {
+            flag: "--rename",
+            rekey: CiteRow::moved,
+        }),
     }
     .main()
 }

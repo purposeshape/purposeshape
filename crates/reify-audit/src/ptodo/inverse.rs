@@ -6,9 +6,10 @@
 
 mod deprecated_dir;
 
-use crate::kind::{Kind, PtodoKind};
+use crate::kind::{Kind, Pattern, PtodoKind};
+use crate::model::{GitUnanswered, git_unexamined};
 use crate::task_rows::{TaskStatuses, path_present_in_tracked};
-use crate::{EvidenceRef, Finding, Severity, TaskMetadata};
+use crate::{EvidenceRef, Finding, Severity, TaskMetadata, pattern_flag};
 use deprecated_dir::{DeprecatedDir, deprecated_dir_of};
 use std::collections::{HashMap, HashSet};
 
@@ -19,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 /// §6.3 inverse lane: for each non-terminal master task, check each cited
 /// `metadata.files` path. A path under a deprecated directory
 /// ([`deprecated_dir_of`]) is checked FIRST, reading no git and whatever the
-/// path's existence: it emits a Medium `task-cites-deprecated-dir` finding
+/// path's existence: it emits a `task-cites-deprecated-dir` finding
 /// naming the glob, its standard and, as `File` evidence, the sanctioned
 /// directory that replaces it, and nothing else (PRD §22). Any other
 /// path absent from `tracked` (not an exact tracked file and not a directory
@@ -27,13 +28,20 @@ use std::collections::{HashMap, HashSet};
 /// [`crate::GitOps::last_commit_for_path`], giving a three-way outcome:
 ///
 /// - `Some(commit)` **and** that commit renamed the path (per
-///   [`crate::GitOps::rename_target_for_path`]) → emit a Medium
+///   [`crate::GitOps::rename_target_for_path`]) → emit a
 ///   [`Pattern::PTodo`](crate::Pattern::PTodo) `task-cites-renamed-path` finding carrying the task id,
 ///   BOTH paths, and the renaming commit — the cite is stale but repointable.
-/// - `Some(commit)` otherwise → the path was deleted → emit a Medium
+/// - `Some(commit)` otherwise → the path was deleted → emit a
 ///   [`Pattern::PTodo`](crate::Pattern::PTodo) `task-cites-deleted-path` finding carrying the task id,
 ///   the path, and the last-touching commit.
 /// - `None` → path never existed → presumed to-be-created → pass (no finding).
+///
+/// A history question git does not answer is none of the three: the lane
+/// names each such (task, path) in one Low run-level [`Kind::Unexamined`]
+/// record ([`crate::model::git_unexamined`]) and judges nothing for it.
+///
+/// Each kind's severity is `severity(kind)`: PTODO's one mapping, handed
+/// down by the parent `ptodo` module so this lane never reaches it.
 ///
 /// The renamed classification is strictly the narrower one: any rename the git
 /// seam cannot resolve (a merge commit, a git error — see
@@ -48,14 +56,18 @@ use std::collections::{HashMap, HashSet};
 /// Findings are sorted by (task_id, path) for determinism; deleted paths are
 /// by definition absent from `tracked` so they never share a key with the
 /// structural/liveness (path, line) findings.
-// G-allow: test-facing thin pub fn (mirrors resolve_liveness's pattern). MUST stay `pub`: its sole callers are the tests/ptodo.rs integration test binary (a SEPARATE crate — cannot see crate-private items) and the parent's check_with_stats (ptodo.rs, another file); `pub(crate)` would break the integration test, `#[cfg(test)]` would hide it from the same external caller.
-pub fn resolve_inverse(
+///
+/// Its caller is the parent's `check_with_stats`; integration tests reach the
+/// lane through that public sweep (`tests/ptodo_inverse.rs`).
+pub(crate) fn resolve_inverse(
     statuses: &TaskStatuses,
     corpus: &HashMap<String, TaskMetadata>,
     git: &dyn crate::GitOps,
     tracked: &HashSet<String>,
+    severity: fn(PtodoKind) -> Severity,
 ) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::new();
+    let mut unanswered: Vec<GitUnanswered> = Vec::new();
     let mut history = crate::task_rows::PathHistory::default();
 
     for task in corpus
@@ -65,16 +77,26 @@ pub fn resolve_inverse(
         let id = &task.task_id;
         for path in &task.files {
             if let Some(dir) = deprecated_dir_of(path) {
-                out.push(deprecated_dir_finding(id, path, dir));
+                out.push(deprecated_dir_finding(id, path, dir, severity));
                 continue;
             }
             if path_present_in_tracked(path, tracked) {
                 continue;
             }
             // Path absent from the tracked set — ask git. `None` → the path
-            // never existed → presumed to-be-created → pass (no finding).
-            let Some((commit, rename_target)) = history.resolve(git, tracked, path) else {
-                continue;
+            // never existed → presumed to-be-created → pass (no finding). No
+            // answer → unexamined, never read as "never existed".
+            let (commit, rename_target) = match history.resolve(git, tracked, path) {
+                Ok(Some(resolved)) => resolved,
+                Ok(None) => continue,
+                Err(error) => {
+                    unanswered.push(GitUnanswered {
+                        task_id: id.to_string(),
+                        item: path.clone(),
+                        error,
+                    });
+                    continue;
+                }
             };
             // Did that same commit RENAME the path rather than delete it?
             // Fail-safe: a merge commit, a genuine delete, a git error, or a
@@ -89,7 +111,7 @@ pub fn resolve_inverse(
                 out.push(
                     Finding::for_task(
                         Kind::PTodo(PtodoKind::TaskCitesRenamedPath),
-                        Severity::Medium,
+                        severity(PtodoKind::TaskCitesRenamedPath),
                         id.to_string(),
                         detail,
                     )
@@ -108,7 +130,7 @@ pub fn resolve_inverse(
                 out.push(
                     Finding::for_task(
                         Kind::PTodo(PtodoKind::TaskCitesDeletedPath),
-                        Severity::Medium,
+                        severity(PtodoKind::TaskCitesDeletedPath),
                         id.to_string(),
                         detail,
                     )
@@ -122,12 +144,22 @@ pub fn resolve_inverse(
     // Deterministic order: by task, then cited path. Deleted paths are absent
     // from `tracked` so there is no cross-lane sort key collision.
     out.sort_by_cached_key(|f| (f.subject().sort_key(), cited_path(f)));
+    out.extend(git_unexamined(
+        Pattern::PTodo,
+        pattern_flag::PTODO,
+        &unanswered,
+    ));
 
     out
 }
 
 /// Task `id` cites `path`, which lies under the deprecated directory `dir`.
-fn deprecated_dir_finding(id: &str, path: &str, dir: &DeprecatedDir) -> Finding {
+fn deprecated_dir_finding(
+    id: &str,
+    path: &str,
+    dir: &DeprecatedDir,
+    severity: fn(PtodoKind) -> Severity,
+) -> Finding {
     let detail = format!(
         "task #{id} cites '{path}' under deprecated directory '{glob}' (standard: {standard})",
         glob = dir.glob,
@@ -135,7 +167,7 @@ fn deprecated_dir_finding(id: &str, path: &str, dir: &DeprecatedDir) -> Finding 
     );
     Finding::for_task(
         Kind::PTodo(PtodoKind::TaskCitesDeprecatedDir),
-        Severity::Medium,
+        severity(PtodoKind::TaskCitesDeprecatedDir),
         id.to_string(),
         detail,
     )

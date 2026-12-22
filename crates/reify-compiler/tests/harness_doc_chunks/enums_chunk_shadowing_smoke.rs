@@ -25,7 +25,7 @@ use std::path::Path;
 
 use reify_compiler::CompiledModule;
 use reify_core::{DiagnosticCode, Type};
-use reify_test_support::strict_compile::compile_entry_source;
+use reify_test_support::strict_compile::bootstrap_compile_entry_source;
 use reify_test_support::{diags_with_code, errors_only, get_value_cell_in};
 
 use crate::chunk_io::{ENUMS_CHUNK_PATH, read_chunk};
@@ -84,7 +84,7 @@ fn fences(section: &str, tag: &str) -> Vec<String> {
 /// `source` compiled as the entry file `<stem>.ri`, as `reify check` compiles
 /// it.
 fn reify_check(stem: &str, source: &str) -> CompiledModule {
-    compile_entry_source(Path::new(&format!("{stem}.ri")), source)
+    bootstrap_compile_entry_source(Path::new(&format!("{stem}.ri")), source)
         .unwrap_or_else(|errors| {
             panic!("{stem}.ri must parse; got {errors:?}\n--- source ---\n{source}")
         })
@@ -235,7 +235,7 @@ fn the_generic_enum_paragraph_matches_reify_check() {
     assert!(
         bare_errors[0]
             .message
-            .contains("enum `Fit` expects 1 type argument, found 0"),
+            .contains("E_TYPE_ARG_ARITY: enum 'Fit' expects 1 type argument(s), got 0"),
         "bare `Fit` must be the spec §3.9.2 arity Error; got: {:?}",
         bare_errors[0]
     );

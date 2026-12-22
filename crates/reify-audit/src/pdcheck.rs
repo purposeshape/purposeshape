@@ -26,9 +26,12 @@
 //! is stated here because it cannot be re-derived from this tree, which parses
 //! `delivered_checks` nowhere else.
 
-use crate::kind::{Kind, PdeliveredCheckKind};
+use crate::kind::{Kind, Pattern, PdeliveredCheckKind};
+use crate::model::{GitUnanswered, git_unexamined};
 use crate::task_rows::{DbUse, PathHistory, TaskStatuses, path_present_in_tracked};
-use crate::{EvidenceRef, Finding, GitCommit, GitOps, Severity, TaskMetadata, TrackedFiles};
+use crate::{
+    EvidenceRef, Finding, GitCommit, GitOps, Severity, TaskMetadata, TrackedFiles, pattern_flag,
+};
 use std::collections::{HashMap, HashSet};
 
 /// Wire spelling of the only `kind` this lane reads. `script` and `manual`
@@ -194,12 +197,13 @@ struct DeadPath {
 /// A row all of whose paths are absent but NONE of which git has ever seen is
 /// presumed to name files the task will CREATE, and passes — the same
 /// load-bearing arm [`PathHistory::resolve`] documents, and what keeps healthy
-/// post-state rows quiet.
+/// post-state rows quiet. A row with any path whose history question git did
+/// not answer is judged neither way: it is named, by task and check, in one
+/// Low run-level [`Kind::Unexamined`] record ([`git_unexamined`]).
 ///
 /// Findings are sorted by (task id, numerically where it is one, then check
 /// name) for determinism; a non-integer id sorts after the numeric ones.
-// G-allow: test-facing thin pub fn — its callers are the tests/pdcheck.rs integration test binary (a SEPARATE crate, so `pub(crate)` would break it) and `check` in this module. Mirrors ptodo::inverse::resolve_inverse's pub-for-integration-test pattern.
-pub fn resolve_delivered_check_paths(
+fn resolve_delivered_check_paths(
     statuses: &TaskStatuses,
     tasks: &HashMap<String, TaskMetadata>,
     git: &dyn GitOps,
@@ -207,6 +211,7 @@ pub fn resolve_delivered_check_paths(
     target_task_id: Option<&str>,
 ) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::new();
+    let mut unanswered: Vec<GitUnanswered> = Vec::new();
     let mut history = PathHistory::default();
 
     let candidates = tasks.values().filter(|task| {
@@ -227,15 +232,34 @@ pub fn resolve_delivered_check_paths(
 
             // Every path in the row is absent. Ask git which of them ever
             // existed: a path with no history is presumed to-be-created, and a
-            // row of only such paths is not a finding.
-            let dead: Vec<DeadPath> = row
-                .paths
-                .iter()
-                .filter_map(|path| {
-                    let (commit, rename_target) = history.resolve(git, tracked, path)?;
-                    Some(DeadPath { path: path.clone(), commit, rename_target })
-                })
-                .collect();
+            // row of only such paths is not a finding. A path git did not
+            // answer for leaves the whole row unexamined.
+            let mut dead: Vec<DeadPath> = Vec::new();
+            let mut row_error = None;
+            for path in &row.paths {
+                match history.resolve(git, tracked, path) {
+                    Ok(Some((commit, rename_target))) => {
+                        dead.push(DeadPath {
+                            path: path.clone(),
+                            commit,
+                            rename_target,
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        row_error = Some(error);
+                        break;
+                    }
+                }
+            }
+            if let Some(error) = row_error {
+                unanswered.push(GitUnanswered {
+                    task_id: task.task_id.clone(),
+                    item: row.name.clone(),
+                    error,
+                });
+                continue;
+            }
             if dead.is_empty() {
                 continue;
             }
@@ -245,6 +269,11 @@ pub fn resolve_delivered_check_paths(
     }
 
     out.sort_by_cached_key(|f| (f.subject().sort_key(), check_name_of(f)));
+    out.extend(git_unexamined(
+        Pattern::PDeliveredCheckPath,
+        pattern_flag::PDCHECK,
+        &unanswered,
+    ));
     out
 }
 

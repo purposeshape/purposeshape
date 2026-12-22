@@ -17,7 +17,7 @@ use crate::toy;
 pub use crate::toy::call_step;
 use crate::warm;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ToyKind {
     Cell,
     Scope,
@@ -35,7 +35,7 @@ pub enum ToyKind {
 
 /// What a shape claims of its result: the toy shape claims it
 /// deterministic, and its non-deterministic mode does not (contract 5.6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Claim {
     Deterministic,
     NotDeterministic,
@@ -44,32 +44,32 @@ pub enum Claim {
 /// Where a solve starts: the toy solve tries its candidates in the
 /// problem's order, and its warm-started form tries last time's solution
 /// first (`warm::WarmSolve`, leaf π).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Start {
     Cold,
     Warm,
 }
 
 /// The type a solved node reads its part of a solution as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PartType {
     Int,
     Flag,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ModelPath {
     pub root: String,
     pub steps: Vec<Step>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ModelRef {
     pub binding: String,
     pub steps: Vec<Step>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Key {
     Root(String),
     Named(String),
@@ -77,7 +77,7 @@ pub enum Key {
     Limit(Limit),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Bind {
     Input(String),
     Declarer(Vec<Step>),
@@ -86,13 +86,13 @@ pub enum Bind {
     Constant(Val),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Decl {
     pub kind: ToyKind,
     pub bindings: BTreeMap<String, Bind>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Val {
     Int(i64),
     Bool(bool),
@@ -106,16 +106,20 @@ pub enum Val {
     Problem(Problem),
 }
 
-/// One part of a candidate a solve tries, as `toy::Part` is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// One part of a candidate a solve tries, as `toy::Part` is: an int or a
+/// flag; absent; or unassigned, which a trial supposes as the failure
+/// `toy::unassigned()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Part {
     Int(i64),
     Flag(bool),
+    Absent,
+    Unassigned,
 }
 
 /// What a solve solves, as `toy::Problem` is: the candidates it tries, in
 /// order, each a part per unknown, and how many constraints it reads.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Problem {
     pub candidates: Vec<Vec<Part>>,
     pub constraints: u64,
@@ -125,13 +129,16 @@ pub struct Problem {
 /// declares its children at, whether it declares one per term, what its
 /// one child is given beside the call's sum, the callee's binding the
 /// argument is bound at, and the callee.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Site {
     pub sites: Vec<u64>,
     pub each: bool,
     pub offset: i64,
     pub argument: String,
     pub callee: Decl,
+    /// Whether each request that declares one of the site's children first
+    /// reads the call's binding `toy::BESIDE`, in that same request.
+    pub beside: bool,
 }
 
 pub type Inputs = BTreeMap<Key, Val>;
@@ -256,6 +263,8 @@ impl Part {
         match self {
             Part::Int(value) => toy::Part::Int(value),
             Part::Flag(value) => toy::Part::Flag(value),
+            Part::Absent => toy::Part::Absent,
+            Part::Unassigned => toy::Part::Unassigned,
         }
     }
 }
@@ -278,7 +287,15 @@ impl Site {
             offset: self.offset,
             argument: self.argument.clone(),
             callee: self.callee.to_core(),
+            beside: self.beside,
         }
+    }
+
+    /// The site, each request that declares one of its children first
+    /// reading the call's binding `toy::BESIDE`.
+    pub fn reading_beside(mut self) -> Self {
+        self.beside = true;
+        self
     }
 }
 
@@ -433,6 +450,7 @@ pub fn site(sites: &[u64], each: bool, offset: i64, callee: Decl) -> Site {
         offset,
         argument: String::from("0"),
         callee,
+        beside: false,
     }
 }
 

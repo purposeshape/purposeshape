@@ -16,7 +16,7 @@ use reify_compiler::*;
 use reify_core::*;
 use reify_ir::{Satisfaction, Value};
 use reify_test_support::{
-    check_source_with_stdlib, make_simple_engine, parse_and_compile_with_stdlib,
+    bootstrap_check_source_with_stdlib, make_simple_engine, bootstrap_parse_and_compile_with_stdlib,
 };
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
@@ -927,7 +927,7 @@ structure def ProbeMMC {
     constraint Conforms(tolerance: self.t, measured_deviation: 0.15mm, feature_departure: 0.1mm)
 }
 "#;
-    let result_mmc = check_source_with_stdlib(source_mmc);
+    let result_mmc = bootstrap_check_source_with_stdlib(source_mmc);
     assert!(
         result_mmc
             .constraint_results
@@ -959,7 +959,7 @@ structure def ProbeRFS {
     constraint Conforms(tolerance: self.t, measured_deviation: 0.15mm, feature_departure: 0.1mm)
 }
 "#;
-    let result_rfs = check_source_with_stdlib(source_rfs);
+    let result_rfs = bootstrap_check_source_with_stdlib(source_rfs);
     assert!(
         result_rfs
             .constraint_results
@@ -999,7 +999,7 @@ structure def ProbeLMC {
     constraint Conforms(tolerance: self.t, measured_deviation: 0.15mm, feature_departure: 0.1mm)
 }
 "#;
-    let result = check_source_with_stdlib(source);
+    let result = bootstrap_check_source_with_stdlib(source);
     assert!(
         result
             .constraint_results
@@ -1046,7 +1046,7 @@ structure def ProbeZero {
     constraint Conforms(tolerance: self.t, measured_deviation: 0.15mm, feature_departure: 0mm)
 }
 "#;
-    let result_zero = check_source_with_stdlib(source_zero);
+    let result_zero = bootstrap_check_source_with_stdlib(source_zero);
     assert!(
         !result_zero
             .constraint_results
@@ -1076,7 +1076,7 @@ structure def ProbeNeg {
     constraint Conforms(tolerance: self.t, measured_deviation: 0.15mm, feature_departure: 0mm)
 }
 "#;
-    let result_neg = check_source_with_stdlib(source_neg);
+    let result_neg = bootstrap_check_source_with_stdlib(source_neg);
     assert!(
         !result_neg
             .constraint_results
@@ -1121,7 +1121,7 @@ structure def Probe {
     sub g = TestOutOfEnv()
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -1258,7 +1258,7 @@ structure def Probe {
     sub g = TestISO(grade: 7, nominal_min: 30mm, nominal_max: 50mm)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -1364,7 +1364,7 @@ structure def Probe {
     sub f = TestFlat(tolerance_value: 0.05mm)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -1438,7 +1438,7 @@ structure def Probe {
     sub s = SurfaceFinish(parameter: SurfaceParameter.Ra, value: 1.6um)
 }
 "#;
-    let compiled_check = parse_and_compile_with_stdlib(source_compile);
+    let compiled_check = bootstrap_parse_and_compile_with_stdlib(source_compile);
 
     let compile_errors: Vec<_> = compiled_check
         .diagnostics
@@ -1466,7 +1466,7 @@ structure def Probe {
     param ok : Bool = require_finish(feat, SurfaceFinish(parameter: SurfaceParameter.Ra, value: 1.6um))
 }
 "#;
-    let compiled_eval = parse_and_compile_with_stdlib(source_eval);
+    let compiled_eval = bootstrap_parse_and_compile_with_stdlib(source_eval);
 
     let eval_compile_errors: Vec<_> = compiled_eval
         .diagnostics
@@ -1539,7 +1539,7 @@ structure def Probe {
     ))
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source_value);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source_value);
 
     // No compile errors expected
     let compile_errors: Vec<_> = compiled
@@ -1594,7 +1594,7 @@ structure def ProbePass {
     ))
 }
 "#;
-    let result_pass = check_source_with_stdlib(source_pass);
+    let result_pass = bootstrap_check_source_with_stdlib(source_pass);
     let violated_pass: Vec<_> = result_pass
         .constraint_results
         .iter()
@@ -1620,7 +1620,7 @@ structure def ProbeFail {
     ))
 }
 "#;
-    let result_fail = check_source_with_stdlib(source_fail);
+    let result_fail = bootstrap_check_source_with_stdlib(source_fail);
     let has_not_satisfied = result_fail
         .constraint_results
         .iter()
@@ -1699,7 +1699,7 @@ structure def HolderInst {
 }
 "#;
 
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -1869,7 +1869,7 @@ structure def Probe {
     let band  = st.tolerance_band
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -2004,7 +2004,7 @@ structure def Probe {
     let band  = lt.tolerance_band
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -2168,7 +2168,7 @@ structure def Probe {
     let minc = f.min_clearance
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -2317,7 +2317,7 @@ structure def ProbeInvLimit {
     constraint band >= 0mm
 }
 "#;
-    let result_limit = check_source_with_stdlib(source_inv_limit);
+    let result_limit = bootstrap_check_source_with_stdlib(source_inv_limit);
     assert!(
         result_limit
             .constraint_results
@@ -2337,7 +2337,7 @@ structure def ProbeInvSym {
     constraint band >= 0mm
 }
 "#;
-    let result_sym = check_source_with_stdlib(source_inv_sym);
+    let result_sym = bootstrap_check_source_with_stdlib(source_inv_sym);
     assert!(
         result_sym
             .constraint_results
@@ -2480,7 +2480,7 @@ structure def Probe {
     sub g = TestOOE()
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     // Compile should be clean (no Error diagnostics).
     let compile_errors: Vec<_> = compiled
@@ -2550,7 +2550,7 @@ structure def GeomProbe {
     param datum_refs : DatumRef
 }
 "#;
-    let module = parse_and_compile_with_stdlib(source);
+    let module = bootstrap_parse_and_compile_with_stdlib(source);
     // Assert zero Error diagnostics — not just "unresolved" substring — so a differently
     // worded error or an entirely different compile failure does not slip through silently.
     let errors: Vec<_> = module
@@ -2621,7 +2621,7 @@ structure def Probe {
     constraint Conforms(tolerance: self.t, measured_deviation: 0.05mm, feature_departure: 0mm)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     // (1) The modified prelude + the `actual`-bound instantiation compile cleanly.
     let errors: Vec<_> = compiled
@@ -2788,7 +2788,7 @@ structure def Probe {
     let rc      = resultant_condition(sz, pos.tolerance_value)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()

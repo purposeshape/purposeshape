@@ -205,7 +205,9 @@ fn the_generator_rejects_an_unknown_argument() {
     }
     let dir = ledger_fixture();
 
-    for arg in ["--rebless", "elsewhere"] {
+    // `--rename` is a lane flag PDOCCOVER does not offer: its rows are not
+    // keyed by a tracked file's path, so the shared driver refuses it.
+    for arg in ["--rebless", "elsewhere", "--rename"] {
         let out = run_generator(dir.path(), &[arg]);
 
         assert_eq!(out.status.code(), Some(2), "{arg}: {}", stderr_of(&out));

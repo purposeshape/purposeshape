@@ -15,7 +15,7 @@ use reify_core::{ValueCellId, VersionId};
 use reify_eval::{Engine, SolverPosture};
 use reify_ir::{ResolutionProfile, Value, ValueMap};
 use reify_test_support::{
-    MockConstraintChecker, collect_errors, compile_source_with_stdlib, make_engine,
+    MockConstraintChecker, collect_errors, bootstrap_compile_source_with_stdlib, bootstrap_make_engine,
 };
 
 fn example_path() -> PathBuf {
@@ -29,7 +29,7 @@ const EPS: f64 = 1e-12;
 fn compiled_module(path: &Path) -> reify_compiler::CompiledModule {
     let source = std::fs::read_to_string(path)
         .unwrap_or_else(|e| panic!("could not read {}: {e}", path.display()));
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
     let errors = collect_errors(&module.diagnostics);
     assert!(
         errors.is_empty(),
@@ -125,7 +125,7 @@ fn assert_every_projection(values: &ValueMap) {
 #[test]
 fn eval_projects_every_member_of_a_let_bound_frame() {
     let module = compiled_example();
-    let result = make_engine().eval(&module);
+    let result = bootstrap_make_engine().eval(&module);
     assert_every_projection(&result.values);
 }
 
@@ -133,7 +133,7 @@ fn eval_projects_every_member_of_a_let_bound_frame() {
 #[test]
 fn eval_cached_projects_every_member_of_a_let_bound_frame() {
     let module = compiled_example();
-    let result = make_engine().eval_cached(&module, VersionId(1));
+    let result = bootstrap_make_engine().eval_cached(&module, VersionId(1));
     assert_every_projection(&result.eval_result.values);
 }
 
@@ -151,7 +151,7 @@ const POST_SOLVE_SRC: &str = r#"
 
 #[test]
 fn self_datum_consumers_survive_the_post_solve_let_rerun() {
-    let module = compile_source_with_stdlib(POST_SOLVE_SRC);
+    let module = bootstrap_compile_source_with_stdlib(POST_SOLVE_SRC);
     let errors = collect_errors(&module.diagnostics);
     assert!(
         errors.is_empty(),
@@ -202,7 +202,7 @@ fn s8_frame_datum_planes_fixture_projects_every_member_on_every_frame_path() {
             .join("tests/prd-gate/fixtures/s8_frame_datum_planes.ri"),
     );
 
-    let result = make_engine().eval(&module);
+    let result = bootstrap_make_engine().eval(&module);
     let get = |member: &str| cell(&result.values, S8_ENTITY, member);
 
     let identity_origin = [0.0, 0.0, 0.0];

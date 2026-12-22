@@ -103,6 +103,7 @@ pub fn an_instance_given_an_argument() -> Family {
                     held: 2,
                 },
                 outcomes: vec![Part::Int(7), Part::Int(-40)],
+                gate_leaves_out: Vec::new(),
             },
             Slot {
                 name: "f",
@@ -112,6 +113,7 @@ pub fn an_instance_given_an_argument() -> Family {
                     held: 9,
                 },
                 outcomes: vec![Part::Flag(true), Part::Flag(false), Part::Int(13)],
+                gate_leaves_out: Vec::new(),
             },
         ],
         i_holds: 1000,

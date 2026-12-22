@@ -23,7 +23,8 @@ use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
 use reify_test_support::{
-    collect_value_ref_members, compile_source_with_stdlib, errors_only, get_function_in,
+    collect_value_ref_members, bootstrap_compile_source_with_stdlib, errors_only, get_function_in,
+    get_let_expr_in_template, get_value_cell_in_template,
 };
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
@@ -895,22 +896,6 @@ fn evaluate_profile_ddot_fn_signature() {
     assert_evaluator_signature("evaluate_profile_ddot");
 }
 
-// ─── helpers (step-29+) ───────────────────────────────────────────────────────
-
-/// Look up the named param cell on `template` and return its `default_expr`.
-/// Panics with a clear message if the cell or its default is missing.
-/// Mirrors `require_default` in `modal_options_validation_tests.rs`.
-fn require_default<'a>(template: &'a TopologyTemplate, member: &str) -> &'a CompiledExpr {
-    let cell = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("{}.{} missing", template.name, member));
-    cell.default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("{}.{} missing default_expr", template.name, member))
-}
-
 // ─── step-27: profile_duration fn signature ───────────────────────────────────
 
 /// `profile_duration` is the duration accessor — it returns the profile's
@@ -1422,13 +1407,13 @@ fn revolute_joint_limit_constrains_max_force_positive() {
 /// Error-severity diagnostic MESSAGES.
 ///
 /// Thin `String`-projecting wrapper over the shared
-/// `compile_source_with_stdlib` + `errors_only` pair (rather than a second
+/// `bootstrap_compile_source_with_stdlib` + `errors_only` pair (rather than a second
 /// copy of that logic) so the field-READ signal tests below can assert on
 /// message TEXT — the dimensional-unification diagnostic is only observable
 /// in the rendered message, and `errors_only` hands back borrowed
 /// `&Diagnostic`s tied to a temporary `CompiledModule`.
 fn stdlib_compile_error_messages(source: &str) -> Vec<String> {
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     errors_only(&module)
         .iter()
         .map(|d| d.message.clone())
@@ -1741,7 +1726,7 @@ fn assert_tots_shaper_param_defaults(half: TotsShaperHalf) {
     let template = find_structure(struct_name);
 
     // max_iters = 100 per PRD §5.2 explicit default.
-    let max_iters_default = require_default(template, "max_iters");
+    let max_iters_default = get_let_expr_in_template(template, "max_iters");
     match &max_iters_default.kind {
         CompiledExprKind::Literal(Value::Int(v)) => assert_eq!(
             *v, 100,
@@ -1754,7 +1739,7 @@ fn assert_tots_shaper_param_defaults(half: TotsShaperHalf) {
     }
 
     // tol = 0.000001 = 1e-6 per PRD §5.2.
-    let tol_default = require_default(template, "tol");
+    let tol_default = get_let_expr_in_template(template, "tol");
     match &tol_default.kind {
         CompiledExprKind::Literal(Value::Real(v)) => assert_eq!(
             *v, 0.000001,
@@ -1774,11 +1759,7 @@ fn assert_tots_shaper_param_defaults(half: TotsShaperHalf) {
         "acceleration_limit",
         "vibration_tolerance",
     ] {
-        let cell = template
-            .value_cells
-            .iter()
-            .find(|vc| vc.id.member == member)
-            .unwrap_or_else(|| panic!("{struct_name}.{member} missing"));
+        let cell = get_value_cell_in_template(template, member);
         assert!(
             cell.default_expr.is_none(),
             "{struct_name}.{member} should have NO default_expr (required at \
@@ -2221,7 +2202,7 @@ fn zv_shaper_struct_has_correct_param_shape_and_constraint() {
     );
 
     // (f) damping_ratio defaults to 0.0 (ZV assumes undamped per PRD §5.1).
-    let dr_default = require_default(template, "damping_ratio");
+    let dr_default = get_let_expr_in_template(template, "damping_ratio");
     match &dr_default.kind {
         CompiledExprKind::Literal(Value::Real(v)) if *v == 0.0 => {}
         other => panic!(
@@ -3272,7 +3253,7 @@ fn trait_coerce_input_shims_removed() {
 /// `gcode_import` / `input_shape` inside a `structure def { let }` body must
 /// compile with zero Error-severity diagnostics. This guards that the shims are
 /// unnecessary — the exact authoring shape the 5 trajectory examples adopt in
-/// step-8. Mirrors the `compile_source_with_stdlib` + `errors_only` pattern of
+/// step-8. Mirrors the `bootstrap_compile_source_with_stdlib` + `errors_only` pattern of
 /// `fea_supertrait_conformance_tests::solve_elastic_static_accepts_material_directly`.
 #[test]
 fn concrete_trait_args_pass_directly_without_shim() {
@@ -3298,7 +3279,7 @@ structure def DirectTraitArgSmoke {
     constraint profile_count > 0
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -3347,7 +3328,7 @@ structure RoundTripSmoke {
     let from_transform = takes_pose(a_transform)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),
@@ -3381,7 +3362,7 @@ structure Pose3VsLocationIdSmoke {
     let bad = needs_loc(a_pose)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errs = errors_only(&module);
     assert!(
         !errs.is_empty(),
@@ -3409,7 +3390,7 @@ structure PeakDevRealRejects {
     let bad   = peak_deviation(track, 0.0)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errs = errors_only(&module);
     assert!(
         !errs.is_empty(),
@@ -3442,7 +3423,7 @@ structure PeakDevSelectorAccepts {
     let peak    = peak_deviation(track, loc)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errs = errors_only(&module);
     assert!(
         errs.is_empty(),

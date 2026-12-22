@@ -81,7 +81,14 @@ impl Reach {
                 vec![Reach::PresenceUndetermined]
             }
             Ok(HostAnswer::Failed(_)) => vec![Reach::OtherFailure],
-            Ok(HostAnswer::Pending(_) | HostAnswer::Internal(_)) => vec![Reach::Other],
+            Ok(
+                HostAnswer::Pending(_)
+                | HostAnswer::Internal(_)
+                | HostAnswer::Decision(_)
+                | HostAnswer::Planning(_)
+                | HostAnswer::Solve(_)
+                | HostAnswer::Report(_),
+            ) => vec![Reach::Other],
         }
     }
 

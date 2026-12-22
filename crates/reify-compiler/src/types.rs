@@ -1000,11 +1000,11 @@ pub(crate) struct PreludeRegistries<'r, 't> {
 /// 2. **The prelude fallback is load-bearing, not belt-and-braces.** Stdlib
 ///    templates live in the prelude and are deliberately NOT merged into
 ///    `CompiledModule::templates` (io-export δ / esc-4287-15), so a bare
-///    `find_template` never sees them. Task #5867: that miss left
-///    `sub_member_types` / `sub_realization_names` unpopulated while
-///    `sub_component_types` was populated — precisely the "forward-declared"
-///    shape that makes a relaying `let` lower to a `RealizationDecl` instead of
-///    a value cell, silently.
+///    `find_template` never sees them. Task #5867: that miss recorded the sub
+///    with its structure name but no member facts — precisely the
+///    "forward-declared" shape (`SubFacts::is_forward_declared`) that makes a
+///    relaying `let` lower to a `RealizationDecl` instead of a value cell,
+///    silently.
 /// 3. **The registry consulted must be UNFILTERED by `EntityKind`.** This
 ///    reads [`PreludeRegistries::sub_target`], never `ctor`: the latter is
 ///    `EntityKind::Structure`-filtered on purpose, because it drives
@@ -1567,12 +1567,12 @@ pub struct RealizationDecl {
     /// evaluable handle, and is therefore not product geometry at all
     /// (task 5345).
     ///
-    /// Set exclusively for the synthetic `__geoq_<N>` lets that
+    /// Set exclusively for the synthetic `__geoq$<N>` lets that
     /// `desugar_inline_geometry_query_args` (geometry_query_hoist.rs) mints
     /// when hoisting an inline geometry call out of a whole-handle query
     /// argument — e.g.
     /// `let v = volume(torus(20mm, 5mm))` desugars to
-    /// `let __geoq_0 = torus(20mm, 5mm); let v = volume(__geoq_0)`. Every
+    /// `let __geoq$0 = torus(20mm, 5mm); let v = volume(__geoq$0)`. Every
     /// user-authored `let`/`param` constructs with `false`.
     ///
     /// This is deliberately NOT the same axis as [`Self::is_aux`]. `aux` means
@@ -1589,7 +1589,7 @@ pub struct RealizationDecl {
     ///     error, exactly as it did before the hoist);
     ///   * final-realization selection AND the export skip set
     ///     (`non_final_realization_indices`) — otherwise a later-indexed
-    ///     `__geoq_N` would displace the user's real product body from
+    ///     `__geoq$N` would displace the user's real product body from
     ///     STEP/STL/3MF;
     ///   * the tessellation body list (otherwise the viewer shows a phantom
     ///     body the user never declared).
@@ -1790,6 +1790,9 @@ pub enum ModifyKind {
     Shell,
     Draft,
     Thicken,
+    /// `thicken_asymmetric(surface, above, below)`; lowers to
+    /// `reify_ir::GeometryOp::ThickenAsymmetric`, whose doc holds the rationale.
+    ThickenAsymmetric,
     ZoneSlab,
     OffsetSolid,
     /// Offset a surface along its normal by a scalar distance
@@ -1823,6 +1826,7 @@ impl std::fmt::Display for ModifyKind {
             ModifyKind::Shell => f.write_str("shell"),
             ModifyKind::Draft => f.write_str("draft"),
             ModifyKind::Thicken => f.write_str("thicken"),
+            ModifyKind::ThickenAsymmetric => f.write_str("thicken_asymmetric"),
             ModifyKind::ZoneSlab => f.write_str("zone_slab"),
             ModifyKind::OffsetSolid => f.write_str("offset_solid"),
             ModifyKind::OffsetSurface => f.write_str("offset_surface"),
@@ -2140,7 +2144,7 @@ pub struct CompiledConstraintParam {
     pub default: Option<reify_ast::Expr>,
     pub span: SourceSpan,
     /// Resolved declared parameter type, populated by `compile_constraint_def`
-    /// via `resolve_type_expr_with_aliases`. `None` when the parameter has no
+    /// via `resolve_type_expr`. `None` when the parameter has no
     /// type annotation or when type resolution fails (typo already diagnosed).
     /// `Type::Error` is NEVER stored here — use `None` instead, so
     /// `constraint_arg_type_conforms`'s anti-cascade guard (which checks for
@@ -2316,6 +2320,7 @@ mod kind_display_tests {
             (ModifyKind::Shell, "shell"),
             (ModifyKind::Draft, "draft"),
             (ModifyKind::Thicken, "thicken"),
+            (ModifyKind::ThickenAsymmetric, "thicken_asymmetric"),
             (ModifyKind::ZoneSlab, "zone_slab"),
             (ModifyKind::OffsetSolid, "offset_solid"),
             (ModifyKind::OffsetSurface, "offset_surface"),

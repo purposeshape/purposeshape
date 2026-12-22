@@ -32,7 +32,7 @@
 //! `Prismatic` scaffold for the structure-with-args guard.
 
 use reify_core::{Severity, Type, diagnostics::DiagnosticCode};
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 // ─── Shared fixture source ───────────────────────────────────────────────────
 //
@@ -89,7 +89,7 @@ fn holder_with_spec_like_foo_source() -> String {
 #[test]
 fn trait_with_args_emits_type_arg_on_trait() {
     let source = holder_with_spec_like_foo_source();
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -112,8 +112,8 @@ fn trait_with_args_emits_type_arg_on_trait() {
         message
     );
     assert!(
-        message.contains("Foo"),
-        "TypeArgOnTrait message must name the type argument 'Foo'; got: {}",
+        message.contains("expects 0 type argument(s), got 1"),
+        "TypeArgOnTrait message must state the count, in the one arity shape; got: {}",
         message
     );
 
@@ -143,7 +143,7 @@ fn trait_with_args_emits_type_arg_on_trait() {
 #[test]
 fn trait_with_args_poisons_cell_to_error() {
     let source = holder_with_spec_like_foo_source();
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let template = module
         .templates
@@ -166,21 +166,20 @@ fn trait_with_args_poisons_cell_to_error() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// Rejection-arm details: multi-arg rendering + unresolvable-arg divergence
+// Rejection-arm details: multi-arg counting + unresolvable-arg divergence
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Multiple type args (`SpecLike<Foo, Bar>`) must all render in the
-/// `TypeArgOnTrait` message, joined `", "` in source order — the single-arg
-/// case above (`SpecLike<Foo>`) can't distinguish "renders the one arg" from
-/// "renders all args", so this locks in the arm's `args_as_written` join
-/// logic specifically.
+/// Multiple type args (`SpecLike<Foo, Bar>`) must all be counted in the
+/// `TypeArgOnTrait` message (`got 2`) — the single-arg case above
+/// (`SpecLike<Foo>`) can't distinguish "counts the one arg" from "counts
+/// every written arg", so this locks in that the count covers them all.
 #[test]
-fn trait_with_multiple_type_args_renders_all_in_message() {
+fn trait_with_multiple_type_args_counts_all_in_message() {
     let source = format!(
         "{}\nstructure def Holder {{ param m : SpecLike<Foo, Bar> }}",
         base_source()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -201,9 +200,8 @@ fn trait_with_multiple_type_args_renders_all_in_message() {
         message
     );
     assert!(
-        message.contains("Foo, Bar"),
-        "TypeArgOnTrait message must render both type arguments, joined \"Foo, Bar\" \
-         as written; got: {}",
+        message.contains("expects 0 type argument(s), got 2"),
+        "TypeArgOnTrait message must count both type arguments; got: {}",
         message
     );
 
@@ -239,7 +237,7 @@ fn trait_with_unresolvable_type_arg_emits_only_type_arg_on_trait() {
         "{}\nstructure def Holder {{ param m : SpecLike<DoesNotExist> }}",
         base_source()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let type_arg_on_trait: Vec<_> = module
         .diagnostics
@@ -254,9 +252,9 @@ fn trait_with_unresolvable_type_arg_emits_only_type_arg_on_trait() {
     );
     let message = &type_arg_on_trait[0].message;
     assert!(
-        message.contains("SpecLike") && message.contains("DoesNotExist"),
-        "TypeArgOnTrait message must name the trait 'SpecLike' and the (unresolved) \
-         type argument 'DoesNotExist' as written; got: {}",
+        message.contains("SpecLike") && message.contains("got 1"),
+        "TypeArgOnTrait message must name the trait 'SpecLike' and count the (unresolved) \
+         type argument; got: {}",
         message
     );
 
@@ -319,7 +317,7 @@ fn bare_trait_object_unchanged_when_no_type_args() {
         "{}\nstructure def Holder {{ param m : SpecLike }}",
         base_source()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let type_arg_on_trait_errors: Vec<_> = module
         .diagnostics
@@ -363,7 +361,7 @@ fn structure_with_args_applied_path_unchanged() {
         "{}\nstructure def Holder {{ param c : Coupling<Prismatic> }}",
         base_source()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let type_arg_on_trait_errors: Vec<_> = module
         .diagnostics
@@ -407,10 +405,9 @@ fn structure_with_args_applied_path_unchanged() {
 /// `Declaration::Structure` / `Field` / `Occurrence` / `Constraint`, but
 /// `Declaration::Trait` is only pushed onto `refs.trait_refs` — it never
 /// touches `ctx.seen_entity_names`. `names_phase::build_resolution_names`
-/// then builds `resolution_trait_names` from `trait_refs` alone and
-/// `resolution_structure_names` by filtering `seen_entity_names`, with no
-/// mutual-exclusion check between the two, so a shared name lands in BOTH
-/// sets. This is a real, constructible branch — not merely defensive
+/// then builds `resolution_trait_names` from `trait_refs` alone and the
+/// constructor table's structures from the first-defined structure decls, with
+/// no mutual-exclusion check between the two, so a shared name lands in BOTH. This is a real, constructible branch — not merely defensive
 /// ordering — so it is asserted here rather than left as an unverified
 /// comment on the trait-rejection arm.
 ///
@@ -424,7 +421,7 @@ fn name_shared_by_structure_and_trait_prefers_structure_applied_path() {
         "{}\ntrait Dual {{ param density : Real = 1.0 }}\nstructure def Dual<P: HasMotion> {{ param p : P }}\nstructure def Holder {{ param d : Dual<Prismatic> }}",
         base_source()
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
 
     let type_arg_on_trait_errors: Vec<_> = module
         .diagnostics

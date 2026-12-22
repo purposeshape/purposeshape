@@ -57,6 +57,7 @@ fn main() -> ExitCode {
         describe_rows,
         remedy: "document the name, fix the chunk, or mark the line \
                  `pdoccover:allow — <reason>`",
+        rename: None,
     }
     .main()
 }

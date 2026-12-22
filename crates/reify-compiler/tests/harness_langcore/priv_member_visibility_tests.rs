@@ -27,7 +27,7 @@ use std::sync::OnceLock;
 
 use reify_compiler::{ValueCellKind, Visibility};
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 // ── Source fixture ───────────────────────────────────────────────────────────
 
@@ -63,7 +63,7 @@ fn motor_template(module: &reify_compiler::CompiledModule) -> &reify_compiler::T
 /// `priv param p` must lower to `Visibility::Private`.
 #[test]
 fn priv_param_compiles_to_visibility_private() {
-    let module = compile_source(motor_source());
+    let module = bootstrap_compile_source(motor_source());
     let template = motor_template(&module);
 
     let p_cell = template
@@ -83,7 +83,7 @@ fn priv_param_compiles_to_visibility_private() {
 /// Plain `param q` must stay `Visibility::Public` (no regression).
 #[test]
 fn plain_param_compiles_to_visibility_public() {
-    let module = compile_source(motor_source());
+    let module = bootstrap_compile_source(motor_source());
     let template = motor_template(&module);
 
     let q_cell = template
@@ -103,7 +103,7 @@ fn plain_param_compiles_to_visibility_public() {
 /// `priv sub a = Inner()` must lower to `SubComponentDecl.visibility == Private`.
 #[test]
 fn priv_sub_compiles_to_visibility_private() {
-    let module = compile_source(motor_source());
+    let module = bootstrap_compile_source(motor_source());
     let template = motor_template(&module);
 
     let sub_a = template
@@ -123,7 +123,7 @@ fn priv_sub_compiles_to_visibility_private() {
 /// Plain `sub b = Inner()` must stay `Visibility::Public` (no regression).
 #[test]
 fn plain_sub_compiles_to_visibility_public() {
-    let module = compile_source(motor_source());
+    let module = bootstrap_compile_source(motor_source());
     let template = motor_template(&module);
 
     let sub_b = template
@@ -143,7 +143,7 @@ fn plain_sub_compiles_to_visibility_public() {
 /// `priv port pt` must lower to `CompiledPort.is_priv == true`.
 #[test]
 fn priv_port_compiles_to_is_priv_true() {
-    let module = compile_source(motor_source());
+    let module = bootstrap_compile_source(motor_source());
     let template = motor_template(&module);
 
     let port_pt = template
@@ -161,7 +161,7 @@ fn priv_port_compiles_to_is_priv_true() {
 /// Plain `port pu` must stay `is_priv == false` (no regression).
 #[test]
 fn plain_port_compiles_to_is_priv_false() {
-    let module = compile_source(motor_source());
+    let module = bootstrap_compile_source(motor_source());
     let template = motor_template(&module);
 
     let port_pu = template
@@ -190,7 +190,7 @@ fn priv_access_errors(module: &reify_compiler::CompiledModule) -> Vec<&Diagnosti
 /// External dot-access on a `priv param` emits exactly one E_PRIV_MEMBER_ACCESS.
 #[test]
 fn external_priv_param_access_emits_error() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 structure def Motor {
     priv param p : Real = 0
@@ -227,7 +227,7 @@ structure def Parent {
 /// External dot-access on a default-visible `param` resolves with no priv error.
 #[test]
 fn external_pub_param_access_ok() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 structure def Motor {
     priv param p : Real = 0
@@ -257,7 +257,7 @@ structure def Parent {
 /// External dot-access on a `priv sub` emits E_PRIV_MEMBER_ACCESS.
 #[test]
 fn external_priv_sub_access_emits_error() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 structure def Inner {}
 
@@ -291,7 +291,7 @@ structure def Parent {
 /// External dot-access on a default-visible `sub` resolves with no priv error.
 #[test]
 fn external_pub_sub_access_ok() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 structure def Inner {}
 
@@ -323,7 +323,7 @@ structure def Parent {
 /// External dot-access on a `priv port` emits E_PRIV_MEMBER_ACCESS.
 #[test]
 fn external_priv_port_access_emits_error() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 trait SomeTrait {}
 
@@ -359,7 +359,7 @@ structure def Parent {
 /// `obj.member` dot-access is gated).
 #[test]
 fn internal_priv_param_access_ok() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 structure def Motor {
     priv param p : Real = 0
@@ -393,7 +393,7 @@ structure def Motor {
 /// access → E_PRIV_MEMBER_ACCESS.
 #[test]
 fn function_body_priv_member_access_emits_error() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 structure def Motor {
     priv param p : Real = 0
@@ -422,7 +422,7 @@ fn leak(m : Motor) -> Real { m.p }
 /// A function body reading a default-visible member resolves with no priv error.
 #[test]
 fn function_body_pub_member_access_ok() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 structure def Motor {
     priv param p : Real = 0
@@ -449,7 +449,7 @@ fn ok(m : Motor) -> Real { m.q }
 /// A purpose subject reading a `priv` member is external access → E_PRIV_MEMBER_ACCESS.
 #[test]
 fn purpose_subject_priv_member_access_emits_error() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 structure def Motor {
     priv param p : Real = 0
@@ -480,7 +480,7 @@ purpose checkit(subject : Motor) {
 /// A purpose subject reading a default-visible member resolves with no priv error.
 #[test]
 fn purpose_subject_pub_member_access_ok() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 structure def Motor {
     priv param p : Real = 0
@@ -596,7 +596,7 @@ structure def PortHost {
 fn port_host_module() -> &'static reify_compiler::CompiledModule {
     static CACHE: OnceLock<reify_compiler::CompiledModule> = OnceLock::new();
     CACHE.get_or_init(|| {
-        let module = compile_source(port_host_source());
+        let module = bootstrap_compile_source(port_host_source());
         assert_fixture_compiles_cleanly(&module, "PortHost");
         module
     })
@@ -692,7 +692,7 @@ structure def GuardHost {
 fn guard_host_module() -> &'static reify_compiler::CompiledModule {
     static CACHE: OnceLock<reify_compiler::CompiledModule> = OnceLock::new();
     CACHE.get_or_init(|| {
-        let module = compile_source(guard_host_source());
+        let module = bootstrap_compile_source(guard_host_source());
         assert_fixture_compiles_cleanly(&module, "GuardHost");
         module
     })
@@ -775,7 +775,7 @@ fn plain_param_in_guarded_block_compiles_to_visibility_public() {
 /// it) silently dropped the visibility through, this would catch it.
 #[test]
 fn priv_param_with_per_decl_where_compiles_to_visibility_private() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 structure def PerDeclGuardHost {
     param active : Bool = true
@@ -851,7 +851,7 @@ structure def Parent {{
 /// (`"<port>.<member>"`) is `Visibility::Private`.
 #[test]
 fn external_priv_port_member_access_emits_error() {
-    let module = compile_source(&port_host_external_access_source("h.secret.main"));
+    let module = bootstrap_compile_source(&port_host_external_access_source("h.secret.main"));
 
     let priv_errs = priv_access_errors(&module);
     assert_eq!(
@@ -877,7 +877,7 @@ fn external_priv_port_member_access_emits_error() {
 /// case).
 #[test]
 fn external_pub_port_member_access_not_yet_supported_unchanged() {
-    let module = compile_source(&port_host_external_access_source("h.plain.vis"));
+    let module = bootstrap_compile_source(&port_host_external_access_source("h.plain.vis"));
 
     assert_eq!(
         priv_access_errors(&module).len(),
@@ -919,7 +919,7 @@ fn external_pub_port_member_access_not_yet_supported_unchanged() {
 /// existing `external_pub_port_member_access_not_yet_supported_unchanged` pin.
 #[test]
 fn external_priv_port_member_access_via_collection_index_not_yet_gated() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 trait Iface {}
 
@@ -979,7 +979,7 @@ structure def Parent {
 /// `kind == Param` check, this would start failing.
 #[test]
 fn external_priv_let_in_port_not_gated() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 trait Iface {}
 
@@ -1036,7 +1036,7 @@ structure def PortHostSelf {{
 
 #[test]
 fn internal_priv_port_member_access_ok() {
-    let module = compile_source(&port_host_self_source("secret.main"));
+    let module = bootstrap_compile_source(&port_host_self_source("secret.main"));
 
     assert_eq!(
         priv_access_errors(&module).len(),
@@ -1059,7 +1059,7 @@ fn internal_priv_port_member_access_ok() {
 /// test noticing.
 #[test]
 fn internal_priv_port_member_access_via_self_ok() {
-    let module = compile_source(&port_host_self_source("self.secret.main"));
+    let module = bootstrap_compile_source(&port_host_self_source("self.secret.main"));
 
     assert_eq!(
         priv_access_errors(&module).len(),
@@ -1102,7 +1102,7 @@ structure def Parent {{
 
 #[test]
 fn external_priv_guarded_member_access_emits_error() {
-    let module = compile_source(&guard_host_external_access_source("h.g"));
+    let module = bootstrap_compile_source(&guard_host_external_access_source("h.g"));
 
     let priv_errs = priv_access_errors(&module);
     assert_eq!(
@@ -1131,7 +1131,7 @@ fn external_priv_guarded_member_access_emits_error() {
 /// still doesn't scan `guarded_groups`).
 #[test]
 fn external_pub_guarded_member_access_not_found_unchanged() {
-    let module = compile_source(&guard_host_external_access_source("h.vis"));
+    let module = bootstrap_compile_source(&guard_host_external_access_source("h.vis"));
 
     assert_eq!(
         priv_access_errors(&module).len(),
@@ -1165,7 +1165,7 @@ fn external_pub_guarded_member_access_not_found_unchanged() {
 /// would start failing.
 #[test]
 fn external_priv_let_in_guarded_block_not_gated() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 structure def GuardLetHost {
     param active : Bool = true
@@ -1213,7 +1213,7 @@ structure def Parent {
 /// `m.secret.main`.
 #[test]
 fn function_body_priv_port_member_access_priv_gated() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 trait Iface {}
 
@@ -1250,7 +1250,7 @@ fn leak(m : PortHost) -> Length { m.secret.main }
 /// E_PRIV_MEMBER_ACCESS on a default-visible port.
 #[test]
 fn function_body_pub_port_access_resolves_not_priv_gated() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 trait Iface {}
 
@@ -1296,7 +1296,7 @@ fn ok(m : PortHost) -> Real { m.secret }
 /// E_PRIV_MEMBER_ACCESS on `m.g`.
 #[test]
 fn function_body_priv_guarded_member_access_priv_gated() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 structure def GuardHost {
     param active : Bool = true
@@ -1335,7 +1335,7 @@ fn leak(m : GuardHost) -> Length { m.g }
 /// chain root `Mid`.
 #[test]
 fn deep_chain_priv_param_is_denied_and_attributed_to_the_concrete_structure() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 structure def Leaf {
     priv param secret : Length = 5mm
@@ -1372,7 +1372,7 @@ structure def Test {
 /// member behind it.
 #[test]
 fn deep_chain_priv_sub_is_denied_at_the_intermediate_hop() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 structure def Leaf {
     param open : Length = 6mm
@@ -1408,7 +1408,7 @@ structure def Test {
 /// vacuously off an unrelated blanket denial.
 #[test]
 fn deep_chain_public_members_emit_no_priv_diagnostic() {
-    let public_sub = compile_source(
+    let public_sub = bootstrap_compile_source(
         r#"
 structure def Leaf {
     param open : Length = 6mm
@@ -1432,7 +1432,7 @@ structure def Test {
         public_sub.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
     );
 
-    let public_terminal = compile_source(
+    let public_terminal = bootstrap_compile_source(
         r#"
 structure def Leaf {
     priv param secret : Length = 5mm
@@ -1498,7 +1498,7 @@ const SELF_SUB_BYPASS_FOLLOWUP: &str = "#5430";
 /// intended fix, not as a regression they introduced.
 #[test]
 fn self_sub_priv_member_access_is_not_gated_pinned_bypass() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 structure def Inner {
     priv param secret : Length = 5mm

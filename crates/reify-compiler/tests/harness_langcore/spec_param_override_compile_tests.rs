@@ -18,7 +18,7 @@
 
 use reify_compiler::find_template;
 use reify_core::Severity;
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 // ── Shared fixtures ───────────────────────────────────────────────────────────
 
@@ -39,7 +39,7 @@ const BEARING_PREAMBLE: &str = "structure Bearing { param bore : Length = 5mm }"
 #[test]
 fn non_auto_override_present_in_sub_component_args() {
     let source = format!("{BEARING_PREAMBLE}  structure A {{ sub b : Bearing {{ bore = 3mm }} }}");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     // AC4 no-error: valid override must compile cleanly.
     assert!(
@@ -89,7 +89,7 @@ fn non_auto_override_present_in_sub_component_args() {
 fn non_auto_override_absent_member_emits_error() {
     // Child (Bearing) before parent (A) → inline validation path.
     let source = format!("{BEARING_PREAMBLE}  structure A {{ sub b : Bearing {{ nope = 3mm }} }}");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = errors_only(&module);
     assert_eq!(
@@ -118,7 +118,7 @@ fn non_auto_override_duplicate_in_body_warns_first_wins() {
     let source = format!(
         "{BEARING_PREAMBLE}  structure A {{ sub b : Bearing {{ bore = 3mm  bore = 4mm }} }}"
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
 
     // No errors — a duplicate override is a warning, not an error.
     assert!(

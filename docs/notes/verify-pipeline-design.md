@@ -14,7 +14,7 @@ This note explains **why** the verify planner behaves as it does. The planner is
 
 **One entry point.** dark-factory's verify commands (`test_command`, `lint_command` in `dark-factory-orchestrator.yaml`) and the main-branch git gate (`hooks/project-checks`, `hooks/pre-merge-commit`) all run `scripts/verify.sh`. The orchestrator gate and the hook gate are therefore one program and cannot drift apart.
 
-**Scope contracts, by name.** `--scope all` is the full workspace with no narrowing (C1). A role whose policy sets `force_scope_all` (merge, background) turns any `staged` or `branch` request into `all` (C2); a merge in progress (`MERGE_HEAD` present) forces `all` the same way. A `branch` request whose `git merge-base main HEAD` cannot be resolved fails wide to `all` rather than guessing a narrower set (C5). Each forced widening prints a notice naming its cause, so a log shows why a narrow request ran wide.
+**Scope contracts, by name.** `--scope all` is the full workspace with no narrowing (C1). A role whose policy sets `force_scope_all` (merge, background) turns any `staged` or `branch` request into `all` (C2), except a `branch` request carrying `--narrow-merge-gate`, C2's one sanctioned exception (`docs/prds/verify-scope-contract.md` §C2); a merge in progress (`MERGE_HEAD` present) forces `all` the same way. A `branch` request whose `git merge-base main HEAD` cannot be resolved fails wide to `all` rather than guessing a narrower set (C5). Each forced widening prints a notice naming its cause, so a log shows why a narrow request ran wide.
 
 **`--print-plan` is a faithful oracle.** `--print-plan` and a real run build the plan through the same call, and only the last step differs: render the steps, or run them. A printed plan is therefore what a run would execute, and a test can assert a plan's shape without running cargo. Planning-time probes still run under `--print-plan` (the nextest availability probe, for one), because the plan they shape must match what a run would get.
 
@@ -149,10 +149,10 @@ Guard: `tests/infra/test_verify_scope.sh` (PT-1, PT-1-vacuity, PT-CTRL-BRANCH, P
 
 ### The PTODO extension list is a derived copy of is_swept_ext
 
-The staged PTODO trigger's extension list copies `is_swept_ext` in `crates/reify-audit/src/ptodo.rs`, cited by function name, and the path is case-folded before matching, as `is_swept_ext` lowercases. The behavioural source of truth is a drift probe that re-derives the set from the Rust source and fails if `is_swept_ext` gains an extension the copy lacks. The probe is one-directional: a copy still carrying an extension the Rust function drops over-selects one cheap leaf, which is the safe direction of error.
+The staged PTODO trigger's extension list copies `is_swept_ext` in `crates/reify-audit/src/ptodo.rs`, cited by function name, and the path is case-folded before matching, as `is_swept_ext` lowercases. The behavioural source of truth is a drift probe that re-derives the set from the Rust source and holds the copy equal to it in both directions: every swept extension selects the leaf, and no other extension of a tracked file does.
 
 Symbol: `scripts/reify_verify/selection.py::PTODO_SWEPT_EXTENSIONS`
-Guard: `tests/infra/test_verify_scope.sh` (PT-DRIFT, PT-CASE), `tests/infra/test_verify_selector_copies.py`
+Guard: `tests/infra/test_verify_scope.sh` (PT-DRIFT, PT-CASE), `tests/infra/test_verify_selector_copies.py` (test_every_swept_extension_selects_the_ptodo_gate, test_no_unswept_extension_selects_the_ptodo_gate)
 
 ### The PDIAG ratchet fires on a branch that could move a count
 
@@ -298,6 +298,13 @@ On a recording run, each nextest pass is wrapped so that `scripts/confirm-failed
 Symbol: `scripts/reify_verify/plan.py::ConfirmRecorded`, `scripts/reify_verify/render.py::_confirm_recorded`
 Guard: `tests/infra/test_verify_executor_contract.py` (`TestConfirmRecording`), `tests/infra/test_verify_confirm_failed.sh`
 
+### The gui vitest step records its failures as they happen
+
+On a recording run (the offline role), the gui project is wrapped as the nextest passes are: the gui vitest reporter streams one JSON event line per hook (run start, module start and end, test start and end, run end) to an event file, and after the project `scripts/vitest-confirm-record.py` reduces that stream, with the project's exit code, to the gui record (task 12227). The reporter appends per event, synchronously, because the class this exists for ends in a wall kill: GNU `timeout` TERMs the whole process group, so vitest never reaches its run end, and a writer at run end would record nothing in exactly the timeout case. What is on disk by then names every test that already failed (a 15000 ms test timeout comes long before the step's wall) and every test or module still in flight. Only something running after the step sees its exit code, so the record is written there. The last run in the stream wins, because `scripts/gui-vitest-run.sh` may re-run after a classified RPC flake, and an exit of 0 records nothing, so a retried-and-passed flake never reaches the record. A non-zero exit with no ids (npm ci or typecheck failed, or a kill before vitest started a module) is still a named failure: the record carries the step's exit, and the confirm refuses it by name rather than answering "nothing failed". A stream the recorder cannot parse is recorded the same way, as the step's exit with no ids. Before the project runs, the step removes the old record and empties the stream, so a record found afterwards is this step's own, never an earlier run's on the same tree, and a stream left with no record beside it marks a step that ended unrecorded (its recorder failed, or a kill ended the step before the recorder ran), which the confirm also refuses by name. Every other role's plan is unchanged.
+
+Symbol: `gui/vitest-confirm-failed-reporter.ts`, `scripts/reify_verify/vitestrecord.py::reduce`, `scripts/reify_verify/plan.py::VitestRecorded`
+Guard: `tests/infra/test_vitest_confirm_record.py`, `tests/infra/test_verify_offline_gui_confirm.py` (`TestTheGuiStepRecordsItsFailures`), `gui/src/__tests__/vitestConfirmFailedReporter.test.ts`
+
 ## Merge retry
 
 ### reify ships the failed-only retry primitive; dark-factory owns the subset
@@ -351,11 +358,11 @@ The confirm runner makes stdout and stderr a private log (by default under `targ
 Symbol: `scripts/reify_verify/confirm.py::_private_log`
 Guard: `tests/infra/test_verify_executor_contract.py` (`TestConfirmPurity`)
 
-### Three artifacts carry the answer between recording and confirming
+### Four artifacts carry the answer between recording and confirming
 
-A recording run leaves three artifacts, all under `target/` and each redirectable for hermetic tests. The **manifest** (per profile) holds the failing bare test ids; the recorder writes it inside each pass, and `--confirm-failed` reads it as the subset to re-run. An empty manifest means "recorded, zero failures"; an absent one means "never recorded". The **sidecar** (per profile) holds the tree OID the manifest was recorded against, in the attempt-0 stamp's `{tree_oid, profiles, timestamp}` shape, so one reader covers both. The **JUnit report** is where nextest writes results; it is not per profile, which is why the manifest write is fused into each pass. These paths are distinct from the merge attempt sidecar, which the offline role never writes. Manifest and sidecar are per profile because a `--profile both` run records two independent failed sets. The paths are in the knobs registry.
+A recording run leaves four artifacts, all under `target/` and each redirectable for hermetic tests. The **manifest** (per profile) holds the failing bare test ids; the recorder writes it inside each pass, and `--confirm-failed` reads it as the subset to re-run. An empty manifest means "recorded, zero failures"; an absent one means "never recorded". The **sidecar** (per profile) holds the tree OID the manifest was recorded against, in the attempt-0 stamp's `{tree_oid, profiles, timestamp}` shape, so one reader covers both. The **JUnit report** is where nextest writes results; it is not per profile, which is why the manifest write is fused into each pass. The **gui record** holds the gui vitest step's failed and unfinished tests (or whole modules), its exit and the tree it ran on, in one tree-pinned JSON file beside the manifests; it is the gui step's own, never a nextest manifest, since a vitest id handed to nextest would match nothing and read as cleared. These paths are distinct from the merge attempt sidecar, which the offline role never writes. Manifest and sidecar are per profile because a `--profile both` run records two independent failed sets. The paths are in the knobs registry.
 
-Symbol: `scripts/reify_verify/nextest.py::ConfirmPaths`, `scripts/reify_verify/nextest.py::ConfirmRecording`
+Symbol: `scripts/reify_verify/nextest.py::ConfirmPaths`, `scripts/reify_verify/nextest.py::ConfirmRecording`, `scripts/reify_verify/vitestrecord.py::GuiRecord`
 Guard: `tests/infra/test_verify_executor_contract.py` (`TestConfirmRecording`), `tests/infra/test_verify_offline_debug_profile.py`
 
 ### Refuse on tree drift; never skip
@@ -364,6 +371,13 @@ A profile whose sidecar does not pin HEAD's tree is **refused**, never skipped. 
 
 Symbol: `scripts/reify_verify/confirm.py::_confirm_profile`
 Guard: `tests/infra/test_verify_confirm_failed.sh`
+
+### The gui leg reruns recorded modules and matches on (module, test)
+
+The gui record is the confirm's third leg, beside the two profiles. It reruns by **module**: it plans the role's test run in print mode with `REIFY_GUI_RETRY_SPECS` set to the recorded modules, the merge retry's existing gui-subset input, already validated by the planner (a rejected list falls back to the full suite, which only widens the rerun). It runs only that plan's recorded gui step, so the gui suite has one definition of how it is invoked, and points the step's record and event stream at scratch paths beside the confirm report, so the rerun never overwrites the detect run's record and shrinks what a later confirm re-checks. Narrowing by `-t` name patterns was rejected: it would need an ad-hoc regex escaper over arbitrary test names. A recorded test still fails when the rerun fails or leaves unfinished the same (module, test), or names its module as a whole; a recorded module still fails when the rerun names anything in it. Matching is on those pairs, and the wire id, `gui/<module> > <full test name>` or `gui/<module>`, is formatted only at print time, with CR and LF folded to spaces so a multi-line test name stays one id on the line-per-id wire. The leg refuses, by name, an unreadable record, a stream left with no record, a record pinned to another tree, a failed step that named no test (exit 124 is named as its outer timeout), a role whose plan has no recording gui step to rerun with, a rerun that left no record, and a rerun that failed naming no test; a refusal joins the profiles' under the rule above.
+
+Symbol: `scripts/reify_verify/confirm.py::_confirm_gui`, `scripts/reify_verify/vitestrecord.py::still_failing`
+Guard: `tests/infra/test_verify_offline_gui_confirm.py` (`TestTheConfirmRerunsTheGuiRecord`), `tests/infra/test_vitest_confirm_record.py` (`TestTheConfirmSide`)
 
 ## Lint/build side & infra emitters
 

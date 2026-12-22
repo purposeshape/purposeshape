@@ -14,4 +14,8 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
 [dev-dependencies]
+# DEV only: crate rule `reify-test-support-is-dev-only` (scripts/crate-strata.json)
+# forbids a normal dependency. `check-faithful` and nothing heavier: the test
+# targets register the fast-tier runner over `check_faithful::check_file`.
+reify-test-support = { workspace = true, features = ["check-faithful"] }
 tempfile.workspace = true

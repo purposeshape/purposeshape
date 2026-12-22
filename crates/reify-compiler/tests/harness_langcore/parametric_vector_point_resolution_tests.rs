@@ -10,7 +10,7 @@
 //! body-type-checking distraction.
 
 use crate::common::compile_with_stdlib_helper;
-use reify_core::{DimensionVector, Severity, Type};
+use reify_core::{DiagnosticCode, DimensionVector, Severity, Type};
 
 /// Compile `source`, assert no Error-severity diagnostics, then find `template`
 /// and return the resolved type of cell `member`.
@@ -88,10 +88,11 @@ fn point3_length_resolves_to_typed_point() {
     );
 }
 
-/// Verify the `_with_subst` codepath for `Vector3<Q>`: define a parametric alias
+/// Verify the alias-body path for `Vector3<Q>`: define a parametric alias
 /// `type V<Q> = Vector3<Q>` and annotate a structure param as `V<Dimensionless>`.
 /// This exercises `resolve_parameterized_alias` → `resolve_type_alias_expr_with_subst` →
-/// `resolve_parameterized_builtin_type_with_subst("Vector3", ..., {Q: Scalar<Real>})`.
+/// `resolve_parameterized_builtin_type("Vector3", ...)` with the alias body's
+/// binding `{Q: Scalar<Real>}`.
 ///
 /// The PRD's exact form `Vector3<Dimensionless>` is verified inside this fixture.
 const ALIAS_SUBST_SOURCE: &str = r#"
@@ -114,10 +115,11 @@ fn vector3_via_parametric_alias_resolves_through_subst_path() {
     );
 }
 
-/// Verify the `_with_subst` codepath for `Point3<Q>`: define a parametric alias
+/// Verify the alias-body path for `Point3<Q>`: define a parametric alias
 /// `type P<Q> = Point3<Q>` and annotate a structure param as `P<Length>`.
 /// This exercises `resolve_parameterized_alias` → `resolve_type_alias_expr_with_subst` →
-/// `resolve_parameterized_builtin_type_with_subst("Point3", ..., {Q: Scalar<Length>})`.
+/// `resolve_parameterized_builtin_type("Point3", ...)` with the alias body's
+/// binding `{Q: Scalar<Length>}`.
 const POINT_ALIAS_SUBST_SOURCE: &str = r#"
 type P<Q> = Point3<Q>
 
@@ -135,6 +137,45 @@ fn point3_via_parametric_alias_resolves_through_subst_path() {
         &Type::point3(Type::Scalar {
             dimension: DimensionVector::LENGTH,
         }),
+    );
+}
+
+/// `param v : Vector3<L>` written through `type V<Q> = Vector3<Q>` in a
+/// `structure def S<L>` (plain `L`) reports the direct spelling's one
+/// DimParamKind and poisons the cell the same way (task 8903).
+#[test]
+fn struct_param_through_generic_alias_classifies_dimension_slot_like_direct() {
+    let compile = |source: &str| {
+        let module = compile_with_stdlib_helper(source);
+        let errors: Vec<_> = module
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .map(|d| (d.code, d.message.clone()))
+            .collect();
+        let template = module.templates.iter().find(|t| t.name == "S").expect("S");
+        let cell = template
+            .value_cells
+            .iter()
+            .find(|c| c.id.member == "v")
+            .expect("S.v");
+        (cell.cell_type.clone(), errors)
+    };
+    let (alias_ty, alias_errors) =
+        compile("type V<Q> = Vector3<Q>\nstructure def S<L> {\n    param v : V<L>\n}\n");
+    let (direct_ty, direct_errors) = compile("structure def S<L> {\n    param v : Vector3<L>\n}\n");
+    assert_eq!((&alias_ty, &direct_ty), (&Type::Error, &Type::Error));
+    assert_eq!(
+        alias_errors, direct_errors,
+        "alias spelling must report what the direct one does"
+    );
+    assert_eq!(alias_errors.len(), 1, "got: {alias_errors:?}");
+    assert_eq!(alias_errors[0].0, Some(DiagnosticCode::DimParamKind));
+    assert!(alias_errors[0].1.contains("'L'"), "got: {alias_errors:?}");
+    assert!(
+        !alias_errors
+            .iter()
+            .any(|(c, _)| *c == Some(DiagnosticCode::UnresolvedType))
     );
 }
 
@@ -266,15 +307,13 @@ fn point3_bare_name_falls_through_to_structure_ref() {
 // ---------------------------------------------------------------------------
 
 /// `Vector3<Force, Length>` with no user-declared `structure def Vector3 {}`:
-/// two type args fail the `type_args.len() == 1` guard in
-/// `resolve_parameterized_builtin_type`, fall through `resolve_type_with_aliases`
-/// (no structure-name match in default stdlib state), and the `param`-resolution
-/// caller emits `unresolved type: Vector3<Force, Length>`.
+/// two type args against the builtin row's one is the coded builtin arity error
+/// (task 9358 α₁, D5).
 #[test]
 fn vector3_two_type_args_in_default_stdlib_produces_error() {
     assert_produces_error_containing(
         "structure def Bad { param v : Vector3<Force, Length> }",
-        "unresolved type",
+        "E_TYPE_ARG_ARITY: builtin type 'Vector3' expects 1 type argument(s), got 2",
     );
 }
 
@@ -283,7 +322,7 @@ fn vector3_two_type_args_in_default_stdlib_produces_error() {
 fn point3_two_type_args_in_default_stdlib_produces_error() {
     assert_produces_error_containing(
         "structure def Bad { param p : Point3<Force, Length> }",
-        "unresolved type",
+        "E_TYPE_ARG_ARITY: builtin type 'Point3' expects 1 type argument(s), got 2",
     );
 }
 
@@ -292,7 +331,8 @@ fn point3_two_type_args_in_default_stdlib_produces_error() {
 // ---------------------------------------------------------------------------
 
 /// Fixture: user-declared Vector3 and Point3 structures plus a use-site structure
-/// that references them with two type args (arity mismatch for the new arms).
+/// that references them with two type args (an arity mismatch the builtin rows
+/// decide, not the user structures).
 const ARITY_MISMATCH_USER_STRUCTURE_SOURCE: &str = r#"
 structure def Vector3 {}
 structure def Point3 {}
@@ -304,21 +344,16 @@ structure def UseArity {
 "#;
 
 /// When a `structure def Vector3 {}` is declared in the same module,
-/// `Vector3<Force, Length>` fails the `resolve_parameterized_builtin_type` arm's
-/// `type_args.len() == 1` guard, but is then caught by the task-4603-γ
-/// structure-with-args arm (since `Vector3 ∈ structure_names && type_args non-empty`)
-/// and resolved to `Type::Applied { name: "Vector3", args: [Scalar<Force>, Scalar<Length>] }`.
-///
-/// The arity check (added in step-6 of task-4603-γ via `phase_pending_bound_checks`)
-/// also fires a `TypeArgArity` diagnostic because `structure def Vector3 {}` is
-/// non-generic (0 type_params) but received 2 args.  The resolution itself is still
-/// correct (`Applied` rather than the pre-γ `StructureRef`).
+/// `Vector3<Force, Length>` still reaches the parameterized-builtin row first,
+/// which takes one argument: one coded builtin `TypeArgArity` error (task 9358
+/// α₁, D5) and a `Type::Error` cell (anti-cascade), never the pre-γ silent
+/// `StructureRef`.
 #[test]
-fn vector3_two_type_args_resolves_applied_and_emits_arity_when_user_structure_exists() {
+fn vector3_two_type_args_is_one_arity_error_when_user_structure_exists() {
     use reify_core::diagnostics::DiagnosticCode;
     let module = compile_with_stdlib_helper(ARITY_MISMATCH_USER_STRUCTURE_SOURCE);
 
-    // Cell type: args are NOT silently dropped — Applied (not StructureRef).
+    // Cell type: poisoned by the arity error, never a silent StructureRef.
     let template = module
         .templates
         .iter()
@@ -331,44 +366,41 @@ fn vector3_two_type_args_resolves_applied_and_emits_arity_when_user_structure_ex
         .expect("v must exist")
         .cell_type
         .clone();
-    let expected = Type::Applied {
-        name: "Vector3".into(),
-        args: vec![
-            Type::Scalar {
-                dimension: DimensionVector::FORCE,
-            },
-            Type::Scalar {
-                dimension: DimensionVector::LENGTH,
-            },
-        ],
-    };
-    assert_eq!(cell_type, expected, "UseArity::v — expected {:?}", expected);
+    assert_eq!(
+        cell_type,
+        Type::Error,
+        "UseArity::v — an arity error poisons the cell (anti-cascade)"
+    );
 
-    // Arity diagnostic: 2 args given to non-generic structure (0 params).
+    // Arity diagnostic: the parameterized-builtin row takes 1 argument; 2 are given.
     let arity_errs: Vec<_> = module
         .diagnostics
         .iter()
-        .filter(|d| d.code == Some(DiagnosticCode::TypeArgArity))
+        .filter(|d| {
+            d.code == Some(DiagnosticCode::TypeArgArity)
+                && d.message
+                    == "E_TYPE_ARG_ARITY: builtin type 'Vector3' expects 1 type argument(s), got 2"
+        })
         .collect();
-    assert!(
-        !arity_errs.is_empty(),
-        "Vector3<Force, Length> (2 args vs 0 params on user structure) must emit TypeArgArity; \
+    assert_eq!(
+        arity_errs.len(),
+        1,
+        "Vector3<Force, Length> (2 args vs the builtin row's 1) must emit TypeArgArity; \
          diagnostics: {:?}",
         module.diagnostics
     );
 }
 
-/// Parallel to `vector3_two_type_args_resolves_applied_and_emits_arity_when_user_structure_exists`
+/// Parallel to `vector3_two_type_args_is_one_arity_error_when_user_structure_exists`
 /// for `Point3`: with `structure def Point3 {}` in scope, `Point3<Force, Length>` is
-/// caught by the γ structure-with-args arm and resolves to
-/// `Type::Applied { name: "Point3", args: [Scalar<Force>, Scalar<Length>] }`, and
-/// the arity check fires `TypeArgArity` (2 args vs 0 params).
+/// one coded builtin `TypeArgArity` error (2 args vs the row's 1) and a
+/// `Type::Error` cell.
 #[test]
-fn point3_two_type_args_resolves_applied_and_emits_arity_when_user_structure_exists() {
+fn point3_two_type_args_is_one_arity_error_when_user_structure_exists() {
     use reify_core::diagnostics::DiagnosticCode;
     let module = compile_with_stdlib_helper(ARITY_MISMATCH_USER_STRUCTURE_SOURCE);
 
-    // Cell type: args are NOT silently dropped — Applied (not StructureRef).
+    // Cell type: poisoned by the arity error, never a silent StructureRef.
     let template = module
         .templates
         .iter()
@@ -381,28 +413,26 @@ fn point3_two_type_args_resolves_applied_and_emits_arity_when_user_structure_exi
         .expect("p must exist")
         .cell_type
         .clone();
-    let expected = Type::Applied {
-        name: "Point3".into(),
-        args: vec![
-            Type::Scalar {
-                dimension: DimensionVector::FORCE,
-            },
-            Type::Scalar {
-                dimension: DimensionVector::LENGTH,
-            },
-        ],
-    };
-    assert_eq!(cell_type, expected, "UseArity::p — expected {:?}", expected);
+    assert_eq!(
+        cell_type,
+        Type::Error,
+        "UseArity::p — an arity error poisons the cell (anti-cascade)"
+    );
 
-    // Arity diagnostic: 2 args given to non-generic structure (0 params).
+    // Arity diagnostic: the parameterized-builtin row takes 1 argument; 2 are given.
     let arity_errs: Vec<_> = module
         .diagnostics
         .iter()
-        .filter(|d| d.code == Some(DiagnosticCode::TypeArgArity))
+        .filter(|d| {
+            d.code == Some(DiagnosticCode::TypeArgArity)
+                && d.message
+                    == "E_TYPE_ARG_ARITY: builtin type 'Point3' expects 1 type argument(s), got 2"
+        })
         .collect();
-    assert!(
-        !arity_errs.is_empty(),
-        "Point3<Force, Length> (2 args vs 0 params on user structure) must emit TypeArgArity; \
+    assert_eq!(
+        arity_errs.len(),
+        1,
+        "Point3<Force, Length> (2 args vs the builtin row's 1) must emit TypeArgArity; \
          diagnostics: {:?}",
         module.diagnostics
     );

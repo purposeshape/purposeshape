@@ -4,14 +4,14 @@
 
 use reify_compiler::*;
 use reify_core::*;
-use reify_test_support::{compile_first_template, compile_source};
+use reify_test_support::{bootstrap_compile_first_template, bootstrap_compile_source};
 
 // ── step-9: compile basic occurrence ─────────────────────────────────
 
 #[test]
 fn compile_occurrence_basic() {
     let source = "occurrence def Welding { param method : Length = 10mm }";
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     // No error diagnostics expected
     let errors: Vec<_> = diagnostics
@@ -42,7 +42,7 @@ occurrence def Welding {
     }
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     // No error diagnostics expected
     let errors: Vec<_> = diagnostics
@@ -77,7 +77,7 @@ occurrence def Welding {
     constraint speed > 0mm
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     // No error diagnostics expected
     let errors: Vec<_> = diagnostics
@@ -102,7 +102,7 @@ occurrence def Welding {
     }
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     assert_eq!(template.entity_kind, EntityKind::Occurrence);
 
     let warnings: Vec<_> = diagnostics
@@ -126,7 +126,7 @@ occurrence def Welding {
     }
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
     assert_eq!(template.entity_kind, EntityKind::Occurrence);
 
     let warnings: Vec<_> = diagnostics
@@ -153,7 +153,7 @@ occurrence def Welding {
     }
 }
 "#;
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let port_direction_warnings: Vec<_> = diagnostics
         .iter()
@@ -180,7 +180,7 @@ structure def Assembly {
     sub step = Welding(method: 10mm)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // Should have 2 templates: Welding (occurrence) and Assembly (structure)
     assert_eq!(module.templates.len(), 2, "expected 2 templates");

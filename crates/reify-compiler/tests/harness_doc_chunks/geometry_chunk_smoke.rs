@@ -6,7 +6,7 @@
 //!
 //! Lives in `reify-compiler` (not `reify-mcp`, where `geometry.md` itself
 //! lives) because `reify-mcp` does not depend on `reify-compiler` and so
-//! cannot invoke `compile_source_with_stdlib` — the same cross-crate
+//! cannot invoke `bootstrap_compile_source_with_stdlib` — the same cross-crate
 //! placement sibling task 5347 used for its stdlib-chunk smoke test.
 //!
 //! # Coverage is derived from the chunk
@@ -34,8 +34,9 @@
 //!
 //! This file owns the rest: the interference/clearance oracle checked against
 //! the compiler's registries with its documented arities cross-checked against
-//! the worked fences, the length-argument catalogue's names, and the GD&T
-//! section's worked-example claim. The measurement queries and the topology
+//! the worked fences, the length-argument catalogue's names, the
+//! `<!-- ANGLES-XREF -->` pointer's topic, and the GD&T section's
+//! worked-example claim. The measurement queries and the topology
 //! selectors have their own chunks and their own modules,
 //! `measurement_chunk_smoke.rs` and `topology_chunk_smoke.rs`.
 //!
@@ -90,11 +91,14 @@
 //! If the section is ever tabulated, widen `documented_signature_arities` in the
 //! same commit — and re-check that the trap prose still reads as prose.
 
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 use crate::callable_registries::{phantom_name_panic, registry_family};
 use crate::chunk_cite_gate::{assert_cited_paths_resolve, cited_source_paths};
-use crate::chunk_io::{GEOMETRY_CHUNK_PATH as CHUNK_PATH, read_chunk, repo_root, report};
+use crate::chunk_io::{
+    ANGLES_CHUNK_PATH, GEOMETRY_CHUNK_PATH as CHUNK_PATH, assert_region_names_topic, read_chunk,
+    repo_root, report,
+};
 use crate::chunk_markdown::{catalogue_table_names, catalogue_table_rows, section_body};
 use crate::doc_forms::{
     arity_drift, call_forms, callee_names, documented_signature_arities, fence_arities,
@@ -561,6 +565,29 @@ fn documented_call_names_in_the_length_section_are_real_registry_entries() {
     }
 }
 
+/// Line that opens geometry.md's pointer to the chunk holding the angle rule.
+const ANGLES_XREF_MARKER: &str = "<!-- ANGLES-XREF -->";
+
+/// geometry.md routes a reader who meets an angle argument to the topic that
+/// states the angle rule. A rename or merge of that topic moves
+/// [`ANGLES_CHUNK_PATH`], so the pointer reds here instead of sending the
+/// reader to a topic that no longer exists. Topic routing only: what the angle
+/// rule says is `angles_chunk_smoke.rs`'s.
+#[test]
+fn geometry_chunk_points_at_the_angles_chunk() {
+    let region = section_body(
+        &read_chunk(CHUNK_PATH),
+        ANGLES_XREF_MARKER,
+        CHUNK_PATH,
+        "angle-argument cross-reference",
+    );
+    assert_region_names_topic(
+        &region,
+        &format!("{CHUNK_PATH}'s `{ANGLES_XREF_MARKER}` region"),
+        ANGLES_CHUNK_PATH,
+    );
+}
+
 /// Minimum distinct CALL names the LENGTH-ARGUMENTS section's ```reify fence
 /// must carry, as the anti-vacuity floor on the [`fence_call_forms`] half.
 ///
@@ -582,15 +609,14 @@ const MINIMUM_SECTION_CALL_NAMES: usize = 9;
 /// justification.
 ///
 /// Every constructor the catalogue names is a `GEOMETRY_FUNCTION_NAMES` entry.
-/// The fence's `rotate_around` builds its pivot and axis with the two
-/// constructors below, which are real but unreachable from the crate root; see
+/// The fence's `rotate_around` builds its axis with `dir`, a
+/// `DATUM_CONSTRUCTOR_NAMES` entry, and its pivot with the constructor below,
+/// which is real but unreachable from the crate root; see
 /// `CALLABLE_NAME_REGISTRIES`. Adding an entry here is a claim that a name is
 /// real-but-unreachable, so write the justification next to it.
 const LENGTH_SECTION_NAME_ALLOWLIST: &[&str] = &[
     // `math_signatures::MATH_CONSTRUCTION_NAMES`, a private module.
     "point3",
-    // `units::DATUM_CONSTRUCTOR_NAMES`, `pub(crate)`.
-    "dir",
 ];
 
 /// NEGATIVE CONTROL for the fence guard — pins the part of it that discriminates.
@@ -622,7 +648,7 @@ fn bogus_query_name_feeding_a_comparison_is_an_error() {
     constraint gap > 1mm
 }"#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&compiled);
 
     // Assert the diagnostic IDENTITY, not mere presence. A bare

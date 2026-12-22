@@ -16,10 +16,9 @@ use super::families::opener_inside_an_instance::an_opener_inside_an_instance;
 use super::families::opener_met::an_opener_met_under_the_trial;
 use super::families::shape::a_shape_under_the_trial;
 use super::fixed::ring::{self, a_ring_at_the_opener};
-use super::fixed::unassigned;
 use super::fixed::unsupposable::{self, what_cannot_be_supposed};
 use super::mismatch::Failures;
-use super::openers::{AsPlanned, Opener, SupposingAny};
+use super::openers::Opener;
 use super::reached::{Count, Reached};
 use super::reading::Views;
 use super::route::Route;
@@ -30,8 +29,9 @@ use super::walk::{Extent, walk};
 /// reach. It cannot reach reads left out by K1 nor trials with no edit
 /// (it expects none), a place supposed below an absent parent, nor a
 /// failure by value: no template node of it has a parent of its own or a
-/// divisor.
-pub const CELLS_AS_A_PROBE_FAMILY: [Count; 18] = [
+/// divisor. It reaches trials supposing absent and the failure
+/// `toy::unassigned()` at a.
+pub const CELLS_AS_A_PROBE_FAMILY: [Count; 20] = [
     Count::Cases,
     Count::Trials,
     Count::ReadsJudged,
@@ -50,13 +50,16 @@ pub const CELLS_AS_A_PROBE_FAMILY: [Count; 18] = [
     Count::LogToldOnAnEditWithNoRunOfTheOpener,
     Count::LogToldOnAnEditByARunOfTheOpener,
     Count::ComparedForNoTrace,
+    Count::TrialsSupposingAbsent,
+    Count::TrialsSupposingAFailure,
 ];
 
 /// What the family "cells over the unknowns" as a solve family must
 /// reach: as a probe family, but for a supposed value of another type,
-/// which a solve family leaves out; and the counts of a solve. K6 judges
-/// every solve of it.
-pub const CELLS_AS_A_SOLVE_FAMILY: [Count; 23] = [
+/// which a solve family leaves out; and the counts of a solve, among them
+/// solves decided on a candidate leaving a absent or unassigned, where x
+/// and y do not read a. K6 judges every solve of it.
+pub const CELLS_AS_A_SOLVE_FAMILY: [Count; 27] = [
     Count::Cases,
     Count::Trials,
     Count::ReadsJudged,
@@ -76,17 +79,22 @@ pub const CELLS_AS_A_SOLVE_FAMILY: [Count; 23] = [
     Count::Decided,
     Count::DecidedNotAtTheFirst,
     Count::DecidedNotAtTheLast,
+    Count::DecidedOnAnAbsentPart,
+    Count::DecidedOnAnUnassignedPart,
     Count::NoCandidateHolds,
     Count::RejectedNotByTheFirstDeciding,
     Count::ComparedByK8,
     Count::ComparedByK9,
+    Count::TrialsSupposingAbsent,
+    Count::TrialsSupposingAFailure,
 ];
 
 /// What the family "a guard on trial" as a probe family must reach: the
 /// guard closed and opened by the trial; a supposed place below a parent
 /// the trial made absent; a ring; reads K1 leaves out, of the guard whose
-/// members input the edit replaced g/x in.
-pub const GUARD_AS_A_PROBE_FAMILY: [Count; 14] = [
+/// members input the edit replaced g/x in; trials supposing absent and
+/// the failure `toy::unassigned()`.
+pub const GUARD_AS_A_PROBE_FAMILY: [Count; 16] = [
     Count::Cases,
     Count::Trials,
     Count::ReadsJudged,
@@ -101,13 +109,17 @@ pub const GUARD_AS_A_PROBE_FAMILY: [Count; 14] = [
     Count::SupposedBelowAnAbsentParent,
     Count::GuardClosedByTheTrial,
     Count::GuardOpenedByTheTrial,
+    Count::TrialsSupposingAbsent,
+    Count::TrialsSupposingAFailure,
 ];
 
 /// What the family "a guard on trial" as a solve family must reach: the
 /// guard closed and opened by the trial, a ring, and the counts of a solve
-/// deciding past its first candidate and of none holding. It puts g/x on
-/// no trial, so no place below an absent parent.
-pub const GUARD_AS_A_SOLVE_FAMILY: [Count; 15] = [
+/// deciding past its first candidate and of none holding; trials
+/// supposing absent and the failure `toy::unassigned()`, and solves decided
+/// on such a candidate, where the guard's condition reads no unknown. It
+/// puts g/x on no trial, so no place below an absent parent.
+pub const GUARD_AS_A_SOLVE_FAMILY: [Count; 19] = [
     Count::Cases,
     Count::Trials,
     Count::ReadsJudged,
@@ -120,16 +132,21 @@ pub const GUARD_AS_A_SOLVE_FAMILY: [Count; 15] = [
     Count::GuardOpenedByTheTrial,
     Count::Decided,
     Count::DecidedNotAtTheFirst,
+    Count::DecidedOnAnAbsentPart,
+    Count::DecidedOnAnUnassignedPart,
     Count::NoCandidateHolds,
     Count::ComparedByK8,
     Count::ComparedByK9,
+    Count::TrialsSupposingAbsent,
+    Count::TrialsSupposingAFailure,
 ];
 
 /// What the family "a count on trial" as a probe family must reach: a
 /// count larger and smaller under the trial than the surrounding one; and
 /// trials supposing list/[0], which have no edited snapshot, with reads
-/// K2 judges there.
-pub const COUNT_AS_A_PROBE_FAMILY: [Count; 13] = [
+/// K2 judges there; and trials supposing the count n absent and the
+/// failure `toy::unassigned()`.
+pub const COUNT_AS_A_PROBE_FAMILY: [Count; 15] = [
     Count::Cases,
     Count::Trials,
     Count::ReadsJudged,
@@ -143,13 +160,17 @@ pub const COUNT_AS_A_PROBE_FAMILY: [Count; 13] = [
     Count::DependedOfAPlaceAnsweredEarlier,
     Count::TrialsWithNoEdit,
     Count::NotDependedInATrialWithNoEdit,
+    Count::TrialsSupposingAbsent,
+    Count::TrialsSupposingAFailure,
 ];
 
 /// What the family "a count on trial" as a solve family must reach: a
 /// count larger and smaller under the trial than the decided one, and the
 /// counts of a solve deciding past its first candidate and of none
-/// holding.
-pub const COUNT_AS_A_SOLVE_FAMILY: [Count; 14] = [
+/// holding; trials supposing absent and the failure `toy::unassigned()`,
+/// and solves decided on such a candidate, where the count N reads no
+/// unknown.
+pub const COUNT_AS_A_SOLVE_FAMILY: [Count; 18] = [
     Count::Cases,
     Count::Trials,
     Count::ReadsJudged,
@@ -161,9 +182,13 @@ pub const COUNT_AS_A_SOLVE_FAMILY: [Count; 14] = [
     Count::SmallerCountUnderTheTrial,
     Count::Decided,
     Count::DecidedNotAtTheFirst,
+    Count::DecidedOnAnAbsentPart,
+    Count::DecidedOnAnUnassignedPart,
     Count::NoCandidateHolds,
     Count::ComparedByK8,
     Count::ComparedByK9,
+    Count::TrialsSupposingAbsent,
+    Count::TrialsSupposingAFailure,
 ];
 
 /// What the family "a failure by value" as a probe family must reach: a
@@ -200,9 +225,10 @@ pub const FAILURE_AS_A_SOLVE_FAMILY: [Count; 12] = [
 
 /// What the family "a call declaring a child" as a probe family must
 /// reach: a child declared under the trial before its run depended, and
-/// after; and trials supposing m/<1>, which have no edited snapshot, with
-/// reads K2 judges there.
-pub const CALL_AS_A_PROBE_FAMILY: [Count; 13] = [
+/// after, and one declared in the request of a read that depended; and
+/// trials supposing m/<1>, which have no edited snapshot, with reads K2
+/// judges there.
+pub const CALL_AS_A_PROBE_FAMILY: [Count; 14] = [
     Count::Cases,
     Count::Trials,
     Count::ReadsJudged,
@@ -213,6 +239,7 @@ pub const CALL_AS_A_PROBE_FAMILY: [Count; 13] = [
     Count::PlaceWhereNothingIsDeclared,
     Count::ChildDeclaredBeforeItsRunDepended,
     Count::ChildDeclaredAfterItsRunDepended,
+    Count::ChildDeclaredInTheRequestOfAReadThatDepended,
     Count::DependedOfAPlaceAnsweredEarlier,
     Count::TrialsWithNoEdit,
     Count::NotDependedInATrialWithNoEdit,
@@ -220,9 +247,10 @@ pub const CALL_AS_A_PROBE_FAMILY: [Count; 13] = [
 
 /// What the family "a call declaring a child" as a solve family must
 /// reach: a child declared under the trial before its run depended, and
-/// after, and the counts of a solve deciding past its first candidate and
-/// of none holding.
-pub const CALL_AS_A_SOLVE_FAMILY: [Count; 13] = [
+/// after, and one declared in the request of a read that depended; and the
+/// counts of a solve deciding past its first candidate and of none
+/// holding.
+pub const CALL_AS_A_SOLVE_FAMILY: [Count; 14] = [
     Count::Cases,
     Count::Trials,
     Count::ReadsJudged,
@@ -231,6 +259,7 @@ pub const CALL_AS_A_SOLVE_FAMILY: [Count; 13] = [
     Count::NotDepended,
     Count::ChildDeclaredBeforeItsRunDepended,
     Count::ChildDeclaredAfterItsRunDepended,
+    Count::ChildDeclaredInTheRequestOfAReadThatDepended,
     Count::Decided,
     Count::DecidedNotAtTheFirst,
     Count::NoCandidateHolds,
@@ -385,19 +414,6 @@ pub const RING_AT_THE_OPENER: [Count; 4] = [
     Count::PartOfARingAtTheOpener,
 ];
 
-/// What the family "an unassigned unknown" must reach: trials supposing
-/// absent and a failure, and reads flagged each way, each judged by K1.
-pub const UNASSIGNED: [Count; 8] = [
-    Count::Cases,
-    Count::Trials,
-    Count::ReadsJudged,
-    Count::ComparedByK1,
-    Count::Depended,
-    Count::NotDepended,
-    Count::TrialsSupposingAbsent,
-    Count::TrialsSupposingAFailure,
-];
-
 /// What `walked`, the walk of `name`, reached, failing on a mismatch or on
 /// a count among `required` left at zero.
 fn reached_every(name: &str, walked: Result<Reached, Failures>, required: &[Count]) {
@@ -453,12 +469,6 @@ fn a_probe_s_read_of_an_opener_that_took_in_nothing_of_its_trial_is_the_surround
         &probe_gate(),
         &OPENER_MET_AS_A_PROBE_FAMILY,
     );
-}
-
-#[test]
-fn a_view_supposing_an_unassigned_unknown_gives_what_the_design_edited_to_hold_it_gives() {
-    let walked = unassigned::walk(&SupposingAny::<AsPlanned>::core);
-    reached_every("an unassigned unknown", walked, &UNASSIGNED);
 }
 
 #[test]

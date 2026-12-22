@@ -796,6 +796,11 @@ CONFIRM_OVERRIDES = {
     "REIFY_VERIFY_CONFIRM_SIDECAR_RELEASE": "target/plan-cases/sidecar-release.json",
     "REIFY_VERIFY_CONFIRM_JUNIT": "target/plan-cases/confirm.xml",
 }
+GUI_CONFIRM_OVERRIDES = {
+    "REIFY_VERIFY_CONFIRM_RECORD_GUI": "target/plan-cases/record-gui.json",
+    "REIFY_VERIFY_CONFIRM_EVENTS_GUI": "target/plan-cases/events-gui.jsonl",
+}
+GUI_CONFIRM_RECORDER = "scripts/vitest-confirm-record.py"
 CALLER_CONFIG = "/nonexistent/plan-cases/caller-nextest.toml"
 REGION_TIMEOUT_KNOBS = (
     "REIFY_VERIFY_TEST_TIMEOUT",
@@ -849,11 +854,35 @@ class TestRegionKnobs(PlanCases):
         ))
 
     def test_offline_confirm_paths(self):
-        self.check(Case(
+        overrides = {**CONFIRM_OVERRIDES, **GUI_CONFIRM_OVERRIDES}
+        (outcome,) = self.check(Case(
             plan("offline --profile both, every confirm path overridden", "test", "--scope", "all",
-                 "--profile", "both", env={"DF_VERIFY_ROLE": "offline", **CONFIRM_OVERRIDES}),
-            stdout=tuple(f'"{path}"' for path in CONFIRM_OVERRIDES.values()),
+                 "--profile", "both", env={"DF_VERIFY_ROLE": "offline", **overrides}),
+            stdout=tuple(f'"{path}"' for path in overrides.values()),
         ))
+        gui_lines = [line for line in outcome.stdout.splitlines() if GUI_CONFIRM_RECORDER in line]
+        self.assertEqual(len(gui_lines), 1, outcome.stdout)
+        for path in GUI_CONFIRM_OVERRIDES.values():
+            self.assertIn(f'"{path}"', gui_lines[0])
+
+    def test_a_quoted_gui_confirm_path_refuses_only_the_offline_plan(self):
+        """The gui recorder renders its paths inside double quotes; only the offline role records."""
+        cases = []
+        for knob in GUI_CONFIRM_OVERRIDES:
+            value = 'target/plan-cases/a"b'
+            cases += [
+                Case(
+                    plan(f"offline, {knob} quoted", "test", "--scope", "all",
+                         env={"DF_VERIFY_ROLE": "offline", knob: value}),
+                    stderr=(f"verify.sh: ERROR — {knob}={value} holds a double quote",),
+                    exit_code=1,
+                ),
+                Case(
+                    plan(f"task, {knob} quoted", "test", "--scope", "all", env={knob: value}),
+                    absent=(GUI_CONFIRM_RECORDER,),
+                ),
+            ]
+        self.check(*cases)
 
     def test_tmpdir_names_the_placeholder_directory(self):
         self.check(

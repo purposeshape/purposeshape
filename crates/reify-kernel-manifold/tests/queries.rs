@@ -34,7 +34,8 @@ compile_error!(
 );
 
 use reify_ir::{
-    GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, QueryError, Value, kernel_calls,
+    GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, MeshIngest, QueryError, Value,
+    kernel_calls,
 };
 use reify_kernel_manifold::{kernel::ManifoldKernel, test_fixtures::unit_cube_mesh};
 

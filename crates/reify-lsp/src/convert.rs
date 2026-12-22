@@ -2,6 +2,8 @@ use reify_ast::ParseError;
 use reify_core::{Diagnostic, DiagnosticCode, Severity, SourceSpan};
 use tower_lsp::lsp_types::{self, DiagnosticRelatedInformation, DiagnosticSeverity, Position, Url};
 
+use crate::lsp_diagnostic::lsp_diagnostic;
+
 /// Convert a byte offset in `source` to an LSP Position (line, character).
 ///
 /// The character offset uses UTF-16 code units per LSP spec.
@@ -204,26 +206,26 @@ pub fn convert_diagnostic(diag: &Diagnostic, source: &str, uri: &Url) -> lsp_typ
     };
 
     lsp_types::Diagnostic {
-        range,
-        severity: Some(convert_severity(diag.severity)),
         code,
-        message: diag.message.clone(),
-        source: Some("reify".to_string()),
         related_information,
         data,
-        ..Default::default()
+        ..lsp_diagnostic(
+            convert_severity(diag.severity),
+            None,
+            range,
+            diag.message.clone(),
+        )
     }
 }
 
 /// Convert a ParseError to an LSP Diagnostic.
 pub fn convert_parse_error(err: &ParseError, source: &str, _uri: &Url) -> lsp_types::Diagnostic {
-    lsp_types::Diagnostic {
-        range: span_to_range(source, err.span),
-        severity: Some(DiagnosticSeverity::ERROR),
-        message: err.message.clone(),
-        source: Some("reify".to_string()),
-        ..Default::default()
-    }
+    lsp_diagnostic(
+        DiagnosticSeverity::ERROR,
+        None,
+        span_to_range(source, err.span),
+        err.message.clone(),
+    )
 }
 
 #[cfg(test)]

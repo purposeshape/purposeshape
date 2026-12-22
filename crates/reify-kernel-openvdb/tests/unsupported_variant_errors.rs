@@ -30,7 +30,7 @@ fn kernel_with_live_mesh() -> (
     reify_ir::GeometryHandleId,
 ) {
     let mut kernel = reify_kernel_openvdb::OpenVdbKernel::new();
-    let live = reify_ir::GeometryKernel::register_mesh_handle(
+    let live = reify_ir::MeshIngest::register_mesh_handle(
         &mut kernel,
         &reify_test_support::mesh_fixtures::unit_cube_mesh(),
     )

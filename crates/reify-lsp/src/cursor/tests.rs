@@ -6,7 +6,7 @@ use super::parse_error_fixtures::{
     MEMBER_CONTINUATION_SRC, assert_parse_error_spans, parse_error_spans,
 };
 use super::{
-    CursorTarget, DeclOrigin, Trivia, ValueBinding, lost_to_recovery, resolve_cursor, typing_anchor,
+    CursorTarget, DeclOrigin, ValueBinding, lost_to_recovery, resolve_cursor, typing_anchor,
 };
 use crate::decl_oracle::{decl_name_and_span, name_token_span};
 use crate::test_fixtures::{
@@ -229,6 +229,125 @@ fn a_member_use_inside_a_purpose_nested_structure_resolves_to_its_param() {
     assert_local(source, &parsed, use_site, "depth", BindingKind::Param, decl);
 }
 
+// --- ValueUse: members inherited from a conformed same-file trait ---
+
+/// Assert the cursor at `offset` is a value use of a member named `name`, of
+/// `kind`, inherited from the trait member declared by the token at
+/// `decl_start`, and owned by the conformer `owner`.
+fn assert_inherited(
+    source: &str,
+    parsed: &ParsedModule,
+    offset: usize,
+    name: &str,
+    kind: BindingKind,
+    decl_start: usize,
+    owner: &str,
+) {
+    match resolve_cursor(parsed, source, offset) {
+        CursorTarget::ValueUse {
+            binding: ValueBinding::Inherited(binding),
+            token: _,
+        } => {
+            assert_eq!(binding.name, name, "inherited name at {offset}");
+            assert_eq!(binding.kind, kind, "inherited kind at {offset}");
+            assert_eq!(
+                binding.decl_token,
+                span_of(decl_start, name),
+                "declaring trait token of the member used at {offset}"
+            );
+            assert_eq!(binding.owner, owner, "conformer owning the use at {offset}");
+        }
+        other => panic!("expected an inherited value use of `{name}` at {offset}, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_trait_inherited_member_resolves_to_the_trait_member_owned_by_the_conformer() {
+    // a. Direct conformance.
+    let source = "trait T {\n    param x : Real = 0.5\n}\nstructure def S : T {\n    let y = x\n}";
+    let parsed = parse_clean(source);
+    let xs = word_occurrences(source, "x");
+    assert_eq!(xs.len(), 2, "T's param x and S's use");
+    assert_inherited(source, &parsed, xs[1], "x", BindingKind::Param, xs[0], "S");
+
+    // b. Through a refinement chain: S conforms to T, which refines U.
+    let source = "trait U {\n    param w : Real = 0.25\n}\ntrait T : U {\n    param x : Real = 0.5\n}\nstructure def S : T {\n    let y = w\n}";
+    let parsed = parse_clean(source);
+    let ws = word_occurrences(source, "w");
+    assert_eq!(ws.len(), 2, "U's param w and S's use");
+    assert_inherited(source, &parsed, ws[1], "w", BindingKind::Param, ws[0], "S");
+
+    // c. A trait body sees the members of the trait it refines.
+    let source = "trait U {\n    param w : Real = 0.25\n}\ntrait T : U {\n    let z = w\n}";
+    let parsed = parse_clean(source);
+    let ws = word_occurrences(source, "w");
+    assert_eq!(ws.len(), 2, "U's param w and T's use");
+    assert_inherited(source, &parsed, ws[1], "w", BindingKind::Param, ws[0], "T");
+
+    // d. A refinement cycle terminates; A's `a` is reached through B.
+    let source = "trait A : B {\n    param a : Real = 1.0\n}\ntrait B : A {\n    param b : Real = 2.0\n}\nstructure def S : B {\n    let y = a\n}";
+    let parsed = parse_clean(source);
+    let as_ = word_occurrences(source, "a");
+    assert_eq!(as_.len(), 2, "A's param a and S's use");
+    assert_inherited(
+        source,
+        &parsed,
+        as_[1],
+        "a",
+        BindingKind::Param,
+        as_[0],
+        "S",
+    );
+
+    // e. A lambda param wins inside the lambda only.
+    let source = "trait T {\n    param x : Real = 0.5\n}\nstructure def S : T {\n    let f = |x| x * 2\n    let y = x\n}";
+    let parsed = parse_clean(source);
+    let xs = word_occurrences(source, "x");
+    assert_eq!(
+        xs.len(),
+        4,
+        "T's param x, the lambda param, its use, S's use"
+    );
+    assert_local(source, &parsed, xs[2], "x", BindingKind::LambdaParam, xs[1]);
+    assert_inherited(source, &parsed, xs[3], "x", BindingKind::Param, xs[0], "S");
+
+    // f. An own guarded member wins over the trait's, even outside its branch.
+    let source = "trait T {\n    param x : Real = 0.5\n}\nstructure def S : T {\n    param c : Bool = true\n    where c {\n        param x : Real = 2.0\n    }\n    let y = x\n}";
+    let parsed = parse_clean(source);
+    let xs = word_occurrences(source, "x");
+    assert_eq!(xs.len(), 3, "T's param x, S's guarded param x, S's use");
+    assert_local(source, &parsed, xs[2], "x", BindingKind::Param, xs[1]);
+
+    // g. Merge order, as `reify eval` answers it: of two bounds declaring the
+    // name, the first bound's wins (`S : A + B` evaluates S.y = 1, `S : B + A`
+    // S.y = 2), whatever order the traits are declared in.
+    for (bounds, winner) in [("A + B", 0), ("B + A", 1)] {
+        let source = format!(
+            "trait A {{\n    param x : Real = 1.0\n}}\ntrait B {{\n    param x : Real = 2.0\n}}\nstructure def S : {bounds} {{\n    let y = x\n}}"
+        );
+        let parsed = parse_clean(&source);
+        let xs = word_occurrences(&source, "x");
+        assert_eq!(xs.len(), 3, "{bounds}: A's x, B's x, S's use");
+        assert_inherited(
+            &source,
+            &parsed,
+            xs[2],
+            "x",
+            BindingKind::Param,
+            xs[winner],
+            "S",
+        );
+    }
+
+    // h. A refinement's member comes before the refining trait's own
+    // redeclaration (`reify eval` answers S.y = 1, U's default).
+    let source = "trait U {\n    param x : Real = 1.0\n}\ntrait T : U {\n    param x : Real = 2.0\n}\nstructure def S : T {\n    let y = x\n}";
+    let parsed = parse_clean(source);
+    let xs = word_occurrences(source, "x");
+    assert_eq!(xs.len(), 3, "U's x, T's x, S's use");
+    assert_inherited(source, &parsed, xs[2], "x", BindingKind::Param, xs[0], "S");
+}
+
 // --- ValueUse: names no local binding captures ---
 
 #[test]
@@ -369,14 +488,14 @@ structure S {
     let in_comment = source.find("Bracket").unwrap();
     let target = resolve_cursor(&parsed, source, in_comment);
     assert!(
-        matches!(target, CursorTarget::Trivia(Trivia::Comment)),
-        "expected a comment, got {target:?}"
+        matches!(target, CursorTarget::Trivia),
+        "a comment must be trivia, got {target:?}"
     );
     let in_string = source.find("\"Foo\"").unwrap() + 1;
     let target = resolve_cursor(&parsed, source, in_string);
     assert!(
-        matches!(target, CursorTarget::Trivia(Trivia::String)),
-        "expected a string literal, got {target:?}"
+        matches!(target, CursorTarget::Trivia),
+        "a string literal must be trivia, got {target:?}"
     );
 }
 

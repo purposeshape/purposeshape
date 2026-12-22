@@ -166,13 +166,16 @@ describe('analyzeToolDefs', () => {
   });
 });
 
+// Read at module scope (collection), never in a test body: see
+// docs/notes/gui-vitest-shared-workers.md (Rules for gui test authors).
+const DEBUG_SERVER_SOURCE = readDebugServerSource();
+
 describe('readDebugServerSource', () => {
   it("resolves debug_server.rs and debug_protocol.rs from this module's own location", () => {
     // Smoke check on the path math only (the `..` segment count is the classic
     // off-by-one trap documented in gui/test/visual/paths.ts).  The count/drift
     // assertions against this source live in ./debugParity.test.ts case (b).
-    const source = readDebugServerSource();
-    expect(source.length).toBeGreaterThan(0);
-    expect(source).toContain('ToolDef');
+    expect(DEBUG_SERVER_SOURCE.length).toBeGreaterThan(0);
+    expect(DEBUG_SERVER_SOURCE).toContain('ToolDef');
   });
 });

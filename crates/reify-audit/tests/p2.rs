@@ -5,11 +5,14 @@
 //!   `cargo test -p reify-audit p2::tests`
 //!
 //! The body is wrapped in `mod p2 { mod tests { ... } }` so each test's
-//! path becomes `p2::tests::<name>` — matching the p5.rs convention.
+//! path becomes `p2::tests::<name>` — matching the `tests/p5_*.rs` convention.
 //!
-//! All tests use in-memory rusqlite + MockGitOps so they remain hermetic
-//! (P2 issues zero SQL; the in-memory connection satisfies AuditContext.conn
-//! without requiring a schema).
+//! The `p2::tests` module answers git through MockGitOps, so it stays
+//! hermetic. `p2::real_git` builds a throwaway repository per test, for the
+//! answers only real git gives (a branch that does not exist, a path main
+//! does not track).
+
+mod common;
 
 mod p2 {
 
@@ -26,7 +29,7 @@ use std::path::PathBuf;
 fn benign_meta(task_id: &str, files: Vec<String>) -> TaskMetadata {
     TaskMetadata {
         task_id: task_id.to_string(),
-        status: "in_progress".to_string(),
+        status: "in_progress".into(),
         files,
         done_provenance: None,
         title: "Wire foo into bar".to_string(),
@@ -359,7 +362,7 @@ mod tests {
                 task_id.to_string(),
                 TaskMetadata {
                     task_id: task_id.to_string(),
-                    status: "in_progress".to_string(),
+                    status: "in_progress".into(),
                     files: vec![path.to_string()],
                     done_provenance: None,
                     title: title.to_string(),
@@ -645,7 +648,7 @@ mod tests {
         let mut task_metadata = HashMap::new();
         task_metadata.insert("7001".to_string(), TaskMetadata {
             task_id: "7001".to_string(),
-            status: "done".to_string(),
+            status: "done".into(),
             files: vec![path.to_string()],
             done_provenance: None,
             title: "Wire foo into bar".to_string(),
@@ -662,7 +665,7 @@ mod tests {
         });
         task_metadata.insert("7002".to_string(), TaskMetadata {
             task_id: "7002".to_string(),
-            status: "done".to_string(),
+            status: "done".into(),
             files: vec![path.to_string()],
             done_provenance: None,
             title: "Wire foo into bar".to_string(),
@@ -1066,7 +1069,7 @@ mod tests {
         let mut task_metadata = HashMap::new();
         task_metadata.insert("8001".to_string(), TaskMetadata {
             task_id: "8001".to_string(),
-            status: "done".to_string(),
+            status: "done".into(),
             files: vec![path.to_string()],
             done_provenance: None,
             title: "Add stub for new subsystem".to_string(), // signals "stub" → Low
@@ -1083,7 +1086,7 @@ mod tests {
         });
         task_metadata.insert("8002".to_string(), TaskMetadata {
             task_id: "8002".to_string(),
-            status: "done".to_string(),
+            status: "done".into(),
             files: vec![path.to_string()],
             done_provenance: None,
             title: "Wire foo into bar".to_string(), // benign → would be Medium
@@ -1159,7 +1162,7 @@ mod tests {
             task_id.to_string(),
             TaskMetadata {
                 task_id: task_id.to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![path.to_string()],
                 done_provenance: Some(reify_audit::DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -1251,7 +1254,7 @@ mod tests {
             task_id.to_string(),
             TaskMetadata {
                 task_id: task_id.to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![path.to_string()],
                 done_provenance: Some(reify_audit::DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -1354,7 +1357,7 @@ mod tests {
             task_id.to_string(),
             TaskMetadata {
                 task_id: task_id.to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![path.to_string()],
                 done_provenance: Some(reify_audit::DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -1661,6 +1664,203 @@ mod tests {
         );
     }
 
+    /// P2 over `task`, with `git` answering.
+    fn p2_over(task: TaskMetadata, git: &MockGitOps) -> Vec<reify_audit::Finding> {
+        let jc = MockJCodemunchOps::new();
+        let mut task_metadata = HashMap::new();
+        task_metadata.insert(task.task_id.clone(), task);
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), git, &jc)
+            .with_tasks(task_metadata);
+        p2_consumer_stub::check(&ctx)
+    }
+
+    /// `findings` is exactly one Low run-level P2 unexamined record whose
+    /// detail names `task_id`, `path` and the injected git error.
+    fn assert_one_p2_unexamined(findings: &[reify_audit::Finding], task_id: &str, path: &str) {
+        assert_eq!(
+            findings.len(),
+            1,
+            "an unanswered added-lines question must leave exactly one record; got {findings:?}"
+        );
+        let f = &findings[0];
+        assert_eq!(
+            f.kind(),
+            Kind::Unexamined {
+                pattern: Pattern::P2ConsumerStub
+            }
+        );
+        assert_eq!(f.severity(), Severity::Low);
+        assert_eq!(f.subject(), &Subject::Run);
+        for needle in [format!("#{task_id}"), path.to_string(), "injected failure".to_string()] {
+            assert!(
+                f.detail().contains(&needle),
+                "the detail must name {needle:?}; got {:?}",
+                f.detail()
+            );
+        }
+    }
+
+    /// A live-branch diff git does not answer is not "no added lines": P2
+    /// reports the task and path it could not examine, instead of a clean
+    /// zero.
+    #[test]
+    fn an_unanswered_live_branch_diff_is_an_unexamined_record() {
+        let path = "crates/x/widget.rs";
+        let mut git = MockGitOps::new();
+        git.fail(reify_audit::GitMethod::DiffAddedLines);
+
+        let findings = p2_over(benign_meta("4701", vec![path.to_string()]), &git);
+        assert_one_p2_unexamined(&findings, "4701", path);
+    }
+
+    /// The merge-commit route: a reachable provenance commit whose diff git
+    /// does not answer is reported the same way.
+    #[test]
+    fn an_unanswered_merge_commit_diff_is_an_unexamined_record() {
+        let path = "crates/x/widget.rs";
+        let mut git = MockGitOps::new();
+        git.set_is_ancestor("m1", "main", true);
+        git.fail(reify_audit::GitMethod::DiffAddedLinesInCommit);
+
+        let mut task = benign_meta("4702", vec![path.to_string()]);
+        task.done_provenance = Some(reify_audit::DoneProvenance {
+            kind: Some("merged".to_string()),
+            commit: Some("m1".to_string()),
+            note: None,
+        });
+        let findings = p2_over(task, &git);
+        assert_one_p2_unexamined(&findings, "4702", path);
+    }
+
 } // mod tests
+
+/// P2 against a real repository. A question git answers in the negative (this
+/// `task/N` branch does not exist, main no longer tracks this file) is no
+/// added lines, not an unanswered question; only a git that does not answer
+/// at all leaves an unexamined record.
+mod real_git {
+
+use super::benign_meta;
+use crate::common::git_env::git_cmd;
+use reify_audit::kind::Kind;
+use reify_audit::{
+    AuditContext, DoneProvenance, GitOps, MockJCodemunchOps, Pattern, RealGitOps, Subject,
+    TaskMetadata, p2_consumer_stub,
+};
+use std::collections::HashMap;
+use std::path::Path;
+use tempfile::TempDir;
+
+const WIDGET: &str = "crates/x/widget.rs";
+
+/// Run `git <args…>` in `dir` and assert it succeeded.
+fn git(dir: &Path, args: &[&str]) {
+    let status = git_cmd(dir).args(args).status().expect("git spawns");
+    assert!(status.success(), "git {args:?} exited {:?}", status.code());
+}
+
+/// A repository on `main` whose one commit tracks [`WIDGET`], with no other
+/// branch.
+fn repo_tracking_the_widget() -> TempDir {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("crates/x")).expect("mkdir");
+    std::fs::write(root.join(WIDGET), "fn widget() {}\n").expect("write");
+    git(root, &["init", "--initial-branch=main"]);
+    git(root, &["config", "user.email", "test@example.com"]);
+    git(root, &["config", "user.name", "Test"]);
+    git(root, &["config", "commit.gpgsign", "false"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "widget"]);
+    dir
+}
+
+/// A provenance commit git does not know, so P2 takes the mainline scan.
+fn unknown_commit() -> Option<DoneProvenance> {
+    Some(DoneProvenance {
+        kind: Some("merged".to_string()),
+        commit: Some("0123456789abcdef0123456789abcdef01234567".to_string()),
+        note: None,
+    })
+}
+
+/// P2 over `tasks`, with `git` answering.
+fn p2_over(tasks: Vec<TaskMetadata>, git: &dyn GitOps) -> Vec<reify_audit::Finding> {
+    let jc = MockJCodemunchOps::new();
+    let tasks: HashMap<String, TaskMetadata> =
+        tasks.into_iter().map(|t| (t.task_id.clone(), t)).collect();
+    let ctx = AuditContext::new(std::path::PathBuf::from("/unused"), git, &jc).with_tasks(tasks);
+    p2_consumer_stub::check(&ctx)
+}
+
+/// A task with no provenance commit whose `task/N` branch was never created
+/// (a pending task never started) or has been reaped: git resolves main but
+/// not the branch, so the task has no added lines. Not an unexamined record,
+/// which no re-run could ever clear.
+#[test]
+fn a_task_branch_that_does_not_exist_is_no_added_lines_not_an_unexamined_record() {
+    let repo = repo_tracking_the_widget();
+    let git = RealGitOps::new(repo.path());
+    let findings = p2_over(vec![benign_meta("4801", vec![WIDGET.to_string()])], &git);
+    assert!(findings.is_empty(), "got {findings:?}");
+}
+
+/// The control for the probe above: a `task/N` branch that exists is still
+/// diffed, and the stub it adds is reported.
+#[test]
+fn an_existing_task_branch_is_still_diffed() {
+    let repo = repo_tracking_the_widget();
+    let root = repo.path();
+    git(root, &["checkout", "-q", "-b", "task/4802"]);
+    std::fs::write(root.join(WIDGET), "fn widget() {}\n// stub\n").expect("write");
+    git(root, &["commit", "-q", "-am", "stub"]);
+    git(root, &["checkout", "-q", "main"]);
+
+    let git = RealGitOps::new(root);
+    let findings = p2_over(vec![benign_meta("4802", vec![WIDGET.to_string()])], &git);
+    assert_eq!(findings.len(), 1, "got {findings:?}");
+    assert_eq!(findings[0].kind(), Kind::P2ConsumerStub);
+    assert_eq!(findings[0].subject(), &Subject::Task("4802".to_string()));
+}
+
+/// A provenance commit main cannot reach takes the mainline scan. A file
+/// main does not track is no lines, as `MainlineCopy` already reads it, not
+/// an unanswered question.
+#[test]
+fn a_mainline_scan_of_a_file_main_no_longer_tracks_is_no_added_lines() {
+    let repo = repo_tracking_the_widget();
+    let git = RealGitOps::new(repo.path());
+    let mut task = benign_meta("4803", vec!["crates/x/gone.rs".to_string()]);
+    task.done_provenance = unknown_commit();
+    let findings = p2_over(vec![task], &git);
+    assert!(findings.is_empty(), "got {findings:?}");
+}
+
+/// Outside a repository git answers nothing, so neither negative answer
+/// applies: both routes leave their task in the one unexamined record.
+#[test]
+fn outside_a_repository_both_routes_stay_unexamined() {
+    let dir = TempDir::new().expect("tempdir");
+    let git = RealGitOps::new(dir.path());
+    let mut scanned = benign_meta("4805", vec![WIDGET.to_string()]);
+    scanned.done_provenance = unknown_commit();
+    let findings = p2_over(
+        vec![benign_meta("4804", vec![WIDGET.to_string()]), scanned],
+        &git,
+    );
+    assert_eq!(findings.len(), 1, "got {findings:?}");
+    assert_eq!(
+        findings[0].kind(),
+        Kind::Unexamined {
+            pattern: Pattern::P2ConsumerStub
+        }
+    );
+    let detail = findings[0].detail();
+    for needle in ["2 item(s)", "#4804 crates/x/widget.rs", "#4805 crates/x/widget.rs"] {
+        assert!(detail.contains(needle), "names {needle:?}; got {detail:?}");
+    }
+}
+
+} // mod real_git
 
 } // mod p2

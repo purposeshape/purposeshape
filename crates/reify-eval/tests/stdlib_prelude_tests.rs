@@ -4,7 +4,7 @@ use reify_compiler::stdlib_loader;
 use reify_core::{DiagnosticCode, ModulePath, ValueCellId};
 use reify_test_support::mocks::MockConstraintChecker;
 use reify_test_support::{
-    assert_no_eval_errors, cell_value, collect_errors, make_engine, parse_and_compile_with_stdlib,
+    assert_no_eval_errors, cell_value, collect_errors, bootstrap_make_engine, bootstrap_parse_and_compile_with_stdlib,
     scalar_si, steel_elastic_source, steel_material_elastic_source,
 };
 
@@ -19,7 +19,7 @@ const STDLIB_ONLY_TEMPLATE: &str = "STLOutput";
 fn engine_has_non_empty_prelude() {
     let checker = MockConstraintChecker::new();
     let engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
-    let module = parse_and_compile_with_stdlib("structure S {}\n");
+    let module = bootstrap_parse_and_compile_with_stdlib("structure S {}\n");
     assert!(
         engine
             .env_of(&module)
@@ -122,8 +122,8 @@ structure def Alumina : ThermallyCharacterized {
     param thermal_expansion : ThermalExpansion = 0.0000081 / 1K
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
-    let result = make_engine().eval(&compiled);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
+    let result = bootstrap_make_engine().eval(&compiled);
     assert_no_eval_errors(&result);
 
     // Relative tolerance: an absolute one would be meaningless across magnitudes
@@ -750,7 +750,7 @@ fn end_to_end_material_elastic_conformance() {
 fn engine_with_prelude_accepts_custom_slice() {
     let checker = MockConstraintChecker::new();
     let engine = reify_eval::Engine::with_prelude(reify_eval::SolverPosture::SolverFree, Box::new(checker), None, &[]);
-    let module = parse_and_compile_with_stdlib("structure S {}\n");
+    let module = bootstrap_parse_and_compile_with_stdlib("structure S {}\n");
     assert!(
         engine
             .env_of(&module)

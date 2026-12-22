@@ -40,7 +40,7 @@ impl Cost {
         let own = match outcome {
             Outcome::Value(value) => {
                 shared.push(Shared {
-                    allocation: Arc::as_ptr(value).cast::<()>().addr(),
+                    allocation: allocation(value),
                     bytes: value_bytes,
                 });
                 0
@@ -58,6 +58,11 @@ impl Cost {
     }
 }
 
+/// The address of `value`'s allocation.
+fn allocation(value: &Arc<Erased>) -> usize {
+    Arc::as_ptr(value).cast::<()>().addr()
+}
+
 /// The bytes an outcome takes as the store holds it.
 fn settled_bytes() -> u64 {
     as_bytes(size_of::<Outcome<Erased>>())
@@ -68,6 +73,7 @@ fn failure_text(failure: &Failure) -> u64 {
     match failure {
         Failure::BlockedBy { at } | Failure::NotSupposable { at } => ref_text(at),
         Failure::ConflictingChild { step } => step_text(step),
+        Failure::FunctionPanicked { message, .. } => as_bytes(message.len()),
         Failure::WrongType { .. }
         | Failure::TwoRequestsAtOnce
         | Failure::OfKind { .. }
@@ -116,6 +122,12 @@ impl Charge {
     /// What the results charged cost, summed.
     pub fn total(&self) -> u64 {
         self.total
+    }
+
+    /// The bytes charged for `value`'s allocation, as the first stored
+    /// result to hold it stated them; none where no stored result holds it.
+    pub fn value_bytes(&self, value: &Arc<Erased>) -> Option<u64> {
+        self.held.get(&allocation(value)).map(|held| held.bytes)
     }
 
     /// Charges a stored result of `cost`: its own bytes, and each

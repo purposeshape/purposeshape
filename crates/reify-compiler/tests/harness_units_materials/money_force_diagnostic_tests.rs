@@ -9,7 +9,7 @@
 //! (step-8 for binary-op, step-10 for range).
 
 use reify_core::DiagnosticCode;
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 /// Helper: assert exactly one error diagnostic carries `code == DimensionMismatch`.
 ///
@@ -61,7 +61,7 @@ structure def S {
     param p : Money = 25USD + 5N
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -114,7 +114,7 @@ structure def S {
     param p : Money = 25USD - 5N
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -144,7 +144,7 @@ structure def S {
     param p : Force = 5N + 25USD
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -177,7 +177,7 @@ structure def S {
     let r = 25USD..5N
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
 
     assert!(

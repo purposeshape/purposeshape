@@ -24,6 +24,7 @@
         "reify-exec-lookup",
         "reify-git-env",
         "reify-ir",
+        "reify-meshing",
         "reify-syntax",
         "reify-version",
         "tree-sitter-reify"
@@ -96,6 +97,7 @@
       "packages": [
         "reify-eval",
         "reify-eval-instances",
+        "reify-eval-solve",
         "reify-eval-source",
         "reify-mesh-morph",
         "reify-runtime",
@@ -134,6 +136,7 @@
       ],
       "packages": [
         "reify-eval-fea-tests",
+        "reify-eval-kind-checks",
         "reify-kernel-conformance",
         "reify-spec-conformance",
         "reify-test-support"
@@ -267,8 +270,8 @@
     {
       "from": "reify-solver-elastic",
       "to": "reify-kernel-gmsh",
-      "task": 8289,
-      "note": "meshing-service ζ drops this edge"
+      "task": 10551,
+      "note": "the switch (#10551) drops this edge"
     }
   ]
 }

@@ -216,6 +216,72 @@ pub(crate) fn poison_dimension_overflow(
     )
 }
 
+/// Emit the `DimParamCompound` diagnostic for a `*` or `/` in a
+/// dimension-generic fn body whose result needs a compound dimension of a
+/// dimension parameter (Q², Q·Length, Q⁻¹, Q·P, Q/P), labeled on the operator
+/// node, via [`make_poison_type`], poisoning to `Type::Error`.
+pub(crate) fn poison_dim_param_compound(
+    diagnostics: &mut Vec<Diagnostic>,
+    op: &str,
+    left_ty: &Type,
+    right_ty: &Type,
+    span: reify_core::SourceSpan,
+) -> Type {
+    dim_param_compound_poison(
+        diagnostics,
+        format!(
+            "`{left_ty}` {op} `{right_ty}` needs a compound dimension of a dimension \
+             parameter, which is not supported",
+        ),
+        span,
+    )
+}
+
+/// Emit the `DimParamCompound` diagnostic for `base ^ exponent` with a
+/// `Scalar<Q>` base, naming the exponent that broke the rule and the rule
+/// itself: only the integer literals 0 and 1 are typeable
+/// (`operator_typing::scalar_param_pow_result`). `exponent` is
+/// `operator_typing::integer_literal_exponent` of the exponent node; for
+/// `None` (not an integer literal) the message names `exponent_ty` instead.
+pub(crate) fn poison_dim_param_compound_pow(
+    diagnostics: &mut Vec<Diagnostic>,
+    base_ty: &Type,
+    exponent: Option<i32>,
+    exponent_ty: &Type,
+    span: reify_core::SourceSpan,
+) -> Type {
+    let exponent = match exponent {
+        Some(n) => format!("`{n}`"),
+        None => format!("`{exponent_ty}` (not an integer literal)"),
+    };
+    dim_param_compound_poison(
+        diagnostics,
+        format!(
+            "`{base_ty}` ^ {exponent} needs a compound dimension of a dimension parameter, \
+             which is not supported: only `^ 0` and `^ 1` are typeable on a `{base_ty}` base",
+        ),
+        span,
+    )
+}
+
+/// The one `DimParamCompound` construction site behind
+/// [`poison_dim_param_compound`] and [`poison_dim_param_compound_pow`].
+fn dim_param_compound_poison(
+    diagnostics: &mut Vec<Diagnostic>,
+    message: String,
+    span: reify_core::SourceSpan,
+) -> Type {
+    make_poison_type(
+        diagnostics,
+        Diagnostic::error(message)
+            .with_code(DiagnosticCode::DimParamCompound)
+            .with_label(DiagnosticLabel::new(
+                span,
+                "compound dimension on a dimension parameter",
+            )),
+    )
+}
+
 /// Emit the `DimensionExponentOverflow` diagnostic for a math builtin call
 /// whose result dimension has an exponent that does not fit `Rational`,
 /// naming the builtin and its argument types, labeled on the call node, via
@@ -256,3 +322,64 @@ pub(crate) fn propagate_poison() -> CompiledExpr {
 
 #[cfg(test)]
 mod tests;
+
+/// Pins for the two `DimParamCompound` producers (task #7837).
+#[cfg(test)]
+mod dim_param_compound_tests {
+    use super::*;
+
+    use reify_core::SourceSpan;
+
+    fn q() -> Type {
+        Type::ScalarParam("Q".to_string())
+    }
+
+    /// Asserts `diagnostics` holds exactly one `DimParamCompound` error,
+    /// labeled once on `span`, and returns its message.
+    fn single_compound_error(diagnostics: &[Diagnostic], span: SourceSpan) -> &str {
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        let d = &diagnostics[0];
+        assert_eq!(d.severity, Severity::Error);
+        assert_eq!(d.code, Some(DiagnosticCode::DimParamCompound));
+        assert_eq!(d.labels.len(), 1, "{:?}", d.labels);
+        assert_eq!(d.labels[0].span, span);
+        &d.message
+    }
+
+    #[test]
+    fn mul_div_form_pushes_one_error_naming_both_operands_and_poisons() {
+        let mut diagnostics = vec![];
+        let span = SourceSpan::new(3, 8);
+        let ty = poison_dim_param_compound(&mut diagnostics, "*", &q(), &q(), span);
+        assert_eq!(ty, Type::Error);
+        let message = single_compound_error(&diagnostics, span);
+        assert!(message.contains("`Scalar<Q>` * `Scalar<Q>`"), "{message}");
+    }
+
+    /// The `^` form names the literal exponent that broke the rule, and the
+    /// rule itself.
+    #[test]
+    fn pow_form_names_the_integer_exponent_and_the_allowed_set() {
+        let mut diagnostics = vec![];
+        let span = SourceSpan::new(0, 5);
+        let ty = poison_dim_param_compound_pow(&mut diagnostics, &q(), Some(2), &Type::Int, span);
+        assert_eq!(ty, Type::Error);
+        let message = single_compound_error(&diagnostics, span);
+        assert!(message.contains("`Scalar<Q>` ^ `2`"), "{message}");
+        assert!(message.contains("only `^ 0` and `^ 1`"), "{message}");
+    }
+
+    /// An exponent that is not an integer literal is named by its type.
+    #[test]
+    fn pow_form_names_a_non_literal_exponent_by_its_type() {
+        let mut diagnostics = vec![];
+        let span = SourceSpan::new(0, 5);
+        poison_dim_param_compound_pow(&mut diagnostics, &q(), None, &Type::Int, span);
+        let message = single_compound_error(&diagnostics, span);
+        assert!(
+            message.contains("`Scalar<Q>` ^ `Int` (not an integer literal)"),
+            "{message}"
+        );
+        assert!(message.contains("only `^ 0` and `^ 1`"), "{message}");
+    }
+}

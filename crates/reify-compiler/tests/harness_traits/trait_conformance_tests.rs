@@ -6,7 +6,7 @@
 use reify_compiler::*;
 use reify_core::*;
 use reify_test_support::{
-    compile_first_template, compile_source, get_value_cell_in_template,
+    bootstrap_compile_first_template, bootstrap_compile_source, get_value_cell_in_template,
     try_get_value_cell_in_template,
 };
 
@@ -39,7 +39,7 @@ trait Fastener {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // Should have 1 trait def
     assert_eq!(module.trait_defs.len(), 1, "expected 1 trait def");
@@ -84,7 +84,7 @@ structure def Bolt : Fastener {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     // No error-severity diagnostics expected
     let errors: Vec<_> = diagnostics
@@ -113,7 +113,7 @@ structure def X : A + B {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -135,7 +135,7 @@ structure def Bolt : Fastener {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -167,7 +167,7 @@ structure def S : Weighted {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -198,7 +198,7 @@ structure def S : HasSize {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     // No error-severity diagnostics expected
     let errors: Vec<_> = diagnostics
@@ -235,7 +235,7 @@ structure def S : HasSize {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     // No error-severity diagnostics expected
     let errors: Vec<_> = diagnostics
@@ -266,7 +266,7 @@ structure def X : A + B {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -296,7 +296,7 @@ structure def X : A + B {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -338,7 +338,7 @@ structure def S : C {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -365,7 +365,7 @@ structure def S : Safe {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -398,7 +398,7 @@ structure def X : A + B {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     // No error-severity diagnostics expected (same name + same type → dedup, not conflict).
     let errors: Vec<_> = diagnostics
@@ -428,7 +428,7 @@ structure def X : A + B {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -462,7 +462,7 @@ structure def Y : A + B {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     // No error diagnostics — the structure provides 'size', resolving the conflict.
     let errors: Vec<_> = diagnostics
@@ -500,7 +500,7 @@ structure def X : A + B {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -532,7 +532,7 @@ structure def X : A {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -571,7 +571,7 @@ structure def S : A {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -610,7 +610,7 @@ structure def S : A {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -660,7 +660,7 @@ structure def S : A {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -696,7 +696,7 @@ structure def S : A {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -743,7 +743,7 @@ structure def S : A {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -782,7 +782,7 @@ structure def S : A {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -822,7 +822,7 @@ structure def S : A {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -874,7 +874,7 @@ structure def S : A {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -935,7 +935,7 @@ structure def S : Safe {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -978,7 +978,7 @@ trait Child : Parent {}
 structure def S : Child {}
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -1022,7 +1022,7 @@ structure def S : A {
 }
 "#;
 
-    let (_, diagnostics) = compile_first_template(source);
+    let (_, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -1081,7 +1081,7 @@ structure def S : A + B {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let missing_sub_errors: Vec<_> = module
         .diagnostics
@@ -1134,7 +1134,7 @@ structure def S : A + B {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let conflict_errors: Vec<_> = module
         .diagnostics

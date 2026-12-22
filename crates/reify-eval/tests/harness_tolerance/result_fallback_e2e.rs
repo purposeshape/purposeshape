@@ -2,7 +2,7 @@
 //! `Result<T, E>` — task result-fallback Layer-B δ #4038 (PRD
 //! docs/prds/v0_6/result-and-fallback.md §4.3/§5 D6/§8.B task B-δ).
 //!
-//! Mirrors `parse_length_e2e.rs`'s manual pipeline (`parse_and_compile_with_stdlib`
+//! Mirrors `parse_length_e2e.rs`'s manual pipeline (`bootstrap_parse_and_compile_with_stdlib`
 //! plus a fresh `Engine::new(MockConstraintChecker)`) and `fallback_recovery_e2e.rs`'s
 //! example-file-loading + value-cell-read pattern (task 3986's Option-subject
 //! sibling), retargeted from `parse_length`/`unwrap_or` (Option) to
@@ -18,7 +18,7 @@
 
 use reify_core::Severity;
 use reify_test_support::mocks::MockConstraintChecker;
-use reify_test_support::{cell_value, collect_errors, mm, parse_and_compile_with_stdlib};
+use reify_test_support::{cell_value, collect_errors, mm, bootstrap_parse_and_compile_with_stdlib};
 
 /// Absolute path to the example.
 fn example_path() -> std::path::PathBuf {
@@ -41,7 +41,7 @@ fn result_fallback_example_evals_end_to_end() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/m6_result_fallback.ri should exist");
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     let errors = collect_errors(&compiled.diagnostics);
     assert!(

@@ -2,10 +2,10 @@
 
 Only a role whose policy sets sweep_ledger records, and only once a plan
 exists, empty or not. The ledger is REIFY_BACKGROUND_SWEEP_LEDGER, else
-<main checkout>/data/orchestrator/verify-background-sweeps.jsonl. The line
-has verify.sh's _record_background_verdict keys, order and spelling, but
-carries the exit status it is given, the run's true one: bash records a run
-whose node lane started as a pass with exit code 0 (defect 3). Every step
+<main checkout>/data/orchestrator/verify-background-sweeps.jsonl. The line's
+keys, their order and spelling are a frozen contract (PRD D8: the background
+ledger line format). It carries the exit status it is given, the run's true
+one, also for a run whose node lane started (defect 3). Every step
 fails open: an unresolvable path, an unwritable directory or a failed git
 read writes nothing, or an empty field, and never raises. Importing this
 module runs nothing.
@@ -83,6 +83,6 @@ def background_verdict(header: PlanHeader, env: Mapping[str, str], repo_root: Pa
 
 
 def _directory(ledger: str) -> str:
-    """bash's "${ledger%/*}": the text before the last `/`, or the whole path when it has none."""
+    """The text before the last `/`, or the whole path when it has none."""
     head, slash, _ = ledger.rpartition("/")
     return head if slash else ledger

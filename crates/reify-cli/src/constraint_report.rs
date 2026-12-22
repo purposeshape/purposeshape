@@ -3,7 +3,9 @@
 
 use reify_ir::{Satisfaction, UndefCause};
 
-use crate::check_verdict::{ConstraintOutcome, check_fails};
+use crate::check_verdict::{
+    ConstraintOutcome, build_is_success, check_fails, has_error_diagnostic,
+};
 
 /// Format a single [`reify_ir::UndefCause`] as a terse, human-readable string.
 ///
@@ -16,7 +18,7 @@ use crate::check_verdict::{ConstraintOutcome, check_fails};
 /// |---|---|
 /// | `Unbound { param }` | `"<entity>.<member> unbound"` |
 /// | `AwaitingSolve { param }` | `"<entity>.<member> awaiting solve"` |
-/// | `SolveFailed { detail }` | `"solve failed: <detail>"` |
+/// | `SolveFailed(failure)` | `"solve failed: <failure>"` |
 /// | `OpContractFailed { code, .. }` | `"op contract failed (<code:?>)"` |
 /// | `UserUndef { .. }` | `"explicit undef"` |
 /// | `AwaitingRealization` | `"awaiting realization"` |
@@ -28,7 +30,7 @@ pub(crate) fn format_undef_cause(cause: &UndefCause) -> String {
     match cause {
         UndefCause::Unbound { param, .. } => format!("{param} unbound"),
         UndefCause::AwaitingSolve { param } => format!("{param} awaiting solve"),
-        UndefCause::SolveFailed { detail } => format!("solve failed: {detail}"),
+        UndefCause::SolveFailed(failure) => format!("solve failed: {failure}"),
         UndefCause::OpContractFailed { code, .. } => format!("op contract failed ({code:?})"),
         UndefCause::UserUndef { .. } => "explicit undef".to_string(),
         UndefCause::AwaitingRealization => "awaiting realization".to_string(),
@@ -182,6 +184,30 @@ pub(crate) fn finish_check(
         std::process::ExitCode::FAILURE
     } else {
         std::process::ExitCode::SUCCESS
+    }
+}
+
+/// Write `reify build`'s terminal summary to `out` and return its exit code:
+/// the twin of [`finish_check`]. Unlike check, AllSatisfied prints nothing,
+/// and any Error in `diagnostics` fails the build ([`build_is_success`]).
+pub(crate) fn finish_build(
+    outcome: &ConstraintOutcome,
+    diagnostics: &[reify_core::Diagnostic],
+    out: &mut impl std::io::Write,
+) -> std::process::ExitCode {
+    match outcome {
+        ConstraintOutcome::AllSatisfied => {}
+        ConstraintOutcome::SomeIndeterminate(n) => {
+            let _ = writeln!(out, "No constraints violated ({n} indeterminate).");
+        }
+        ConstraintOutcome::SomeViolated => {
+            let _ = writeln!(out, "Some constraints violated.");
+        }
+    }
+    if build_is_success(outcome, has_error_diagnostic(diagnostics)) {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::FAILURE
     }
 }
 
@@ -762,6 +788,90 @@ mod tests {
     }
 }
 
+// ── finish_build: `reify build`'s terminal summary + exit gate as one unit ───
+#[cfg(test)]
+mod finish_build_tests {
+    use super::*;
+    use reify_core::{Diagnostic, DiagnosticCode};
+    use std::process::ExitCode;
+
+    /// Run `finish_build` into a buffer; return (stdout text, exit code).
+    fn run(outcome: ConstraintOutcome, diagnostics: &[Diagnostic]) -> (String, ExitCode) {
+        let mut buf = Vec::new();
+        let code = finish_build(&outcome, diagnostics, &mut buf);
+        (String::from_utf8(buf).unwrap(), code)
+    }
+
+    fn warning() -> Diagnostic {
+        Diagnostic::warning(
+            "@optimized target \"solver::elastic_static\": no registered trampoline",
+        )
+        .with_code(DiagnosticCode::NoRegisteredComputeTrampoline)
+    }
+
+    fn error() -> Diagnostic {
+        Diagnostic::error("constraint Bracket#constraint[0] violated")
+            .with_code(DiagnosticCode::ConstraintViolated)
+    }
+
+    #[test]
+    fn all_satisfied_prints_nothing_and_succeeds() {
+        assert_eq!(
+            run(ConstraintOutcome::AllSatisfied, &[]),
+            (String::new(), ExitCode::SUCCESS)
+        );
+    }
+
+    #[test]
+    fn some_indeterminate_prints_the_legacy_summary_and_succeeds() {
+        assert_eq!(
+            run(ConstraintOutcome::SomeIndeterminate(2), &[]),
+            (
+                "No constraints violated (2 indeterminate).\n".to_string(),
+                ExitCode::SUCCESS
+            )
+        );
+    }
+
+    #[test]
+    fn some_violated_prints_the_summary_and_fails() {
+        assert_eq!(
+            run(ConstraintOutcome::SomeViolated, &[]),
+            (
+                "Some constraints violated.\n".to_string(),
+                ExitCode::FAILURE
+            )
+        );
+    }
+
+    #[test]
+    fn a_warning_diagnostic_never_gates() {
+        assert_eq!(
+            run(ConstraintOutcome::AllSatisfied, &[warning()]),
+            (String::new(), ExitCode::SUCCESS)
+        );
+    }
+
+    #[test]
+    fn an_error_diagnostic_fails_an_all_satisfied_build() {
+        assert_eq!(
+            run(ConstraintOutcome::AllSatisfied, &[warning(), error()]),
+            (String::new(), ExitCode::FAILURE)
+        );
+    }
+
+    #[test]
+    fn the_summary_still_prints_when_the_error_gate_fails() {
+        assert_eq!(
+            run(ConstraintOutcome::SomeIndeterminate(1), &[error()]),
+            (
+                "No constraints violated (1 indeterminate).\n".to_string(),
+                ExitCode::FAILURE
+            )
+        );
+    }
+}
+
 // ── format_undef_cause unit tests (task 4327 / undef-self-describing δ) ──────
 //
 // Tests Q5: terse text rendering of every UndefCause variant.
@@ -771,7 +881,9 @@ mod tests {
 mod format_undef_cause_tests {
     use super::format_undef_cause;
     use reify_core::{DiagnosticCode, SourceSpan, ValueCellId};
-    use reify_ir::UndefCause;
+    use reify_ir::{
+        AbstentionPoint, NoProgressReason, ObjectiveAbstention, SolveFailure, UndefCause,
+    };
 
     fn cell(entity: &str, member: &str) -> ValueCellId {
         ValueCellId::new(entity, member)
@@ -800,13 +912,28 @@ mod format_undef_cause_tests {
         assert_eq!(format_undef_cause(&cause), "S.k awaiting solve");
     }
 
-    /// SolveFailed: renders as "solve failed: <detail>".
+    /// SolveFailed(Infeasible): renders as "solve failed: infeasible".
     #[test]
     fn solve_failed_renders_detail() {
-        let cause = UndefCause::SolveFailed {
-            detail: "infeasible".to_string(),
-        };
+        let cause = UndefCause::SolveFailed(SolveFailure::Infeasible);
         assert_eq!(format_undef_cause(&cause), "solve failed: infeasible");
+    }
+
+    /// SolveFailed(NoProgress(reason)): renders as "solve failed: no progress:
+    /// <reason>", byte for byte the text the engine recorded before the cause
+    /// was typed.
+    #[test]
+    fn solve_failed_no_progress_renders_reason() {
+        let cause = UndefCause::SolveFailed(SolveFailure::NoProgress(
+            NoProgressReason::ObjectiveAbstained {
+                cause: ObjectiveAbstention::Undefined,
+                at: AbstentionPoint::SolutionPoint,
+            },
+        ));
+        assert_eq!(
+            format_undef_cause(&cause),
+            "solve failed: no progress: objective expression evaluated to undefined at solution point"
+        );
     }
 
     /// UserUndef: renders as "explicit undef".

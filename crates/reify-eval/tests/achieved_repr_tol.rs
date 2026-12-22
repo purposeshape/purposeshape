@@ -230,7 +230,7 @@ structure S {
 /// test-instrumentation seam.
 #[test]
 fn by_occurrence_enumerates_every_recorded_deviation_in_key_order_bit_exact() {
-    let make_engine = || {
+    let bootstrap_make_engine = || {
         reify_eval::Engine::new(
             reify_eval::SolverPosture::SolverFree,
             Box::new(reify_constraints::SimpleConstraintChecker),
@@ -242,7 +242,7 @@ fn by_occurrence_enumerates_every_recorded_deviation_in_key_order_bit_exact() {
         ("Alpha#realization[1]".to_string(), 6.2e-4_f64),
     ]);
 
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     engine.set_achieved_repr_tol_for_test(injected.clone());
     let enumerated: Vec<(String, f64)> = engine
         .achieved_repr_tol_by_occurrence()
@@ -264,7 +264,7 @@ fn by_occurrence_enumerates_every_recorded_deviation_in_key_order_bit_exact() {
         );
     }
 
-    let unmeasured = make_engine();
+    let unmeasured = bootstrap_make_engine();
     assert_eq!(
         unmeasured.achieved_repr_tol_by_occurrence().count(),
         0,

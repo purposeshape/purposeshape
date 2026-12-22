@@ -2,7 +2,7 @@ tests = '''the pass behind "counts" reads through a named user function that mak
 rule = '''PROPOSED. The plan's 5.3: "through a named function the pass reads the function's body, so an inline call and a wrapped one answer alike, as the entry `made-instances/inline-or-wrapped-constructor-same-answer` already requires". The sitting and specification 1, "Counts", name only a function value as a place "the source cannot tell".'''
 provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `instance-made-behind-named-function`, from sitting Q1, the list headed "Settled by building, not by this ruling", whose tests include "A behind a named function"; the plan's 5.3. The source is the models seat's. Turned into this file by the solve plan's leaf α (#11834).'''
 needs = ["counts", "measure", "reference", "real-search"]
-answer_basis = '''PROPOSED. `AsmN.u` is open in the design session's documents: leaf γ₁ (#11836) settles by building whether the pass reads through the named function, and pins the row. `AsmN.d/made[0]/constraint[0]` is violated under either reading: `w` is 1 mm whatever `t` is.'''
+answer_basis = '''PROPOSED. `AsmN.u` was open in the design session's documents: leaf γ₁ (#11836) settled by building whether the pass reads through the named function, and pinned the row. Its pass reads through it (the plan's 5.3, "As built (γ₁, #11836)": `made_reads.rs` lifts `mk`'s parameter onto the call's argument, so `mk(u)` reaches the plate only through `t`, as `Plate(t: u)` does), so the plate's `w >= 2mm` does not count for `u`, and `AsmN.u` is 20 mm with the plate violated, as `AsmV` of `unknown-decided-beside-part-broken-whatever-it-is`: compared exactly in the reference run, and within the tolerance the search states in the run with the searches. `AsmN.d/made[0]/constraint[0]` is violated under either reading: `w` is 1 mm whatever `t` is.'''
 note = '''Existing entry: related, `made-instances/inline-or-wrapped-constructor-same-answer` (the same function `mk`, with no fault in the plate).'''
 candidates_line = { holds = "yes", text = '''yes. `AsmN.u`: 10mm, 20mm.''' }
 
@@ -12,7 +12,7 @@ values = ["10mm", "20mm"]
 
 [[expect]]
 path = "AsmN.u"
-open = { owner = 11836 }
+decision = { word = "decided", value = "20 mm" }
 as_written = '''open in the design session's documents. If the pass reads through the named function: 20 mm with the plate violated (as `AsmV` of `unknown-decided-beside-part-broken-whatever-it-is`; with the searches, within the tolerance the search states). If it treats the call as opaque: no value fits (as `AsmF`). The plan's 5.3 proposes the first; leaf γ₁ settles it by building, and α pins 20 mm only if γ₁'s pass reads through'''
 
 [[expect]]

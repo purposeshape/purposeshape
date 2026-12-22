@@ -7,6 +7,8 @@
 
 pub(crate) mod bindings;
 
+use std::cell::OnceCell;
+
 use reify_ast::{
     ChainDecl, Declaration, Expr, ExprKind, ForallConnectBody, ImportBinding,
     MAX_MEMBER_NESTING_DEPTH, MemberDecl, ParseErrorKind, ParsedModule, walk_all_member_bodies,
@@ -14,7 +16,9 @@ use reify_ast::{
 use reify_core::SourceSpan;
 use reify_syntax::{LexicalContext, lexical_context_at};
 
-use self::bindings::{Binding, BindingUnit, collect_bindings, contains, resolve_use, unit_at};
+use self::bindings::{
+    Binding, BindingUnit, Resolution, collect_bindings, contains, resolve_use, unit_at,
+};
 use crate::convert::is_ident_byte;
 use crate::decl_name_uses::collect_decl_name_uses_in_decl;
 use crate::decl_oracle::{
@@ -45,13 +49,7 @@ pub(crate) enum CursorTarget<'a> {
     /// A keyword, in a position where it is one.
     Keyword { word: &'a str },
     /// Inside a comment or a string literal.
-    Trivia(
-        #[cfg_attr(
-            not(test),
-            expect(dead_code, reason = "no feature tells the two apart") // debt: ticket tkt_0RY4Q6Y1CHDWN893DY6NDFSEW4
-        )]
-        Trivia,
-    ),
+    Trivia,
     /// Nothing a feature can act on.
     None,
 }
@@ -77,20 +75,17 @@ pub(crate) enum DeclOrigin<'a> {
 #[derive(Debug)]
 pub(crate) enum ValueBinding<'a> {
     Local(Binding<'a>),
-    /// No local binding captures the name, so it is read as a module-level
-    /// name. The binding model does not hold the members a conforming
-    /// structure inherits from a trait, so a use of one of those lands here
-    /// as well. A name inside text the parse lost (see [`lost_to_recovery`])
-    /// is read as module-level too, without a local-binding lookup.
+    /// A member the enclosing body inherits from a same-file trait it conforms
+    /// to, which no binding of its own captures: owned by the conformer, sited
+    /// in the trait.
+    Inherited(Binding<'a>),
+    /// No local or inherited binding captures the name, so it is read as a
+    /// module-level name. A name inside text the parse lost (see
+    /// [`lost_to_recovery`]) is read as module-level too, without a
+    /// local-binding lookup.
     ModuleLevel {
         name: &'a str,
     },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Trivia {
-    Comment,
-    String,
 }
 
 /// Classify the cursor at byte `offset` of `source`, whose parse is `parsed`.
@@ -110,8 +105,8 @@ pub(crate) fn resolve_cursor<'a>(
     offset: usize,
 ) -> CursorTarget<'a> {
     let lexical = lexical_context_at(source, offset);
-    if let Some(trivia) = trivia_of(lexical) {
-        return CursorTarget::Trivia(trivia);
+    if is_trivia(lexical) {
+        return CursorTarget::Trivia;
     }
     let Some((start, word)) = word_at(source, offset) else {
         return recovery_tail(
@@ -224,13 +219,12 @@ fn word_at(source: &str, offset: usize) -> Option<(usize, &str)> {
     Some((start, &source[start..end]))
 }
 
-fn trivia_of(lexical: LexicalContext) -> Option<Trivia> {
+fn is_trivia(lexical: LexicalContext) -> bool {
     match lexical {
-        LexicalContext::Comment => Some(Trivia::Comment),
-        LexicalContext::String => Some(Trivia::String),
+        LexicalContext::Comment | LexicalContext::String => true,
         LexicalContext::AfterMemberDot { dot: _ }
         | LexicalContext::AfterDeclTypeColon
-        | LexicalContext::Code => None,
+        | LexicalContext::Code => false,
     }
 }
 
@@ -263,7 +257,10 @@ fn decl_name_at<'a>(
 
 /// What the identifier at `offset` is inside a binding unit's expressions:
 /// the innermost expression there decides, and a derived sub's prototype
-/// token is a use of the sub it names.
+/// token is a use of the sub it names. A value use resolves by
+/// [`BindingUnit::resolve_value_use`]: to the unit's own binding first, then
+/// to a member it inherits from a conformed trait, and only then to a
+/// module-level name.
 fn value_use_at<'a>(
     unit: &BindingUnit<'a>,
     source: &str,
@@ -273,8 +270,9 @@ fn value_use_at<'a>(
     offset: usize,
 ) -> Option<CursorTarget<'a>> {
     let value_use = || CursorTarget::ValueUse {
-        binding: match resolve_use(offset, bindings) {
-            Some(index) => ValueBinding::Local(bindings[index].clone()),
+        binding: match unit.resolve_value_use(offset, bindings, &OnceCell::new(), word, source) {
+            Some(Resolution::Own(own)) => ValueBinding::Local(own),
+            Some(Resolution::Inherited(inherited)) => ValueBinding::Inherited(inherited),
             None => ValueBinding::ModuleLevel { name: word },
         },
         token,

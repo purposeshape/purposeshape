@@ -10,12 +10,12 @@
 use reify_core::{Diagnostic, DiagnosticCode, Severity, ValueCellId};
 use reify_eval::EvalResult;
 use reify_ir::{FieldSourceKind, SampledField, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── harness ──────────────────────────────────────────────────────────────────
 
 fn eval_source(source: &str) -> EvalResult {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     // The shell route inserts an upstream shell-extract node (shell_solve_e2e.rs).
@@ -294,6 +294,71 @@ fn static_collinear_point_supports_are_an_error() {
     );
 }
 
+/// A placement field that cannot place the support fails the solve with
+/// `FeaPointTargetFieldInvalid`, naming the kind, the item's 0-based list
+/// index and the field; the decoder refuses a negative radius (the stdlib
+/// declares no radius constraint).
+#[test]
+fn static_negative_radius_point_support_is_a_field_error() {
+    let eval = eval_source(
+        r#"
+structure PointSupportNegativeRadius {
+    param length : Length = 200mm
+    let width  = 20mm
+    let height = 10mm
+    let supports = [
+        PointSupport(at: point3(10mm, 0mm, 5mm)),
+        PointSupport(at: point3(190mm, 0mm, 5mm), radius: -1mm)
+    ]
+    let result = solve_elastic_static(
+        Steel_AISI_1045(), length, width, height, [Gravity()], supports,
+        ElasticOptions(deterministic: true)
+    )
+}
+"#,
+    );
+    assert_failed_with(
+        &eval,
+        "PointSupportNegativeRadius",
+        DiagnosticCode::FeaPointTargetFieldInvalid,
+        &["PointSupport #1: radius", "-0.001"],
+    );
+}
+
+/// A non-finite `at` reaches the decoder from `.ri` source (a Length
+/// product that overflows evaluates to `inf m`) and fails the solve as a
+/// field error at its list index. A wrong-arity `at` never gets here: the
+/// compiler's type check refuses a `Point2` or `Vector3` for
+/// `at : Point3<Length>`, so that case is covered by the decoder's unit
+/// tests only.
+#[test]
+fn static_non_finite_at_point_support_is_a_field_error() {
+    let eval = eval_source(
+        r#"
+structure PointSupportNonFiniteAt {
+    param length : Length = 200mm
+    let width  = 20mm
+    let height = 10mm
+    let overflow = 1e300mm * 1e300
+    let supports = [
+        PointSupport(at: point3(10mm, 0mm, 5mm)),
+        PointSupport(at: point3(overflow, 0mm, 5mm))
+    ]
+    let result = solve_elastic_static(
+        Steel_AISI_1045(), length, width, height, [Gravity()], supports,
+        ElasticOptions(deterministic: true)
+    )
+}
+"#,
+    );
+    assert_failed_with(
+        &eval,
+        "PointSupportNonFiniteAt",
+        DiagnosticCode::FeaPointTargetFieldInvalid,
+        &["PointSupport #1: at", "a finite number", "inf"],
+    );
+}
+
 // ── static: the shell route never silently drops point supports ──────────────
 
 /// A thin steel plate (H / min(L, W) = 0.02 < shell_threshold 0.2, so `Auto`
@@ -524,6 +589,48 @@ structure ModalOffBody {
     assert!(
         !matches!(
             eval.values.get(&ValueCellId::new("ModalOffBody", "result")),
+            Some(Value::StructureInstance(_))
+        ),
+        "a failed modal solve must not yield a ModalResult"
+    );
+}
+
+#[test]
+fn modal_negative_radius_point_support_is_a_field_error() {
+    let eval = eval_source(
+        r#"
+structure ModalNegativeRadius {
+    param span : Length = 40mm
+    let width  = 20mm
+    let height = 10mm
+    let mi = FEAMaterialInput(material: Steel_AISI_1045())
+    let opts = ModalOptions(
+        n_modes: 2,
+        boundary_conditions: [
+            FixedSupport(target: face(beam, "x_min")),
+            PointSupport(at: point3(20mm, 10mm, 5mm), radius: -1mm)
+        ],
+        damping: NoDamping(),
+        reference_direction: dir(0.0, 0.0, 1.0)
+    )
+    let result = modal_analysis(mi.material, span, width, height, opts)
+    let beam = box(span, width, height)
+}
+"#,
+    );
+    assert!(
+        errors(&eval).iter().any(|d| {
+            d.code == Some(DiagnosticCode::FeaPointTargetFieldInvalid)
+                && d.message.contains("PointSupport #1: radius")
+        }),
+        "a negative-radius PointSupport must fail the modal solve naming \
+         `PointSupport #1: radius`: {:#?}",
+        eval.diagnostics
+    );
+    assert!(
+        !matches!(
+            eval.values
+                .get(&ValueCellId::new("ModalNegativeRadius", "result")),
             Some(Value::StructureInstance(_))
         ),
         "a failed modal solve must not yield a ModalResult"

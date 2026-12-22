@@ -7,6 +7,7 @@
 //! What it covers, its bounds and how to read a failure:
 //! .claude/skills/eval-core-snapshot-function/SKILL.md.
 
+mod account;
 mod driver;
 mod families;
 mod family;
@@ -16,8 +17,11 @@ pub(crate) mod gate_runs;
 mod gate_walk;
 mod judge;
 mod meaning;
+mod merging;
 mod moves;
 mod reached;
+mod released;
 mod runs;
+mod session;
 mod sessions;
 mod work;

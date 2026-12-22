@@ -11,17 +11,26 @@
 //! only through the argument the scope passes it; with calls on, the first
 //! and last children of a call whose middle child reads n through a binding
 //! the call passes, so its run depends after it declared the first and
-//! before the last; and with dividing cells on, a cell over n divided by an
-//! input held at zero, a failure. With nested on it also reads a probe met
-//! inside its trials, in an element of a collection counting n, whose
-//! reads depend on its own unknown, on n through the passed count, or on
-//! both; and a probe in a scope reading nothing of n, which each trial
-//! defers to the snapshot. Its unknowns are cells over inputs, so no
-//! probe reads another's unknown, and no node holds more than five
-//! children, so no children setting the generator draws cuts the root.
+//! before the last, and which in some cases reads n in the very request
+//! that declares the first, so its run depends in that request and the
+//! first was declared before it was given that answer; and with dividing
+//! cells on, a cell over n divided by an input held at zero, a failure.
+//! With nested on it also reads a probe met inside its trials, in an
+//! element of a collection counting n, whose reads depend on its own
+//! unknown, on n through the passed count, or on both; and a probe in a
+//! scope reading nothing of n, which each trial defers to the snapshot.
+//! Its unknowns are cells over inputs, so no probe reads another's
+//! unknown, and no node holds more than five children, so no children
+//! setting the generator draws cuts the root.
 //!
 //! An edit may redraw a problem, move an int input by one within the
 //! range it is drawn from, or move the offset of one of the call's sites.
+//!
+//! The outer probe's problem at times tries a third candidate, last, that
+//! leaves n absent or unassigned (contract 8), so its trial supposes
+//! absent or the failure `toy::unassigned()` at n; whether it does, and
+//! which, is drawn from a stream of its own, so every other draw stays as
+//! it was.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
@@ -34,10 +43,15 @@ use super::design::{
     probe, problem, root, scope, site, step,
 };
 use super::rng::XorShift64Star;
+use crate::toy;
 
 /// What the probe stream's seed is the case seed mixed with: apart from
 /// every other feature's stream.
 const PROBE_STREAM: u64 = 0x9B0B_E5EE_D9B0_BE5D;
+
+/// What the seed of the stream that draws whether the outer probe tries a
+/// candidate leaving n absent or unassigned is the case seed mixed with.
+const UNASSIGNED_STREAM: u64 = 0xAB5E_0A55_19ED_9B0B;
 
 /// What every input the probe feature makes is named from.
 const PREFIX: &str = "probe.";
@@ -86,6 +100,9 @@ enum Candidates {
 /// its root is drawn.
 pub struct ProbeDraws {
     rng: XorShift64Star,
+    /// Draws whether, and with which part, the outer probe's problem tries
+    /// a candidate leaving n absent or unassigned.
+    unassigned: XorShift64Star,
     parts: Parts,
     named: usize,
     /// The inputs it made, which the generator's other edits leave.
@@ -106,6 +123,7 @@ impl ProbeDraws {
     pub fn new(seed: u64, parts: Parts) -> Self {
         Self {
             rng: XorShift64Star::new(seed ^ PROBE_STREAM),
+            unassigned: XorShift64Star::new(seed ^ UNASSIGNED_STREAM),
             parts,
             named: 0,
             inputs: BTreeSet::new(),
@@ -250,19 +268,23 @@ impl ProbeDraws {
         self.input("flat", Val::Members(held), needed)
     }
 
-    /// A call over an int input binding x to what `x` names, whose sites
-    /// declare [1], [2] and [3] in order, each its argument, the call's sum
-    /// and the site's offset, and [2] adding x as well: the call's run
-    /// reads [2] after declaring [1] and before declaring [3].
+    /// A call over an int input binding x, and its "beside", to what `x`
+    /// names, whose sites declare [1], [2] and [3] in order, each its
+    /// argument, the call's sum and the site's offset, and [2] adding x as
+    /// well: the call's run reads [2] after declaring [1] and before
+    /// declaring [3]. Half the time [1] reads beside, so the run reads what
+    /// `x` names in the request that declares [1].
     fn call(&mut self, x: Bind, needed: &mut Vec<(Key, Val)>) -> Decl {
         let term = self.int_input("term", needed);
-        let sites = [(1, None), (2, Some(passed("x", []))), (3, None)].map(|(chain, more)| {
+        let mut sites = [(1, None), (2, Some(passed("x", []))), (3, None)].map(|(chain, more)| {
             let callee = cell(iter::once(constant(int(0))).chain(more));
             site(&[chain], false, self.rng.below(5) as i64 - 2, callee)
         });
+        sites[0].beside = self.rng.chance(1, 2);
         let sites = self.input("sites", calls_value(sites), needed);
         self.sites = Some(sites.clone());
         let mut called = call([input(&term)], input(&sites));
+        called.bindings.insert(String::from(toy::BESIDE), x.clone());
         called.bindings.insert(String::from("x"), x);
         called
     }
@@ -331,7 +353,9 @@ impl ProbeDraws {
     }
 
     /// A problem of int candidates from zero to `MOST`, as many as
-    /// `candidates` says, against `constraints` constraints.
+    /// `candidates` says, against `constraints` constraints. The outer
+    /// probe's at times tries last a candidate leaving n absent or
+    /// unassigned, drawn from its own stream.
     fn problem_value(&mut self, candidates: Candidates, constraints: u64) -> Val {
         let count = match candidates {
             Candidates::Outer => 2,
@@ -342,10 +366,12 @@ impl ProbeDraws {
             let at = self.rng.below(count);
             ints[at] = 1 + self.rng.below(MOST as usize) as i64;
         }
-        problem(
-            ints.into_iter().map(|int| vec![Part::Int(int)]),
-            constraints,
-        )
+        let mut drawn: Vec<Vec<Part>> = ints.into_iter().map(|int| vec![Part::Int(int)]).collect();
+        if matches!(candidates, Candidates::Outer) && self.unassigned.chance(1, 2) {
+            let left = *self.unassigned.choose(&[Part::Absent, Part::Unassigned]);
+            drawn.push(vec![left]);
+        }
+        problem(drawn, constraints)
     }
 
     /// One of the ints from zero to `MOST`.
@@ -393,9 +419,11 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::super::case::{Case, HostEvent};
-    use super::super::design::{Bind, Decl, Key, ModelPath, Val, path, root, step};
+    use super::super::design::{
+        Bind, Decl, Key, ModelPath, Part, Problem, Val, named, path, root, step,
+    };
     use super::super::generator::{Features, GATE_EVENTS, gate_cases, generate};
-    use super::{PROBE_ROOT, is_probe_root};
+    use super::{AT_ROOT, PROBE_ROOT, is_probe_root};
 
     /// The outer probe, at the probe root.
     fn outer_probe() -> ModelPath {
@@ -547,6 +575,42 @@ mod tests {
             })
             .collect();
         Case { inputs, events }
+    }
+
+    /// Each problem `case` sets, initially or by an edit, at the input the
+    /// outer probe's "problem" names.
+    fn outer_problems(case: &Case) -> Vec<&Problem> {
+        let Some(Val::Members(held)) = case.inputs.get(&named(AT_ROOT)) else {
+            panic!("the probe root's members are an input")
+        };
+        let Some(Bind::Input(name)) = held[&step("probe")].bindings.get("problem") else {
+            panic!("the outer probe's problem is an input")
+        };
+        let at = named(name);
+        set_values(case)
+            .into_iter()
+            .filter_map(|(key, value)| match value {
+                Val::Problem(problem) if *key == at => Some(problem),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn some_gate_case_s_outer_probe_tries_a_candidate_leaving_n_absent_and_one_unassigned() {
+        let cases: Vec<_> = gate_cases().collect();
+        let tried = |part: Part| {
+            cases.iter().any(|(_, case)| {
+                outer_problems(case)
+                    .iter()
+                    .any(|problem| problem.candidates.contains(&vec![part]))
+            })
+        };
+        assert!(tried(Part::Absent), "no outer problem tries [Absent]");
+        assert!(
+            tried(Part::Unassigned),
+            "no outer problem tries [Unassigned]"
+        );
     }
 
     /// The probe feature draws from a stream of its own, under a root of

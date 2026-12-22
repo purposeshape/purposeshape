@@ -10,12 +10,12 @@
 use reify_core::ValueCellId;
 use reify_eval::EvalResult;
 use reify_ir::Value;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 use crate::ctor_instance_support::{assert_no_error_diagnostics, cell, ctor_field, instance_field};
 
 fn eval_with_stdlib(source: &str) -> EvalResult {
-    make_simple_engine().eval(&parse_and_compile_with_stdlib(source))
+    make_simple_engine().eval(&bootstrap_parse_and_compile_with_stdlib(source))
 }
 
 #[track_caller]
@@ -45,7 +45,7 @@ fn assert_no_field(result: &EvalResult, host: &str, holder: &str, member: &str) 
 /// keeps the two from diverging.
 #[test]
 fn reify_expr_fold_matches_engine_template_handle_hash() {
-    let compiled = parse_and_compile_with_stdlib(
+    let compiled = bootstrap_parse_and_compile_with_stdlib(
         "structure def Beam {
             param len : Length = 1000mm
             let body = box(len, 100mm, 100mm)

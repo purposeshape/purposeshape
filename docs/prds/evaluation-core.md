@@ -177,6 +177,8 @@ impl Core {                                  // Send; driven through &mut self b
 
 The listing is the probe's. Leaf α builds it without `VERSION`, `content` and the field `deterministic`, which leaves δ and ο add (section 12.2). The rest of contract 2.3 (`child`, `suppose`, `previous`, `keep`, `emit`) is added by the leaf that implements it, in this shape: a call that needs an answer is one more request through the mailbox, and a call that only tells the core something is buffered in it.
 
+**`drain` and releases** *(added 2026-12-17, on Leo's ruling on decision task #12205)*. As built, the releases `drain` waits for are those queued to a resource of its own core, whoever let the thing go. A thing another core's resource made, which a core holds once a store has been handed to it, is released on that resource's thread in its own time, and `drain` on the core that let it go last does not wait for it (finding F1 of the released-once check, `.claude/skills/eval-core-released-once/SKILL.md`). Leo ruled that `drain` is to promise nothing about releases: `docs/prds/geometry-on-the-core.md`, 5.2 rule 7, removes `drain` and gives the wait to the program that owns the resources.
+
 **The host's half, not compiled.** The probe stands in for it with calls that declare and demand single paths. The crate's form (section 13, points 26 and 32):
 
 ```rust
@@ -270,7 +272,7 @@ Solver trials are not host events. They happen inside `solve` bodies, and the ge
 
 Check 1 catches a fault that a fresh evaluation and an incremental one would both commit. Check 2 catches dependence on history. Check 3 localises a fault in what was inherited to the moment it happens. Check 4 catches dependence on the order of requests.
 
-For one rule the interpreter is not an independent witness: when two nodes that open views depend on each other, the interpreter has to decide "cycle" by a rule, and it will be the rule the core uses. There check 4 is the witness, since a wrong rule shows as answers that differ with the order of requests.
+The interpreter decides "cycle" from the definition: the answers that cannot be worked out because each needs another of them first. Its way of finding them has no order of demand in it and shares no mechanism with the core's waits. What it shares with the core is the rule for which decision a view-opener is under a view. Two checks stated on answers alone witness that rule in part: every solve that answers a value has its constraints holding in the snapshot, and at the places its accepted trial read, the trial saw what the snapshot has. Their answers come from a fresh core handed the session's results not claimed deterministic, as check 2's is, so a warm-started solve is judged by the answer it gave (Leo's ruling of 2026-12-16 on esc-11251-7; `sequences/accepted_trial.rs`). They leave out a warm-started solve whose trials met a view-opener that opened a view of its own: its run is filed nowhere (contract 6, "When nothing is filed"), and no store carries its answer to another core (Leo's ruling of 2026-12-17 on esc-11997-3); the census counts it (`sequences/filed_nowhere.rs`). Check 4 does not witness it: a wrong rule can be the same in every order.
 
 **Failing cases.** A failing case is shrunk (events removed, the design reduced) and printed as a literal that can be pasted in as a named test, with its seed. Every failure found while building the crate becomes a named regression test in the same change that fixes it.
 
@@ -283,6 +285,8 @@ For one rule the interpreter is not an independent witness: when two nodes that 
 **Growth (G1 to G4).** Tests on the synthetic models of contract section 11 at N = 100, 1,000 and 10,000. They assert on the counters only, never on time.
 
 **Two places (5.4).** For every toy kind, the same declaration is evaluated at two different paths in two fresh cores, the second after unrelated work on the toy kernel, and the two results are compared by the toy kind's own equality on their values, not by content: the content of an opaque deterministic result is the hash of its key, which is the same at both places whatever the result holds. In one core, the second place must cost no body run.
+
+**As built (#12012).** The two-places test and the order check are in `crates/reify-eval-kind-checks`, in the `test-support` stratum of `scripts/crate-strata.json`, so a crate takes it as a dev-dependency only. It has two layers. The host-agnostic one compares answers and holds no core type: `fresh_check` and `order_check` (fresh.rs), and the same-evaluation and fresh-evaluation halves of the two-places test (second_place.rs). The core-backed one is `OnePerRequest`, which asks a `Core` one path per request; the `Place` kind; `two_places::check` over an `Entry`; and `every_kind_has_one_entry`, the per-kind completeness check. The core crate's test binary runs them on the toy kinds, which stay there (D14): `tests/eval_core/two_places.rs`, and `sequences/order.rs` and `sequences/session.rs` for check 2 and the order check. A crate that writes kinds lists one `Entry` per kind it registers and states completeness with `every_kind_has_one_entry`.
 
 ## 6. When a test contradicts the contract
 
@@ -535,7 +539,7 @@ The crate has two boundaries: with a node kind, and with a host. In this PRD the
 | H7 | A request runs out of its budget | a paths budget smaller than the demand needs | one error for the request; nothing stored for it; a second request is not stopped | η |
 | H8 | A limit setting changes | a design legal at depth 3, with the depth setting lowered to 2 and raised again | the failure appears at exactly the paths too deep, and goes when the setting is raised | ξ₃ |
 | H9 | Two demands of different priority | what is displayed, and a summary | among bodies ready together, what the first needs runs first | τ |
-| H10 | "Why" and "what depends on this" | any answered path with a deterministic result | the debug mode's re-run of its body asks for exactly what `reads` lists and gives its result; `readers` is the inverse of `reads` | υ |
+| H10 | "Why" and "what depends on this" | any answered path with a deterministic result | for a node that opened no view, the debug mode's re-run of its body asks for exactly what `reads` lists, in that order, and gives its result; for a node that opened a view, `reads` lists its reads before the view and then the members its trials rested on, and its re-run asks as its first run did; `readers` is the inverse of `reads` | υ |
 | H11 | The same snapshot, evaluated fresh and after a history | any sequence of section 5.5 | the answers are equal (G0) | γ onward |
 
 ## 11. Tasks, holds and priority
@@ -716,7 +720,7 @@ Signals are named tests that run in the merge gate. A name in `code font` is a t
 - **υ (#10576). What an answer read, and what read it** (contract 2.4).
   `core.reads(snapshot, path)`, which includes each child the answer declared, and `core.readers(snapshot, path)`. The form of `Read` is this leaf's: `reads` lists, in the order they were made, the paths the answer read, the declaration reads made while turning a ref into a path, and each child the answer declared with its step; for a node that opened a view, its reads before the view and then the members of what its trials rested on (contract 6). The reference interpreter records reads in the same form.
   *Edits:* `index`, `host`.
-  *Signal:* on generated designs, with the debug mode re-running every body that claimed determinism (leaf ο), each re-run asks for exactly what `reads` lists, in that order, and reproduces its result; `readers` is the inverse of `reads` over the answered paths; for a node that opened no view, `reads` equals the reads the reference interpreter made; `read_all_of_child_declarations_starts_every_child_before_waiting`, whose last clause (the children are recorded in the order given) needs `reads`.
+  *Signal:* on generated designs, with the debug mode re-running every body that claimed determinism (leaf ο), each re-run of a node that opened no view asks for exactly what `reads` lists, in that order, and reproduces its result, and each re-run of a node that opened a view asks as its first run did and reproduces its result; `readers` is the inverse of `reads` over the answered paths; for a node that opened no view, `reads` equals the reads the reference interpreter made; `read_all_of_child_declarations_starts_every_child_before_waiting`, whose last clause (the children are recorded in the order given) needs `reads`.
   *Prereqs:* π. *Unlocks:* φ.
 
 **Phase 5. Acceptance and close.**

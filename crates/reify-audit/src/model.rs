@@ -1,9 +1,11 @@
 //! The audit data model: what a detector is handed ([`AuditContext`], [`TaskMetadata`]) and what it emits ([`Finding`] with its [`Severity`], [`Pattern`] and [`EvidenceRef`]s).
 
-use crate::git_ops::GitOps;
+use crate::capped_list::join_capped;
+use crate::git_ops::{GitError, GitOps};
 use crate::kind::{Kind, Layout, Locus, Pattern};
 use crate::jcodemunch_ops::JCodemunchOps;
 use crate::task_rows::{RunsDb, StatusSource};
+use crate::task_status::TaskStatus;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -15,11 +17,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Severity ladder for findings emitted by any detector.
 ///
-/// Per task description ("verified phantom-done → high"; the documented
-/// false-positive guards "downgrade to low"). `Medium` is reserved for
-/// metadata-cleanliness findings such as gitignored entries in
-/// `metadata.files` (see
-/// `~/.claude/projects/-home-leo-src-reify/memory/project_steward_metadata_files_gitignore_falsepositive.md`).
+/// - `High` findings are what the `reify-audit` exit code counts
+///   (`high_severity_exit_code` in the binary).
+/// - `Medium` findings are reported and exit-neutral.
+/// - `Low` findings are advisory and exit-neutral, such as a false-positive
+///   guard's downgrade or a record of something a detector left unexamined.
+///
+/// Each detector decides a finding's severity; PTODO's mapping is
+/// `ptodo::severity`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Severity {
     Low,
@@ -415,21 +420,64 @@ pub(crate) fn corpus_unexamined(
     )
 }
 
+/// One item a detector asked git about and got no answer for: the task it
+/// belongs to, what was asked about (a path, a check name), and git's error.
+#[derive(Debug, Clone)]
+pub(crate) struct GitUnanswered {
+    pub(crate) task_id: String,
+    pub(crate) item: String,
+    pub(crate) error: GitError,
+}
+
+/// The one record for a detector run in which git left some of its questions
+/// unanswered, so the items in `unanswered` were not examined: `None` when
+/// there are none. `pattern` is the detector's, `token` its `--pattern` flag.
+///
+/// Low (exit-neutral) and about the whole run, as [`corpus_unexamined`] is.
+/// The detail states the full count, names the items (task and item, sorted)
+/// under [`crate::capped_list`]'s cap, quotes the first sorted item's error,
+/// and is worded so that zero findings for those items cannot be read as a
+/// clean result. A sweep can leave many items unanswered, and `RealGitOps`
+/// has already breadcrumbed each failed call.
+pub(crate) fn git_unexamined(
+    pattern: Pattern,
+    token: &str,
+    unanswered: &[GitUnanswered],
+) -> Option<Finding> {
+    let mut sorted: Vec<&GitUnanswered> = unanswered.iter().collect();
+    sorted.sort_by(|a, b| (&a.task_id, &a.item).cmp(&(&b.task_id, &b.item)));
+    let first = sorted.first()?;
+    Some(Finding::run_level(
+        Kind::Unexamined { pattern },
+        Severity::Low,
+        format!(
+            "{token} left {count} item(s) unexamined because git did not answer \
+             (first: {error}): {items}; zero {token} findings for them are not a \
+             clean result — re-run once git answers",
+            count = sorted.len(),
+            error = first.error,
+            items = join_capped(sorted.iter().map(|u| format!("#{} {}", u.task_id, u.item))),
+        ),
+    ))
+}
+
 /// Subset of Taskmaster's `tasks.json` schema needed by P5.
 ///
-/// Caller pre-loads this from fused-memory / Taskmaster (T-4 CLI will be the
-/// loader). Keeping the library decoupled from fused-memory's wire format
-/// makes the API stable and mocking trivial — see
+/// Caller pre-loads this from fused-memory; the live loader is
+/// [`FusedMemoryClient`](crate::fused_memory_client::FusedMemoryClient)
+/// (`get_task` / `get_tasks`). Keeping the library decoupled from
+/// fused-memory's wire format makes the API stable and mocking trivial — see
 /// `f-infra-design.md` §3.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskMetadata {
     pub task_id: String,
-    pub status: String,
+    /// Parsed once at load; serialises as the raw status text.
+    pub status: TaskStatus,
     pub files: Vec<String>,
     pub done_provenance: Option<DoneProvenance>,
     /// The task's title from Taskmaster `tasks.json`. Used by P2 to downgrade
     /// to `Severity::Low` when the title itself signals a stub/placeholder.
-    /// Populated by the T-4 CLI loader; defaulted to descriptive strings in tests.
+    /// Populated by the live loader; defaulted to descriptive strings in tests.
     pub title: String,
     /// PRD path this task was decomposed from (`/prd`-decomposed tasks carry
     /// it; pre-`/prd` legacy tasks have `None`). P1 correlates a producer's
@@ -450,7 +498,7 @@ pub struct TaskMetadata {
     pub audit_foundation: Option<bool>,
     /// Epoch-seconds timestamp of the task's done-flip. P1's grace-window
     /// math compares `ctx.now() - done_at` against the 14-day window. `None`
-    /// for non-`done` tasks (P1 skips them). The T-4 CLI converts the ISO
+    /// for non-`done` tasks (P1 skips them). The live loader converts the ISO
     /// timestamp once at the boundary. Per `f-infra-design.md` §5 P1.
     pub done_at: Option<i64>,
     /// Ids of the tasks this task depends on: the record's top-level `dependencies`.
@@ -505,9 +553,11 @@ impl std::fmt::Display for PreDonePosture {
 
 /// Read-only execution context threaded into each detector's `check(...)`.
 ///
-/// Its process seams are borrowed from the caller (D-1 hook path or periodic
-/// `/audit` sweep) so the crate never spawns processes itself; the run-level
-/// handles on task facts are opened once by the caller and handed over. Built
+/// Its process seams, [`GitOps`] and [`JCodemunchOps`], are borrowed from the
+/// caller (D-1 hook path or periodic `/audit` sweep); in production the git
+/// seam is [`RealGitOps`](crate::RealGitOps), which forks `git`. The run-level
+/// handles on task facts, a [`StatusSource`] and a [`RunsDb`], are opened once
+/// by the caller and moved in, so the context owns them for the run. Built
 /// only through [`AuditContext::new`] and its builders.
 pub struct AuditContext<'a> {
     project_root: PathBuf,
@@ -756,7 +806,7 @@ mod tests {
         let jc = MockJCodemunchOps::new();
         let task = TaskMetadata {
             task_id: "7".to_string(),
-            status: "done".to_string(),
+            status: "done".into(),
             files: vec![],
             done_provenance: None,
             title: "a task".to_string(),
@@ -1537,5 +1587,65 @@ mod tests {
         assert!(!task.has_old_core_release);
         assert!(!task.has_deferred_watch);
         assert!(!task.trigger_met);
+    }
+
+    /// Past the cap, the git-unexamined record still states the full count,
+    /// names exactly the first [`NAMED_AT_MOST`] items in sorted order, counts
+    /// the rest, and quotes the first sorted item's error, not the first
+    /// recorded one.
+    #[test]
+    fn git_unexamined_names_the_first_sorted_items_and_counts_the_rest() {
+        use super::{GitUnanswered, Severity, Subject, git_unexamined};
+        use crate::capped_list::NAMED_AT_MOST;
+        use crate::git_ops::GitError;
+        use crate::kind::{Kind, Pattern};
+
+        let total = NAMED_AT_MOST + 1;
+        // Task ids 10..=30, recorded in reverse so the input is unsorted, each
+        // with its own error text.
+        let unanswered: Vec<GitUnanswered> = (0..total)
+            .rev()
+            .map(|i| GitUnanswered {
+                task_id: (10 + i).to_string(),
+                item: format!("crates/x/f{i}.rs"),
+                error: GitError {
+                    command: "diff".to_string(),
+                    stderr: format!("error of #{}", 10 + i),
+                },
+            })
+            .collect();
+
+        let finding = git_unexamined(Pattern::P2ConsumerStub, "P2", &unanswered)
+            .expect("unanswered items leave a record");
+        assert_eq!(
+            finding.kind(),
+            Kind::Unexamined {
+                pattern: Pattern::P2ConsumerStub
+            }
+        );
+        assert_eq!(finding.severity(), Severity::Low);
+        assert_eq!(finding.subject(), &Subject::Run);
+
+        let detail = finding.detail();
+        assert!(
+            detail.contains(&format!("left {total} item(s) unexamined")),
+            "the count is the full one; got {detail:?}"
+        );
+        assert!(
+            detail.contains("(first: git diff failed: error of #10)"),
+            "the quoted error is the first SORTED item's; got {detail:?}"
+        );
+        let named: Vec<String> = (0..NAMED_AT_MOST)
+            .map(|i| format!("#{} crates/x/f{i}.rs", 10 + i))
+            .collect();
+        assert!(
+            detail.contains(&format!("{}, and 1 more;", named.join(", "))),
+            "the first {NAMED_AT_MOST} sorted items, then the tail; got {detail:?}"
+        );
+        let last = total - 1;
+        assert!(
+            !detail.contains(&format!("#{} ", 10 + last)),
+            "the item past the cap is counted, not named; got {detail:?}"
+        );
     }
 }

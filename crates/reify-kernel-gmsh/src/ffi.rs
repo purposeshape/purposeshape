@@ -228,6 +228,17 @@ unsafe extern "C" {
         ierr: *mut c_int,
     );
 
+    /// `void gmshModelGetAdjacencies(const int dim, const int tag, int** upward, size_t* upward_n, int** downward, size_t* downward_n, int* ierr)`
+    pub fn gmshModelGetAdjacencies(
+        dim: c_int,
+        tag: c_int,
+        upward: *mut *mut c_int,
+        upward_n: *mut usize,
+        downward: *mut *mut c_int,
+        downward_n: *mut usize,
+        ierr: *mut c_int,
+    );
+
     /// `int gmshModelGeoAddPoint(double x, double y, double z, double meshSize, int tag, int* ierr)`
     pub fn gmshModelGeoAddPoint(
         x: f64,
@@ -528,7 +539,7 @@ pub fn option_set_number(name: &str, value: f64) -> Result<(), GeometryError> {
 /// while `Mesh.MeshSizeMin == Mesh.MeshSizeMax`.
 ///
 /// For OBSERVATION only. The restore discipline in
-/// [`crate::mesh_size_scope`] targets gmsh's DEFAULTS, never the values found
+/// [`crate::option_scope`] targets gmsh's DEFAULTS, never the values found
 /// on entry, so nothing in `src/` needs to read an option back — see that
 /// module for why "as found" is the wrong target even when it is observable.
 ///
@@ -571,11 +582,21 @@ pub fn model_add(name: &str) -> Result<(), GeometryError> {
 /// Pass an empty `boundary` slice to let gmsh skip the boundary association
 /// step (the typical mesh-input case).
 pub fn add_discrete_entity(dim: i32, boundary: &[i32]) -> Result<i32, GeometryError> {
+    add_discrete_entity_tagged(dim, -1, boundary)
+}
+
+/// [`add_discrete_entity`] with an explicit `tag`; `-1` lets gmsh choose.
+/// `boundary` names the bounding entities of dimension `dim - 1` by tag.
+pub fn add_discrete_entity_tagged(
+    dim: i32,
+    tag: i32,
+    boundary: &[i32],
+) -> Result<i32, GeometryError> {
     let mut ierr: c_int = 0;
     let tag = unsafe {
         gmshModelAddDiscreteEntity(
             dim,
-            -1,
+            tag,
             if boundary.is_empty() {
                 ptr::null()
             } else {
@@ -594,13 +615,25 @@ pub fn add_discrete_entity(dim: i32, boundary: &[i32]) -> Result<i32, GeometryEr
 /// `node_tags` and `coords` are parallel: 1 tag per 3 coords (`x`, `y`, `z`).
 /// Tags must be strictly positive and unique within the model.
 pub fn add_nodes_2d(surf_tag: i32, node_tags: &[u64], coords: &[f64]) -> Result<(), GeometryError> {
+    add_nodes(2, surf_tag, node_tags, coords)
+}
+
+/// Add nodes to the entity `(dim, tag)`, as [`add_nodes_2d`] does for a
+/// surface. gmsh refuses this before every discrete entity of the model
+/// exists.
+pub fn add_nodes(
+    dim: i32,
+    tag: i32,
+    node_tags: &[u64],
+    coords: &[f64],
+) -> Result<(), GeometryError> {
     // Runtime check (not debug_assert): mismatched slices here would feed a
     // bad buffer to gmsh in release builds — opaque internal error or
     // out-of-bounds reads on the C side. This is a public FFI-boundary
     // function; pay the equality check on every call.
     if coords.len() != node_tags.len() * 3 {
         return Err(GeometryError::OperationFailed(format!(
-            "add_nodes_2d: coords.len()={} must equal node_tags.len()*3={} \
+            "add_nodes: coords.len()={} must equal node_tags.len()*3={} \
              (node_tags.len()={})",
             coords.len(),
             node_tags.len() * 3,
@@ -614,8 +647,8 @@ pub fn add_nodes_2d(surf_tag: i32, node_tags: &[u64], coords: &[f64]) -> Result<
         "gmshModelMeshAddNodes",
         ierr,
         gmshModelMeshAddNodes(
-            2,
-            surf_tag,
+            dim,
+            tag,
             node_tags_ptr,
             node_tags.len(),
             coords.as_ptr(),
@@ -640,21 +673,27 @@ pub fn add_elements_2d(
     element_tags: &[u64],
     node_tags: &[u64],
 ) -> Result<(), GeometryError> {
-    // Mirror add_nodes_2d's stride check: `node_tags.len()` must be
-    // `element_tags.len() * nodes_per_element`. Only the two element types
-    // this crate actually feeds gmsh are checked — `2` (3-node triangle) and
-    // `3` (4-node quad). For any other type the caller is on its own
-    // (gmsh's own error message will surface) and we let the call through.
-    let nodes_per_element: Option<usize> = match element_type {
-        2 => Some(3),
-        3 => Some(4),
-        _ => None,
-    };
-    if let Some(npe) = nodes_per_element
+    add_elements(surf_tag, element_type, element_tags, node_tags)
+}
+
+/// Add elements of a single type to the entity `entity_tag`, whose dimension
+/// gmsh reads from `element_type`, as [`add_elements_2d`] does for a surface.
+pub fn add_elements(
+    entity_tag: i32,
+    element_type: i32,
+    element_tags: &[u64],
+    node_tags: &[u64],
+) -> Result<(), GeometryError> {
+    // Mirror add_nodes' stride check: `node_tags.len()` must be
+    // `element_tags.len() * nodes_per_element`. Every type in
+    // `crate::element_codes`'s table is checked. For any other type the
+    // caller is on its own (gmsh's own error message will surface) and we let
+    // the call through.
+    if let Some(npe) = crate::element_codes::nodes_per_element(element_type)
         && node_tags.len() != element_tags.len() * npe
     {
         return Err(GeometryError::OperationFailed(format!(
-            "add_elements_2d: node_tags.len()={} must equal element_tags.len()*{}={} \
+            "add_elements: node_tags.len()={} must equal element_tags.len()*{}={} \
              for element_type={} (element_tags.len()={})",
             node_tags.len(),
             npe,
@@ -669,7 +708,7 @@ pub fn add_elements_2d(
         "gmshModelMeshAddElementsByType",
         ierr,
         gmshModelMeshAddElementsByType(
-            surf_tag,
+            entity_tag,
             element_type,
             element_tags_ptr,
             element_tags.len(),
@@ -680,49 +719,16 @@ pub fn add_elements_2d(
     )
 }
 
-/// Read all nodes from the current model into owned `(node_tags, coords)`
-/// vectors. Coords are flat `[x0,y0,z0, x1,y1,z1, ...]`.
+/// Read every node of the current model exactly once, as owned
+/// `(node_tags, coords)` vectors. Coords are flat `[x0,y0,z0, x1,y1,z1, ...]`.
 ///
-/// Equivalent to `gmshModelMeshGetNodes(-1, -1, includeBoundary=1,
-/// returnParametricCoord=0, ...)`. The gmsh-allocated buffers are copied
-/// into owned `Vec<u64>` / `Vec<f64>` and freed via `gmshFree` before
-/// return — callers see safe Rust ownership only.
+/// gmsh classifies each node on exactly one entity, so this is
+/// [`get_nodes_at_entity`] over every entity (`dim = tag = -1`). It must stay
+/// at `includeBoundary=0`: over all entities `includeBoundary=1` returns a
+/// node once per entity whose closure holds it (a box corner 8 times), which
+/// left orphan duplicate vertices in every mesher's output (#12559).
 pub fn get_nodes_all() -> Result<(Vec<u64>, Vec<f64>), GeometryError> {
-    let mut node_tags_ptr: *mut usize = ptr::null_mut();
-    let mut node_tags_n: usize = 0;
-    let mut coord_ptr: *mut f64 = ptr::null_mut();
-    let mut coord_n: usize = 0;
-    let mut param_ptr: *mut f64 = ptr::null_mut();
-    let mut param_n: usize = 0;
-    let mut ierr: c_int = 0;
-    unsafe {
-        gmshModelMeshGetNodes(
-            &mut node_tags_ptr,
-            &mut node_tags_n,
-            &mut coord_ptr,
-            &mut coord_n,
-            &mut param_ptr,
-            &mut param_n,
-            -1,
-            -1,
-            1,
-            0,
-            &mut ierr,
-        );
-    }
-    // SAFETY: each pointer is either null or was just populated by the
-    // gmshModelMeshGetNodes call above, owning at least `*_n` contiguous,
-    // initialised elements — take_gmsh_buf's precondition.
-    let node_tags: Vec<u64> = unsafe { take_gmsh_buf(node_tags_ptr as *mut u64, node_tags_n) };
-    let coords: Vec<f64> = unsafe { take_gmsh_buf(coord_ptr, coord_n) };
-    // paramCoord was requested with returnParametricCoord=0 above, so its
-    // contents are never read — free-only, via free_gmsh_buf, rather than
-    // paying take_gmsh_buf's copy for a buffer we immediately discard.
-    // SAFETY: param_ptr is either null or was just populated by the
-    // gmshModelMeshGetNodes call above.
-    unsafe { free_gmsh_buf(param_ptr) };
-    check_ierr("gmshModelMeshGetNodes", ierr)?;
-    Ok((node_tags, coords))
+    get_nodes_at_entity(-1, -1)
 }
 
 /// Classify surfaces from the discrete mesh: build curve / surface
@@ -839,12 +845,50 @@ pub fn get_entity_tags(dim: i32) -> Result<Vec<i32>, GeometryError> {
     Ok(tags)
 }
 
+/// The entities adjacent to `(dim, tag)`: `(upward, downward)`, the tags of
+/// the entities of dimension `dim + 1` it bounds and of dimension `dim - 1`
+/// bounding it.
+pub fn get_adjacencies(dim: i32, tag: i32) -> Result<(Vec<i32>, Vec<i32>), GeometryError> {
+    let mut upward_ptr: *mut c_int = ptr::null_mut();
+    let mut upward_n: usize = 0;
+    let mut downward_ptr: *mut c_int = ptr::null_mut();
+    let mut downward_n: usize = 0;
+    let mut ierr: c_int = 0;
+    unsafe {
+        gmshModelGetAdjacencies(
+            dim,
+            tag,
+            &mut upward_ptr,
+            &mut upward_n,
+            &mut downward_ptr,
+            &mut downward_n,
+            &mut ierr,
+        );
+    }
+    // SAFETY: each pointer is either null or was just populated by the
+    // gmshModelGetAdjacencies call above, owning at least `*_n` contiguous,
+    // initialised elements.
+    let upward: Vec<i32> = unsafe { take_gmsh_buf(upward_ptr, upward_n) };
+    let downward: Vec<i32> = unsafe { take_gmsh_buf(downward_ptr, downward_n) };
+    check_ierr("gmshModelGetAdjacencies", ierr)?;
+    Ok((upward, downward))
+}
+
 /// Read all elements of the given type from the current model into owned
 /// `(element_tags, node_tags)` vectors.
 ///
 /// `node_tags` is the flat connectivity array — for `element_type=2` (3-node
 /// triangle), `node_tags.len() == element_tags.len() * 3`.
 pub fn get_elements_by_type(element_type: i32) -> Result<(Vec<u64>, Vec<u64>), GeometryError> {
+    get_elements_by_type_on(element_type, -1)
+}
+
+/// [`get_elements_by_type`] restricted to the entity `tag` of the type's
+/// dimension; `-1` reads every entity.
+pub fn get_elements_by_type_on(
+    element_type: i32,
+    tag: i32,
+) -> Result<(Vec<u64>, Vec<u64>), GeometryError> {
     let mut elem_tags_ptr: *mut usize = ptr::null_mut();
     let mut elem_tags_n: usize = 0;
     let mut node_tags_ptr: *mut usize = ptr::null_mut();
@@ -857,7 +901,7 @@ pub fn get_elements_by_type(element_type: i32) -> Result<(Vec<u64>, Vec<u64>), G
             &mut elem_tags_n,
             &mut node_tags_ptr,
             &mut node_tags_n,
-            -1,
+            tag,
             0,
             1,
             &mut ierr,
@@ -953,6 +997,9 @@ pub fn mesh_set_recombine(dim: i32, tag: i32, angle: f64) -> Result<(), Geometry
 /// those inherited from lower-dimension boundary entities. For 0D entities
 /// (dim=0), this is exactly one node (the corner mesh node).
 ///
+/// A negative `dim` or `tag` selects every entity (gmsh's convention), which
+/// is how [`get_nodes_all`] reads the whole model.
+///
 /// Returns `(node_tags, coords)` where `coords` is flat `[x0,y0,z0, …]`.
 /// Ownership is transferred from gmsh-allocated buffers to `Vec`; the raw
 /// buffers are freed via `gmshFree` before return.
@@ -990,7 +1037,12 @@ pub fn get_nodes_at_entity(dim: i32, tag: i32) -> Result<(Vec<u64>, Vec<f64>), G
     // SAFETY: param_ptr is either null or was just populated by the
     // gmshModelMeshGetNodes call above.
     unsafe { free_gmsh_buf(param_ptr) };
-    check_ierr("gmshModelMeshGetNodes(entity)", ierr)?;
+    // The label carries the arguments so a failure names its entity: the
+    // whole-model read (get_nodes_all) shows as dim=-1, tag=-1.
+    check_ierr(
+        &format!("gmshModelMeshGetNodes(dim={dim}, tag={tag})"),
+        ierr,
+    )?;
     Ok((node_tags, coords))
 }
 
@@ -1043,7 +1095,7 @@ pub fn logger_stop() -> Result<(), GeometryError> {
 /// allocates both the outer array of `log_n` pointers and every string it
 /// points at, so both levels are freed here (the outer array via
 /// [`take_gmsh_buf`], each string via `gmshFree`) before `check_ierr`,
-/// mirroring the free-before-check ordering in [`get_nodes_all`] and
+/// mirroring the free-before-check ordering in [`get_nodes_at_entity`] and
 /// [`get_elements_by_type`] (this avoids leaking the buffers on the `ierr
 /// != 0` path, since `check_ierr` returns early via `?`).
 pub fn logger_get() -> Result<Vec<String>, GeometryError> {

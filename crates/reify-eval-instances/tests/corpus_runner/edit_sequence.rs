@@ -18,7 +18,8 @@ use std::fmt;
 use std::iter;
 
 use reify_core::{DefinitionName, Diagnostic, InstancePath};
-use reify_eval_instances::{BodyRuns, CoreReport, Settings, TestCandidates};
+use reify_eval_instances::{BodyRuns, CoreReport, Settings};
+use reify_eval_solve::ReferenceCandidates;
 use reify_eval_source::DefinitionList;
 
 use crate::compile_step::{compile_problems_at, compiled, entry_file, no_entry_file};
@@ -27,11 +28,12 @@ use crate::debug_mode::report_problems;
 use crate::declared_roots::{declared_roots, roots_row_problems};
 use crate::entry::Edit;
 use crate::evaluate_step::{
-    Answers, answer_problems, ask, asked_fresh, demanded, rows_at, settings, summary_of,
+    Answers, Beside, BesidePaths, answer_problems, ask, asked_fresh, demanded, orders_differ,
+    rows_at, settings, summary_of,
 };
 use crate::ready::{ReadyEntry, ready_entries};
 use crate::seeded::seeded;
-use crate::solving::{entry_candidates, load, solving_host_and_kinds};
+use crate::solving::{entry_candidates, host_and_kinds, load};
 use crate::written_units::WrittenModule;
 
 /// What an entry's edits were asked, and how each step answered.
@@ -111,7 +113,8 @@ pub fn edit_sequence(entry: &LoadedEntry) -> Result<EditSequence, Problem> {
     let rows: Vec<_> = steps(entry)
         .flat_map(|after_edit| rows_at(entry, after_edit).0)
         .collect();
-    let row_paths = demanded(&rows);
+    let demanded_paths = demanded(&rows);
+    let row_paths: Vec<&InstancePath> = demanded_paths.iter().collect();
     let programs = iter::once(&file.text)
         .chain(&texts)
         .zip(steps(entry))
@@ -254,13 +257,13 @@ fn session(
     programs: &[Program],
     paths: &[InstancePath],
     settings: &Settings,
-    candidates: Option<&TestCandidates>,
+    candidates: Option<&ReferenceCandidates>,
     order: Order,
 ) -> (Vec<SessionEdit>, Vec<CoreReport>) {
     let (first, edited) = programs
         .split_first()
         .expect("a sequence starts from the source as written");
-    let (mut host, kinds) = solving_host_and_kinds();
+    let (mut host, kinds) = host_and_kinds();
     let mut loaded = load(
         &mut host,
         &first.definitions,
@@ -291,16 +294,18 @@ fn fresh(
     program: &Program,
     paths: &[InstancePath],
     settings: &Settings,
-    candidates: Option<&TestCandidates>,
+    candidates: Option<&ReferenceCandidates>,
     order: Order,
 ) -> (Answers, Vec<CoreReport>) {
-    asked_fresh(
+    let (answers, _, reports) = asked_fresh(
         &program.definitions,
         &program.roots,
         settings,
         candidates,
         order.arranged(paths).into_iter(),
-    )
+        &BesidePaths::default(),
+    );
+    (answers, reports)
 }
 
 /// Every way `entry`'s answers after each edit miss what its rows after
@@ -335,9 +340,14 @@ fn step_problems(entry: &LoadedEntry, paths: &[&InstancePath], step: &EditedStep
         after_edit,
     ));
     let [rows_order, reverse] = &step.session;
+    let differing = paths.iter().filter_map(|path| {
+        let (first, again) = (&rows_order[*path], &reverse[*path]);
+        (first != again).then(|| orders_differ(path, first, again))
+    });
     problems.extend(
-        answer_problems(paths, &rows, [rows_order, reverse])
+        answer_problems(paths, &rows, rows_order, &Beside::default())
             .into_iter()
+            .chain(differing)
             .map(|what| Problem::new(&entry.id, what)),
     );
     problems

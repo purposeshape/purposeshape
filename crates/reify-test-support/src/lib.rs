@@ -8,6 +8,9 @@ pub mod adoption_ratchet;
 pub mod bare_scalar;
 pub mod bin_run;
 pub mod builders;
+// The check-faithful rung needs the real SimpleConstraintChecker.
+#[cfg(feature = "check-faithful")]
+pub mod check_faithful;
 mod compile;
 mod compiled_problem;
 pub mod ctor_conformance;
@@ -21,6 +24,8 @@ pub mod examples_corpus;
 pub mod field_honesty;
 pub mod finite_difference;
 pub mod fixtures;
+// The quiet aliases kept for the files held by #10510 (see the module doc).
+mod held_core_compat;
 pub mod ignore_hygiene;
 pub mod kernel_assertions;
 pub mod kernel_capabilities;
@@ -34,6 +39,7 @@ pub mod panic_capture;
 pub mod prd_gate_probe_set;
 pub mod ptodo_cite_marker;
 pub mod result_parity;
+pub mod rung_ratchet;
 pub mod rust_fixture_scan;
 pub mod sampled_field_fixtures;
 pub mod selector_fixtures;
@@ -64,6 +70,7 @@ pub mod workspace_sweep;
 // E0659 ambiguity at every such use site. Their readers spell the module path.
 // - `adoption_ratchet`
 // - `bin_run`
+// - `check_faithful`
 // - `ctor_conformance_debt`
 // - `design_files`
 // - `examples_corpus`
@@ -71,6 +78,7 @@ pub mod workspace_sweep;
 // - `kernel_doubles`
 // - `mesh_fixtures`, all but `mesh_aabb`, which is re-exported by name below
 // - `result_parity`
+// - `rung_ratchet`
 // - `rust_fixture_scan`
 // - `selector_fixtures`
 // - `stdlib_defaults`
@@ -88,6 +96,7 @@ pub use diagnostics::*;
 #[cfg(feature = "eval-helpers")]
 pub use eval_helpers::*;
 pub use fixtures::*;
+pub use held_core_compat::*;
 pub use lsp_fixtures::*;
 pub use mesh_fixtures::mesh_aabb;
 pub use mocks::*;

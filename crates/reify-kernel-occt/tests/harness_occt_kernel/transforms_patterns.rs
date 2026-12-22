@@ -2,7 +2,7 @@
 //! circular and arbitrary patterns, mirror, uniform and non-uniform scale, rotate-around and
 //! `AffineApply`.
 
-use crate::support::assert_operation_fails_with;
+use crate::support::{assert_operation_fails_with, parse_bbox_field};
 use reify_ir::{BRepKind, GeometryError, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
 
@@ -14,22 +14,6 @@ use reify_kernel_occt::OcctKernel;
 // result is bounded by the tessellation deflection passed to
 // `OcctKernel::tessellate`, not `Precision::Confusion()`.
 use reify_test_support::mesh_aabb;
-
-/// Parse a single named field out of the `{"xmin":_,"ymin":_,"zmin":_,"xmax":_,
-/// "ymax":_,"zmax":_}` JSON string returned by `GeometryQuery::BoundingBox`.
-fn parse_bbox_field(s: &str, field: &str) -> f64 {
-    let needle = format!("\"{field}\":");
-    let start = s
-        .find(needle.as_str())
-        .unwrap_or_else(|| panic!("field {field} not found in bbox JSON: {s:?}"))
-        + needle.len();
-    let rest = &s[start..];
-    let end = rest.find([',', '}']).unwrap_or(rest.len());
-    rest[..end]
-        .trim()
-        .parse::<f64>()
-        .unwrap_or_else(|e| panic!("failed to parse {field} in bbox JSON: {s:?}: {e}"))
-}
 
 // --- Pattern tests ---
 
@@ -517,10 +501,7 @@ fn mirror_non_finite_normal_rejected() {
         plane_origin: [0.0, 0.0, 0.0],
         plane_normal: [f64::NAN, 0.0, 1.0],
     });
-    assert_operation_fails_with(
-        result,
-        "mirror plane normal must be a finite non-zero vector",
-    );
+    assert_operation_fails_with(result, "mirror plane normal must be finite");
 }
 
 // --- Scale tests (task-311 step-5) ---

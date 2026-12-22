@@ -4,7 +4,9 @@ use reify_constraints::CpSatSolver;
 use reify_test_support::builders::*;
 use reify_test_support::values::*;
 use reify_core::{DiagnosticCode, Type};
-use reify_ir::{AutoParam, ConstraintSolver, ResolutionProblem, SolveResult, Value, ValueMap};
+use reify_ir::{
+    AutoParam, ConstraintSolver, NoProgressReason, ResolutionProblem, SolveResult, Value, ValueMap,
+};
 
 // ---------------------------------------------------------------------------
 // step-1: boolean SAT with 3 Bool auto params
@@ -585,8 +587,10 @@ fn int_domain_large_finite_bounds_returns_error() {
     );
     let result = solver.solve(&problem);
     match result {
-        SolveResult::NoProgress { reason } => {
-            assert!(reason.contains("too large"), "{reason}");
+        SolveResult::NoProgress {
+            reason: NoProgressReason::NotEnumerable(msg),
+        } => {
+            assert!(msg.contains("too large"), "{msg}");
         }
         other => panic!("expected NoProgress for huge bounds, got {:?}", other),
     }
@@ -600,8 +604,10 @@ fn int_domain_exceeds_i64_range_returns_error() {
     let problem = make_int_problem_with_bounds(Value::Real(-1e19), Value::Real(1e19));
     let result = solver.solve(&problem);
     match result {
-        SolveResult::NoProgress { reason } => {
-            assert!(reason.contains("exceed i64 range"), "{reason}");
+        SolveResult::NoProgress {
+            reason: NoProgressReason::NotEnumerable(msg),
+        } => {
+            assert!(msg.contains("exceed i64 range"), "{msg}");
         }
         other => panic!(
             "expected NoProgress for out-of-range bounds, got {:?}",
@@ -798,9 +804,11 @@ fn a_contradictory_int_bracket_is_refuted_before_any_search() {
 fn a_one_sided_int_auto_stays_non_enumerable() {
     let problem = engine_int_problem(vec![ge(n_ref(), literal(Value::Int(2)))]);
     match CpSatSolver.solve(&problem) {
-        SolveResult::NoProgress { reason } => assert!(
-            reason.contains("integer auto param Part.n has no bounds; cannot enumerate domain"),
-            "{reason}"
+        SolveResult::NoProgress {
+            reason: NoProgressReason::NotEnumerable(msg),
+        } => assert!(
+            msg.contains("integer auto param Part.n has no bounds; cannot enumerate domain"),
+            "{msg}"
         ),
         other => panic!("expected NoProgress, got {other:?}"),
     }

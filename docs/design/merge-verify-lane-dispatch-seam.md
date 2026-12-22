@@ -339,7 +339,7 @@ scripts/warm-lane-lock-guard.sh check [--mount DIR] [--lane NAME] [--lock-path P
 
 | Option | Env | Default |
 |---|---|---|
-| `--mount DIR` | `REIFY_WARM_LANE_MOUNT` | — (required unless `--lock-path`) |
+| `--mount DIR` | `REIFY_WARM_LANE_WORKTREES` | `$REIFY_WARM_LANE_MOUNT/worktrees`; required unless `--lock-path` |
 | `--lane NAME` | `REIFY_WARM_LANE_LOCK_GUARD_LANE` | `_merge-verify` |
 | `--lock-path PATH` | `REIFY_WARM_LANE_LOCK_GUARD_LOCK_PATH` | derived |
 | *(test seam)* | `REIFY_WARM_LANE_LOCK_GUARD_FLOCK` | `flock` |
@@ -363,9 +363,13 @@ which is throttle, not requeue.
 **Lock derivation** is `<mount>/<lane>.lock`, a **sibling** of the lane dir,
 byte-matching DF's `lane_lock_path()`. `--mount` is the *worktrees dir* — the
 value DF already passes to every warm-lane script (`str(self.worktree_base)`;
-see `scripts/warm-lane-gc.sh:120-136`). Getting this wrong yields a guard that
+see `scripts/warm-lane-gc.sh`'s header, "Design notes": "--mount is the
+dark-factory consumer interface"). Getting this wrong yields a guard that
 reports IDLE forever, so it is pinned by exact string equality plus a decoy test
-(`tests/infra/test_warm_lane_lock_guard.sh`, block E).
+(`tests/infra/test_warm_lane_lock_guard.sh`, block E). The derivation goes
+through `scripts/lib_lane_lock.sh`'s `lane_lock_path`, and the guard warns on
+stderr when `--mount` looks like the XFS mount (a `worktrees/` child, no `*.lock`
+lane locks; D5, task 8635 — block F).
 
 **Invariants.** This is their single normative statement — the script header
 carries a one-line-each summary and points here for the reasoning, so this is

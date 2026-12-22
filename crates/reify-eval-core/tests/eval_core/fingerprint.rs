@@ -1,0 +1,1313 @@
+//! The fingerprint of a core's state (`Core::state_fingerprint`), driven
+//! through the host's calls on toy cores built as the snapshot-function
+//! walk builds them: every toy kind, the toy kernel making boxes without
+//! waiting, an empty store. Some tests add a kind of their own, hold the
+//! kernel's sections at a gate, or build the core on a store another core
+//! filed. It answers only in the debug mode, and is equal for two
+//! histories that reach one state, whatever the serials and handles each
+//! history made on the way.
+
+use reify_eval_core::{
+    Answer, Budget, Builder, Core, Cx, Declaration, Event, Fingerprint, Hash128, Input, InputKey,
+    Kind, KindId, Outcome, OutsideFailure, Path, Previous, Produced, Ref, Request, Snapshot, Store,
+    Substitution, Turn,
+};
+
+use crate::sequences::seen::Seen;
+use crate::toy::{self, Contented, GateKeeper, ToyKernel, Watch};
+use crate::warm;
+
+/// `top { x = cell[a], y = cell[x, b] }`, a = `a`, b = 10.
+fn two_cells(a: i64) -> Vec<(InputKey, Input)> {
+    let members = toy::members([
+        ("x", toy::cell(&["a"])),
+        ("y", toy::cell_over([toy::sibling(&["x"]), toy::input("b")])),
+    ]);
+    let mut inputs = vec![toy::named("a", a), toy::named("b", 10_i64)];
+    inputs.extend(toy::root_scope("top", members));
+    inputs
+}
+
+/// `top { s = shape[side], m = measure[s] }`, side = 1.
+fn a_measure_over_a_shape() -> Vec<(InputKey, Input)> {
+    let members = toy::members([
+        ("s", toy::shape("side")),
+        ("m", toy::measure(toy::sibling(&["s"]))),
+    ]);
+    let mut inputs = vec![toy::named("side", 1_i64)];
+    inputs.extend(toy::root_scope("top", members));
+    inputs
+}
+
+fn x() -> Path {
+    toy::below("top", &["x"])
+}
+
+fn y() -> Path {
+    toy::below("top", &["y"])
+}
+
+/// A host of one core and of the snapshots it holds: the first, which the
+/// host makes as it builds the core, and others beside it. The core is of
+/// every toy kind and any a test adds, in the debug mode or not, on an
+/// empty store or one it is given, its toy kernel making boxes without
+/// waiting or holding each section at a gate. Most hosts are of a debug
+/// core on an empty store and of the snapshot of two cells with a = 1.
+struct Host {
+    core: Core,
+    _watch: Watch,
+    /// Until the host forgets it.
+    first: Option<Snapshot>,
+    /// The snapshots the host holds besides the first.
+    held: Vec<Snapshot>,
+}
+
+impl Host {
+    /// A host whose core is in the debug mode, as the walk's are.
+    fn debug() -> Self {
+        Self::built(true)
+    }
+
+    fn built(debug: bool) -> Self {
+        Self::of(debug, two_cells(1))
+    }
+
+    /// A host of a debug core and the snapshot of a measure over a shape.
+    fn of_a_shape() -> Self {
+        Self::of(true, a_measure_over_a_shape())
+    }
+
+    fn of(debug: bool, inputs: Vec<(InputKey, Input)>) -> Self {
+        let builder = toy::with_every_kind();
+        let builder = if debug { builder.debug_mode() } else { builder };
+        Self::on(builder, inputs)
+    }
+
+    /// A host of a debug core with every toy kind and `kind`, and the
+    /// snapshot of `inputs`.
+    fn with_kind<K: Kind>(inputs: Vec<(InputKey, Input)>) -> Self {
+        Self::on(debug_builder_with::<K>(), inputs)
+    }
+
+    fn on(builder: Builder, inputs: Vec<(InputKey, Input)>) -> Self {
+        let watch = Watch::default();
+        let core = toy::ungated(builder.on_store(Store::default()), &watch);
+        Self::holding(core, watch, inputs)
+    }
+
+    /// As `with_kind`, its toy kernel holding each section that passes
+    /// the gate until the keeper lets it through.
+    fn gated_with_kind<K: Kind>(inputs: Vec<(InputKey, Input)>) -> (Self, GateKeeper) {
+        let builder = debug_builder_with::<K>();
+        let watch = Watch::default();
+        let (core, keeper) = toy::gated(builder.on_store(Store::default()), &watch);
+        (Self::holding(core, watch, inputs), keeper)
+    }
+
+    /// A host of `core` holding the snapshot of `inputs` it makes.
+    fn holding(mut core: Core, watch: Watch, inputs: Vec<(InputKey, Input)>) -> Self {
+        let first = core.snapshot(inputs);
+        Self {
+            core,
+            _watch: watch,
+            first: Some(first),
+            held: Vec::new(),
+        }
+    }
+
+    /// A request for `paths` on the first snapshot, which may spend
+    /// `budget`.
+    fn open(&mut self, paths: &[&Path], budget: Budget) -> Request {
+        let demand = toy::demand(paths.iter().copied());
+        let first = self.first.as_ref().expect("the host holds the first snapshot");
+        self.core.evaluate(first, demand, budget)
+    }
+
+    /// A request for `paths` on the first snapshot edited by a := `a`,
+    /// which the host holds beside it, with no budget; what it told taken.
+    fn open_on_an_edit(&mut self, a: i64, paths: &[&Path]) -> Request {
+        let first = self.first.as_ref().expect("the host holds the first snapshot");
+        let (key, value) = toy::named("a", a);
+        let edited = first.edit([(key, Some(value))]);
+        let request = self.core.evaluate(&edited, toy::demand(paths.iter().copied()), Budget::unlimited());
+        self.core.take_events();
+        self.held.push(edited);
+        request
+    }
+
+    /// Runs the core to rest and takes what it told.
+    fn run(&mut self) {
+        self.core.run();
+        self.core.take_events();
+    }
+
+    /// A request for `paths` on the first snapshot, with no budget, run to
+    /// rest.
+    fn answered(&mut self, paths: &[&Path]) -> Request {
+        let request = self.open(paths, Budget::unlimited());
+        self.run();
+        request
+    }
+
+    /// A request for [`at`] on `on`, with no budget, run to rest and
+    /// ended, and the core run again.
+    fn answered_and_ended(&mut self, on: &Snapshot, at: &Path) {
+        let request = self
+            .core
+            .evaluate(on, toy::demand([at]), Budget::unlimited());
+        self.run();
+        self.core.end(request);
+        self.run();
+    }
+
+    /// A request for [`at`] on a snapshot of `inputs` the host makes, with
+    /// no budget, run to rest; then the snapshot let go before the request
+    /// is ended, so that the run after the end prunes its index.
+    fn answered_on_a_snapshot_let_go(&mut self, inputs: Vec<(InputKey, Input)>, at: &Path) {
+        let on = self.core.snapshot(inputs);
+        let request = self
+            .core
+            .evaluate(&on, toy::demand([at]), Budget::unlimited());
+        self.run();
+        drop(on);
+        self.core.end(request);
+        self.run();
+    }
+}
+
+/// A builder of every toy kind and `K`.
+fn with_every_kind_and<K: Kind>() -> Builder {
+    let builder = toy::with_every_kind().kind::<K>();
+    builder.expect("the kind's id is its own")
+}
+
+/// A builder of every toy kind and `K`, in the debug mode.
+fn debug_builder_with<K: Kind>() -> Builder {
+    with_every_kind_and::<K>().debug_mode()
+}
+
+#[test]
+fn a_core_not_in_the_debug_mode_gives_no_fingerprint() {
+    let mut host = Host::built(false);
+    assert_eq!(host.core.state_fingerprint(), None);
+    let _x = host.answered(&[&x()]);
+    assert_eq!(host.core.state_fingerprint(), None);
+}
+
+#[test]
+fn two_cores_fed_the_same_calls_have_one_fingerprint() {
+    let fingerprint = || {
+        let mut host = Host::debug();
+        let _x = host.answered(&[&x()]);
+        host.core.state_fingerprint()
+    };
+    let first = fingerprint();
+    assert!(first.is_some());
+    assert_eq!(first, fingerprint());
+}
+
+/// The second history's request is the core's second, and its index
+/// entries were filed after the first request's were dropped: the ranks of
+/// both agree.
+#[test]
+fn a_request_ended_before_any_turn_leaves_the_fingerprint_a_session_without_it_has() {
+    let mut once = Host::debug();
+    let _x = once.answered(&[&x()]);
+    let mut twice = Host::debug();
+    let first = twice.open(&[&x()], Budget::unlimited());
+    twice.core.end(first);
+    twice.core.take_events();
+    let _x = twice.answered(&[&x()]);
+    let fingerprint = once.core.state_fingerprint();
+    assert!(fingerprint.is_some());
+    assert_eq!(fingerprint, twice.core.state_fingerprint());
+}
+
+#[test]
+fn what_is_left_of_a_budget_is_in_the_fingerprint() {
+    let left = |budget| {
+        let mut host = Host::debug();
+        let request = host.open(&[&x(), &y()], Budget::paths(budget));
+        host.core.run();
+        let events = host.core.take_events();
+        let ended = events.iter().any(|event| {
+            matches!(event, Event::Ended { request: ended, .. } if *ended == request.id())
+        });
+        assert!(!ended, "a budget of {budget} paths: {events:?}");
+        (request, host.core.state_fingerprint())
+    };
+    let ((_ten, ten), (_eleven, eleven)) = (left(10), left(11));
+    assert!(ten.is_some());
+    assert_ne!(ten, eleven);
+}
+
+#[test]
+fn what_the_store_and_index_hold_is_in_the_fingerprint() {
+    let answered = |path: &Path| {
+        let mut host = Host::debug();
+        let _request = host.answered(&[path]);
+        host.core.state_fingerprint()
+    };
+    let (of_x, of_y) = (answered(&x()), answered(&y()));
+    assert!(of_x.is_some());
+    assert_ne!(of_x, of_y);
+}
+
+/// The index of a snapshot the host no longer holds, with no live request
+/// on it, is dropped by the next call that prunes.
+#[test]
+fn a_snapshot_the_host_holds_is_in_the_fingerprint() {
+    let ended = || {
+        let mut host = Host::debug();
+        let request = host.answered(&[&x()]);
+        host.core.end(request);
+        host
+    };
+    let mut held = ended();
+    held.run();
+    let mut dropped = ended();
+    dropped.first = None;
+    dropped.run();
+    let fingerprint = held.core.state_fingerprint();
+    assert!(fingerprint.is_some());
+    assert_ne!(fingerprint, dropped.core.state_fingerprint());
+}
+
+/// On two cells, a request for [y] run to rest, then one for [y] on the
+/// edit of a, which starts the confirmation of what the edit inherited:
+/// only a turn takes it on.
+fn confirming() -> Host {
+    let mut host = Host::debug();
+    let _first = host.answered(&[&y()]);
+    let _edited = host.open_on_an_edit(2, &[&y()]);
+    host
+}
+
+/// On a measure over a shape, a request for [s] and a turn, which leaves
+/// the shape's section running.
+fn a_section_running() -> Host {
+    let mut host = Host::of_a_shape();
+    let _s = host.open(&[&toy::below("top", &["s"])], Budget::unlimited());
+    let turned = host.core.turn();
+    host.core.take_events();
+    assert!(matches!(turned, Turn::SectionsRunning(_)), "{turned:?}");
+    host
+}
+
+/// On two cells, a request for [x] given no turn.
+fn opened() -> Host {
+    let mut host = Host::debug();
+    let _x = host.open(&[&x()], Budget::unlimited());
+    host.core.take_events();
+    host
+}
+
+/// The fingerprint of `host`'s core, which must have one.
+fn described(host: &Host) -> Fingerprint {
+    let fingerprint = host.core.state_fingerprint();
+    fingerprint.expect("the state is described")
+}
+
+/// What `host`'s core gives of `paths` and its store, as the soundness
+/// test compares it (`merging.rs`'s `Given`): the last final answer at
+/// each path, and the store's size. A test that drives two histories to
+/// states differing in one part alone checks that they give the same, so
+/// that a change to its setup that parts them elsewhere too reds here,
+/// rather than leaving the fingerprint assertion green whatever that part.
+fn given(host: &Host, paths: &[&Path]) -> (Vec<Option<Seen>>, u64) {
+    let last = paths.iter().map(|path| {
+        let last = host.core.last_final(path);
+        last.map(|last| Seen::of_answer(Answer::Final(last)))
+    });
+    (last.collect(), host.core.store_size())
+}
+
+#[test]
+fn a_confirmation_under_way_has_a_fingerprint_other_than_once_it_is_run() {
+    let mut host = confirming();
+    let under_way = described(&host);
+    host.run();
+    assert_ne!(under_way, described(&host));
+}
+
+#[test]
+fn a_section_in_flight_has_a_fingerprint_other_than_once_it_is_run() {
+    let mut host = a_section_running();
+    let running = described(&host);
+    host.run();
+    assert_ne!(running, described(&host));
+}
+
+#[test]
+fn a_request_opened_and_not_turned_has_a_fingerprint() {
+    let mut host = opened();
+    let opened = described(&host);
+    host.run();
+    assert_ne!(opened, described(&host));
+}
+
+/// Section serials, request serials and box handles are each core's own.
+#[test]
+fn two_cores_fed_the_same_calls_have_one_fingerprint_while_work_is_in_progress() {
+    for reach in [confirming, a_section_running, opened] {
+        assert_eq!(described(&reach()), described(&reach()));
+    }
+}
+
+#[test]
+fn a_request_s_store_memory_budget_is_in_the_fingerprint() {
+    let bounded = |bytes| {
+        let mut host = Host::debug();
+        let _x = host.open(&[&x()], Budget::unlimited().with_store_memory(bytes));
+        host.run();
+        described(&host)
+    };
+    assert_ne!(bounded(100), bounded(101));
+}
+
+const SPENT: OutsideFailure = OutsideFailure::OutOfMemory { resource: "toy" };
+
+/// Fails in its own work, outside the inputs.
+struct Spent;
+
+impl Kind for Spent {
+    type Out = i64;
+    const ID: KindId = KindId("fingerprint.spent");
+    const VERSION: u32 = 1;
+
+    async fn run(_: &Cx) -> Produced<i64> {
+        Produced::Outside(SPENT)
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// `top { bad = spent }`.
+fn a_node_failing_outside_the_inputs() -> Vec<(InputKey, Input)> {
+    let members = toy::members([("bad", Declaration::new(Spent::ID))]);
+    toy::root_scope("top", members).into()
+}
+
+/// A request for [bad] told it pending, which it is owed the final answer
+/// of.
+fn owed(host: &mut Host) -> Request {
+    let bad = toy::below("top", &["bad"]);
+    let request = host.open(&[&bad], Budget::unlimited());
+    host.core.run();
+    let events = host.core.take_events();
+    assert_eq!(
+        toy::pending(toy::the_answer(&events, &request, &bad)),
+        SPENT
+    );
+    request
+}
+
+/// The second history's second request ran `bad` again, was told it
+/// pending too and was ended: the first is owed the final answer in both,
+/// by the same rank.
+#[test]
+fn two_histories_that_owe_a_request_the_final_answer_at_a_pending_path_have_one_fingerprint() {
+    let mut once = Host::with_kind::<Spent>(a_node_failing_outside_the_inputs());
+    let _owed = owed(&mut once);
+    let mut twice = Host::with_kind::<Spent>(a_node_failing_outside_the_inputs());
+    let _owed = owed(&mut twice);
+    let second = owed(&mut twice);
+    twice.core.end(second);
+    twice.run();
+    assert_eq!(described(&once), described(&twice));
+}
+
+/// Reads the i64 at "n", shows `SHOWN` as its partial result, then answers
+/// n from a section on the toy kernel. Its kinds share one id, so two of
+/// them differ only in what they show.
+struct Showing<const SHOWN: i64>;
+
+impl<const SHOWN: i64> Kind for Showing<SHOWN> {
+    type Out = i64;
+    const ID: KindId = KindId("fingerprint.showing");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let n = match toy::read_int(cx, "n").await {
+            Ok(Some(n)) => n,
+            other => return toy::produced_int(other),
+        };
+        cx.emit(SHOWN);
+        let n = cx.exclusive(move |_: &mut ToyKernel, _| n).await;
+        Produced::Deterministic(Outcome::of(n))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// `top { p = showing[n] }`, n = 3.
+fn a_node_showing_a_partial() -> Vec<(InputKey, Input)> {
+    let p = Declaration::new(Showing::<0>::ID).bind("n", toy::input("n"));
+    let mut inputs = vec![toy::named("n", 3_i64)];
+    inputs.extend(toy::root_scope("top", toy::members([("p", p)])));
+    inputs
+}
+
+/// A request for [p] and a turn, which shows `SHOWN` at p and leaves its
+/// section running; after a request for [p] opened and ended where
+/// `ended_first`.
+fn showing<const SHOWN: i64>(ended_first: bool) -> Host {
+    let mut host = Host::with_kind::<Showing<SHOWN>>(a_node_showing_a_partial());
+    let p = toy::below("top", &["p"]);
+    if ended_first {
+        let first = host.open(&[&p], Budget::unlimited());
+        host.core.end(first);
+        host.core.take_events();
+    }
+    let request = host.open(&[&p], Budget::unlimited());
+    let turned = host.core.turn();
+    assert!(matches!(turned, Turn::SectionsRunning(_)), "{turned:?}");
+    let shown = toy::intermediates(&host.core.take_events(), request.id());
+    let shown: Vec<_> = shown
+        .into_iter()
+        .map(|(path, shown)| (path, shown.downcast::<i64>()))
+        .collect();
+    assert_eq!(shown, [(p, Outcome::of(SHOWN))]);
+    host
+}
+
+#[test]
+fn an_intermediate_answer_shown_is_in_the_fingerprint() {
+    assert_ne!(
+        described(&showing::<1>(false)),
+        described(&showing::<2>(false))
+    );
+}
+
+thread_local! {
+    /// How many times `ShowingBroken::content` panicked on this thread.
+    static SHOWN_CONTENT_PANICS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// What `ShowingBroken` shows as its partial result.
+const BROKEN_SHOWN: i64 = 7;
+
+/// `Showing`'s body, showing `BROKEN_SHOWN`, under an id of its own; its
+/// `content` panics on the value it shows and on no other, breaking O17 on
+/// purpose.
+struct ShowingBroken;
+
+impl Kind for ShowingBroken {
+    type Out = i64;
+    const ID: KindId = KindId("fingerprint.showing_broken");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        <Showing<BROKEN_SHOWN> as Kind>::run(cx).await
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        if *out == BROKEN_SHOWN {
+            SHOWN_CONTENT_PANICS.with(|panics| panics.set(panics.get() + 1));
+            panic!("toy content broke on the shown value");
+        }
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// A state showing a partial the fingerprint cannot hash, because its
+/// kind's `content` panics on it, is one the fingerprint does not
+/// describe: `state_fingerprint` answers none, and the panic does not leave
+/// the core (contract 9; a value not stored, which Leo's ruling of
+/// 2026-12-20, esc-12076-3, leaves as built).
+#[test]
+fn a_state_showing_a_partial_whose_content_panics_has_no_fingerprint() {
+    SHOWN_CONTENT_PANICS.with(|panics| panics.set(0));
+    let p = Declaration::new(ShowingBroken::ID).bind("n", toy::input("n"));
+    let mut inputs = vec![toy::named("n", 3_i64)];
+    inputs.extend(toy::root_scope("top", toy::members([("p", p)])));
+    let mut host = Host::with_kind::<ShowingBroken>(inputs);
+    let p = toy::below("top", &["p"]);
+    let request = host.open(&[&p], Budget::unlimited());
+    let turned = host.core.turn();
+    assert!(matches!(turned, Turn::SectionsRunning(_)), "{turned:?}");
+    let shown = toy::intermediates(&host.core.take_events(), request.id());
+    let shown: Vec<_> = shown
+        .into_iter()
+        .map(|(path, shown)| (path, shown.downcast::<i64>()))
+        .collect();
+    assert_eq!(shown, [(p, Outcome::of(BROKEN_SHOWN))]);
+
+    assert_eq!(host.core.state_fingerprint(), None);
+    assert!(
+        SHOWN_CONTENT_PANICS.with(|panics| panics.get()) >= 1,
+        "describing the state met the shown value's content"
+    );
+}
+
+#[test]
+fn two_histories_that_show_the_same_partial_have_one_fingerprint() {
+    assert_eq!(
+        described(&showing::<1>(false)),
+        described(&showing::<1>(true))
+    );
+}
+
+/// On two cells, [x] answered, ended, and the host's value of the snapshot
+/// dropped, so that the store alone holds x's answer; then the store
+/// trimmed where `trimmed`, which frees it.
+fn answered_and_let_go(trimmed: bool) -> Host {
+    let mut host = Host::debug();
+    let request = host.answered(&[&x()]);
+    host.core.end(request);
+    host.first = None;
+    host.run();
+    if trimmed {
+        host.core.trim();
+        host.run();
+    }
+    host
+}
+
+#[test]
+fn a_last_answer_still_held_and_one_gone_have_two_fingerprints() {
+    let (held, gone) = (answered_and_let_go(false), answered_and_let_go(true));
+    assert!(held.core.last_final(&x()).is_some());
+    assert!(gone.core.last_final(&x()).is_none());
+    assert_ne!(described(&held), described(&gone));
+}
+
+/// The second history answers [x] again from its index.
+#[test]
+fn two_histories_that_give_the_same_last_answer_have_one_fingerprint() {
+    let mut once = Host::debug();
+    let _x = once.answered(&[&x()]);
+    let mut twice = Host::debug();
+    let _x = twice.answered(&[&x()]);
+    let again = twice.answered(&[&x()]);
+    twice.core.end(again);
+    twice.run();
+    assert_eq!(described(&once), described(&twice));
+}
+
+/// `top { x = cell[a], z = cell[b] }`, a = 1, b = 10, and u = `u`, which
+/// nothing reads.
+fn two_cells_apart(u: i64) -> Vec<(InputKey, Input)> {
+    let members = toy::members([("x", toy::cell(&["a"])), ("z", toy::cell(&["b"]))]);
+    let mut inputs = vec![
+        toy::named("a", 1_i64),
+        toy::named("b", 10_i64),
+        toy::named("u", u),
+    ];
+    inputs.extend(toy::root_scope("top", members));
+    inputs
+}
+
+/// On two cells apart, [x, z] answered; then [`last`] answered on a second
+/// snapshot of the same cells, which finds it in the store, that request
+/// ended and the host's value of the second snapshot dropped.
+fn reached_last(last: &str) -> Host {
+    let mut host = Host::of(true, two_cells_apart(0));
+    let (x, z) = (toy::below("top", &["x"]), toy::below("top", &["z"]));
+    let _both = host.answered(&[&x, &z]);
+    let second = host.core.snapshot(two_cells_apart(1));
+    let last = toy::below("top", &[last]);
+    let request = host
+        .core
+        .evaluate(&second, toy::demand([&last]), Budget::unlimited());
+    host.run();
+    host.core.end(request);
+    drop(second);
+    host.run();
+    host
+}
+
+/// Which result a store budget trims first is the one reached least
+/// recently, so the order of reaches is described.
+#[test]
+fn two_cores_holding_the_same_results_reached_in_another_order_have_two_fingerprints() {
+    let (x_last, z_last) = (reached_last("x"), reached_last("z"));
+    assert_eq!(x_last.core.store_size(), z_last.core.store_size());
+    assert_ne!(described(&x_last), described(&z_last));
+}
+
+/// The ruled limit, not a fault: the fingerprint names a value by its
+/// content and does not see who holds its allocation, so the contract
+/// promises nothing of a trim (2.4), and a walk that offers one does not
+/// merge. The root scope answers with its host's own `members` input.
+#[test]
+fn two_cores_of_one_fingerprint_part_at_a_trim_when_only_one_s_host_holds_the_value() {
+    let top = toy::at("top");
+    let answered = || {
+        let mut host = Host::debug();
+        let request = host.answered(&[&top]);
+        (host, request)
+    };
+    let ((mut shared, on_shared), (mut fresh, on_fresh)) = (answered(), answered());
+    let first = shared.first.as_ref().expect("the host holds the first snapshot");
+    let (a, two) = toy::named("a", 2_i64);
+    let edited = first.edit([(a, Some(two))]);
+    shared.held.push(edited);
+    let renewed = fresh.core.snapshot(two_cells(2));
+    fresh.held.push(renewed);
+    assert_eq!(described(&shared), described(&fresh));
+    for (host, request) in [(&mut shared, on_shared), (&mut fresh, on_fresh)] {
+        host.core.end(request);
+        host.first = None;
+        host.core.trim();
+    }
+    assert!(shared.core.last_final(&top).is_some());
+    assert!(fresh.core.last_final(&top).is_none());
+}
+
+#[test]
+fn a_core_holding_state_a_body_kept_gives_no_fingerprint() {
+    let members = toy::members([("w", warm::warm(toy::input("t"), 0))]);
+    let mut inputs = vec![toy::named("t", 5_i64)];
+    inputs.extend(toy::root_scope("top", members));
+    let mut host = Host::with_kind::<warm::Warm>(inputs);
+    let _w = host.answered(&[&toy::below("top", &["w"])]);
+    assert_eq!(host.core.state_fingerprint(), None);
+}
+
+/// Reads the i64 at "n" and answers it, having asked for last time's
+/// answer where `ASKS`. Its kinds share one id, so two of them differ only
+/// in whether they asked.
+struct Asking<const ASKS: bool>;
+
+impl<const ASKS: bool> Kind for Asking<ASKS> {
+    type Out = i64;
+    const ID: KindId = KindId("fingerprint.asking");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let n = match toy::read_int(cx, "n").await {
+            Ok(Some(n)) => n,
+            other => return toy::produced_int(other),
+        };
+        if ASKS {
+            let _ = cx.previous::<i64, ()>();
+        }
+        Produced::Deterministic(Outcome::of(n))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// `top { q = asking[n] }`, n = 3, [q] answered at rest.
+fn asked<const ASKS: bool>() -> Host {
+    let q = Declaration::new(Asking::<ASKS>::ID).bind("n", toy::input("n"));
+    let mut inputs = vec![toy::named("n", 3_i64)];
+    inputs.extend(toy::root_scope("top", toy::members([("q", q)])));
+    let mut host = Host::with_kind::<Asking<ASKS>>(inputs);
+    let _q = host.answered(&[&toy::below("top", &["q"])]);
+    host
+}
+
+#[test]
+fn a_result_whose_run_asked_for_last_time_has_a_fingerprint_other_than_one_whose_run_did_not() {
+    assert_ne!(described(&asked::<true>()), described(&asked::<false>()));
+}
+
+/// Reads the constant at "tag", which tells two of its declarations apart
+/// in the store's keys, then answers the value its read at "n" gave, the
+/// very value: its stored result holds the allocation of the input it
+/// read. So two nodes of it, tagged apart, read one input at two keys.
+struct Passing;
+
+impl Kind for Passing {
+    type Out = i64;
+    const ID: KindId = KindId("fingerprint.passing");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let _tag = cx.read::<i64>(&Ref::binding("tag")).await;
+        Produced::Deterministic(cx.read::<i64>(&Ref::binding("n")).await)
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// `top { p = passing[n, tag 1], q = passing[n, tag 2] }`, n = 3, each
+/// call making n's value anew.
+fn two_passing() -> Vec<(InputKey, Input)> {
+    let passing = |tag: i64| {
+        Declaration::new(Passing::ID)
+            .bind("n", toy::input("n"))
+            .bind("tag", toy::constant(tag))
+    };
+    let members = toy::members([("p", passing(1)), ("q", passing(2))]);
+    let mut inputs = vec![toy::named("n", 3_i64)];
+    inputs.extend(toy::root_scope("top", members));
+    inputs
+}
+
+/// [p] answered on the first snapshot, then [q] and [p] on its edit by
+/// u := 1, then [q] and [p] on its edit by n := 4, each request ended. The
+/// edit by u := 1 is made from the host's value of the first snapshot,
+/// whose n it shares, or, where `apart`, from a value of the same snapshot
+/// made anew, whose n is another allocation. So q passes n through as that
+/// edit holds it, and p is found in the store as it was filed on the
+/// first. The answers on the edit by n := 4, which share its n in either
+/// history, are the last answers at p and q: a last answer's value is
+/// described as the stored result that first holds it (`Pointer`), so last
+/// answers over the results that share otherwise would tell the two apart
+/// too. Either way the same results are filed, ranked and reached in the
+/// same order, and the host holds the same snapshots.
+fn passed_through(apart: bool) -> Host {
+    let mut host = Host::with_kind::<Passing>(two_passing());
+    let (p, q) = (toy::below("top", &["p"]), toy::below("top", &["q"]));
+    let first = host.answered(&[&p]);
+    host.core.end(first);
+    host.run();
+    let source = match apart {
+        true => host.core.snapshot(two_passing()),
+        false => host
+            .first
+            .clone()
+            .expect("the host holds the first snapshot"),
+    };
+    let first = host
+        .first
+        .as_ref()
+        .expect("the host holds the first snapshot");
+    let (u, one) = toy::named("u", 1_i64);
+    let (n, four) = toy::named("n", 4_i64);
+    let edits = [source.edit([(u, Some(one))]), first.edit([(n, Some(four))])];
+    for edited in &edits {
+        for path in [&q, &p] {
+            host.answered_and_ended(edited, path);
+        }
+    }
+    host.held.extend(edits);
+    host
+}
+
+/// Which stored results share a value's allocation, which the store
+/// charges once (`Charge`), and so what the store's size is. No walk
+/// reaches two states that differ in it alone: every snapshot of a walk is
+/// its first or an edit of one, which keeps the allocation of each input
+/// it does not change, and of the toy kinds only a scope (`Scope`,
+/// `ScopeDeclaringByRun`, `Guard`) answers with a value it read, its
+/// `members` input, which no edit changes. So within a walk the stored
+/// results that share an allocation are those of the scopes over one
+/// `members` input, whatever the history. Here two nodes pass one input
+/// through, and the store holds the same results, by content, in both.
+#[test]
+fn which_stored_results_share_a_value_s_allocation_is_in_the_fingerprint() {
+    let (shared, apart) = (passed_through(false), passed_through(true));
+    assert_ne!(described(&shared), described(&apart));
+    assert_eq!(shared.core.store_size() + 1, apart.core.store_size());
+}
+
+/// Reads the i64 bound at "n", a constant, which names no place, so that
+/// its run notes nothing of what changed since last time (`cx.changed`);
+/// under 2 it answers n. From 2 up it takes a section on the toy kernel,
+/// held at the gate where the kernel is gated, and only once the section's
+/// product is in asks what it was handed from last time: it answers ten
+/// times n, plus last time's answer where it was handed one.
+struct Handed;
+
+impl Kind for Handed {
+    type Out = i64;
+    const ID: KindId = KindId("fingerprint.handed");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let n = match toy::read_int(cx, "n").await {
+            Ok(Some(n)) => n,
+            other => return toy::produced_int(other),
+        };
+        if n < 2 {
+            return Produced::Deterministic(Outcome::of(n));
+        }
+        let n = cx
+            .exclusive(move |kernel: &mut ToyKernel, _| {
+                kernel.pass_gate();
+                n
+            })
+            .await;
+        let last = match cx.previous::<i64, ()>() {
+            Some(Previous {
+                outcome: Outcome::Value(last),
+                ..
+            }) => *last,
+            _ => 0,
+        };
+        Produced::Deterministic(Outcome::of(10 * n + last))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// `top { p = handed[n] }`, the constant n = `n`.
+fn handing(n: i64) -> Vec<(InputKey, Input)> {
+    let p = Declaration::new(Handed::ID).bind("n", toy::constant(n));
+    toy::root_scope("top", toy::members([("p", p)])).into()
+}
+
+/// On `handing(1)` and a second snapshot with n = 2: the scope answered
+/// on the second; then, in the order `answered_first` says, [p] answered
+/// on the first, its request ended, and a request for [p] on the second
+/// given a turn, which starts p's run there and leaves it on its section,
+/// held at the gate. That run was handed p's answer on the first where
+/// that came first, and nothing where it came after. Both histories file
+/// the same answers in the same order, reach them in the same order, end
+/// with 1 the last answer at p and with the request on the second the one
+/// live.
+fn handed_on_the_second(answered_first: bool) -> (Host, GateKeeper, Request) {
+    let (mut host, keeper) = Host::gated_with_kind::<Handed>(handing(1));
+    let second = host.core.snapshot(handing(2));
+    let p = toy::below("top", &["p"]);
+    let top = toy::at("top");
+    let scope = host
+        .core
+        .evaluate(&second, toy::demand([&top]), Budget::unlimited());
+    host.run();
+    host.core.end(scope);
+    let answer_on_the_first = |host: &mut Host| {
+        let request = host.open(&[&p], Budget::unlimited());
+        host.core.turn();
+        host.core.end(request);
+        host.core.turn();
+        host.core.take_events();
+        let last = host.core.last_final(&p).map(|last| last.downcast::<i64>());
+        assert_eq!(last, Some(Outcome::of(1)));
+    };
+    let start_on_the_second = |host: &mut Host| {
+        let request = host
+            .core
+            .evaluate(&second, toy::demand([&p]), Budget::unlimited());
+        assert_eq!(host.core.turn(), Turn::SectionsRunning(1));
+        host.core.take_events();
+        request
+    };
+    let on_the_second = if answered_first {
+        answer_on_the_first(&mut host);
+        start_on_the_second(&mut host)
+    } else {
+        let request = start_on_the_second(&mut host);
+        answer_on_the_first(&mut host);
+        request
+    };
+    keeper.entered();
+    host.held.push(second);
+    (host, keeper, on_the_second)
+}
+
+/// What a run was handed from last time decides what a body that asks for
+/// it after it started does. No walk shows it: no toy kind of a walk asks
+/// (`cx.previous`, `cx.changed`) or returns what it was given, and each
+/// session of a walk is judged against the walk's reference meaning
+/// (`merging::played`), which a kind that answers from what it was handed
+/// would fail. Here the two runs of p on the second snapshot differ in
+/// what they were handed alone, and each answers from it once its section
+/// is let through.
+#[test]
+fn what_a_run_was_handed_from_last_time_is_in_the_fingerprint() {
+    let (mut handed, handed_keeper, _handed) = handed_on_the_second(true);
+    let (mut cold, cold_keeper, _cold) = handed_on_the_second(false);
+    let p = toy::below("top", &["p"]);
+    assert_eq!(given(&handed, &[&p]), given(&cold, &[&p]));
+    assert_ne!(described(&handed), described(&cold));
+    let mut answered = Vec::new();
+    for (host, keeper) in [(&mut handed, &handed_keeper), (&mut cold, &cold_keeper)] {
+        keeper.open();
+        host.run();
+        answered.push(host.core.last_final(&p).map(|last| last.downcast::<i64>()));
+    }
+    assert_eq!(answered, [Some(Outcome::of(21)), Some(Outcome::of(20))]);
+}
+
+/// Reads its node "s", asks what it was handed from last time, and opens
+/// a view supposing "u", a node, to be 0, through which it reads the node
+/// "a" where it was handed 1 and the node "b" otherwise; it answers the
+/// very value s gave. A node the opener reads through its view that does
+/// not depend on the supposition is a member of what its trials rested
+/// on, and is not read outside its views (`Trials.outside`), where only
+/// that node's own input reads go; so what it was handed decides which
+/// node is the member.
+struct Steered;
+
+impl Kind for Steered {
+    type Out = i64;
+    const ID: KindId = KindId("fingerprint.steered");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let s = cx.read::<i64>(&Ref::binding("s")).await;
+        let handed_one = matches!(
+            cx.previous::<i64, ()>(),
+            Some(Previous {
+                outcome: Outcome::Value(last),
+                ..
+            }) if *last == 1
+        );
+        let view = cx.suppose(Substitution::of([(Ref::binding("u"), toy::supposed(0))]));
+        let member = if handed_one { "a" } else { "b" };
+        let _ = view.read::<i64>(&Ref::binding(member)).await;
+        drop(view);
+        Produced::Deterministic(s)
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// `top { s = cell[n], a = cell[x], b = cell[x], p = steered[s, u = s,
+/// a, b] }`, n = `n`, x = 5. a and b are of one declaration, so they read
+/// alike, and their answers on one snapshot have one key.
+fn steering(n: i64) -> Vec<(InputKey, Input)> {
+    let p = Declaration::new(Steered::ID)
+        .bind("s", toy::sibling(&["s"]))
+        .bind("u", toy::sibling(&["s"]))
+        .bind("a", toy::sibling(&["a"]))
+        .bind("b", toy::sibling(&["b"]));
+    let members = toy::members([
+        ("s", toy::cell(&["n"])),
+        ("a", toy::cell(&["x"])),
+        ("b", toy::cell(&["x"])),
+        ("p", p),
+    ]);
+    let mut inputs = vec![toy::named("n", n), toy::named("x", 5_i64)];
+    inputs.extend(toy::root_scope("top", members));
+    inputs
+}
+
+/// On a core that files no view-opener (`Builder::rested_on_alternatives(0)`),
+/// so that p's answers are held by the indexes alone and none is found in
+/// the store, the host holds the snapshot with n = 2 from the start. [p]
+/// is answered on n = `order[0]`, then on n = `order[1]`, each snapshot let
+/// go once its request ends, so that its index goes; then [p] on n = 2,
+/// whose request stays live. Each run of p is handed the answer before it:
+/// with `order` [1, 3], p on n = 2 is handed 3 and reads b through its
+/// view; with [3, 1], it is handed 1 and reads a. Either way its views
+/// read x outside them and reach the one stored result of a and b. Last,
+/// [s] on n = 1 and
+/// then on n = 3, each let go, reach the store's results in one order in
+/// both histories. Both file the same results, rank the entries the host
+/// holds alike, and leave the same last answers: at p, s's value on n = 2,
+/// which a stored result holds.
+fn steered_after(order: [i64; 2]) -> Host {
+    let builder = debug_builder_with::<Steered>().rested_on_alternatives(0);
+    let mut host = Host::on(builder, steering(2));
+    let (p, s) = (toy::below("top", &["p"]), toy::below("top", &["s"]));
+    for n in order {
+        host.answered_on_a_snapshot_let_go(steering(n), &p);
+    }
+    let _p = host.answered(&[&p]);
+    for n in [1, 3] {
+        host.answered_on_a_snapshot_let_go(steering(n), &s);
+    }
+    host
+}
+
+/// The members of what a view-opener's trials rested on (`Trials.members`),
+/// which the host is told among the answer's reads (`Core::reads`,
+/// `Core::readers`). Where the store files the opener's result, or a
+/// lookup finds it, they are the members of the record whose key the
+/// entry names (`Entry.stored_at`, described; `RestedOn::key_after`, by
+/// the record's hash). So the part tells two states apart only where an
+/// opener's answer names no key: no record kept
+/// (`Builder::rested_on_alternatives(0)`), a key that holds what is not a
+/// result (`Store::file_rested_on`), or an answer `limit_check::children`
+/// turns into too many children. An input member is read outside the
+/// views too (`Recording::rested_on`), so only a node or declaration
+/// member can differ alone. Here no opener is filed, so the members are
+/// what the run's trials read, and what the run was handed from last time
+/// steers which node that is: the two answers at p differ in it alone. No
+/// walk shows it: no walk's kind asks for what it was handed, and no walk
+/// sets the alternatives the store keeps.
+#[test]
+fn what_a_view_opener_s_trials_rested_on_is_in_the_fingerprint() {
+    let (through_b, through_a) = (steered_after([1, 3]), steered_after([3, 1]));
+    let p = toy::below("top", &["p"]);
+    assert_eq!(given(&through_b, &[&p]), given(&through_a, &[&p]));
+    assert_ne!(described(&through_b), described(&through_a));
+    let reads = [&through_b, &through_a].map(|host| {
+        let held = host.first.as_ref().expect("the host holds n = 2");
+        host.core.reads(held, &p)
+    });
+    assert_ne!(reads[0], reads[1]);
+}
+
+/// Reads the i64 at "n", then the i64 at "w" through a view supposing "u",
+/// a node, to be 0, which w does not read: a view-opener, filed after the record of
+/// what its trial rested on, w. Handed a value from last time, it returns
+/// that very value again (contract 5.6); otherwise it answers 10 * n + w,
+/// claimed deterministic except where w is 1. It does not hash its value,
+/// so its result's content is made of its key, with a nonce where it is
+/// not claimed deterministic (contract 5.2).
+struct Opening;
+
+impl Kind for Opening {
+    type Out = i64;
+    const ID: KindId = KindId("fingerprint.opening");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let n = match cx.read::<i64>(&Ref::binding("n")).await {
+            Outcome::Value(n) => *n,
+            other => return Produced::Deterministic(other),
+        };
+        let view = cx.suppose(Substitution::of([(Ref::binding("u"), toy::supposed(0))]));
+        let w = match view.read::<i64>(&Ref::binding("w")).await.outcome {
+            Outcome::Value(w) => *w,
+            other => return Produced::Deterministic(other),
+        };
+        drop(view);
+        if let Some(Previous {
+            outcome: Outcome::Value(last),
+            ..
+        }) = cx.previous::<i64, ()>()
+        {
+            return Produced::Deterministic(Outcome::Value(last));
+        }
+        let answer = Outcome::of(10 * n + w);
+        match w {
+            1 => Produced::NotDeterministic(answer),
+            _ => Produced::Deterministic(answer),
+        }
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// Reads the i64 at "from" and answers it plus 100, claimed deterministic.
+/// It does not hash its value, so its result's content is made of its key,
+/// which holds the content it read.
+struct Reading;
+
+impl Kind for Reading {
+    type Out = i64;
+    const ID: KindId = KindId("fingerprint.reading");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        match cx.read::<i64>(&Ref::binding("from")).await {
+            Outcome::Value(from) => Produced::Deterministic(Outcome::of(*from + 100)),
+            other => Produced::Deterministic(other),
+        }
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// `top { s = cell[n], p = opening[n, w, s], q = opening[n, w, s],
+/// r = reading[p] }`, n = `n`, w = `w`. p and q read alike, so their runs
+/// share keys.
+fn opening(n: i64, w: i64) -> Vec<(InputKey, Input)> {
+    let opening = || {
+        Declaration::new(Opening::ID)
+            .bind("n", toy::input("n"))
+            .bind("w", toy::input("w"))
+            .bind("u", toy::sibling(&["s"]))
+    };
+    let reading = Declaration::new(Reading::ID).bind("from", toy::sibling(&["p"]));
+    let members = toy::members([
+        ("s", toy::cell(&["n"])),
+        ("p", opening()),
+        ("q", opening()),
+        ("r", reading),
+    ]);
+    let mut inputs = vec![toy::named("n", n), toy::named("w", w)];
+    inputs.extend(toy::root_scope("top", members));
+    inputs
+}
+
+/// A builder of every toy kind with `Opening` and `Reading`.
+fn with_opening() -> Builder {
+    let builder = with_every_kind_and::<Opening>().kind::<Reading>();
+    builder.expect("each kind's id is its own")
+}
+
+/// What p's answer on `opening(1, 1)` leaves in a store: its result, not
+/// claimed deterministic, so of a content unique to the run that made it
+/// (a nonce), filed after the record of what its trial rested on, w = 1.
+/// Each call gives a store of its own, both holding that one result.
+fn with_a_nonce_result() -> (Store, Store) {
+    let watch = Watch::default();
+    let mut core = toy::ungated(with_opening().on_store(Store::default()), &watch);
+    let snapshot = core.snapshot(opening(1, 1));
+    let p = toy::below("top", &["p"]);
+    let request = core.evaluate(&snapshot, toy::demand([&p]), Budget::unlimited());
+    core.run();
+    core.end(request);
+    core.run();
+    (core.selected_store(|_| true), core.selected_store(|_| true))
+}
+
+/// A debug core on `store` that keeps one record of what a view-opener's
+/// trials rested on for the same earlier reads, so that a second displaces
+/// the first with its result (`Builder::rested_on_alternatives`). The host
+/// holds the snapshot n, w = (1, 1) throughout. [p] on it finds the nonce
+/// result in the store, which is then p's last answer, held by that
+/// snapshot's index. [p] on (2, 2) is handed it and returns it again: its
+/// result has that unrepeatable content. [q] on (1, 3), whose trial rests
+/// on w = 3, files a record that displaces the first record and its
+/// result, the nonce result. Where `returned_first`, p's result on (2, 2)
+/// is filed while the nonce result is still stored, so its content is
+/// counted unrepeatable (its `Mark`); otherwise after, when no stored
+/// result has that content any more, so it is not. Each of those two
+/// snapshots is let go once its request ends, so that its index goes.
+/// Only then does the host make (2, 2) and (1, 3) again, which it holds:
+/// a snapshot is named by its inputs' content (`SnapshotId`), so one made
+/// while its twin was held would share its twin's index, and with it the
+/// order the two answers were filed in. Last, [p] on the new (2, 2) and
+/// [q] on the new (1, 3) find p's result and q's, in that order in both
+/// histories: the indexes the host keeps, the last answers and the order
+/// the store's results were last reached in are the same in both. Each
+/// request is ended. The host holds the new (1, 3) beside the first, and
+/// the new (2, 2) is returned beside it.
+fn returned_again_around_a_displacement(store: Store, returned_first: bool) -> (Host, Snapshot) {
+    let watch = Watch::default();
+    let builder = with_opening().rested_on_alternatives(1).debug_mode();
+    let core = toy::ungated(builder.on_store(store), &watch);
+    let mut host = Host::holding(core, watch, opening(1, 1));
+    let (p, q) = (toy::below("top", &["p"]), toy::below("top", &["q"]));
+    let first = host.answered(&[&p]);
+    host.core.end(first);
+    host.run();
+    let (returned, displacing) = ((opening(2, 2), &p), (opening(1, 3), &q));
+    let let_go = match returned_first {
+        true => [returned, displacing],
+        false => [displacing, returned],
+    };
+    for (inputs, at) in let_go {
+        host.answered_on_a_snapshot_let_go(inputs, at);
+    }
+    let returned_on = host.core.snapshot(opening(2, 2));
+    host.answered_and_ended(&returned_on, &p);
+    let displaced_on = host.core.snapshot(opening(1, 3));
+    host.answered_and_ended(&displaced_on, &q);
+    host.held.push(displaced_on);
+    (host, returned_on)
+}
+
+/// A stored result's unrepeatable mark (`Mark`): whether its content is
+/// one no run can give again, and which such contents its key holds. It
+/// decides what the store removes once the last result of such a content
+/// leaves (contract 5.2, 5.5): a result whose key holds the content goes
+/// too. No walk shows it: every walk's kinds claim determinism, so no
+/// result of a walk has such a content. Nor can two cores that share no
+/// store differ in it alone: every such content comes from a nonce, which
+/// names the core that minted it (`Nonce`), so such a content in two
+/// cores comes from one store both were built on. Here two cores are
+/// built on copies of one store holding a nonce result, and a record
+/// displaced in the one before p's result returns the nonce value again,
+/// in the other after; displacement removes a result whoever holds its
+/// value, inside what the fingerprint promises (contract 2.4). The marks
+/// then part the cores: r on (2, 2) reads p, and its key holds the nonce
+/// content where p's result counts it; [q] on (2, 5), handed q's last
+/// answer, files a record that displaces p's result, and the store then
+/// removes r's in that core alone.
+#[test]
+fn a_stored_result_s_unrepeatable_mark_is_in_the_fingerprint() {
+    let (one, other) = with_a_nonce_result();
+    let (mut counted, counted_on) = returned_again_around_a_displacement(one, true);
+    let (mut uncounted, uncounted_on) = returned_again_around_a_displacement(other, false);
+    let [p, q, r] = ["p", "q", "r"].map(|name| toy::below("top", &[name]));
+    assert_eq!(given(&counted, &[&p, &q]), given(&uncounted, &[&p, &q]));
+    assert_ne!(described(&counted), described(&uncounted));
+    let mut sizes = Vec::new();
+    for (host, returned_on) in [(&mut counted, &counted_on), (&mut uncounted, &uncounted_on)] {
+        host.answered_and_ended(returned_on, &r);
+        let displacing = host.core.snapshot(opening(2, 5));
+        host.answered_and_ended(&displacing, &q);
+        sizes.push(host.core.store_size());
+    }
+    assert_eq!(
+        sizes[0] + 1,
+        sizes[1],
+        "r's result is removed in the first core alone"
+    );
+}
+
+/// `top { p = cell[n], q = cell[n] }`, n = `n`: two nodes of one
+/// declaration, so their answers on one snapshot have one key.
+fn twins(n: i64) -> Vec<(InputKey, Input)> {
+    let members = toy::members([("p", toy::cell(&["n"])), ("q", toy::cell(&["n"]))]);
+    let mut inputs = vec![toy::named("n", n)];
+    inputs.extend(toy::root_scope("top", members));
+    inputs
+}
+
+/// A debug core whose host has let its first snapshot go. [p] is answered
+/// on n = `order[0]`, then on n = `order[1]`, each snapshot let go once
+/// its request ends, so that its index goes, and with it the order those
+/// answers were filed in. Then [q] on n = 1 and on n = 3, each let go,
+/// finds p's results in the store and reaches them in one order in both
+/// histories. So both hold no index, store the same results, reached in
+/// the same order, and have the same last answers at q and at the scope;
+/// the last answer at p is its answer on n = `order[1]`.
+fn last_answered_on(order: [i64; 2]) -> Host {
+    let mut host = Host::of(true, twins(2));
+    host.first = None;
+    let (p, q) = (toy::below("top", &["p"]), toy::below("top", &["q"]));
+    for n in order {
+        host.answered_on_a_snapshot_let_go(twins(n), &p);
+    }
+    for n in [1, 3] {
+        host.answered_on_a_snapshot_let_go(twins(n), &q);
+    }
+    host
+}
+
+/// The last final answer at a path (`Indexes.last`), which the host is
+/// given by `Core::last_final`, a pending answer carries, and a run there
+/// is handed (`cx.previous`). Where the snapshot it was given on is still
+/// held, the order its index filed it in tells it; once that snapshot is
+/// let go and its index gone, only the last-answer table does. Here the
+/// two histories answer p on n = 1 and n = 3 in the two orders, and a
+/// node of p's declaration then reaches both results in one order, so the
+/// store's reach stamps do not tell the histories apart either.
+#[test]
+fn the_last_answer_at_a_path_is_in_the_fingerprint() {
+    let (three, one) = (last_answered_on([1, 3]), last_answered_on([3, 1]));
+    let [p, q, top] = [
+        toy::below("top", &["p"]),
+        toy::below("top", &["q"]),
+        toy::at("top"),
+    ];
+    assert_eq!(given(&three, &[&q, &top]), given(&one, &[&q, &top]));
+    assert_ne!(described(&three), described(&one));
+    let last = [&three, &one].map(|host| {
+        let last = host.core.last_final(&p);
+        last.map(|last| last.downcast::<i64>())
+    });
+    assert_eq!(last, [Some(Outcome::of(3)), Some(Outcome::of(1))]);
+}

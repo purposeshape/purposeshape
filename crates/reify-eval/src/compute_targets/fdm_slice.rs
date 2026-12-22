@@ -26,6 +26,7 @@ use reify_fdm::{
     Bead, BeadRole, Layer, SliceError, SliceSettings, Toolpath, infill_pattern_arg,
     serialize_toolpath_canonical, slice_body,
 };
+use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration};
 use reify_ir::{OpaqueState, Value};
 
 use super::stdlib_inputs::{DecodeStdlibInput, FdmProcess, InputDecodeError, positional};
@@ -158,6 +159,71 @@ fn layer_to_value(l: &Layer) -> Value {
     )
 }
 
+/// INV-PD-2's C1′ declaration for the `Toolpath` `fdm::slice` builds through
+/// [`toolpath_to_value`]. A real slice writes every list from the parsed
+/// G-code, but the slicer-absent arm's [`degraded_toolpath_value`] writes all
+/// four as empty lists field-shape-identical to a slice that laid no bead, an
+/// empty list masquerading as computed (C2′), which #12122 owns.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by fdm_slice's every_fdm_slice_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const FDM_SLICE_TOOLPATH_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "fdm::slice",
+    structure: "Toolpath",
+    populated: &[],
+    degraded: &[],
+    allowlisted: &[
+        AllowlistedField { field: "beads", owner: 12122 },
+        AllowlistedField { field: "layers", owner: 12122 },
+        AllowlistedField { field: "in_layer_adjacency", owner: 12122 },
+        AllowlistedField { field: "inter_layer_adjacency", owner: 12122 },
+    ],
+};
+
+/// INV-PD-2's C1′ declaration for each `Layer` `fdm::slice` builds through
+/// [`layer_to_value`]: every field is the parsed toolpath's layer.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by fdm_slice's every_fdm_slice_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const FDM_SLICE_LAYER_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "fdm::slice",
+    structure: "Layer",
+    populated: &[
+        "index",
+        "z",
+        "bead_indices",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for each `Bead` `fdm::slice` builds through
+/// [`bead_to_value`]: every field is the parsed bead, except `nominal_temp`,
+/// which holds the 0 °C [`NOT_OBSERVED_NOMINAL_TEMP_C`] sentinel when the
+/// parser saw no M104/M109, a measured-looking value #12122 owns.
+/// `nominal_temp_observed` is the parser's own observation flag.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by fdm_slice's every_fdm_slice_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const FDM_SLICE_BEAD_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "fdm::slice",
+    structure: "Bead",
+    populated: &[
+        "centerline",
+        "width",
+        "height",
+        "role",
+        "layer_index",
+        "layer_z",
+        "nominal_temp_observed",
+        "speed",
+    ],
+    degraded: &[],
+    allowlisted: &[
+        AllowlistedField { field: "nominal_temp", owner: 12122 },
+    ],
+};
+
 /// Map a [`BeadRole`] to its `BeadRole::<Variant>` enum [`Value`]. The variant
 /// names match the stdlib `BeadRole` enum (`fdm_slice.ri`, step-20) and the
 /// `reify_fdm::slice::serialize_toolpath_canonical` role spelling.
@@ -185,10 +251,26 @@ fn adjacency_list(pairs: &[(usize, usize)]) -> Value {
 
 // ── ComputeNode trampoline ──────────────────────────────────────────────────
 
+/// The production slicer discovery: the first of
+/// [`reify_fdm::DEFAULT_SLICER_NAMES`] found on this process's `$PATH`. PATH is
+/// read raw with `var_os`, so a non-UTF-8 PATH is searched as-is and an unset
+/// PATH stays unset.
+///
+/// [`fdm_slice_trampoline`] discovers its slicer through this function. A test
+/// that must know whether the trampoline will run a real slicer or take the
+/// degraded path calls it too, so the two cannot drift apart.
+pub fn discover_default_slicer() -> Option<PathBuf> {
+    reify_fdm::discover_slicer(
+        std::env::var_os("PATH").as_deref(),
+        reify_fdm::DEFAULT_SLICER_NAMES,
+    )
+}
+
 /// `@optimized("fdm::slice")` ComputeNode trampoline.
 ///
-/// Discovers a PrusaSlicer binary on `$PATH` (the production discovery step),
-/// then delegates to [`fdm_slice_dispatch`] with the resolved binary. Splitting
+/// Discovers a PrusaSlicer binary on `$PATH` through
+/// [`discover_default_slicer`] (the production discovery step), then delegates
+/// to [`fdm_slice_dispatch`] with the resolved binary. Splitting
 /// the resolved-binary out as an explicit [`fdm_slice_dispatch`] parameter is the
 /// **race-free test seam**: unit tests force the slicer-absent / stub-slicer
 /// paths by passing `slicer_bin` directly, never by mutating `$PATH` via
@@ -201,8 +283,7 @@ pub fn fdm_slice_trampoline(
     prior_warm_state: Option<&OpaqueState>,
     cancellation: &CancellationHandle,
 ) -> ComputeOutcome {
-    let path_var = std::env::var("PATH").unwrap_or_default();
-    let slicer = reify_fdm::discover_slicer(&path_var, reify_fdm::DEFAULT_SLICER_NAMES);
+    let slicer = discover_default_slicer();
     fdm_slice_dispatch(
         value_inputs,
         realization_inputs,
@@ -282,12 +363,9 @@ pub(crate) fn fdm_slice_dispatch(
     let (_body_dir, body_path) = match export_body_stl(realization_inputs) {
         Ok(p) => p,
         Err(e) => {
-            return ComputeOutcome::Failed {
-                diagnostics: vec![Diagnostic::error(format!(
-                    "fdm_slice: failed to export the body to an STL for slicing: {e}"
-                ))],
-                structured_detail: vec![],
-            };
+            return slice_failure(format_args!(
+                "failed to export the body to an STL for slicing: {e}"
+            ));
         }
     };
 
@@ -323,10 +401,7 @@ pub(crate) fn fdm_slice_dispatch(
         Err(SliceError::Cancelled) => ComputeOutcome::Cancelled,
         // A genuine slicer / parse / io failure surfaces as Failed (an Error
         // diagnostic); SlicerUnavailable never reaches here (bin is Some).
-        Err(e) => ComputeOutcome::Failed {
-            diagnostics: vec![Diagnostic::error(format!("fdm_slice: {e}"))],
-            structured_detail: vec![],
-        },
+        Err(e) => slice_failure(e),
     }
 }
 
@@ -436,6 +511,12 @@ fn completed_no_cache(result: Value, cost_per_byte: Option<f64>) -> ComputeOutco
         diagnostics: Vec::new(),
         structured_detail: vec![],
     }
+}
+
+/// FDM slicing's one non-decode failure: one uncoded Error naming `detail`;
+/// decode failures go through [`InputDecodeError::into_failed`] instead.
+fn slice_failure(detail: impl std::fmt::Display) -> ComputeOutcome {
+    ComputeOutcome::failed(vec![Diagnostic::error(format!("fdm_slice: {detail}"))])
 }
 
 /// Coarse heap-size estimate of a `Value` tree (mirrors
@@ -1067,6 +1148,141 @@ mod tests {
         );
     }
 
+    /// A slicer that exits non-zero fails the slice with one uncoded Error
+    /// carrying the `fdm_slice: ` prefix and the slicer's run failure.
+    #[cfg(unix)]
+    #[test]
+    fn a_slicer_that_exits_nonzero_fails_with_one_uncoded_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let stub = write_stub_script(dir.path(), "failing-slicer", "exit 3");
+
+        let outcome = fdm_slice_dispatch(
+            &slice_inputs(),
+            &[],
+            Some(&stub),
+            None,
+            &CancellationHandle::new(),
+        );
+
+        let ComputeOutcome::Failed { diagnostics, .. } = &outcome else {
+            panic!("a slicer that exits non-zero must fail the slice, got {outcome:?}");
+        };
+        assert_eq!(diagnostics.len(), 1, "one diagnostic, got {diagnostics:?}");
+        let diagnostic = &diagnostics[0];
+        assert_eq!(diagnostic.severity, reify_core::Severity::Error);
+        assert_eq!(diagnostic.code, None);
+        let message = &diagnostic.message;
+        assert!(
+            message.starts_with("fdm_slice: slicer run failed:"),
+            "unexpected message: {message}"
+        );
+    }
+
+    // ── trampoline PATH read: a non-UTF-8 PATH is searched, not read as empty ──
+    //
+    // The trampoline reads `$PATH` itself, so the only race-free way to hand it a
+    // non-UTF-8 PATH is a child process: the parent test re-execs this test
+    // binary with `Command::env("PATH", ..)` (child-scoped, NOT the forbidden
+    // process-global `env::set_var`), and the child test runs the trampoline.
+    // Same shape as reify-exec-lookup's `empty_path_components_never_resolve_
+    // against_the_cwd`.
+
+    /// Set (to anything) only in the re-exec'd child of
+    /// [`trampoline_discovers_a_slicer_in_a_non_utf8_path_directory`].
+    #[cfg(unix)]
+    const NON_UTF8_PATH_CHILD_ENV: &str = "REIFY_FDM_SLICE_NON_UTF8_PATH_CHILD";
+
+    /// Printed by the child after its assertions, so the parent can tell a child
+    /// that ran from a filter that matched no test.
+    #[cfg(unix)]
+    const NON_UTF8_PATH_CHILD_ASSERTED: &str = "fdm-slice-non-utf8-path-child-asserted";
+
+    /// The child half: a no-op unless [`NON_UTF8_PATH_CHILD_ENV`] is set. Its
+    /// PATH (set by the parent) is a single non-UTF-8 directory holding a
+    /// `prusa-slicer` stub that exits 3, so a trampoline that searched that PATH
+    /// spawns the stub and fails with a slicer run failure.
+    #[cfg(unix)]
+    #[test]
+    fn trampoline_on_non_utf8_path_child() {
+        if std::env::var_os(NON_UTF8_PATH_CHILD_ENV).is_none() {
+            return;
+        }
+
+        let outcome = fdm_slice_trampoline(
+            &slice_inputs(),
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+
+        let ComputeOutcome::Failed { diagnostics, .. } = &outcome else {
+            panic!(
+                "the trampoline must discover and run the exit-3 stub slicer in its \
+                 non-UTF-8 PATH directory and fail with a slicer run failure; got \
+                 {outcome:?} — a non-UTF-8 PATH read as empty takes the \
+                 slicer-unavailable path"
+            );
+        };
+        assert_eq!(diagnostics.len(), 1, "one diagnostic, got {diagnostics:?}");
+        let message = &diagnostics[0].message;
+        assert!(
+            message.starts_with("fdm_slice: slicer run failed:"),
+            "the trampoline must have spawned the stub slicer, got message: {message}"
+        );
+        println!("{NON_UTF8_PATH_CHILD_ASSERTED}");
+    }
+
+    /// The trampoline discovers a slicer whose `$PATH` directory name is not
+    /// valid UTF-8: such a PATH must be searched as-is, not read as empty (which
+    /// would degrade to W_FDM_SLICER_UNAVAILABLE with a slicer installed).
+    #[cfg(unix)]
+    #[test]
+    fn trampoline_discovers_a_slicer_in_a_non_utf8_path_directory() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let slicer_dir = dir.path().join(OsStr::from_bytes(b"slicers-\xff"));
+        std::fs::create_dir(&slicer_dir).expect("create the non-UTF-8 slicer dir");
+        write_stub_script(&slicer_dir, reify_fdm::DEFAULT_SLICER_NAMES[0], "exit 3");
+        assert!(
+            slicer_dir.to_str().is_none(),
+            "the slicer dir must not be valid UTF-8 for this check to bite: {}",
+            slicer_dir.display()
+        );
+
+        // `module_path!()` is `reify_eval::compute_targets::fdm_slice::tests`;
+        // libtest names tests without the crate segment.
+        let module = module_path!()
+            .split_once("::")
+            .map(|(_, rest)| rest)
+            .expect("module_path has a crate segment");
+        let child = format!("{module}::trampoline_on_non_utf8_path_child");
+
+        // PATH is the stub directory alone: the stub uses only the `exit` builtin
+        // under an absolute shebang, and no real slicer on the host can shadow it.
+        let exe = std::env::current_exe().expect("path to this test binary");
+        let out = std::process::Command::new(exe)
+            .args(["--exact", child.as_str(), "--nocapture"])
+            .env("PATH", &slicer_dir)
+            .env(NON_UTF8_PATH_CHILD_ENV, "1")
+            .output()
+            .expect("re-exec this test binary");
+
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "child test {child} failed ({}):\n{stdout}\n{stderr}",
+            out.status
+        );
+        assert!(
+            stdout.contains(NON_UTF8_PATH_CHILD_ASSERTED),
+            "child never reached its assertions (filter {child} matched no test?):\n{stdout}"
+        );
+    }
+
     /// A fresh dispatch (no prior warm state) runs the stub slicer once and returns
     /// `Completed` with a donated warm state + positive `cost_per_byte`; a second
     /// dispatch with that warm state + identical inputs HITs the cache, reuses the
@@ -1598,5 +1814,16 @@ mod tests {
             count_after_second, 2,
             "realization-less dispatch must NOT hit the hash-0 warm state; slicer must re-run"
         );
+    }
+
+    /// INV-PD-2 C1′: each `fdm::slice` declaration partitions its structure
+    /// and names a registered compute target.
+    #[test]
+    fn every_fdm_slice_disposition_declaration_holds() {
+        crate::compute_targets::test_support::assert_declarations_hold(&[
+            super::FDM_SLICE_TOOLPATH_DISPOSITIONS,
+            super::FDM_SLICE_LAYER_DISPOSITIONS,
+            super::FDM_SLICE_BEAD_DISPOSITIONS,
+        ]);
     }
 }

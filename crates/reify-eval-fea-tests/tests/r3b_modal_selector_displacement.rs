@@ -40,7 +40,7 @@ use reify_ir::{OpaqueState, PersistentMap, StructureInstanceData, StructureTypeI
 use reify_eval::compute_targets::result_topology::{CarriedTopology, from_realized_mesh};
 use reify_eval::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 use reify_test_support::{
-    CTOR_DIAGNOSTIC_ARG_PREFIX, compile_source_with_stdlib, ctor_diagnostic_names_arg, errors_only,
+    CTOR_DIAGNOSTIC_ARG_PREFIX, bootstrap_compile_source_with_stdlib, ctor_diagnostic_names_arg, errors_only,
 };
 
 // ── Fixture constants ─────────────────────────────────────────────────────────
@@ -558,9 +558,9 @@ structure R3bSelectorOverloadProbe {{
 }}
 "#
     );
-    // Non-asserting compile (parse_and_compile_with_stdlib panics on any error);
+    // Non-asserting compile (bootstrap_parse_and_compile_with_stdlib panics on any error);
     // this returns the module so the test can inspect overload diagnostics.
-    compile_source_with_stdlib(&source)
+    bootstrap_compile_source_with_stdlib(&source)
 }
 
 /// The `displacement_at` overload-resolution errors in a compiled module (PRD
@@ -610,7 +610,7 @@ const RAYLEIGH_PARAMS: [&str; 2] = ["alpha", "beta"];
 /// Diagnostics in `module` naming a `RayleighDamping` ctor arg, at ANY severity.
 ///
 /// Matched on the QUOTED label (`argument 'beta'`), never a bare
-/// `contains(param)`: a module compiled through `compile_source_with_stdlib`
+/// `contains(param)`: a module compiled through `bootstrap_compile_source_with_stdlib`
 /// carries the diagnostics of the probe source AND of the whole stdlib prelude,
 /// so an unquoted match would also catch any prelude message that merely
 /// contains the word.
@@ -689,7 +689,7 @@ fn migrated_rayleigh_ctor_sites_emit_no_ctor_arg_diagnostics() {
     // exactly one hit per dimensioned slot. Proves the matcher is live before
     // either emptiness assertion below is trusted; goes red on a wording drift
     // in `emit_arg_type_mismatch` instead of going quietly green.
-    let unmigrated = compile_source_with_stdlib(
+    let unmigrated = bootstrap_compile_source_with_stdlib(
         r#"
 structure R3bUnmigratedRayleighCtorControl {
     let damping = RayleighDamping(alpha: 0.0, beta: 0.0003)
@@ -744,7 +744,7 @@ structure R3bUnmigratedRayleighCtorControl {
         "{fixture_path} must still construct a RayleighDamping — otherwise the \
          ctor-arg assertion below is vacuous"
     );
-    let fixture = compile_source_with_stdlib(&fixture_source);
+    let fixture = bootstrap_compile_source_with_stdlib(&fixture_source);
     let fixture_hits = rayleigh_ctor_arg_diagnostics(&fixture);
     assert!(
         fixture_hits.is_empty(),

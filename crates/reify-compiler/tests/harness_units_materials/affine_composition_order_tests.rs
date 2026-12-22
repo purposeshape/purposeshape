@@ -9,7 +9,7 @@
 
 use reify_core::ValueCellId;
 use reify_ir::Value;
-use reify_test_support::eval_source;
+use reify_test_support::bootstrap_eval_source;
 
 /// Assert two 3×3 f64 matrices are element-wise equal within `tol`.
 fn matrix_approx_eq(actual: [[f64; 3]; 3], expected: [[f64; 3]; 3], tol: f64, label: &str) {
@@ -40,7 +40,7 @@ fn affine_compose_order_e2e_forward_ab() {
             let composed = affine_compose(affine_scale(2.0, 1.0, 1.0), affine_shear_xy(1.0))
         }
     "#;
-    let result = eval_source(source);
+    let result = bootstrap_eval_source(source);
     let id = ValueCellId::new("S", "composed");
     let val = result
         .values
@@ -65,7 +65,7 @@ fn affine_compose_order_e2e_reversed_ba() {
             let reversed = affine_compose(affine_shear_xy(1.0), affine_scale(2.0, 1.0, 1.0))
         }
     "#;
-    let result = eval_source(source);
+    let result = bootstrap_eval_source(source);
     let id = ValueCellId::new("S", "reversed");
     let val = result
         .values
@@ -92,7 +92,7 @@ fn affine_compose_order_e2e_both_orders_differ() {
             let reversed = affine_compose(affine_shear_xy(1.0), affine_scale(2.0, 1.0, 1.0))
         }
     "#;
-    let result = eval_source(source);
+    let result = bootstrap_eval_source(source);
 
     let composed_id = ValueCellId::new("S", "composed");
     let reversed_id = ValueCellId::new("S", "reversed");

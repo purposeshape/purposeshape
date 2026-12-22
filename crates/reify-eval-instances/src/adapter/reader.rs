@@ -324,7 +324,7 @@ impl PendingReader for Reader<'_> {
 /// step is a cell's `/open`, never a chained one: a value met in
 /// mid-expression is opened by the evaluator's request, not by a
 /// reference.
-fn core_ref(reference: &Reference) -> Result<Ref, Unbuilt> {
+pub(super) fn core_ref(reference: &Reference) -> Result<Ref, Unbuilt> {
     let query = match &reference.read {
         ReferenceRead::Value | ReferenceRead::Presence => None,
         ReferenceRead::Query(query) => Some(*query),

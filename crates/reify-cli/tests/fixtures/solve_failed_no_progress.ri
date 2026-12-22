@@ -1,0 +1,15 @@
+// solve_failed_no_progress.ri — CLI eval fixture for task 9298: pins the
+// rendered no-progress solve warning and undef cause byte for byte. The
+// objective `x / (x - x)` is undefined at every point, so the solver abstains
+// and `reify eval` prints, on stderr:
+//   warning: Constraint solver made no progress: objective expression evaluated to undefined at solution point
+//   note: SolveFailedStall.x is undef (because: solve failed: no progress: objective expression evaluated to undefined at solution point)
+
+module solve_failed_no_progress
+
+structure SolveFailedStall {
+    param x: Length = auto
+    constraint x > 1mm
+    constraint x < 50mm
+    minimize x / (x - x)
+}

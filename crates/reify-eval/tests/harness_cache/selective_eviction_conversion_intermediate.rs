@@ -27,7 +27,7 @@ use reify_ir::{
 };
 use reify_test_support::kernel_doubles::ObservingKernel;
 use reify_test_support::mocks::{MockGeometryKernel, minimal_valid_mesh};
-use reify_test_support::{compile_source, manufacturing_purpose, mm};
+use reify_test_support::{bootstrap_compile_source, manufacturing_purpose, mm};
 
 type Tessellated = Arc<Mutex<Vec<GeometryHandleId>>>;
 
@@ -41,11 +41,10 @@ fn brep_kernel(tessellated: &Tessellated) -> ObservingKernel<MockGeometryKernel>
     .on_tessellate(move |_, handle, _, _| tessellated.lock().unwrap().push(handle))
 }
 
-/// The Mesh kernel: accepts ingested meshes under fresh ids and runs the
-/// translate.
+/// The Mesh kernel: its inner mock, configured with `with_mesh_ingest`,
+/// accepts ingested meshes under fresh ids, and it runs the translate.
 struct MeshKernel {
     inner: MockGeometryKernel,
-    next_ingest_id: u64,
 }
 
 impl reify_ir::GeometryKernel for MeshKernel {
@@ -77,15 +76,6 @@ impl reify_ir::GeometryKernel for MeshKernel {
         self.inner.tessellate(handle, tolerance)
     }
 
-    fn ingest_mesh(
-        &mut self,
-        _mesh: &reify_ir::Mesh,
-    ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-        let id = GeometryHandleId(self.next_ingest_id);
-        self.next_ingest_id += 1;
-        Ok(reify_ir::GeometryHandle { id, repr: None })
-    }
-
     fn reset(&mut self) {
         self.inner.reset()
     }
@@ -99,8 +89,7 @@ fn engine_over_brep_and_mesh_kernels(tessellated: &Tessellated) -> Engine {
     kernels.insert(
         "manifold".to_string(),
         Box::new(MeshKernel {
-            inner: MockGeometryKernel::new(),
-            next_ingest_id: 1000,
+            inner: MockGeometryKernel::new().with_mesh_ingest(1000),
         }),
     );
     let mut registry: BTreeMap<String, CapabilityDescriptor> = BTreeMap::new();
@@ -161,7 +150,7 @@ pub structure H {
     let b = box(h, 5mm, 5mm)
     let k = translate(b, 1mm, 0mm, 0mm)
 }"#;
-    let mut module = compile_source(SRC);
+    let mut module = bootstrap_compile_source(SRC);
     for (purpose, _) in [("mfg_g", "G"), ("mfg_h", "H")] {
         module
             .compiled_purposes

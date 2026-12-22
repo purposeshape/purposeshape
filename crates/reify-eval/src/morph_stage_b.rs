@@ -14,7 +14,7 @@
 //! This module is pure Rust: it does NOT take a `&mut dyn GeometryKernel`.
 //! Callers pre-extract handle slices via `kernel.extract_faces(...)` /
 //! `kernel.extract_edges(...)` and pass them in alongside two
-//! [`reify_types::TopologyAttributeTable`] snapshots — one for the old B-rep,
+//! [`reify_ir::TopologyAttributeTable`] snapshots — one for the old B-rep,
 //! one for the new. This mirrors the discipline of
 //! `topology_attribute_resolver.rs` and keeps Stage B testable without an
 //! OCCT build.
@@ -118,7 +118,7 @@ pub enum BijectionFailure {
 ///
 /// Attempts to construct a 1-to-1 correspondence map between the faces,
 /// edges, and vertices of two B-reps by matching their
-/// [`reify_types::TopologyAttribute`] records.
+/// [`reify_ir::TopologyAttribute`] records.
 ///
 /// # Parameters
 ///

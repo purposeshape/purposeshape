@@ -7,6 +7,7 @@ use super::super::child_draws::ChildDraws;
 use super::super::design::{Bind, Claim, Decl, Key, ModelPath, PartType, Start, ToyKind, Val};
 use super::super::expected::{Expect, Invalid};
 use super::super::reference::{Reference, first_invalid};
+use super::super::three_level_draws::{drew, is_three_level_root};
 use super::super::trials_rested_on::at_sibling_instances;
 use super::super::warm_solve_draws::without_revert_tail;
 use super::{
@@ -145,6 +146,7 @@ fn the_gate_runs_every_feature() {
         unfinished: true,
         probe: true,
         on_trial: true,
+        three_levels: true,
         demand_changes: true,
         limit_changes: true,
         warm: true,
@@ -164,6 +166,7 @@ fn the_gate_runs_every_feature() {
     assert!(!Features::structure().unfinished);
     assert!(!Features::structure().probe);
     assert!(!Features::structure().on_trial);
+    assert!(!Features::structure().three_levels);
     assert!(!Features::structure().demand_changes);
     assert!(!Features::structure().limit_changes);
     assert!(!Features::structure().warm);
@@ -189,7 +192,7 @@ fn allows(features: Features, kind: ToyKind) -> bool {
         ToyKind::Call => features.call || features.toggled_child,
         ToyKind::Solve(Start::Cold) | ToyKind::Solved(_) => features.solve,
         ToyKind::Solve(Start::Warm) => features.solve && features.warm_solve,
-        ToyKind::Probe => features.probe || features.on_trial,
+        ToyKind::Probe => features.probe || features.on_trial || features.three_levels,
         ToyKind::Warm => features.warm,
         ToyKind::Slow => features.slow,
     }
@@ -215,6 +218,7 @@ fn a_feature_that_is_off_puts_no_declaration_of_its_kind_in_a_case() {
         unfinished: false,
         probe: false,
         on_trial: false,
+        three_levels: false,
         demand_changes: false,
         limit_changes: false,
         warm: false,
@@ -259,6 +263,10 @@ fn a_feature_that_is_off_puts_no_declaration_of_its_kind_in_a_case() {
         },
         Features {
             on_trial: false,
+            ..every
+        },
+        Features {
+            three_levels: false,
             ..every
         },
         Features {
@@ -549,8 +557,9 @@ fn solve_inputs(case: &Case) -> BTreeSet<String> {
 /// `case` with what the solve feature drew taken out: each solve group,
 /// a member at its own step of a members value; the root of the
 /// sibling instances; the inputs the groups and that root reach, and
-/// every change to one; and each demanded path at or below a group or
-/// that root.
+/// every change to one; each demanded path at or below a group or that
+/// root; and what the three-level feature drew, which it draws only with
+/// solve on.
 fn without_solve(case: &Case) -> Case {
     let drawn = solve_inputs(case);
     let kept = |key: &Key| match key {
@@ -620,7 +629,8 @@ fn without_solve(case: &Case) -> Case {
             HostEvent::Fault { runs } => HostEvent::Fault { runs: *runs },
         })
         .collect();
-    Case { inputs, events }
+    let under_three_levels = |path: &ModelPath| is_three_level_root(&path.root);
+    Case { inputs, events }.without(drew, under_three_levels)
 }
 
 /// The solve feature draws from a stream of its own and names its

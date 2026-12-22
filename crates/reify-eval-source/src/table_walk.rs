@@ -1,0 +1,246 @@
+//! The walk over a member table that the passes recording what a table can
+//! read ([`crate::can_read`]) and what its sources can affect
+//! ([`crate::can_affect`]) share: a table's members in order, into
+//! branches; the instances a member writes; the units of a member's own
+//! text; the braces tables a table holds; and the definitions a program
+//! reaches. It imports neither pass.
+
+use std::collections::{HashMap, HashSet};
+
+use reify_core::{DefinitionName, PathKey, PathName};
+
+use crate::definition_list::Definition;
+use crate::member_kind::MemberKind;
+use crate::member_table::{CollectionMember, DeclaredType, Member, MemberTable};
+use crate::sub_placement::At;
+use crate::unit::{Argument, Units};
+use crate::unit_id::UnitId;
+
+/// Where an instance's sub, or one entry of its keyed collection, is
+/// declared: the instance's arguments for it are keyed by this.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Holder {
+    pub(crate) sub: PathName,
+    pub(crate) key: Option<PathKey>,
+}
+
+/// Where a table's units stand: the instance their bare names read, the
+/// writer `self` reads in braces, and the braces whose `let`s they read.
+#[derive(Clone, Copy)]
+pub(crate) struct Frame<'d> {
+    pub(crate) instance: &'d Definition,
+    pub(crate) writer: Option<&'d Definition>,
+    /// Where the table's units are: its definition's, or the writer's.
+    pub(crate) units: &'d Units,
+    pub(crate) braces: Option<&'d MemberTable>,
+}
+
+impl<'d> Frame<'d> {
+    pub(crate) fn own(definition: &'d Definition) -> Self {
+        Self {
+            instance: definition,
+            writer: None,
+            units: &definition.units,
+            braces: None,
+        }
+    }
+
+    /// The frame of the braces `braces`, about an instance of `instance`,
+    /// that `writer` writes.
+    pub(crate) fn braces(
+        instance: &'d Definition,
+        writer: &'d Definition,
+        braces: Option<&'d MemberTable>,
+    ) -> Self {
+        Self {
+            instance,
+            writer: Some(writer),
+            units: &writer.units,
+            braces,
+        }
+    }
+}
+
+/// An instance a member writes: a single sub, or one keyed entry.
+pub(crate) struct Written<'d> {
+    pub(crate) holder: Holder,
+    pub(crate) target: &'d DeclaredType,
+    pub(crate) arguments: &'d [Argument],
+    pub(crate) braces: Option<&'d MemberTable>,
+}
+
+/// The instances `member` writes.
+pub(crate) fn written_instances(member: &Member) -> Vec<Written<'_>> {
+    let Some(sub) = &member.name else {
+        return Vec::new();
+    };
+    match (member.kind, &member.collection) {
+        (MemberKind::Sub, _) => vec![Written {
+            holder: Holder {
+                sub: sub.clone(),
+                key: None,
+            },
+            target: &member.declared_type,
+            arguments: &member.arguments,
+            braces: member.braces.as_ref(),
+        }],
+        (_, Some(CollectionMember::Keyed(entries))) => entries
+            .iter()
+            .map(|entry| Written {
+                holder: Holder {
+                    sub: sub.clone(),
+                    key: Some(entry.key.clone()),
+                },
+                target: &member.declared_type,
+                arguments: &entry.arguments,
+                braces: entry.braces.as_ref(),
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The braces tables held in `table`, in the order [`each_braces_mut`]
+/// visits them: each member's own, then its keyed entries', then its
+/// branches'.
+pub(crate) fn braces_tables(table: &MemberTable) -> Vec<(&Member, Written<'_>)> {
+    let mut found = Vec::new();
+    walk(table, &mut Vec::new(), &mut |member, _| {
+        for written in written_instances(member) {
+            if written.braces.is_some() {
+                found.push((member, written));
+            }
+        }
+    });
+    found
+}
+
+pub(crate) fn each_braces_mut(table: &mut MemberTable, visit: &mut impl FnMut(&mut MemberTable)) {
+    for member in table.iter_mut() {
+        if member.kind == MemberKind::Sub
+            && member.name.is_some()
+            && let Some(braces) = &mut member.braces
+        {
+            visit(braces);
+        }
+        if member.name.is_some()
+            && let Some(CollectionMember::Keyed(entries)) = &mut member.collection
+        {
+            for braces in entries.iter_mut().filter_map(|entry| entry.braces.as_mut()) {
+                visit(braces);
+            }
+        }
+        for branch in &mut member.branches {
+            each_braces_mut(branch, visit);
+        }
+    }
+}
+
+/// Visits each member of `table` in table order, into branches, with the
+/// guard units of the groups enclosing it.
+pub(crate) fn walk<'t>(
+    table: &'t MemberTable,
+    enclosing: &mut Vec<UnitId>,
+    visit: &mut impl FnMut(&'t Member, &[UnitId]),
+) {
+    for member in table {
+        visit(member, enclosing);
+        let pushed = member.guard.and_then(|guard| guard.unit);
+        enclosing.extend(pushed);
+        for branch in &member.branches {
+            walk(branch, enclosing, visit);
+        }
+        if pushed.is_some() {
+            enclosing.pop();
+        }
+    }
+}
+
+/// The units of `member`'s own text: its guard's and its expression's.
+pub(crate) fn own_units(member: &Member) -> impl Iterator<Item = UnitId> {
+    member
+        .guard
+        .and_then(|guard| guard.unit)
+        .into_iter()
+        .chain(member.unit)
+}
+
+/// The unit of a single sub's placement, where it has one. It is no part of
+/// what reading the sub reads: the placement is a cell of the declarer, not
+/// of the sub's instance.
+pub(crate) fn placement_unit(member: &Member) -> Option<UnitId> {
+    match &member.at {
+        Some(At::Pose(unit)) => *unit,
+        Some(At::Auto(_)) | None => None,
+    }
+}
+
+/// The units of `argument`: its guard's and its expression's.
+pub(crate) fn argument_units(argument: &Argument) -> impl Iterator<Item = UnitId> {
+    argument
+        .guard
+        .and_then(|guard| guard.unit)
+        .into_iter()
+        .chain(argument.unit)
+}
+
+/// The parameters of `definition`'s instances.
+pub(crate) fn parameters(definition: &Definition) -> Vec<PathName> {
+    let mut found = Vec::new();
+    walk(&definition.members, &mut Vec::new(), &mut |member, _| {
+        if member.parameter
+            && let Some(name) = &member.name
+        {
+            found.push(name.clone());
+        }
+    });
+    found
+}
+
+/// The members of `table` named `name`, its branches' included.
+pub(crate) fn named<'t>(table: &'t MemberTable, name: &PathName) -> Vec<&'t Member> {
+    let mut found = Vec::new();
+    walk(table, &mut Vec::new(), &mut |member, _| {
+        if member.name.as_ref() == Some(name) {
+            found.push(member);
+        }
+    });
+    found
+}
+
+/// The definitions of `definitions` that `program`'s reach through their
+/// subs, collections and connectors, and through whatever `also` names of
+/// each definition reached, `program`'s first, each once.
+pub(crate) fn reachable<'d>(
+    program: &'d [Definition],
+    definitions: &HashMap<&'d DefinitionName, &'d Definition>,
+    mut also: impl FnMut(&'d Definition) -> Vec<&'d Definition>,
+) -> Vec<&'d Definition> {
+    let mut order: Vec<&Definition> = program.iter().collect();
+    let mut seen: HashSet<&DefinitionName> = order.iter().map(|d| &d.name).collect();
+    let mut next = 0;
+    while let Some(definition) = order.get(next).copied() {
+        next += 1;
+        let mut targets = Vec::new();
+        walk(&definition.members, &mut Vec::new(), &mut |member, _| {
+            let connector = member.connector().map(|connector| &connector.definition);
+            let declared = match &member.declared_type {
+                DeclaredType::Definition(target) => Some(target),
+                _ => None,
+            };
+            targets.extend(
+                declared
+                    .into_iter()
+                    .chain(connector)
+                    .filter_map(|target| definitions.get(target).copied()),
+            );
+        });
+        targets.extend(also(definition));
+        for found in targets {
+            if seen.insert(&found.name) {
+                order.push(found);
+            }
+        }
+    }
+    order
+}

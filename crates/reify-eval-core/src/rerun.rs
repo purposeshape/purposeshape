@@ -18,6 +18,7 @@ use crate::cx::Cx;
 use crate::erased_kind::{Body, ErasedKind};
 use crate::event::{ClaimFailure, Event};
 use crate::failure::{OutsideFailure, panic_message};
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::hash::Hash128;
 use crate::index::NodeKey;
 use crate::kind_id::KindId;
@@ -107,13 +108,15 @@ impl Transcript {
 }
 
 /// A finished run, whose claim of determinism the debug mode may check:
-/// its node, its kind, the key it was filed at, what it returned and what
-/// it claimed.
+/// its node, its kind, the key it was filed at, what it returned, the
+/// content its kind hashes that by (`Content::leaf_of`) and what it
+/// claimed.
 pub(crate) struct First<'a> {
     pub node: NodeKey,
     pub kind: KindId,
     pub key: Hash128,
     pub outcome: &'a Outcome<Erased>,
+    pub leaf: Option<Hash128>,
     pub claim: Claim,
 }
 
@@ -285,7 +288,7 @@ struct Rerun {
 
 impl Rerun {
     fn start(first: First<'_>, path: Path, transcript: Transcript, kind: &dyn ErasedKind) -> Self {
-        let content = Content::of_deterministic(first.outcome, kind, first.key);
+        let content = Content::of_deterministic(first.outcome, first.leaf, first.key);
         let mailbox = Arc::new(Mailbox::new(None));
         let body = kind.start(Cx::new(Arc::clone(&mailbox), Cancel::default()));
         Self {
@@ -353,7 +356,9 @@ impl Rerun {
         Replayed::Ended(Judged::failed(ClaimFailure::OtherRequest { at: self.made }))
     }
 
-    /// What the re-run's end shows of its first run's claim.
+    /// What the re-run's end shows of its first run's claim. A re-run whose
+    /// value its kind's `content` panics on ended outside the inputs, as
+    /// one whose body panics does (contract 5.6, 9; esc-12076-3).
     fn ended(&mut self, produced: Produced<Erased>, kind: &dyn ErasedKind) -> Judged {
         match produced.claimed() {
             Err(failure) => Judged::failed(ClaimFailure::EndedOutside(failure)),
@@ -362,11 +367,14 @@ impl Rerun {
             }
             Ok((_, Claim::NotDeterministic)) => Judged::failed(ClaimFailure::OtherClaim),
             Ok((outcome, Claim::Deterministic)) => {
-                let rerun = Content::of_deterministic(&outcome, kind, self.key);
-                let requests_alone = matches!(
-                    &outcome,
-                    Outcome::Value(value) if kind.content(&**value).is_none()
-                );
+                let leaf = match Content::leaf_of(&outcome, kind) {
+                    Ok(leaf) => leaf,
+                    Err(panicked) => {
+                        return Judged::failed(ClaimFailure::EndedOutside(panicked.into()));
+                    }
+                };
+                let rerun = Content::of_deterministic(&outcome, leaf, self.key);
+                let requests_alone = matches!(&outcome, Outcome::Value(_)) && leaf.is_none();
                 Judged {
                     failure: (rerun != self.content).then_some(ClaimFailure::OtherContent),
                     requests_alone,
@@ -398,5 +406,21 @@ impl Rerun {
     /// holds cannot escape the core.
     fn discard(self) {
         let _ = catch_unwind(AssertUnwindSafe(move || drop(self)));
+    }
+}
+
+/// Which body started next is sampled, and the re-runs waiting.
+impl Fingerprinted for Reruns {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Reruns {
+            one_in,
+            started,
+            waiting,
+        } = self;
+        match one_in {
+            Some(one_in) => canon.tag("sampled").number(started % one_in.get()),
+            None => canon.tag("unsampled"),
+        };
+        canon.quiet(waiting.is_empty())
     }
 }

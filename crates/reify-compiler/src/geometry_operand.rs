@@ -117,7 +117,7 @@ impl GeometryOperand {
 pub(crate) fn classify_geometry_operand(
     arg: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     geometry_lets: &HashMap<&str, &reify_ast::Expr>,
 ) -> GeometryOperand {
@@ -135,7 +135,7 @@ pub(crate) fn classify_geometry_operand(
 
 struct Classifier<'c, 's> {
     scope: &'c CompilationScope<'s>,
-    enum_defs: &'c [reify_ir::EnumDef],
+    enum_defs: &'c crate::type_resolution::EnumTable<'c>,
     functions: &'c [CompiledFunction],
     geometry_lets: &'c HashMap<&'c str, &'c reify_ast::Expr>,
 }
@@ -269,9 +269,8 @@ impl Classifier<'_, '_> {
             [] => GeometryOperand::Unsupported(UnsupportedOperand::GeometryValue),
             [sub] => {
                 let realized = scope
-                    .sub_realization_names
-                    .get(sub)
-                    .is_some_and(|names| names.contains(&member));
+                    .sub_facts(sub)
+                    .is_some_and(|facts| facts.has_realization(&member));
                 match (realized, scope.collection_sub_names.contains(sub)) {
                     (true, true) => {
                         GeometryOperand::Deferred(DeferredOperand::CollectionSubMember {
@@ -308,9 +307,8 @@ impl Classifier<'_, '_> {
         }
         let realized = self
             .scope
-            .sub_realization_names
-            .get(sub)
-            .is_some_and(|names| names.contains(member));
+            .sub_facts(sub)
+            .is_some_and(|facts| facts.has_realization(member));
         if realized && self.scope.collection_sub_names.contains(sub) {
             return GeometryOperand::Deferred(DeferredOperand::CollectionSubMember {
                 sub: sub.to_string(),
@@ -378,7 +376,7 @@ fn match_self_sub_member(expr: &reify_ast::Expr) -> Option<(&str, &str)> {
 /// Recognise the cross-sub geometry pattern `self.<sub>.<member>` where
 /// `<sub>` is a non-collection sub of the current entity AND `<member>` is a
 /// geometry realisation on the sub's child template (per
-/// `scope.sub_realization_names[sub].contains(member)`).
+/// `SubFacts::has_realization`).
 ///
 /// On a match, returns `Some(GeomRef::Sub(format!("{}.{}", sub, member)))`.
 /// The compound key `"<sub>.<member>"` is the eval-side handshake: the engine
@@ -399,9 +397,10 @@ pub(crate) fn try_resolve_cross_sub_geom_ref(
     if let Some((sub_name, member)) = match_self_sub_member(expr)
         && !scope.collection_sub_names.contains(sub_name)
     {
-        // Single source of truth shared with
-        // `member_access.rs::try_resolve_cross_sub_geometry_value_ref` (task 3455) — the
-        // value-ref / GeomRef::Sub handshake stays in lockstep by construction.
+        // `member_access.rs::try_resolve_cross_sub_geometry_value_ref` reads
+        // the same sub record's `has_realization` / `is_forward_declared`
+        // separately (it branches on which holds), so the value-ref and
+        // GeomRef::Sub paths agree on the same facts (task 3455).
         if scope.sub_member_is_cross_sub_geometry_or_forward_declared(sub_name, member) {
             return Some(GeomRef::Sub(format!("{}.{}", sub_name, member)));
         }

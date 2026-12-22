@@ -18,7 +18,7 @@
 //!   OCCT's connected-assembly definition — see `conformance_integration.rs`.)
 //! - **Overlapping** grids/rows fuse to a watertight *single* solid
 //!   (`IsConnected == true`) whose volume equals an independent reference — for
-//!   the 2-D grid a chained binary `boolean_fuse` of the same placed instances;
+//!   the 2-D grid a chained binary `Union` of the same placed instances;
 //!   for the analytically-simple 1-D / arbitrary cases the exact bounding-span
 //!   volume.  This is the "union, not compound" witness: a bare compound would
 //!   double-count the overlaps (larger volume) and report multiple components.
@@ -210,7 +210,7 @@ fn linear_pattern_2d_disjoint_3x3_volume_area_watertight() {
 }
 
 /// OVERLAPPING 3×3 grid (spacing 0.5 m < 1 m box): watertight single component,
-/// volume equal to a chained-`boolean_fuse` reference over the same 9 placed
+/// volume equal to a chained-`Union` reference over the same 9 placed
 /// instances (proves union — overlaps merged — not a volume-double-counting
 /// compound).
 #[test]

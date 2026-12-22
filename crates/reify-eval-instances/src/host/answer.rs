@@ -6,18 +6,27 @@ use std::any::Any;
 use reify_core::{DefinitionName, PathKey, PathName, PathStep};
 use reify_eval_core::{Erased, Value};
 use reify_eval_source::{Argument, MemberTable, Sense};
+use reify_expr::kleene::KBool;
 
+use crate::affect::ProblemRelation;
 use crate::cause::Class;
 use crate::cell_result::CellResult;
+use crate::constraint_name::{ConstraintName, UnknownName};
+use crate::decision::{Decision, Note};
 use crate::elements::Elements;
 use crate::failure::InstanceFailure;
 use crate::forall_block::BlockElements;
 use crate::forall_values::BlockValues;
 use crate::instance::PresentInstance;
+use crate::measured::Measured;
 use crate::port::PortGroup;
 use crate::problem::{
-    ChildInstances, GuardAt, OutsideReads, Problem, ProblemChild, ProblemUnknown, UnknownAt,
+    ChildInstances, GuardAt, OutsideReads, PlacementAuto, Problem, ProblemChild, ProblemUnknown,
+    UnknownAt,
 };
+use crate::solve_failure::SolveFailure;
+use crate::solve_reason::{Reason, StoppedBy};
+use crate::solve_results::{Planning, SolveReport, SolveResult};
 use crate::step_map;
 use crate::summary_result::{Group, SummaryResult};
 use crate::verdict::{Verdict, VerdictState};
@@ -35,11 +44,78 @@ pub enum HostAnswer {
     Summary(SummaryAnswer),
     /// What an instance tells a solve.
     Problem(ProblemAnswer),
+    /// What a solve decided for an unknown.
+    Decision(DecisionAnswer),
+    /// The groups a planning node found.
+    Planning(PlanningAnswer),
+    /// What a solve decided for each unknown of its group.
+    Solve(SolveAnswer),
+    /// A report node's report.
+    Report(ReportAnswer),
     Failed(AnswerFailure),
     /// No answer follows from the inputs: a failure outside them, as text.
     Pending(String),
     /// A value of a type no answer classifies yet, by its type's name.
     Internal(&'static str),
+}
+
+/// Where the gap of an undetermined verdict starts, its cause followed
+/// through the final answer (PRD solve-on-the-core 5.3, leaf γ₂ #11837):
+/// each place as typed steps below the root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GapAnswer {
+    pub starts_at: Vec<Vec<PathStep>>,
+}
+
+/// A constraint's measure, read through the final answer (PRD
+/// solve-on-the-core 5.6, leaf ε₁ #11838). It answers what its constraint
+/// answers where that is absent or failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MeasureAnswer {
+    /// The constraint is no combination of numeric comparisons.
+    None,
+    /// The node gives no constraint's verdict, so has no measure to ask:
+    /// an instance, a cell, a summary, a forall block's own path (each of
+    /// whose elements is a constraint with its own), or the built-in
+    /// verdict on arguments.
+    NoVerdict,
+    /// Each comparison's difference, its left side less its right, in
+    /// written order, and the state its comparisons imply under the
+    /// connectives as written.
+    Measure {
+        differences: Vec<reify_ir::Value>,
+        implies: ImpliedState,
+    },
+    /// The constraint is not there.
+    Absent,
+    /// Whether the constraint is there is undetermined, of this class.
+    PresenceUndetermined(Class),
+    Failed(AnswerFailure),
+}
+
+/// The state a measure's comparisons imply: the Kleene fold of the
+/// language's comparison table over its connectives as written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImpliedState {
+    Satisfied,
+    Violated,
+    Undetermined,
+}
+
+/// An objective term's cell, read through the final answer (leaf ε₁
+/// #11838).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TermAnswer {
+    /// A defined value.
+    Value(reify_ir::Value),
+    /// Undefined, of this class.
+    Undefined(Class),
+    /// The term is not there: its objective's guard is false, or the
+    /// instance has no such term.
+    Absent,
+    /// Whether the term is there is undetermined, of this class.
+    PresenceUndetermined(Class),
+    Failed(AnswerFailure),
 }
 
 /// A verdict's state, and when it is undetermined, the class of why. Its
@@ -115,6 +191,8 @@ pub struct ProblemAnswer {
     pub objectives: Vec<ObjectiveAnswer>,
     pub outside: OutsideReadsAnswer,
     pub children: Vec<ChildAnswer>,
+    /// What its unknowns and inputs can affect, as the problem carries it.
+    pub relation: ProblemRelation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +202,9 @@ pub struct UnknownAnswer {
     pub guards: Vec<Vec<PathStep>>,
     /// The guard an `auto` parameter is given under by its declarer.
     pub given_under: Option<Vec<PathStep>>,
+    /// How a sub's placement written `at auto` is written; `None` for every
+    /// other unknown.
+    pub placement: Option<PlacementAuto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,6 +257,72 @@ pub struct KeyedChildAnswer {
     pub braces: Option<MemberTable>,
 }
 
+/// A decision, each name in it typed and relative to the solve's instance
+/// (PRD 5.8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecisionAnswer {
+    Decided {
+        value: reify_ir::Value,
+        notes: Vec<Note>,
+    },
+    NotDecided(ReasonAnswer),
+}
+
+/// A reason, as [`Reason`] gives it, with typed names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReasonAnswer {
+    NoValueFits {
+        turned_down: Vec<Vec<PathStep>>,
+        inner: Option<InnerReasonAnswer>,
+    },
+    NotUnique {
+        shown: Box<[reify_ir::Value; 2]>,
+    },
+    NoneFound {
+        stopped_by: StoppedBy,
+        tie: Vec<Vec<PathStep>>,
+    },
+    PresenceUndetermined {
+        guard: Vec<PathStep>,
+        class: Class,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InnerReasonAnswer {
+    pub unknown: Vec<PathStep>,
+    pub reason: Box<ReasonAnswer>,
+}
+
+/// The groups of a planning node, each by its unknowns' typed steps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanningAnswer {
+    pub groups: Vec<GroupAnswer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupAnswer {
+    pub unknowns: Vec<Vec<PathStep>>,
+}
+
+/// Each unknown of a solve's group, by its typed steps, with its decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SolveAnswer {
+    pub decisions: Vec<(Vec<PathStep>, DecisionAnswer)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportAnswer {
+    pub for_loop: Option<LoopReportAnswer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoopReportAnswer {
+    pub solves: Vec<Vec<PathStep>>,
+    pub closing_reads: Vec<String>,
+    pub auto_at: Vec<Vec<PathStep>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnswerFailure {
     Cycle,
@@ -185,6 +332,8 @@ pub enum AnswerFailure {
     Blocked,
     /// This crate's own failure.
     Instance(InstanceFailure),
+    /// A solve's own failure, which an unknown of its group shares.
+    Solve(SolveFailure),
     /// Whether the node is there is undetermined: a guard it is under is
     /// undefined, of this class.
     PresenceUndetermined(Class),
@@ -216,9 +365,94 @@ pub(crate) fn of_value(value: &Erased) -> HostAnswer {
         HostAnswer::Summary(summary_answer(summary))
     } else if let Some(problem) = any.downcast_ref::<Problem>() {
         HostAnswer::Problem(problem_answer(problem))
+    } else if let Some(decision) = any.downcast_ref::<Decision>() {
+        HostAnswer::Decision(decision_answer(decision))
+    } else if let Some(planning) = any.downcast_ref::<Planning>() {
+        HostAnswer::Planning(PlanningAnswer {
+            groups: planning
+                .groups
+                .iter()
+                .map(|group| GroupAnswer {
+                    unknowns: group.unknowns.iter().map(UnknownName::typed).collect(),
+                })
+                .collect(),
+        })
+    } else if let Some(result) = any.downcast_ref::<SolveResult>() {
+        HostAnswer::Solve(SolveAnswer {
+            decisions: result
+                .decisions
+                .iter()
+                .map(|(unknown, decision)| (unknown.typed(), decision_answer(decision)))
+                .collect(),
+        })
+    } else if let Some(report) = any.downcast_ref::<SolveReport>() {
+        HostAnswer::Report(ReportAnswer {
+            for_loop: report.for_loop.as_ref().map(|report| LoopReportAnswer {
+                solves: report.solves.clone(),
+                closing_reads: report.closing_reads.clone(),
+                auto_at: report.auto_at.clone(),
+            }),
+        })
     } else {
         HostAnswer::Internal(<Erased as Value>::type_name(value))
     }
+}
+
+/// The answer a measure gives: each comparison's difference in written
+/// order, and the state its comparisons imply.
+pub(crate) fn measure_answer(measured: &Measured) -> MeasureAnswer {
+    match measured {
+        Measured::None => MeasureAnswer::None,
+        Measured::Of(tree) => MeasureAnswer::Measure {
+            differences: tree
+                .comparisons()
+                .iter()
+                .map(|comparison| comparison.difference())
+                .collect(),
+            implies: match tree.state() {
+                KBool::True => ImpliedState::Satisfied,
+                KBool::False => ImpliedState::Violated,
+                KBool::Undef => ImpliedState::Undetermined,
+            },
+        },
+    }
+}
+
+fn decision_answer(decision: &Decision) -> DecisionAnswer {
+    match decision {
+        Decision::Decided(decided) => DecisionAnswer::Decided {
+            value: decided.value().clone(),
+            notes: decided.notes().to_vec(),
+        },
+        Decision::NotDecided(reason) => DecisionAnswer::NotDecided(reason_answer(reason)),
+    }
+}
+
+fn reason_answer(reason: &Reason) -> ReasonAnswer {
+    match reason {
+        Reason::NoValueFits { turned_down, inner } => ReasonAnswer::NoValueFits {
+            turned_down: typed_names(turned_down),
+            inner: inner.as_ref().map(|inner| InnerReasonAnswer {
+                unknown: inner.unknown.typed(),
+                reason: Box::new(reason_answer(&inner.reason)),
+            }),
+        },
+        Reason::NotUnique { shown } => ReasonAnswer::NotUnique {
+            shown: shown.clone(),
+        },
+        Reason::NoneFound { stopped_by, tie } => ReasonAnswer::NoneFound {
+            stopped_by: stopped_by.clone(),
+            tie: typed_names(tie),
+        },
+        Reason::PresenceUndetermined { guard, class } => ReasonAnswer::PresenceUndetermined {
+            guard: guard.typed(),
+            class: *class,
+        },
+    }
+}
+
+fn typed_names(names: &[ConstraintName]) -> Vec<Vec<PathStep>> {
+    names.iter().map(ConstraintName::typed).collect()
 }
 
 fn verdict_answer(verdict: &Verdict) -> VerdictAnswer {
@@ -278,6 +512,7 @@ fn problem_answer(problem: &Problem) -> ProblemAnswer {
             .collect(),
         outside: outside_answer(&problem.outside),
         children: problem.children.iter().map(child_answer).collect(),
+        relation: problem.relation.clone(),
     }
 }
 
@@ -289,6 +524,7 @@ fn unknown_answer(unknown: &ProblemUnknown) -> UnknownAnswer {
         },
         guards: typed_guards(&unknown.guards),
         given_under: unknown.given_under.as_ref().map(typed_guard),
+        placement: unknown.placement.clone(),
     }
 }
 
@@ -332,4 +568,159 @@ fn typed_guards(guards: &[GuardAt]) -> Vec<Vec<PathStep>> {
 
 fn typed_guard(guard: &GuardAt) -> Vec<PathStep> {
     guard.steps.iter().flat_map(step_map::typed).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use reify_core::{PathName, PathStep};
+    use reify_eval_core::Erased;
+    use reify_ir::Value;
+
+    use super::{
+        DecisionAnswer, GroupAnswer, HostAnswer, InnerReasonAnswer, LoopReportAnswer,
+        PlanningAnswer, ReasonAnswer, ReportAnswer, SolveAnswer, of_value,
+    };
+    use crate::constraint_name::{ConstraintName, UnknownName};
+    use crate::decision::{Decided, Decision, Note};
+    use crate::solve_reason::{InnerReason, Reason, StoppedBy};
+    use crate::solve_results::{Group, LoopReport, Planning, SolveReport, SolveResult};
+    use crate::step_map;
+
+    fn name(text: &str) -> PathName {
+        PathName::new(text).expect("a test name is a name")
+    }
+
+    /// The unknown at the members `names` below the owner.
+    fn unknown(names: &[&str]) -> UnknownName {
+        UnknownName::below_owner(names.iter().map(|n| step_map::member(&name(n))).collect())
+    }
+
+    fn typed(names: &[&str]) -> Vec<PathStep> {
+        names.iter().map(|n| PathStep::Member(name(n))).collect()
+    }
+
+    #[test]
+    fn a_decision_is_answered_with_its_word_its_value_and_what_it_carries() {
+        let decided = Decision::Decided(Decided::new(Value::Int(3), vec![Note::StrictBound]));
+        assert_eq!(
+            of_value(&decided as &Erased),
+            HostAnswer::Decision(DecisionAnswer::Decided {
+                value: Value::Int(3),
+                notes: vec![Note::StrictBound],
+            })
+        );
+        let not_decided = Decision::NotDecided(Reason::NoValueFits {
+            turned_down: vec![ConstraintName::below_owner(vec![
+                step_map::member(&name("a")),
+                step_map::constraint(1),
+            ])],
+            inner: Some(InnerReason {
+                unknown: unknown(&["a", "x"]),
+                reason: Box::new(Reason::NoneFound {
+                    stopped_by: StoppedBy::NoCandidates,
+                    tie: vec![ConstraintName::below_owner(vec![step_map::constraint(0)])],
+                }),
+            }),
+        });
+        assert_eq!(
+            of_value(&not_decided as &Erased),
+            HostAnswer::Decision(DecisionAnswer::NotDecided(ReasonAnswer::NoValueFits {
+                turned_down: vec![vec![PathStep::Member(name("a")), PathStep::Constraint(1)]],
+                inner: Some(InnerReasonAnswer {
+                    unknown: typed(&["a", "x"]),
+                    reason: Box::new(ReasonAnswer::NoneFound {
+                        stopped_by: StoppedBy::NoCandidates,
+                        tie: vec![vec![PathStep::Constraint(0)]],
+                    }),
+                }),
+            }))
+        );
+    }
+
+    #[test]
+    fn a_planning_result_is_answered_with_its_groups_unknowns() {
+        let planning = Planning {
+            groups: vec![
+                Group {
+                    unknowns: vec![unknown(&["x"]), unknown(&["y"])],
+                },
+                Group {
+                    unknowns: vec![unknown(&["a", "z"])],
+                },
+            ],
+        };
+        assert_eq!(
+            of_value(&planning as &Erased),
+            HostAnswer::Planning(PlanningAnswer {
+                groups: vec![
+                    GroupAnswer {
+                        unknowns: vec![typed(&["x"]), typed(&["y"])],
+                    },
+                    GroupAnswer {
+                        unknowns: vec![typed(&["a", "z"])],
+                    },
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn a_solve_s_result_is_answered_with_each_unknown_s_decision() {
+        let result = SolveResult {
+            decisions: vec![
+                (unknown(&["x"]), Decision::decided(Value::Int(2))),
+                (
+                    unknown(&["y"]),
+                    Decision::NotDecided(Reason::NotUnique {
+                        shown: Box::new([Value::Int(1), Value::Int(2)]),
+                    }),
+                ),
+            ],
+        };
+        assert_eq!(
+            of_value(&result as &Erased),
+            HostAnswer::Solve(SolveAnswer {
+                decisions: vec![
+                    (
+                        typed(&["x"]),
+                        DecisionAnswer::Decided {
+                            value: Value::Int(2),
+                            notes: Vec::new(),
+                        },
+                    ),
+                    (
+                        typed(&["y"]),
+                        DecisionAnswer::NotDecided(ReasonAnswer::NotUnique {
+                            shown: Box::new([Value::Int(1), Value::Int(2)]),
+                        }),
+                    ),
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn a_report_is_answered_with_its_loop() {
+        let report = SolveReport {
+            for_loop: Some(LoopReport {
+                solves: vec![typed(&["a"]), typed(&["b"])],
+                closing_reads: vec!["len = self.b.k".to_string()],
+                auto_at: vec![typed(&["a", "k"]), typed(&["b", "k"])],
+            }),
+        };
+        assert_eq!(
+            of_value(&report as &Erased),
+            HostAnswer::Report(ReportAnswer {
+                for_loop: Some(LoopReportAnswer {
+                    solves: vec![typed(&["a"]), typed(&["b"])],
+                    closing_reads: vec!["len = self.b.k".to_string()],
+                    auto_at: vec![typed(&["a", "k"]), typed(&["b", "k"])],
+                }),
+            })
+        );
+        assert_eq!(
+            of_value(&SolveReport { for_loop: None } as &Erased),
+            HostAnswer::Report(ReportAnswer { for_loop: None })
+        );
+    }
 }

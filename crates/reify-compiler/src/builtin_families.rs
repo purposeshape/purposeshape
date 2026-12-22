@@ -10,95 +10,8 @@ use reify_core::field_calculus::{DifferentialOp, differential_codomain};
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, SourceSpan, Type};
 use reify_ir::CompiledExpr;
 
-/// The complete set of stdlib geometry constructor names recognised by the
-/// compiler. This is the **source of truth** for both [`is_geometry_function`]
-/// (derived via `.contains(&name)`) and the dispatch coverage test in
-/// `crates/reify-compiler/tests/harness_geometry_solver/geometry_traits_inference_tests.rs`.
-///
-/// # Maintenance contract
-///
-/// When adding a new geometry function name here, you **must** also add an
-/// explicit arm for it in `infer_traits_for_function_call` (or its `try_*`
-/// companion) in `crates/reify-compiler/src/geometry_traits_inference.rs`.
-/// The test `every_geometry_function_name_has_explicit_dispatch_arm` will
-/// fail loudly if a name is added here without a matching dispatch arm —
-/// turning the previously-silent `_ => InferredTraits::all()` fallback into
-/// a compile-time-traceable assertion failure.
-///
-/// Order matches the original `matches!` in the pre-refactor `is_geometry_function`
-/// for diff readability. Case-sensitive: Reify function names are snake_case.
-pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[
-    "box",
-    "cylinder",
-    "sphere",
-    "linear_pattern",
-    "linear_pattern_2d",
-    "circular_pattern",
-    "mirror",
-    "arbitrary_pattern",
-    "loft",
-    "loft_guided",
-    "extrude",
-    "revolve",
-    "revolve_full",
-    "shell",
-    "shell_open",
-    "thicken",
-    "offset_solid",
-    "offset_surface",
-    "offset_curve",
-    "draft",
-    "chamfer",
-    "chamfer_asymmetric",
-    "fillet",
-    "fillet_all",
-    "union",
-    "intersection",
-    "difference",
-    "union_all",
-    "intersection_all",
-    "sweep",
-    "sweep_guided",
-    "extrude_symmetric",
-    "extrude_infinite",
-    "extrude_infinite_symmetric",
-    "translate",
-    "rotate",
-    "scale",
-    "rotate_around",
-    "apply_transform",
-    "affine_apply",
-    "line_segment",
-    "arc",
-    "helix",
-    "interp",
-    "bezier",
-    "nurbs",
-    "tube",
-    "torus",
-    "pipe",
-    "box_centered",
-    "cylinder_centered",
-    "cone",
-    "wedge",
-    "rectangle",
-    "circle",
-    "polygon",
-    "ellipse",
-    "zone_slab",
-    "zone_cylinder",
-    "zone_annulus",
-    "zone_profile",
-    "half_space",
-    "nurbs_surface",
-    "isosurface",
-    "rounded_box",
-    "rounded_rect",
-];
-
-pub(crate) fn is_geometry_function(name: &str) -> bool {
-    GEOMETRY_FUNCTION_NAMES.contains(&name)
-}
+pub use reify_builtins::geometry_names::GEOMETRY_FUNCTION_NAMES;
+pub(crate) use reify_builtins::geometry_names::{SELECTOR_COMPOSITION_NAMES, is_geometry_function};
 
 /// The complete set of stdlib geometry **query-helper** names recognised by
 /// the compiler. Sibling to [`GEOMETRY_FUNCTION_NAMES`] — these helpers
@@ -439,32 +352,6 @@ pub fn topology_selector_result_type(name: &str) -> Option<reify_core::Type> {
         _ => return None,
     })
 }
-
-/// The complete set of **selector-composition** builtin names — the single
-/// source of truth for [`selector_composition_result_type`].
-///
-/// **Maintenance contract**: adding a name here REQUIRES a parallel arm in
-/// [`selector_composition_result_type`]. Pinned in BOTH directions, so the
-/// slice and the resolver cannot drift: the resolver *reads* this slice as its
-/// membership gate (forward — a name cannot reach the resolver without being
-/// here), and
-/// `unresolved_function::tests::resolver_only_family_slices_match_their_resolvers`
-/// iterates this slice directly — not a hand-maintained fixture — asserting
-/// every entry is claimed for two `Selector`-typed operands (reverse). Without
-/// the reverse test a stale entry could linger here after its resolver arm was
-/// removed, and `is_known_builtin` would keep vouching for a name the compiler
-/// no longer understands — suppressing the very `UnresolvedFunction` warning
-/// this module exists to emit.
-///
-/// **Deliberate overlap with [`GEOMETRY_FUNCTION_NAMES`]**: `union` and
-/// `difference` are ALSO CSG geometry functions. The collision is resolved by
-/// operand shape, not by name — `selector_composition_result_type` returns
-/// `None` when no operand is `Type::Selector(_)`, so the CSG forms fall
-/// through to the `is_geometry_function` arm. `intersect` is
-/// selector-composition-only (the CSG spelling is `intersection`).
-///
-/// Case-sensitive: Reify function names are snake_case.
-pub(crate) const SELECTOR_COMPOSITION_NAMES: &[&str] = &["union", "intersect", "difference"];
 
 /// Is `name` in the selector-composition vocabulary? Name-only classification
 /// — a `.contains` over [`SELECTOR_COMPOSITION_NAMES`]. Says nothing about

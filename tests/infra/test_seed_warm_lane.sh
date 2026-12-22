@@ -415,19 +415,20 @@ run_helper_real() {
     cat > "$real_stub_dir/cp" << 'REAL_STUB_EOF'
 #!/usr/bin/env bash
 echo "cp $*" >> "${REIFY_TEST_CALLS_FILE:-/dev/null}"
-# REIFY_TEST_FD9_SQUATTER=1 (task #5705, Q4c): fork a long-lived child that
+# REIFY_TEST_LOCKFD_SQUATTER=1 (task #5705, Q4c): fork a long-lived child that
 # DELIBERATELY inherits every descriptor open in this stub -- including seed's
-# lane-lock FD 9 -- and never closes any of them. That is the one thing seed's
-# own `{ rm -rf ...; } 9<&- &` jobs only do TRANSIENTLY (their 9<&- runs in the
-# child, microseconds after the fork), so it turns the fork-window race into a
-# GUARANTEED live dup-holder at probe time: hermetic, no scheduling, no load.
-# The squatter's PID goes to REIFY_TEST_FD9_SQUATTER_PIDFILE so the caller can
-# prove it is alive and really holds the lock FD (readlink /proc/<pid>/fd/9),
-# then reap it. Forked BEFORE the copy so it exists on the cp-failure path too.
-# Callers that do not set this var are byte-for-byte unaffected.
-if [ "${REIFY_TEST_FD9_SQUATTER:-}" = "1" ]; then
-    sleep "${REIFY_TEST_FD9_SQUATTER_SECS:-30}" &
-    echo "$!" > "${REIFY_TEST_FD9_SQUATTER_PIDFILE:-/dev/null}"
+# lane-lock FD 8 (LANE_LOCK_FD) -- and never closes any of them. That is the
+# one thing seed's own detached jobs only do TRANSIENTLY (their
+# _close_inherited_fds runs in the child, microseconds after the fork), so it
+# turns the fork-window race into a GUARANTEED live dup-holder at probe time:
+# hermetic, no scheduling, no load. The squatter's PID goes to
+# REIFY_TEST_LOCKFD_SQUATTER_PIDFILE so the caller can prove it is alive and
+# really holds the lock FD (readlink /proc/<pid>/fd/8), then reap it. Forked
+# BEFORE the copy so it exists on the cp-failure path too. Callers that do not
+# set this var are byte-for-byte unaffected.
+if [ "${REIFY_TEST_LOCKFD_SQUATTER:-}" = "1" ]; then
+    sleep "${REIFY_TEST_LOCKFD_SQUATTER_SECS:-30}" &
+    echo "$!" > "${REIFY_TEST_LOCKFD_SQUATTER_PIDFILE:-/dev/null}"
 fi
 if [ "${REIFY_TEST_REFLINK_OK:-}" = "1" ]; then
     # Physically copy src→dest using plain cp -a (test environment is non-XFS)
@@ -623,6 +624,166 @@ assert "A4: neither mode flag exits non-zero" test "$RC" -ne 0
 reset_calls
 run_helper "$A_BASE" "$A_LANE" --fresh-checkout --reset-in-place
 assert "A5: both mode flags exits non-zero" test "$RC" -ne 0
+
+# A6 (task 8624): seed sources scripts/lib_lane_lock.sh from its own directory.
+# A copy without it is a wiring error, exit 2, raised before argv parsing so
+# even --help trips it (warm-lane-gc.sh's lib_live_refs.sh guard, mirrored).
+A6_DIR="$(mktemp -d /tmp/test-seed-A6-XXXXXX)"
+_TMPDIRS+=("$A6_DIR")
+cp "$SCRIPT" "$A6_DIR/seed-warm-lane.sh"
+A6_RC=0
+A6_ERR="$(bash "$A6_DIR/seed-warm-lane.sh" --help 2>&1 >/dev/null)" || A6_RC=$?
+assert "A6: a seed copied without lib_lane_lock.sh exits 2 (wiring error), even for --help" \
+    test "$A6_RC" -eq 2
+assert "A6: stderr names the missing lib (lib_lane_lock.sh not found)" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "lib_lane_lock.sh not found"' _ "$A6_ERR"
+
+# ── CAP-B9 (task 8670, S20 L8 boundary B9; the CAP- prefix keeps it apart from
+# Block B's RUSTFLAGS B1-B9, as LH-B2/LH-B3 do): `--capabilities` prints the
+# CAPABILITY-GATED flags, one per line, exact spelling, and exits 0 ignoring
+# every other argument. A capability-gated flag is an optional flag whose
+# support varies by lane vintage, so a caller probes each lane's own copy of
+# seed before passing it; the base flags every vintage accepts are never
+# listed. B9 holds two directions, both by running seed: every listed flag is
+# consumed by the parser (CAP-B9c), and a flag no list names is refused even
+# when the parser has an arm for it (CAP-B9d).
+# Rule: docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md D10
+# and §5 B9. ────────────────────────────────────────────────────────────────
+# CAP_EXPECTED is the public contract dark-factory consumes: pinned literally.
+CAP_EXPECTED=$'--assume-lane-lock-held\n--distinct-lock-refusal-rc'
+
+# _cap_not <cmd...>: succeeds iff <cmd...> fails (assert runs functions in the
+# main shell, so a negating wrapper function works where `! cmd` would not
+# carry a description).
+_cap_not() {
+    if "$@" >/dev/null 2>&1; then
+        return 1
+    fi
+    return 0
+}
+
+# CAP-B9a: the probe itself.
+reset_calls
+run_helper --capabilities
+CAP_OUT="$OUT"
+assert "CAP-B9a: --capabilities exits 0" test "$RC" -eq 0
+assert "CAP-B9a: --capabilities prints exactly the two capability-gated flags, one per line" \
+    test "$CAP_OUT" = "$CAP_EXPECTED"
+assert "CAP-B9a: --capabilities writes nothing to stderr" test -z "$ERR_OUT"
+assert "CAP-B9a: --capabilities ran no stubbed cp/find/touch/git (CALLS_FILE empty)" \
+    test ! -s "$CALLS_FILE"
+
+# CAP-B9b: other arguments are ignored. An unknown flag BEFORE --capabilities
+# and a valueless --touch AFTER it must not fail the probe. Uses the isolated
+# A_LANE (never a bare /tmp path: the run_helper bare-/tmp lane finalizer
+# records the second positional).
+reset_calls
+run_helper "$A_BASE" "$A_LANE" --unknown-flag-xyz --capabilities --touch
+assert "CAP-B9b: --capabilities exits 0 despite an unknown flag before and a valueless --touch after" \
+    test "$RC" -eq 0
+assert "CAP-B9b: ... and still prints exactly the capability list" \
+    test "$OUT" = "$CAP_EXPECTED"
+
+# CAP-B9c: each listed flag is one the parser consumes. A bare flag runs the
+# whole parser and stops at positional validation, so nothing is touched.
+mapfile -t CAP_LISTED <<< "$CAP_OUT"
+CAP_PROBED=0
+for cap in "${CAP_LISTED[@]}"; do
+    [ -n "$cap" ] || continue
+    reset_calls
+    run_helper "$cap"
+    CAP_PROBED=$(( CAP_PROBED + 1 ))
+    assert "CAP-B9c: listed flag $cap parses (stderr has no 'Unknown flag')" \
+        _cap_not bash -c 'printf "%s\n" "$1" | grep -qF "Unknown flag"' _ "$ERR_OUT"
+    assert "CAP-B9c: listed flag $cap is consumed and seed stops at positional validation" \
+        bash -c 'printf "%s\n" "$1" | grep -qF "seed mode requires <base_target_dir> and <lane_dir>"' _ "$ERR_OUT"
+done
+assert "CAP-B9c: the probe loop actually ran (at least one listed flag)" \
+    test "$CAP_PROBED" -ge 1
+# Non-vacuity control: a flag the parser does not know DOES print `Unknown flag`.
+reset_calls
+run_helper --cap-b9-not-a-flag
+assert "CAP-B9c: control: a bogus flag prints 'Unknown flag' (the probe above can fail)" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "Unknown flag"' _ "$ERR_OUT"
+
+# CAP-B9d: a flag no list names is refused, even when the parser has an arm
+# for it. A copy of seed (with its sibling lib, see A6) gets one extra arm,
+# inserted before the `-h|--help)` arm; the arm shifts, so it would consume
+# the flag if the parser reached it. The flag must still be refused as
+# unknown: a capability arm added to the parser without a CAPABILITIES entry
+# never ships.
+CAP_MUT_DIR="$(mktemp -d /tmp/test-seed-CAPB9-XXXXXX)"
+_TMPDIRS+=("$CAP_MUT_DIR")
+cp "$REPO_ROOT/scripts/lib_lane_lock.sh" "$CAP_MUT_DIR/lib_lane_lock.sh"
+CAP_MUT_ARM='        --cap-b9-unlisted) shift ;;'
+# _cap_inject_arm <out> <line>...: copy $SCRIPT to <out> with the given lines
+# inserted immediately before the parser's `-h|--help)` arm.
+_cap_inject_arm() {
+    local out="$1"; shift
+    local lines
+    lines="$(printf '%s\n' "$@")"
+    awk -v lines="$lines" '/^while \[ \$# -gt 0 \]; do$/ {p=1}
+         p && !done && /^[[:space:]]*-h\|--help\)[[:space:]]*$/ {
+             print lines; done=1
+         }
+         {print}' "$SCRIPT" > "$out"
+}
+_cap_inject_arm "$CAP_MUT_DIR/seed-warm-lane.sh" "$CAP_MUT_ARM"
+assert "CAP-B9d: control: the injected --cap-b9-unlisted arm landed in the copy" \
+    grep -qxF -- "$CAP_MUT_ARM" "$CAP_MUT_DIR/seed-warm-lane.sh"
+CAP_MUT_RC=0
+CAP_MUT_ERR="$(bash "$CAP_MUT_DIR/seed-warm-lane.sh" --cap-b9-unlisted 2>&1 >/dev/null)" || CAP_MUT_RC=$?
+assert "CAP-B9d: an unlisted flag with a parser arm exits 2" test "$CAP_MUT_RC" -eq 2
+assert "CAP-B9d: ... refused as 'Unknown flag: --cap-b9-unlisted'" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "Unknown flag: --cap-b9-unlisted"' _ "$CAP_MUT_ERR"
+
+# ── EXC (task 12423): `--exit-codes` prints seed's exit-code table, one row per
+# code, `<code><TAB><NAME><TAB><meaning>`, and exits 0 ignoring every other
+# argument. It is a query mode like --capabilities, not a capability-gated
+# flag, so CAP_EXPECTED does not list it. The NAMES are the public vocabulary
+# a caller reads the codes by: pinned here as a sorted literal list. Each
+# EXC-c check runs seed into one outcome and asserts the observed exit equals
+# the table's entry for that outcome's name; the checks that need Block O and
+# Block Q fixtures sit beside those blocks' own literal-code asserts. ─────────
+EXC_EXPECTED_NAMES=$'BAD_KNOB\nBASE_ABSENT\nFAILED\nLANE_LOCK_CONTENDED\nLANE_LOCK_NOT_HELD\nLANE_LOCK_REFUSED\nOK\nUSAGE'
+
+# EXC-a: the probe itself.
+reset_calls
+run_helper --exit-codes
+EXC_TABLE="$OUT"
+assert "EXC-a: --exit-codes exits 0" test "$RC" -eq 0
+assert "EXC-a: --exit-codes writes nothing to stderr" test -z "$ERR_OUT"
+assert "EXC-a: --exit-codes ran no stubbed cp/find/touch/git (CALLS_FILE empty)" \
+    test ! -s "$CALLS_FILE"
+assert "EXC-a: --exit-codes prints at least one row" test -n "$EXC_TABLE"
+assert "EXC-a: every row is <code 0-255><TAB><NAME [A-Z][A-Z0-9_]*><TAB><non-empty meaning>" \
+    bash -c 'printf "%s\n" "$1" | awk -F"\t" '"'"'NF != 3 || $1 !~ /^[0-9]+$/ || $1 + 0 > 255 || $2 !~ /^[A-Z][A-Z0-9_]*$/ || $3 == "" { bad = 1 } END { exit bad }'"'"'' _ "$EXC_TABLE"
+assert "EXC-a: codes are unique" \
+    bash -c '[ -z "$(printf "%s\n" "$1" | cut -f1 | sort | uniq -d)" ]' _ "$EXC_TABLE"
+assert "EXC-a: names are unique" \
+    bash -c '[ -z "$(printf "%s\n" "$1" | cut -f2 | sort | uniq -d)" ]' _ "$EXC_TABLE"
+assert "EXC-a: the names are exactly the public vocabulary (sorted): ${EXC_EXPECTED_NAMES//$'\n'/ }" \
+    bash -c '[ "$(printf "%s\n" "$1" | cut -f2 | LC_ALL=C sort)" = "$2" ]' _ "$EXC_TABLE" "$EXC_EXPECTED_NAMES"
+
+# _exc_code <NAME>: the code --exit-codes gives NAME, read from EXC_TABLE.
+# Prints nothing for a name the table lacks, so a `test "$RC" -eq` against it
+# fails rather than passing vacuously.
+_exc_code() {
+    printf '%s\n' "$EXC_TABLE" | awk -F'\t' -v name="$1" '$2 == name { print $1; exit }'
+}
+
+# EXC-b: other arguments are ignored. An unknown flag BEFORE --exit-codes and a
+# valueless --touch AFTER it must not fail the probe (as CAP-B9b).
+reset_calls
+run_helper "$A_BASE" "$A_LANE" --unknown-flag-xyz --exit-codes --touch
+assert "EXC-b: --exit-codes exits 0 despite an unknown flag before and a valueless --touch after" \
+    test "$RC" -eq 0
+assert "EXC-b: ... and still prints the same table" test "$OUT" = "$EXC_TABLE"
+
+# EXC-c (USAGE): an unknown flag exits the table's USAGE code.
+reset_calls
+run_helper --exc-not-a-flag
+assert "EXC-c: an unknown flag exits USAGE ($(_exc_code USAGE))" test "$RC" -eq "$(_exc_code USAGE)"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Block B — RUSTFLAGS guard (B5 / D4)
@@ -1329,10 +1490,10 @@ assert "I10b: outside-mount: stderr names mount/misuse" \
 # /tmp: this is a DIFFERENT hazard than the dirname()/.reseed-trash collision
 # that motivated _LANE_ROOT for other lanes (this fixture's misuse guard
 # refuses before ever reaching the rename-to-trash path, so R1 never sees
-# it). The hazard here is a SIBLING lane-lock: scripts/seed-warm-lane.sh
-# computes LANE_LOCK="${LANE_DIR}.lock" (:522) — a sibling of LANE_DIR, not a
-# child — and creates it (:563, `exec 9>"$LANE_LOCK"`) BEFORE the
-# self-clobber misuse guard refuses (I11), so the lock is created even
+# it). The hazard here is a SIBLING lane-lock: seed's lane-lock block
+# acquires lane_lock_path's `${LANE_DIR}.lock` (scripts/lib_lane_lock.sh) — a
+# sibling of LANE_DIR, not a child — and lane_lock_acquire creates it BEFORE
+# the self-clobber misuse guard refuses (I11), so the lock is created even
 # though RC != 0. A bare-/tmp
 # I_SC_BASE_PARENT would strand that sibling lock at top-level /tmp, outside
 # every _TMPDIRS entry — the sibling is not INSIDE the registered directory,
@@ -1354,14 +1515,14 @@ assert "I12: self-clobber: cp NEVER invoked (refused before clone)" \
     bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
 # I12b/I12c: pin the sibling lane-lock leak (task 5609). scripts/seed-warm-lane.sh
-# unconditionally enters its lane-lock path for --fresh-checkout (:510) and
-# computes LANE_LOCK="${LANE_DIR}.lock" — a SIBLING of LANE_DIR, not a child —
-# creating it (:563, `exec 9>"$LANE_LOCK"`) BEFORE the self-clobber misuse
-# guard above refuses. So the lock exists even though RC != 0 (I12b), and it
+# unconditionally enters its lane-lock path for --fresh-checkout and acquires
+# lane_lock_path's `${LANE_DIR}.lock` — a SIBLING of LANE_DIR, not a child —
+# which lane_lock_acquire creates BEFORE the self-clobber misuse guard above
+# refuses. So the lock exists even though RC != 0 (I12b), and it
 # must be nested under $_LANE_ROOT so the existing cleanup() EXIT trap's
 # `rm -rf "$_LANE_ROOT"` reclaims it as a child of I_SC_BASE_PARENT's own
 # private parent (i.e. a sibling of I_SC_BASE_PARENT itself) (I12c).
-assert "I12b: self-clobber: sibling lane-lock \${I_SC_BASE_PARENT}.lock exists (seed-warm-lane.sh:563's exec 9>\"\$LANE_LOCK\" creates it before the misuse guard refuses)" \
+assert "I12b: self-clobber: sibling lane-lock \${I_SC_BASE_PARENT}.lock exists (lane_lock_acquire creates it before the misuse guard refuses)" \
     bash -c '[ -n "$1" ] && [ -e "$1.lock" ]' _ "$I_SC_BASE_PARENT"
 assert "I12c: self-clobber: the sibling lane-lock is nested under \$_LANE_ROOT (so cleanup()'s rm -rf reclaims it)" \
     bash -c '[ -n "$1" ] || exit 1; case "$1" in "$2"/*) exit 0 ;; *) exit 1 ;; esac' _ "${I_SC_BASE_PARENT}.lock" "${_LANE_ROOT:-/nonexistent}"
@@ -2082,6 +2243,8 @@ RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" \
     run_helper "$O_BASE" "$O_LANE" --fresh-checkout
 
 assert "O1: base-absent exits 76 (distinct code)" test "$RC" -eq 76
+assert "EXC-c: base-absent exits BASE_ABSENT ($(_exc_code BASE_ABSENT))" \
+    test "$RC" -eq "$(_exc_code BASE_ABSENT)"
 assert "O2a: base-absent: stderr says base is missing" \
     bash -c 'printf "%s\n" "$1" | grep -qi "base is missing"' _ "$ERR_OUT"
 assert "O2b: base-absent: stderr says NOT a reflink-capability fault" \
@@ -2602,18 +2765,18 @@ assert "Q4b: seed emits the explicit lane-lock release marker on stderr (the LOC
 # because the defect they target is a scheduling race that seed's own detached
 # child almost always loses. So the only permanent guards were structural
 # greps: they would still pass for a release that ran but did nothing — a
-# typo'd `flock -u 8`, or a `flock -u` reordered after a close of FD 9 (which
+# typo'd `flock -u 9`, or a `flock -u` reordered after a close of FD 8 (which
 # leaves the OFD locked while the marker still prints). The one behavioural
 # check of the real semantics lived in test_seed_lane_lock_release_soak.sh,
 # which is default-SKIPPING and therefore never runs in the gate.
 #
 # WHY Q4's EXISTING KNOB CANNOT FILL IT: REIFY_TEST_SLEEP_RESEED_TRASH_RM=1
-# keeps a background rm alive past the probe, but that child is spawned as
-# `{ ...; } 9<&- &` — the redirection is applied by the child BEFORE it execs
-# the sleeping rm stub, so the sleeper holds NO FD 9 and squats on nothing.
+# keeps a background rm alive past the probe, but that child runs
+# _close_inherited_fds BEFORE it execs the sleeping rm stub, so the sleeper
+# holds NO lane-lock FD and squats on nothing.
 #
-# THE FIXTURE: REIFY_TEST_FD9_SQUATTER=1 makes run_helper_real's cp stub fork a
-# plain `sleep` that inherits FD 9 and never closes it. It outlives seed by
+# THE FIXTURE: REIFY_TEST_LOCKFD_SQUATTER=1 makes run_helper_real's cp stub
+# fork a plain `sleep` that inherits FD 8 (LANE_LOCK_FD) and never closes it. It outlives seed by
 # construction, so at probe time a live process provably holds a dup of the OFD
 # carrying seed's exclusive flock. The lock can then only read back FREE if
 # seed's LOCK_UN really dropped it for the WHOLE open file description rather
@@ -2622,7 +2785,7 @@ assert "Q4b: seed emits the explicit lane-lock release marker on stderr (the LOC
 #
 # NON-VACUITY is structural, not a second timing observation: the three
 # Q4c-fixture asserts pin that the squatter exists, is still alive at probe
-# time, and that /proc/<pid>/fd/9 really resolves to THIS lane's lock file. If
+# time, and that /proc/<pid>/fd/8 really resolves to THIS lane's lock file. If
 # the fixture ever stops reproducing that shape it fails loudly instead of
 # quietly degrading into "the lock was free because nothing held it".
 Q_LANE4C="$(make_isolated_lane Q-lane4c)"
@@ -2630,24 +2793,24 @@ mkdir -p "$Q_LANE4C/target"
 echo "stale artifact" > "$Q_LANE4C/target/stale.a"
 Q_LOCK4C="${Q_LANE4C}.lock"
 _TMPDIRS+=("$Q_LOCK4C")
-Q_SQPID_FILE4C="$(mktemp /tmp/test-seed-warm-lane-fd9squatter-XXXXXX)"
+Q_SQPID_FILE4C="$(mktemp /tmp/test-seed-warm-lane-lockfd-squatter-XXXXXX)"
 _TMPDIRS+=("$Q_SQPID_FILE4C")
 
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
-    REIFY_TEST_FD9_SQUATTER=1 REIFY_TEST_FD9_SQUATTER_PIDFILE="$Q_SQPID_FILE4C" \
+    REIFY_TEST_LOCKFD_SQUATTER=1 REIFY_TEST_LOCKFD_SQUATTER_PIDFILE="$Q_SQPID_FILE4C" \
     run_helper_real "$Q_BASE" "$Q_LANE4C" --fresh-checkout --lane-lock
 
 Q_SQPID4C="$(cat "$Q_SQPID_FILE4C" 2>/dev/null || true)"
 
 assert "Q4c: seed exits 0 (the squatter fixture does not disturb the reseed itself)" \
     test "$RC" -eq 0
-assert "Q4c-fixture: the cp stub recorded a squatter PID (the FD-9 dup-holder was really forked)" \
+assert "Q4c-fixture: the cp stub recorded a squatter PID (the lane-lock-FD dup-holder was really forked)" \
     bash -c '[ -n "$1" ]' _ "$Q_SQPID4C"
 assert "Q4c-fixture: that squatter is STILL ALIVE now that seed has exited (it outlives seed by construction)" \
     kill -0 "$Q_SQPID4C"
-assert "Q4c-fixture: ... and it really holds a dup of seed's lane-lock FD 9 (/proc/<pid>/fd/9 resolves to THIS lane's lock)" \
-    bash -c '[ "$(readlink "/proc/$1/fd/9" 2>/dev/null)" = "$(realpath "$2")" ]' _ "$Q_SQPID4C" "$Q_LOCK4C"
+assert "Q4c-fixture: ... and it really holds a dup of seed's lane-lock FD 8 (/proc/<pid>/fd/8 resolves to THIS lane's lock)" \
+    bash -c '[ "$(readlink "/proc/$1/fd/8" 2>/dev/null)" = "$(realpath "$2")" ]' _ "$Q_SQPID4C" "$Q_LOCK4C"
 assert "Q4c: the lane lock is FREE anyway — LOCK_UN dropped it for the whole OFD, not just for seed's own descriptor" \
     bash -c 'exec 8>"$1"; flock -n 8' _ "$Q_LOCK4C"
 
@@ -2770,6 +2933,8 @@ RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 REIFY_WARM_LANE_LANE_LOCK_WAIT=abc \
     run_helper_real "$Q_BASE" "$Q_LANE7" --fresh-checkout --lane-lock
 
 assert "Q5c: invalid WAIT knob ('abc') -> exit 64 (usage error)" test "$RC" -eq 64
+assert "EXC-c: an invalid REIFY_WARM_LANE_LANE_LOCK_WAIT under --fresh-checkout exits BAD_KNOB ($(_exc_code BAD_KNOB))" \
+    test "$RC" -eq "$(_exc_code BAD_KNOB)"
 assert "Q5c: stderr names the invalid knob (REIFY_WARM_LANE_LANE_LOCK_WAIT)" \
     bash -c 'printf "%s\n" "$1" | grep -q "REIFY_WARM_LANE_LANE_LOCK_WAIT"' _ "$ERR_OUT"
 assert "Q5c: sentinel file in <lane>/target still present (no target mutation)" \
@@ -2897,11 +3062,12 @@ assert "Q6b: cp invoked with --reflink=always" \
 
 # ── Q7: --assume-lane-lock-held opt-out is HONORED — a caller that already holds
 # ${LANE_DIR}.lock passes --assume-lane-lock-held so seed SKIPS its own default
-# acquisition and does NOT self-refuse. The held-lock fixture (_q_hold_lane_lock's
+# acquisition and does NOT self-refuse; since task 8624 it VERIFIES the hold
+# instead (lane_lock_assert_held). The held-lock fixture (_q_hold_lane_lock's
 # backgrounded flock -x holder) simulates the caller's own hold; with the opt-out seed reseeds
 # normally (RC 0, target replaced) instead of refusing (75). This is the
-# mechanism thin --reseed (FD 9) and gc reclaim (FD 8) rely on to avoid the
-# flock-non-reentrancy self-refuse under the fail-safe default. ───────────────
+# mechanism thin --reseed and gc reclaim (both on FD 8, LANE_LOCK_FD) rely on to
+# avoid the flock-non-reentrancy self-refuse under the fail-safe default. ─────
 Q_LANE12="$(_q_sentinel_lane 12)"
 _q_hold_lane_lock "$Q_LANE12"
 
@@ -2919,34 +3085,50 @@ assert "Q7: base_artifact.a present in <lane>/target (clone from base succeeded)
     test -f "$Q_LANE12/target/debug/base_artifact.a"
 assert "Q7: cp invoked with --reflink=always" \
     bash -c 'grep "^cp" "$1" | grep -q -- "--reflink=always"' _ "$CALLS_FILE"
+# LH-B1 (task 8624; PRD L1 boundary B1): a hold by a separate process passes
+# the verification.
+assert "LH-B1 (Q7): a held lock passes the --assume-lane-lock-held verification (no LANE_LOCK_NOT_HELD on stderr)" \
+    bash -c '! printf "%s\n" "$1" | grep -q "LANE_LOCK_NOT_HELD"' _ "$ERR_OUT"
 
 _q_release_lane_lock
 
-# ── Q7b (task #5705): --assume-lane-lock-held must leave the CALLER's lock
-# ALONE. seed now drops its lane lock with an explicit `flock -u 9` before
-# exiting (the FD-9 fork-window fix); that release is guarded on
-# _should_acquire_lane_lock, i.e. it runs ONLY on the branch where seed opened
-# FD 9 itself. Without that guard an `--assume-lane-lock-held` run would unlock
-# a descriptor it INHERITED — releasing the caller's lock and re-opening the
-# very inv.2 clobber window --lane-lock exists to close. That is strictly worse
-# than the bug being fixed, so it gets its own pinned test.
+# ── Q7b (task #5705; FD 8 since task 8624): --assume-lane-lock-held must leave
+# the CALLER's lock ALONE. seed drops a lane lock it acquired with
+# lane_lock_release (an explicit `flock -u 8`) from an EXIT trap installed ONLY
+# on its acquire path, and lane_lock_release keys only on the lib's owner
+# record (scripts/lib_lane_lock.sh, LANE-LOCK RELEASE CONTRACT). Without those
+# guards an `--assume-lane-lock-held` run would unlock a descriptor it
+# INHERITED — releasing the caller's lock and re-opening the very inv.2
+# clobber window --lane-lock exists to close. That is strictly worse than the
+# bug being fixed, so it gets its own pinned test.
+#
+# MUTATION NOTE (R7): Q7b reds when release is unconditional, i.e. when
+# lane_lock_release ignores the owner record AND seed's trap runs on every
+# path. Per-guard measured rows: the message of the task 8624 commit "seed
+# acquires, releases and asserts the lane lock through lib_lane_lock.sh".
 #
 # WHY Q7 ABOVE DOES NOT COVER THIS: Q7 holds the lock in a BACKGROUNDED
-# SUBSHELL (`( flock -x 9 ... ) 9>"$LOCK" &`), so its FD 9 belongs to that
-# subshell and seed never inherits it — an unguarded `flock -u 9` inside seed
-# would find FD 9 unopened and change nothing observable. The REAL shape of
-# thin --reseed / gc reclaim is the caller holding the lock on FD 9 in the very
-# process that execs seed, so Q7b holds it HERE, in the test shell, and lets
-# run_helper_real's plain `bash "$SCRIPT"` child inherit it exactly as thin's
-# would.
+# SUBSHELL (`( flock -x 9 ... ) 9>"$LOCK" &`), so its descriptor belongs to
+# that subshell and seed never inherits it — an unguarded `flock -u 8` inside
+# seed would find FD 8 unopened and change nothing observable. The REAL shape
+# of thin --reseed / gc reclaim is the caller holding the lock on FD 8 in the
+# very process that execs seed, so Q7b holds it HERE, in the test shell, and
+# lets run_helper_real's plain `bash "$SCRIPT"` child inherit it exactly as
+# thin's would.
+#
+# The setup's `flock -n 8` stays the CONTINUATION line of its assert:
+# tests/infra/test_flock_detached_fork_guard.sh's real-tree scan reads this
+# file, and a standalone flock on an FD this file opens, upstream of its
+# detached jobs, would be an acquire site there.
 #
 # The probe MUST be a separate process: flock is per-open-file-description, so
 # a probe run inside this shell would see our own lock and succeed regardless.
 #
 # REIFY_WARM_LANE_RESEED_TRASH_SYNC=1 (foreground trash rm) is load-bearing for
 # DETERMINISM here, and is not the property under test: with the default async
-# rm, seed forks `{ rm -rf ...; } 9<&- &`, and that detached child transiently
-# holds a dup of THIS SHELL's OFD 9 — so the final "probe now succeeds" control
+# rm, seed forks a detached rm whose child transiently holds a dup of THIS
+# SHELL's OFD 8 until its _close_inherited_fds runs — so the final "probe now
+# succeeds" control
 # below would race it exactly the way #5705's production bug races acquire_lane.
 # Forcing the rm foreground leaves zero detached children, so the control is a
 # clean two-way detector rather than a second copy of the race.
@@ -2963,24 +3145,75 @@ touch "$Q_LOCK12B"
 _q7b_probe_acquired() { bash -c 'exec 8>"$1"; flock -n 8' _ "$1"; }
 _q7b_probe_refused()  { ! _q7b_probe_acquired "$1"; }
 
-exec 9>"$Q_LOCK12B"
-assert "Q7b-setup: the TEST SHELL itself holds the lane lock on FD 9 (thin --reseed's real shape, unlike Q7's backgrounded subshell)" \
-    flock -n 9
+exec 8>"$Q_LOCK12B"
+assert "Q7b-setup: the TEST SHELL itself holds the lane lock on FD 8 (thin --reseed's and gc reclaim's real shape, unlike Q7's backgrounded subshell)" \
+    flock -n 8
 
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 REIFY_WARM_LANE_RESEED_TRASH_SYNC=1 \
     run_helper_real "$Q_BASE" "$Q_LANE12B" --fresh-checkout --assume-lane-lock-held
 
-assert "Q7b: --assume-lane-lock-held with the caller's lock INHERITED on FD 9 → exit 0 (seed skipped its own acquire)" \
+assert "Q7b: --assume-lane-lock-held with the caller's lock INHERITED on FD 8 → exit 0 (seed skipped its own acquire)" \
     test "$RC" -eq 0
 assert "Q7b: seed does NOT announce a lane-lock release it does not own (marker absent from stderr)" \
     bash -c '! printf "%s\n" "$1" | grep -q "explicit flock -u before exit"' _ "$ERR_OUT"
 assert "Q7b: the CALLER'S LOCK SURVIVED seed — a separate-process probe still cannot acquire it" \
     _q7b_probe_refused "$Q_LOCK12B"
 
-exec 9>&-
-assert "Q7b: ... and that same probe SUCCEEDS once the test shell drops FD 9 (a detector, not a constant refusal)" \
+exec 8>&-
+assert "Q7b: ... and that same probe SUCCEEDS once the test shell drops FD 8 (a detector, not a constant refusal)" \
     _q7b_probe_acquired "$Q_LOCK12B"
+
+# ── LH-B2/LH-B3 (task 8624, S20 L1 boundaries B2/B3; the LH- prefix keeps
+# them apart from Block B's RUSTFLAGS B1-B3): --assume-lane-lock-held is
+# VERIFIED, not trusted. A caller that claims a hold it does not have must not
+# get a reseed: seed checks with lane_lock_assert_held BEFORE any target
+# mutation and refuses with exit 70 and a `LANE_LOCK_NOT_HELD:` line
+# (dark-factory maps 70 to FAULT). LH-B2: the lock file exists but nobody
+# holds it. LH-B3: there is no lock file at all, and the check must not create
+# one (A1). ─────────────────────────────────────────────────────────────────
+Q_LANE_B2="$(make_isolated_lane Q-laneB2)"
+mkdir -p "$Q_LANE_B2/target"
+echo "sentinel content" > "$Q_LANE_B2/target/SENTINEL.txt"
+Q_LOCK_B2="${Q_LANE_B2}.lock"
+_TMPDIRS+=("$Q_LOCK_B2")
+touch "$Q_LOCK_B2"
+
+reset_calls
+RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
+    run_helper_real "$Q_BASE" "$Q_LANE_B2" --fresh-checkout --assume-lane-lock-held
+
+assert "LH-B2: --assume-lane-lock-held with an UNHELD lock → exit 70" \
+    test "$RC" -eq 70
+assert "EXC-c: --assume-lane-lock-held with no holder exits LANE_LOCK_NOT_HELD ($(_exc_code LANE_LOCK_NOT_HELD))" \
+    test "$RC" -eq "$(_exc_code LANE_LOCK_NOT_HELD)"
+assert "LH-B2: stderr carries LANE_LOCK_NOT_HELD:" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "LANE_LOCK_NOT_HELD:"' _ "$ERR_OUT"
+assert "LH-B2: STDOUT is EMPTY (fail-closed, no path emitted)" \
+    bash -c '[ -z "$1" ]' _ "$OUT"
+assert "LH-B2: sentinel file in <lane>/target still present (lane NOT touched)" \
+    test -f "$Q_LANE_B2/target/SENTINEL.txt"
+assert "LH-B2: cp NEVER invoked (refused before clone)" \
+    bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
+
+Q_LANE_B3="$(make_isolated_lane Q-laneB3)"
+mkdir -p "$Q_LANE_B3/target"
+echo "sentinel content" > "$Q_LANE_B3/target/SENTINEL.txt"
+
+reset_calls
+RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
+    run_helper_real "$Q_BASE" "$Q_LANE_B3" --fresh-checkout --assume-lane-lock-held
+
+assert "LH-B3: --assume-lane-lock-held with NO lock file → exit 70" \
+    test "$RC" -eq 70
+assert "LH-B3: stderr carries LANE_LOCK_NOT_HELD:" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "LANE_LOCK_NOT_HELD:"' _ "$ERR_OUT"
+assert "LH-B3: STDOUT is EMPTY (fail-closed, no path emitted)" \
+    bash -c '[ -z "$1" ]' _ "$OUT"
+assert "LH-B3: the check did NOT create the lock file" \
+    bash -c '[ ! -e "$1.lock" ]' _ "$Q_LANE_B3"
+assert "LH-B3: sentinel file in <lane>/target still present (lane NOT touched)" \
+    test -f "$Q_LANE_B3/target/SENTINEL.txt"
 
 # ── Q8: --assume-lane-lock-held + --lane-lock is a CONTRADICTION → usage error
 # (exit 2). --lane-lock says "acquire the lane lock yourself"; --assume-lane-lock-held
@@ -3115,9 +3348,7 @@ _q_release_lane_lock
 # BEHAVIOUR: the exit code with and without the flag, on both refusal arms,
 # and the paths where the flag must be inert.
 #
-# The flag string is spelled once here and reused by every case below. In
-# seed's own arg parser it must stay a LITERAL, because dark-factory's
-# capability probe text-greps the lane's copy of the script for it.
+# The flag string is spelled once here and reused by every case below.
 Q11_FLAG="--distinct-lock-refusal-rc"
 # The stderr marker Q13 pins, hoisted here because Q11c doubles as Q13's
 # non-vacuity control (the token must be ABSENT on a success run).
@@ -3134,6 +3365,8 @@ RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
 
 assert "Q11a: lock held + --distinct-lock-refusal-rc → exit 77 (lock contention), NOT 75 (disk pressure)" \
     test "$RC" -eq 77
+assert "EXC-c: a contended lock under --distinct-lock-refusal-rc exits LANE_LOCK_CONTENDED ($(_exc_code LANE_LOCK_CONTENDED))" \
+    test "$RC" -eq "$(_exc_code LANE_LOCK_CONTENDED)"
 assert "Q11a: STDOUT is EMPTY (fail-closed, no path emitted — the flag does not weaken the guard)" \
     bash -c '[ -z "$1" ]' _ "$OUT"
 assert "Q11a: sentinel file in <lane>/target still present (lane NOT clobbered)" \
@@ -3157,6 +3390,8 @@ RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
 
 assert "Q11b: COMPAT PIN — lock held, flag ABSENT → exit 75 unchanged (an unpatched dark-factory sees today's behaviour)" \
     test "$RC" -eq 75
+assert "EXC-c: a contended lock by default exits LANE_LOCK_REFUSED ($(_exc_code LANE_LOCK_REFUSED))" \
+    test "$RC" -eq "$(_exc_code LANE_LOCK_REFUSED)"
 assert "Q11b: COMPAT PIN — sentinel survives (default refusal path otherwise unchanged)" \
     test -f "$Q_HELD_LANE/target/SENTINEL.txt"
 _q_release_lane_lock
@@ -4913,13 +5148,13 @@ assert "V8: scripts/seed-warm-lane.sh has ZERO detached (bare-&) jobs lacking a 
 
 # ── V9-V13: the FD-8 lane-lock arm — replicates warm-lane-gc.sh's production
 # invocation EXACTLY: an EXCLUSIVE flock on the per-lane mutex (FD 8,
-# ${lane}.lock) held in the PARENT, a SHARED flock on the gen lock (FD 9)
-# held in an inner subshell, and seed invoked with --assume-lane-lock-held so
-# it never opens its own FD 9 (scripts/warm-lane-gc.sh:559-565 the FD-8
-# acquire, :645-649 the seed subshell + pipe; scripts/seed-warm-lane.sh's
-# "flock is NOT re-entrant" comment, next to --assume-lane-lock-held's own
-# flag parsing, names the convention: "thin --reseed on FD 9, gc reclaim on
-# FD 8"). One lane with a NON-EMPTY target/ AND a pre-planted `<lane>.999999`
+# LANE_LOCK_FD, ${lane}.lock) held in the PARENT, a SHARED flock on the gen
+# lock (FD 9) held in an inner subshell, and seed invoked with
+# --assume-lane-lock-held so it never opens the lane-lock FD itself and only
+# verifies the hold (warm-lane-gc.sh's Pass-1 lane_lock_acquire and its
+# _reseed_lane_pinned seed subshell + pipe; since task 8624 thin --reseed and
+# gc reclaim both hold the lane lock on LANE_LOCK_FD, scripts/lib_lane_lock.sh).
+# One lane with a NON-EMPTY target/ AND a pre-planted `<lane>.999999`
 # orphan (Q4e recipe) fires BOTH detach sites in ONE run,
 # mirroring the real caller shape rather than two synthetic ones.
 #
@@ -4942,8 +5177,8 @@ echo "orphan artifact" > "$V_ORPHAN_PATH3/orphan.a"
 V_ORPHAN_GLOB3="*/.reseed-trash/$(basename "$V_LANE3").999999"
 V_TRASH_GLOB3="*/.reseed-trash/$(basename "$V_LANE3").*"
 
-# gc's ${WORKTREES_DIR}/${name}.lock == seed's own ${LANE_DIR}.lock
-# (scripts/seed-warm-lane.sh's `LANE_LOCK="${LANE_DIR}.lock"` assignment) --
+# gc's lane lock == seed's own ${LANE_DIR}.lock (both derive it with
+# lane_lock_path, scripts/lib_lane_lock.sh) --
 # the SAME file, minted fresh here exactly as make_isolated_lane's own
 # docstring anticipates ("its sibling
 # ${lane}.lock ... files"), reclaimed by the suite's one EXIT trap with no
@@ -4956,6 +5191,10 @@ V_GENLOCK3="$_LANE_ROOT/.v-genlock3"
 V_FDLOG3="$_LANE_ROOT/.v-fdlog3"
 : > "$V_FDLOG3"
 V_SINK4="$_LANE_ROOT/.v-sink4"
+
+# The harness below spells the lane-lock FD as a literal 8; tie it to the lib.
+assert "V9-setup: scripts/lib_lane_lock.sh's LANE_LOCK_FD is 8, the FD this harness holds the lane lock on" \
+    bash -c 'source "$1"; [ "$LANE_LOCK_FD" = 8 ]' _ "$REPO_ROOT/scripts/lib_lane_lock.sh"
 
 set +e
 ( exec 8>"$V_LOCK3"
@@ -5690,16 +5929,13 @@ unset REIFY_WARM_LANE_RERERE_ARM
 # `arm` from `check`. That distinction is the whole point of the block — a
 # `check` would REPORT the drift while leaving all ~253 lanes ARMED.
 #
-# MECHANISM — a guard SHIM beside a fixture copy of the script. Sound here for a
-# reason established by measurement, not assumed: `_SCRIPT_DIR` is derived once
-# at scripts/seed-warm-lane.sh:171 from BASH_SOURCE[0], and `grep -n _SCRIPT_DIR`
-# returns exactly three lines — that derivation plus its only two uses, the `-x`
-# existence gate (:1666) and the invocation (:1668). seed sources no sibling lib
-# at all, and the sibling it runs on every clone,
-# drop-canon-invocation-files.py, is staged beside the copy with the
-# canon_cache.py and canon_store.py it imports (tasks 10442, 10441), so a copy
-# into a temp dir is faithful in every respect EXCEPT which guard it finds —
-# precisely the substitution wanted. run_helper is UNCHANGED: it
+# MECHANISM — a guard SHIM beside a fixture copy of the script. Sound here
+# because seed reaches every sibling through `_SCRIPT_DIR`, derived once from
+# BASH_SOURCE[0]. The one sibling lib it sources, lib_lane_lock.sh (task 8624),
+# and the sibling it runs on every clone, drop-canon-invocation-files.py, with
+# the canon_cache.py and canon_store.py it imports (tasks 10442, 10441), are
+# staged beside the copy, so a copy into a temp dir is faithful in every
+# respect EXCEPT which guard it finds — precisely the substitution wanted. run_helper is UNCHANGED: it
 # invokes `bash "$SCRIPT" "$@"`, so BASH_SOURCE[0] — and therefore _SCRIPT_DIR —
 # resolves to the temp dir.
 #
@@ -5713,7 +5949,8 @@ unset REIFY_WARM_LANE_RERERE_ARM
 W10_DIR="$(mktemp -d /tmp/test-seed-W10-XXXXXX)"
 _TMPDIRS+=("$W10_DIR")
 cp "$SCRIPT" "$W10_DIR/seed-warm-lane.sh"
-cp "$REPO_ROOT/scripts/drop-canon-invocation-files.py" "$REPO_ROOT/scripts/canon_cache.py" \
+cp "$REPO_ROOT/scripts/lib_lane_lock.sh" \
+    "$REPO_ROOT/scripts/drop-canon-invocation-files.py" "$REPO_ROOT/scripts/canon_cache.py" \
     "$REPO_ROOT/scripts/canon_store.py" "$W10_DIR/"
 W10_ARGV="$W10_DIR/guard-argv"
 

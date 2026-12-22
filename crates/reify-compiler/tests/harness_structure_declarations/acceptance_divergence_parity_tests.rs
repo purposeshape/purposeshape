@@ -6,7 +6,7 @@
 use reify_compiler::CompiledModule;
 use reify_core::diagnostics::DiagnosticCode;
 use reify_core::{Diagnostic, Severity};
-use reify_test_support::{compile_source_with_stdlib, errors_only, is_ctor_conformance_code};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only, is_ctor_conformance_code};
 
 fn ctor_conformance_diags(module: &CompiledModule) -> Vec<&Diagnostic> {
     module
@@ -138,7 +138,7 @@ fn assert_row(ctor_src: &str, fn_src: &str, expected: &[(DiagnosticCode, &str)])
 /// Asserts that `src` emits exactly `expected` (code, Error severity, full message,
 /// in order) as ctor-conformance diagnostics and no other error.
 fn assert_site(site: &str, src: &str, expected: &[(DiagnosticCode, &str)]) {
-    let module = compile_source_with_stdlib(src);
+    let module = bootstrap_compile_source_with_stdlib(src);
     let hygiene = non_ctor_conformance_errors(&module);
     assert!(
         hygiene.is_empty(),

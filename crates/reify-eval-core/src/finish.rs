@@ -8,6 +8,7 @@ use crate::content::Content;
 use crate::dependence::Dependence;
 use crate::erased_kind::ErasedKind;
 use crate::event::{ClaimFailure, RequestId};
+use crate::failure::{Failure, Panicked};
 use crate::hash::Hash128;
 use crate::index::{Entry, Indexes, LastResult, NodeKey, Views};
 use crate::kinds::Kinds;
@@ -18,7 +19,7 @@ use crate::path_table::{PathId, PathTable};
 use crate::previous::{self, KeptState};
 use crate::produced::Claim;
 use crate::requests::Requests;
-use crate::store::{Filing, Store, StoredResult};
+use crate::store::{Answering, Filing, Store, StoredResult};
 use crate::task::Finished;
 use crate::unrepeatable::Origin;
 use crate::waits::Waits;
@@ -35,9 +36,40 @@ pub(crate) struct Place<'a> {
     pub alternatives: Option<usize>,
 }
 
-/// Files `outcome`, which the body `finished` left produced at `place`
-/// with `claim`, the claim its run stands by (`stood_by`), in `store` at
-/// the end of the chain its reads took it
+/// A finished run's `outcome`, with what it is to the store as its kind's
+/// functions beside its body give it: `leaf`, the content the kind hashes
+/// a value by (`Content::leaf_of`), and `value_bytes`, what the value
+/// costs. A failure or absent has neither.
+pub(crate) struct Measured {
+    pub outcome: Outcome<Erased>,
+    pub leaf: Option<Hash128>,
+    pub value_bytes: u64,
+}
+
+/// `outcome`, which a run of `kind` just produced, measured: its kind's
+/// `content`, then its `size`, each called once and neither for a failure
+/// or absent. The panic, where either panicked: the run then ends as a
+/// body that panics does, and nothing is filed for it (contract 9; Leo's
+/// ruling of 2026-12-20, esc-12076-3).
+pub(crate) fn measured(
+    outcome: Outcome<Erased>,
+    kind: &dyn ErasedKind,
+) -> Result<Measured, Panicked> {
+    let leaf = Content::leaf_of(&outcome, kind)?;
+    let value_bytes = match &outcome {
+        Outcome::Value(value) => kind.size(&**value)?,
+        Outcome::Failure(_) | Outcome::Absent => 0,
+    };
+    Ok(Measured {
+        outcome,
+        leaf,
+        value_bytes,
+    })
+}
+
+/// Files the outcome of `measured`, which the body `finished` left produced
+/// at `place`, with `claim`, the claim its run stands by (`stood_by`),
+/// in `store` at the end of the chain its reads took it
 /// through, and returns
 /// the node's final answer with its content, the children its run
 /// declared with their declarations, the level of the deepest substitution it depended
@@ -54,20 +86,28 @@ pub(crate) struct Place<'a> {
 /// filed. The answer is the result the store keeps where the run is
 /// filed, which is the first filed at its key: at most one result per key
 /// is live (contract 5.6), and a later run's own result is dropped, with
-/// what it holds. The result's claim, recorded beside it and on the
-/// answer, is the body's, but a view-opener whose trials took a result not
+/// what it holds. The answer remembers the key the store reports it holds
+/// that result at (`Entry::stored_at`), none where the run is filed
+/// nowhere or the store returned its result unfiled (`Answering`). The
+/// result's claim, recorded beside it and on the answer, is the body's,
+/// but a view-opener whose trials took a result not
 /// claimed deterministic, or one whose run asked for last time, is not
 /// deterministic, whatever its body claims (contract 5.6, as ruled,
 /// esc-10573-3). Whether the run asked for last time is recorded beside
 /// the result and on the answer too. Where the result is claimed deterministic and the
 /// dropped result differs from the one kept, the claim is shown false
-/// (`held_differs`). A result
+/// (`held_differs`). Where comparing the two meets a panic in the kind's
+/// `content` on the kept result, the answer is instead the failure that
+/// names the panic (`Failure::FunctionPanicked`), given in the snapshot's
+/// index only and answered from no key, while the store keeps the held
+/// result; no claim is shown false (contract 9; Leo's ruling of
+/// 2026-12-20, esc-12076-3). A result
 /// that depended on a substitution is filed like any other (contract 6):
 /// the supposed contents it read are in its key, so a lookup finds it
 /// wherever what it reads has those contents.
 pub(crate) fn filed(
     finished: Finished,
-    outcome: Outcome<Erased>,
+    measured: Measured,
     claim: Claim,
     nonces: &mut Nonces,
     kinds: &Kinds,
@@ -97,20 +137,21 @@ pub(crate) fn filed(
         claim
     };
     let key = chain.key().hash();
+    let Measured {
+        outcome,
+        leaf,
+        value_bytes,
+    } = measured;
     let (content, kept_state, nonce) = content_and_state(
         &outcome,
         kept_state,
         last.as_ref(),
-        kind,
+        leaf,
         key,
         claim,
         nonces,
     );
-    let value_bytes = match &outcome {
-        Outcome::Value(value) => kind.size(&**value),
-        Outcome::Failure(_) | Outcome::Absent => 0,
-    };
-    let keyed = matches!(&outcome, Outcome::Value(value) if kind.content(&**value).is_none());
+    let keyed = matches!(&outcome, Outcome::Value(_)) && leaf.is_none();
     let filing = Filing {
         outside_views: place.outside_views,
         origin: Origin {
@@ -120,53 +161,61 @@ pub(crate) fn filed(
     };
     let result = StoredResult {
         kind: declaration.kind(),
-        outcome: outcome.clone(),
+        outcome,
         content,
         claim,
-        kept: kept_state.clone(),
+        kept: kept_state,
         value_bytes,
         asked_last_time,
     };
-    let (views, kept) = if !opened_view {
-        (Views::NoneOpened, Some(store.file(chain, result, filing)))
+    let (views, answering) = if !opened_view {
+        (Views::NoneOpened, store.file(chain, result, filing))
     } else if chain.has_read_through_view() {
         let declared = declaration.content();
         let recorded = recording.finish(place.path, declared, place.limits, place.paths, kinds);
         match recorded {
             Some((rested_on, trials)) => {
                 let alternatives = place.alternatives;
-                let kept = store.file_rested_on(chain, rested_on, result, alternatives, filing);
-                (Views::Opened(Some(trials)), kept)
+                let answering =
+                    store.file_rested_on(chain, rested_on, result, alternatives, filing);
+                (Views::Opened(Some(trials)), answering)
             }
-            None => (Views::Opened(None), None),
+            None => (Views::Opened(None), Answering::Unfiled(result)),
         }
     } else {
-        (Views::Opened(None), None)
+        (Views::Opened(None), Answering::Unfiled(result))
     };
-    let claim_failure = kept
-        .as_ref()
-        .filter(|kept| claim == Claim::Deterministic && held_differs(kept, content, kind, key))
-        .map(|_| ClaimFailure::OtherContentThanHeld);
-    let (outcome, content, claim, kept_state, asked_last_time) = match kept {
-        Some(kept) => (
-            kept.outcome,
-            kept.content,
-            kept.claim,
-            kept.kept,
-            kept.asked_last_time,
-        ),
-        None => (outcome, content, claim, kept_state, asked_last_time),
+    let held = match &answering {
+        Answering::At(_, kept) if claim == Claim::Deterministic => {
+            held_differs(kept, content, kind, key)
+        }
+        Answering::At(..) | Answering::Unfiled(_) => Ok(false),
     };
+    let claim_failure = matches!(held, Ok(true)).then_some(ClaimFailure::OtherContentThanHeld);
+    let (answer, stored_at) = answering.into_parts();
     let entry = Entry {
         declaration: Some(declaration),
         children_declared: children,
         reads: reads.into(),
         views,
         run_declarers,
-        claim: Some(claim),
-        kept: kept_state,
-        asked_last_time,
-        ..Entry::settled(outcome, content, dependence)
+        claim: Some(answer.claim),
+        kept: answer.kept,
+        asked_last_time: answer.asked_last_time,
+        stored_at,
+        ..Entry::settled(answer.outcome, answer.content, dependence)
+    };
+    let entry = match held {
+        Ok(_) => entry,
+        Err(panicked) => {
+            let failure = Failure::from(panicked);
+            Entry {
+                content: Content::of_failure(&failure),
+                outcome: Outcome::Failure(failure),
+                stored_at: None,
+                ..entry
+            }
+        }
     };
     Filed {
         entry,
@@ -174,8 +223,9 @@ pub(crate) fn filed(
     }
 }
 
-/// The content of `outcome`, which a run of `kind` produced at the key
-/// hashed as `key` with `claim`, and the state kept beside it, given
+/// The content of `outcome`, which a run produced at the key hashed as
+/// `key` with `claim`, its kind hashing it by `leaf`
+/// (`Content::leaf_of`), and the state kept beside it, given
 /// `kept`, the state the run kept, and `last`, last time's answer at its
 /// path where the run was given it (contract 5.6, 5.7, as ruled,
 /// esc-10572-4). A result that is that answer's value returned again keeps
@@ -188,7 +238,7 @@ fn content_and_state(
     outcome: &Outcome<Erased>,
     kept: Option<KeptState>,
     last: Option<&LastResult>,
-    kind: &dyn ErasedKind,
+    leaf: Option<Hash128>,
     key: Hash128,
     claim: Claim,
     nonces: &mut Nonces,
@@ -203,7 +253,7 @@ fn content_and_state(
             let unique = nonces.unique(claim);
             let minted = matches!(unique, Unique::ToRun(_));
             (
-                Content::of_produced(outcome, kind, key, unique),
+                Content::of_produced(outcome, leaf, key, unique),
                 kept,
                 minted,
             )
@@ -236,8 +286,22 @@ pub(crate) struct Filed {
 /// from the result of content `own` a run of `kind` claimed deterministic
 /// there, by the content each has as a claim of determinism. The run's own
 /// content is that already; a kept result of the same content is the same.
-fn held_differs(kept: &StoredResult, own: Content, kind: &dyn ErasedKind, key: Hash128) -> bool {
-    kept.content != own && Content::of_deterministic(&kept.outcome, kind, key) != own
+/// The panic, where the kind's `content` panics on the kept result: that
+/// is a panic beside the body on a result already stored, so `filed`
+/// gives the node the failure that names it in place of the held result,
+/// in the snapshot's index only, and shows no claim false (contract 9;
+/// Leo's ruling of 2026-12-20, esc-12076-3).
+fn held_differs(
+    kept: &StoredResult,
+    own: Content,
+    kind: &dyn ErasedKind,
+    key: Hash128,
+) -> Result<bool, Panicked> {
+    if kept.content == own {
+        return Ok(false);
+    }
+    let leaf = Content::leaf_of(&kept.outcome, kind)?;
+    Ok(Content::of_deterministic(&kept.outcome, leaf, key) != own)
 }
 
 /// Who a final answer concerns: the live requests to tell, the paths that

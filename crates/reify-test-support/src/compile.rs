@@ -47,21 +47,27 @@ fn parse_with_stdlib_or_panic(source: &str) -> reify_ast::ParsedModule {
     parsed
 }
 
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
+///
 /// Parse and compile `source` without asserting absence of compile errors.
 /// Returns the compiled module with whatever diagnostics were produced.
 ///
 /// Use this for tests that expect compilation errors/warnings. For tests
-/// that expect clean compilation, use [`parse_and_compile`] instead.
+/// that expect clean compilation, use [`bootstrap_parse_and_compile`] instead.
 ///
 /// # Panics
 /// Panics if there are any parse errors (but NOT compile errors).
 #[track_caller]
-pub fn compile_source(source: &str) -> reify_compiler::CompiledModule {
+pub fn bootstrap_compile_source(source: &str) -> reify_compiler::CompiledModule {
     let parsed = parse_or_panic(source);
     reify_compiler::compile(&parsed)
 }
 
-/// Like [`compile_source`] but uses a custom `module_name` for the module path
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
+///
+/// Like [`bootstrap_compile_source`] but uses a custom `module_name` for the module path
 /// instead of the default `"test"`.
 ///
 /// Useful when diagnostic or debug output should show a descriptive module name
@@ -70,19 +76,22 @@ pub fn compile_source(source: &str) -> reify_compiler::CompiledModule {
 /// # Panics
 /// Panics if there are any parse errors (but NOT compile errors).
 #[track_caller]
-pub fn compile_source_named(source: &str, module_name: &str) -> reify_compiler::CompiledModule {
+pub fn bootstrap_compile_source_named(source: &str, module_name: &str) -> reify_compiler::CompiledModule {
     let parsed = parse_or_panic_named(source, module_name);
     reify_compiler::compile(&parsed)
 }
 
-/// Like [`compile_source`] but compiled against `prelude`, the modules whose
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
+///
+/// Like [`bootstrap_compile_source`] but compiled against `prelude`, the modules whose
 /// `pub` declarations the consumer sees. The consumer module is `"test"`, so
-/// name preludes with [`compile_source_named`].
+/// name preludes with [`bootstrap_compile_source_named`].
 ///
 /// # Panics
 /// Panics if there are any parse errors (but NOT compile errors).
 #[track_caller]
-pub fn compile_source_with_prelude(
+pub fn bootstrap_compile_source_with_prelude(
     source: &str,
     prelude: &[reify_compiler::CompiledModule],
 ) -> reify_compiler::CompiledModule {
@@ -90,9 +99,12 @@ pub fn compile_source_with_prelude(
     reify_compiler::compile_with_prelude(&parsed, prelude)
 }
 
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
+///
 /// Parse and compile `source` with stdlib, without asserting absence of compile errors.
 ///
-/// Like [`compile_source`] but uses `reify_compiler::compile_with_stdlib` so that
+/// Like [`bootstrap_compile_source`] but uses `reify_compiler::compile_with_stdlib` so that
 /// stdlib types and traits are available during compilation, and routes the
 /// parse step through `reify_compiler::parse_with_stdlib` so prelude-stdlib
 /// enum names participate in `EnumAccess` disambiguation.
@@ -100,17 +112,17 @@ pub fn compile_source_with_prelude(
 /// # Panics
 /// Panics if there are any parse errors (but NOT compile errors).
 #[track_caller]
-pub fn compile_source_with_stdlib(source: &str) -> reify_compiler::CompiledModule {
+pub fn bootstrap_compile_source_with_stdlib(source: &str) -> reify_compiler::CompiledModule {
     let parsed = parse_with_stdlib_or_panic(source);
     reify_compiler::compile_with_stdlib(&parsed)
 }
 
 /// Build the function table an `EvalContext` needs in order to evaluate a module
-/// compiled by [`compile_source_with_stdlib`] the way PRODUCTION does.
+/// compiled by [`bootstrap_compile_source_with_stdlib`] the way PRODUCTION does.
 ///
 /// # Why this exists
 ///
-/// [`compile_source_with_stdlib`] returns a [`reify_compiler::CompiledModule`]
+/// [`bootstrap_compile_source_with_stdlib`] returns a [`reify_compiler::CompiledModule`]
 /// whose `.functions` is **user-source-only**. The compile pipeline pushes only
 /// the module's own AST fns into `ctx.functions`
 /// (`compile_builder/functions_phase.rs:79-92`); prelude fns arrive through a
@@ -150,7 +162,7 @@ pub fn compile_source_with_stdlib(source: &str) -> reify_compiler::CompiledModul
 /// # Example
 ///
 /// ```ignore
-/// let module = compile_source_with_stdlib("structure S { let v = through(5mm) }");
+/// let module = bootstrap_compile_source_with_stdlib("structure S { let v = through(5mm) }");
 /// let expr = get_let_expr(&module, "v");
 /// let values = ValueMap::new();
 /// let functions = prelude_backed_functions(&module);
@@ -170,6 +182,9 @@ pub fn prelude_backed_functions(
     merged
 }
 
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
+///
 /// Parse and compile `source` WITHOUT asserting absence of parse errors.
 ///
 /// The compiler itself forwards each parse error as one `Severity::Error`
@@ -182,25 +197,28 @@ pub fn prelude_backed_functions(
 /// Use this for tests that exercise rejection now emitted at the *parse*
 /// layer — e.g. out-of-range numeric literals, which task #4681 moved from a
 /// compile-layer `!is_finite()` guard to a parse-layer range check. Unlike
-/// [`compile_source`] (which calls `parse_or_panic` and aborts on any parse
+/// [`bootstrap_compile_source`] (which calls `parse_or_panic` and aborts on any parse
 /// error), this helper lets the test inspect the combined diagnostics via
 /// `errors_only(&module)` exactly as it would for a compile-layer rejection.
 ///
 /// Compilation still runs on whatever (possibly partial) AST the parser
 /// produced, so downstream invariants like "the offending unit is NOT
 /// registered" remain observable.
-pub fn compile_source_allow_parse_errors(source: &str) -> reify_compiler::CompiledModule {
+pub fn bootstrap_compile_source_allow_parse_errors(source: &str) -> reify_compiler::CompiledModule {
     reify_compiler::compile(&reify_syntax::parse(source, ModulePath::single("test")))
 }
 
-/// Like [`compile_source_allow_parse_errors`] but parses with the stdlib
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
+///
+/// Like [`bootstrap_compile_source_allow_parse_errors`] but parses with the stdlib
 /// prelude enum names pre-seeded and compiles with the full stdlib context
-/// (mirrors [`compile_source_with_stdlib`]).
+/// (mirrors [`bootstrap_compile_source_with_stdlib`]).
 ///
 /// Same contract: the returned `diagnostics` are exactly what a production
 /// caller of `reify_compiler::compile_with_stdlib` sees, each parse error
 /// forwarded once by the compiler as a `Severity::Error`.
-pub fn compile_source_with_stdlib_allow_parse_errors(
+pub fn bootstrap_compile_source_with_stdlib_allow_parse_errors(
     source: &str,
 ) -> reify_compiler::CompiledModule {
     reify_compiler::compile_with_stdlib(&reify_compiler::parse_with_stdlib(
@@ -209,71 +227,86 @@ pub fn compile_source_with_stdlib_allow_parse_errors(
     ))
 }
 
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
+///
 /// Parse and compile `source`, then extract the first template.
 /// Returns the template and the full list of diagnostics.
 ///
 /// # Panics
 /// Panics if there are parse errors or if the compiled module has no templates.
 #[track_caller]
-pub fn compile_first_template(source: &str) -> (TopologyTemplate, Vec<Diagnostic>) {
-    let compiled = compile_source(source);
+pub fn bootstrap_compile_first_template(source: &str) -> (TopologyTemplate, Vec<Diagnostic>) {
+    let compiled = bootstrap_compile_source(source);
     let diagnostics = compiled.diagnostics;
     let template = compiled
         .templates
         .into_iter()
         .next()
-        .expect("compile_first_template: no templates in compiled module");
+        .expect("bootstrap_compile_first_template: no templates in compiled module");
     (template, diagnostics)
 }
 
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
+///
 /// Parse and compile `source`, then extract the template with the given `name`.
 /// Returns the template and the full list of diagnostics.
 ///
 /// # Panics
 /// Panics if there are parse errors or if no template with `name` is found.
 #[track_caller]
-pub fn compile_template(source: &str, name: &str) -> (TopologyTemplate, Vec<Diagnostic>) {
-    let compiled = compile_source(source);
+pub fn bootstrap_compile_template(source: &str, name: &str) -> (TopologyTemplate, Vec<Diagnostic>) {
+    let compiled = bootstrap_compile_source(source);
     let diagnostics = compiled.diagnostics;
     // let-else, not a closure: see tests/track_caller_panic_location.rs
     let Some(template) = compiled.templates.into_iter().find(|t| t.name == name) else {
-        panic!("compile_template: template {:?} not found", name);
+        panic!("bootstrap_compile_template: template {:?} not found", name);
     };
     (template, diagnostics)
 }
 
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
+///
 /// Parse `source`, assert no parse errors, compile, assert no compile errors.
 /// Returns the compiled module ready for eval.
 ///
 /// # Panics
 /// Panics if there are any parse errors or error-severity compile diagnostics.
 #[track_caller]
-pub fn parse_and_compile(source: &str) -> reify_compiler::CompiledModule {
-    let compiled = compile_source(source);
+pub fn bootstrap_parse_and_compile(source: &str) -> reify_compiler::CompiledModule {
+    let compiled = bootstrap_compile_source(source);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(errors.is_empty(), "compile errors: {:?}", errors);
     compiled
 }
 
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
+///
 /// Parse `source`, assert no parse errors, compile with stdlib, assert no compile errors.
 /// Returns the compiled module ready for eval.
 ///
-/// Identical to [`parse_and_compile`] except uses `reify_compiler::compile_with_stdlib`
+/// Identical to [`bootstrap_parse_and_compile`] except uses `reify_compiler::compile_with_stdlib`
 /// so that stdlib types and traits are available during compilation, and routes
 /// the parse step through `reify_compiler::parse_with_stdlib` (via
-/// [`compile_source_with_stdlib`]) so prelude-stdlib enum names participate
+/// [`bootstrap_compile_source_with_stdlib`]) so prelude-stdlib enum names participate
 /// in `EnumAccess` disambiguation.
 ///
 /// # Panics
 /// Panics if there are any parse errors or error-severity compile diagnostics.
 #[track_caller]
-pub fn parse_and_compile_with_stdlib(source: &str) -> reify_compiler::CompiledModule {
-    let compiled = compile_source_with_stdlib(source);
+pub fn bootstrap_parse_and_compile_with_stdlib(source: &str) -> reify_compiler::CompiledModule {
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(errors.is_empty(), "compile errors: {:?}", errors);
     compiled
 }
 
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
+///
 /// Parse `source`, compile, assert ≥1 Error-severity diagnostic is produced.
 /// If `needle` is non-empty, also assert at least one error message contains it.
 /// Returns the `CompiledModule` for optional further assertions.
@@ -282,8 +315,8 @@ pub fn parse_and_compile_with_stdlib(source: &str) -> reify_compiler::CompiledMo
 /// Panics if there are parse errors, if no compile errors are produced, or
 /// if `needle` is non-empty and no error message contains it.
 #[track_caller]
-pub fn parse_compile_expect_err(source: &str, needle: &str) -> reify_compiler::CompiledModule {
-    let compiled = compile_source(source);
+pub fn bootstrap_parse_compile_expect_err(source: &str, needle: &str) -> reify_compiler::CompiledModule {
+    let compiled = bootstrap_compile_source(source);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(!errors.is_empty(), "expected at least one compile error");
     if !needle.is_empty() {
@@ -297,8 +330,11 @@ pub fn parse_compile_expect_err(source: &str, needle: &str) -> reify_compiler::C
     compiled
 }
 
+/// BOOTSTRAP RUNG, unfaithful to `reify check` on axes 1, 2, 3 of
+/// [`crate::rung_ratchet::Axis`]; prefer the check-faithful rung.
+///
 /// Compile `source` — whose length-semantic argument(s) are deliberately
-/// BARE — via the LENIENT [`compile_source`] (not [`parse_and_compile`],
+/// BARE — via the LENIENT [`bootstrap_compile_source`] (not [`bootstrap_parse_and_compile`],
 /// which hard-asserts zero Error diagnostics and would panic before eval ever
 /// ran), then assert that the resulting compile-layer diagnostics are exactly
 /// what a bare length-semantic argument must produce: at least one Error, and
@@ -323,11 +359,11 @@ pub fn parse_compile_expect_err(source: &str, needle: &str) -> reify_compiler::C
 /// compile-layer Error diagnostic carries a code other than
 /// `DiagnosticCode::ArgTypeMismatch`.
 #[track_caller]
-pub fn compile_expecting_only_arg_type_mismatch(
+pub fn bootstrap_compile_expecting_only_arg_type_mismatch(
     source: &str,
     what: &str,
 ) -> reify_compiler::CompiledModule {
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -363,21 +399,21 @@ mod tests {
 
     #[test]
     fn test_compile_source_valid() {
-        let compiled = super::compile_source(bracket_source());
+        let compiled = super::bootstrap_compile_source(bracket_source());
         assert!(
             !compiled.templates.is_empty(),
-            "compile_source should produce at least one template for bracket source"
+            "bootstrap_compile_source should produce at least one template for bracket source"
         );
     }
 
     #[test]
     fn test_compile_source_with_errors() {
-        // Source with an undefined reference — compile_source should NOT panic,
+        // Source with an undefined reference — bootstrap_compile_source should NOT panic,
         // instead it returns the module WITH error diagnostics.
         let source = r#"structure Bad {
             let x = unknown_variable
         }"#;
-        let compiled = super::compile_source(source);
+        let compiled = super::bootstrap_compile_source(source);
         let errors: Vec<_> = compiled
             .diagnostics
             .iter()
@@ -385,7 +421,7 @@ mod tests {
             .collect();
         assert!(
             !errors.is_empty(),
-            "compile_source with invalid source should produce error diagnostics"
+            "bootstrap_compile_source with invalid source should produce error diagnostics"
         );
     }
 
@@ -397,7 +433,7 @@ mod tests {
             param density : Density = 7850kg/m^3
             param name: String = "Steel"
         }"#;
-        let compiled = super::compile_source_with_stdlib(source);
+        let compiled = super::bootstrap_compile_source_with_stdlib(source);
         let errors: Vec<_> = compiled
             .diagnostics
             .iter()
@@ -405,12 +441,12 @@ mod tests {
             .collect();
         assert!(
             errors.is_empty(),
-            "compile_source_with_stdlib should compile stdlib-dependent source without errors: {:?}",
+            "bootstrap_compile_source_with_stdlib should compile stdlib-dependent source without errors: {:?}",
             errors
         );
     }
 
-    /// Task 2525: `compile_source_with_stdlib` must route the parse step
+    /// Task 2525: `bootstrap_compile_source_with_stdlib` must route the parse step
     /// through `reify_compiler::parse_with_stdlib` so that prelude/stdlib
     /// enum names participate in the parser's `EnumAccess` disambiguation
     /// pass.  A source referencing `CorrosionClass.C5` WITHOUT an inline
@@ -426,7 +462,7 @@ mod tests {
             param corrosion_class : CorrosionClass = CorrosionClass.C5
         }"#;
 
-        let compiled = super::compile_source_with_stdlib(source);
+        let compiled = super::bootstrap_compile_source_with_stdlib(source);
         let errors: Vec<_> = compiled
             .diagnostics
             .iter()
@@ -434,14 +470,14 @@ mod tests {
             .collect();
         assert!(
             errors.is_empty(),
-            "compile_source_with_stdlib should resolve CorrosionClass.C5 against the stdlib prelude (no inline redecl), got errors: {:?}",
+            "bootstrap_compile_source_with_stdlib should resolve CorrosionClass.C5 against the stdlib prelude (no inline redecl), got errors: {:?}",
             errors
         );
     }
 
     #[test]
     fn test_compile_first_template() {
-        let (template, diagnostics) = super::compile_first_template(bracket_source());
+        let (template, diagnostics) = super::bootstrap_compile_first_template(bracket_source());
         assert_eq!(template.name, "Bracket", "first template should be Bracket");
         let errors: Vec<_> = diagnostics
             .iter()
@@ -456,14 +492,14 @@ mod tests {
             structure Alpha { param x: Length = 1mm }
             structure Beta { param y: Length = 2mm }
         "#;
-        let (template, _diags) = super::compile_template(source, "Beta");
+        let (template, _diags) = super::bootstrap_compile_template(source, "Beta");
         assert_eq!(template.name, "Beta", "should extract template named Beta");
     }
 
     #[test]
     #[should_panic(expected = "not found")]
     fn test_compile_template_panics_on_missing_name() {
-        super::compile_template(bracket_source(), "NonExistent");
+        super::bootstrap_compile_template(bracket_source(), "NonExistent");
     }
 
     #[test]
@@ -473,7 +509,7 @@ mod tests {
             let x = unknown_variable
         }"#;
         // Should not panic — the function expects errors.
-        let _compiled = super::parse_compile_expect_err(source, "");
+        let _compiled = super::bootstrap_parse_compile_expect_err(source, "");
     }
 
     #[test]
@@ -482,7 +518,7 @@ mod tests {
         let source = r#"structure Bad {
             let x = totally_undefined_name
         }"#;
-        let _compiled = super::parse_compile_expect_err(source, "totally_undefined_name");
+        let _compiled = super::bootstrap_parse_compile_expect_err(source, "totally_undefined_name");
     }
 
     #[test]
@@ -493,8 +529,8 @@ mod tests {
             param density : Density = 1kg/m^3
             param name: String = "S"
         }"#;
-        // parse_and_compile_with_stdlib panics on errors, so reaching here means success.
-        let compiled = super::parse_and_compile_with_stdlib(source);
+        // bootstrap_parse_and_compile_with_stdlib panics on errors, so reaching here means success.
+        let compiled = super::bootstrap_parse_and_compile_with_stdlib(source);
         assert!(
             !compiled.templates.is_empty(),
             "should produce at least one template"
@@ -503,7 +539,7 @@ mod tests {
 
     #[test]
     fn test_parse_and_compile_valid() {
-        let compiled = super::parse_and_compile(bracket_source());
+        let compiled = super::bootstrap_parse_and_compile(bracket_source());
         let errors = crate::diagnostics::collect_errors(&compiled.diagnostics);
         assert!(errors.is_empty(), "unexpected compile errors: {:?}", errors);
         assert!(
@@ -512,7 +548,7 @@ mod tests {
         );
     }
 
-    // ── compile_expecting_only_arg_type_mismatch ──────────────────────────
+    // ── bootstrap_compile_expecting_only_arg_type_mismatch ──────────────────────────
 
     /// [`crate::fixtures::bare_fillet_source`] with a SECOND, unrelated compile
     /// Error added inside the SAME structure. Measured: TWO Error diagnostics — `ArgTypeMismatch`
@@ -526,7 +562,7 @@ mod tests {
         }
         "#;
 
-    /// compile_expecting_only_arg_type_mismatch: a source whose sole compile
+    /// bootstrap_compile_expecting_only_arg_type_mismatch: a source whose sole compile
     /// Error is the `ArgTypeMismatch` does not panic, AND the module comes back
     /// with its diagnostics INTACT.
     ///
@@ -536,7 +572,7 @@ mod tests {
     /// path — would break that caller while still passing its own assertions.
     #[test]
     fn test_compile_expecting_only_arg_type_mismatch_returns_the_lenient_module() {
-        let compiled = super::compile_expecting_only_arg_type_mismatch(
+        let compiled = super::bootstrap_compile_expecting_only_arg_type_mismatch(
             bare_fillet_source(),
             "modify/sweep magnitude",
         );
@@ -545,7 +581,7 @@ mod tests {
         assert_eq!(
             errors.len(),
             1,
-            "the helper must hand back compile_source's output unchanged, diagnostics \
+            "the helper must hand back bootstrap_compile_source's output unchanged, diagnostics \
              and all; got: {errors:?}"
         );
         assert_eq!(
@@ -556,7 +592,7 @@ mod tests {
         );
     }
 
-    /// compile_expecting_only_arg_type_mismatch: PANIC ARM 1 — a source with no
+    /// bootstrap_compile_expecting_only_arg_type_mismatch: PANIC ARM 1 — a source with no
     /// Error diagnostic at all (what a regressed compile-layer length slot would
     /// look like) panics, and the panic interpolates the caller's `what` noun
     /// verbatim. That interpolation is the only behavioural claim `what` makes,
@@ -565,7 +601,7 @@ mod tests {
     #[test]
     fn test_compile_expecting_only_arg_type_mismatch_panics_when_no_compile_error() {
         let message = panic_message_of(|| {
-            super::compile_expecting_only_arg_type_mismatch(bracket_source(), "pattern spacing");
+            super::bootstrap_compile_expecting_only_arg_type_mismatch(bracket_source(), "pattern spacing");
         });
 
         assert!(
@@ -579,7 +615,7 @@ mod tests {
         );
     }
 
-    /// compile_expecting_only_arg_type_mismatch: PANIC ARM 2 — an
+    /// bootstrap_compile_expecting_only_arg_type_mismatch: PANIC ARM 2 — an
     /// `ArgTypeMismatch` accompanied by a SECOND, unrelated compile Error
     /// panics, and the panic names both the intruder and the family.
     ///
@@ -592,7 +628,7 @@ mod tests {
     #[test]
     fn test_compile_expecting_only_arg_type_mismatch_panics_on_a_second_unrelated_error() {
         let message = panic_message_of(|| {
-            super::compile_expecting_only_arg_type_mismatch(
+            super::bootstrap_compile_expecting_only_arg_type_mismatch(
                 BARE_FILLET_PLUS_UNRELATED_ERROR_SRC,
                 "pattern spacing",
             );

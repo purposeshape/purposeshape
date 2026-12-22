@@ -26,14 +26,14 @@
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DimensionVector, ValueCellId};
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{errors_only, manufacturing_purpose, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, manufacturing_purpose, bootstrap_parse_and_compile_with_stdlib};
 
 /// Compile `source` (asserting no error-severity diagnostics), then — if OCCT
 /// is available — build it through a real-OCCT `Engine` and return the
 /// `BuildResult`. Returns `None` when OCCT is unavailable, signalling the caller
 /// to skip the numeric assertions.
 fn compile_and_build_occt(source: &str) -> Option<reify_eval::BuildResult> {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "fixture should compile with no error-severity diagnostics, got:\n{:#?}",
@@ -390,11 +390,11 @@ fn constraint_inline_query_arg_reaches_a_definite_verdict() {
 /// query — the ONLY shape in which the hoist can change pre-existing export
 /// behaviour, and the shape in which it regressed.
 ///
-/// The hoisted `__geoq_0` torus was initially minted as an ordinary product
+/// The hoisted `__geoq$0` torus was initially minted as an ordinary product
 /// realization. Eval's `non_final_realization_indices` keeps only the
 /// highest-indexed realization with a terminal handle, and the desugarer
-/// inserts `__geoq_0` immediately before its consuming member, so `body`->r0 /
-/// `__geoq_0`->r1 made the measurement torus the "final" body: the user's real
+/// inserts `__geoq$0` immediately before its consuming member, so `body`->r0 /
+/// `__geoq$0`->r1 made the measurement torus the "final" body: the user's real
 /// 50mm box vanished from STEP/STL/3MF with no diagnostic, while the
 /// tessellation walk (which passed no skip set) still showed both — a phantom
 /// solid in the viewer. `RealizationDecl::is_query_only` fixes both halves.
@@ -428,7 +428,7 @@ fn binary_stl_triangle_count(bytes: &[u8]) -> Option<u32> {
 /// `torus(20mm,5mm)` needs hundreds, so the facet count is an unambiguous
 /// discriminator that does not depend on parsing STEP entities.
 fn assert_mixed_exports_the_box(source: &str, label: &str) {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "{label}: fixture should compile clean, got:\n{:#?}",
@@ -476,7 +476,7 @@ fn assert_mixed_exports_the_box(source: &str, label: &str) {
     assert_eq!(
         facets, 12,
         "{label}: exported mesh should be the 12-facet 50mm box `body`; {facets} facets means \
-         the hoisted `__geoq_0` torus displaced (or joined) the real product geometry"
+         the hoisted `__geoq$0` torus displaced (or joined) the real product geometry"
     );
 }
 
@@ -688,7 +688,7 @@ fn spec_shape_physical_mass_and_centroid() {
 /// `multi_handle_engine_dispatch::last_dispatch_count_zero_on_cache_hit_second_build`.
 #[test]
 fn mass_and_centroid_survive_realization_cache_hit() {
-    let mut compiled = parse_and_compile_with_stdlib(SPEC_SHAPE_PHYSICAL);
+    let mut compiled = bootstrap_parse_and_compile_with_stdlib(SPEC_SHAPE_PHYSICAL);
     assert!(
         errors_only(&compiled).is_empty(),
         "fixture should compile with no error-severity diagnostics, got:\n{:#?}",
@@ -928,3 +928,135 @@ fn cross_entity_aggregate_folds_via_fixpoint() {
 // `cross_entity_aggregate_folds_via_fixpoint` above, which pins the
 // (compilable, forward-declared) cross-entity aggregate fold this pass
 // exists for.
+
+// ── a user-declared name beside an inline query (finding fk-5614064dc90d) ───
+//
+// A user may name a member `__geoq_0`: the identifier grammar admits it and no
+// reserved-name rule forbids it. Beside an inline query in the same body, the
+// hoist once minted the very same `__geoq_0` for the measurement sphere, so
+// `w = volume(__geoq_0)` silently read the sphere (5.236e-7 m^3) instead of the
+// user's 10mm box (1e-6 m^3), and the user's box, flagged query-only by name,
+// was dropped from export. Asserted in BOTH declaration orders.
+
+const USER_GEOQ_NAME_BESIDE_INLINE_QUERY_USER_FIRST: &str = r#"
+structure def S {
+    let __geoq_0 = box(10mm, 10mm, 10mm)
+    let v = volume(sphere(5mm))
+    let w = volume(__geoq_0)
+}
+"#;
+
+const USER_GEOQ_NAME_BESIDE_INLINE_QUERY_QUERY_FIRST: &str = r#"
+structure def S {
+    let v = volume(sphere(5mm))
+    let __geoq_0 = box(10mm, 10mm, 10mm)
+    let w = volume(__geoq_0)
+}
+"#;
+
+/// Build `source` to STL and assert `S.w` is the user's 10mm box volume,
+/// `S.v` is the inline sphere volume, and the exported mesh is the 12-facet
+/// box: the user's `__geoq_0` stays the product body.
+fn assert_user_geoq_name_keeps_its_box(source: &str, label: &str) {
+    let Some(compiled) = compile_clean_for_occt(source, label) else {
+        return;
+    };
+    let result = build_occt(&compiled, ExportFormat::Stl);
+
+    // `w` reads the user's box: 0.010³ m³.
+    assert_scalar_rel(
+        result.values.get(&ValueCellId::new("S", "w")),
+        DimensionVector::VOLUME,
+        1.0e-6,
+        &format!("{label}: S.w = volume(__geoq_0) must be the user's 10mm box"),
+    );
+    // `v` reads the hoisted sphere: (4/3)·π·0.005³ m³.
+    let sphere_v = (4.0 / 3.0) * std::f64::consts::PI * 0.005_f64.powi(3);
+    assert_scalar_rel(
+        result.values.get(&ValueCellId::new("S", "v")),
+        DimensionVector::VOLUME,
+        sphere_v,
+        &format!("{label}: S.v = volume(sphere(5mm)) inline"),
+    );
+
+    assert_exports_only_a_12_facet_box(&result, label, "the user's 10mm box `__geoq_0`");
+}
+
+#[test]
+fn user_geoq_name_beside_inline_query_keeps_its_box_declared_first() {
+    assert_user_geoq_name_keeps_its_box(
+        USER_GEOQ_NAME_BESIDE_INLINE_QUERY_USER_FIRST,
+        "user let first",
+    );
+}
+
+#[test]
+fn user_geoq_name_beside_inline_query_keeps_its_box_declared_after_query() {
+    assert_user_geoq_name_keeps_its_box(
+        USER_GEOQ_NAME_BESIDE_INLINE_QUERY_QUERY_FIRST,
+        "query first",
+    );
+}
+
+// ── shared real-OCCT build helpers ───────────────────────────────────────────
+//
+// `compile_and_build_occt` and `assert_mixed_exports_the_box` above predate
+// these and still inline the same steps.
+
+/// Compile `source`, asserting no error-severity diagnostic, and return it when
+/// OCCT is available; `None` tells the caller to skip its real-OCCT assertions.
+fn compile_clean_for_occt(source: &str, label: &str) -> Option<reify_compiler::CompiledModule> {
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
+    assert!(
+        errors_only(&compiled).is_empty(),
+        "{label}: fixture should compile clean, got:\n{:#?}",
+        errors_only(&compiled)
+    );
+    if !reify_kernel_occt::OCCT_AVAILABLE {
+        eprintln!("skipping real-OCCT assertions: OCCT not available");
+        return None;
+    }
+    Some(compiled)
+}
+
+/// Build `compiled` through a solver-free `Engine` over one real-OCCT kernel,
+/// exporting `format`.
+fn build_occt(
+    compiled: &reify_compiler::CompiledModule,
+    format: ExportFormat,
+) -> reify_eval::BuildResult {
+    let mut planner = reify_geometry::SingleKernelHolder::new();
+    planner.register_kernel(Box::new(reify_kernel_occt::OcctKernelHandle::spawn()));
+    let mut engine = reify_eval::Engine::new(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(SimpleConstraintChecker),
+        Some(Box::new(planner)),
+    );
+    engine.build(compiled, format)
+}
+
+/// Assert `result` (an STL build) carries no error diagnostic and exports
+/// exactly `what`, a box: a box tessellates to 12 triangles (2 per planar
+/// face), while any curved hoisted measurement body needs far more.
+fn assert_exports_only_a_12_facet_box(result: &reify_eval::BuildResult, label: &str, what: &str) {
+    let errors: Vec<_> = result
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == reify_core::Severity::Error)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "{label}: build should emit no error diagnostics, got: {errors:#?}"
+    );
+    let bytes = result
+        .geometry_output
+        .as_ref()
+        .unwrap_or_else(|| panic!("{label}: expected STL geometry output for {what}"));
+    let facets = binary_stl_triangle_count(bytes)
+        .unwrap_or_else(|| panic!("{label}: STL payload too short ({} bytes)", bytes.len()));
+    assert_eq!(
+        facets, 12,
+        "{label}: exported mesh should be {what} (12 facets); {facets} facets means a hoisted \
+         measurement body displaced it or joined it, or it was dropped as query-only"
+    );
+}

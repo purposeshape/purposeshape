@@ -319,8 +319,8 @@ fn val_text(value: &Val) -> String {
     }
 }
 
-/// A site as `site` makes it where its argument is at "0", else as the
-/// struct.
+/// A site as `site` makes it where its argument is at "0", then
+/// `.reading_beside()` if it reads beside, else as the struct.
 fn site_text(site: &Site) -> String {
     let Site {
         sites,
@@ -328,14 +328,16 @@ fn site_text(site: &Site) -> String {
         offset,
         argument,
         callee,
+        beside,
     } = site;
     let callee = decl_text(callee);
     if argument == "0" {
-        return format!("site(&{sites:?}, {each}, {offset}, {callee})");
+        let reading = if *beside { ".reading_beside()" } else { "" };
+        return format!("site(&{sites:?}, {each}, {offset}, {callee}){reading}");
     }
     format!(
         "Site {{ sites: vec!{sites:?}, each: {each}, offset: {offset}, argument: \
-         String::from({argument:?}), callee: {callee} }}"
+         String::from({argument:?}), callee: {callee}, beside: {beside} }}"
     )
 }
 
@@ -507,6 +509,7 @@ mod tests {
                             offset: 0,
                             argument: String::from("given"),
                             callee: cell([]),
+                            beside: false,
                         },
                     ]),
                 ),
@@ -562,7 +565,7 @@ fn printed_case() {
             (root("r"), declaration(scope("s"))),
             (root("sideless"), declaration(decl(ToyKind::Shape(Claim::NotDeterministic), []))),
             (root("solved"), declaration(decl(ToyKind::Solved(PartType::Flag), [("solve", input("f"))]))),
-            (named("calls"), calls_value([site(&[1, 7], true, -1, cell([input("x")])), Site { sites: vec![2], each: false, offset: 0, argument: String::from("given"), callee: cell([]) }])),
+            (named("calls"), calls_value([site(&[1, 7], true, -1, cell([input("x")])), Site { sites: vec![2], each: false, offset: 0, argument: String::from("given"), callee: cell([]), beside: false }])),
             (named("e"), declaration(cell([input("x")]))),
             (named("f"), flag(true)),
             (named("i"), int(-3)),

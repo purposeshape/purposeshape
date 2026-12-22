@@ -27,6 +27,13 @@
 //! the trial, so a trial that reads it halts as a ring that the solve's
 //! own frame answers "cycle" (contract 7.7).
 //!
+//! A candidate's part may leave its unknown absent or unassigned, as a
+//! solver may leave an unknown it did not assign (contract 8). The trial
+//! supposes that outcome at the unknown's place, absent or the failure
+//! `toy::unassigned()`, as it supposes a value. The solve reads its
+//! constraints as always: one reading absent holds and one reading a
+//! failure does not. A solved part of such a part answers that outcome.
+//!
 //! Beside each answer the memo keeps its level: how deep the deepest
 //! supposition it depended on is, none being the snapshot's level and a
 //! trial opened in a reference of level k being at level k+1. A solve met
@@ -64,8 +71,8 @@ use super::design::{
     call_step, constraint, unknown,
 };
 use super::expected::{
-    Expect, Expected, Invalid, Out, Typed, out_of, part_out, typed_bool, typed_calls, typed_decl,
-    typed_int, typed_members, typed_problem, typed_shape, typed_solution,
+    Expect, Expected, Invalid, Out, Typed, out_of, part_expect, typed_bool, typed_calls,
+    typed_decl, typed_int, typed_members, typed_problem, typed_shape, typed_solution,
 };
 use crate::probe::{Log, Saw, Sight};
 use crate::toy;
@@ -296,6 +303,23 @@ impl Trial {
         self.supposing().map(|(place, _)| place)
     }
 
+    /// Whether the trial's own view supposes absent at some place, as a
+    /// candidate leaving an unknown absent makes it.
+    pub fn supposes_absent(&self) -> bool {
+        self.supposes(&Expect::Absent)
+    }
+
+    /// Whether the trial's own view supposes the failure `toy::unassigned()`
+    /// at some place, as a candidate leaving an unknown unassigned makes it.
+    pub fn supposes_unassigned(&self) -> bool {
+        self.supposes(&Expect::Failure(toy::unassigned()))
+    }
+
+    /// Whether the trial's own view supposes `outcome` at some place.
+    fn supposes(&self, outcome: &Expect) -> bool {
+        self.supposing().any(|(_, supposed)| supposed == outcome)
+    }
+
     /// Each path the trial answered, with its answer.
     pub fn answers(&self) -> impl Iterator<Item = (&ModelPath, &Expected)> {
         self.reference
@@ -308,6 +332,14 @@ impl Trial {
     pub fn answer(&self, path: &ModelPath) -> Option<&Expected> {
         let answered = self.reference.answers.get(path)?.as_ref().ok()?;
         Some(&answered.expected)
+    }
+
+    /// What a probe reading `place` as a constraint through the trial's
+    /// view sees of the trial's answer there; none where it answered
+    /// nothing there.
+    pub fn sight_at(&self, place: &ModelPath) -> Option<Sight> {
+        let answered = self.answer(place)?;
+        Some(sight(answered.outcome.clone()))
     }
 
     /// The view-openers the trial deferred, in order.
@@ -365,8 +397,9 @@ pub struct Reference {
     /// The distinct steps each call's furthest run declared a child at, in
     /// the order it first declared them.
     run_children: BTreeMap<ModelPath, Vec<Step>>,
-    /// Each child a call's run declared, with the call and how many places
-    /// the call's work had reached when it first declared it.
+    /// Each child a call's run declared, with the call and how many of the
+    /// places the call's work reached it had been given the answers of when
+    /// it first declared it: those its earlier requests reached.
     declaring_runs: BTreeMap<ModelPath, (ModelPath, usize)>,
     /// Every place a read named.
     read: BTreeSet<ModelPath>,
@@ -1250,10 +1283,13 @@ impl Reference {
     /// site's argument bound to a constant: one at the chain of the site's
     /// numbers given the sum plus the offset, or, for a site that loops,
     /// one per term at that chain then the term's index, given the term.
-    /// It answers the sum plus every child's i64: a child absent adds
-    /// nothing, a child's wrong type is its answer, any other failure of a
-    /// child blocks it by that child, and a second, different declaration
-    /// at one step is a conflict.
+    /// A site with `beside` asks each child in a request that first reads
+    /// the i64 at `toy::BESIDE`, as a cell reads a term: what it reads is
+    /// added before the child's i64, absent adds nothing, a failure is its
+    /// answer as a cell's term failure is. It answers the sum plus every
+    /// child's i64: a child absent adds nothing, a child's wrong type is
+    /// its answer, any other failure of a child blocks it by that child,
+    /// and a second, different declaration at one step is a conflict.
     fn call(&mut self, at: &ModelPath, decl: &Rc<Decl>) -> Result<Expect, Halt> {
         let mut terms = Vec::new();
         for term in 0_u32.. {
@@ -1279,7 +1315,7 @@ impl Reference {
             Typed::Failure(failure) => return Ok(Expect::Failure(failure)),
         };
         let mut run = Vec::new();
-        let called = self.call_children(at, &sites, &terms, sum, &mut run);
+        let called = self.call_children(at, decl, &sites, &terms, sum, &mut run);
         let steps: Vec<Step> = run.into_iter().map(|(step, _)| step).collect();
         let earlier = self.steps_declared_by(at);
         debug_assert!(
@@ -1293,10 +1329,15 @@ impl Reference {
     /// The call at `at`'s sum plus what the children of `sites` add, each
     /// declared and read in turn; `run` holds the children its run has
     /// declared, with their steps, in order. The run stops at a child that
-    /// is resolving, as soon as it has declared it.
+    /// is resolving, as soon as it has declared it. A request that also
+    /// reads `toy::BESIDE` is taken as the core takes it: the child is
+    /// declared before any of the request's items is answered, so the
+    /// declaration notes neither the read nor its level; then the read and
+    /// the child are answered in item order, and only then are both folded.
     fn call_children(
         &mut self,
         at: &ModelPath,
+        decl: &Rc<Decl>,
         sites: &[Site],
         terms: &[i64],
         sum: i64,
@@ -1320,10 +1361,19 @@ impl Reference {
                 if self.resolving.contains(&child) {
                     return Err(Halt::Dropped);
                 }
+                let beside = match site.beside {
+                    true => self.term(at, decl, &bare(toy::BESIDE))?,
+                    false => Typed::Absent,
+                };
                 self.reach(at, Reached::Child(child.clone()));
                 self.note_reads(at, [Read::Child(step.clone())]);
                 let answered = self.shared(&child)?;
                 self.raise(answered.level);
+                match beside {
+                    Typed::Value(value) => total = add(total, value, at)?,
+                    Typed::Absent => {}
+                    Typed::Failure(failure) => return Ok(Expect::Failure(failure)),
+                }
                 match typed_int(answered.expected.outcome.clone()) {
                     Typed::Value(value) => total = add(total, value, at)?,
                     Typed::Absent => {}
@@ -1476,7 +1526,9 @@ impl Reference {
     }
 
     /// The outcome a trial of the solve at `at` supposes at each place its
-    /// unknowns name: `candidate`'s parts, one each. An unknown naming no
+    /// unknowns name: `candidate`'s parts' outcomes, one each, absent or
+    /// the failure `toy::unassigned()` for a part that leaves its unknown
+    /// so. An unknown naming no
     /// node's place, or a place an earlier one names, is the solve's
     /// failure (contract 6: what a view substitutes has exactly one path).
     fn substitution(
@@ -1495,7 +1547,7 @@ impl Reference {
             if supposed.contains_key(&place) {
                 return Ok(Err(not_supposable));
             }
-            supposed.insert(place, Expect::Value(part_out(*part)));
+            supposed.insert(place, part_expect(*part));
         }
         Ok(Ok(supposed))
     }
@@ -1649,8 +1701,9 @@ impl Reference {
 
     /// The solution at "solve": absent is its answer, and a failure makes
     /// it blocked by the solve. Then its part at the i64 "part" as
-    /// `part_type`: past the end it is absent, and a part of the other type
-    /// is a wrong type naming both.
+    /// `part_type`: past the end it is absent, an absent or unassigned part
+    /// answers absent or the failure `toy::unassigned()` as it is, and a
+    /// value of the other type is a wrong type naming both.
     fn solved(
         &mut self,
         at: &ModelPath,
@@ -1679,21 +1732,23 @@ impl Reference {
             PartType::Int => type_name::<i64>(),
             PartType::Flag => type_name::<bool>(),
         };
-        Ok(match (part_type, part_out(*part)) {
-            (PartType::Int, value @ Out::Int(_)) | (PartType::Flag, value @ Out::Bool(_)) => {
-                Expect::Value(value)
-            }
-            (_, found) => Expect::Failure(Failure::WrongType {
+        Ok(match (part_type, part_expect(*part)) {
+            (PartType::Int, Expect::Value(value @ Out::Int(_)))
+            | (PartType::Flag, Expect::Value(value @ Out::Bool(_))) => Expect::Value(value),
+            (_, Expect::Value(found)) => Expect::Failure(Failure::WrongType {
                 expected,
                 found: found.type_name(),
             }),
+            (_, no_value @ (Expect::Absent | Expect::Failure(_))) => no_value,
         })
     }
 
     /// Enters the child the run of the call at `call` declared `decl` at
     /// `path` in the memo of declarations, as a path resolved: a node, or
     /// the depth failure of a node too deep; at the level the run has
-    /// reached. The first time, notes how far the call's work had reached.
+    /// reached. The first time, notes how many places the call's work had
+    /// been given the answers of: a child is declared before any item of
+    /// its own request is answered, so those its earlier requests reached.
     fn declare_child(&mut self, call: &ModelPath, path: &ModelPath, decl: Decl) {
         let declared = match self.too_deep(path) {
             Some(failure) => Declared::Settled(Expect::Failure(failure)),

@@ -134,9 +134,10 @@
 //!
 //!   A PRISMATIC body does **not** exempt `displacement` from that sentinel.
 //!   All-finite requires the solve MESH to tile the AABB the grid spans — a
-//!   property of that mesh, not a consequence of the geometry being a box: §7a
-//!   spans the grid over `aabb(&fea.coords)`, i.e. the realized tet mesh's own
-//!   AABB, so a mesh that under-fills its AABB emits sentinels even for a box.
+//!   property of that mesh, not a consequence of the geometry being a box:
+//!   `seed_grid` spans the grid over `aabb(&fea.coords)`, i.e. the realized
+//!   tet mesh's own AABB, so a mesh that under-fills its AABB emits sentinels
+//!   even for a box.
 //!   The realized path DID under-fill when #6154 measured it — about a third of
 //!   a prismatic box's grid points carried the sentinel, and the sentinel was
 //!   behaving correctly throughout. That under-coverage was a defect in the gmsh
@@ -186,6 +187,7 @@
 //! TODO: thread `StructureRegistry` through the trampoline signature once // ptodo:allow — permanent design note, no live owner
 //! ComputeFn/ComputeOutcome are moved into reify-ir.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -226,14 +228,15 @@ use super::shell_solve::{
 
 // Task 2929: FEA diagnostic mapping glue.
 use super::fea_diagnostics::{fea_diagnostic_to_core, fea_structured_detail};
-use super::point_support::{self, PointTarget};
+use super::node_patch::{self, PointTarget};
+use super::point_support;
 use super::stdlib_inputs::{
     AdaptiveParams, ComponentRead, DecodeFailure, DecodeStdlibInput, DensityNeed,
     ELASTIC_STATIC_HONORED_SET, ElasticOptions, ExecutionParams, FaceSupportSpec, GravitySpec,
     InputDecodeError, LoadPath, LoadSpec, PartitionedSupports, PointLoadSpec, PressureDirection,
     PressureLoadSpec, ShellRouteParams, Target, check_honored_set, decode_loads, decode_supports,
-    material_density, partition_supports, read_component, read_positional, required_field,
-    structure_fields, support_structure_name, declared_cg_solver_options,
+    material_density, partition_supports, read_component, read_point3, read_positional,
+    required_field, structure_fields, support_structure_name, declared_cg_solver_options,
 };
 use crate::arg_acceptance::{dimensionless_spec, length_spec, pressure_spec};
 use reify_solver_elastic::{
@@ -449,12 +452,12 @@ fn route_with_point_supports(
 /// semantics on both routes — the body's peak von Mises stress** — computed as
 /// the tet path's max over the solid stress field, or the shell path's max over
 /// all three through-thickness channels (top/mid/bottom); it is NOT a
-/// channel-specific summary (esc-3594 suggestion 4):
+/// channel-specific summary:
 ///   - **Tet/solid path** (task 4084/α): `displacement` + `stress` are populated
 ///     Regular3D Sampled `Value::Field`s; `frame` + `shell_channels` are `Undef`
 ///     (no per-element local frame / through-thickness data for solid elements —
 ///     `solver_elastic.ri` field-semantics doc, PRD DR-3 / #4067 I-3).
-///   - **Shell path** (task 3594/δ, the §3b early return below): `shell_channels`
+///   - **Shell path** (task 3594/δ, `solve_shell_route`'s early return): `shell_channels`
 ///     is a real `ShellStress` value (`shell_channels_to_value(Some(_), mid)`),
 ///     `stress` aliases `shell_channels.mid` (I-2), and `displacement` + `frame`
 ///     are `Undef` (per-element shell displacement + global-frame surfacing is
@@ -469,133 +472,209 @@ pub fn solve_elastic_static_trampoline(
     prior_warm_state: Option<&OpaqueState>,
     _cancellation: &CancellationHandle,
 ) -> ComputeOutcome {
-    // ── Body-overload arg-layout normalization (task 4870) ────────────────────
-    //
-    // The `body : Solid` overload (solver_elastic.ri) replaces the three scalar
-    // dims with a single realized-solid arg, so the shared trampoline receives
-    //   [material, body(GeometryHandle), loads, supports, options]
-    // instead of the dims layout
-    //   [material, length, width, height, loads, supports, options].
-    // `body` is `Type::Geometry`, so it is excluded from the cache-key
-    // value_inputs but still appears here (the full evaluated arg list) at index
-    // [1]. Its value depends on the pass: a `Value::GeometryHandle` once the body
-    // is hydrated (the post-hydration redispatch), but `Value::Undef` during
-    // build()'s initial pre-hydration eval — a geometry `let` has no value cell
-    // at eval time, so `body` evaluates to Undef then (the same state the
-    // AsPrintedZones "body=Undef" guard below handles). Its realized tet
-    // `VolumeMesh` arrives via `realization_inputs`.
-    //
-    // Discriminate the body overload hydration-independently: [1] is a geometry
-    // arg (`GeometryHandle` OR `Undef`) AND [2] is a `List` (loads). Every dims
-    // overload puts a scalar `length` at [1] and a scalar `width` at [2], so this
-    // never misfires on the prismatic paths — they stay byte-identical (matching
-    // on [2] being a List is what makes the discriminator robust to the
-    // pre-hydration `Undef` at [1] without swallowing a degraded dims call).
-    //
-    // Normalize the body layout into the canonical dims layout with placeholder
-    // dims, then let the rest of the trampoline run unchanged: `solve_cantilever_
-    // fea` ignores length/width/height when `provided_mesh` is Some (it derives
-    // nx/ny/nz + BC node sets from the realized mesh AABB), and the body path
-    // forces the tet/solid route below (shells on arbitrary geometry are out of
-    // scope, and classify_shell needs prismatic dims the body path lacks).
+    match run_elastic_static(value_inputs, realization_inputs, prior_warm_state) {
+        Ok(outcome) => outcome,
+        Err(early) => *early,
+    }
+}
+
+/// An outcome a trampoline phase ends the solve with early, returned by the
+/// trampoline as-is. Boxed so a phase's `Result` stays small
+/// (`clippy::result_large_err`).
+type EarlyOutcome = Box<ComputeOutcome>;
+
+/// The `Failed` outcome of a trampoline input that does not decode: a coded
+/// Error naming the input, or a quiet failure for an unresolved one.
+fn decode_failed(err: InputDecodeError) -> EarlyOutcome {
+    Box::new(err.into_failed("solve_elastic_static_trampoline"))
+}
+
+/// The body overload's arguments in the dims layout every later phase reads,
+/// and whether the call is the body overload (task 4870).
+///
+/// The `body : Solid` overload (solver_elastic.ri) replaces the three scalar
+/// dims with a single realized-solid arg, so the shared trampoline receives
+///   [material, body(GeometryHandle), loads, supports, options]
+/// instead of the dims layout
+///   [material, length, width, height, loads, supports, options].
+/// `body` is `Type::Geometry`, so it is excluded from the cache-key
+/// value_inputs but still appears here (the full evaluated arg list) at index
+/// `[1]`. Its value depends on the pass: a `Value::GeometryHandle` once the body
+/// is hydrated (the post-hydration redispatch), but `Value::Undef` during
+/// build()'s initial pre-hydration eval — a geometry `let` has no value cell
+/// at eval time, so `body` evaluates to Undef then (the same state the
+/// AsPrintedZones "body=Undef" guard of [`decode_elastic_inputs`] handles).
+/// Its realized tet `VolumeMesh` arrives via `realization_inputs`.
+///
+/// The body overload is discriminated hydration-independently: `[1]` is a
+/// geometry arg (`GeometryHandle` OR `Undef`) AND `[2]` is a `List` (loads).
+/// Every dims overload puts a scalar `length` at `[1]` and a scalar `width` at
+/// `[2]`, so this never misfires on the prismatic paths — they stay
+/// byte-identical (matching on `[2]` being a List is what makes the
+/// discriminator robust to the pre-hydration `Undef` at `[1]` without
+/// swallowing a degraded dims call).
+///
+/// The body layout is normalized into the canonical dims layout with
+/// placeholder dims, and the rest of the trampoline runs unchanged:
+/// `solve_cantilever_fea` ignores length/width/height when `provided_mesh` is
+/// Some (it derives nx/ny/nz + BC node sets from the realized mesh AABB), and
+/// the body path forces the tet/solid route (shells on arbitrary geometry are
+/// out of scope, and classify_shell needs prismatic dims the body path
+/// lacks).
+///
+/// Pre-hydration guard: during the initial eval() pass of build() the body
+/// geometry is not yet realized, so `realization_inputs` carries no usable
+/// tet mesh. That is a `Failed` with empty diagnostics, so build() proceeds
+/// and redispatch_geometry_consuming_compute_nodes re-invokes this
+/// trampoline once the VolumeMesh is projected.
+fn normalize_body_overload<'v>(
+    value_inputs: &'v [Value],
+    realization_inputs: &[RealizationReadHandle],
+) -> Result<(Cow<'v, [Value]>, bool), EarlyOutcome> {
     let body_path = matches!(
         value_inputs.get(1),
         Some(Value::GeometryHandle { .. }) | Some(Value::Undef)
     ) && matches!(value_inputs.get(2), Some(Value::List(_)));
-    let normalized_body_inputs: Vec<Value>;
-    let value_inputs: &[Value] = if body_path {
-        // Pre-hydration guard (mirrors the AsPrintedZones degraded-field guard
-        // below): during the initial eval() pass of build() the body geometry is
-        // not yet realized, so `realization_inputs` carries no usable tet mesh.
-        // Return Failed with empty diagnostics so build() proceeds and
-        // redispatch_geometry_consuming_compute_nodes re-invokes this trampoline
-        // once the VolumeMesh is projected.
-        if realized_solver_mesh_with_handle(realization_inputs).is_none() {
-            return ComputeOutcome::Failed { diagnostics: vec![], structured_detail: vec![] };
-        }
-        // Placeholder dims (1 m each): ignored by the solve because provided_mesh
-        // is Some, and the shell / thin-body advisories that would otherwise read
-        // them are suppressed on the body path (see the `!body_path` guards below).
-        let unit_len = || Value::Scalar { si_value: 1.0, dimension: DimensionVector::LENGTH };
-        normalized_body_inputs = vec![
-            value_inputs[0].clone(),                              // material
-            unit_len(),                                           // length (placeholder)
-            unit_len(),                                           // width  (placeholder)
-            unit_len(),                                           // height (placeholder)
-            value_inputs.get(2).cloned().unwrap_or(Value::Undef), // loads
-            value_inputs.get(3).cloned().unwrap_or(Value::Undef), // supports
-            value_inputs.get(4).cloned().unwrap_or(Value::Undef), // options
-        ];
-        &normalized_body_inputs
-    } else {
-        value_inputs
+    if !body_path {
+        return Ok((Cow::Borrowed(value_inputs), false));
+    }
+    if realized_solver_mesh_with_handle(realization_inputs).is_none() {
+        return Err(Box::new(ComputeOutcome::Failed {
+            diagnostics: vec![],
+            structured_detail: vec![],
+        }));
+    }
+    // Placeholder dims (1 m each): ignored by the solve because provided_mesh
+    // is Some, and the shell / thin-body advisories that would otherwise read
+    // them are suppressed on the body path (see the `!body_path` guards).
+    let unit_len = || Value::Scalar {
+        si_value: 1.0,
+        dimension: DimensionVector::LENGTH,
     };
+    let normalized = vec![
+        value_inputs[0].clone(),                              // material
+        unit_len(),                                           // length (placeholder)
+        unit_len(),                                           // width  (placeholder)
+        unit_len(),                                           // height (placeholder)
+        value_inputs.get(2).cloned().unwrap_or(Value::Undef), // loads
+        value_inputs.get(3).cloned().unwrap_or(Value::Undef), // supports
+        value_inputs.get(4).cloned().unwrap_or(Value::Undef), // options
+    ];
+    Ok((Cow::Owned(normalized), true))
+}
 
-    // ── Degraded-field guard (task #3787): graceful early-return when the ───────
-    // AsPrintedZones field lambda is Undef.  This occurs during the initial
-    // eval() pass of engine.build() when the body geometry is not yet realized
-    // (geometry lets have no value cell at eval time → body=Undef →
-    // as_printed_material returns a degraded field with lambda=Undef).
-    // Returning Failed here lets build() proceed; the engine's cascade re-dispatch
-    // (redispatch_as_printed_consuming_compute_nodes, task #3787) runs after
-    // redispatch_geometry_consuming_compute_nodes has hydrated the material cell,
-    // and re-invokes this trampoline with the non-degraded field.
-    if let Value::Field { source: FieldSourceKind::AsPrintedZones, lambda, .. } = &value_inputs[0]
+/// The trampoline's inputs once decoded: what every later phase reads.
+///
+/// Read-only once built. The values a phase takes ownership of — the
+/// realized solver mesh and the decode's own diagnostics — are returned
+/// beside it by [`decode_elastic_inputs`], never stored in it, so no phase
+/// can read a field another phase has already moved out.
+struct DecodedElasticInputs<'a> {
+    model: MaterialModel,
+    /// The box dims (SI metres); placeholders on the body overload.
+    length: f64,
+    width: f64,
+    height: f64,
+    /// The handle whose realized tet `VolumeMesh` drives the solve; `None`
+    /// on the synthetic box.
+    realized_handle: Option<&'a RealizationReadHandle>,
+    loads: Vec<LoadSpec>,
+    has_gravity: bool,
+    heterogeneous: bool,
+    tip_force: [f64; 3],
+    pressures: Vec<PressureSpec>,
+    body_force: [f64; 3],
+    faces: Vec<FaceSupportSpec>,
+    points: Vec<PointTarget>,
+    support_count: usize,
+    /// Whether the face clamp applies beside the point supports.
+    apply_face_clamp: bool,
+    /// The `.ri` construction-site span of the supports list's first
+    /// instance.
+    supports_span: Option<SourceSpan>,
+    /// `None` for the options-less Field overload.
+    options: Option<ElasticOptions>,
+    cg: CgSolverOptions,
+    body_path: bool,
+}
+
+/// Every trampoline input of the dims-layout `value_inputs`, decoded in
+/// order: material → length → width → height → loads → supports → options
+/// (task 5087, PRD compute-fea-hardening D9), returned beside the two values
+/// a later phase takes ownership of:
+///   - the realized tet `VolumeMesh` of `realized_handle`, widened for the
+///     solver (`None` on the synthetic box), which the tet solve consumes;
+///   - the decode's own diagnostics, in the order the route reports them:
+///     one `FeaPressureFaceUnresolved` Warning per pressure load whose face
+///     the box does not have, then INV-PD-1's not-applicable warnings for
+///     the options.
+///
+/// The FIRST input that does not decode is the `Failed` outcome, a coded
+/// Error naming that input (or a quiet failure for an unresolved one), never
+/// a panic. Each input binds its decoded value directly — a single
+/// extraction; re-extracting after a separate validate pass would be both
+/// wasteful and, for a heterogeneous material's non-Clone `Box<dyn Fn>`
+/// locator, impossible.
+///
+/// Loads (`decode_loads`): a missing or malformed field, or a load kind the
+/// solve does not honour, is a coded Failed. Supports (`decode_supports`):
+/// an unknown support kind, a missing or malformed target is a coded Failed
+/// (PRD `trampoline-decode-and-result-build.md` D1); an Undef target is a
+/// support the cantilever does not realize, reported by the UnderConstrained
+/// advisory (esc-8683-2). Options (`[6]`, `ElasticOptions::decode`): a missing
+/// or malformed field is a coded Failed, an Undef one a quiet Failed, never a
+/// stdlib default (S15 β); then checked against INV-PD-1's
+/// `ELASTIC_STATIC_HONORED_SET`.
+///
+/// Degraded-field guard (task #3787): an AsPrintedZones material whose field
+/// lambda is Undef is a quiet `Failed`. This occurs during the initial eval()
+/// pass of engine.build() when the body geometry is not yet realized
+/// (geometry lets have no value cell at eval time → body=Undef →
+/// as_printed_material returns a degraded field with lambda=Undef). Returning
+/// Failed lets build() proceed; the engine's cascade re-dispatch
+/// (redispatch_as_printed_consuming_compute_nodes, task #3787) runs after
+/// redispatch_geometry_consuming_compute_nodes has hydrated the material
+/// cell, and re-invokes this trampoline with the non-degraded field.
+fn decode_elastic_inputs<'a>(
+    value_inputs: &[Value],
+    realization_inputs: &'a [RealizationReadHandle],
+    body_path: bool,
+) -> Result<
+    (
+        DecodedElasticInputs<'a>,
+        Option<SolverMesh>,
+        Vec<Diagnostic>,
+    ),
+    EarlyOutcome,
+> {
+    if let Value::Field {
+        source: FieldSourceKind::AsPrintedZones,
+        lambda,
+        ..
+    } = &value_inputs[0]
         && matches!(lambda.as_ref(), Value::Undef)
     {
-        return ComputeOutcome::Failed { diagnostics: vec![], structured_detail: vec![] };
+        return Err(Box::new(ComputeOutcome::Failed {
+            diagnostics: vec![],
+            structured_detail: vec![],
+        }));
     }
 
-    // ── Validate-all-inputs gate (task 5087, PRD compute-fea-hardening D9) ────
-    //
-    // Runs each Result-returning extractor/classifier below in sequence —
-    // material → length → width → height → loads — and returns
-    // `ComputeOutcome::Failed` with a diagnostic naming the offending arg on
-    // the FIRST `Err`, instead of panicking (the pre-D9 `FeaShimExt::fea_shim`
-    // behavior). Each arg binds its `Ok` value directly — a single extraction;
-    // re-extracting after a separate validate pass would be both wasteful and,
-    // for a heterogeneous material's non-Clone `Box<dyn Fn>` locator,
-    // impossible. `solve_elastic_static_trampoline` returns `ComputeOutcome`,
-    // not `Result`, so `?` cannot be used here; `gate_or_fail!` expands to the
-    // equivalent explicit `match` with an early `return` on `Err`, collapsing
-    // what would otherwise be five copy-pasted match/return arms (one per
-    // arg) into a single definition so the arg label can never drift from a
-    // copy-paste mistake.
-    //
-    // Scope: this gates value_inputs[0..=5] — material, the three lengths,
-    // loads (`decode_loads`: a missing or malformed field, or a load kind the
-    // solve does not honour, is a coded Failed) and supports (`decode_supports`: an unknown support kind, a
-    // missing or malformed target is a coded Failed, PRD
-    // `trampoline-decode-and-result-build.md` D1; an Undef target is a
-    // support the cantilever does not realize, reported by the
-    // UnderConstrained advisory below, esc-8683-2), then `options` ([6], the
-    // §(3b) `ElasticOptions::decode`: a missing or malformed field is a coded
-    // Failed, an Undef one a quiet Failed, never a stdlib default, S15 β;
-    // then checked against INV-PD-1's `ELASTIC_STATIC_HONORED_SET`).
-    //
-    // Each error names the input it was decoded from, so the arm takes no arg
-    // label.
-    macro_rules! gate_or_fail {
-        ($result:expr) => {
-            match $result {
-                Ok(v) => v,
-                Err(e) => return e.into_failed("solve_elastic_static_trampoline"),
-            }
-        };
-    }
-
-    // ── (1) Classify material and build MaterialModel (step-6: full dispatch) ──
+    // ── (1) Classify material and build MaterialModel ────────────────────────
     //
     // Dispatch on the StructureInstance type_name.  Anisotropic conformers
     // (OrthotropicMaterial, TransverseIsotropicMaterial) are produced by γ/3779
     // (stdlib/constitutive.ri); the isotropic fallback reads youngs_modulus+
     // poisson_ratio (unchanged from the pre-δ trampoline).
-    let model = gate_or_fail!(classify_material(&value_inputs[0]));
+    let model = classify_material(&value_inputs[0]).map_err(decode_failed)?;
 
     // ── (2) Extract geometry scalars (SI: metres) ─────────────────────────────
-    let length = gate_or_fail!(read_positional(&value_inputs[1], "length", &length_spec()));
-    let width = gate_or_fail!(read_positional(&value_inputs[2], "width", &length_spec()));
-    let height = gate_or_fail!(read_positional(&value_inputs[3], "height", &length_spec()));
+    let length =
+        read_positional(&value_inputs[1], "length", &length_spec()).map_err(decode_failed)?;
+    let width =
+        read_positional(&value_inputs[2], "width", &length_spec()).map_err(decode_failed)?;
+    let height =
+        read_positional(&value_inputs[3], "height", &length_spec()).map_err(decode_failed)?;
 
     // ── (3) Decode loads from value_inputs[4] and collect what the box applies ──
     //
@@ -617,14 +696,14 @@ pub fn solve_elastic_static_trampoline(
     //                  load needs it (a present one is checked on every
     //                  solve). A heterogeneous material has no uniform ρ:
     //                  its Gravity loads apply no body force, and the
-    //                  advisory below says so.
+    //                  advisory says so.
     //
     // All three compose: a scene may mix them in the same LoadCase.
     // The realized tet mesh, and the handle that carries it, are selected
     // here so the decode knows which path it reads the loads for (task
     // 4091/4092): the per-node boundary used for selector-resolved BCs rides
     // on the SAME handle whose VolumeMesh drives the solve, so its node
-    // indices line up. See (6a) for how the solve consumes them.
+    // indices line up.
     let (realized_handle, provided_mesh) =
         match realized_solver_mesh_with_handle(realization_inputs) {
             Some((h, mesh)) => (Some(h), Some(mesh)),
@@ -635,7 +714,9 @@ pub fn solve_elastic_static_trampoline(
     } else {
         LoadPath::ElasticBox
     };
-    let loads: &[LoadSpec] = &gate_or_fail!(decode_loads(&value_inputs[4], load_path)).loads;
+    let loads = decode_loads(&value_inputs[4], load_path)
+        .map_err(decode_failed)?
+        .loads;
     let has_gravity = loads
         .iter()
         .any(|load| matches!(load, LoadSpec::Gravity(_)));
@@ -648,18 +729,17 @@ pub fn solve_elastic_static_trampoline(
         } else {
             DensityNeed::CheckedIfPresent
         };
-        gate_or_fail!(homogeneous_density(&value_inputs[0], need))
+        homogeneous_density(&value_inputs[0], need).map_err(decode_failed)?
     };
     let ExtractedLoads {
         tip_force,
         pressures,
         body_force,
         diagnostics: load_diagnostics,
-    } = collect_loads(loads, density);
-    let supports = gate_or_fail!(decode_supports(&value_inputs[5]));
+    } = collect_loads(&loads, density);
+    let supports = decode_supports(&value_inputs[5]).map_err(decode_failed)?;
     let support_count = supports.len();
     let PartitionedSupports { faces, points } = partition_supports(supports);
-    let faces: &[FaceSupportSpec] = &faces;
 
     // ── (3a) Point supports (task 7189) ──────────────────────────────────────
     //
@@ -670,22 +750,6 @@ pub fn solve_elastic_static_trampoline(
     // exactly its points (docs/notes/fea-point-supports.md).
     let apply_face_clamp = points.is_empty() || !faces.is_empty();
 
-    // ── (3b) Shell-route dispatch (task 3594/δ) ──────────────────────────────
-    //
-    // Classify the body from `ElasticOptions.shell_force` (value_inputs[6]) and
-    // the thickness/extent ratio vs `shell_threshold`. On the Shell route,
-    // assemble through the MITC3 shell kernel (`solve_shell_static`) and return
-    // an ElasticResult carrying a real `ShellStress` `shell_channels` EARLY —
-    // before the §7a 4084/α tet resampling below. On the Tet route this `if`
-    // is skipped and execution falls through to the existing solid path,
-    // byte-identical to the pre-δ trampoline.
-    //
-    // Shells are an isotropic-material formulation in v0.4, so the branch is
-    // gated on `MaterialModel::Isotropic`; an anisotropic material (or a Tet
-    // classification) falls through to the solid path. The upstream
-    // `shell-extract::extract` graph dependency is wired by the engine_eval
-    // lowering (step-12), not here (PRD §11 OQ-2).
-    //
     // The 6-param Field overload (task ε/#4757) declares no options, so
     // value_inputs has only 6 elements and `options` is `None`: no
     // `ElasticOptions` knob applies, so no shell classification, the solver's
@@ -693,73 +757,119 @@ pub fn solve_elastic_static_trampoline(
     // overload an options param).
     let (options, honored_set_warnings) = match value_inputs.get(6) {
         Some(options) => {
-            let decoded = gate_or_fail!(ElasticOptions::decode(options));
-            let warnings = gate_or_fail!(check_honored_set(options, &ELASTIC_STATIC_HONORED_SET));
+            let decoded = ElasticOptions::decode(options).map_err(decode_failed)?;
+            let warnings =
+                check_honored_set(options, &ELASTIC_STATIC_HONORED_SET).map_err(decode_failed)?;
             (Some(decoded), warnings)
         }
         None => (None, Vec::new()),
     };
-    let shell_params = options.map(|options| options.shell_route);
     // The CG limits of every route (task 8244): the decoded options', or for
     // the options-less Field overload the stdlib's own `ElasticOptions()` ones.
     let cg = options.map_or_else(declared_cg_solver_options, |options| options.cg);
-    // Body overload (task 4870): force the tet/solid route. Shells on arbitrary
-    // geometry are out of scope (loads/supports/BCs stay placeholders per task
-    // scope), and classify_shell would otherwise read the placeholder dims. On
-    // the dims path this is byte-identical to the pre-4870 `classify_shell` call.
-    let classified_route = match shell_params {
-        Some(ShellRouteParams {
+    let mut decode_diagnostics = load_diagnostics;
+    decode_diagnostics.extend(honored_set_warnings);
+    let inputs = DecodedElasticInputs {
+        model,
+        length,
+        width,
+        height,
+        realized_handle,
+        loads,
+        has_gravity,
+        heterogeneous,
+        tip_force,
+        pressures,
+        body_force,
+        faces,
+        points,
+        support_count,
+        apply_face_clamp,
+        supports_span: first_instance_source_span(&value_inputs[5]),
+        options,
+        cg,
+        body_path,
+    };
+    Ok((inputs, provided_mesh, decode_diagnostics))
+}
+
+impl DecodedElasticInputs<'_> {
+    /// The shell-route knobs of the options, `None` for the options-less
+    /// Field overload.
+    fn shell_params(&self) -> Option<ShellRouteParams> {
+        self.options.map(|options| options.shell_route)
+    }
+}
+
+/// The route the body solves on (task 3594/δ), with point supports
+/// accounted for (task 7189), pushing the point-support reroute diagnostic.
+///
+/// The body is classified from `ElasticOptions.shell_force` and the
+/// thickness/extent ratio vs `shell_threshold`. On the Shell route the body
+/// assembles through the MITC3 shell kernel (`solve_shell_static`) and
+/// returns an ElasticResult carrying a real `ShellStress` `shell_channels`
+/// EARLY — before the 4084/α tet resampling. On the Tet route the solid path
+/// runs, byte-identical to the pre-δ trampoline. The upstream
+/// `shell-extract::extract` graph dependency is wired by the engine_eval
+/// lowering, not here (PRD §11 OQ-2).
+///
+/// The body overload (task 4870) forces the tet/solid route: shells on
+/// arbitrary geometry are out of scope, and classify_shell would otherwise
+/// read the placeholder dims. With no options (the Field overload) there is
+/// no shell classification.
+///
+/// The shell path cannot honour PointSupports, so they route the body to
+/// tets (see `route_with_point_supports`) before any shell-route advisory or
+/// policy reads the route.
+fn decide_shell_route(
+    inputs: &DecodedElasticInputs<'_>,
+    route_diagnostics: &mut Vec<Diagnostic>,
+) -> ShellRoute {
+    let Some(ShellRouteParams {
+        shell_force,
+        shell_threshold,
+    }) = inputs.shell_params()
+    else {
+        return ShellRoute::Tet;
+    };
+    let classified_route = if inputs.body_path {
+        ShellRoute::Tet
+    } else {
+        classify_shell(
             shell_force,
+            inputs.length,
+            inputs.width,
+            inputs.height,
             shell_threshold,
-        }) if !body_path => classify_shell(shell_force, length, width, height, shell_threshold),
-        _ => ShellRoute::Tet,
+        )
     };
+    let (route, diagnostic) =
+        route_with_point_supports(classified_route, shell_force, !inputs.points.is_empty());
+    route_diagnostics.extend(diagnostic);
+    route
+}
 
-    // Diagnostics accrued by the shell-route material-compatibility policy
-    // (esc-3594 suggestion 3). The v0.4 MITC3 shell kernel is an ISOTROPIC
-    // formulation, so a Shell classification on a non-isotropic material cannot
-    // be honoured by the shell path. Rather than SILENTLY falling through to the
-    // tet/solid path (which contradicts the documented `ShellForce::On` hard-
-    // error intent), apply the `resolve_extraction_failure` policy: `On` aborts
-    // (the user demanded a shell solve — no silent fallback), `Auto`/`Off` fall
-    // back to tet with a VISIBLE warning carried to the final ComputeOutcome.
-    let mut route_diagnostics: Vec<Diagnostic> = load_diagnostics;
-    route_diagnostics.extend(honored_set_warnings);
-    // R3b-1/#4802: parallel structured-detail accumulator threaded into both
-    // ComputeOutcome::Completed returns (shell and tet paths).
-    let mut structured_detail: Vec<StructuredComputeDetail> = Vec::new();
-
-    // Task 7189: the shell path cannot honour PointSupports, so they route the
-    // body to tets (see `route_with_point_supports`) before any shell-route
-    // advisory or policy block below reads the route.
-    let shell_route = match shell_params {
-        Some(ShellRouteParams { shell_force, .. }) => {
-            let (route, diagnostic) =
-                route_with_point_supports(classified_route, shell_force, !points.is_empty());
-            route_diagnostics.extend(diagnostic);
-            route
-        }
-        None => classified_route,
-    };
-
-    // ── (task 2929) FEA pre-solve diagnostics ─────────────────────────────────
-    //
-    // Detect well-known failure modes BEFORE the solve and push warning
-    // diagnostics into `route_diagnostics` (the same vehicle used for the
-    // ShellTooThick and non-isotropic-material warnings above).
-    //
-    // Severity policy: advisory modes emit Warning and ride on
-    // ComputeOutcome::Completed; genuinely-unsolvable modes emit Error and
-    // return ComputeOutcome::Failed.  Per esc-2929-40 (relaxed scope), all
-    // diagnostics are emitted label-less (span=None).
-
+/// The FEA pre-solve advisories (task 2929), in order: no loads,
+/// under-constrained, heterogeneous gravity, thin body.
+///
+/// Well-known failure modes are detected BEFORE the solve. Severity policy:
+/// advisory modes emit Warning and ride on ComputeOutcome::Completed;
+/// genuinely-unsolvable modes emit Error and return ComputeOutcome::Failed.
+/// Per esc-2929-40 (relaxed scope), the diagnostics are label-less
+/// (span=None), except the present-but-unhonored supports advisory below.
+fn push_pre_solve_advisories(
+    inputs: &DecodedElasticInputs<'_>,
+    shell_route: ShellRoute,
+    route_diagnostics: &mut Vec<Diagnostic>,
+    structured_detail: &mut Vec<StructuredComputeDetail>,
+) {
     // No-loads advisory: all applied forces are exactly zero.
     // Forces come from user-provided `.ri` literals; they are never denormal in
     // practice, so `== 0.0` is the correct predicate (not a relative epsilon).
     // tip_force components == 0 ∧ pressures.is_empty() ∧ body_force == 0.
-    let no_tip_force = tip_force.iter().all(|&c| c == 0.0);
-    let no_body_force = body_force.iter().all(|&c| c == 0.0);
-    if no_tip_force && pressures.is_empty() && no_body_force {
+    let no_tip_force = inputs.tip_force.iter().all(|&c| c == 0.0);
+    let no_body_force = inputs.body_force.iter().all(|&c| c == 0.0);
+    if no_tip_force && inputs.pressures.is_empty() && no_body_force {
         route_diagnostics.push(fea_diagnostic_to_core(&FeaFailure::NoLoads, None));
     }
 
@@ -783,27 +893,28 @@ pub fn solve_elastic_static_trampoline(
     // full 6-DOF rigid-body null-space payload is only physically correct
     // for a FULLY unsupported body. Partial-constraint mode-subset analysis
     // for support_count>0 is out of scope (task #4090); mirrors the
-    // NoLoads/ThinBody advisories above, which likewise emit no
+    // NoLoads/ThinBody advisories, which likewise emit no
     // structured_detail.
-    if support_count == 0 {
+    if inputs.support_count == 0 {
         let failure = FeaFailure::UnderConstrained { support_count: 0 };
         route_diagnostics.push(fea_diagnostic_to_core(&failure, None));
         if let Some(detail) = fea_structured_detail(&failure) {
             structured_detail.push(StructuredComputeDetail::Fea(detail));
         }
-    } else if apply_face_clamp && !any_support_targets(faces, SYNTHETIC_CLAMP_FACE) {
-        let failure = FeaFailure::UnderConstrained { support_count };
-        let span = first_instance_source_span(&value_inputs[5]);
-        route_diagnostics.push(fea_diagnostic_to_core(&failure, span));
+    } else if inputs.apply_face_clamp && !any_support_targets(&inputs.faces, SYNTHETIC_CLAMP_FACE) {
+        let failure = FeaFailure::UnderConstrained {
+            support_count: inputs.support_count,
+        };
+        route_diagnostics.push(fea_diagnostic_to_core(&failure, inputs.supports_span));
     }
 
     // Heterogeneous-material + Gravity advisory (task ε/#4757).
     //
-    // A heterogeneous material has no uniform density, so step (3) reads none
-    // and its Gravity loads apply no body force. Emit a visible Warning so the
-    // caller is not surprised by the missing body force. Applying Gravity from
-    // the per-zone density is owned by #11171.
-    if heterogeneous && has_gravity {
+    // A heterogeneous material has no uniform density, so the load decode
+    // reads none and its Gravity loads apply no body force. Emit a visible
+    // Warning so the caller is not surprised by the missing body force.
+    // Applying Gravity from the per-zone density is owned by #11171.
+    if inputs.heterogeneous && inputs.has_gravity {
         route_diagnostics.push(Diagnostic::warning(format!(
             "Gravity load with heterogeneous AsPrintedZones material: per-zone \
              density is not yet supported; body force is computed as zero (gravity \
@@ -821,15 +932,50 @@ pub fn solve_elastic_static_trampoline(
     // they've done — self-contradictory noise.
     // `!body_path` (task 4870): on the body overload the dims are placeholders,
     // so a dims-derived thin-body advisory would be meaningless; suppress it.
-    if !body_path
+    if !inputs.body_path
         && shell_route != ShellRoute::Shell
-        && let Some(advisory) = thin_body_advisory(length, width, height, 10.0)
+        && let Some(advisory) = thin_body_advisory(inputs.length, inputs.width, inputs.height, 10.0)
     {
         route_diagnostics.push(fea_diagnostic_to_core(&advisory, None));
     }
+}
 
+/// The shell route's refusals, in order: a non-isotropic material, then a
+/// body too thick for shells. Under `ShellForce::On` either fails the solve;
+/// under `Auto` it pushes a Warning and the body falls back to tets.
+///
+/// Non-isotropic material: the v0.4 MITC3 shell kernel is an ISOTROPIC
+/// formulation, so a Shell classification on a non-isotropic material cannot
+/// be honoured by the shell path. Rather than SILENTLY falling through to the
+/// tet/solid path (which contradicts the documented `ShellForce::On` hard-
+/// error intent), the `resolve_extraction_failure` policy applies: `On`
+/// aborts (the user demanded a shell solve — no silent fallback), `Auto`/`Off`
+/// fall back to tet with a VISIBLE warning carried to the final
+/// ComputeOutcome.
+///
+/// Too thick (task ε #3837, PRD §7 rows 1–2): `is_too_thick_for_shell`
+/// shares `classify_shell`'s exact metric, so the route (Shell/Tet) and the
+/// too-thick flag can never contradict each other:
+///   - `On` + thin-enough  → Shell  + not-too-thick → shell solve runs.
+///   - `On` + too-thick    → Shell  + too-thick     → Hard Error (abort).
+///   - `Auto` + too-thick  → Tet    + too-thick     → Warning + tet fallback
+///     (classify_shell already routed Tet for this body, so the shell solve
+///     is skipped).
+///   - `Off`               → Tet    (regardless of thickness; silent).
+///
+/// `is_too_thick_for_shell` returns `Some(ratio)` when too thick, so the
+/// decision and the message value come from one source. The body overload
+/// (task 4870) already forced the tet route, and its placeholder dims would
+/// spuriously trip the too-thick metric under default options, so it is not
+/// checked there.
+fn refuse_unsupported_shell_route(
+    inputs: &DecodedElasticInputs<'_>,
+    shell_route: ShellRoute,
+    route_diagnostics: &mut Vec<Diagnostic>,
+) -> Result<(), EarlyOutcome> {
+    let shell_params = inputs.shell_params();
     if shell_route == ShellRoute::Shell
-        && !matches!(model, MaterialModel::Isotropic(_))
+        && !matches!(inputs.model, MaterialModel::Isotropic(_))
         && let Some(ShellRouteParams { shell_force, .. }) = shell_params
     {
         let policy = resolve_extraction_failure(shell_force);
@@ -844,10 +990,10 @@ pub fn solve_elastic_static_trampoline(
         );
         match policy {
             FailurePolicy::HardError => {
-                return ComputeOutcome::Failed {
+                return Err(Box::new(ComputeOutcome::Failed {
                     diagnostics: vec![Diagnostic::error(msg)],
                     structured_detail: vec![],
-                };
+                }));
             }
             FailurePolicy::TetFallbackWithWarning => {
                 route_diagnostics.push(Diagnostic::warning(msg));
@@ -855,32 +1001,13 @@ pub fn solve_elastic_static_trampoline(
         }
     }
 
-    // ── Too-thick dispatch-site policy (task ε #3837, PRD §7 rows 1–2) ─────────
-    //
-    // Gate placed AFTER `classify_shell` and BEFORE the shell-kernel branch.
-    // Mirrors the non-isotropic-material policy block above (same `resolve_
-    // extraction_failure` dispatch, same `route_diagnostics` vehicle).
-    //
-    // `is_too_thick_for_shell` shares `classify_shell`'s exact metric so the
-    // route (Shell/Tet) and the too-thick flag can never contradict each other:
-    //   - `On` + thin-enough  → Shell  + not-too-thick → shell solve runs.
-    //   - `On` + too-thick    → Shell  + too-thick     → Hard Error (abort).
-    //   - `Auto` + too-thick  → Tet    + too-thick     → Warning + tet fallback
-    //     (step-8; classify_shell already routed Tet for this body, so the
-    //      shell branch below is skipped even without an early return here).
-    //   - `Off`               → Tet    (regardless of thickness; silent).
-    // `is_too_thick_for_shell` returns `Some(ratio)` when too thick so the
-    // decision and the message value come from one source — no local
-    // re-derivation of `in_plane` / ratio needed (esc-3837 suggestion 4).
-    // `!body_path` (task 4870): the body overload already forced the tet route,
-    // and its placeholder dims would spuriously trip the too-thick metric under
-    // default options; the dims path is unchanged.
-    if !body_path
+    if !inputs.body_path
         && let Some(ShellRouteParams {
             shell_force,
             shell_threshold,
         }) = shell_params
-        && let Some(ratio) = is_too_thick_for_shell(length, width, height, shell_threshold)
+        && let Some(ratio) =
+            is_too_thick_for_shell(inputs.length, inputs.width, inputs.height, shell_threshold)
     {
         let policy = resolve_extraction_failure(shell_force);
         match policy {
@@ -890,7 +1017,7 @@ pub fn solve_elastic_static_trampoline(
                 // Any Error the route already accrued rides along, so a
                 // forced shell route's FeaPointTargetRequiresTet (task 7189)
                 // reaches the user beside this one.
-                let mut diagnostics: Vec<Diagnostic> = route_diagnostics
+                let mut diagnostics: Vec<Diagnostic> = std::mem::take(route_diagnostics)
                     .into_iter()
                     .filter(|d| d.severity == reify_core::Severity::Error)
                     .collect();
@@ -902,17 +1029,16 @@ pub fn solve_elastic_static_trampoline(
                     ))
                     .with_code(DiagnosticCode::ShellTooThick),
                 );
-                return ComputeOutcome::Failed {
+                return Err(Box::new(ComputeOutcome::Failed {
                     diagnostics,
                     structured_detail: vec![],
-                };
+                }));
             }
             FailurePolicy::TetFallbackWithWarning => {
                 // `ShellForce::Auto`: warn and fall through to the tet path.
                 // `classify_shell` already routed Tet for Auto+too-thick (ratio ≥
-                // threshold), so the shell branch below is skipped and
-                // shell_channels stays Undef→None.  The warning surfaces via the
-                // existing `route_diagnostics` vehicle.
+                // threshold), so the shell solve is skipped and shell_channels
+                // stays Undef→None.
                 //
                 // `ShellForce::Off` (@solid): SILENT — the §7 message names
                 // `ShellForce.Off` / @solid as the explicit opt-out, so a body
@@ -934,707 +1060,329 @@ pub fn solve_elastic_static_trampoline(
             }
         }
     }
+    Ok(())
+}
 
-    if let (ShellRoute::Shell, MaterialModel::Isotropic(iso)) = (shell_route, &model) {
-        // Shell kernel takes a scalar transverse force; X/Y components are
-        // ignored on the shell route (in-plane directional shell loading is
-        // out of scope — task 4245 cylinder/PressureLoad exclusion).
-        //
-        // Warn when directional PointLoad(s) carry non-negligible in-plane
-        // (X/Y) force so the silent discard is visible to the caller.
-        // Threshold: XY magnitude > 1 ppm of Z magnitude (or 1 pN absolute),
-        // which avoids noise from floating-point rounding near exact-zero.
-        let xy_mag = (tip_force[0] * tip_force[0] + tip_force[1] * tip_force[1]).sqrt();
-        let z_ref = tip_force[2].abs().max(1e-12);
-        if xy_mag > z_ref * 1e-6 {
-            route_diagnostics.push(Diagnostic::warning(format!(
-                "PointLoad has non-negligible in-plane force components \
-                 (fx={:.3e}, fy={:.3e}) on the shell route; only the \
-                 transverse -Z component (fz={:.3e}) is applied. \
-                 In-plane shell loading is out of scope in this release \
-                 (task 4245). Use the tet/solid path for in-plane loads.",
-                tip_force[0], tip_force[1], tip_force[2],
-            )));
-        }
-        // Retired by #9119, which refuses these supports before routing.
-        route_diagnostics.extend(shell_dropped_support_warnings(faces));
-        let shell_tip_force = -tip_force[2];
-        // The shell solve has no cancel callback, so a failure is never a cancel.
-        let (channels, mid_field, max_von_mises, converged, iterations) =
-            match super::shell_solve::solve_shell_static(
-                length,
-                width,
-                height,
-                iso,
-                shell_tip_force,
-                cg,
-            ) {
-                Ok(solved) => solved,
-                Err(failure) => return fea_failure_outcome(failure, route_diagnostics),
-            };
-
-        // `shell_channels_to_value` clones `mid_field` into the ShellStress.mid
-        // field, so the same field becomes BOTH `result.stress` and
-        // `shell_channels.mid` — the I-2 alias (their SampledField data are
-        // element-wise equal). This is the `Some(_)` arm of the 4067-shipped
-        // helper; the tet path keeps using its `None`→Undef arm untouched.
-        let shell_channels = shell_channels_to_value(&Some(channels), &mid_field);
-
-        // A single-shot cold solve (shells run their own cold CG; warm-state
-        // caching is tet-only in v0.4). Per-element shell displacement
-        // resampling is out of scope (task θ), and the derivative channels
-        // (divergence, gradient, curl, rotation, shear_angles) are tet-only
-        // (PRD §7), so those stay the honest Undef. Per-element local→global
-        // frames ride in `ShellChannels.frame` for the GUI populator (task θ);
-        // the top-level `frame` stays Undef.
-        let result = build_elastic_result(&ElasticResultParts {
-            shell_channels,
-            ..ElasticResultParts::single_shot(
-                Value::Undef,
-                mid_field,
-                max_von_mises,
-                converged,
-                iterations,
-            )
-        });
-
-        // One-shot shell solve: the shell kernel runs its own cold CG, so no
-        // `CgWarmState` is donated back (warm-state caching is tet-only in v0.4).
-        // `route_diagnostics` carries any XY-force-on-shell or dropped-support
-        // warning emitted above.
-        return ComputeOutcome::Completed {
-            result,
-            new_warm_state: None,
-            cost_per_byte: None,
-            diagnostics: route_diagnostics,
-            structured_detail,
+/// The shell route's solve (task 3594/δ): the MITC3 shell kernel on the
+/// isotropic `iso`, giving the Completed outcome, or the shell solve's
+/// failure carrying `route_diagnostics`.
+///
+/// A single-shot cold solve: the shell kernel runs its own cold CG, so no
+/// `CgWarmState` is donated back (warm-state caching is tet-only in v0.4).
+/// Per-element shell displacement resampling is out of scope (task θ), and
+/// the derivative channels (divergence, gradient, curl, rotation,
+/// shear_angles) are tet-only (PRD §7), so those stay the honest Undef.
+/// Per-element local→global frames ride in `ShellChannels.frame` for the GUI
+/// populator (task θ); the top-level `frame` stays Undef.
+fn solve_shell_route(
+    inputs: &DecodedElasticInputs<'_>,
+    iso: &IsotropicElastic,
+    mut route_diagnostics: Vec<Diagnostic>,
+    structured_detail: Vec<StructuredComputeDetail>,
+) -> ComputeOutcome {
+    let tip_force = inputs.tip_force;
+    // Shell kernel takes a scalar transverse force; X/Y components are
+    // ignored on the shell route (in-plane directional shell loading is
+    // out of scope — task 4245 cylinder/PressureLoad exclusion).
+    //
+    // Warn when directional PointLoad(s) carry non-negligible in-plane
+    // (X/Y) force so the silent discard is visible to the caller.
+    // Threshold: XY magnitude > 1 ppm of Z magnitude (or 1 pN absolute),
+    // which avoids noise from floating-point rounding near exact-zero.
+    let xy_mag = (tip_force[0] * tip_force[0] + tip_force[1] * tip_force[1]).sqrt();
+    let z_ref = tip_force[2].abs().max(1e-12);
+    if xy_mag > z_ref * 1e-6 {
+        route_diagnostics.push(Diagnostic::warning(format!(
+            "PointLoad has non-negligible in-plane force components \
+             (fx={:.3e}, fy={:.3e}) on the shell route; only the \
+             transverse -Z component (fz={:.3e}) is applied. \
+             In-plane shell loading is out of scope in this release \
+             (task 4245). Use the tet/solid path for in-plane loads.",
+            tip_force[0], tip_force[1], tip_force[2],
+        )));
+    }
+    // Retired by #9119, which refuses these supports before routing.
+    route_diagnostics.extend(shell_dropped_support_warnings(&inputs.faces));
+    let shell_tip_force = -tip_force[2];
+    // The shell solve has no cancel callback, so a failure is never a cancel.
+    let (channels, mid_field, max_von_mises, converged, iterations) =
+        match super::shell_solve::solve_shell_static(
+            inputs.length,
+            inputs.width,
+            inputs.height,
+            iso,
+            shell_tip_force,
+            inputs.cg,
+        ) {
+            Ok(solved) => solved,
+            Err(failure) => return fea_failure_outcome(failure, route_diagnostics),
         };
+
+    // `shell_channels_to_value` clones `mid_field` into the ShellStress.mid
+    // field, so the same field becomes BOTH `result.stress` and
+    // `shell_channels.mid` — the I-2 alias (their SampledField data are
+    // element-wise equal). This is the `Some(_)` arm of the 4067-shipped
+    // helper; the tet path keeps using its `None`→Undef arm untouched.
+    let shell_channels = shell_channels_to_value(&Some(channels), &mid_field);
+    let result = build_elastic_result(&ElasticResultParts {
+        shell_channels,
+        ..ElasticResultParts::single_shot(
+            Value::Undef,
+            mid_field,
+            max_von_mises,
+            converged,
+            iterations,
+        )
+    });
+
+    // `route_diagnostics` carries any XY-force-on-shell or dropped-support
+    // warning emitted above.
+    ComputeOutcome::Completed {
+        result,
+        new_warm_state: None,
+        cost_per_byte: None,
+        diagnostics: route_diagnostics,
+        structured_detail,
+    }
+}
+
+/// The dispatch context's progress sink and cancel handle (task 4079), read
+/// once per solve from the thread-local `run_compute_dispatch` installs.
+struct DispatchProgress {
+    sink: Option<Arc<dyn crate::solver_progress::SolverProgressSink>>,
+    cancel: Option<CancellationHandle>,
+}
+
+impl DispatchProgress {
+    fn current() -> Self {
+        let (sink, cancel) =
+            crate::solver_progress::current_solve_dispatch_context().unwrap_or((None, None));
+        Self { sink, cancel }
     }
 
-    // ── (4) Supports: see §(3a) — the face clamp and any point-support patches
-    // reach the solve together as a `CantileverBcs`.
+    /// Whether the dispatch's cancel handle has been triggered.
+    fn is_cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|c| c.is_cancelled())
+    }
 
-    // ── (5) Recover prior warm state ─────────────────────────────────────────
-    // `OpaqueState` has no `Clone`, so recover via `downcast_ref` + `CgWarmState::clone`
-    // (cheap — cloning Arc bumps a refcount, not the Vec payload).
-    let prior_cg = prior_warm_state.and_then(|s| s.downcast_ref::<CgWarmState>().cloned());
-
-    // ── (6) Delegate to shared FEA helper ────────────────────────────────────
-    //
-    // Read the thread-local dispatch context installed by `run_compute_dispatch`
-    // (task 4079). When a `SolverProgressSink` or cancel handle is present, build
-    // a per-iteration closure that: (a) emits a `SolverProgressUpdate` to the sink
-    // (throttled — see PROGRESS_STRIDE), THEN (b) polls the externally-set cancel
-    // handle and returns `Cancel` if set.  The sink has no access to the cancel
-    // handle and cannot raise a cancel through `on_iteration`; the emit-then-poll
-    // ordering simply ensures each iteration is reported before cancellation is
-    // checked.  The cancel check is NOT throttled so interruption is responsive.
-    let ctx = crate::solver_progress::current_solve_dispatch_context();
-    let (ctx_sink, ctx_cancel) = match ctx {
-        Some((s, c)) => (s, c),
-        None => (None, None),
-    };
-    // Emit every PROGRESS_STRIDE iterations (and always on iter 1) to bound IPC
-    // overhead — a solve running to the default max_iter=20000 fires at most
-    // ~2000 emit calls rather than 20000.  The cancel poll is unaffected.
-    let mut progress_closure = |iter: usize, residual: f64| -> CgIterationControl {
-        if let Some(ref sink) = ctx_sink
-            && (iter == 1 || iter.is_multiple_of(PROGRESS_STRIDE))
-        {
-            sink.on_iteration(&crate::solver_progress::SolverProgressUpdate {
-                solver_kind: "cg",
-                iter: iter as u32,
-                residual,
-            });
+    /// The single-shot CG solve's per-iteration callback, `None` when the
+    /// dispatch has neither a sink nor a cancel handle.
+    ///
+    /// It (a) emits a `SolverProgressUpdate` to the sink on iteration 1 and
+    /// every `PROGRESS_STRIDE` iterations thereafter, bounding IPC overhead (a
+    /// solve running to the default max_iter=20000 fires at most ~2000 emit
+    /// calls rather than 20000), THEN (b) polls the externally-set cancel
+    /// handle and returns `Cancel` if set. The sink has no access to the
+    /// cancel handle and cannot raise a cancel through `on_iteration`; the
+    /// emit-then-poll ordering simply ensures each iteration is reported before
+    /// cancellation is checked. The cancel poll is NOT throttled, so
+    /// interruption is responsive.
+    fn cg_callback(&self) -> Option<impl FnMut(usize, f64) -> CgIterationControl + '_> {
+        if self.sink.is_none() && self.cancel.is_none() {
+            return None;
         }
-        if ctx_cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
-            CgIterationControl::Cancel
-        } else {
-            CgIterationControl::Continue
-        }
-    };
-    let progress_opt: Option<&mut dyn FnMut(usize, f64) -> CgIterationControl> =
-        if ctx_sink.is_some() || ctx_cancel.is_some() {
-            Some(&mut progress_closure)
-        } else {
-            None
-        };
-    // Execution-mode knobs (task 2926): `ElasticOptions.deterministic` + `threads`
-    // (value_inputs[6]) select the assembly/CG SolverMode inside the helper via
-    // `resolve_execution_modes`. `deterministic` IS part of the persistent cache
-    // key; only `threads` is dropped (see `compute_options_hash`). The 6-param
-    // Field overload requests nothing: the solver's own no-request state.
-    let ExecutionParams {
-        deterministic,
-        threads: threads_opt,
-    } = options.map_or(ExecutionParams::NO_REQUEST, |options| options.execution);
+        Some(move |iter: usize, residual: f64| -> CgIterationControl {
+            if let Some(sink) = &self.sink
+                && (iter == 1 || iter.is_multiple_of(PROGRESS_STRIDE))
+            {
+                sink.on_iteration(&crate::solver_progress::SolverProgressUpdate {
+                    solver_kind: "cg",
+                    iter: iter as u32,
+                    residual,
+                });
+            }
+            if self.is_cancelled() {
+                CgIterationControl::Cancel
+            } else {
+                CgIterationControl::Continue
+            }
+        })
+    }
+}
 
-    // ── (6a) Realized-mesh consumption (task 4091) ────────────────────────────
-    //
-    // On the tet/solid path (after the shell early-return above), consume the
-    // realized tet `VolumeMesh` projected into `realization_inputs` when the
-    // consumer wires a geometry argument. `realized_solver_mesh` returns the
-    // first usable P1 tet mesh as `(coords, tet_connectivity)`, or `None` when
-    // no handle carries one (empty slice, content-None / BRep-only, surface-only,
-    // or a P2 / malformed mesh) — honest degradation that falls back to the
-    // synthetic box, numerically identical to the pre-4091 solver (the §7a grid
-    // bounds equal the scalar dims to within floating-point round-off, not
-    // necessarily bit-for-bit; realization-read-api §3.2-5). The `body : Solid`
-    // overload of `solve_elastic_static` (stdlib/solver_elastic.ri, #4870)
-    // delivers the realized body's VolumeMesh here, pinned end to end by
-    // tests/solve_elastic_static_body_e2e.rs; the scalar-dims overloads still
-    // arrive with an empty slice and take the synthetic-box fallback. The
-    // hand-built-handle contract is pinned by the in-crate `#[cfg(test)]`
-    // tests. `realized_handle` / `provided_mesh` were selected at (3), before
-    // the loads were decoded for their path.
-
-    // task 4092: map each Load/Support `target` (already-resolved face handles)
-    // onto the realized boundary → clamp/load node sets that supersede the
-    // coordinate cantilever BC. When no Load/Support carries a `target`
-    // (production today — the dormant activation seam), `bc_override` is `None`
-    // and the coordinate path runs unchanged (byte-identical, backward compatible).
+/// The tet route's boundary conditions, pushing their diagnostics: first the
+/// point supports that are off the body or under-restrained (task 7189),
+/// then the selector-resolved node sets (task 4092).
+///
+/// Each Load/Support `target` (already-resolved face handles) maps onto the
+/// realized boundary → clamp/load node sets that supersede the coordinate
+/// cantilever BC. On the synthetic box, or when no Load/Support carries a
+/// `target`, the override is `None` and the coordinate path runs unchanged.
+fn tet_boundary_conditions(
+    inputs: &DecodedElasticInputs<'_>,
+    provided_mesh: Option<&SolverMesh>,
+    route_diagnostics: &mut Vec<Diagnostic>,
+) -> BcNodeSetOverride {
     route_diagnostics.extend(point_support_violations(
-        &points,
-        provided_mesh.as_ref(),
-        [length, width, height],
-        apply_face_clamp,
+        &inputs.points,
+        provided_mesh,
+        [inputs.length, inputs.width, inputs.height],
+        inputs.apply_face_clamp,
     ));
-    let bc_override = if let Some(h) = realized_handle {
-        let (clamp, load, bc_diags) = loads_supports_to_bc_node_sets(h, loads, faces);
-        route_diagnostics.extend(bc_diags);
-        if clamp.is_none() && load.is_none() {
-            None
-        } else {
-            let to_usize = |v: Vec<u32>| v.into_iter().map(|n| n as usize).collect::<Vec<usize>>();
-            Some((clamp.map(to_usize), load.map(to_usize)))
-        }
-    } else {
+    let handle = inputs.realized_handle?;
+    let (clamp, load, bc_diags) =
+        loads_supports_to_bc_node_sets(handle, &inputs.loads, &inputs.faces);
+    route_diagnostics.extend(bc_diags);
+    if clamp.is_none() && load.is_none() {
         None
-    };
+    } else {
+        let to_usize = |v: Vec<u32>| v.into_iter().map(|n| n as usize).collect::<Vec<usize>>();
+        Some((clamp.map(to_usize), load.map(to_usize)))
+    }
+}
 
-    // The one pre-solve refusal. Every Error accrued so far fails the solve
-    // before it runs, never riding on a Completed: a present target that
-    // matched no boundary node (FeaFailure::SelectorNoMatch, task 4092
-    // step-16), an off-body or under-restrained point support (task 7189).
-    // Never silently apply an empty or singular boundary condition (2929
-    // severity policy: Error → ComputeOutcome::Failed).
+/// The one pre-solve refusal. Every Error accrued so far fails the solve
+/// before it runs, never riding on a Completed: a present target that
+/// matched no boundary node (FeaFailure::SelectorNoMatch, task 4092), an
+/// off-body or under-restrained point support (task 7189). An empty or
+/// singular boundary condition is never silently applied (2929 severity
+/// policy: Error → ComputeOutcome::Failed).
+fn refuse_accrued_errors(route_diagnostics: &mut Vec<Diagnostic>) -> Result<(), EarlyOutcome> {
     if route_diagnostics
         .iter()
         .any(|d| d.severity == reify_core::Severity::Error)
     {
-        return ComputeOutcome::Failed {
-            diagnostics: route_diagnostics,
+        return Err(Box::new(ComputeOutcome::Failed {
+            diagnostics: std::mem::take(route_diagnostics),
             structured_detail: vec![],
-        };
+        }));
     }
+    Ok(())
+}
 
-    let bcs = CantileverBcs {
-        // Cloned (not moved): the task-4902 adaptive branch below reuses
-        // `bc_override` to seed `CantileverAdaptiveProblem` with the SAME
-        // BC selection this single-shot solve used.
-        node_override: bc_override.clone(),
-        apply_face_clamp,
-        point_supports: points,
-    };
-    let (fea, fresh_warm) = match solve_cantilever_fea(
-        &model,
-        length,
-        width,
-        height,
-        provided_mesh,
-        tip_force,
-        prior_cg,
-        &pressures,
-        body_force,
+/// The single-shot tet solve, `solve_cantilever_fea` under `bcs`, and the
+/// fresh `CgWarmState` it donates. A failure is `Cancelled` when the dispatch
+/// was cancelled, else the solve's failure carrying `route_diagnostics`.
+///
+/// It solves on `provided_mesh`, the realized tet `VolumeMesh` projected into
+/// `realization_inputs` (task 4091), or, when that is `None` (no handle
+/// carries a usable P1 tet mesh: an empty slice, content-None / BRep-only,
+/// surface-only, or a P2 / malformed mesh), on the synthetic box: honest
+/// degradation, numerically identical to the pre-4091 solver (the result
+/// grid bounds equal the scalar dims to within floating-point round-off, not
+/// necessarily bit-for-bit; realization-read-api §3.2-5). The `body : Solid`
+/// overload of `solve_elastic_static` (stdlib/solver_elastic.ri, #4870)
+/// delivers the realized body's VolumeMesh, pinned end to end by
+/// tests/solve_elastic_static_body_e2e.rs; the scalar-dims overloads arrive
+/// with an empty slice and take the synthetic-box fallback.
+///
+/// The prior warm state, if any, warm-starts the CG solve: `OpaqueState` has
+/// no `Clone`, so it is recovered via `downcast_ref` + `CgWarmState::clone`
+/// (cheap — cloning Arc bumps a refcount, not the Vec payload).
+///
+/// Execution-mode knobs (task 2926): `ElasticOptions.deterministic` +
+/// `threads` select the assembly/CG SolverMode inside the helper via
+/// `resolve_execution_modes`. `deterministic` IS part of the persistent cache
+/// key; only `threads` is dropped (see `compute_options_hash`). The 6-param
+/// Field overload requests nothing: the solver's own no-request state.
+fn solve_single_shot(
+    inputs: &DecodedElasticInputs<'_>,
+    provided_mesh: Option<SolverMesh>,
+    prior_warm_state: Option<&OpaqueState>,
+    bcs: &CantileverBcs,
+    progress: &DispatchProgress,
+    route_diagnostics: &mut Vec<Diagnostic>,
+) -> Result<(CantileverFeaSolve, CgWarmState), EarlyOutcome> {
+    let prior_cg = prior_warm_state.and_then(|s| s.downcast_ref::<CgWarmState>().cloned());
+    let ExecutionParams {
         deterministic,
-        threads_opt,
-        progress_opt,
-        &bcs,
+        threads,
+    } = inputs
+        .options
+        .map_or(ExecutionParams::NO_REQUEST, |options| options.execution);
+    let mut cg_callback = progress.cg_callback();
+    solve_cantilever_fea(
+        &inputs.model,
+        inputs.length,
+        inputs.width,
+        inputs.height,
+        provided_mesh,
+        inputs.tip_force,
+        prior_cg,
+        &inputs.pressures,
+        inputs.body_force,
+        deterministic,
+        threads,
+        cg_callback
+            .as_mut()
+            .map(|callback| callback as &mut dyn FnMut(usize, f64) -> CgIterationControl),
+        bcs,
         None,
-        cg,
-    ) {
-        Ok(solve) => solve,
-        Err(failure) => {
-            if ctx_cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
-                return ComputeOutcome::Cancelled;
-            }
-            return fea_failure_outcome(failure, route_diagnostics);
-        }
-    };
+        inputs.cg,
+    )
+    .map_err(|failure| {
+        Box::new(if progress.is_cancelled() {
+            ComputeOutcome::Cancelled
+        } else {
+            fea_failure_outcome(failure, std::mem::take(route_diagnostics))
+        })
+    })
+}
 
-    // ── (6b) Cancel check ─────────────────────────────────────────────────────
-    //
-    // After the solve, if the cancel handle was triggered, return `Cancelled`
-    // so that `run_compute_dispatch` leaves the output VC `Freshness::Pending`
-    // (per compute-node-contract §2 — no bogus partial result cached).
-    if ctx_cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
-        return ComputeOutcome::Cancelled;
-    }
-
-    // ── (7) Build ElasticResult StructureInstance ────────────────────────────
-    //
-    // Built by `build_elastic_result` (compute_targets/elastic_result.rs).
-    //   - displacement / stress: Regular3D Sampled Value::Field (task 4084/α).
-    //   - frame:         Undef — tet stress is in the global Cartesian frame;
-    //                    no per-element local frame exists for solid elements.
-    //   - shell_channels: Undef — through-thickness top/mid/bottom is undefined
-    //                    for solid elements (PRD DR-3, task #4067 I-3). The shell
-    //                    path emits a real ShellStress here instead, via the §3b
-    //                    early return above (task 3594/δ).
-    // `cost_per_byte` is derived as 1/(warm-state size in bytes).
+/// The fresh `CgWarmState` donated back to the cache by
+/// `complete_compute_dispatch_atomically` (PRD §5), and its `cost_per_byte`:
+/// the reciprocal of its size in bytes, as a bigger state is pricier to
+/// keep. Tuners should replace this with a profiling-derived estimate.
+fn donated_warm_state(fresh_warm: CgWarmState) -> (Option<OpaqueState>, Option<f64>) {
     let size_bytes = fresh_warm.estimated_size_bytes();
-    // cost_per_byte: reciprocal of warm-state size — a bigger state is pricier
-    // to keep. Tuners should replace this with a profiling-derived estimate.
     let cost_per_byte = if size_bytes > 0 {
         Some(1.0 / size_bytes as f64)
     } else {
         None
     };
-    let new_warm_state = Some(fresh_warm.into_opaque_state());
+    (Some(fresh_warm.into_opaque_state()), cost_per_byte)
+}
 
-    // ── (7a) The Regular3D result grid, built from the SEED solve ────────────
-    //
-    // Every Sampled channel is resampled onto this grid, including an
-    // adaptive run's refined iterate and its error_indicator.
-    //
-    // Grid counts = solve-mesh element counts (nx × ny × nz); grid nodes =
-    // counts + 1 per axis. Bounds = the per-axis AABB of the SOLVE mesh
-    // (`fea.coords`), so the grid always follows whichever mesh actually drove
-    // the solve (task 4091), with a single code path and no branch:
-    //   - synthetic path → the solve coords span [0,L]×[0,W]×[0,H] only up to
-    //     floating-point round-off (the max-face node evaluates `ix·length/nx`,
-    //     which need not recover `length` bit-for-bit), so the AABB equals the
-    //     old hardcoded [length,width,height] bounds to within round-off —
-    //     numerically identical, NOT guaranteed bit-for-bit. The
-    //     synthetic-±50%-of-6 MPa regression guard in
-    //     tests/solve_elastic_static_e2e.rs stays GREEN with orders of magnitude
-    //     of margin over any ULP-level grid drift.
-    //   - realized path → the AABB correctly follows the realized geometry,
-    //     so the Sampled-field bounds span the realized mesh, not the scalars.
-    // This mirrors the PRD §4.1 grid-metadata invariant and keeps grid points
-    // coincident with FEA nodes for the prismatic box (linspace(0,L,L/nx) =
-    // node coords) — the Kronecker-δ accuracy proven in plan design_decision[1].
+/// The Regular3D result grid, built from the SEED solve `fea`. Every Sampled
+/// channel is resampled onto this grid, including an adaptive run's refined
+/// iterate and its error_indicator.
+///
+/// Grid counts = solve-mesh element counts (nx × ny × nz); grid nodes =
+/// counts + 1 per axis. Bounds = the per-axis AABB of the SOLVE mesh
+/// (`fea.coords`), so the grid always follows whichever mesh actually drove
+/// the solve (task 4091), with a single code path and no branch:
+///   - synthetic path → the solve coords span `[0,L]×[0,W]×[0,H]` only up to
+///     floating-point round-off (the max-face node evaluates `ix·length/nx`,
+///     which need not recover `length` bit-for-bit), so the AABB equals the
+///     old hardcoded `[length,width,height]` bounds to within round-off —
+///     numerically identical, NOT guaranteed bit-for-bit. The
+///     synthetic-±50%-of-6 MPa regression guard in
+///     tests/solve_elastic_static_e2e.rs stays GREEN with orders of magnitude
+///     of margin over any ULP-level grid drift.
+///   - realized path → the AABB correctly follows the realized geometry,
+///     so the Sampled-field bounds span the realized mesh, not the scalars.
+///
+/// This mirrors the PRD §4.1 grid-metadata invariant and keeps grid points
+/// coincident with FEA nodes for the prismatic box (linspace(0,L,L/nx) =
+/// node coords).
+fn seed_grid(fea: &CantileverFeaSolve) -> GridSpec {
     let (bounds_min, bounds_max) = aabb(&fea.coords);
-    let grid = GridSpec {
+    GridSpec {
         bounds_min,
         bounds_max,
         counts: [fea.nx, fea.ny, fea.nz],
-    };
+    }
+}
 
-    // ── A-posteriori adaptive refinement (task 4902; v1 mesh-free UNIFORM
-    // refinement — see `CantileverAdaptiveProblem`'s module docs + the plan
-    // design decisions) ────────────────────────────────────────────────────
-    //
-    // Four-way branch on `(adaptive, point supports, model)`:
-    //   - `adaptive && PointSupport` → declined with a
-    //     FeaAdaptiveDeclinedPointTarget warning (task 7189): both lanes
-    //     re-derive their BCs by a root-face rule (a root-clamped synthetic
-    //     box, or a remesh), so their estimates would describe another model.
-    //     θ #8257 lifts this.
-    //   - `adaptive && Isotropic`  → run the real refinement loop.
-    //   - `adaptive && !Isotropic` → `compute_zz_indicator` is P1-isotropic-
-    //     only, so the request cannot be honoured; warn and fall back to the
-    //     trivial defaults (step-19/20).
-    //   - `!adaptive`              → trivial defaults; warn iff a budget
-    //     knob was set to a non-default value with no effect (step-17/18's
-    //     silent-no-op guard).
-    //
-    // Once the loop has refined, every solve-derived field reports its FINAL
-    // iterate, resampled onto the seed grid above (contract:
-    // docs/prds/v0_4/fea-result-model.md §4.1); a zero-refine run reports the
-    // seed `fea` solve.
-    //
-    // PERF NOTE (reviewer_comprehensive/performance, task 4902 amendment):
-    // `CantileverAdaptiveProblem::new` below seeds `grid` to the exact same
-    // `synthetic_grid_counts(length, height)` resolution the single-shot
-    // `fea` solve above already ran at, so `run_adaptive_refinement`'s first
-    // `solve_and_estimate()` call re-solves (assemble + CG) an equivalent
-    // seed-resolution mesh that was just computed — the coarse solve is paid
-    // twice on every `adaptive: true` request. Eliminating this would mean
-    // either (a) `run_adaptive_refinement`/`AdaptiveProblem` (defined in
-    // `reify_solver_elastic::adaptive`, OUT of this task's locked scope)
-    // accepting a pre-computed first estimate, or (b) `CantileverAdaptiveProblem`
-    // caching `fea`'s (coords, tet_connectivity, u) as a one-shot seed for its
-    // own first `solve_and_estimate()` call. (b) is deliberately NOT done here:
-    // it would only be numerically equivalent (not merely "close enough") when
-    // the single-shot call above used the SAME inputs `solve_and_estimate`
-    // always uses internally (`provided_mesh: None`, `prior_cg: None`,
-    // `deterministic: true`, `threads_opt`/`progress_opt: None`) — any of a
-    // realized mesh (task 4091/4092), a warm-started prior_cg, or a
-    // non-deterministic/threaded solve would silently violate the adaptive
-    // loop's own "bit-stable per-iteration solves" invariant (see
-    // `solve_and_estimate`'s `deterministic: true` comment) for iteration 1
-    // only. Deferred rather than risking that subtlety in a focused amendment.
-    //
-    // PERF NOTE, LOCALIZED lane (reviewer_comprehensive/performance, task 4909
-    // amendment). The gmsh-realized lane selected below carries four costs the
-    // note above (written for 4902's uniform lane) does not cover:
-    //
-    //  1. Double coarse solve, the same shape as the uniform lane's: the
-    //     localized lane's FIRST `solve_and_estimate` re-solves the very
-    //     realized mesh the single-shot `fea` above just computed. Not
-    //     eliminated for the same reason given above — `AdaptiveProblem` /
-    //     `run_adaptive_refinement` live in `reify_solver_elastic::adaptive`,
-    //     outside this task's locked scope, and cannot accept a pre-computed
-    //     first estimate.
-    //  2. Serialized remeshes: since task #7447 `refine_volume_with_size_field`
-    //     pins `General.NumThreads = 1` unconditionally (gmsh deadlocks
-    //     evaluating a background size field from several mesher threads), and
-    //     every remesh additionally serializes on the process-global
-    //     `reify_kernel_gmsh::init::GMSH_LOCK`. Load-bearing, not incidental:
-    //     it is what makes the loop's per-iteration output bit-stable.
-    //  3. `max_dofs` bounds whether a FURTHER refine happens, not how large a
-    //     single remesh may grow the mesh — `run_adaptive_refinement` evaluates
-    //     it only after `solve_and_estimate` returns, so whatever mesh one
-    //     remesh produces is fully solved before the cap can fire.
-    //  4. Each refine is a FULL remesh from the extracted boundary surface,
-    //     not an incremental subdivision — a property of the landed
-    //     `reify-solver-elastic` primitive, surfaced to callers in the lane's
-    //     post-loop Info diagnostic. (The second cost this note used to list,
-    //     an O(n_surf x n_vol) projection of the size field onto the surface,
-    //     is gone: task #7447 hands gmsh the volume field directly.)
-    //
-    // Cancellation IS handled: `RealizedAdaptiveProblem::solve_and_estimate`
-    // polls the ambient cancel handle on every CG iteration and the post-loop
-    // check below returns `ComputeOutcome::Cancelled`, so a long adaptive body
-    // solve is interruptible at CG granularity (the gmsh remesh itself is an
-    // FFI call and is not).
-    let adaptive_request = options.map(|options| options.adaptive);
-    let (aposteriori, refined_solve): (AposterioriParts, Option<CantileverFeaSolve>) =
-        if adaptive_request.is_some_and(|params| params.adaptive) && !bcs.point_supports.is_empty()
-        {
-            route_diagnostics.push(
-                Diagnostic::warning(
-                    "adaptive refinement is not yet supported with PointSupport; returning the \
-                     single-shot solve",
-                )
-                .with_code(DiagnosticCode::FeaAdaptiveDeclinedPointTarget),
-            );
-            (AposterioriParts::single_shot(), None)
-        } else if let Some(adaptive_params) = adaptive_request
-            && adaptive_params.adaptive
-            && let MaterialModel::Isotropic(iso) = &model
-        {
-            let budget = RefinementBudget {
-                target_accuracy: adaptive_params.target_accuracy,
-                max_refinement_iterations: adaptive_params.max_refinement_iterations,
-                max_dofs: adaptive_params.max_dofs,
-            };
-
-            // ── Lane selection (task 4909) ────────────────────────────────
-            //
-            // The gmsh-realized LOCALIZED lane genuinely consumes the Dörfler
-            // marks (a gmsh size-field remesh); 4902's UNIFORM lane ignores
-            // them and doubles a synthetic grid. Take the localized lane only
-            // when every precondition holds:
-            //
-            //  * a realized `VolumeMesh` is present — the localized lane has
-            //    no synthetic mesh to fall back on, and the boundary must be
-            //    extracted from the mesh gmsh actually produced (so it is
-            //    read from the handle, NOT rebuilt from the widened
-            //    `SolverMesh`, which has already been orphan-compacted);
-            //  * no selector-resolved BC override — `bc_override` is a Vec of
-            //    node INDICES resolved against the PRE-refine mesh, and a
-            //    remesh preserves no index, so carrying it into iteration 2
-            //    would apply clamps and loads to arbitrary unrelated nodes: a
-            //    wrong answer with no diagnostic, strictly worse than an
-            //    honest uniform fallback;
-            //  * the boundary actually extracts.
-            //
-            // A `None` here is not a failure — it means "use the uniform
-            // lane", and the reason is surfaced as a Warning so the caller can
-            // see WHICH precondition failed.
-            let realized_lane_seed: Option<RealizedAdaptiveProblem> =
-                if let Some(vm) = realized_handle.and_then(|h| h.volume_mesh()) {
-                if bc_override.is_some() {
-                    route_diagnostics.push(Diagnostic::warning(
-                        "adaptive refinement: selector-resolved boundary conditions are node \
-                         INDEX sets resolved against the pre-refinement mesh, and a remesh \
-                         preserves no node index; falling back to uniform (non-mark-consuming) \
-                         refinement to avoid applying the constraints to unrelated nodes",
-                    ));
-                    None
-                } else {
-                    match reify_solver_elastic::boundary_surface_mesh(vm) {
-                        Ok(surface) => {
-                            // `new` returns `None` for a mesh this crate cannot
-                            // widen. Unreachable from HERE — `realized_handle`
-                            // was selected by `realized_solver_mesh_with_handle`,
-                            // which already ran the same
-                            // `volume_mesh_to_solver_mesh` gate — but the
-                            // constructor is `pub(crate)` and must not be
-                            // trusted to be called only from this one site, so
-                            // the ladder handles it rather than unwrapping.
-                            let seeded = RealizedAdaptiveProblem::new(
-                                *iso,
-                                vm.clone(),
-                                surface,
-                                reify_solver_elastic::MeshingOptions::default(),
-                                tip_force,
-                                pressures.clone(),
-                                body_force,
-                                cg,
-                            );
-                            if seeded.is_none() {
-                                route_diagnostics.push(Diagnostic::warning(
-                                    "adaptive refinement: the realized volume mesh is not a \
-                                     widenable P1 tet mesh, so the localized lane cannot solve \
-                                     on it; falling back to uniform (non-mark-consuming) \
-                                     refinement",
-                                ));
-                            }
-                            seeded
-                        }
-                        Err(e) => {
-                            route_diagnostics.push(Diagnostic::warning(format!(
-                                "adaptive refinement: could not extract a boundary surface from \
-                                 the realized volume mesh ({e}); falling back to uniform \
-                                 (non-mark-consuming) refinement"
-                            )));
-                            None
-                        }
-                    }
-                }
-            } else {
-                None
-            };
-
-            // The UNIFORM lane, verbatim 4902. Reached both when the localized
-            // lane was never entered and when it failed at runtime, so both
-            // paths land on identical, already-tested behaviour rather than
-            // two hand-copied bodies. It fails when a refined synthetic grid
-            // fails the shared solve's degenerate-tet gate, or a solve
-            // exhausts the CG cap.
-            //
-            // It refines the dims box. On a REALIZED seed that box is not the
-            // body (#8248 removes this fallback), so its iterate is never
-            // reported in place of the realized seed's fields. Its failure
-            // still fails the solve: a cap the box exhausts refuses a realized
-            // solve whose seed converged under that same cap, and the Error's
-            // iteration counts are the box's. That refusal is intended until
-            // #8248 removes the fallback. #8248's ruling makes every fallback
-            // trigger a coded Error, and rules out declining the lane with a
-            // Warning over a default `Converged` estimate.
-            let uniform_lane_solves_the_seed_geometry = realized_handle.is_none();
-            let run_uniform_lane = || -> Result<AdaptiveLaneOutcome, FeaFailure> {
-                let mut problem = CantileverAdaptiveProblem::new(
-                    *iso,
-                    length,
-                    width,
-                    height,
-                    tip_force,
-                    pressures.clone(),
-                    body_force,
-                    bc_override.clone(),
-                    cg,
-                );
-                let status = run_adaptive_refinement(&mut problem, &budget, DORFLER_THETA)?;
-                // Perf-cost visibility (reviewer_comprehensive/performance,
-                // task 4902 amendment): `refine` uniformly doubles all three
-                // grid axes per iteration (~8x DOF growth), so an
-                // `adaptive: true` request can reach a mesh far larger than
-                // the single-shot solve above with no caller-visible signal
-                // beyond this diagnostic.
-                let (nx, ny, nz) = problem.grid;
-                let iterates = problem.iterates;
-                let diagnostic = Diagnostic::info(format!(
-                    "adaptive refinement finished at {} DOFs on a {nx}×{ny}×{nz} grid",
-                    iterates.last_n_dofs
-                ));
-                Ok(AdaptiveLaneOutcome {
-                    status,
-                    global_relative_energy_error: iterates.last_global_indicator,
-                    refined_iterate: if uniform_lane_solves_the_seed_geometry {
-                        iterates.into_refined_iterate()
-                    } else {
-                        None
-                    },
-                    diagnostic,
-                })
-            };
-
-            let lane_outcome = match realized_lane_seed {
-                Some(mut problem) => {
-                    let n_elements_before = problem.element_count();
-                    match run_adaptive_refinement(&mut problem, &budget, DORFLER_THETA) {
-                        Ok(status) => {
-                            let n_elements_after = problem.element_count();
-                            // Lane-specific post-loop diagnostic. Reports the
-                            // pre/post element counts because a CONCENTRATION
-                            // of elements is the observable signature of
-                            // mark-driven local refinement — something the
-                            // uniform fallback structurally cannot report,
-                            // since it never remeshes. Also records the cost
-                            // inherited from the reify-solver-elastic primitive
-                            // so a caller can see it: each refine is a FULL
-                            // remesh from surface, not an incremental
-                            // subdivision.
-                            //
-                            // Phrased on `refine_count`, NOT on lane selection
-                            // (reviewer_comprehensive amendment):
-                            // `run_adaptive_refinement` can return without ever
-                            // calling `refine` — `max_refinement_iterations: 0`
-                            // (documented as legitimate), or a first estimate
-                            // already within `target_accuracy` — and claiming a
-                            // mark-driven remesh in those cases would be a false
-                            // statement that callers (including the step-19 e2e,
-                            // which parses this string) read as evidence the
-                            // refine ran. Both wordings keep the same
-                            // `elements N -> M` tail so the parse contract holds
-                            // either way.
-                            let iterates = problem.iterates;
-                            let diagnostic = Diagnostic::info(if iterates.refine_count == 0 {
-                                format!(
-                                    "adaptive refinement finished at {} DOFs; the gmsh-realized \
-                                     LOCALIZED lane was selected but the budget terminated \
-                                     before any mark-driven remesh ran (0 refinement \
-                                     iterations): elements {n_elements_before} -> \
-                                     {n_elements_after}",
-                                    iterates.last_n_dofs
-                                )
-                            } else {
-                                format!(
-                                    "adaptive refinement finished at {} DOFs; refinement was \
-                                     LOCALIZED and mark-driven (a gmsh-realized size-field \
-                                     remesh consuming the Dörfler-marked set, {} refinement \
-                                     iteration(s)): elements {n_elements_before} -> \
-                                     {n_elements_after}. Cost note: each refinement iteration \
-                                     is a FULL remesh from the extracted boundary surface, not \
-                                     an incremental subdivision",
-                                    iterates.last_n_dofs, iterates.refine_count
-                                )
-                            });
-                            Ok(AdaptiveLaneOutcome {
-                                status,
-                                global_relative_energy_error: iterates.last_global_indicator,
-                                refined_iterate: iterates.into_refined_iterate(),
-                                diagnostic,
-                            })
-                        }
-                        // The user's own CG budget refused this solve: the
-                        // uniform lane would report an answer it refused.
-                        Err(RealizedLaneError::Solve(
-                            failure @ FeaFailure::CgCapExhausted { .. },
-                        )) => Err(failure),
-                        Err(e) => {
-                            // libgmsh IS linked but this remesh failed (an open
-                            // or non-manifold surface, no volume elements
-                            // produced, ...), or the realized mesh failed the
-                            // degenerate-tet gate. An `adaptive: true` request must
-                            // never regress from "an answer with
-                            // uniform-fallback a-posteriori fields" to Failed,
-                            // so re-run on the uniform lane.
-                            route_diagnostics.push(Diagnostic::warning(format!(
-                                "adaptive refinement: the gmsh-realized local refinement failed \
-                                 at runtime ({e}); falling back to uniform \
-                                 (non-mark-consuming) refinement"
-                            )));
-                            run_uniform_lane()
-                        }
-                    }
-                }
-                None => run_uniform_lane(),
-            };
-            let AdaptiveLaneOutcome {
-                status,
-                global_relative_energy_error,
-                refined_iterate,
-                diagnostic,
-            } = match lane_outcome {
-                Ok(lane) => lane,
-                Err(failure) => {
-                    if ctx_cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
-                        return ComputeOutcome::Cancelled;
-                    }
-                    return fea_failure_outcome(failure, route_diagnostics);
-                }
-            };
-            // Post-loop cancel check (reviewer_comprehensive amendment), the
-            // exact shape of §6b above and for the same compute-node-contract
-            // §2 reason: a cancel raised DURING the refinement loop makes every
-            // CG solve from that point on bail early (BOTH lanes'
-            // `solve_and_estimate` pass `ambient_cg_cancel_poll()` as their CG
-            // progress callback), so the reported fields below would be
-            // computed from partial displacements. §6b fires before this branch and cannot see a
-            // cancel raised after it. Returning `Cancelled` leaves the output VC
-            // `Freshness::Pending` rather than caching a bogus partial result.
-            if ctx_cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
-                return ComputeOutcome::Cancelled;
-            }
-            route_diagnostics.push(diagnostic);
-            // The error indicator describes the reported solve: the loop's
-            // refined iterate reuses the stress error its estimate already
-            // computed; only the seed's is computed here.
-            let (refined_solve, error_indicator) = match refined_iterate {
-                Some(EstimatedSolve {
-                    solve,
-                    per_element_stress_error,
-                }) => {
-                    let field = error_indicator_field(&solve, &per_element_stress_error, &grid);
-                    (Some(solve), field)
-                }
-                None => {
-                    let seed_stress_error = zz_indicator(&fea, iso).per_element_stress_error;
-                    (None, error_indicator_field(&fea, &seed_stress_error, &grid))
-                }
-            };
-            (
-                AposterioriParts {
-                    convergence_status: status,
-                    error_indicator: Some(error_indicator),
-                    global_relative_energy_error: Some(global_relative_energy_error),
-                },
-                refined_solve,
-            )
-        } else if adaptive_request.is_some_and(|params| params.adaptive) {
-            // step-19/20: `adaptive: true` on a non-isotropic material
-            // (anisotropic or heterogeneous) — `compute_zz_indicator` is
-            // P1-isotropic-only, so the request cannot be honoured. Rather
-            // than SILENTLY dropping it (which would look like a bug, not a
-            // documented limitation), warn and fall back to the non-adaptive
-            // trivial defaults. Mirrors the shell-route material-
-            // compatibility policy above (elastic_static.rs:~570).
-            //
-            // robustness note (reviewer_comprehensive, task 4902 amendment):
-            // any non-default budget knob is ALSO silently dropped on this
-            // fallback path (the knobs-without-adaptive warning below only
-            // fires in the `!adaptive` arm), so mention it in the same
-            // message rather than leaving a second silent no-op.
-            let mut material_warning = String::from(
-                "a-posteriori adaptive refinement is supported for isotropic materials only in \
-                 v0.4; falling back to a single-shot non-adaptive solve",
-            );
-            if adaptive_request.as_ref().is_some_and(knobs_are_nondefault) {
-                material_warning.push_str(
-                    "; the adaptive refinement knobs (target_accuracy / \
-                     max_refinement_iterations / max_dofs) were also ignored",
-                );
-            }
-            route_diagnostics.push(Diagnostic::warning(material_warning));
-            (AposterioriParts::single_shot(), None)
-        } else {
-            // Silent-no-op guard (step-17/18, RATIFIED requirement): a
-            // budget knob set to a non-default value without `adaptive:
-            // true` has NO effect on a non-adaptive solve — warn so the
-            // caller is not silently surprised. This arm only runs when
-            // `!adaptive` (the `adaptive && !isotropic` case is handled by the
-            // sibling arm above), so the no-op wording ("adaptive is false") is
-            // always accurate here.
-            if adaptive_request.as_ref().is_some_and(knobs_are_nondefault) {
-                route_diagnostics.push(Diagnostic::warning(
-                    "adaptive refinement knobs (target_accuracy / max_refinement_iterations / \
-                     max_dofs) were set but adaptive is false; they have no effect — set \
-                     adaptive: true to enable the a-posteriori refinement loop",
-                ));
-            }
-            (AposterioriParts::single_shot(), None)
-        };
-
-    // ── (7b) Resample the REPORTED solve onto the seed grid ──────────────────
-    //
-    // `reported` is the adaptive loop's final iterate when it refined, else
-    // the seed `fea`. Both converged: an exhausted CG cap failed the solve above.
-    let reported = refined_solve.as_ref().unwrap_or(&fea);
+/// The tet route's Completed outcome: the REPORTED solve resampled onto the
+/// seed `grid`, with the a-posteriori parts the adaptive branch selected,
+/// the donated warm state and every diagnostic the route raised.
+///
+/// `reported` is the adaptive loop's final iterate when it refined, else the
+/// seed solve. Both converged: an exhausted CG cap failed the solve before
+/// this. Tet/solid results carry no through-thickness data (task #4067, PRD
+/// S1 / DR-3 / I-3) and no per-element frame: stress is already global
+/// Cartesian. `rotation` (ruling #6164) and `shear_angles` (task #6183) are
+/// derived from the curl and gradient SampledFields at wrap time and stored
+/// nowhere.
+fn tet_completed(
+    reported: &CantileverFeaSolve,
+    grid: &GridSpec,
+    aposteriori: AposterioriParts,
+    (new_warm_state, cost_per_byte): (Option<OpaqueState>, Option<f64>),
+    route_diagnostics: Vec<Diagnostic>,
+    structured_detail: Vec<StructuredComputeDetail>,
+) -> ComputeOutcome {
     let SampledResultChannels {
         displacement,
         stress,
@@ -1643,13 +1391,7 @@ pub fn solve_elastic_static_trampoline(
         curl,
         rotation,
         shear_angles,
-    } = sampled_result_channels(reported, &grid);
-
-    // Tet/solid results carry no through-thickness data (task #4067, PRD S1 /
-    // DR-3 / I-3) and no per-element frame: stress is already global
-    // Cartesian. `rotation` (ruling #6164) and `shear_angles` (task #6183) are
-    // derived from the curl and gradient SampledFields at wrap time and stored
-    // nowhere.
+    } = sampled_result_channels(reported, grid);
     let result = build_elastic_result(&ElasticResultParts {
         displacement,
         stress,
@@ -1665,27 +1407,8 @@ pub fn solve_elastic_static_trampoline(
         iterations: u32::try_from(reported.iterations)
             .expect("ElasticOptions.max_iter decodes within u32 and a solve returns within it"),
         warm_started: reported.warm_started,
-        // task 2998/4902: trivial non-adaptive defaults OR the real
-        // adaptive-loop outcome, selected above.
         aposteriori,
     });
-
-    // ── (8) Return ComputeOutcome::Completed ─────────────────────────────────
-    //
-    // `result`        — ElasticResult StructureInstance built above.
-    //
-    // `new_warm_state`— The fresh CgWarmState donated back to the cache by
-    //                   `complete_compute_dispatch_atomically` (PRD §5).
-    //
-    // `cost_per_byte` — 1 / size_bytes of the warm state.
-    //
-    // `diagnostics`   — `route_diagnostics`: empty on the normal tet path (an
-    //                   exhausted CG cap never reaches here: it failed the
-    //                   solve above), or a Warning when a Shell-classified
-    //                   non-isotropic body soft-fell-back to tet under
-    //                   `Auto`/`Off` (esc-3594 suggestion 3).  The shell path
-    //                   also carries `route_diagnostics` (XY-force warning
-    //                   emitted by task-4245 esc amendment).
     ComputeOutcome::Completed {
         result,
         new_warm_state,
@@ -1693,6 +1416,500 @@ pub fn solve_elastic_static_trampoline(
         diagnostics: route_diagnostics,
         structured_detail,
     }
+}
+
+/// The tet/solid route: its boundary conditions and the pre-solve refusal,
+/// the single-shot solve, a post-solve cancel check, the adaptive branch, and
+/// the Completed outcome.
+///
+/// The post-solve cancel check returns `Cancelled` when the cancel handle was
+/// triggered, so that `run_compute_dispatch` leaves the output VC
+/// `Freshness::Pending` (per compute-node-contract §2 — no bogus partial
+/// result cached).
+fn solve_tet_route(
+    inputs: &DecodedElasticInputs<'_>,
+    provided_mesh: Option<SolverMesh>,
+    prior_warm_state: Option<&OpaqueState>,
+    mut route_diagnostics: Vec<Diagnostic>,
+    structured_detail: Vec<StructuredComputeDetail>,
+) -> Result<ComputeOutcome, EarlyOutcome> {
+    let progress = DispatchProgress::current();
+    let bc_override =
+        tet_boundary_conditions(inputs, provided_mesh.as_ref(), &mut route_diagnostics);
+    refuse_accrued_errors(&mut route_diagnostics)?;
+    let bcs = CantileverBcs {
+        // Cloned (not moved): the adaptive branch reuses `bc_override` to
+        // seed `CantileverAdaptiveProblem` with the SAME BC selection this
+        // single-shot solve used.
+        node_override: bc_override.clone(),
+        apply_face_clamp: inputs.apply_face_clamp,
+        point_supports: inputs.points.clone(),
+    };
+    let (fea, fresh_warm) = solve_single_shot(
+        inputs,
+        provided_mesh,
+        prior_warm_state,
+        &bcs,
+        &progress,
+        &mut route_diagnostics,
+    )?;
+    if progress.is_cancelled() {
+        return Err(Box::new(ComputeOutcome::Cancelled));
+    }
+    let warm = donated_warm_state(fresh_warm);
+    let grid = seed_grid(&fea);
+
+    let (aposteriori, refined_solve) =
+        adaptive_refinement(inputs, &bcs, &fea, &grid, &progress, &mut route_diagnostics)?;
+    let reported = refined_solve.as_ref().unwrap_or(&fea);
+    Ok(tet_completed(
+        reported,
+        &grid,
+        aposteriori,
+        warm,
+        route_diagnostics,
+        structured_detail,
+    ))
+}
+
+/// A-posteriori adaptive refinement (task 4902; v1 mesh-free UNIFORM
+/// refinement — see `CantileverAdaptiveProblem`'s docs), given the seed solve
+/// `fea` and its result `grid`: the a-posteriori parts of the result, and the
+/// loop's final iterate when it refined. A lane failure is `Cancelled` when
+/// the dispatch was cancelled, else the failure carrying `route_diagnostics`.
+///
+/// Four-way branch on `(adaptive, point supports, model)`:
+///   - `adaptive && PointSupport` → declined with a
+///     FeaAdaptiveDeclinedPointTarget warning (task 7189): both lanes
+///     re-derive their BCs by a root-face rule (a root-clamped synthetic
+///     box, or a remesh), so their estimates would describe another model.
+///     θ #8257 lifts this.
+///   - `adaptive && Isotropic`  → run the real refinement loop.
+///   - `adaptive && !Isotropic` → `compute_zz_indicator` is P1-isotropic-
+///     only, so the request cannot be honoured; warn and fall back to the
+///     trivial defaults.
+///   - `!adaptive`              → trivial defaults; warn iff a budget
+///     knob was set to a non-default value with no effect.
+///
+/// Once the loop has refined, every solve-derived field reports its FINAL
+/// iterate, resampled onto the seed grid (contract:
+/// docs/prds/v0_4/fea-result-model.md §4.1); a zero-refine run reports the
+/// seed `fea` solve.
+///
+/// Performance. Both lanes pay the coarse solve twice: the uniform lane's
+/// `CantileverAdaptiveProblem` seeds its grid at the exact
+/// `synthetic_grid_counts(length, height)` resolution the single-shot `fea`
+/// solve already ran at, and the localized lane's FIRST
+/// `solve_and_estimate` re-solves the very realized mesh `fea` was computed
+/// on. Eliminating this would need either `run_adaptive_refinement` /
+/// `AdaptiveProblem` (in `reify_solver_elastic::adaptive`) to accept a
+/// pre-computed first estimate, or the problem to cache `fea`'s (coords,
+/// tet_connectivity, u) as a one-shot seed. The cache is numerically
+/// equivalent only when the single-shot solve used the SAME inputs
+/// `solve_and_estimate` always uses internally (`provided_mesh: None`,
+/// `prior_cg: None`, `deterministic: true`, no threads or progress): a
+/// realized mesh (task 4091/4092), a warm-started prior_cg, or a
+/// non-deterministic/threaded solve would break the loop's own "bit-stable
+/// per-iteration solves" invariant (see `solve_and_estimate`'s
+/// `deterministic: true` comment) for iteration 1, so it is not done.
+///
+/// The localized lane carries three further costs:
+///  1. Serialized remeshes: since task #7447 `refine_volume_with_size_field`
+///     pins `General.NumThreads = 1` unconditionally (gmsh deadlocks
+///     evaluating a background size field from several mesher threads), and
+///     every remesh additionally serializes on the process-global
+///     `reify_kernel_gmsh::init::GMSH_LOCK`. Load-bearing, not incidental:
+///     it is what makes the loop's per-iteration output bit-stable.
+///  2. `max_dofs` bounds whether a FURTHER refine happens, not how large a
+///     single remesh may grow the mesh — `run_adaptive_refinement` evaluates
+///     it only after `solve_and_estimate` returns, so whatever mesh one
+///     remesh produces is fully solved before the cap can fire.
+///  3. Each refine is a FULL remesh from the extracted boundary surface,
+///     not an incremental subdivision — a property of the landed
+///     `reify-solver-elastic` primitive, surfaced to callers in the lane's
+///     post-loop Info diagnostic. (Task #7447 hands gmsh the volume size
+///     field directly, so no surface projection of it is paid.)
+///
+/// Cancellation IS handled: `RealizedAdaptiveProblem::solve_and_estimate`
+/// polls the ambient cancel handle on every CG iteration and the post-loop
+/// check returns `ComputeOutcome::Cancelled`, so a long adaptive body solve
+/// is interruptible at CG granularity (the gmsh remesh itself is an FFI call
+/// and is not).
+fn adaptive_refinement(
+    inputs: &DecodedElasticInputs<'_>,
+    bcs: &CantileverBcs,
+    fea: &CantileverFeaSolve,
+    grid: &GridSpec,
+    progress: &DispatchProgress,
+    route_diagnostics: &mut Vec<Diagnostic>,
+) -> Result<(AposterioriParts, Option<CantileverFeaSolve>), EarlyOutcome> {
+    let adaptive_request = inputs.options.map(|options| options.adaptive);
+    let adaptive = adaptive_request.is_some_and(|params| params.adaptive);
+    if adaptive && !bcs.point_supports.is_empty() {
+        route_diagnostics.push(
+            Diagnostic::warning(
+                "adaptive refinement is not yet supported with PointSupport; returning the \
+                 single-shot solve",
+            )
+            .with_code(DiagnosticCode::FeaAdaptiveDeclinedPointTarget),
+        );
+        return Ok((AposterioriParts::single_shot(), None));
+    }
+    if let Some(adaptive_params) = adaptive_request
+        && adaptive_params.adaptive
+        && let MaterialModel::Isotropic(iso) = &inputs.model
+    {
+        let budget = RefinementBudget {
+            target_accuracy: adaptive_params.target_accuracy,
+            max_refinement_iterations: adaptive_params.max_refinement_iterations,
+            max_dofs: adaptive_params.max_dofs,
+        };
+        let lane_outcome = match localized_lane_seed(inputs, bcs, iso, route_diagnostics) {
+            Some(problem) => {
+                run_localized_lane(problem, &budget, inputs, bcs, iso, route_diagnostics)
+            }
+            None => run_uniform_lane(inputs, bcs, iso, &budget),
+        };
+        let AdaptiveLaneOutcome {
+            status,
+            global_relative_energy_error,
+            refined_iterate,
+            diagnostic,
+        } = match lane_outcome {
+            Ok(lane) => lane,
+            Err(failure) => {
+                if progress.is_cancelled() {
+                    return Err(Box::new(ComputeOutcome::Cancelled));
+                }
+                return Err(Box::new(fea_failure_outcome(
+                    failure,
+                    std::mem::take(route_diagnostics),
+                )));
+            }
+        };
+        // Post-loop cancel check, for the compute-node-contract §2 reason the
+        // post-solve one has: a cancel raised DURING the refinement loop makes
+        // every CG solve from that point on bail early (BOTH lanes'
+        // `solve_and_estimate` pass `ambient_cg_cancel_poll()` as their CG
+        // progress callback), so the reported fields would be computed from
+        // partial displacements. The post-solve check cannot see a cancel
+        // raised after it. Returning `Cancelled` leaves the output VC
+        // `Freshness::Pending` rather than caching a bogus partial result.
+        if progress.is_cancelled() {
+            return Err(Box::new(ComputeOutcome::Cancelled));
+        }
+        route_diagnostics.push(diagnostic);
+        let (refined_solve, error_indicator) =
+            reported_error_indicator(refined_iterate, fea, iso, grid);
+        return Ok((
+            AposterioriParts {
+                convergence_status: status,
+                error_indicator: Some(error_indicator),
+                global_relative_energy_error: Some(global_relative_energy_error),
+            },
+            refined_solve,
+        ));
+    }
+    if adaptive {
+        // `adaptive: true` on a non-isotropic material (anisotropic or
+        // heterogeneous): `compute_zz_indicator` is P1-isotropic-only, so the
+        // request cannot be honoured. Rather than SILENTLY dropping it (which
+        // would look like a bug, not a documented limitation), warn and fall
+        // back to the non-adaptive trivial defaults, as the shell route's
+        // material-compatibility policy does. Any non-default budget knob is
+        // ALSO dropped on this path (the knobs-without-adaptive warning below
+        // fires only when `adaptive` is false), so the same message says so.
+        let mut material_warning = String::from(
+            "a-posteriori adaptive refinement is supported for isotropic materials only in \
+             v0.4; falling back to a single-shot non-adaptive solve",
+        );
+        if adaptive_request.as_ref().is_some_and(knobs_are_nondefault) {
+            material_warning.push_str(
+                "; the adaptive refinement knobs (target_accuracy / \
+                 max_refinement_iterations / max_dofs) were also ignored",
+            );
+        }
+        route_diagnostics.push(Diagnostic::warning(material_warning));
+    } else if adaptive_request.as_ref().is_some_and(knobs_are_nondefault) {
+        // Silent-no-op guard (a ratified requirement): a budget knob set to a
+        // non-default value without `adaptive: true` has NO effect on a
+        // non-adaptive solve, so warn. `adaptive` is false here, so the
+        // no-op wording ("adaptive is false") is always accurate.
+        route_diagnostics.push(Diagnostic::warning(
+            "adaptive refinement knobs (target_accuracy / max_refinement_iterations / \
+             max_dofs) were set but adaptive is false; they have no effect — set \
+             adaptive: true to enable the a-posteriori refinement loop",
+        ));
+    }
+    Ok((AposterioriParts::single_shot(), None))
+}
+
+/// The gmsh-realized LOCALIZED lane's problem (task 4909), or `None` for the
+/// uniform lane, pushing a Warning that names which precondition failed.
+///
+/// The localized lane genuinely consumes the Dörfler marks (a gmsh
+/// size-field remesh); 4902's UNIFORM lane ignores them and doubles a
+/// synthetic grid. The localized lane is taken only when every precondition
+/// holds:
+///
+///  * a realized `VolumeMesh` is present — the localized lane has no
+///    synthetic mesh to fall back on, and the boundary must be extracted from
+///    the mesh gmsh actually produced (so it is read from the handle, NOT
+///    rebuilt from the widened `SolverMesh`, which has already been
+///    orphan-compacted);
+///  * no selector-resolved BC override — the override is a Vec of node
+///    INDICES resolved against the PRE-refine mesh, and a remesh preserves no
+///    index, so carrying it into iteration 2 would apply clamps and loads to
+///    arbitrary unrelated nodes: a wrong answer with no diagnostic, strictly
+///    worse than an honest uniform fallback;
+///  * the boundary actually extracts.
+fn localized_lane_seed(
+    inputs: &DecodedElasticInputs<'_>,
+    bcs: &CantileverBcs,
+    iso: &IsotropicElastic,
+    route_diagnostics: &mut Vec<Diagnostic>,
+) -> Option<RealizedAdaptiveProblem> {
+    let vm = inputs.realized_handle.and_then(|h| h.volume_mesh())?;
+    if bcs.node_override.is_some() {
+        route_diagnostics.push(Diagnostic::warning(
+            "adaptive refinement: selector-resolved boundary conditions are node \
+             INDEX sets resolved against the pre-refinement mesh, and a remesh \
+             preserves no node index; falling back to uniform (non-mark-consuming) \
+             refinement to avoid applying the constraints to unrelated nodes",
+        ));
+        return None;
+    }
+    match reify_solver_elastic::boundary_surface_mesh(vm) {
+        Ok(surface) => {
+            // `new` returns `None` for a mesh this crate cannot widen.
+            // Unreachable from here — the realized handle was selected by
+            // `realized_solver_mesh_with_handle`, which already ran the same
+            // `volume_mesh_to_solver_mesh` gate — but the constructor is
+            // `pub(crate)` and must not be trusted to be called only from this
+            // one site, so the ladder handles it rather than unwrapping.
+            let seeded = RealizedAdaptiveProblem::new(
+                *iso,
+                vm.clone(),
+                surface,
+                reify_solver_elastic::MeshingOptions::default(),
+                inputs.tip_force,
+                inputs.pressures.clone(),
+                inputs.body_force,
+                inputs.cg,
+            );
+            if seeded.is_none() {
+                route_diagnostics.push(Diagnostic::warning(
+                    "adaptive refinement: the realized volume mesh is not a \
+                     widenable P1 tet mesh, so the localized lane cannot solve \
+                     on it; falling back to uniform (non-mark-consuming) \
+                     refinement",
+                ));
+            }
+            seeded
+        }
+        Err(e) => {
+            route_diagnostics.push(Diagnostic::warning(format!(
+                "adaptive refinement: could not extract a boundary surface from \
+                 the realized volume mesh ({e}); falling back to uniform \
+                 (non-mark-consuming) refinement"
+            )));
+            None
+        }
+    }
+}
+
+/// The UNIFORM lane, verbatim 4902: refinement of the dims box by uniform
+/// grid doubling. Reached both when the localized lane was never entered and
+/// when it failed at runtime, so both paths land on identical, already-tested
+/// behaviour. It fails when a refined synthetic grid fails the shared solve's
+/// degenerate-tet gate, or a solve exhausts the CG cap.
+///
+/// On a REALIZED seed the dims box is not the body (#8248 removes this
+/// fallback), so its iterate is never reported in place of the realized
+/// seed's fields. Its failure still fails the solve: a cap the box exhausts
+/// refuses a realized solve whose seed converged under that same cap, and the
+/// Error's iteration counts are the box's. That refusal is intended until
+/// #8248 removes the fallback. #8248's ruling makes every fallback trigger a
+/// coded Error, and rules out declining the lane with a Warning over a
+/// default `Converged` estimate.
+///
+/// Its Info diagnostic makes the cost visible: `refine` uniformly doubles all
+/// three grid axes per iteration (~8x DOF growth), so an `adaptive: true`
+/// request can reach a mesh far larger than the single-shot solve with no
+/// other caller-visible signal.
+fn run_uniform_lane(
+    inputs: &DecodedElasticInputs<'_>,
+    bcs: &CantileverBcs,
+    iso: &IsotropicElastic,
+    budget: &RefinementBudget,
+) -> Result<AdaptiveLaneOutcome, FeaFailure> {
+    let uniform_lane_solves_the_seed_geometry = inputs.realized_handle.is_none();
+    let mut problem = CantileverAdaptiveProblem::new(
+        *iso,
+        inputs.length,
+        inputs.width,
+        inputs.height,
+        inputs.tip_force,
+        inputs.pressures.clone(),
+        inputs.body_force,
+        bcs.node_override.clone(),
+        inputs.cg,
+    );
+    let status = run_adaptive_refinement(&mut problem, budget, DORFLER_THETA)?;
+    let (nx, ny, nz) = problem.grid;
+    let iterates = problem.iterates;
+    let diagnostic = Diagnostic::info(format!(
+        "adaptive refinement finished at {} DOFs on a {nx}×{ny}×{nz} grid",
+        iterates.last_n_dofs
+    ));
+    Ok(AdaptiveLaneOutcome {
+        status,
+        global_relative_energy_error: iterates.last_global_indicator,
+        refined_iterate: if uniform_lane_solves_the_seed_geometry {
+            iterates.into_refined_iterate()
+        } else {
+            None
+        },
+        diagnostic,
+    })
+}
+
+/// The gmsh-realized LOCALIZED lane on `problem`. An exhausted CG cap fails
+/// it: the user's own CG budget refused this solve, and the uniform lane
+/// would report an answer it refused. Any other runtime failure — libgmsh IS
+/// linked but this remesh failed (an open or non-manifold surface, no volume
+/// elements produced, ...), or the realized mesh failed the degenerate-tet
+/// gate — falls back to the uniform lane with a Warning, so an `adaptive:
+/// true` request never regresses from "an answer with uniform-fallback
+/// a-posteriori fields" to Failed.
+///
+/// Its post-loop Info diagnostic reports the pre/post element counts, as a
+/// CONCENTRATION of elements is the observable signature of mark-driven
+/// local refinement, something the uniform fallback structurally cannot
+/// report since it never remeshes. It also records the cost inherited from
+/// the reify-solver-elastic primitive: each refine is a FULL remesh from
+/// surface, not an incremental subdivision. It is phrased on `refine_count`,
+/// NOT on lane selection: `run_adaptive_refinement` can return without ever
+/// calling `refine` (`max_refinement_iterations: 0`, documented as
+/// legitimate, or a first estimate already within `target_accuracy`), and
+/// claiming a mark-driven remesh then would be a false statement that
+/// callers (including an e2e, which parses this string) read as evidence the
+/// refine ran. Both wordings keep the same `elements N -> M` tail so the
+/// parse contract holds either way.
+fn run_localized_lane(
+    mut problem: RealizedAdaptiveProblem,
+    budget: &RefinementBudget,
+    inputs: &DecodedElasticInputs<'_>,
+    bcs: &CantileverBcs,
+    iso: &IsotropicElastic,
+    route_diagnostics: &mut Vec<Diagnostic>,
+) -> Result<AdaptiveLaneOutcome, FeaFailure> {
+    let n_elements_before = problem.element_count();
+    match run_adaptive_refinement(&mut problem, budget, DORFLER_THETA) {
+        Ok(status) => {
+            let n_elements_after = problem.element_count();
+            let iterates = problem.iterates;
+            let diagnostic = Diagnostic::info(if iterates.refine_count == 0 {
+                format!(
+                    "adaptive refinement finished at {} DOFs; the gmsh-realized \
+                     LOCALIZED lane was selected but the budget terminated \
+                     before any mark-driven remesh ran (0 refinement \
+                     iterations): elements {n_elements_before} -> \
+                     {n_elements_after}",
+                    iterates.last_n_dofs
+                )
+            } else {
+                format!(
+                    "adaptive refinement finished at {} DOFs; refinement was \
+                     LOCALIZED and mark-driven (a gmsh-realized size-field \
+                     remesh consuming the Dörfler-marked set, {} refinement \
+                     iteration(s)): elements {n_elements_before} -> \
+                     {n_elements_after}. Cost note: each refinement iteration \
+                     is a FULL remesh from the extracted boundary surface, not \
+                     an incremental subdivision",
+                    iterates.last_n_dofs, iterates.refine_count
+                )
+            });
+            Ok(AdaptiveLaneOutcome {
+                status,
+                global_relative_energy_error: iterates.last_global_indicator,
+                refined_iterate: iterates.into_refined_iterate(),
+                diagnostic,
+            })
+        }
+        Err(RealizedLaneError::Solve(failure @ FeaFailure::CgCapExhausted { .. })) => Err(failure),
+        Err(e) => {
+            route_diagnostics.push(Diagnostic::warning(format!(
+                "adaptive refinement: the gmsh-realized local refinement failed \
+                 at runtime ({e}); falling back to uniform \
+                 (non-mark-consuming) refinement"
+            )));
+            run_uniform_lane(inputs, bcs, iso, budget)
+        }
+    }
+}
+
+/// The reported solve when the loop refined, and the error indicator on
+/// `grid` of whichever solve is reported: the loop's refined iterate reuses
+/// the stress error its estimate already computed; only the seed's is
+/// computed here.
+fn reported_error_indicator(
+    refined_iterate: Option<EstimatedSolve>,
+    fea: &CantileverFeaSolve,
+    iso: &IsotropicElastic,
+    grid: &GridSpec,
+) -> (Option<CantileverFeaSolve>, Value) {
+    match refined_iterate {
+        Some(EstimatedSolve {
+            solve,
+            per_element_stress_error,
+        }) => {
+            let field = error_indicator_field(&solve, &per_element_stress_error, grid);
+            (Some(solve), field)
+        }
+        None => {
+            let seed_stress_error = zz_indicator(fea, iso).per_element_stress_error;
+            (None, error_indicator_field(fea, &seed_stress_error, grid))
+        }
+    }
+}
+
+/// [`solve_elastic_static_trampoline`]'s phases, in order: an early outcome
+/// is the `Err`, the solve's own outcome the `Ok`.
+fn run_elastic_static(
+    value_inputs: &[Value],
+    realization_inputs: &[RealizationReadHandle],
+    prior_warm_state: Option<&OpaqueState>,
+) -> Result<ComputeOutcome, EarlyOutcome> {
+    let (value_inputs, body_path) = normalize_body_overload(value_inputs, realization_inputs)?;
+    let (inputs, provided_mesh, mut route_diagnostics) =
+        decode_elastic_inputs(&value_inputs, realization_inputs, body_path)?;
+    // R3b-1/#4802: the structured-detail accumulator both routes' Completed
+    // outcome carries.
+    let mut structured_detail: Vec<StructuredComputeDetail> = Vec::new();
+    let shell_route = decide_shell_route(&inputs, &mut route_diagnostics);
+    push_pre_solve_advisories(
+        &inputs,
+        shell_route,
+        &mut route_diagnostics,
+        &mut structured_detail,
+    );
+    refuse_unsupported_shell_route(&inputs, shell_route, &mut route_diagnostics)?;
+    if let (ShellRoute::Shell, MaterialModel::Isotropic(iso)) = (shell_route, &inputs.model) {
+        return Ok(solve_shell_route(
+            &inputs,
+            iso,
+            route_diagnostics,
+            structured_detail,
+        ));
+    }
+    solve_tet_route(
+        &inputs,
+        provided_mesh,
+        prior_warm_state,
+        route_diagnostics,
+        structured_detail,
+    )
 }
 
 /// The tet path's Sampled `ElasticResult` channels, all on one grid.
@@ -1875,8 +2092,8 @@ const MIN_SOLVE_X_EXTENT: f64 = 1e-9;
 ///
 /// Single source of truth for the INFINITY/NEG_INFINITY min/max reduction that
 /// would otherwise be open-coded in three places (task 4091 review #4): the
-/// realized mesh-acquisition branch in `solve_cantilever_fea`, the §7a resample
-/// grid-bounds computation in `solve_elastic_static_trampoline`, and the
+/// realized mesh-acquisition branch in `solve_cantilever_fea`, the resample
+/// grid-bounds computation in `seed_grid`, and the
 /// degenerate-x guard in `realized_solver_mesh`. An empty slice yields
 /// `([+∞; 3], [-∞; 3])` (no coords to bound) — every caller passes a non-empty
 /// mesh, so that sentinel never reaches a grid.
@@ -2857,7 +3074,7 @@ fn point_support_violations(
             (&synthetic.coords, &synthetic.tet_connectivity)
         }
     };
-    let h_max = point_support::max_tet_edge_length(coords, tets);
+    let h_max = node_patch::max_tet_edge_length(coords, tets);
     let mut violations = point_support::off_body_errors(points, coords, h_max);
     if !apply_face_clamp {
         violations.extend(point_support::rigid_restraint_error(points, coords));
@@ -2876,7 +3093,7 @@ fn dirichlet_nodes(face_nodes: &[usize], coords: &[[f64; 3]], bcs: &CantileverBc
     let points = bcs
         .point_supports
         .iter()
-        .flat_map(|target| point_support::patch_nodes(target, coords));
+        .flat_map(|target| node_patch::patch_nodes(target, coords));
     let nodes: BTreeSet<usize> = face.iter().copied().chain(points).collect();
     nodes.into_iter().collect()
 }
@@ -3045,7 +3262,7 @@ pub(crate) fn solve_cantilever_fea(
         // x_min face (Dirichlet) and load the x_max face (tip), selecting both
         // by COORDINATE rather than structured index (task 4091 design_dec[2]).
         // Box-face pressure loads are box-specific and deferred to P2 (gated off
-        // via `realized` below). `nx/ny/nz` feed ONLY the §7a resample grid.
+        // via `realized` below). `nx/ny/nz` feed ONLY the resample grid (`seed_grid`).
         Some((coords, tet_connectivity)) => {
             // AABB of the realized mesh (per-axis min/max), via the shared `aabb`
             // helper (single source of truth for the min/max reduction).
@@ -3304,8 +3521,8 @@ pub(crate) fn solve_cantilever_fea(
     // so it only reaches non-converged at iterations == max_iter: always the
     // cap exhaustion below, never this short-circuit.
     //
-    // On the cancelled path the §6b post-solve cancel check in
-    // `solve_elastic_static_trampoline` returns ComputeOutcome::Cancelled and
+    // On the cancelled path the post-solve cancel check in
+    // `solve_tet_route` returns ComputeOutcome::Cancelled and
     // never reads stress fields, so a stress-less struct is correct.
     let converged = cg_result.converged;
     let iterations = cg_result.iterations;
@@ -3827,7 +4044,7 @@ struct AdaptiveLaneOutcome {
 /// entry point exactly as before.
 ///
 /// Why both adaptive lanes need one (reviewer_comprehensive/performance
-/// amendment): the trampoline's §6b cancel check fires ONCE, before the
+/// amendment): `solve_tet_route`'s post-solve cancel check fires ONCE, before the
 /// adaptive branch, so without this a single `adaptive: true` request runs its
 /// whole refinement budget — up to `max_refinement_iterations`
 /// refinements plus that many + 1 full CG solves, each on a strictly larger
@@ -4432,11 +4649,14 @@ fn classify_material_as_printed_zones(lambda: &Value) -> Result<MaterialModel, I
     Ok(MaterialModel::Heterogeneous(field))
 }
 
-/// Per-component reader for a DIMENSIONED triple — `aabb_min`/`aabb_max`'s
-/// `Point3<Length>`. A bare `Value::Real`/`Value::Int` component there is a
-/// genuinely missing dimension, so it must fail (task #5080's contract, pinned
-/// by `extract_point3_si_rejects_non_scalar_component`): a bare or
-/// non-numeric component is `Rejected` at its path, not a `WrongShape`.
+/// Per-component reader for a DIMENSIONED `Length` slot of the AsPrintedZones
+/// lambda — the `params` band widths (`layer_height`, `line_width`), read by
+/// the same `length_spec` rule as the `Point3<Length>` AABB corners, which
+/// [`extract_point3_si`] reads through [`read_point3`]. A bare
+/// `Value::Real`/`Value::Int` there is a genuinely missing dimension, so it
+/// must fail (task #5080's contract, pinned for the corners by
+/// `extract_point3_si_rejects_non_scalar_component`): a bare or non-numeric
+/// component is `Rejected` at its path, not a `WrongShape`.
 ///
 /// Task #7019: a thin adapter over `reify_ir::arg_acceptance::length_spec`,
 /// the single definition of this acceptance set (`Scalar{LENGTH}` only —
@@ -4447,60 +4667,35 @@ fn classify_material_as_printed_zones(lambda: &Value) -> Result<MaterialModel, I
 /// having its SI magnitude reinterpreted as metres.
 ///
 /// Returns the three-way [`ComponentRead`], not a `Result`: this reader has
-/// no Undef policy of its own — its caller, [`extract_point3_si`], decides it.
+/// no Undef policy of its own — its caller, [`extract_zone_process_params`],
+/// decides it.
 fn dimensioned_component(v: &Value, input: &'static str, field: &'static str) -> ComponentRead {
     read_component(v, input, Some(field), &length_spec())
 }
 
-/// Extract `[f64; 3]` SI values from a `Value::Point([Scalar<Length>, ...])`.
+/// The AsPrintedZones AABB corner `field` (`aabb_min` / `aabb_max`), a
+/// `Point3<Length>`, read by the one strict reader every `Point3<Length>`
+/// shares, [`read_point3`]: exactly 3 finite `Length` components; a wrong
+/// container or arity, or a non-finite component, is a `WrongShape`, and a
+/// component of the wrong dimension is `Rejected`.
 ///
-/// Used to parse `aabb_min` and `aabb_max` from the AsPrintedZones lambda.
-/// Those corners are `Point3<Length>`: a bare `Value::Real`/`Value::Int` or
-/// non-numeric component is a genuinely missing dimension and is `Rejected`,
-/// not a `WrongShape` (task #5080), and (task #7019) a `Value::Scalar`
-/// carrying any dimension OTHER than LENGTH is now rejected too, instead of
-/// having its SI magnitude
-/// reinterpreted as metres — see [`dimensioned_component`], a thin adapter
-/// over the canonical `reify_ir::arg_acceptance::length_spec` (PRD
-/// `dimension-checked-readers.md` invariant I3, "strict equality").
-///
-/// A `Value::Undef` component is a `WrongShape`, deliberately: unlike a
-/// load's `direction`, this position does not degrade quietly, because
-/// the lambda is a Rust-minted payload and an `Undef` in it is a producer
-/// defect (see [`ComponentRead`] for why the caller, not the component
-/// reader, decides).
+/// An `Undef`, for the corner or a component, is a `WrongShape` here, never
+/// the quiet `Unresolved` [`read_point3`] gives it: the lambda is a
+/// Rust-minted payload, so an `Undef` in it is a producer defect, not a value
+/// still resolving.
 fn extract_point3_si(val: &Value, field: &'static str) -> Result<[f64; 3], InputDecodeError> {
-    const EXPECTED: &str = "Point3<Length>";
-    let comps = match val {
-        Value::Point(v) => v,
-        other => {
-            return Err(InputDecodeError::wrong_shape(
+    read_point3(val, AS_PRINTED_ZONES, Some(field), &length_spec()).map_err(|err| {
+        if err.is_unresolved() {
+            InputDecodeError::wrong_shape(
                 AS_PRINTED_ZONES,
                 Some(field),
-                EXPECTED,
-                format!("{other:?}"),
-            ))
+                "Point3<Length>",
+                format!("{val:?}"),
+            )
+        } else {
+            err
         }
-    };
-    if comps.len() < 3 {
-        return Err(InputDecodeError::wrong_shape(
-            AS_PRINTED_ZONES,
-            Some(field),
-            EXPECTED,
-            format!("Point with {} components", comps.len()),
-        ));
-    }
-    let comp = |v: &Value| match dimensioned_component(v, AS_PRINTED_ZONES, field) {
-        ComponentRead::Accepted(x) => Ok(x),
-        ComponentRead::Undefined => Err(InputDecodeError::wrong_shape(
-            AS_PRINTED_ZONES,
-            Some(field),
-            "Length",
-            format!("{v:?}"),
-        )),
-        ComponentRead::Rejected(e) => Err(e),
-    };
-    Ok([comp(&comps[0])?, comp(&comps[1])?, comp(&comps[2])?])
+    })
 }
 
 /// Extract `ZoneProcessParams` from the 7-element `params` list in the
@@ -5266,7 +5461,7 @@ mod tests {
     // ── task 4091 (review #4): aabb helper ────────────────────────────────────
 
     /// `aabb` is the single source of truth for the per-axis min/max reduction
-    /// shared by the §7a grid-bounds block, the realized mesh-acquisition branch,
+    /// shared by `seed_grid`'s grid bounds, the realized mesh-acquisition branch,
     /// and the degenerate-x guard. Pin the reduction and the empty-slice sentinel.
     #[test]
     fn aabb_reduces_per_axis_and_handles_empty() {
@@ -5280,15 +5475,13 @@ mod tests {
         assert!(ehi.iter().all(|v| v.is_infinite() && v.is_sign_negative()));
     }
 
-    // ── task 4091: volume_mesh_to_solver_mesh (step-1 RED) ────────────────────
+    // ── task 4091: volume_mesh_to_solver_mesh ────────────────────
 
-    /// step-1 RED (task 4091): `volume_mesh_to_solver_mesh` widens a P1 tet
+    /// Task 4091: `volume_mesh_to_solver_mesh` widens a P1 tet
     /// `VolumeMesh` into the solver's `(coords, tet_connectivity)` representation,
     /// and rejects (returns `None` for) any mesh that the P1 solve cannot honour:
     /// a P2 (stride-10) mesh, an empty / non-stride-4 `tet_indices`, or a tet
     /// index out of range. Honest degradation per realization-read-api §3.2-5.
-    ///
-    /// RED: `volume_mesh_to_solver_mesh` does not exist yet (fails to compile).
     #[test]
     fn volume_mesh_to_solver_mesh_widens_p1_and_rejects_unusable() {
         use reify_ir::{ElementOrderTag, VolumeConnectivity, VolumeMesh};
@@ -5382,14 +5575,12 @@ mod tests {
         );
     }
 
-    // ── task 4091: realized_solver_mesh (step-3 RED) ──────────────────────────
+    // ── task 4091: realized_solver_mesh ──────────────────────────
 
-    /// step-3 RED (task 4091): `realized_solver_mesh` selects the first usable
+    /// Task 4091: `realized_solver_mesh` selects the first usable
     /// realized P1 tet mesh from a slice of `RealizationReadHandle`s, returning
     /// `None` when none carries one (empty slice, content-None / BRep-only).
     /// First-usable-wins: an earlier handle with no VolumeMesh is skipped.
-    ///
-    /// RED: `realized_solver_mesh` does not exist yet (fails to compile).
     #[test]
     fn realized_solver_mesh_selects_first_usable_volume_mesh() {
         let dims = [2.0, 0.5, 0.5];
@@ -5448,16 +5639,13 @@ mod tests {
         );
     }
 
-    // ── task 4091: solve_cantilever_fea provided-mesh path (step-5 RED) ─────────
+    // ── task 4091: solve_cantilever_fea provided-mesh path ─────────
 
-    /// step-5 RED (task 4091): `solve_cantilever_fea` with `provided_mesh =
+    /// Task 4091: `solve_cantilever_fea` with `provided_mesh =
     /// Some(realized)` solves on the realized tet mesh — its node/tet counts (NOT
     /// the synthetic `nx×1×6` box's for the same dims), the x_max face as the tip
     /// node set, a converged solve, and a finite positive max von Mises. A `None`
     /// `provided_mesh` keeps the synthetic counts.
-    ///
-    /// RED: `solve_cantilever_fea` has no `provided_mesh` parameter yet (the new
-    /// call's argument count does not match the 11-param signature).
     #[test]
     fn solve_cantilever_fea_runs_on_provided_realized_mesh() {
         let iso = IsotropicElastic {
@@ -5591,7 +5779,7 @@ mod tests {
     fn patch_union(points: &[PointTarget], coords: &[[f64; 3]]) -> BTreeSet<usize> {
         points
             .iter()
-            .flat_map(|point| point_support::patch_nodes(point, coords))
+            .flat_map(|point| node_patch::patch_nodes(point, coords))
             .collect()
     }
 
@@ -5797,9 +5985,9 @@ mod tests {
         }
     }
 
-    // ── task 5008 GAP B: orphan-vertex compaction (step-3 RED) ────────────────
+    // ── task 5008 GAP B: orphan-vertex compaction ────────────────
 
-    /// step-3 RED (task 5008 GAP B): `volume_mesh_to_solver_mesh` must
+    /// Task 5008 GAP B: `volume_mesh_to_solver_mesh` must
     /// COMPACT tet-unreferenced ("orphan") vertices out of the widened mesh
     /// (renumbering `tet_connectivity`), not retain them.
     ///
@@ -5820,13 +6008,6 @@ mod tests {
     /// Fixture: a box tet `VolumeMesh` (`make_box_tet_volume_mesh`) with ONE
     /// extra vertex appended on the x_min face (`[0.0, 0.25, 0.25]`) that no
     /// tet references.
-    ///
-    /// RED before step-4: `volume_mesh_to_solver_mesh` widens ALL vertices
-    /// unconditionally, so the orphan is retained (`coords.len() ==
-    /// original_nodes + 1`, assertion (a) below fails) and, were the solve
-    /// exercised on that uncompacted mesh, the coordinate-selected orphan
-    /// clamp node would panic the Jacobi preconditioner / Dirichlet
-    /// row-elimination instead of converging.
     #[test]
     fn volume_mesh_to_solver_mesh_drops_orphan_vertex_and_realized_solve_converges() {
         let dims = [2.0, 0.5, 0.5];
@@ -6023,7 +6204,7 @@ mod tests {
         );
     }
 
-    /// step-9 RED (task 4902): a new `grid_override: Option<(usize, usize,
+    /// Task 4902: a new `grid_override: Option<(usize, usize,
     /// usize)>` parameter to `solve_cantilever_fea` lets the synthetic
     /// (`provided_mesh = None`) arm replace `synthetic_grid_counts(length,
     /// height)` with an explicit resolution — the seam
@@ -6034,10 +6215,6 @@ mod tests {
     /// `nx/ny/nz`; `Some(coarser-than-default-doubled)` must produce strictly
     /// more nodes AND more tets for the SAME `L/W/H` + isotropic material +
     /// tip load.
-    ///
-    /// RED: `solve_cantilever_fea` has no `grid_override` parameter yet (the
-    /// new call's argument count does not match the current signature) →
-    /// compile-fail until step-10.
     #[test]
     fn solve_cantilever_fea_grid_override_refines_mesh() {
         let iso = IsotropicElastic {
@@ -6116,7 +6293,7 @@ mod tests {
         );
     }
 
-    /// step-11 RED (task 4902): `CantileverAdaptiveProblem::solve_and_estimate`
+    /// Task 4902: `CantileverAdaptiveProblem::solve_and_estimate`
     /// solves the coarse isotropic cantilever (tip load) at its current grid
     /// resolution and reports a Z-Z `AdaptiveEstimate`:
     /// - `relative_error` finite and in `[0, 1)` — this MEASURES the
@@ -6130,9 +6307,6 @@ mod tests {
     /// - the problem records `last_global_indicator` == the returned
     ///   `relative_error` (threaded into the tet arm's `AposterioriParts` even
     ///   on a budget-capped `NotConverged` outcome — see step-7/8).
-    ///
-    /// RED: `CantileverAdaptiveProblem` does not exist yet → compile-fail
-    /// until step-12.
     #[test]
     fn cantilever_adaptive_problem_solve_and_estimate_reports_zz() {
         let iso = IsotropicElastic {
@@ -6184,7 +6358,7 @@ mod tests {
         );
     }
 
-    /// step-13 RED (task 4902): drive [`run_adaptive_refinement`] over a real
+    /// Task 4902: drive [`run_adaptive_refinement`] over a real
     /// [`CantileverAdaptiveProblem`] with a deliberately unreachable
     /// `target_accuracy` (1e-6) so the loop is forced to exhaust a budget
     /// cap. Robust to refinement dynamics: accepts any of the three
@@ -6266,9 +6440,9 @@ mod tests {
         );
     }
 
-    // ── task 4091: trampoline realized path (step-7 RED) ──────────────────────
+    // ── task 4091: trampoline realized path ──────────────────────
 
-    /// step-7 RED (task 4091): `solve_elastic_static_trampoline` consumes the
+    /// Task 4091: `solve_elastic_static_trampoline` consumes the
     /// realized P1 tet `VolumeMesh` from `realization_inputs` and solves on it
     /// instead of the synthetic `nx×1×6` box built from the scalar dims.
     ///
@@ -6282,9 +6456,6 @@ mod tests {
     /// `Value::Field{Sampled}` whose `bounds_max ≈ [2.0,0.5,0.5]` (NOT the
     /// scalar dims), and that `max_von_mises` is a finite `Scalar[PRESSURE] > 0`.
     /// `shell_force=Off` forces the tet/solid path deterministically.
-    ///
-    /// RED: the trampoline still ignores `_realization_inputs`, so it solves the
-    /// synthetic `[1.0,0.1,0.1]` box and `bounds_max` is the scalar dims.
     #[test]
     fn trampoline_consumes_realized_volume_mesh() {
         // Scalar dims [1.0, 0.1, 0.1] — deliberately distinct from the realized AABB.
@@ -6365,9 +6536,9 @@ mod tests {
         }
     }
 
-    // ── task 4870: body-overload realized path (step-1 RED) ───────────────────
+    // ── task 4870: body-overload realized path ───────────────────
 
-    /// step-1 RED (task 4870): the `body : Solid` overload of
+    /// Task 4870: the `body : Solid` overload of
     /// `solve_elastic_static` presents its arg list to the shared trampoline as
     ///   `[material, body(GeometryHandle), loads, supports, options]`
     /// — the realized solid replaces the three scalar dims, and (being
@@ -6378,16 +6549,11 @@ mod tests {
     /// GeometryHandle), remap loads/supports/options to [2]/[3]/[4], force the
     /// tet/solid route, and solve on the realized mesh. The realized AABB
     /// ([0,2]×[0,0.5]×[0,0.5]) differs from any plausible scalar-dims misread, so
-    /// the resampled §7a bounds_max reveal which mesh drove the solve:
+    /// the resampled bounds_max (`seed_grid`) reveal which mesh drove the solve:
     ///   - body path (correct)  → `bounds_max ≈ [2.0, 0.5, 0.5]`
     ///   - misread-as-dims path → the GeometryHandle read as `length` via
     ///     `read_positional` and the loads/supports `List`s read as
     ///     width/height, which never reaches a well-formed solve on this mesh.
-    ///
-    /// RED today: the trampoline reads `value_inputs[1]` (the GeometryHandle) as
-    /// `length` and `value_inputs[2]`/`[3]` (the loads/supports Lists) as
-    /// width/height, and then indexes `value_inputs[5]` (out of bounds for the
-    /// 5-element body layout) — so it never solves on the realized mesh.
     #[test]
     fn trampoline_body_overload_consumes_realized_volume_mesh() {
         // BODY layout: [material, body(GeometryHandle), loads, supports, options].
@@ -6783,9 +6949,9 @@ mod tests {
         }
     }
 
-    // ── task 4092: Load/Support `target` → BC node sets (step-13 RED) ──────────
+    // ── task 4092: Load/Support `target` → BC node sets ──────────
 
-    /// step-13 RED (task 4092): a typed Load/Support carrying a resolved `target`
+    /// Task 4092: a typed Load/Support carrying a resolved `target`
     /// (a `Value::List` of `Value::GeometryHandle`) drives the solve's clamp/load
     /// node sets from the realized mesh's per-node `BoundaryAssociation`, SUPER-
     /// SEDING the coordinate-based cantilever selection; a Load/Support with NO
@@ -6797,11 +6963,6 @@ mod tests {
     /// (which always clamps x_min and loads x_max). This makes "the override
     /// actually drove the BC" assertable: the load node set becomes the x_min face
     /// and the clamped (≈zero-displacement) nodes become the x_max face.
-    ///
-    /// RED: `loads_supports_to_bc_node_sets` does not exist and `solve_cantilever_fea`
-    /// has no `bc_override` parameter yet — the test fails to compile (E0425 +
-    /// arity mismatch) until step-14 adds the helper, the override param, and the
-    /// trampoline wiring.
     #[test]
     fn face_selector_targets_drive_bc_node_sets() {
         use reify_ir::{
@@ -7124,7 +7285,7 @@ mod tests {
     /// `loads_supports_to_bc_node_sets` used to pass the literal `"FixedSupport"`
     /// as a hard-coded `kind` label, so a `PinnedSupport` whose target resolves
     /// to zero boundary nodes was reported as a `FixedSupport` — the wrong
-    /// support type in the only message the author sees. RED until
+    /// support type in the only message the author sees, until
     /// `target_node_set` derived the label from the item's own
     /// `StructureInstance.type_name`; that parameter has since been dropped
     /// entirely (its only remaining use was an unreachable fallback arm), so
@@ -7188,21 +7349,17 @@ mod tests {
         assert_eq!(clamp_of("PinnedSupport"), clamp_of("FixedSupport"));
     }
 
-    // ── task 4092: present-but-empty target → SelectorNoMatch (step-15 RED) ────
+    // ── task 4092: present-but-empty target → SelectorNoMatch ────
 
-    /// step-15 RED (task 4092): a Load/Support carrying a PRESENT-but-empty
+    /// Task 4092: a Load/Support carrying a PRESENT-but-empty
     /// `target` — either an empty handle list OR a handle that matches ZERO
     /// boundary nodes on the realized mesh — must surface a
     /// `FeaFailure::SelectorNoMatch`-derived diagnostic (an Error → `Failed`) and
     /// must NOT panic and must NOT silently apply an empty boundary condition.
     ///
     /// The empty target is on the LOAD side; the support has no target (coordinate
-    /// clamp at x_min), so under the pre-step-16 code the solve is well-posed
-    /// (clamped, zero effective tip load) and Completes SILENTLY — the RED.
-    ///
-    /// RED: step-14 maps the empty target to `Some(empty)` and applies it with NO
-    /// diagnostic, so the trampoline returns `Completed`. step-16 emits the
-    /// SelectorNoMatch Error and routes it to `Failed`.
+    /// clamp at x_min), so without the SelectorNoMatch Error the solve would be
+    /// well-posed (clamped, zero effective tip load) and Complete SILENTLY.
     #[test]
     fn face_selector_empty_target_emits_selector_no_match() {
         use reify_ir::{
@@ -7718,7 +7875,7 @@ mod tests {
         }
     }
 
-    /// step-5 RED (task 4264): solve_cantilever_fea_with_x_max_pressure_compresses_inward.
+    /// Task 4264: solve_cantilever_fea_with_x_max_pressure_compresses_inward.
     ///
     /// Geometry: length=1.0 m, width=0.1 m, height=0.1 m, isotropic steel
     /// (E=200 GPa, ν=0.3). tip_force=0.0, pressures=[PressureSpec{magnitude:1e6,
@@ -7728,8 +7885,6 @@ mod tests {
     /// - result.converged == true
     /// - mean of result.u[3*n+0] over tip_nodes < 0  (inward -x displacement)
     /// - result.max_von_mises is finite and > 0
-    ///
-    /// RED: solve_cantilever_fea does not yet accept a `pressures` parameter.
     #[test]
     fn solve_cantilever_fea_with_x_max_pressure_compresses_inward() {
         let iso = IsotropicElastic {
@@ -7895,7 +8050,7 @@ mod tests {
         );
     }
 
-    /// step-3 RED (task δ/3780): orthotropic ConstantField cantilever tip-deflection
+    /// Task δ/3780: orthotropic ConstantField cantilever tip-deflection
     /// band test at L/h = 8.
     ///
     /// Fixture: L=0.8 m, b=h=0.1 m, P=1000 N; strongly anisotropic material
@@ -7905,8 +8060,6 @@ mod tests {
     /// Reference: Euler–Bernoulli δ_ref = P·L³/(3·E1·I), I = b·h³/12.
     /// Band: ±50% of δ_ref (P1-tet method-error budget; achievability survey §4.2,
     /// 2026-05-29; deflection converges better than stress for P1 tets).
-    ///
-    /// RED: MaterialModel enum and solve_cantilever_fea don't exist yet.
     #[test]
     fn orthotropic_cantilever_tip_deflection_within_euler_bernoulli_band() {
         // Build Rust OrthotropicMaterial: E1 >> E2 = E3 (strongly transverse-stiff)
@@ -7931,7 +8084,7 @@ mod tests {
         let height = 0.1_f64; // m — cross-section height (z-axis, bending direction)
         let tip_force = 1000.0_f64; // N — scalar kept for Euler–Bernoulli reference below
 
-        // Call the new pub(crate) helper (doesn't exist yet → compile-fail RED).
+        // Call the pub(crate) helper directly.
         let (result, _fresh_warm) = solve_cantilever_fea(
             &MaterialModel::Anisotropic(aniso_mat),
             length,
@@ -8194,7 +8347,7 @@ mod tests {
         );
     }
 
-    // ── step-3 RED (task α/4084): element_stress_anisotropic + extended CantileverFeaSolve ──
+    // ── Task α/4084: element_stress_anisotropic + extended CantileverFeaSolve ──
 
     /// element_stress_anisotropic vM must match element_von_mises_anisotropic
     /// (same D_global·ε computation, just different output shape).
@@ -8367,7 +8520,7 @@ mod tests {
         );
     }
 
-    // ── step-9 RED (task δ/3594): shell-route trampoline contract ─────────────
+    // ── Task δ/3594: shell-route trampoline contract ─────────────
     //
     // Drive `solve_elastic_static_trampoline` directly with hand-built
     // value_inputs and pin BOTH routing branches:
@@ -8384,10 +8537,6 @@ mod tests {
     //       preserved — `shell_channels` and `frame` stay Undef, but `stress` is a
     //       POPULATED Regular3D Sampled Field (4084/α populates displacement+stress
     //       for tets; this is NOT Undef).
-    //
-    // RED: the current trampoline ignores shell_force and always runs the tet
-    // path, so it always emits shell_channels=Undef — branch (1) fails until
-    // step-10 adds the shell route. Branch (2) already holds today.
     //
     // (All of Value / FieldSourceKind / PersistentMap / SampledGridKind /
     // StructureInstanceData / StructureTypeId / DimensionVector are already in
@@ -8499,7 +8648,7 @@ mod tests {
         }
     }
 
-    /// step-17 RED (task 4902): setting an adaptive budget knob to a
+    /// Task 4902: setting an adaptive budget knob to a
     /// NON-DEFAULT value WITHOUT opting into `adaptive: true` is a silent
     /// no-op footgun — the knob has no effect on a non-adaptive solve.
     /// Assert the trampoline still returns the trivial non-adaptive
@@ -8508,7 +8657,6 @@ mod tests {
     /// (adaptive false) must emit NO such warning — the RATIFIED silent-no-op
     /// guard fires only on a non-default value (`knobs_are_nondefault`).
     ///
-    /// RED: the step-16 wiring does not push this warning yet → fails until
     /// step-18.
     #[test]
     fn knobs_set_without_adaptive_emits_warning() {
@@ -8662,18 +8810,14 @@ mod tests {
         }
     }
 
-    /// step-19 RED (task 4902): `adaptive: true` requested on an anisotropic
+    /// Task 4902: `adaptive: true` requested on an anisotropic
     /// material must NOT silently drop the request (the a-posteriori loop
     /// simply never running would look like a bug, not a documented
     /// limitation). `compute_zz_indicator` is P1-isotropic-only, so v0.4
     /// honestly falls back to a single-shot non-adaptive solve — the trivial
     /// aposteriori fields — while emitting a visible Warning naming the
     /// isotropic-only limitation (mirrors the existing shell-route
-    /// material-compatibility policy at elastic_static.rs:~570).
-    ///
-    /// RED: the step-16/18 wiring only distinguishes `adaptive && isotropic`
-    /// from everything else — it does not yet warn on the `adaptive &&
-    /// !isotropic` sub-case → fails until step-20.
+    /// material-compatibility policy, `refuse_unsupported_shell_route`).
     #[test]
     fn adaptive_requested_on_anisotropic_material_falls_back_with_warning() {
         // TransverseIsotropicMaterial StructureInstance (simpler 5-field
@@ -8759,8 +8903,6 @@ mod tests {
 
     /// (1) shell route: shell_force=On + thin steel flexure → real ShellStress
     /// shell_channels, I-2 stress alias, in-band top von Mises.
-    ///
-    /// RED today: the trampoline always emits shell_channels=Undef.
     #[test]
     fn shell_route_trampoline_populates_shell_channels() {
         // Fixture: 50mm × 10mm × 1mm steel flexure, 10 N tip load.
@@ -9474,16 +9616,13 @@ mod tests {
 
     // ── task 4366: cancel short-circuit + cadence ─────────────────────────────
 
-    /// step-1 RED (task 4366): when the progress closure returns
+    /// Task 4366: when the progress closure returns
     /// `CgIterationControl::Cancel` on its first call, `solve_cantilever_fea`
     /// must NOT run the stress-recovery loop: `nodal_stress` must be empty and
     /// `max_von_mises` must be 0.0.
     ///
     /// Contrast case: the same fixture solved with `None` progress (no cancel)
     /// must converge, populate `nodal_stress`, and have `max_von_mises > 0`.
-    ///
-    /// RED on base: the cancel branch does not exist yet — stress recovery
-    /// always runs, so `nodal_stress.is_empty()` fails.
     #[test]
     fn solve_cantilever_fea_cancelled_skips_stress_recovery() {
         let iso = IsotropicElastic {
@@ -9576,16 +9715,13 @@ mod tests {
         );
     }
 
-    /// step-3 RED (task 4245): `solve_cantilever_fea` honours a -Y tip_force.
+    /// Task 4245: `solve_cantilever_fea` honours a -Y tip_force.
     ///
     /// tip_force = [0.0, -1000.0, 0.0] on a 1 m × 0.1 m × 0.1 m beam.
     /// Expected (sign/dominance only — ny=1 mesh is coarse in Y):
     ///   - result.converged
     ///   - mean tip u_y < 0   (load applied in −Y)
     ///   - |mean u_y| > 2 × |mean u_z|  (direction is honoured, not hardcoded -Z)
-    ///
-    /// RED: `solve_cantilever_fea` currently takes `tip_force: f64`; passing
-    /// `[f64;3]` is a compile-fail until step-4.
     #[test]
     fn solve_cantilever_fea_directional_y_load() {
         let iso = IsotropicElastic {
@@ -9916,9 +10052,6 @@ mod tests {
     //
     // Tests A and B are in-module so they can call `classify_material` and
     // `solve_cantilever_fea` directly.
-    //
-    // RED: both reference `MaterialModel::Heterogeneous(_)` which does not
-    // exist until step-4.
 
     // ── Test A: classify_material returns Heterogeneous for AsPrintedZones ──
 
@@ -9928,8 +10061,6 @@ mod tests {
     /// Also verifies the DiscreteCellField's spatial sampling: a point near a
     /// perimeter face (x=0) falls in the wall zone (stiff), and a point at the
     /// box centre falls in the infill zone (soft).
-    ///
-    /// RED: `MaterialModel::Heterogeneous` does not exist until step-4.
     #[test]
     fn classify_material_as_printed_zones_returns_heterogeneous() {
         // Unit cube, build_z=[0,0,1].  walls=1, line_width=0.1 → wall_thickness=0.1.
@@ -9946,7 +10077,6 @@ mod tests {
 
         let model = classify_material(&field)
             .expect("classify_material should accept a well-formed AsPrintedZones field");
-        // RED: MaterialModel::Heterogeneous does not exist yet.
         assert!(
             matches!(model, MaterialModel::Heterogeneous(_)),
             "classify_material should return Heterogeneous for AsPrintedZones field, got {:?}",
@@ -9982,10 +10112,6 @@ mod tests {
     /// not derive `Debug` (its `Heterogeneous` variant holds a boxed
     /// closure), so the assert message stays descriptive-only (mirrors
     /// `classify_material_as_printed_zones_rejects_wrong_arity`).
-    ///
-    /// RED: `classify_material` currently returns a bare `MaterialModel`, so
-    /// matching `Err(..)` fails to type-check until step-2 converts it to
-    /// a `Result`.
     #[test]
     fn classify_material_rejects_non_structure_instance() {
         let res = classify_material(&Value::Real(1.0));
@@ -10066,8 +10192,6 @@ mod tests {
     /// along x=[0,0.8], the two end blocks (x centroid ≈ 0.067 < 0.08) fall in
     /// the skin zone (stiff), and the 4 middle blocks fall in the infill zone
     /// (soft) — giving a proper two-zone mix for Loewner.
-    ///
-    /// RED: `MaterialModel::Heterogeneous` does not exist until step-4.
     #[test]
     fn solve_cantilever_fea_two_zone_deflection_between_stiff_and_soft() {
         const L: f64 = 0.8;
@@ -10088,7 +10212,6 @@ mod tests {
             E_STIFF, E_SOFT,  // mat_skin=stiff, mat_infill=soft
         );
 
-        // RED: MaterialModel::Heterogeneous does not exist yet.
         let two_zone_model = classify_material(&two_zone_field)
             .expect("classify_material should accept a well-formed AsPrintedZones field");
         let field = match two_zone_model {
@@ -10308,8 +10431,6 @@ mod tests {
             .expect("2x2 fixture within declared dims")
     }
 
-    // step-1 RED: `warm_start_beneficial` is not yet defined → compile error.
-
     /// (a) u_warm = u* (exact solution) → residual ≈ 0 ≪ ‖f‖ → true.
     #[test]
     fn warm_start_beneficial_exact_solution_returns_true() {
@@ -10361,7 +10482,7 @@ mod tests {
 
     // ── task 4877: synthetic_grid_counts DOF cap (steps pre-1 / step-1 / step-2) ─
 
-    /// step-1 RED (task #4877): the thin-body fixture geometry must produce a
+    /// Task #4877: the thin-body fixture geometry must produce a
     /// synthetic mesh small enough to take the load-independent serial
     /// (Deterministic) path — i.e. n_dofs STRICTLY below `PARALLEL_DOF_THRESHOLD`.
     ///
@@ -10369,8 +10490,8 @@ mod tests {
     /// (a) Thin-plate invariant: for the thin-body fixture geometry in SI metres
     ///     `synthetic_grid_counts(1.0, 0.01)`, the resulting synthetic mesh
     ///     DOF count `n_dofs = 3*(nx+1)*(ny+1)*(nz+1)` must be strictly less than
-    ///     `PARALLEL_DOF_THRESHOLD`.  Before step-2 the unbounded heuristic gives
-    ///     nx=600 → n_dofs=25,242 ≥ 10,000, so this assertion FAILS RED.
+    ///     `PARALLEL_DOF_THRESHOLD` (an unbounded heuristic would give
+    ///     nx=600 → n_dofs=25,242 ≥ 10,000).
     ///
     /// (b) Regression guard: the standard cantilever geometry (L/h=10, which is
     ///     within the cap) must be UNCHANGED.  `synthetic_grid_counts(1.0, 0.1)`
@@ -10384,7 +10505,7 @@ mod tests {
         use reify_solver_elastic::PARALLEL_DOF_THRESHOLD;
 
         // (a) Thin-body fixture: 1000mm × 1000mm × 10mm → SI: 1.0 × 1.0 × 0.01 m.
-        // Aspect ratio L/h = 100 → today nx = round(1.0/0.01*6) = 600 (FAILS RED).
+        // Aspect ratio L/h = 100 → an unbounded nx = round(1.0/0.01*6) would be 600.
         let (nx, ny, nz) = synthetic_grid_counts(1.0, 0.01);
         let n_dofs = 3 * (nx + 1) * (ny + 1) * (nz + 1);
         assert!(
@@ -10495,7 +10616,7 @@ mod tests {
         );
     }
 
-    // ── task 4089 step-7 RED: first_instance_source_span helper ─────────────
+    // ── task 4089: first_instance_source_span helper ─────────────
     //
     // `first_instance_source_span` finds the first `Value::StructureInstance`
     // element of a `Value::List` and returns ITS `source_span()` overlay (task
@@ -10641,14 +10762,14 @@ mod tests {
     }
 
     // ── task 5080 (PRD compute-fea-hardening D2): Result-ify SI/Real leaf
-    // extractors — each RED test feeds a malformed `Value` and asserts `Err`
+    // extractors — each test feeds a malformed `Value` and asserts `Err`
     // instead of a panic. At the time, external behavior was unchanged (call
     // sites still panicked via the transitional `FeaShimExt::fea_shim`
     // bridging shim); only the internal signature became `Result`. D9 (task
     // 5087) later replaced every production call site with the
     // validate-all-inputs gate and removed the shim. ───────────────────────
 
-    /// step-7 RED: `extract_point3_si` must reject a non-Point `Value` with
+    /// `extract_point3_si` must reject a non-Point `Value` with
     /// a `WrongShape` instead of panicking.
     #[test]
     fn extract_point3_si_rejects_non_point() {
@@ -10719,7 +10840,7 @@ mod tests {
     }
 
     /// `extract_point3_si` reads `aabb_min`/`aabb_max` at a `Point3<Length>`
-    /// position; [`dimensioned_component`] narrows to `length_spec()`, so a
+    /// position; [`read_point3`] narrows each component to `length_spec()`, so a
     /// MASS-dimensioned corner is rejected instead of having its SI
     /// magnitude silently read as metres. These corners feed
     /// `reify_fdm::AxisAlignedBox` and drive `classify_point`'s
@@ -10758,7 +10879,7 @@ mod tests {
         );
     }
 
-    /// step-1 RED (task #5082, D4): `extract_zone_process_params` must
+    /// Task #5082, D4: `extract_zone_process_params` must
     /// reject a non-List `Value` with a `WrongShape` instead of panicking.
     #[test]
     fn extract_zone_process_params_rejects_non_list() {
@@ -10770,7 +10891,7 @@ mod tests {
         );
     }
 
-    /// step-1 RED (task #5082, D4): a `Value::List` with fewer than 7
+    /// Task #5082, D4: a `Value::List` with fewer than 7
     /// elements is the right shape but the wrong arity — must still report
     /// a `WrongShape` (the arity guard shares the same variant as the
     /// non-List case above, mirroring `extract_point3_si_rejects_wrong_arity`).
@@ -10793,7 +10914,7 @@ mod tests {
         );
     }
 
-    /// step-1 RED (task #5082, D4): a 7-element `Value::List` with a
+    /// Task #5082, D4: a 7-element `Value::List` with a
     /// non-`Real` element must report a `WrongShape` naming `Real` from the
     /// per-index check.
     ///
@@ -10942,7 +11063,7 @@ mod tests {
         );
     }
 
-    /// step-1 RED (task #5082, D4): `extract_zone_process_params` must
+    /// Task #5082, D4: `extract_zone_process_params` must
     /// return `Ok` with the mapped `ZoneProcessParams` for a well-formed
     /// 7-element `Value::List`, locking the success/field-mapping path
     /// alongside the error paths above.
@@ -10973,8 +11094,8 @@ mod tests {
     /// requires AT LEAST 7 elements (`list.len() < 7`), so a `Value::List`
     /// with MORE than 7 elements silently uses just the first seven — this
     /// pins that lenient over-arity behavior as an intentional, documented
-    /// contract rather than an untested accident, mirroring
-    /// `extract_point3_si_ignores_trailing_components_past_three`. A future
+    /// contract rather than an untested accident. (The AABB corners do not
+    /// share it: `extract_point3_si` reads exactly 3 components.) A future
     /// task that tightens the arity to exactly 7 must update this test
     /// deliberately.
     #[test]
@@ -11001,31 +11122,81 @@ mod tests {
         );
     }
 
-    /// Amendment (task #5080 review round 3, suggestion 2): `extract_point3_si`
-    /// (via its `comps.len() < 3` arity guard) only
-    /// requires AT LEAST 3 components, so a `Value::Point` with MORE than 3
-    /// silently uses just the first three — this pins that lenient over-arity
-    /// behavior as an intentional, documented contract rather than an
-    /// untested accident. A future task that tightens the arity to exactly 3
-    /// must update this test deliberately.
+    /// `res` is a `WrongShape` at `AsPrintedZones.aabb_min`.
+    fn is_wrong_shape_at_aabb_min<T>(res: &Result<T, InputDecodeError>) -> bool {
+        matches!(
+            res,
+            Err(InputDecodeError {
+                input: "AsPrintedZones",
+                field: Some("aabb_min"),
+                failure: DecodeFailure::WrongShape { .. },
+            })
+        )
+    }
+
+    /// Task #8251 (coordinate-target-fea α): `extract_point3_si` is the strict
+    /// triple reader every `Point3<Length>` shares, so a `Value::Point` with
+    /// MORE than 3 components is the wrong arity, not three components and
+    /// some trailing noise. Replaces the lenient
+    /// `extract_point3_si_ignores_trailing_components_past_three`.
     #[test]
-    fn extract_point3_si_ignores_trailing_components_past_three() {
+    fn extract_point3_si_rejects_trailing_components_past_three() {
         let scalar = |v: f64| Value::Scalar {
             si_value: v,
             dimension: DimensionVector::LENGTH,
         };
         let point = Value::Point(vec![scalar(1.0), scalar(2.0), scalar(3.0), scalar(4.0)]);
-        assert_eq!(extract_point3_si(&point, "aabb_min"), Ok([1.0, 2.0, 3.0]));
+        let res = extract_point3_si(&point, "aabb_min");
+        assert!(
+            is_wrong_shape_at_aabb_min(&res),
+            "expected a WrongShape at AsPrintedZones.aabb_min for a 4-component Point, \
+             got: {res:?}"
+        );
+    }
+
+    /// Task #8251: a non-finite corner component is a `WrongShape`, never a
+    /// corner `reify_fdm::AxisAlignedBox` is built from.
+    #[test]
+    fn extract_point3_si_rejects_a_non_finite_component() {
+        let scalar = |v: f64| Value::Scalar {
+            si_value: v,
+            dimension: DimensionVector::LENGTH,
+        };
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let point = Value::Point(vec![scalar(1.0), scalar(bad), scalar(3.0)]);
+            let res = extract_point3_si(&point, "aabb_min");
+            assert!(
+                is_wrong_shape_at_aabb_min(&res),
+                "expected a WrongShape at AsPrintedZones.aabb_min for a y component of \
+                 {bad}, got: {res:?}"
+            );
+        }
+    }
+
+    /// Task #8251: the AsPrintedZones lambda is a Rust-minted payload, so an
+    /// `Undef` in it — a component or the whole corner — is a producer defect
+    /// and a `WrongShape`, never the quiet `Unresolved` a user input's
+    /// `Undef` is.
+    #[test]
+    fn extract_point3_si_keeps_an_undef_component_a_wrong_shape() {
+        let scalar = |v: f64| Value::Scalar {
+            si_value: v,
+            dimension: DimensionVector::LENGTH,
+        };
+        let undef_component = Value::Point(vec![scalar(1.0), Value::Undef, scalar(3.0)]);
+        for corner in [undef_component, Value::Undef] {
+            let res = extract_point3_si(&corner, "aabb_min");
+            assert!(
+                is_wrong_shape_at_aabb_min(&res),
+                "expected a WrongShape at AsPrintedZones.aabb_min for {corner:?}, got: {res:?}"
+            );
+        }
     }
 
     // ── task #5084 (PRD compute-fea-hardening D5): anisotropic_material_from_value
     // Result-ify ──────────────────────────────────────────────────────────────
     //
-    // RED: `anisotropic_material_from_value` currently returns a bare
-    // `AnisotropicMaterial`, so matching `Err(..)` below fails to type-check
-    // until step-2 converts its signature to
-    // a `Result`, mirroring D2's
-    // compile-RED convention.
+    // `anisotropic_material_from_value` returns a `Result`, mirroring D2.
 
     /// `anisotropic_material_from_value` must reject a LENGTH `e1` on an
     /// `OrthotropicMaterial` law with a `Rejected`
@@ -11043,8 +11214,6 @@ mod tests {
     /// rejection and cannot be satisfied by an incidental `MissingField` on
     /// a later field — it no longer depends on the `OrthotropicMaterial
     /// { .. }` construction's struct-literal field evaluation order.
-    ///
-    /// RED: see module-section comment above.
     #[test]
     fn anisotropic_material_from_value_rejects_malformed_orthotropic_law() {
         use reify_ir::{PersistentMap, StructureInstanceData, StructureTypeId};
@@ -11107,8 +11276,6 @@ mod tests {
     /// for the sibling law arm — an independent code path in the same
     /// `match law_data.type_name.as_str()` — guarding against a partial
     /// implementation that only threads one arm.
-    ///
-    /// RED: see module-section comment above.
     #[test]
     fn anisotropic_material_from_value_rejects_malformed_transverse_isotropic_law() {
         use reify_ir::{PersistentMap, StructureInstanceData, StructureTypeId};
@@ -11949,7 +12116,7 @@ mod tests {
         }
     }
 
-    /// step-1 RED: a malformed `material` arg ([0] = `Value::Real`, not a
+    /// A malformed `material` arg ([0] = `Value::Real`, not a
     /// `StructureInstance`) must produce `ComputeOutcome::Failed` with an
     /// Error diagnostic naming "material" — not panic.
     #[test]
@@ -11959,7 +12126,7 @@ mod tests {
         assert_gate_rejects(value_inputs, "material");
     }
 
-    /// step-1 RED: a malformed `length` arg ([1] = `Value::Real`, not a
+    /// A malformed `length` arg ([1] = `Value::Real`, not a
     /// `Value::Scalar`) must produce `ComputeOutcome::Failed` with an Error
     /// diagnostic naming "length" — not panic. [2] stays a well-formed
     /// scalar (from `shell9_valid_inputs()`) so `body_path` (which keys on
@@ -11995,7 +12162,7 @@ mod tests {
         assert_gate_rejects(value_inputs, "height");
     }
 
-    /// step-1 RED: a malformed `loads` arg ([4] = `Value::Real`, not a
+    /// A malformed `loads` arg ([4] = `Value::Real`, not a
     /// `Value::List`) must produce `ComputeOutcome::Failed` with an Error
     /// diagnostic naming "loads" — not panic.
     #[test]
@@ -12005,7 +12172,7 @@ mod tests {
         assert_gate_rejects(value_inputs, "loads");
     }
 
-    /// step-1 RED: when BOTH `material` ([0]) and `length` ([1]) are
+    /// When BOTH `material` ([0]) and `length` ([1]) are
     /// malformed, the gate must name the FIRST offending arg in check order
     /// (material before length) — not the last, and not both. Also pins the
     /// middle of the chain: when BOTH `width` ([2]) and `height` ([3]) are
@@ -12431,9 +12598,129 @@ mod tests {
         assert!(drops.is_empty(), "{drops:?}");
     }
 
+    // ── The trampoline's diagnostic order ────────────────────────────────────
+    //
+    // One call can raise several diagnostics, from several of the
+    // trampoline's phases. These pin the order they reach the caller in.
+
+    /// `(severity, code)` of each of `diagnostics`, in order.
+    fn severities_and_codes(
+        diagnostics: &[Diagnostic],
+    ) -> Vec<(reify_core::Severity, Option<DiagnosticCode>)> {
+        diagnostics.iter().map(|d| (d.severity, d.code)).collect()
+    }
+
+    /// A tet-routed solve raising one diagnostic from each of the load
+    /// decode, the pre-solve advisories and the adaptive branch reports them
+    /// in that order, and carries the under-constrained advisory's
+    /// rigid-body detail.
+    #[test]
+    fn a_tet_route_reports_its_load_advisory_and_adaptive_diagnostics_in_phase_order() {
+        use reify_core::Severity::Warning;
+        let value_inputs = [
+            shell9_make_isotropic_material(205e9, 0.29),
+            shell9_make_len(1.0),
+            shell9_make_len(0.05),
+            shell9_make_len(0.05),
+            one_pressure_on(named_face("nonexistent")),
+            Value::List(vec![]),
+            elastic_options_with(&[
+                ("shell_force", Value::enum_unit("ShellForce", "Off")),
+                ("adaptive", Value::Bool(false)),
+                ("max_dofs", Value::Int(1000)),
+            ]),
+        ];
+
+        let outcome = solve_elastic_static_trampoline(
+            &value_inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+
+        let ComputeOutcome::Completed {
+            diagnostics,
+            structured_detail,
+            ..
+        } = &outcome
+        else {
+            panic!("the advisories must not fail the solve, got {outcome:?}");
+        };
+        assert_eq!(
+            severities_and_codes(diagnostics),
+            vec![
+                (Warning, Some(DiagnosticCode::FeaPressureFaceUnresolved)),
+                (Warning, Some(DiagnosticCode::FeaNoLoads)),
+                (Warning, Some(DiagnosticCode::FeaUnderConstrained)),
+                (Warning, Some(DiagnosticCode::FeaThinBody)),
+                (Warning, None),
+            ],
+            "{diagnostics:#?}"
+        );
+        let knobs = &diagnostics[4].message;
+        assert!(
+            knobs.starts_with(
+                "adaptive refinement knobs (target_accuracy / max_refinement_iterations / \
+                 max_dofs) were set but adaptive is false"
+            ),
+            "{knobs:?}"
+        );
+        assert_eq!(
+            structured_detail,
+            &vec![StructuredComputeDetail::Fea(
+                reify_compute_contract::FeaDetail::Unconstrained {
+                    rigid_body_modes: reify_compute_contract::RigidBodyMode::ALL.to_vec(),
+                }
+            )]
+        );
+    }
+
+    /// A forced shell route on a point-supported body too thick for shells
+    /// fails with the point-support Error first, then the too-thick one.
+    #[test]
+    fn a_forced_shell_route_reports_the_point_support_error_before_the_too_thick_one() {
+        use crate::compute_targets::stdlib_inputs::test_support::point_support;
+        use reify_core::Severity::Error;
+        let value_inputs = [
+            shell9_make_isotropic_material(205e9, 0.29),
+            shell9_make_len(0.1),
+            shell9_make_len(0.1),
+            shell9_make_len(0.1),
+            shell9_make_point_loads(1000.0),
+            Value::List(vec![point_support([0.05, 0.05, 0.05], 0.01)]),
+            shell9_make_options("On"),
+        ];
+
+        let outcome = solve_elastic_static_trampoline(
+            &value_inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+
+        let ComputeOutcome::Failed {
+            diagnostics,
+            structured_detail,
+        } = &outcome
+        else {
+            panic!("a forced shell route on a thick point-supported body fails, got {outcome:?}");
+        };
+        assert_eq!(
+            severities_and_codes(diagnostics),
+            vec![
+                (Error, Some(DiagnosticCode::FeaPointTargetRequiresTet)),
+                (Error, Some(DiagnosticCode::ShellTooThick)),
+            ],
+            "{diagnostics:#?}"
+        );
+        assert!(structured_detail.is_empty(), "{structured_detail:?}");
+    }
+
     // ── task 4909: RealizedAdaptiveProblem ───────────────────────────────────
 
-    /// step-11 RED (task 4909):
+    /// Task 4909:
     /// `RealizedAdaptiveProblem::solve_and_estimate` solves on the REALIZED
     /// tet mesh it was handed — not on a synthetic box — and reports a Z-Z
     /// `AdaptiveEstimate` sized by that mesh.
@@ -12450,7 +12737,6 @@ mod tests {
     /// No gmsh: `solve_and_estimate` never touches `surface` (only `refine`
     /// does), so this runs unconditionally in every build.
     ///
-    /// RED: `RealizedAdaptiveProblem` does not exist yet → compile-fail until
     /// step-12.
     #[test]
     fn realized_adaptive_problem_solve_and_estimate_reports_per_element_and_dofs_of_the_realized_mesh()
@@ -12606,7 +12892,7 @@ mod tests {
         .expect("a widenable P1 tet mesh seeds a RealizedAdaptiveProblem")
     }
 
-    /// step-13 RED (task 4909): `refine` genuinely CONSUMES the Dörfler-marked
+    /// Task 4909: `refine` genuinely CONSUMES the Dörfler-marked
     /// element set — it drives a real gmsh size-field remesh that grows the
     /// mesh and shrinks the elements in the marked region.
     ///
@@ -12627,9 +12913,6 @@ mod tests {
     /// Gated on the RUNTIME const, not `cfg(has_gmsh)`: a cfg emitted by the
     /// gmsh crate's build.rs does not propagate to dependents, so a cfg gate
     /// here would compile to false on every host including ones with libgmsh.
-    ///
-    /// RED: `impl AdaptiveProblem for RealizedAdaptiveProblem` does not exist
-    /// yet, so `refine` is not a method → compile-fail until step-14.
     #[test]
     fn realized_adaptive_problem_refine_consumes_marks_and_shrinks_the_marked_region() {
         if !reify_solver_elastic::GMSH_AVAILABLE {
@@ -13011,7 +13294,7 @@ mod tests {
     /// Substring the 4902 UNIFORM post-loop diagnostic carries.
     const UNIFORM_LANE_MARKER: &str = "grid";
 
-    /// step-15 RED (task 4909): the adaptive branch must SELECT the
+    /// Task 4909: the adaptive branch must SELECT the
     /// gmsh-realized localized lane when a realized mesh is present, and must
     /// leave 4902's uniform lane byte-preserved when it is not.
     ///
@@ -13022,9 +13305,6 @@ mod tests {
     ///
     /// Case A's localized assertion is gated on the runtime
     /// `GMSH_AVAILABLE`; case B is unconditional.
-    ///
-    /// RED: the branch only ever constructs `CantileverAdaptiveProblem`, so no
-    /// localized diagnostic exists and case A sees the uniform one.
     #[test]
     fn adaptive_branch_selects_the_gmsh_realized_lane_when_a_realized_mesh_is_present() {
         // ── Case B: no realized mesh → 4902's uniform lane, unchanged. ──
@@ -13206,7 +13486,7 @@ mod tests {
         }
     }
 
-    /// step-17 RED (task 4909): when the gmsh-realized lane cannot run, the
+    /// Task 4909: when the gmsh-realized lane cannot run, the
     /// solve must FALL BACK to 4902's uniform lane — never fail.
     ///
     /// The load-bearing claim: an `adaptive: true` request must NEVER regress
@@ -13458,7 +13738,7 @@ mod tests {
         (fields, diagnostics)
     }
 
-    /// step-17 RED, trigger (c): a `RefineError` raised at RUNTIME (libgmsh
+    /// Trigger (c): a `RefineError` raised at RUNTIME (libgmsh
     /// linked, but this remesh cannot be performed) must propagate out of
     /// `refine` so the wiring site can catch it and re-run the uniform lane.
     ///

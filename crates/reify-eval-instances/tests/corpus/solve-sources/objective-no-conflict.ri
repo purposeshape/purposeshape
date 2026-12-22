@@ -1,0 +1,8 @@
+structure S {
+    param mass: Length = auto
+    param cost: Length = auto
+    constraint mass >= 1mm && mass <= 10mm
+    constraint cost >= 1mm && cost <= 10mm
+    minimize mass
+    minimize cost
+}

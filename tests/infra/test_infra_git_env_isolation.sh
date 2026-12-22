@@ -550,7 +550,7 @@ echo "--- F: every run_all.sh member spawn and own git call carries the scrub --
 
 RUN_ALL="$SCRIPT_DIR/run_all.sh"
 _F_SPAWN_FLOOR=1
-_F_GIT_FLOOR=7
+_F_GIT_FLOOR=6
 
 _F_LOGICAL="$(sed -e :a -e '/\\$/N; s/\\\n//; ta' "$RUN_ALL" \
     | grep -v '^[[:blank:]]*#' || true)"
@@ -617,7 +617,7 @@ assert "F3b: NO scrubbed variable reached the member (got: ${_F3_REPORT_TEXT//$'
 # `git commit --only` GIT_INDEX_FILE names a TEMPORARY index; see
 # crates/reify-git-env/src/lib.rs's own analysis).
 #
-# The capture is ANY `git` word, not the `git -C "` shape the seven sites happen
+# The capture is ANY `git` word, not the `git -C "` shape the six sites happen
 # to use today.  A narrower pattern would be blind in the DANGEROUS direction: a
 # later `git rev-parse HEAD` that relies on CWD, or a `git -C $dir` without
 # quotes, is exactly as exposed to a leaked GIT_INDEX_FILE, yet would be invisible

@@ -4,7 +4,7 @@
 //! `prose_idiom_gate.rs` holds a prose idiom's calls to as well.
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 use crate::chunk_io::repo_root;
 
@@ -66,7 +66,7 @@ pub(crate) fn rendered_diagnostic(diagnostic: &Diagnostic) -> String {
 /// The diagnostics that make a signature fixture's calls untrustworthy
 /// ([`discredits_calls`]), rendered one per line.
 pub(crate) fn fixture_compile_violations(source: &str) -> Vec<String> {
-    compile_source_with_stdlib(source)
+    bootstrap_compile_source_with_stdlib(source)
         .diagnostics
         .iter()
         .filter(|diagnostic| discredits_calls(diagnostic))

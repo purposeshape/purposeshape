@@ -7,7 +7,7 @@
 //! `Result` (`stdlib/result.ri`) specifically, with NO inline `enum Result`
 //! declared anywhere. Mirrors `generic_enum_erasure_e2e.rs` (#4033)'s
 //! bore_ok/bore_err shape, but compiles via
-//! `reify_test_support::parse_and_compile_with_stdlib` so the bare `Ok`/`Err`
+//! `reify_test_support::bootstrap_parse_and_compile_with_stdlib` so the bare `Ok`/`Err`
 //! constructors resolve against the prelude.
 //!
 //! Tests:
@@ -23,12 +23,12 @@
 use reify_core::{DimensionVector, ValueCellId};
 use reify_ir::Value;
 use reify_test_support::mocks::MockConstraintChecker;
-use reify_test_support::parse_and_compile_with_stdlib;
+use reify_test_support::bootstrap_parse_and_compile_with_stdlib;
 
 // ── helper ───────────────────────────────────────────────────────────────────
 
 fn eval(source: &str) -> reify_eval::EvalResult {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let checker = MockConstraintChecker::new();
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     engine.eval(&compiled)

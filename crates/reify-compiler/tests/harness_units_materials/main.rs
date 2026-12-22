@@ -9,6 +9,7 @@ mod affine_constructor_typing_tests;
 mod cost_aggregation_tests;
 mod cost_robustness_tradeoff_lowering;
 mod cost_subtree_aggregate_compile_tests;
+mod fn_scope_unit_registry_tests;
 mod materials_chemical_tests;
 mod materials_electrical_optionality_tests;
 mod materials_electrical_tests;

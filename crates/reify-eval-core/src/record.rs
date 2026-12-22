@@ -13,6 +13,7 @@ use crate::content::Content;
 use crate::declaration::Declaration;
 use crate::declared_children::{Conflict, DeclaredChildren};
 use crate::dependence::Dependence;
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::index::{Index, Place, StateId};
 use crate::mailbox::Viewed;
 use crate::outcome::{Erased, Outcome};
@@ -290,5 +291,51 @@ impl Reading {
             declared: self.declared,
             through_view: self.through_view,
         }
+    }
+}
+
+/// An answer, its outcome named by its content.
+impl Fingerprinted for Answer {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        match self {
+            Answer::Settled(_, content, dependence) => {
+                canon.tag("settled").item(content)?;
+                canon.item(dependence)
+            }
+            Answer::Awaits(path) => canon.tag("awaits").item(path),
+        }
+    }
+}
+
+impl Fingerprinted for Slot {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Slot {
+            answer,
+            read,
+            through,
+        } = self;
+        canon.item(answer)?;
+        canon.item(read)?;
+        canon.item(through)
+    }
+}
+
+/// A read request outstanding; one through a view is never described.
+impl Fingerprinted for Reading {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Reading {
+            wanted,
+            slots,
+            state,
+            through_view,
+            declared,
+            to_declare,
+        } = self;
+        canon.quiet(through_view.is_none())?;
+        canon.item(wanted)?;
+        canon.item(slots)?;
+        canon.item(state)?;
+        canon.item(declared)?;
+        canon.item(to_declare)
     }
 }

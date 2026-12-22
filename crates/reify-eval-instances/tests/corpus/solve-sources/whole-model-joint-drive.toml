@@ -1,0 +1,19 @@
+tests = '''a tracked source as it will read after the switch: a container claims its child's unknown with a line in the sub's braces, and its `Money` objective over its descendants decides it at its closed lower bound, with no margin; the container's `let` over the same aggregate reads 0 USD.'''
+rule = '''objectives rulings, 2026-12-14 and 2026-12-15, "Change to: remove it": "`auto(free)` is no longer accepted for a value; every `auto` is plain". "Claim by path", 2026-12-13: "A container takes a decision at any depth by writing `auto` for it by path ... The unknown is then the container's, so its constraints count and its objectives are used"; nothing is inherited and nothing is taken by reading. "Remove both", 2026-12-15: "A cost objective is an objective like any other; margin is written in the constraint where it is wanted", and the whole-model examples' 1e-9 becomes 0. The claim lines are written in braces at depth one, as the corpus's `PanelAtUse` (`sub r : Rivet { n = auto }`).'''
+provenance = '''`examples/whole_model_joint_drive.ri` at main 76e793ee5d, copied without its comments, `auto(free)` written `auto` on `Rivet.quantity_produced`, and the claim line `sub rivets : Rivet { quantity_produced = auto }` written in place of `sub rivets = Rivet()`; listed in docs/notes/sources-the-objectives-rulings-change.md. Added by the solve plan's leaf ψ₆ (#12088).'''
+needs = ["measure", "objective", "solve-report", "real-search", "tracked-sources"]
+answer_basis = '''FOLLOWS (this source was not shown to Leo; the claim and the margin's removal were ruled). Trace: the claim makes the quantity `RivetedPanel`'s unknown, and `Rivet`'s two constraints, inside `RivetedPanel`, count for it. `cost(self.descendants)` is 0.50 USD · q, least at the closed lower bound `>= 0.0`: 0, settled by the objective, rank 0, with no note. `total_cost` reads the same aggregate at the decided value: 0.50 USD · 0 = 0 USD.'''
+today = '''`crates/reify-eval/tests/joint_drive_expansion_boundary.rs` reads the tracked file (`joint_drive_example_path`): `bt5b_merged_auto_lands_on_the_robustness_floored_lower_bound` pins the merged quantity at 1e-9 (`floored_lo(0.0)`), `bt5_parent_objective_drives_child_auto_strictly_below_the_frozen_cascade` compares with the frozen centre (50), and `parent_let_total_cost_is_declared_but_stays_unresolved_in_both_halves` pins `total_cost` unresolved; `crates/reify-eval/tests/harness_constraint_verdicts/objective_consumption_e2e.rs::joint_drive_example_stays_quiet_because_its_auto_is_bound`. The file writes `auto(free)` today, which the second output refuses with `FreeAutoOnValue`, and writes no claim; it changes at the switch (the plan's decision D14).'''
+note = '''Existing entry: related, `solve-objectives/container-claims-a-child-unknown-at-the-use-site` (`PanelAtUse`, the same claim form on another source).'''
+options_not_picked = '''"Remove both", the option not picked, "Keep both": the quantity at 1e-9 and `line_cost` 5e-10 USD, with the margin's note. Without the claim line (the source as it is today, `auto` plain): `Rivet` decides its own quantity by the default, 50, and the container's objective can choose nothing, a compile error naming the line to write (the fourth smaller point, 2026-12-15).'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued. None listed: the answer is a written objective's best point over a continuum. The entry runs with the searches only.''' }
+
+[[expect]]
+path = "RivetedPanel.rivets.quantity_produced"
+decision = { word = "decided", value = "0", settled_by = { by = "objective", rank = 0, line = "minimize cost(self.descendants)" }, notes = [] }
+as_written = '''decided: 0 (settled by `minimize cost(self.descendants)`, rank 0), with no note; with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "RivetedPanel.total_cost"
+value = "0 USD"
+as_written = '''0 USD'''

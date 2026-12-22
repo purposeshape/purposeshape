@@ -15,7 +15,7 @@
 //! The runtime rendering effect is out of scope (task 5235 / L4).
 
 use reify_core::{Diagnostic, Severity};
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 // ── Helpers (mirror optimized_annotation_tests.rs) ───────────────────────────
 
@@ -62,7 +62,7 @@ structure Tank {
     let capacity : Volume = 2mm * 3mm * 4mm
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     assert!(
         dimension_errors(&module.diagnostics).is_empty(),
@@ -93,7 +93,7 @@ structure Rod {
     param x : Length = 1mm
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errs = dimension_errors(&module.diagnostics);
     assert_eq!(
@@ -125,7 +125,7 @@ structure Tank {
     let v : Volume = 2mm * 3mm * 4mm
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let warns = display_shape_warnings(&module.diagnostics);
     assert_eq!(
@@ -166,7 +166,7 @@ structure Gate {
     }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errs = dimension_errors(&module.diagnostics);
     assert_eq!(

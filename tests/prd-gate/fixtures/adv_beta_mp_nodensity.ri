@@ -1,0 +1,17 @@
+// ADVERSARY probe (γ decompose-phase, leaf β — MassProperties realization demand).
+// Falsifies the enumerated premise-2 binding `stderr_contains: "E_DynamicsNoDensity"`.
+//
+// `body_mass_props(solid)` with no explicit density and no Material/ambient
+// default DOES emit a Severity::Error diagnostic — but the emitted text is the
+// prose message only. `E_DynamicsNoDensity` is a PRD-PROSE MNEMONIC recorded in
+// a doc comment on `DiagnosticCode::DynamicsNoDensity`
+// (crates/reify-core/src/diagnostics.rs:2090); it is never rendered into
+// stdout or stderr by any CLI path.
+//
+// Second, independent observation: under `reify check` (which is exactly what
+// the harness `check` probe_kind invokes) this file exits 0 and prints
+// "All constraints satisfied." — the rejection is EVAL-only loudness.
+structure def Bx {
+    param geometry : Solid = box(50mm, 30mm, 10mm)
+    let mp = body_mass_props(geometry)
+}

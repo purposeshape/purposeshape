@@ -3,7 +3,8 @@
 //! faces).
 
 use crate::support::{
-    assert_operation_fails_with, assert_ungated_fields_are_bare, parse_centroid_json,
+    assert_operation_fails_with, assert_ungated_fields_are_bare, assert_volume_near,
+    parse_bbox_field, parse_centroid_json,
 };
 use reify_ir::{GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
@@ -746,10 +747,7 @@ fn execute_draft_rejects_a_degenerate_plane_normal() {
             [0.0, 0.0, 0.0],
             "draft plane normal must not be zero-length",
         ),
-        (
-            [f64::NAN, 0.0, 1.0],
-            "draft plane normal must be a finite non-zero vector",
-        ),
+        ([f64::NAN, 0.0, 1.0], "draft plane normal must be finite"),
     ];
     for (normal, expected) in degenerate_normals {
         for selection in [vec![], vec![faces[0]]] {
@@ -772,4 +770,150 @@ fn execute_draft_rejects_a_degenerate_plane_normal() {
         &[faces[0]],
     );
     assert_operation_fails_with(direct, "draft plane normal must not be zero-length");
+}
+
+// --- ThickenAsymmetric tests (task 4194) ---
+
+/// `GeometryOp::ThickenAsymmetric` execute → asymmetric slab: result is a
+/// Solid, volume ≈ area·(above+below), and bbox z ∈ [-below, +above].
+///
+/// Rectangle w=0.020, h=0.010 (area=2.0e-4 m²), above=0.001, below=0.002 →
+/// V = 2.0e-4·0.003 = 6.0e-7 m³; bbox z ∈ [-0.002, +0.001] within 1e-6
+/// (planar-face exactness, mirrors zone_slab).
+#[test]
+fn thicken_asymmetric_execute_produces_asymmetric_slab() {
+    let mut kernel = OcctKernel::new();
+    let profile_h = kernel
+        .execute(&GeometryOp::RectangleProfile {
+            width: Value::Real(0.020),
+            height: Value::Real(0.010),
+        })
+        .expect("RectangleProfile execute should succeed");
+    let solid_h = kernel
+        .execute(&GeometryOp::ThickenAsymmetric {
+            target: profile_h.id,
+            above: Value::Real(0.001),
+            below: Value::Real(0.002),
+        })
+        .expect("ThickenAsymmetric execute should succeed");
+
+    assert_eq!(
+        kernel.repr_of(solid_h.id),
+        Some(reify_ir::BRepKind::Solid),
+        "ThickenAsymmetric result must be registered as a Solid"
+    );
+
+    assert_volume_near(
+        &mut kernel,
+        solid_h.id,
+        0.020_f64 * 0.010 * (0.001 + 0.002),
+        0.03,
+        "ThickenAsymmetric",
+    );
+
+    let bbox = match kernel
+        .query(&GeometryQuery::BoundingBox(solid_h.id))
+        .expect("BoundingBox query should succeed")
+    {
+        Value::String(s) => s,
+        other => panic!("expected Value::String (bbox JSON), got {:?}", other),
+    };
+    let zmin = parse_bbox_field(&bbox, "zmin");
+    let zmax = parse_bbox_field(&bbox, "zmax");
+    assert!(
+        (zmin - (-0.002)).abs() < 1e-6,
+        "ThickenAsymmetric bbox zmin should be ≈ -0.002, got {zmin} (bbox={bbox})"
+    );
+    assert!(
+        (zmax - 0.001).abs() < 1e-6,
+        "ThickenAsymmetric bbox zmax should be ≈ 0.001, got {zmax} (bbox={bbox})"
+    );
+}
+
+/// A planar face that is not a `Geom_Plane` — a B-spline patch, or an offset
+/// surface of a rectangle (a one-face Shell) — thickens to a registered Solid.
+#[test]
+fn thicken_asymmetric_execute_of_planar_non_plane_faces_is_a_solid() {
+    let mut kernel = OcctKernel::new();
+    let patch_h = kernel
+        .execute(&GeometryOp::NurbsSurface {
+            control_points: vec![
+                vec![[0.0, 0.0, 0.0], [0.0, 0.010, 0.0]],
+                vec![[0.020, 0.0, 0.0], [0.020, 0.010, 0.0]],
+            ],
+            weights: vec![vec![1.0, 1.0], vec![1.0, 1.0]],
+            u_knots: vec![0.0, 0.0, 1.0, 1.0],
+            v_knots: vec![0.0, 0.0, 1.0, 1.0],
+            u_degree: 1,
+            v_degree: 1,
+        })
+        .expect("NurbsSurface execute should succeed");
+    let profile_h = kernel
+        .execute(&GeometryOp::RectangleProfile {
+            width: Value::Real(0.020),
+            height: Value::Real(0.010),
+        })
+        .expect("RectangleProfile execute should succeed");
+    let lifted_h = kernel
+        .execute(&GeometryOp::OffsetSurface {
+            target: profile_h.id,
+            distance: Value::Real(0.005),
+        })
+        .expect("OffsetSurface execute should succeed");
+
+    for (label, target) in [("nurbs patch", patch_h.id), ("offset surface", lifted_h.id)] {
+        let solid_h = kernel
+            .execute(&GeometryOp::ThickenAsymmetric {
+                target,
+                above: Value::Real(0.001),
+                below: Value::Real(0.002),
+            })
+            .unwrap_or_else(|e| panic!("{label}: ThickenAsymmetric should succeed: {e:?}"));
+        assert_eq!(
+            kernel.repr_of(solid_h.id),
+            Some(reify_ir::BRepKind::Solid),
+            "{label}: ThickenAsymmetric result must be registered as a Solid"
+        );
+        assert_volume_near(
+            &mut kernel,
+            solid_h.id,
+            0.020_f64 * 0.010 * 0.003,
+            1e-6,
+            label,
+        );
+    }
+}
+
+/// Degenerate input: `above`/`below` must be finite and positive — zero,
+/// negative, or non-finite offsets return `GeometryError::OperationFailed`
+/// rather than panicking. Mirrors `ChamferAsymmetric`'s finite-positive guard.
+#[test]
+fn thicken_asymmetric_execute_rejects_non_positive_offsets() {
+    let mut kernel = OcctKernel::new();
+    let profile_h = kernel
+        .execute(&GeometryOp::RectangleProfile {
+            width: Value::Real(0.020),
+            height: Value::Real(0.010),
+        })
+        .expect("RectangleProfile execute should succeed");
+
+    let zero_above = kernel.execute(&GeometryOp::ThickenAsymmetric {
+        target: profile_h.id,
+        above: Value::Real(0.0),
+        below: Value::Real(0.002),
+    });
+    assert_operation_fails_with(
+        zero_above,
+        "asymmetric thicken offsets must be finite positive",
+    );
+
+    let non_finite_below = kernel.execute(&GeometryOp::ThickenAsymmetric {
+        target: profile_h.id,
+        above: Value::Real(0.001),
+        below: Value::Real(f64::NAN),
+    });
+    assert_operation_fails_with(
+        non_finite_below,
+        "asymmetric thicken offsets must be finite positive",
+    );
 }

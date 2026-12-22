@@ -739,6 +739,45 @@ structure def Asm {
 | (compile) | error: `a` reads `area`, a `let` of `Plate` that is not `pub` |
 | (compile) | error: `b` reads `area`, a `let` of `Plate` that is not `pub` |
 
+### argument-naming-no-parameter-rejected
+
+Added after the freeze, by task 10871's ruling on esc-10646-1; the maintained copy is in the corpus tree, `crates/reify-eval-instances/tests/corpus/instances-and-arguments/`.
+
+- Tests: an argument that names no parameter of the sub's definition, in its braces or its call form, is a compile error: a name the definition does not declare, a sub, a `let` and a typed `let` written `auto`; one to a parameter is not.
+- Rule: spec 8.7 (a specialization body holds parameter assignments, and "configures an existing definition; it does not extend its schema"); spec 4.7 via 2.9 (a `let` cannot be set from outside); PRD D10(g) (the call form is a constructor call's); PRD section 5.7, the row `name = expr`, as ruled by task 10871 on esc-10646-1.
+- Provenance: esc-10646-1: task 10646's probe of the second output found `sub p : Plate { q = 1mm }` and an argument to a sub accepted.
+- Needs: compile-error
+- Answer basis: stated: each of `a`, `b`, `c`, `f` and `d` is one error naming the sub, the name and `Plate`; `e` is none.
+- Today: the second output accepts the file: `Asm.a/arguments` answers undetermined, of class other (esc-10646-1).
+
+```ri
+structure def Inner { param k : Length = 1mm }
+structure def Plate {
+    param t : Length = 3mm
+    let w = t * 2
+    let s : Length = auto
+    constraint s >= 1mm
+    constraint s <= 9mm
+    sub inner : Inner
+}
+structure def Asm {
+    sub a : Plate { q = 1mm }
+    sub b : Plate { inner = 1mm }
+    sub c : Plate { w = 1mm }
+    sub f : Plate { s = 2mm }
+    sub d = Plate(q: 1mm)
+    sub e : Plate { t = 4mm }
+}
+```
+
+| Path | Expect |
+|---|---|
+| (compile) | error: `a`'s argument to `q`, which `Plate` does not declare; the message names the sub, the name and `Plate` |
+| (compile) | error: `b`'s argument to `inner`, which `Plate` declares as a sub; the message names the sub, the name and `Plate` |
+| (compile) | error: `c`'s argument to `w`, which `Plate` declares as a `let`; the message names the sub, the name and `Plate` |
+| (compile) | error: `f`'s argument to `s`, which `Plate` declares as a typed `let` written `auto`; the message names the sub, the name and `Plate` |
+| (compile) | error: `d`'s argument to `q` in its call form, which `Plate` does not declare; the message names the sub, the name and `Plate` |
+
 
 ---
 

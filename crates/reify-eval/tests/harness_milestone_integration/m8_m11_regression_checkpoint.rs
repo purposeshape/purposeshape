@@ -30,7 +30,7 @@ use std::sync::{Arc, OnceLock};
 use reify_compiler::CompiledModule;
 use reify_core::{ContentHash, DimensionVector, ModulePath, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, FieldSourceKind, Satisfaction, Value, ValueMap};
-use reify_test_support::{collect_errors, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{collect_errors, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── Cross-milestone inline source ─────────────────────────────────────────────
 //
@@ -109,7 +109,7 @@ structure def FieldUser {
 /// Parse + compile SOURCE with the stdlib prelude. Cached for the test process.
 fn compiled() -> &'static CompiledModule {
     static C: OnceLock<CompiledModule> = OnceLock::new();
-    C.get_or_init(|| parse_and_compile_with_stdlib(SOURCE))
+    C.get_or_init(|| bootstrap_parse_and_compile_with_stdlib(SOURCE))
 }
 
 /// Evaluate the compiled module. Cached via `OnceLock` — the source and
@@ -475,6 +475,8 @@ fn assert_all_value_variants_listed(v: &reify_ir::Value) {
         Value::Selector(_) => true,
         // Feature identity token (task 4808 / P1 γ)
         Value::Feature(_) => true,
+        // Geometry description (geometry-on-the-core β, task 12294)
+        Value::Geometry(_) => true,
         // Undefined
         Value::Undef => true,
     };

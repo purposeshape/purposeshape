@@ -3,20 +3,23 @@
 //! no source position: the compiled tree's hash covers neither, its
 //! references are local to it, and a read of the instance itself, with a
 //! trait call dispatched on it, is hashed by meaning, not by the conformer's
-//! name. Each constructor call, in the unit's tree or in a function it
-//! reaches, is hashed by the definition it resolves to (its path text), since
-//! the instance it makes declares that definition. It holds the body of every
+//! name. A meta read is hashed as the string its block gives the key, so it
+//! names no definition and changes with the block's value. Each constructor
+//! call, in the unit's tree or in a function it reaches, is hashed by the
+//! definition it resolves to (its path text), since the instance it makes
+//! declares that definition. It holds the body of every
 //! function the unit reaches, since editing one changes what the unit
 //! computes (docs/prds/instances-on-the-core.md Part 11, item 5).
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::ops::ControlFlow;
 use std::rc::Rc;
 
 use reify_compiler::{TopologyTemplate, assoc_fn_symbol, is_known_builtin};
 use reify_core::hash::ContentHash;
 use reify_core::{DefinitionName, InstancePath, PathName, PathStep, Type, ValueCellId};
-use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction};
+use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value};
 
 use crate::module_context::{ModuleContext, ModuleSet};
 use crate::reached_functions::{Reached, named_in};
@@ -36,6 +39,32 @@ pub struct UnitContent(ContentHash);
 impl UnitContent {
     pub fn hash(self) -> ContentHash {
         self.0
+    }
+
+    /// The content of a unit the second output builds from pieces of other
+    /// units (`crate::assembled_unit`, leaf ε₁ #11838), derived from them:
+    /// `tag` says what it is built as, each piece is the content of the
+    /// unit it stands in, whose units those are and its place there, and
+    /// `structure` says how the pieces combine (signs, factor roles, a
+    /// measure's shape). Equal pieces combined the same way mean the same,
+    /// so equal content still means equal meaning; the same subexpression
+    /// reached through a `let` is a different piece, which costs only
+    /// sharing between two roots.
+    pub(crate) fn assembled<'p>(
+        tag: u64,
+        pieces: impl IntoIterator<Item = (UnitContent, u64, &'p [usize])>,
+        structure: &[u64],
+    ) -> Self {
+        let mut parts = vec![ContentHash::of_u64(tag)];
+        for (content, units, place) in pieces {
+            parts.push(content.0);
+            parts.push(ContentHash::of_u64(units));
+            parts.push(ContentHash::of_u64(place.len() as u64));
+            parts.extend(place.iter().map(|&index| ContentHash::of_u64(index as u64)));
+        }
+        parts.push(ContentHash::of_u64(structure.len() as u64));
+        parts.extend(structure.iter().map(|&word| ContentHash::of_u64(word)));
+        UnitContent(ContentHash::combine_all(parts))
     }
 }
 
@@ -86,7 +115,8 @@ pub(crate) fn content<'p, 'm>(
     callees.visit(tree, text);
     let parts = [
         ContentHash::of_u64(BUILT_IN_CODE_VERSION),
-        own.by_meaning(tree.clone()).content_hash,
+        own.by_meaning(meta_reads_by_meaning(tree, roots.instance, modules))
+            .content_hash,
     ]
     .into_iter()
     .chain(references.iter().map(reference_content))
@@ -301,6 +331,66 @@ fn drop_copied_members(expr: &mut CompiledExpr) {
         geometry_lets.clear();
     }
     expr.for_each_child_mut(&mut drop_copied_members);
+}
+
+/// `expr` with each meta read in it, by meaning, the string literal the meta
+/// block of `instance`'s definition gives its key, and every hash rebuilt. A
+/// meta read names the definition whose block it reads; by meaning it is a
+/// compile-time string. The template is looked up only when `expr` reads
+/// meta, since a purpose, whose body reads none, has no template.
+///
+/// Every meta read the second output lowers reads the block of its unit's
+/// instance: an own unit and an inherited member compile in the scope of
+/// that definition, a specialisation keeps its generic's name, and braces and
+/// a purpose's body refuse a meta read. So a read naming another definition,
+/// or a key the block lacks, is a defect of this crate, and panics.
+fn meta_reads_by_meaning(
+    expr: &CompiledExpr,
+    instance: &DefinitionName,
+    modules: &ModuleSet<'_, '_>,
+) -> CompiledExpr {
+    if !reads_meta(expr) {
+        return expr.clone();
+    }
+    let template = template_of(instance, modules);
+    let mut expr = expr.clone();
+    meta_reads_to_literals(&mut expr, template, instance);
+    expr.map_value_refs(&mut |id| id)
+}
+
+/// Whether a meta read occurs anywhere in `expr`, stopping at the first.
+fn reads_meta(expr: &CompiledExpr) -> bool {
+    fn visit(expr: &CompiledExpr) -> ControlFlow<()> {
+        if matches!(expr.kind, CompiledExprKind::MetaAccess { .. }) {
+            return ControlFlow::Break(());
+        }
+        expr.try_for_each_child(&mut visit)
+    }
+    visit(expr).is_break()
+}
+
+fn meta_reads_to_literals(
+    expr: &mut CompiledExpr,
+    template: &TopologyTemplate,
+    instance: &DefinitionName,
+) {
+    if let CompiledExprKind::MetaAccess { entity, key } = &expr.kind {
+        let value = template
+            .meta
+            .get(key)
+            .filter(|_| *entity == template.name)
+            .unwrap_or_else(|| {
+                panic!(
+                    "a meta read in a unit of `{}` reads that definition's own meta block \
+                     (`{}`), which gives the key: it reads `{entity}.{key}`",
+                    instance.name().as_str(),
+                    template.name,
+                )
+            });
+        *expr = CompiledExpr::literal(Value::String(value.clone()), Type::String);
+        return;
+    }
+    expr.for_each_child_mut(&mut |child| meta_reads_to_literals(child, template, instance));
 }
 
 /// The reads of the instance itself in one expression, each with the

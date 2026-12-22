@@ -13,7 +13,7 @@
 
 use reify_compiler::*;
 use reify_core::*;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 /// Return the `std/fdm/as_printed` CompiledModule from the production stdlib
 /// loader (same embedded + strict (declared-imports) path as production).
@@ -129,7 +129,7 @@ fn probe(body: Solid) -> Field<Point3<Length>, AnisotropicMaterial> {
     as_printed_material(body, FDMProcess(), AsPrintedOptions(orthotropic: true))
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()

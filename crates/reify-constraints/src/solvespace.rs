@@ -18,8 +18,8 @@ use std::sync::Mutex;
 use reify_builtins::RelationKind;
 use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, SourceSpan, ValueCellId};
 use reify_ir::{
-    AutoParam, BinOp, CompiledExpr, CompiledExprKind, ConstraintSolver, ResolutionProblem,
-    SolveResult, Value, ValueMap, dimension_of,
+    AutoParam, BinOp, CompiledExpr, CompiledExprKind, ConstraintSolver, NoProgressReason,
+    ResolutionProblem, SolveResult, SolveSpaceNoProgress, Value, ValueMap, dimension_of,
 };
 
 use crate::relation_verb::relation_verb;
@@ -1591,13 +1591,17 @@ impl ConstraintSolver for SolveSpaceSolver {
                             "constraint pattern builder failed"
                         );
                         return SolveResult::NoProgress {
-                            reason: err.message,
+                            reason: NoProgressReason::SolveSpace(
+                                SolveSpaceNoProgress::PatternBuildFailed(err.message),
+                            ),
                         };
                     }
                 }
                 None => {
                     return SolveResult::NoProgress {
-                        reason: "unrecognized geometric constraint pattern".to_string(),
+                        reason: NoProgressReason::SolveSpace(
+                            SolveSpaceNoProgress::UnrecognizedPattern,
+                        ),
                     };
                 }
             }
@@ -1605,7 +1609,7 @@ impl ConstraintSolver for SolveSpaceSolver {
 
         if !recognized_any {
             return SolveResult::NoProgress {
-                reason: "no geometric constraint patterns recognized".to_string(),
+                reason: NoProgressReason::SolveSpace(SolveSpaceNoProgress::NoPatternsRecognized),
             };
         }
 
@@ -1649,22 +1653,19 @@ impl ConstraintSolver for SolveSpaceSolver {
                 ],
             },
             SlvsSolveResult::DidntConverge => SolveResult::NoProgress {
-                reason: "SolveSpace solver did not converge".to_string(),
+                reason: NoProgressReason::SolveSpace(SolveSpaceNoProgress::DidNotConverge),
             },
             SlvsSolveResult::TooManyUnknowns => SolveResult::NoProgress {
-                reason: "too many unknowns for SolveSpace solver".to_string(),
+                reason: NoProgressReason::SolveSpace(SolveSpaceNoProgress::TooManyUnknowns),
             },
             SlvsSolveResult::TooLarge => SolveResult::NoProgress {
-                reason: "constraint system too large for SolveSpace (exceeds i32::MAX entities)"
-                    .to_string(),
+                reason: NoProgressReason::SolveSpace(SolveSpaceNoProgress::TooLarge),
             },
             SlvsSolveResult::LockPoisoned => SolveResult::NoProgress {
-                reason:
-                    "solver lock poisoned by earlier panic — libslvs global state may be corrupted"
-                        .to_string(),
+                reason: NoProgressReason::SolveSpace(SolveSpaceNoProgress::LockPoisoned),
             },
             SlvsSolveResult::UnknownError(code) => SolveResult::NoProgress {
-                reason: format!("SolveSpace solver returned unknown error code {}", code),
+                reason: NoProgressReason::SolveSpace(SolveSpaceNoProgress::UnknownError(code)),
             },
         }
     }

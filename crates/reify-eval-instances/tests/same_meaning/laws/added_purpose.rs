@@ -31,8 +31,7 @@
 //! How its constraint reads `b`: directly; through an instance its
 //! expression makes, whose own constraint is the one violated; through a
 //! constraint definition it applies. The candidates are a list exactly one
-//! value fits, so the test solver and a solver that tries every candidate
-//! decide alike.
+//! value fits, so the reference, which tries every candidate, decides it.
 
 use crate::laws::Law;
 use crate::pair::{Added, Held, LeftOut, Pair};

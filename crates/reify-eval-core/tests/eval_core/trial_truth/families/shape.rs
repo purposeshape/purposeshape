@@ -38,6 +38,7 @@ pub fn a_shape_under_the_trial() -> Family {
                 held: 2,
             },
             outcomes: vec![Part::Int(3), Part::Int(4), Part::Int(-6)],
+            gate_leaves_out: Vec::new(),
         }],
         i_holds: 5,
         reads: reads(&[&["a"], &["i"], &["sh"], &["ms"], &["none"]]),

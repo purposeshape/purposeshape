@@ -114,7 +114,7 @@ fn edit_param_reports_only_the_realization_whose_input_cone_moved() {
         return;
     }
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(TWO_BODY_SRC);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(TWO_BODY_SRC);
     let mut engine = make_occt_engine();
     let _ = engine.eval(&compiled);
     let _ = engine.build(&compiled, ExportFormat::Step);
@@ -271,8 +271,8 @@ fn edit_source_reports_the_moved_input_cone_that_the_static_content_hash_cannot_
         return;
     }
 
-    let v1 = reify_test_support::parse_and_compile_with_stdlib(TWO_BODY_SRC);
-    let v2 = reify_test_support::parse_and_compile_with_stdlib(TWO_BODY_SRC_V2);
+    let v1 = reify_test_support::bootstrap_parse_and_compile_with_stdlib(TWO_BODY_SRC);
+    let v2 = reify_test_support::bootstrap_parse_and_compile_with_stdlib(TWO_BODY_SRC_V2);
 
     let mut engine = make_occt_engine();
     let _ = engine.eval(&v1);
@@ -467,8 +467,8 @@ fn edit_source_does_not_carry_input_cone_hash_forward_when_ops_changed() {
         return;
     }
 
-    let v1 = reify_test_support::parse_and_compile_with_stdlib(BOOL_SRC);
-    let v2 = reify_test_support::parse_and_compile_with_stdlib(BOOL_SRC_V2);
+    let v1 = reify_test_support::bootstrap_parse_and_compile_with_stdlib(BOOL_SRC);
+    let v2 = reify_test_support::bootstrap_parse_and_compile_with_stdlib(BOOL_SRC_V2);
 
     let mut engine = make_occt_engine();
     let _ = engine.eval(&v1);
@@ -642,7 +642,7 @@ fn edit_param_evicts_only_the_compute_node_downstream_of_the_moved_realization()
 
     PROBE_INVOCATIONS.store(0, Ordering::SeqCst);
 
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(TWO_BODY_PROBED_SRC);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(TWO_BODY_PROBED_SRC);
     let mut engine = make_occt_engine();
     engine.register_compute_fn("test::sel-evict-probe", probe_fn);
 
@@ -857,8 +857,8 @@ fn edit_source_evicts_only_the_compute_node_downstream_of_the_moved_realization(
 
     PROBE_INVOCATIONS_SRC.store(0, Ordering::SeqCst);
 
-    let v1 = reify_test_support::parse_and_compile_with_stdlib(TWO_BODY_PROBED_SRC);
-    let v2 = reify_test_support::parse_and_compile_with_stdlib(TWO_BODY_PROBED_SRC_V2);
+    let v1 = reify_test_support::bootstrap_parse_and_compile_with_stdlib(TWO_BODY_PROBED_SRC);
+    let v2 = reify_test_support::bootstrap_parse_and_compile_with_stdlib(TWO_BODY_PROBED_SRC_V2);
     let mut engine = make_occt_engine();
     engine.register_compute_fn("test::sel-evict-probe", probe_fn_src);
 
@@ -973,7 +973,7 @@ structure Solved {
     let body_b = box(7mm, 5mm, 5mm)
 }
 "#;
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(SOLVED_SRC);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(SOLVED_SRC);
     let mut engine = reify_eval::Engine::new(
         reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH),
         Box::new(reify_constraints::SimpleConstraintChecker),
@@ -1054,7 +1054,7 @@ structure B {
     let top = box(v / (5mm * 5mm), 5mm, 5mm)
 }
 "#;
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(QUERY_SIZED_SRC);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(QUERY_SIZED_SRC);
     let mut engine = make_occt_engine();
     let _ = engine.eval(&compiled);
     let _ = engine.build(&compiled, ExportFormat::Step);

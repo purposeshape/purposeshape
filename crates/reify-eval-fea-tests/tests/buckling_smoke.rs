@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use reify_core::{DimensionVector, Severity, Type, ValueCellId};
 use reify_eval::{CancellationHandle, ComputeFn, ComputeOutcome, RealizationReadHandle};
 use reify_ir::{FieldSourceKind, OpaqueState, SampledGridKind, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -76,7 +76,7 @@ fn register_compute_fns_installs_solver_buckling() {
 #[test]
 fn e2e_buckling_smoke_lowers_to_compute_node() {
     let source = buckling_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -151,7 +151,7 @@ fn e2e_buckling_critical_load_within_ten_percent() {
     use std::f64::consts::PI;
 
     let source = buckling_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -308,7 +308,7 @@ fn e2e_buckling_second_eval_hits_cache() {
     DISPATCH_COUNT.store(0, Ordering::SeqCst);
 
     let source = buckling_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     engine.register_compute_fn("solver::buckling", counting_wrapper as ComputeFn);
@@ -426,7 +426,7 @@ fn e2e_buckling_second_eval_hits_cache() {
 #[test]
 fn e2e_buckling_pre_stress_displacement_stress_fields() {
     let source = buckling_source();
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);

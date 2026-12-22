@@ -572,7 +572,7 @@ impl OpenVdbKernel {
             adaptive,
         };
         let mesh = self.realize_mesh_from_voxel_with_options(grid, &opts)?;
-        self.register_mesh_handle(&mesh)
+        <Self as reify_ir::MeshIngest>::register_mesh_handle(self, &mesh)
     }
 
     fn execute_apply_transform(
@@ -581,9 +581,9 @@ impl OpenVdbKernel {
         rotation: [f64; 4],
         translation: [f64; 3],
     ) -> Result<GeometryHandle, GeometryError> {
-        // Mirrors `OcctKernel::execute`'s `ApplyTransform` finiteness
-        // guard (crates/reify-kernel-occt/src/lib.rs:2783-2795) — reject
-        // non-finite components before touching any handle table.
+        // Mirrors the `ApplyTransform` arm of `reify-kernel-occt`'s
+        // `execute.rs`: reject non-finite components, then a non-unit
+        // rotation, before touching any handle table.
         if !rotation[0].is_finite()
             || !rotation[1].is_finite()
             || !rotation[2].is_finite()
@@ -597,6 +597,7 @@ impl OpenVdbKernel {
                 rotation, translation
             )));
         }
+        reify_core::vecmath::check_unit_quaternion(rotation)?;
         // Task 5033 review fix-forward: a placed isosurface handle (mesh
         // OR voxel-grid) previously fell through to `execute()`'s
         // catch-all `Err`, so `walk_placed_realizations`
@@ -626,7 +627,7 @@ impl OpenVdbKernel {
             return Err(GeometryError::InvalidReference(target));
         };
         let placed = apply_rigid_transform_to_mesh(&source_mesh, rotation, translation);
-        self.register_mesh_handle(&placed)
+        <Self as reify_ir::MeshIngest>::register_mesh_handle(self, &placed)
     }
 
     /// Run the level-set Boolean `csg` on two registered voxel grids and
@@ -710,30 +711,6 @@ impl GeometryKernel for OpenVdbKernel {
         }
     }
 
-    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        <Self as reify_ir::MeshIngest>::register_mesh_handle(self, mesh)
-    }
-
-    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        <Self as reify_ir::MeshIngest>::ingest_mesh(self, mesh)
-    }
-
-    fn ingest_mesh_at_resolution(
-        &mut self,
-        mesh: &Mesh,
-        resolution: VoxelResolution,
-    ) -> Result<GeometryHandle, GeometryError> {
-        <Self as reify_ir::Voxelization>::ingest_mesh_at_resolution(self, mesh, resolution)
-    }
-
-    fn ingest_dense_sdf(
-        &mut self,
-        grid: &DenseSdfGrid,
-        opts: &ImplicitOptions,
-    ) -> Result<GeometryHandle, GeometryError> {
-        <Self as reify_ir::Voxelization>::ingest_dense_sdf(self, grid, opts)
-    }
-
     /// Free every native grid and every registered mesh, keeping `next_id`
     /// (shared by both tables) so an id is never reused.
     fn reset(&mut self) {
@@ -804,30 +781,6 @@ impl GeometryKernel for OpenVdbKernel {
         }
         self.realize_mesh_from_voxel_with_options(handle, &crate::MarchingCubesOptions::default())
             .map_err(TessError::from)
-    }
-
-    fn densify_grid_to_sampled(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<SampledField, QueryError> {
-        <Self as reify_ir::Voxelization>::densify_grid_to_sampled(self, handle)
-    }
-
-    fn realize_mesh_from_voxel(
-        &self,
-        handle: GeometryHandleId,
-        iso_level: f64,
-        adaptive: bool,
-    ) -> Result<Mesh, GeometryError> {
-        <Self as reify_ir::VoxelSurfacing>::realize_mesh_from_voxel(self, handle, iso_level, adaptive)
-    }
-
-    fn surface_options_content_hash(
-        &self,
-        iso_level: f64,
-        adaptive: bool,
-    ) -> reify_core::ContentHash {
-        <Self as reify_ir::VoxelSurfacing>::surface_options_content_hash(self, iso_level, adaptive)
     }
 
     fn mesh_ingest(&mut self) -> Option<&mut dyn reify_ir::MeshIngest> {
@@ -1106,6 +1059,7 @@ impl reify_ir::VoxelSurfacing for OpenVdbKernel {
 /// preserves unit length, so no renormalization is needed. Computes in `f64`
 /// for precision and stores back to `f32`, mirroring `Mesh`'s flat `f32`
 /// vertex/normal buffers. Callers validate rotation/translation finiteness
+/// and the rotation's unit length (`reify_core::vecmath::check_unit_quaternion`)
 /// before calling (see the `ApplyTransform` arm in `OpenVdbKernel::execute`).
 fn apply_rigid_transform_to_mesh(mesh: &Mesh, rotation: [f64; 4], translation: [f64; 3]) -> Mesh {
     let [qw, qx, qy, qz] = rotation;

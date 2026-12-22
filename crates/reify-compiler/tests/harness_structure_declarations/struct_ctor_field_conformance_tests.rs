@@ -44,14 +44,14 @@ use reify_core::{
 };
 use reify_ir::{CompiledExprKind, Value};
 use reify_test_support::{
-    compile_source_with_stdlib, ctor_diagnostic_names_arg, errors_only, is_ctor_conformance_code,
+    bootstrap_compile_source_with_stdlib, ctor_diagnostic_names_arg, errors_only, is_ctor_conformance_code,
 };
 
 /// All ctor-conformance diagnostics in `module`, of any severity.
 ///
 /// Used by "exactly N diagnostics" / "zero diagnostics" assertions so an
 /// incidental unrelated diagnostic does not throw off the count: a probe
-/// compiled through `compile_source_with_stdlib` carries the whole stdlib
+/// compiled through `bootstrap_compile_source_with_stdlib` carries the whole stdlib
 /// prelude's diagnostics too, so without this narrowing an unrelated `W_*`
 /// warning or downstream note would pollute every per-fixture count.
 ///
@@ -115,7 +115,7 @@ structure def Root {
 
 #[test]
 fn row2_value_cell_string_param_given_int_errors_arg_type_mismatch() {
-    let module = compile_source_with_stdlib(SOURCE_ROW2_VALUE_CELL_STRING);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE_ROW2_VALUE_CELL_STRING);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -155,7 +155,7 @@ structure def Root {
 
 #[test]
 fn row4_sub_string_param_given_int_errors_arg_type_mismatch_exactly_once() {
-    let module = compile_source_with_stdlib(SOURCE_ROW4_SUB_STRING);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE_ROW4_SUB_STRING);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -190,7 +190,7 @@ structure def Root {
 
 #[test]
 fn row3_value_cell_option_selector_implicit_some_is_clean() {
-    let module = compile_source_with_stdlib(SOURCE_ROW3_VALUE_CELL_OPTION_SELECTOR);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE_ROW3_VALUE_CELL_OPTION_SELECTOR);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -215,7 +215,7 @@ structure def Root {
 
 #[test]
 fn row5_sub_option_selector_implicit_some_is_clean() {
-    let module = compile_source_with_stdlib(SOURCE_ROW5_SUB_OPTION_SELECTOR);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE_ROW5_SUB_OPTION_SELECTOR);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -235,7 +235,7 @@ structure def Root {
 
 #[test]
 fn row8_sub_option_selector_given_int_errors_arg_type_mismatch() {
-    let module = compile_source_with_stdlib(SOURCE_ROW8_SUB_OPTION_SELECTOR_INT);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE_ROW8_SUB_OPTION_SELECTOR_INT);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -261,7 +261,7 @@ structure def Root {
 
 #[test]
 fn boundary7_real_param_given_int_is_clean() {
-    let module = compile_source_with_stdlib(SOURCE_B7_REAL_PARAM_INT);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE_B7_REAL_PARAM_INT);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -285,7 +285,7 @@ structure def Root {
 
 #[test]
 fn boundary8_empty_list_geometry_is_clean() {
-    let module = compile_source_with_stdlib(SOURCE_B8_EMPTY_LIST_GEOMETRY);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE_B8_EMPTY_LIST_GEOMETRY);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -312,7 +312,7 @@ structure def Root {
 
 #[test]
 fn boundary9_bare_trait_param_value_cell_is_exempt() {
-    let module = compile_source_with_stdlib(SOURCE_B9_BARE_TRAIT_EXEMPT);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE_B9_BARE_TRAIT_EXEMPT);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -332,7 +332,7 @@ structure def Root {
 
 #[test]
 fn boundary13_option_trait_param_nonconforming_errors_trait_conformance() {
-    let module = compile_source_with_stdlib(SOURCE_B13_OPTION_TRAIT_NONCONFORMING);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE_B13_OPTION_TRAIT_NONCONFORMING);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -382,7 +382,7 @@ structure def Root {
 
 #[test]
 fn row6_value_cell_wrong_selector_kind_errors_selector_kind_mismatch() {
-    let module = compile_source_with_stdlib(SOURCE_ROW6_VALUE_CELL_WRONG_SELECTOR_KIND);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE_ROW6_VALUE_CELL_WRONG_SELECTOR_KIND);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -430,7 +430,7 @@ structure def Root {
 
 #[test]
 fn row9_value_cell_string_to_selector_param_errors_arg_type_mismatch() {
-    let module = compile_source_with_stdlib(SOURCE_ROW9_VALUE_CELL_STRING_TO_SELECTOR);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE_ROW9_VALUE_CELL_STRING_TO_SELECTOR);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -495,7 +495,7 @@ structure def Root {
 
 #[test]
 fn row1_value_cell_option_selector_given_pose_frame_errors_with_pose_hint() {
-    let module = compile_source_with_stdlib(SOURCE_ROW1_OPTION_SELECTOR_POSE_FRAME);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE_ROW1_OPTION_SELECTOR_POSE_FRAME);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -533,7 +533,7 @@ structure def Root {
 
 #[test]
 fn bare_selector_param_given_pose_frame_errors_with_pose_hint() {
-    let module = compile_source_with_stdlib(SOURCE_BARE_SELECTOR_POSE_FRAME);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE_BARE_SELECTOR_POSE_FRAME);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -568,7 +568,7 @@ structure def Root {
 
 #[test]
 fn bare_selector_param_given_pose_transform_errors_with_pose_hint() {
-    let module = compile_source_with_stdlib(SOURCE_BARE_SELECTOR_POSE_TRANSFORM);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE_BARE_SELECTOR_POSE_TRANSFORM);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -619,7 +619,7 @@ structure def LabelHolder { param label : String = 42 }
 
 #[test]
 fn param_default_string_given_int_errors_arg_type_mismatch() {
-    let module = compile_source_with_stdlib(SOURCE_PARAM_DEFAULT_STRING_GIVEN_INT);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE_PARAM_DEFAULT_STRING_GIVEN_INT);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -662,7 +662,7 @@ structure def Config {
 
 #[test]
 fn param_default_valid_int_and_real_is_clean() {
-    let module = compile_source_with_stdlib(SOURCE_PARAM_DEFAULT_VALID);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE_PARAM_DEFAULT_VALID);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -826,7 +826,7 @@ fn per_context_string_int_ctor_mismatch_errors_everywhere() {
     ];
     let mut missing: Vec<(&str, String)> = Vec::new();
     for &(label, source) in cases {
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         if !has_string_int_arg_type_mismatch_error(&module) {
             missing.push((label, format!("{:#?}", module.diagnostics)));
         }
@@ -857,7 +857,7 @@ fn make() -> Widget { Widget(label: 42) }
 /// label anchors at the offending `Widget(label: 42)` call — RED until then.
 #[test]
 fn ctor_conformance_label_span_anchors_at_ctor_call_site() {
-    let module = compile_source_with_stdlib(SRC_SPAN_FN_BODY);
+    let module = bootstrap_compile_source_with_stdlib(SRC_SPAN_FN_BODY);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -892,7 +892,7 @@ fn ctor_conformance_label_span_anchors_at_ctor_call_site() {
 #[test]
 fn fea_pressure_smoke_example_has_no_ctor_conformance_diagnostics() {
     const FEA_SMOKE: &str = include_str!("../../../../examples/fea_pressure_smoke.ri");
-    let module = compile_source_with_stdlib(FEA_SMOKE);
+    let module = bootstrap_compile_source_with_stdlib(FEA_SMOKE);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -947,7 +947,7 @@ structure def Root {
 /// zero ctor-conformance diagnostics.
 #[test]
 fn port_member_geometry_param_default_errors() {
-    let module = compile_source_with_stdlib(SRC_PORT_MEMBER_GEOMETRY_DEFAULT);
+    let module = bootstrap_compile_source_with_stdlib(SRC_PORT_MEMBER_GEOMETRY_DEFAULT);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -1033,7 +1033,7 @@ structure def Root {
 /// RED today: same walk gap as the Geometry probe above.
 #[test]
 fn port_member_structureref_param_default_given_string_errors() {
-    let module = compile_source_with_stdlib(SRC_PORT_MEMBER_STRUCTUREREF_DEFAULT_GIVEN_STRING);
+    let module = bootstrap_compile_source_with_stdlib(SRC_PORT_MEMBER_STRUCTUREREF_DEFAULT_GIVEN_STRING);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -1127,8 +1127,8 @@ fn assert_port_parity_with_top_level(case: &PortParityCase) -> CompiledModule {
         port_src,
         expected,
     } = case;
-    let top = compile_source_with_stdlib(top_level_src);
-    let port = compile_source_with_stdlib(port_src);
+    let top = bootstrap_compile_source_with_stdlib(top_level_src);
+    let port = bootstrap_compile_source_with_stdlib(port_src);
 
     let expected: Vec<(Severity, Option<DiagnosticCode>)> =
         expected.iter().map(|(s, c)| (*s, Some(*c))).collect();
@@ -1277,7 +1277,7 @@ fn assert_port_body_compiles_clean(
     expected_members: usize,
     label: &str,
 ) {
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     assert!(
         module.diagnostics.is_empty(),
         "{label}: a port body whose param defaults are all well-typed must compile \
@@ -1470,7 +1470,7 @@ structure def Root {
 /// Shape from `examples/dynamics/pendulum_idyn.ri:29` (`com:`).
 #[test]
 fn point_param_given_matching_dimensioned_point3_call_stays_clean() {
-    let module = compile_source_with_stdlib(SRC_FAMILY_POINT);
+    let module = bootstrap_compile_source_with_stdlib(SRC_FAMILY_POINT);
     // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     // LOAD-BEARING under the new premise, in a way it was not under the old one:
     // this fixture no longer claims "nothing is compared", it claims "the
@@ -1523,7 +1523,7 @@ structure def Root {
 /// calls sit inside a list literal.
 #[test]
 fn list_of_point_param_given_matching_dimensioned_point3_calls_stays_clean() {
-    let module = compile_source_with_stdlib(SRC_LIST_OF_MATCHING_POINT3_CALLS);
+    let module = bootstrap_compile_source_with_stdlib(SRC_LIST_OF_MATCHING_POINT3_CALLS);
     // Non-vacuity guard — see the sibling above for why it is load-bearing here
     // specifically. Its REJECT-side twin
     // (`list_of_point3_dimensioned_at_real_point_param_errors_arg_type_mismatch`)
@@ -1574,7 +1574,7 @@ fn fwd<Q: Dimension>(x: Scalar<Q>) -> W { W(origin: x) }
 /// `ArgTypeMismatch` Error on `origin`, naming the arg as `arg_type` and the
 /// param as `Point3<Scalar[m]>`.
 fn assert_scalar_rejected_at_point_param(source: &str, arg_type: &str, label: &str) {
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
         "{label}: fixture must compile cleanly apart from the ctor-conformance fault under \
@@ -1688,7 +1688,7 @@ structure def Root {
 /// ends with the fix: the typed `matrix([[…]])` constructor.
 #[test]
 fn matrix_param_given_nested_list_literal_errors_arg_type_mismatch() {
-    let module = compile_source_with_stdlib(SRC_FAMILY_MATRIX);
+    let module = bootstrap_compile_source_with_stdlib(SRC_FAMILY_MATRIX);
     let diags = assert_single_arg_type_mismatch_error_in(
         &module,
         "inertia",
@@ -1868,7 +1868,7 @@ structure def Root {
 /// arg at a rank-1 `Tensor` param is legal today and must stay silent.
 #[test]
 fn tensor_param_given_vector_stays_clean() {
-    let module = compile_source_with_stdlib(SRC_TENSOR_RANK1_GIVEN_VECTOR);
+    let module = bootstrap_compile_source_with_stdlib(SRC_TENSOR_RANK1_GIVEN_VECTOR);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -1975,7 +1975,7 @@ structure def Root {
 /// tensor's quantity slot, so the QUANTITY rule rejects it, naming both slots.
 #[test]
 fn other_dimension_scalar_at_rank0_tensor_param_errors_arg_type_mismatch() {
-    let module = compile_source_with_stdlib(SRC_OTHER_DIMENSION_SCALAR_AT_RANK0_TENSOR_PARAM);
+    let module = bootstrap_compile_source_with_stdlib(SRC_OTHER_DIMENSION_SCALAR_AT_RANK0_TENSOR_PARAM);
     // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
@@ -2153,7 +2153,7 @@ structure def Root {
 /// `enum_param_given_wrong_enum_errors_arg_type_mismatch` below is the fence).
 #[test]
 fn generic_enum_param_given_erased_variant_stays_clean() {
-    let module = compile_source_with_stdlib(SRC_FAMILY_GENERIC_ENUM);
+    let module = bootstrap_compile_source_with_stdlib(SRC_FAMILY_GENERIC_ENUM);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -2279,7 +2279,7 @@ structure def Root {
 /// probe in place.
 #[test]
 fn family_dimensioned_scalar_given_unit_literal_arg_is_silent() {
-    let module = compile_source_with_stdlib(SRC_FAMILY_DIMENSIONED_SCALAR);
+    let module = bootstrap_compile_source_with_stdlib(SRC_FAMILY_DIMENSIONED_SCALAR);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -2298,7 +2298,7 @@ fn family_dimensioned_scalar_given_unit_literal_arg_is_silent() {
 /// four cases cannot drift apart in what they check.
 fn assert_single_arg_type_mismatch_error(source: &str, param_name: &str, label: &str) {
     assert_single_arg_type_mismatch_error_in(
-        &compile_source_with_stdlib(source),
+        &bootstrap_compile_source_with_stdlib(source),
         param_name,
         label,
     );
@@ -2489,7 +2489,7 @@ fn value_floor_dimensionless_real_param_given_string_still_errors() {
 /// that is meant to be error-free uses
 /// [`assert_well_formed_and_no_ctor_conformance_diags`] instead.
 fn assert_no_ctor_conformance_diags(source: &str, label: &str) {
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -2510,7 +2510,7 @@ fn assert_no_ctor_conformance_diags(source: &str, label: &str) {
 /// Not for a floor whose fixture deliberately carries an unrelated error (I6's
 /// `Type::Error` arg): that one stays on [`assert_no_ctor_conformance_diags`].
 fn assert_well_formed_and_no_ctor_conformance_diags(source: &str, label: &str) {
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let other_errors = non_ctor_conformance_errors(&module);
     assert!(
         other_errors.is_empty(),
@@ -2622,7 +2622,7 @@ structure def Root {
 /// The identical file is the §6.1 before-image: it emits NOTHING today.
 #[test]
 fn g_b1_b2_two_wrong_dimensioned_args_error_once_each() {
-    let module = compile_source_with_stdlib(SRC_G_B1_B2_AUTHOR_SIDE);
+    let module = bootstrap_compile_source_with_stdlib(SRC_G_B1_B2_AUTHOR_SIDE);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -2824,7 +2824,7 @@ fn dimension_named(type_name: &str) -> DimensionVector {
 
 /// The single ctor-conformance diagnostic message `source` emits.
 fn sole_ctor_conformance_message(source: &str, label: &str) -> String {
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -3070,7 +3070,7 @@ structure def Root {
 /// A limit given the other kind's `max_force` dimension: one `ArgTypeMismatch`
 /// naming `max_force`, whose hint names the dimension the slot wanted.
 fn assert_wrong_kind_limit_rejected(source: &str, expected_dimension: &str, label: &str) {
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let diags = assert_single_arg_type_mismatch_error_in(&module, "max_force", label);
     assert_message_hint_names_dimension(&diags[0].message, expected_dimension, label);
 }
@@ -3079,7 +3079,7 @@ fn assert_wrong_kind_limit_rejected(source: &str, expected_dimension: &str, labe
 /// naming `actuator_limits`.
 fn assert_wrong_kind_shaper_limits_rejected(source: &str, label: &str) {
     assert_single_ctor_conformance_error_in(
-        &compile_source_with_stdlib(source),
+        &bootstrap_compile_source_with_stdlib(source),
         DiagnosticCode::TypeNotConformingToStructureRef,
         "actuator_limits",
         label,
@@ -3324,7 +3324,7 @@ structure def Root {
 /// and rationale: the ty.rs "Point / Vector quantity-slot convention".
 #[test]
 fn vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch() {
-    let module = compile_source_with_stdlib(SRC_VEC3_DIMENSIONLESS);
+    let module = bootstrap_compile_source_with_stdlib(SRC_VEC3_DIMENSIONLESS);
     // Non-vacuity guard: `ctor_conformance_diags` filters to the five
     // ctor-conformance codes, so a compile-layer error in a fixture would leave
     // it empty and let a SILENT fence pass for the wrong reason.
@@ -3358,7 +3358,7 @@ structure def Root {
 /// derived `PartialEq` is what the rule uses.
 #[test]
 fn vec3_matching_dimension_at_dimensioned_vector_param_stays_clean() {
-    let module = compile_source_with_stdlib(SRC_VEC3_MATCHING_DIMENSION);
+    let module = bootstrap_compile_source_with_stdlib(SRC_VEC3_MATCHING_DIMENSION);
     // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
@@ -3405,7 +3405,7 @@ fn vec3_dimensioned_at_dimensionless_vector_param_warns_arg_type_mismatch() {
     // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     // Without it a fixture that failed to resolve `Vector3<Dimensionless>` would
     // emit zero ctor-conformance diagnostics and read as a RULE failure.
-    let module = compile_source_with_stdlib(SRC_VEC3_DIMENSIONED_AT_DIMENSIONLESS);
+    let module = bootstrap_compile_source_with_stdlib(SRC_VEC3_DIMENSIONED_AT_DIMENSIONLESS);
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
         "fixture must compile cleanly apart from the ctor-conformance fault under \
@@ -3453,7 +3453,7 @@ structure def Root {
 /// not the other.
 #[test]
 fn vec3_dimensioned_off_first_component_at_dimensionless_vector_param_stays_clean() {
-    let module = compile_source_with_stdlib(SRC_VEC3_DIMENSIONED_OFF_FIRST_AT_DIMENSIONLESS);
+    let module = bootstrap_compile_source_with_stdlib(SRC_VEC3_DIMENSIONED_OFF_FIRST_AT_DIMENSIONLESS);
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
         "fixture must compile cleanly apart from the ctor-conformance fault under \
@@ -3497,7 +3497,7 @@ structure def Root {
 /// only the heterogeneous case moved.
 #[test]
 fn vec3_dimensioned_first_component_at_dimensionless_vector_param_stays_clean() {
-    let module = compile_source_with_stdlib(SRC_VEC3_DIMENSIONED_FIRST_COMPONENT_AT_DIMENSIONLESS);
+    let module = bootstrap_compile_source_with_stdlib(SRC_VEC3_DIMENSIONED_FIRST_COMPONENT_AT_DIMENSIONLESS);
     // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
@@ -3540,7 +3540,7 @@ structure def Root {
 /// since it has no distinct `.ri`-level conformance cell.
 #[test]
 fn vec_builtin_heterogeneous_list_at_dimensionless_vector_param_stays_clean() {
-    let module = compile_source_with_stdlib(SRC_VEC_HETEROGENEOUS_LIST_AT_DIMENSIONLESS);
+    let module = bootstrap_compile_source_with_stdlib(SRC_VEC_HETEROGENEOUS_LIST_AT_DIMENSIONLESS);
     // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
@@ -3570,7 +3570,7 @@ structure def Root {
 /// element is `m`, so the elements agree on `Length` and the rule REJECTS.
 #[test]
 fn vec_builtin_homogeneous_list_at_dimensionless_vector_param_errors_arg_type_mismatch() {
-    let module = compile_source_with_stdlib(SRC_VEC_HOMOGENEOUS_LIST_AT_DIMENSIONLESS);
+    let module = bootstrap_compile_source_with_stdlib(SRC_VEC_HOMOGENEOUS_LIST_AT_DIMENSIONLESS);
     // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
@@ -3622,7 +3622,7 @@ structure def Root {
 #[test]
 fn vec2_arg_at_vector3_param_errors_arity_type_not_conforming() {
     // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
-    let module = compile_source_with_stdlib(SRC_VEC2_AT_VECTOR3_PARAM);
+    let module = bootstrap_compile_source_with_stdlib(SRC_VEC2_AT_VECTOR3_PARAM);
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
         "fixture must compile cleanly apart from the ctor-conformance fault under \
@@ -3695,7 +3695,7 @@ fn point3_dimensioned_at_dimensionless_point_param_errors_arg_type_mismatch() {
     // Load-bearing twice over: a `Point3<Dimensionless>` that failed to resolve,
     // or a `point3(…)` call that failed to compile, would emit zero
     // ctor-conformance diagnostics and read as a RULE failure.
-    let module = compile_source_with_stdlib(SRC_POINT3_DIMENSIONED_AT_DIMENSIONLESS);
+    let module = bootstrap_compile_source_with_stdlib(SRC_POINT3_DIMENSIONED_AT_DIMENSIONLESS);
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
         "fixture must compile cleanly apart from the ctor-conformance fault under \
@@ -3727,7 +3727,7 @@ fn point3_dimensioned_at_dimensionless_point_param_errors_arg_type_mismatch() {
 /// the claim rests on no particular stdlib declaration.
 #[test]
 fn point3_dimensioned_at_real_point_param_errors_arg_type_mismatch() {
-    let module = compile_source_with_stdlib(SRC_POINT3_DIMENSIONED_AT_REAL);
+    let module = bootstrap_compile_source_with_stdlib(SRC_POINT3_DIMENSIONED_AT_REAL);
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
         "fixture must compile cleanly apart from the ctor-conformance fault under \
@@ -3792,7 +3792,7 @@ structure def Root {
 #[test]
 fn list_of_point3_dimensioned_at_real_point_param_errors_arg_type_mismatch() {
     // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
-    let module = compile_source_with_stdlib(SRC_LIST_OF_POINT3_DIMENSIONED_AT_REAL);
+    let module = bootstrap_compile_source_with_stdlib(SRC_LIST_OF_POINT3_DIMENSIONED_AT_REAL);
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
         "fixture must compile cleanly apart from the ctor-conformance fault under \
@@ -3849,7 +3849,7 @@ fn point3_cross_dimension_at_dimensioned_point_param_warns_arg_type_mismatch() {
     // resolve, or a `point3(…)` call that failed to compile, would emit zero
     // ctor-conformance diagnostics and read as a RULE failure rather than a
     // broken fixture.
-    let module = compile_source_with_stdlib(SRC_POINT3_CROSS_DIMENSION_AT_DIMENSIONED);
+    let module = bootstrap_compile_source_with_stdlib(SRC_POINT3_CROSS_DIMENSION_AT_DIMENSIONED);
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
         "fixture must compile cleanly apart from the ctor-conformance fault under \
@@ -3905,7 +3905,7 @@ fn point3_cross_dimension_via_let_at_dimensioned_point_param_errors_arg_type_mis
     // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     // Load-bearing as on the direct-call twin, and once more here: a `let` whose
     // initialiser failed to compile emits zero ctor-conformance diagnostics.
-    let module = compile_source_with_stdlib(SRC_POINT3_CROSS_DIMENSION_VIA_LET);
+    let module = bootstrap_compile_source_with_stdlib(SRC_POINT3_CROSS_DIMENSION_VIA_LET);
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
         "fixture must compile cleanly apart from the ctor-conformance fault under \
@@ -3936,7 +3936,7 @@ structure def Root {
 /// `point_param_rejects_dimensionless_point_arg`.
 #[test]
 fn point3_dimensionless_at_dimensioned_point_param_errors_arg_type_mismatch() {
-    let module = compile_source_with_stdlib(SRC_POINT3_DIMENSIONLESS_AT_DIMENSIONED);
+    let module = bootstrap_compile_source_with_stdlib(SRC_POINT3_DIMENSIONLESS_AT_DIMENSIONED);
     // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
@@ -3992,7 +3992,7 @@ structure def Root {
 #[test]
 fn point2_arg_at_point3_param_errors_arity_arg_type_mismatch() {
     // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
-    let module = compile_source_with_stdlib(SRC_POINT2_AT_POINT3_PARAM);
+    let module = bootstrap_compile_source_with_stdlib(SRC_POINT2_AT_POINT3_PARAM);
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
         "fixture must compile cleanly apart from the ctor-conformance fault under \
@@ -4040,7 +4040,7 @@ structure def Root {
 /// free to mean "quantity conflict" at this arm.
 #[test]
 fn vector_string_still_rejected_family_before_quantity() {
-    let module = compile_source_with_stdlib(SRC_VECTOR_GIVEN_STRING);
+    let module = bootstrap_compile_source_with_stdlib(SRC_VECTOR_GIVEN_STRING);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -4148,7 +4148,7 @@ fn matrix_builtin_dimensioned_at_dimensionless_matrix_param_errors_arg_type_mism
     // Load-bearing twice over here: a `Matrix<3, 3, Dimensionless>` that failed
     // to resolve, or a `matrix(…)` literal that failed to compile, would emit
     // zero ctor-conformance diagnostics and read as a RULE failure.
-    let module = compile_source_with_stdlib(SRC_MATRIX_DIMENSIONED_AT_DIMENSIONLESS);
+    let module = bootstrap_compile_source_with_stdlib(SRC_MATRIX_DIMENSIONED_AT_DIMENSIONLESS);
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
         "fixture must compile cleanly apart from the ctor-conformance fault under \
@@ -4188,7 +4188,7 @@ structure def Root {
 /// directly below rejects on the agreed `N/m` instead.
 #[test]
 fn matrix_builtin_block_heterogeneous_at_rotational_stiffness_param_errors_arg_type_mismatch() {
-    let module = compile_source_with_stdlib(SRC_MATRIX_BLOCK_HETEROGENEOUS_AT_ROTATIONAL_STIFFNESS);
+    let module = bootstrap_compile_source_with_stdlib(SRC_MATRIX_BLOCK_HETEROGENEOUS_AT_ROTATIONAL_STIFFNESS);
     // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     // Load-bearing twice over: an unresolvable `Matrix<2, 2, RotationalStiffness>`,
     // or an `N*m/rad^2` literal that failed to parse, would emit zero
@@ -4221,7 +4221,7 @@ structure def Root {
 /// The cells agree, and `N/m` is not `RotationalStiffness`, so the rule REJECTS.
 #[test]
 fn matrix_builtin_homogeneous_at_rotational_stiffness_param_errors_arg_type_mismatch() {
-    let module = compile_source_with_stdlib(SRC_MATRIX_HOMOGENEOUS_AT_ROTATIONAL_STIFFNESS);
+    let module = bootstrap_compile_source_with_stdlib(SRC_MATRIX_HOMOGENEOUS_AT_ROTATIONAL_STIFFNESS);
     // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
@@ -4260,7 +4260,7 @@ structure def Root {
 /// "rejects any dimensioned `matrix(…)` arg".
 #[test]
 fn tensor_matching_dimension_at_moi_param_stays_clean() {
-    let module = compile_source_with_stdlib(SRC_TENSOR_MATCHING_DIMENSION);
+    let module = bootstrap_compile_source_with_stdlib(SRC_TENSOR_MATCHING_DIMENSION);
     // Non-vacuity guard, load-bearing HERE above all: this is the only new fixture
     // with no rejecting sibling to prove its param/arg spelling still reaches the
     // walker, so an unresolvable `MomentOfInertia`, a `Tensor<2,3,Q>` resolution
@@ -4306,7 +4306,7 @@ structure def Root {
 /// pin here).
 #[test]
 fn unknown_named_argument_emits_ctor_unknown_field_error() {
-    let module = compile_source_with_stdlib(SRC_UNKNOWN_FIELD);
+    let module = bootstrap_compile_source_with_stdlib(SRC_UNKNOWN_FIELD);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -4358,7 +4358,7 @@ fn unknown_named_argument_emits_ctor_unknown_field_error() {
 /// span; ε goes one level finer because the actionable token is the argument.
 #[test]
 fn unknown_named_argument_label_anchors_at_the_offending_argument() {
-    let module = compile_source_with_stdlib(SRC_UNKNOWN_FIELD);
+    let module = bootstrap_compile_source_with_stdlib(SRC_UNKNOWN_FIELD);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(diags.len(), 1, "expected one diagnostic, got: {diags:#?}");
     assert!(
@@ -4396,7 +4396,7 @@ structure def Root {
 /// contrast with `CtorArity`, which is one-per-CALL.
 #[test]
 fn two_unknown_named_arguments_emit_one_diagnostic_each() {
-    let module = compile_source_with_stdlib(SRC_UNKNOWN_FIELD_TWICE);
+    let module = bootstrap_compile_source_with_stdlib(SRC_UNKNOWN_FIELD_TWICE);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -4439,7 +4439,7 @@ structure def Root {
 /// "no such parameter" and not merely on "the call uses named arguments".
 #[test]
 fn correct_named_argument_emits_no_ctor_conformance_diagnostic() {
-    let module = compile_source_with_stdlib(SRC_KNOWN_FIELD);
+    let module = bootstrap_compile_source_with_stdlib(SRC_KNOWN_FIELD);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -4467,7 +4467,7 @@ structure def Root {
 /// `ctor_conformance_diags` at all; it is matched by message text here.
 #[test]
 fn duplicate_known_named_argument_is_not_an_unknown_field() {
-    let module = compile_source_with_stdlib(SRC_DUPLICATE_KNOWN_FIELD);
+    let module = bootstrap_compile_source_with_stdlib(SRC_DUPLICATE_KNOWN_FIELD);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -4522,7 +4522,7 @@ structure def Root {
 /// to be answered rather than silently regressed into.
 #[test]
 fn sub_binding_rhs_is_outside_the_epsilon_binder_seam() {
-    let module = compile_source_with_stdlib(SRC_SUB_UNKNOWN_FIELD);
+    let module = bootstrap_compile_source_with_stdlib(SRC_SUB_UNKNOWN_FIELD);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -4562,7 +4562,7 @@ structure def Root {
 /// moves the exit code (δ inverted ε's exit-code-neutral pin here).
 #[test]
 fn over_arity_positional_argument_emits_ctor_arity_error() {
-    let module = compile_source_with_stdlib(SRC_OVER_ARITY);
+    let module = bootstrap_compile_source_with_stdlib(SRC_OVER_ARITY);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -4615,7 +4615,7 @@ fn over_arity_positional_argument_emits_ctor_arity_error() {
 /// every arg-count diagnostic in the codebase looks identical.
 #[test]
 fn over_arity_label_anchors_at_the_first_surplus_argument() {
-    let module = compile_source_with_stdlib(SRC_OVER_ARITY);
+    let module = bootstrap_compile_source_with_stdlib(SRC_OVER_ARITY);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(diags.len(), 1, "expected one diagnostic, got: {diags:#?}");
     assert!(
@@ -4657,7 +4657,7 @@ structure def Root {
 /// mistake and make δ's Error stage hostile.
 #[test]
 fn two_surplus_positional_arguments_still_emit_exactly_one_ctor_arity() {
-    let module = compile_source_with_stdlib(SRC_OVER_ARITY_BY_TWO);
+    let module = bootstrap_compile_source_with_stdlib(SRC_OVER_ARITY_BY_TWO);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -4692,7 +4692,7 @@ structure def Root {
 /// `0 argument`) and that `nparams == 0` is not special-cased into silence.
 #[test]
 fn positional_argument_to_zero_param_structure_emits_ctor_arity() {
-    let module = compile_source_with_stdlib(SRC_ZERO_PARAM_OVER_ARITY);
+    let module = bootstrap_compile_source_with_stdlib(SRC_ZERO_PARAM_OVER_ARITY);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -4722,7 +4722,7 @@ structure def Root {
 /// order), not against a naive `args.len() > nparams` on positionals alone.
 #[test]
 fn positional_argument_after_named_fills_the_slot_emits_ctor_arity() {
-    let module = compile_source_with_stdlib(SRC_MIXED_NAMED_THEN_POSITIONAL);
+    let module = bootstrap_compile_source_with_stdlib(SRC_MIXED_NAMED_THEN_POSITIONAL);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -4748,7 +4748,7 @@ structure def Root {
 /// (f) Legality guard: an exact-arity positional call stays silent.
 #[test]
 fn exact_arity_positional_call_emits_no_ctor_conformance_diagnostic() {
-    let module = compile_source_with_stdlib(SRC_EXACT_ARITY);
+    let module = bootstrap_compile_source_with_stdlib(SRC_EXACT_ARITY);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -4779,7 +4779,7 @@ structure def Root {
 /// corpus, so this fixture is what stops the tightening from over-reaching.
 #[test]
 fn under_arity_covered_by_defaults_emits_no_ctor_conformance_diagnostic() {
-    let module = compile_source_with_stdlib(SRC_UNDER_ARITY_WITH_DEFAULT);
+    let module = bootstrap_compile_source_with_stdlib(SRC_UNDER_ARITY_WITH_DEFAULT);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -4805,7 +4805,7 @@ structure def Root {
 /// the empty-args edge of the surplus check.
 #[test]
 fn zero_argument_call_emits_no_ctor_conformance_diagnostic() {
-    let module = compile_source_with_stdlib(SRC_ZERO_ARG_CALL);
+    let module = bootstrap_compile_source_with_stdlib(SRC_ZERO_ARG_CALL);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -4839,7 +4839,7 @@ fn make() -> Widget11 { Widget11(labl: "x") }
 /// value-cell path.
 #[test]
 fn unknown_named_argument_in_fn_body_emits_ctor_unknown_field() {
-    let module = compile_source_with_stdlib(SRC_UNKNOWN_FIELD_FN_BODY);
+    let module = bootstrap_compile_source_with_stdlib(SRC_UNKNOWN_FIELD_FN_BODY);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -4865,7 +4865,7 @@ structure def Root {
 /// the outer call's args as if they were unknown fields would double-report here.
 #[test]
 fn unknown_named_argument_in_nested_ctor_argument_is_attributed_to_the_inner_call() {
-    let module = compile_source_with_stdlib(SRC_UNKNOWN_FIELD_NESTED);
+    let module = bootstrap_compile_source_with_stdlib(SRC_UNKNOWN_FIELD_NESTED);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -4890,7 +4890,7 @@ fn make2() -> Widget12 { Widget12("a", "b") }
 /// (c) Free-fn body reach for the arity site, the sibling of (a).
 #[test]
 fn over_arity_in_fn_body_emits_ctor_arity() {
-    let module = compile_source_with_stdlib(SRC_OVER_ARITY_FN_BODY);
+    let module = bootstrap_compile_source_with_stdlib(SRC_OVER_ARITY_FN_BODY);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -4921,7 +4921,7 @@ structure def Root {
 /// corpus survey able to bucket the three fault classes separately.
 #[test]
 fn all_three_ctor_faults_on_one_call_emit_exactly_one_diagnostic_each() {
-    let module = compile_source_with_stdlib(SRC_ALL_THREE_FAULTS);
+    let module = bootstrap_compile_source_with_stdlib(SRC_ALL_THREE_FAULTS);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -4996,7 +4996,7 @@ structure def Root {
 /// diagnostic here with the rest of the suite still green.
 #[test]
 fn unknown_named_argument_does_not_consume_a_param_slot() {
-    let module = compile_source_with_stdlib(SRC_UNKNOWN_NAME_THEN_POSITIONAL);
+    let module = bootstrap_compile_source_with_stdlib(SRC_UNKNOWN_NAME_THEN_POSITIONAL);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -5039,7 +5039,7 @@ structure def Root {
 /// flip exactly one of these two fixtures.
 #[test]
 fn unknown_named_argument_is_still_counted_in_the_arity_got_total() {
-    let module = compile_source_with_stdlib(SRC_UNKNOWN_NAME_AND_SURPLUS);
+    let module = bootstrap_compile_source_with_stdlib(SRC_UNKNOWN_NAME_AND_SURPLUS);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -5084,7 +5084,7 @@ structure def Root {
 /// refactor cannot quietly fold these emit sites under the walker's skip rules.
 #[test]
 fn unknown_named_argument_still_fires_when_its_value_is_poisoned() {
-    let module = compile_source_with_stdlib(SRC_UNKNOWN_FIELD_POISONED_ARG);
+    let module = bootstrap_compile_source_with_stdlib(SRC_UNKNOWN_FIELD_POISONED_ARG);
     // Non-vacuity guard, load-bearing here: if the argument stopped erroring, this
     // fixture would no longer exercise the anti-cascade path at all and would pass
     // for the wrong reason. Measured: `error: unresolved name: no_such_name_anywhere`.
@@ -5136,7 +5136,7 @@ fn epsilon_fixtures_reject_at_error_severity_and_move_the_exit_code() {
     ];
     let mut offenders: Vec<String> = Vec::new();
     for &(label, source) in cases {
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         if ctor_conformance_errors(&module).is_empty() {
             offenders.push(format!(
                 "  [{label}] all diagnostics: {:#?}",
@@ -5204,7 +5204,7 @@ structure def Root {
 /// parameter with that name`, which is false about the source above.
 #[test]
 fn named_argument_for_an_auto_param_is_not_an_unknown_field() {
-    let module = compile_source_with_stdlib(SRC_AUTO_PARAM_NAMED_ARG);
+    let module = bootstrap_compile_source_with_stdlib(SRC_AUTO_PARAM_NAMED_ARG);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -5231,7 +5231,7 @@ structure def Root {
 /// `free` polarity, which would leave the other half of the defect live.
 #[test]
 fn named_argument_for_an_auto_free_param_is_not_an_unknown_field() {
-    let module = compile_source_with_stdlib(SRC_AUTO_FREE_PARAM_NAMED_ARG);
+    let module = bootstrap_compile_source_with_stdlib(SRC_AUTO_FREE_PARAM_NAMED_ARG);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -5258,7 +5258,7 @@ structure def Root {
 /// ε's detection power on ~20 corpus structures.
 #[test]
 fn genuine_unknown_name_still_fires_on_a_template_with_an_auto_param() {
-    let module = compile_source_with_stdlib(SRC_AUTO_PARAM_GENUINE_UNKNOWN);
+    let module = bootstrap_compile_source_with_stdlib(SRC_AUTO_PARAM_GENUINE_UNKNOWN);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -5296,7 +5296,7 @@ fn no_auto_unknown_field_behaviour_is_unchanged_by_the_declared_param_view() {
         ("correct name", SRC_KNOWN_FIELD, 0),
     ];
     for &(label, source, expected) in cases {
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         let diags = ctor_conformance_diags(&module);
         assert_eq!(
             diags.len(),
@@ -5348,7 +5348,7 @@ structure def Root {
 /// scope note above), which is #6705's to fix.
 #[test]
 fn arity_within_the_declared_param_count_is_not_over_arity() {
-    let module = compile_source_with_stdlib(SRC_AUTO_PARAM_EXACT_ARITY);
+    let module = bootstrap_compile_source_with_stdlib(SRC_AUTO_PARAM_EXACT_ARITY);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -5372,7 +5372,7 @@ structure def Root {
 /// `ValueCellKind::Auto { free }`, so the ceiling must key off the VARIANT.
 #[test]
 fn arity_ceiling_counts_auto_free_params_too() {
-    let module = compile_source_with_stdlib(SRC_AUTO_FREE_PARAM_EXACT_ARITY);
+    let module = bootstrap_compile_source_with_stdlib(SRC_AUTO_FREE_PARAM_EXACT_ARITY);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -5401,7 +5401,7 @@ structure def Root {
 /// arity detection on ~20 corpus structures.
 #[test]
 fn genuine_over_arity_on_an_auto_param_template_reports_the_declared_ceiling() {
-    let module = compile_source_with_stdlib(SRC_AUTO_PARAM_GENUINE_OVER_ARITY);
+    let module = bootstrap_compile_source_with_stdlib(SRC_AUTO_PARAM_GENUINE_OVER_ARITY);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -5453,7 +5453,7 @@ fn no_auto_over_arity_messages_and_spans_are_unchanged_by_the_declared_ceiling()
         ),
     ];
     for &(label, source, expected) in cases {
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         let diags = ctor_conformance_diags(&module);
         assert_eq!(
             diags.len(),
@@ -5468,7 +5468,7 @@ fn no_auto_over_arity_messages_and_spans_are_unchanged_by_the_declared_ceiling()
         );
     }
     // Span: unchanged anchoring at the FIRST surplus argument.
-    let module = compile_source_with_stdlib(SRC_OVER_ARITY);
+    let module = bootstrap_compile_source_with_stdlib(SRC_OVER_ARITY);
     let span: SourceSpan = ctor_conformance_diags(&module)[0].labels[0].span;
     let sliced = &SRC_OVER_ARITY[span.start as usize..span.end as usize];
     assert!(
@@ -5515,7 +5515,7 @@ structure def Root {
 /// branch, so the hole was invisible to it.
 #[test]
 fn positional_argument_to_an_auto_let_only_structure_emits_ctor_arity() {
-    let module = compile_source_with_stdlib(SRC_AUTO_LET_ONLY_POSITIONAL);
+    let module = bootstrap_compile_source_with_stdlib(SRC_AUTO_LET_ONLY_POSITIONAL);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -5549,7 +5549,7 @@ structure def Root {
 /// introduced to fix, inverted.
 #[test]
 fn an_auto_let_does_not_inflate_the_ctor_arity_ceiling() {
-    let module = compile_source_with_stdlib(SRC_AUTO_LET_PLUS_PARAM_SURPLUS);
+    let module = bootstrap_compile_source_with_stdlib(SRC_AUTO_LET_PLUS_PARAM_SURPLUS);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -5582,7 +5582,7 @@ structure def Root {
 /// esc-5303-9 reported).
 #[test]
 fn the_arity_ceiling_counts_auto_params_but_not_auto_lets() {
-    let module = compile_source_with_stdlib(SRC_AUTO_PARAM_BESIDE_AUTO_LET);
+    let module = bootstrap_compile_source_with_stdlib(SRC_AUTO_PARAM_BESIDE_AUTO_LET);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -5619,7 +5619,7 @@ structure def Root {
 /// decision rather than an accident.
 #[test]
 fn named_argument_for_an_auto_let_is_leniently_accepted() {
-    let module = compile_source_with_stdlib(SRC_NAMED_ARG_FOR_AUTO_LET);
+    let module = bootstrap_compile_source_with_stdlib(SRC_NAMED_ARG_FOR_AUTO_LET);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -5655,7 +5655,7 @@ structure def Root {
 /// that name".
 #[test]
 fn priv_auto_param_is_read_as_an_auto_let_by_the_arity_ceiling() {
-    let module = compile_source_with_stdlib(SRC_PRIV_AUTO_PARAM_POSITIONAL);
+    let module = bootstrap_compile_source_with_stdlib(SRC_PRIV_AUTO_PARAM_POSITIONAL);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -5685,7 +5685,7 @@ structure def Root {
 /// wrote, and the WIDE view keeps it silent.
 #[test]
 fn named_argument_for_a_priv_auto_param_is_not_an_unknown_field() {
-    let module = compile_source_with_stdlib(SRC_PRIV_AUTO_PARAM_NAMED);
+    let module = bootstrap_compile_source_with_stdlib(SRC_PRIV_AUTO_PARAM_NAMED);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
@@ -5791,7 +5791,7 @@ fn named_argument_for_a_non_param_member_is_an_unknown_field() {
         ("sub component", SRC_NAMED_ARG_FOR_SUB, "WSubMember", "inner"),
     ];
     for &(label, source, ctor, field) in cases {
-        let module = compile_source_with_stdlib(source);
+        let module = bootstrap_compile_source_with_stdlib(source);
         let diags = ctor_conformance_diags(&module);
         assert_eq!(
             diags.len(),
@@ -5837,7 +5837,7 @@ structure def Root {
 /// contrast with the known-name case asserted below.
 #[test]
 fn the_same_unknown_named_argument_twice_emits_two_diagnostics() {
-    let module = compile_source_with_stdlib(SRC_REPEATED_UNKNOWN_NAME);
+    let module = bootstrap_compile_source_with_stdlib(SRC_REPEATED_UNKNOWN_NAME);
     let diags = ctor_conformance_diags(&module);
     assert_eq!(
         diags.len(),
@@ -5878,7 +5878,7 @@ structure def Root {
 /// asserted here against the raw diagnostic list.
 #[test]
 fn a_repeated_known_named_argument_is_a_duplicate_not_an_unknown_field() {
-    let module = compile_source_with_stdlib(SRC_REPEATED_KNOWN_NAME);
+    let module = bootstrap_compile_source_with_stdlib(SRC_REPEATED_KNOWN_NAME);
     assert!(
         ctor_conformance_diags(&module).is_empty(),
         "a duplicate of a KNOWN param is not an unknown field"
@@ -5986,7 +5986,7 @@ structure {probe} {{
 }}
 "#
     );
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -6089,7 +6089,7 @@ fn misspelled_ctor_label_is_diagnosed_but_still_leniently_appended() {
     // `bta` is a typo for `beta`. ε diagnoses it — at Error since δ, so
     // `reify check` rejects the file — and still binds it leniently, so the
     // compile still produces the lowered IR (b) and (c) inspect.
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
 structure CtorMisspelledLabelProbe {
     let damping = RayleighDamping(alpha: 0.0Hz, bta: 0.0003s)
@@ -6368,7 +6368,7 @@ fn delta_promotes_the_five_headline_rows_with_code_severity_content_and_span() {
     ];
 
     for r in rows {
-        let module = compile_source_with_stdlib(r.source);
+        let module = bootstrap_compile_source_with_stdlib(r.source);
         let diags = ctor_conformance_diags(&module);
         assert_eq!(
             diags.len(),

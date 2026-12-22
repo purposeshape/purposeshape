@@ -55,7 +55,6 @@ is_watertight
 mass_properties
 midplane
 plane_through
-plane_xy
 plane_xz
 plane_yz
 point_mass

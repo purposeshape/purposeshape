@@ -1,0 +1,43 @@
+tests = '''a tracked source as it will read after the switch: two real unknowns tied by a constraint, that no objective reads and no `==` pins, answer "not built yet" naming the rooms leaf until the search for rooms is built, then by rooms; the state tests `constrained(x)` and `constrained(y)` hold.'''
+rule = '''objectives rulings, 2026-12-14 and 2026-12-15, "Change to: remove it": "`auto(free)` is no longer accepted for a value; every `auto` is plain". Objectives rulings, 3b, 2026-12-14, "Rooms, confirmed when built (Recommended)": "The same rule as for one unknown: largest smallest room, then the next ... Until its search is built such a part answers the failure "not built yet"." Shown: "two unknowns above 0 with a sum below 100 mm: 33.3 mm each" (`Corner`). `constrained(x)`: the instance plan's D3 with Leo's ruling of 2026-12-13 (esc-11507-2): a parameter some constraint can read is constrained.'''
+provenance = '''`examples/integration_corner_cases.ri` at main 76e793ee5d, the structure `AutoFreeMulti` (its Feature 11), copied without its comments, `auto(free)` written `auto` on `x` and `y`; the file's other structures are cut, since the rulings change none of them. Listed in docs/notes/sources-the-objectives-rulings-change.md. Added by the solve plan's leaf ψ₆ (#12088).'''
+needs = ["state-tests", "groups", "measure", "reference", "objective", "solve-report", "real-search", "default-search", "rooms-search", "tracked-sources"]
+answer_basis = '''RULED for `Corner` as shown, which this source equals in its stretches; FOLLOWS here (this source was not shown to Leo). Trace: `x > 0` and `y > 0` compare a `Length` with 0, the same bound as `0mm`; with `x + y < 100mm` the rooms are `x`, `y` and 100 mm − `x` − `y`, equal at 100/3 mm (seat catalogue-tracer, Part 3, N12, for `Corner`). `constrained(x)` and `constrained(y)` are state tests whose verdict no candidate value changes, so they shape no stretch and no room: each is satisfied, since `x > 0` and `x + y < 100mm` can read `x`, and `y > 0` and `x + y < 100mm` can read `y` (`determinacy-tests/constrained-counts-read-in-constraint-guard`). [GATE θ₂, the rooms models] for the rooms answers.'''
+today = '''`crates/reify-eval/tests/integration_corner_cases.rs::auto_free_multiple_solutions` and `crates/reify-eval/tests/m11_full_integration.rs::corner_auto_free` assert at least two `Satisfied` results for `AutoFreeMulti` (the `constrained` lines), and `m11_full_integration.rs::corner_determinacy_states` that `x` and `y` are `DeterminacyState::Auto`; all three run the solver-less checker and pin no value. The file writes `auto(free)` today, which the second output refuses with `FreeAutoOnValue`; it changes at the switch (the plan's decision D14).'''
+note = '''Existing entry: related, `solve-default/several-tied-unknowns-are-not-built-yet-until-rooms` (`Corner`, which writes `0mm` for the unitless `0` and has no `constrained` lines). The verdicts of `constrained(x)` and `constrained(y)` are pinned once the rooms search is built, as the determinacy-tests theme answers a state test; before it the part's solve fails, and what its verdicts then show is not pinned. The verdicts of `x > 0`, `y > 0` and `x + y < 100mm` are not pinned.'''
+options_not_picked = '''3b, "No default for tied unknowns": `x` and `y` not unique. The 2026-12-09 rule "`auto(free)` takes one and says so", which "Change to: remove it" overtook: one fitting pair, with a note that `free` took one.'''
+candidates_line = { holds = "no-other-reason", text = '''no: other reason (a failure today; the rooms answers need μ₂'s reference side, which ranks each listed candidate's rooms found by halving).''' }
+
+[[expect]]
+path = "AutoFreeMulti.x"
+failure = { code = "not-built-yet", task = 12086, kind = "several tied real unknowns that no objective reads" }
+rooms_search = "unbuilt"
+as_written = '''the part's solve (today, and until `rooms-search` is built): failure "not built yet", naming the kind (several tied real unknowns that no objective reads) and the rooms leaf, leaf μ₂'''
+
+[[expect]]
+path = "AutoFreeMulti.y"
+failure = { code = "not-built-yet", task = 12086, kind = "several tied real unknowns that no objective reads" }
+rooms_search = "unbuilt"
+as_written = '''the part's solve (today, and until `rooms-search` is built): failure "not built yet", naming the kind (several tied real unknowns that no objective reads) and the rooms leaf, leaf μ₂'''
+
+[[expect]]
+path = "AutoFreeMulti.x"
+decision = { word = "decided", value = "100/3 mm" }
+rooms_search = "built"
+as_written = '''AutoFreeMulti.x, once `rooms-search` is built: 33.3 mm (100/3 mm) [GATE θ₂, the rooms models]'''
+
+[[expect]]
+path = "AutoFreeMulti.y"
+decision = { word = "decided", value = "100/3 mm" }
+rooms_search = "built"
+as_written = '''AutoFreeMulti.y, once `rooms-search` is built: 33.3 mm (100/3 mm) [GATE θ₂, the rooms models]'''
+
+[[expect]]
+path = "AutoFreeMulti/constraint[0]"
+verdict = "satisfied"
+rooms_search = "built"
+
+[[expect]]
+path = "AutoFreeMulti/constraint[1]"
+verdict = "satisfied"
+rooms_search = "built"

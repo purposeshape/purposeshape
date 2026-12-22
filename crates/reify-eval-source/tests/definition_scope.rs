@@ -17,7 +17,7 @@ use reify_eval_source::{
 };
 use reify_ir::{
     CompiledExpr, CompiledExprKind, ConstraintChecker, ConstraintDiagnostics, ConstraintInput,
-    ConstraintResult, Satisfaction,
+    ConstraintResult, Satisfaction, Value,
 };
 
 mod common;
@@ -782,20 +782,20 @@ fn a_member_named_like_a_field_wins_over_the_field() {
     );
 }
 
-/// The key of each meta access `tree` holds, in pre-order.
-fn meta_keys(tree: &CompiledExpr) -> Vec<String> {
-    let mut keys = Vec::new();
+/// The string literals `tree` holds, in pre-order.
+fn string_literals(tree: &CompiledExpr) -> Vec<String> {
+    let mut strings = Vec::new();
     tree.walk(&mut |node| {
-        if let CompiledExprKind::MetaAccess { key, .. } = &node.kind {
-            keys.push(key.clone());
+        if let CompiledExprKind::Literal(Value::String(s)) = &node.kind {
+            strings.push(s.clone());
         }
     });
-    keys
+    strings
 }
 
 /// Reproduces defect `followup:10663:esc-10663-1-g1-g3-g6-unlowered-constructs`:
-/// a `meta.key` read in a definition's own unit compiles against its meta
-/// block, as the existing compile compiles it.
+/// a `meta.key` read in a definition's own unit compiles to its meta block's
+/// string, as the existing compile compiles it.
 #[test]
 fn a_definitions_own_unit_reads_its_meta_block() {
     let source = "structure def M {\n    \
@@ -810,14 +810,14 @@ fn a_definitions_own_unit_reads_its_meta_block() {
         errors(&output)
     );
     let m = definition(&output, &entry_definition("M"));
-    for (cell, key) in [("proj", "project"), ("ver", "version")] {
+    for (cell, key, value) in [("proj", "project", "p"), ("ver", "version", "0.1")] {
         let unit = m
             .units
             .get(member(m, cell).unit.expect("the read is a unit"));
         assert_eq!(
-            meta_keys(&unit.tree),
-            vec![key.to_string()],
-            "`{cell}` reads the meta key `{key}`: {:#?}",
+            string_literals(&unit.tree),
+            vec![value.to_string()],
+            "`{cell}` reads the meta key `{key}` as its block's string: {:#?}",
             unit.tree
         );
     }
@@ -843,9 +843,9 @@ fn an_inherited_member_reads_the_conformers_meta_block() {
         .units
         .get(member(b, "label").unit.expect("the read is a unit"));
     assert_eq!(
-        meta_keys(&unit.tree),
-        vec!["material".to_string()],
-        "the inherited `label` reads B's meta key: {:#?}",
+        string_literals(&unit.tree),
+        vec!["steel".to_string()],
+        "the inherited `label` reads B's meta key `material` as B's string: {:#?}",
         unit.tree
     );
 }

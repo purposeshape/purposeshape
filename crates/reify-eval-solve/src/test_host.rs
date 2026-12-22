@@ -1,0 +1,158 @@
+//! A host for this crate's tests: a source compiled by the second output,
+//! loaded on a host in the core's debug mode with this crate's kinds (or a
+//! test's own registration of them) and its planning node at every
+//! instance's `solves`, the reference's candidates a snapshot input. Every
+//! list of paths is asked in order and in reverse, each on a fresh host,
+//! and no fault of the core may be reported (its debug mode re-derives
+//! every final answer and re-runs every body that claims determinism).
+
+use std::path::Path;
+
+use reify_core::{DefinitionName, InstancePath, PathName, Severity};
+use reify_eval_instances::{Host, HostAnswer, MemberKinds, Registration, Settings, SnapshotInputs};
+use reify_eval_source::compile_entry;
+use reify_ir::Value;
+
+use crate::ReferenceCandidates;
+
+/// A length of `millimetres`.
+pub(crate) fn mm(millimetres: f64) -> Value {
+    Value::length(millimetres / 1000.0)
+}
+
+/// Each of `paths`' answers on a host with this crate's kinds, asked in
+/// order and in reverse, which must agree.
+pub(crate) fn answers(
+    source: &str,
+    root: &str,
+    candidates: &[(&str, Vec<Value>)],
+    paths: &[&str],
+) -> Vec<HostAnswer> {
+    answers_registered(
+        || crate::kinds(Registration::new()),
+        source,
+        root,
+        candidates,
+        paths,
+    )
+}
+
+/// As [`answers`], each fresh host's kinds those `registration` gives.
+pub(crate) fn answers_registered(
+    registration: impl Fn() -> Registration,
+    source: &str,
+    root: &str,
+    candidates: &[(&str, Vec<Value>)],
+    paths: &[&str],
+) -> Vec<HostAnswer> {
+    asked_both_ways(
+        registration,
+        &Settings::default(),
+        source,
+        root,
+        candidates,
+        paths,
+    )
+}
+
+/// As [`answers`], the program loaded under `settings`.
+pub(crate) fn answers_with_settings(
+    settings: Settings,
+    source: &str,
+    root: &str,
+    candidates: &[(&str, Vec<Value>)],
+    paths: &[&str],
+) -> Vec<HostAnswer> {
+    asked_both_ways(
+        || crate::kinds(Registration::new()),
+        &settings,
+        source,
+        root,
+        candidates,
+        paths,
+    )
+}
+
+/// Each of `paths`' answers on fresh hosts with the kinds `registration`
+/// gives, under `settings`, asked in order and in reverse, which must
+/// agree.
+fn asked_both_ways(
+    registration: impl Fn() -> Registration,
+    settings: &Settings,
+    source: &str,
+    root: &str,
+    candidates: &[(&str, Vec<Value>)],
+    paths: &[&str],
+) -> Vec<HostAnswer> {
+    let reversed: Vec<&str> = paths.iter().rev().copied().collect();
+    let forward = asked(registration(), settings, source, root, candidates, paths);
+    let mut backward = asked(
+        registration(),
+        settings,
+        source,
+        root,
+        candidates,
+        &reversed,
+    );
+    backward.reverse();
+    for ((at, forward), backward) in paths.iter().zip(&forward).zip(&backward) {
+        assert_eq!(forward, backward, "`{at}` asked in order and in reverse");
+    }
+    forward
+}
+
+/// What a fresh host answers at each of `paths`, asked in that order, the
+/// program loaded under `settings`.
+fn asked(
+    registration: Registration,
+    settings: &Settings,
+    source: &str,
+    root: &str,
+    candidates: &[(&str, Vec<Value>)],
+    paths: &[&str],
+) -> Vec<HostAnswer> {
+    let output = compile_entry(Path::new("/nonexistent/solve-test.ri"), source)
+        .unwrap_or_else(|refusal| panic!("the second output lowers {source:?}: {refusal:?}"));
+    let errors: Vec<_> = output
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{source:?} compiles: {errors:?}");
+    let listed = ReferenceCandidates::new(
+        candidates
+            .iter()
+            .map(|(at, values)| (path(at), values.clone())),
+    )
+    .unwrap_or_else(|refused| panic!("{candidates:?} are taken: {refused:?}"));
+    let (key, input) = listed.input();
+    let mut host = Host::debugging_with(registration);
+    let loaded = host.load_with_inputs(
+        &output.definitions,
+        &crate::with_solves(MemberKinds::built()),
+        &[DefinitionName::new(
+            None,
+            PathName::new(root).expect("a root is an identifier"),
+        )],
+        settings,
+        &SnapshotInputs::new().with(key, input),
+    );
+    let answers = paths
+        .iter()
+        .map(|at| {
+            host.answer(&loaded, &path(at))
+                .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
+        })
+        .collect();
+    let reports = host.take_reports();
+    assert!(
+        reports.is_empty(),
+        "the core reported faults of itself: {reports:?}"
+    );
+    answers
+}
+
+pub(crate) fn path(text: &str) -> InstancePath {
+    text.parse()
+        .unwrap_or_else(|error| panic!("`{text}` is a path: {error}"))
+}

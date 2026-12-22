@@ -8,7 +8,7 @@
 use reify_core::Severity;
 use reify_eval::{BuildResult, Engine};
 use reify_ir::ExportFormat;
-use reify_test_support::{MockConstraintChecker, MockGeometryKernel, compile_source};
+use reify_test_support::{MockConstraintChecker, MockGeometryKernel, bootstrap_compile_source};
 
 /// Source shared by both tests: a plate structure with a cylindrical hole
 /// patterned around the Z-axis.  The angle argument differs between tests.
@@ -33,17 +33,17 @@ fn plate_source(angle_expr: &str) -> String {
 /// compile: the compiled module, whose diagnostics are the COMPILE-layer
 /// verdict, and the full BuildResult, whose diagnostics are the EVAL-layer one.
 ///
-/// NOT `parse_and_compile` — that helper `assert!`s the compiled module has no
+/// NOT `bootstrap_parse_and_compile` — that helper `assert!`s the compiled module has no
 /// Error-severity diagnostics, and the bare-angle fixture below is a deliberate
 /// COMPILE-layer rejection since PRD 3 leaf ζ gave `circular_pattern` an ANGLE
 /// slot at both its forms. Under the panicking helper the bare case would die
 /// inside the helper before reaching a single assertion of its own, and the
 /// failure would read as "the fixture is wrong" rather than "the gate fired".
-/// Restoring `parse_and_compile` here re-breaks it; the dimensioned case keeps
+/// Restoring `bootstrap_parse_and_compile` here re-breaks it; the dimensioned case keeps
 /// the guarantee it used to get from the helper by asserting the compile
 /// module is error-free itself.
 fn build_plate(source: &str) -> (reify_compiler::CompiledModule, BuildResult) {
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let checker = MockConstraintChecker::new();
     let kernel = MockGeometryKernel::new();
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
@@ -135,8 +135,8 @@ fn circular_pattern_360deg_no_deprecation_warning() {
     let source = plate_source("360deg");
     let (compiled, result) = build_plate(&source);
 
-    // Guard: ensure COMPILE produced no hard errors. `parse_and_compile` used
-    // to assert this on our behalf; `compile_source` does not, so the
+    // Guard: ensure COMPILE produced no hard errors. `bootstrap_parse_and_compile` used
+    // to assert this on our behalf; `bootstrap_compile_source` does not, so the
     // dimensioned case states it itself rather than losing it.
     let compile_errors: Vec<_> = compiled
         .diagnostics

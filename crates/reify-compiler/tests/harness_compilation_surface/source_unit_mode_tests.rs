@@ -12,12 +12,12 @@
 //! mints today's absolute references, and the source-unit mode, which mints
 //! references local to the expression.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use reify_compiler::{
     CompilationScope, CompiledModule, CompiledSourceUnit, ElementBinder, ElementStanding,
     InstanceRequest, LOCAL_REFERENCE_ENTITY, LocalReference, ReferenceRead, ReferenceRoot,
-    RequestArgument, SourceStep, SourceUnitNames, SourceUnitSpec, StructuralQuery,
+    RequestArgument, ResolvedSub, SourceStep, SourceUnitNames, SourceUnitSpec, StructuralQuery,
     TopologyTemplate,
 };
 use reify_core::{Diagnostic, DiagnosticCode, Severity, Type, ValueCellId};
@@ -108,9 +108,15 @@ fn definition_scope<'a>(
     }
     for sub in &own.sub_components {
         let element = sub.element_structure_name().to_string();
-        scope
-            .sub_component_types
-            .insert(sub.name.clone(), element.clone());
+        let child = registry.get(&element).copied();
+        scope.record_sub_members(
+            &sub.name,
+            &element,
+            child.map(|c| ResolvedSub::new(member_types(c), BTreeSet::new())),
+        );
+        if let Some(child) = child {
+            scope.record_structure(&element, child);
+        }
         if sub.is_collection {
             scope.collection_sub_names.insert(sub.name.clone());
         }
@@ -119,14 +125,6 @@ fn definition_scope<'a>(
                 sub.name.clone(),
                 sub.keyed_members.iter().map(|k| k.0.clone()).collect(),
             );
-        }
-        if let Some(child) = registry.get(&element) {
-            scope
-                .sub_member_types
-                .insert(sub.name.clone(), member_types(child));
-            scope
-                .sub_structure_traits
-                .insert(element, child.trait_bounds.clone());
         }
     }
     scope
@@ -1302,7 +1300,7 @@ fn may_be_absent_scope<'a>(
     registry: &'a HashMap<String, &'a TopologyTemplate>,
 ) -> CompilationScope<'a> {
     let mut scope = definition_scope(module, registry, "Asm");
-    scope.sub_component_types.insert("fan".into(), "Fan".into());
+    scope.record_sub_members("fan", "Fan", None);
     scope
 }
 
@@ -1893,7 +1891,8 @@ fn braces_names_resolve_against_two_scopes() {
     let parsed = reify_syntax::parse(BRACES_SOURCE, reify_core::ModulePath::single("unit_mode"));
     let m = parsed_sub(&parsed, "Rig", "m");
     let mut guards = Vec::new();
-    for (name, value, guard) in m.guarded_spec_param_overrides() {
+    for (path, value, guard) in m.guarded_spec_param_overrides() {
+        let name = path.as_name().expect("a one-name assignment").name.as_str();
         let guard = guard.unwrap_or_else(|| panic!("`{name}` has no guard"));
         let (unit, diagnostics) = in_braces(&guard.condition);
         assert!(diagnostics.is_empty(), "{name}: {diagnostics:?}");

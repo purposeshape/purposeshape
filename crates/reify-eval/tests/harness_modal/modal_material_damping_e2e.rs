@@ -71,11 +71,11 @@ use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::sync::OnceLock;
 
-use reify_core::ValueCellId;
+use reify_core::{DiagnosticCode, ValueCellId};
 use reify_eval::cache::NodeId;
 use reify_eval::compute_targets::register_compute_fns;
 use reify_ir::{Freshness, Value};
-use reify_test_support::{errors_only, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// The Rayleigh β the `_rayl` and `_both` arms declare, in seconds. Kept as a
 /// Rust constant so the expected ζ is COMPUTED from the emitted frequency rather
@@ -233,7 +233,7 @@ static PROBE_CELLS: OnceLock<HashMap<String, f64>> = OnceLock::new();
 /// retry and fail identically.
 fn eval_probe() -> impl Fn(&str) -> f64 {
     let cells = PROBE_CELLS.get_or_init(|| {
-        let compiled = parse_and_compile_with_stdlib(SOURCE);
+        let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
         assert!(
             errors_only(&compiled).is_empty(),
             "the MaterialDamping probe source must compile with no error-severity \
@@ -501,12 +501,10 @@ fn material_damping_composes_additively_with_its_extra_descriptor() {
 // ─── B8: the loud coded rejection ────────────────────────────────────────────
 
 /// The diagnostic code the FEA producer must emit when `MaterialDamping` is
-/// declared over a material that does not conform to `Damped`. A message-prefix
-/// code, matching every other modal/transient diagnostic in `modal_ops.rs`
-/// (`E_ModalNoMassMatrix`, `E_ModalNoModesComputed`, `E_TransientForcingMissing`,
-/// `W_MechanismModalUnsupportedDamping`) rather than a `DiagnosticCode` registry
-/// variant — that file's explicit, documented, opposite-to-the-house convention.
-const NOT_DAMPED_CODE: &str = "E_ModalDampingMaterialNotDamped";
+/// declared over a material that does not conform to `Damped`. Like every other
+/// modal/transient diagnostic in `modal_ops.rs`, it is a `DiagnosticCode`
+/// variant named for its message mnemonic, so it is asserted by code identity.
+const NOT_DAMPED_CODE: DiagnosticCode = DiagnosticCode::ModalDampingMaterialNotDamped;
 
 /// A source declaring a material that type-checks as `ElasticMaterial` but does
 /// NOT conform to `Damped`, and asking for `MaterialDamping` over it.
@@ -606,7 +604,7 @@ struct ProbeEval {
 /// exactly once, so a cache would add a keyed map and buy nothing. If a future
 /// leaf adds a second reader of one of these sources, memoize then.
 fn eval_diagnostics(struct_name: &str, source: &str) -> ProbeEval {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     // (i) The source must COMPILE with no error-severity diagnostics. This is a
     // deliberately EVAL-time rejection, not a check-time one — the compiler
     // cannot catch it, because `modal_analysis`'s param is `ElasticMaterial`.
@@ -677,12 +675,12 @@ fn material_damping_over_a_non_damped_material_is_a_coded_eval_error() {
     );
     let message = &errors[0].message;
 
-    // (iii) the message-prefix code, at the START of the message.
-    assert!(
-        message.starts_with(NOT_DAMPED_CODE),
-        "the diagnostic must start with the code `{NOT_DAMPED_CODE}` (the \
-         message-prefix convention every other modal diagnostic in \
-         modal_ops.rs uses); got: {message}"
+    // (iii) the diagnostic code.
+    assert_eq!(
+        errors[0].code,
+        Some(NOT_DAMPED_CODE),
+        "the diagnostic must carry the code `{NOT_DAMPED_CODE:?}`; got: {:?}",
+        errors[0]
     );
 
     // (iv) it NAMES the offending material's runtime type, so the author can
@@ -766,8 +764,8 @@ fn the_not_damped_rejection_stays_silent_for_every_valid_combination() {
             ..
         } = eval_diagnostics(struct_name, &source);
         assert!(
-            !diagnostics.iter().any(|d| d.message.contains(NOT_DAMPED_CODE)),
-            "{label}: must emit NO {NOT_DAMPED_CODE} diagnostic at any \
+            !diagnostics.iter().any(|d| d.code == Some(NOT_DAMPED_CODE)),
+            "{label}: must emit NO {NOT_DAMPED_CODE:?} diagnostic at any \
              severity; got {diagnostics:#?}"
         );
         assert!(

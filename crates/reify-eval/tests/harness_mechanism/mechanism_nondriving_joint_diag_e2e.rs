@@ -16,7 +16,7 @@
 
 use reify_core::{DiagnosticCode, Severity};
 use reify_test_support::{
-    compile_source_with_stdlib, make_simple_engine, parse_and_compile_with_stdlib,
+    bootstrap_compile_source_with_stdlib, make_simple_engine, bootstrap_parse_and_compile_with_stdlib,
 };
 
 /// A `.ri` source where `bind` receives a coupling joint.
@@ -86,12 +86,12 @@ structure def NondrivingSweep {
 /// re-emit the diagnostic after the compiler already caught it.  If both the
 /// compile-time check and a still-present eval-time detection site fired, the
 /// user would see 2 diagnostics — this test would fail with `== 2`, catching
-/// the double-emission immediately.  Uses `compile_source_with_stdlib` (not
-/// `parse_and_compile_with_stdlib`) so that the intentional compile-time error
+/// the double-emission immediately.  Uses `bootstrap_compile_source_with_stdlib` (not
+/// `bootstrap_parse_and_compile_with_stdlib`) so that the intentional compile-time error
 /// does not cause a test-harness panic before eval can run.
 #[test]
 fn eval_emits_nondriving_joint_error_for_bind_coupling() {
-    let compiled = compile_source_with_stdlib(NONDRIVING_BIND_SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(NONDRIVING_BIND_SOURCE);
 
     // Compile-time: exactly one diagnostic emitted.
     let compile_matching: Vec<_> = compiled
@@ -150,7 +150,7 @@ fn eval_emits_nondriving_joint_error_for_bind_coupling() {
 /// when the source uses `bind` with a prismatic (driving) joint.
 #[test]
 fn eval_emits_no_nondriving_joint_error_for_bind_prismatic() {
-    let compiled = parse_and_compile_with_stdlib(DRIVING_BIND_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(DRIVING_BIND_SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -190,7 +190,7 @@ fn eval_emits_no_nondriving_joint_error_for_bind_prismatic() {
 /// this path; this assertion catches that immediately.
 #[test]
 fn eval_emits_nondriving_joint_error_for_dim_coupling() {
-    let compiled = compile_source_with_stdlib(NONDRIVING_DIM_SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(NONDRIVING_DIM_SOURCE);
 
     let compile_matching: Vec<_> = compiled
         .diagnostics
@@ -257,7 +257,7 @@ fn eval_emits_nondriving_joint_error_for_dim_coupling() {
 /// this path; this assertion catches that immediately.
 #[test]
 fn eval_emits_nondriving_joint_error_for_sweep_coupling() {
-    let compiled = compile_source_with_stdlib(NONDRIVING_SWEEP_SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(NONDRIVING_SWEEP_SOURCE);
 
     let compile_matching: Vec<_> = compiled
         .diagnostics

@@ -197,6 +197,8 @@ fn told_solution(answer: &Answer<Erased>) -> Option<Expect> {
         let parts = solution.0.iter().map(|part| match part {
             toy::Part::Int(value) => Part::Int(*value),
             toy::Part::Flag(value) => Part::Flag(*value),
+            toy::Part::Absent => Part::Absent,
+            toy::Part::Unassigned => Part::Unassigned,
         });
         Some(Expect::Value(Out::Solution(parts.collect())))
     })

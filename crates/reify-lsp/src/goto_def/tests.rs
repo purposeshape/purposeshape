@@ -829,7 +829,7 @@ fn goto_def_resolves_by_binding_scope_and_ignores_comments_and_strings() {
                 "row {what:?}: the use site must be a local binding's use, got {target:?}"
             ),
             None => assert!(
-                matches!(target, CursorTarget::Trivia(_)),
+                matches!(target, CursorTarget::Trivia),
                 "row {what:?}: the use site must be trivia, got {target:?}"
             ),
         }
@@ -1001,6 +1001,72 @@ fn goto_def_does_not_resolve_to_a_member_of_an_unrelated_trait() {
         None,
         "a member of a trait S does not conform to is not in S's scope"
     );
+}
+
+#[test]
+fn goto_def_on_a_trait_inherited_member_lands_on_the_trait_member() {
+    // A conformer inherits a same-file trait's members (`reify eval` gives
+    // S.y = 0.5 even beside a top-level `fn x`), so goto-def on the use lands
+    // on the trait member's statement. The last row is the precedence
+    // control: an own member of the conformer wins over the trait's.
+    const DIRECT: &str =
+        "trait T {\n    param x : Real = 0.5\n}\nstructure def S : T {\n    let y = x\n}";
+    let beside_fn = format!("fn x(a: Real) -> Real {{ a }}\n{DIRECT}");
+    let rows: [(&str, &str, &str, usize, &str); 6] = [
+        ("direct", DIRECT, "let y = x", 8, "param x : Real = 0.5"),
+        (
+            "beside a same-named fn",
+            &beside_fn,
+            "let y = x",
+            8,
+            "param x : Real = 0.5",
+        ),
+        (
+            "inherited let",
+            "trait T {\n    let half = 0.5\n}\nstructure def S : T {\n    let y = half\n}",
+            "let y = half",
+            8,
+            "let half = 0.5",
+        ),
+        (
+            "occurrence conformer",
+            "trait T {\n    param x : Real = 0.5\n}\noccurrence def O : T {\n    let v = x\n}",
+            "let v = x",
+            8,
+            "param x : Real = 0.5",
+        ),
+        (
+            "purpose-nested conformer",
+            "trait T {\n    param x : Real = 0.5\n}\npurpose p(subject : Structure) {\n    structure def Probe : T {\n        let d = x * 2\n    }\n}",
+            "let d = x * 2",
+            8,
+            "param x : Real = 0.5",
+        ),
+        (
+            "own member wins",
+            "trait T {\n    param x : Real = 0.5\n}\nstructure def S : T {\n    param x : Real = 2.0\n    let y = x\n}",
+            "let y = x",
+            8,
+            "param x : Real = 2.0",
+        ),
+    ];
+    for (label, source, marker, delta, statement) in rows {
+        parse_clean(source);
+        let use_site = source.find(marker).expect("fixture holds the use") + delta;
+        let position = crate::convert::offset_to_position(source, use_site as u32);
+        let landing = source.find(statement).expect("fixture holds the statement");
+        let fn_token = source
+            .starts_with("fn x")
+            .then(|| source.find('x').unwrap());
+        let got = compute_goto_definition(source, &test_uri(), position)
+            .map(|loc| range_to_byte_range(source, loc.range));
+        assert_eq!(
+            got,
+            Some((landing, landing + statement.len())),
+            "{label}: goto-def must land on {statement:?}, not on the `fn x` name \
+             token (offset {fn_token:?}); source: {source}"
+        );
+    }
 }
 
 #[test]
@@ -1424,7 +1490,7 @@ fn innermost_member_scope_at_integration_scoped_member_in_second_decl() {
     use crate::decl_oracle::innermost_member_scope_at;
     let source = "structure A {\n    param x: Length = 5mm\n}\nstructure B {\n    param x: Bool = true\n    let y = x\n}";
     let uri = test_uri();
-    let parsed = reify_syntax::parse(source, crate::document::document_module_path(&uri));
+    let parsed = reify_syntax::parse(source, crate::document_parse::document_module_path(&uri));
 
     let offset = source.find("let y").unwrap();
     let scope = innermost_member_scope_at(&parsed.declarations, offset)
@@ -1449,7 +1515,7 @@ fn innermost_member_scope_at_integration_cursor_outside_returns_none() {
     use crate::decl_oracle::innermost_member_scope_at;
     let source = "structure A {\n    param x: Length = 5mm\n}\nx\nstructure B {\n    param y: Length = 20mm\n}";
     let uri = test_uri();
-    let parsed = reify_syntax::parse(source, crate::document::document_module_path(&uri));
+    let parsed = reify_syntax::parse(source, crate::document_parse::document_module_path(&uri));
 
     let offset = source.find("\nx\n").unwrap() + 1;
     assert!(
@@ -1472,7 +1538,7 @@ fn innermost_member_scope_at_integration_missing_member_does_not_resolve() {
     use crate::decl_oracle::innermost_member_scope_at;
     let source = "structure A {\n    param x: Length = 5mm\n    let z = y\n}\nstructure B {\n    param y: Length = 20mm\n}";
     let uri = test_uri();
-    let parsed = reify_syntax::parse(source, crate::document::document_module_path(&uri));
+    let parsed = reify_syntax::parse(source, crate::document_parse::document_module_path(&uri));
 
     let offset = source.find("let z").unwrap();
     let scope = innermost_member_scope_at(&parsed.declarations, offset)

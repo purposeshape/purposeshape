@@ -181,6 +181,30 @@ fn bare_zero_against_a_purpose_subject_member_can_be_violated() {
     );
 }
 
+/// Assert that `reify check` decided a constraint: `expected` (an `OK` or
+/// `VIOLATED` line) is on stdout, no constraint was refused as INDETERMINATE,
+/// and the run's success is `success`.
+fn assert_decided(output: &Output, expected: &str, success: bool) {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let context = format!("\nstdout:\n{stdout}\nstderr:\n{stderr}");
+
+    assert!(
+        stdout.contains(expected),
+        "expected `{expected}` on stdout;{context}"
+    );
+    assert!(
+        !stdout.contains("INDETERMINATE"),
+        "a bare zero against a generic fn param is decided, never refused;{context}"
+    );
+    assert_eq!(
+        output.status.success(),
+        success,
+        "unexpected exit status {:?};{context}",
+        output.status
+    );
+}
+
 const POSITIVE_VIA_GENERIC_FN: &str = "fn positive<T>(x : T) -> Bool {\n    x > 0\n}";
 
 /// A bare `0` against a generic fn param (`x : T`) takes the argument's
@@ -195,23 +219,7 @@ fn bare_zero_against_a_generic_fn_param_is_checked_not_refused() {
         ),
         &[],
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let context = format!("\nstdout:\n{stdout}\nstderr:\n{stderr}");
-
-    assert!(
-        stdout.contains("OK Plate#constraint[0]"),
-        "expected `OK Plate#constraint[0]` on stdout;{context}"
-    );
-    assert!(
-        !stdout.contains("INDETERMINATE"),
-        "a bare zero against a generic fn param is decided, never refused;{context}"
-    );
-    assert!(
-        output.status.success(),
-        "the check must pass: {:?};{context}",
-        output.status
-    );
+    assert_decided(&output, "OK Plate#constraint[0]", true);
 }
 
 /// Non-vacuity guard for the test above: a negative width VIOLATES it.
@@ -225,21 +233,36 @@ fn bare_zero_against_a_generic_fn_param_can_be_violated() {
         ),
         &[],
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let context = format!("\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_decided(&output, "VIOLATED Narrow#constraint[0]", false);
+}
 
-    assert!(
-        stdout.contains("VIOLATED Narrow#constraint[0]"),
-        "expected the generic-fn bare-zero constraint VIOLATED;{context}"
+const POSITIVE_VIA_DIM_PARAM_FN: &str = "fn pos_b<Q: Dimension>(x: Scalar<Q>) -> Bool { x > 0 }";
+
+/// A bare `0` against a dimension-generic fn param (`x : Scalar<Q>`) takes the
+/// argument's runtime dimension, as it does against a `T` param.
+#[test]
+fn bare_zero_against_a_dimension_generic_fn_param_is_checked_not_refused() {
+    let output = check_module(
+        "dim_param_fn_bare_zero",
+        &format!(
+            "{POSITIVE_VIA_DIM_PARAM_FN}\n\nstructure def Root {{\n    \
+             let b = pos_b(5mm)\n    constraint b\n}}"
+        ),
+        &[],
     );
-    assert!(
-        !stdout.contains("INDETERMINATE"),
-        "a bare zero against a generic fn param is decided, never refused;{context}"
+    assert_decided(&output, "OK Root#constraint[0]", true);
+}
+
+/// Non-vacuity guard for the test above: a negative argument VIOLATES it.
+#[test]
+fn bare_zero_against_a_dimension_generic_fn_param_can_be_violated() {
+    let output = check_module(
+        "dim_param_fn_bare_zero_violated",
+        &format!(
+            "{POSITIVE_VIA_DIM_PARAM_FN}\n\nstructure def Root {{\n    \
+             let b = pos_b(-5mm)\n    constraint b\n}}"
+        ),
+        &[],
     );
-    assert!(
-        !output.status.success(),
-        "a violated constraint must fail the check: {:?};{context}",
-        output.status
-    );
+    assert_decided(&output, "VIOLATED Root#constraint[0]", false);
 }

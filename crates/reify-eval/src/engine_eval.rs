@@ -16,9 +16,10 @@ use reify_ir::{
     AutoParam, CompiledExpr, CompiledExprKind, CompiledFunction,
     DeterminacyState, ErrorRef, Freshness, InterpolationKind, ObjectiveCombination,
     ObjectiveProvenance, ObjectiveSense, ObjectiveSet, OptimalityStatus, PersistentMap,
-    RankedSolveResult, ResolutionProblem, SampledField, SampledGridKind, SelectorKind,
-    SnapshotProvenance, SolveResult, TermContribution, Value, ValueMap,
+    ResolutionProblem, SampledField, SampledGridKind, SelectorKind,
+    SnapshotProvenance, SolveFailure, SolveResult, TermContribution, Value, ValueMap,
 };
+use reify_stdlib::MechanismError;
 
 use crate::cache::{CachedResult, EvalOutcome, NodeId};
 use crate::cell_commit::{
@@ -1188,16 +1189,12 @@ fn detect_ambiguous_inherited_objectives(
 /// cell id in the error Map) only needs to be made here.
 ///
 /// **Algorithm:**
-/// 1. Filter `values` for `Value::Map` entries whose `error` field equals
-///    `discriminator` (the cross-crate contract string produced by the
-///    corresponding `make_*_error` function in `reify-stdlib`).  When `kind`
-///    is `Some(k)`, the Map's `"kind"` field must additionally equal `k`.
-///    This distinguishes producers that decorate a typed Map (e.g.
-///    `make_duplicate_solid_error` clones a `kind="mechanism"` Map and stamps
-///    `error="duplicate_solid"`) from producers that build a fresh, kind-less
-///    error Map (`make_nondriving_joint_error`, which passes `None`).  Without
-///    the guard a future error-Map type that happened to reuse a discriminator
-///    string would be misattributed to the wrong detector.
+/// 1. Keep the `values` entries that `classify` maps to a [`DiagnosticCode`];
+///    each hit is reported under the code its classifier names.  A classifier
+///    parses the error Map at the boundary: mechanism Maps go through
+///    `reify_stdlib::MechanismError::from_value`, which requires BOTH
+///    `kind="mechanism"` and a known `error` discriminator, so an unrelated
+///    error Map reusing a discriminator string is not misattributed.
 /// 2. Sort by [`ValueCellId`] for deterministic ordering across hash-based
 ///    [`ValueMap`] iteration.
 /// 3. Dedup by structural [`Value`] equality — one diagnostic per distinct
@@ -1242,40 +1239,22 @@ fn nondriving_joint_compile_spans(diagnostics: &[Diagnostic]) -> HashSet<SourceS
 /// [`detect_mechanism_errors`] (which passes `None`) byte-for-byte unchanged.
 fn detect_error_map_diagnostics(
     values: &ValueMap,
-    kind: Option<&str>,
-    discriminator: &str,
-    code: DiagnosticCode,
+    classify: &dyn Fn(&Value) -> Option<DiagnosticCode>,
     fallback_msg: &str,
     suppress: Option<&dyn Fn(&ValueCellId) -> bool>,
 ) -> Vec<Diagnostic> {
-    let mut hits: Vec<(&ValueCellId, &Value)> = values
+    let mut hits: Vec<(&ValueCellId, &Value, DiagnosticCode)> = values
         .iter()
-        .filter(|(_, v)| {
-            let Value::Map(m) = v else {
-                return false;
-            };
-            // Optional kind guard: when the producing `make_*_error` decorates
-            // a typed Map (duplicate_solid clones a `kind="mechanism"` Map),
-            // require the kind to match so an unrelated Map that happens to
-            // reuse the `error` discriminator is not picked up by this detector.
-            if let Some(kind) = kind {
-                let kind_key = Value::String("kind".to_string());
-                if !matches!(m.get(&kind_key), Some(Value::String(k)) if k == kind) {
-                    return false;
-                }
-            }
-            let error_key = Value::String("error".to_string());
-            matches!(m.get(&error_key), Some(Value::String(e)) if e == discriminator)
-        })
+        .filter_map(|(cid, v)| classify(v).map(|code| (cid, v, code)))
         .collect();
     // Sort by ValueCellId for deterministic ordering across hash-based ValueMap iteration.
-    hits.sort_by_key(|(a, _)| *a);
+    hits.sort_by_key(|(a, _, _)| *a);
 
     // Dedup by structural Value equality — one diagnostic per distinct error Map.
     let msg_key = Value::String("error_message".to_string());
     let mut seen = std::collections::BTreeSet::new();
     let mut diagnostics = Vec::new();
-    for (cid, value) in hits {
+    for (cid, value, code) in hits {
         // Span-scoped suppression: skip this hit BEFORE the structural dedup when
         // the cell was already flagged at compile time at the exact same source span.
         if let Some(pred) = suppress
@@ -1297,18 +1276,15 @@ fn detect_error_map_diagnostics(
     diagnostics
 }
 
-/// Scan the evaluated value-map for duplicate-solid mechanism errors and emit
-/// a typed [`Diagnostic`] for each distinct errored mechanism.
+/// Scan the evaluated value-map for errored mechanism Maps and emit a typed
+/// [`Diagnostic`] for each distinct one.
 ///
 /// Called in both `eval` and `eval_cached` (eval/eval_cached diagnostic-parity
 /// discipline) OUTSIDE the solver gate so the error surfaces on kernel-less
 /// `reify check` and in the GUI panel.
 ///
-/// Delegates to [`detect_error_map_diagnostics`] with `kind = Some("mechanism")`
-/// and `discriminator = "duplicate_solid"`.  `make_duplicate_solid_error`
-/// (mechanism.rs) clones a `kind="mechanism"` Map and stamps
-/// `error="duplicate_solid"`, so BOTH fields are required to match — preserving
-/// the original `is_duplicate_solid_mechanism` predicate's two-field contract.
+/// Routes every [`MechanismError`] variant through
+/// [`MechanismError::from_value`], each under its own [`MechanismError::code`].
 ///
 /// **No source span:** [`ValueCellId`] carries no source-span; the `error_path1`
 /// / `error_path2` fields in the error Map are empty `Value::List`s by the v0.1
@@ -1317,12 +1293,21 @@ fn detect_error_map_diagnostics(
 fn detect_mechanism_errors(values: &ValueMap) -> Vec<Diagnostic> {
     detect_error_map_diagnostics(
         values,
-        Some("mechanism"),
-        "duplicate_solid",
-        DiagnosticCode::MechanismDuplicateSolid,
-        "duplicate solid in mechanism",
+        &|v| MechanismError::from_value(v).map(MechanismError::code),
+        "mechanism error",
         None,
     )
+}
+
+/// Classify the kind-less `nondriving_joint` error Map produced by joints.rs
+/// (`error = "nondriving_joint"`, no `kind` field).
+fn nondriving_joint_code(value: &Value) -> Option<DiagnosticCode> {
+    let Value::Map(m) = value else {
+        return None;
+    };
+    let error = m.get(&Value::String("error".to_string()));
+    matches!(error, Some(Value::String(e)) if e == "nondriving_joint")
+        .then_some(DiagnosticCode::MechanismNonDrivingJoint)
 }
 
 /// Scan top-level eval cells for `E_MECHANISM_NONDRIVING_JOINT` errors
@@ -1331,11 +1316,12 @@ fn detect_mechanism_errors(values: &ValueMap) -> Vec<Diagnostic> {
 ///
 /// Called in both `eval` and `eval_cached` outside the solver gate, mirroring
 /// [`detect_mechanism_errors`].  Delegates to [`detect_error_map_diagnostics`]
-/// with `kind = None` and `discriminator = "nondriving_joint"` — the `error`
-/// field value produced by `make_nondriving_joint_error` in `joints.rs` and
-/// returned by `bind`/`dim`/`sweep`/`sweep_grid` when a coupling or fixed joint
-/// is passed.  `kind` is `None` because that producer builds a fresh error Map
-/// with no `"kind"` field (only `error`/`error_message`/`joint`).
+/// with the [`nondriving_joint_code`] classifier, which matches the `error`
+/// field value `"nondriving_joint"` produced by `make_nondriving_joint_error`
+/// in `joints.rs` and returned by `bind`/`dim`/`sweep`/`sweep_grid` when a
+/// coupling or fixed joint is passed.  The classifier has no `kind` guard
+/// because that producer builds a fresh error Map with no `"kind"` field (only
+/// `error`/`error_message`/`joint`).
 ///
 /// **Suppression predicate (task 4364):** builds the set of source spans the
 /// compiler already flagged via [`nondriving_joint_compile_spans`], then builds
@@ -1361,9 +1347,7 @@ fn detect_nondriving_joint_errors(values: &ValueMap, module: &CompiledModule) ->
     if compile_spans.is_empty() {
         return detect_error_map_diagnostics(
             values,
-            None,
-            "nondriving_joint",
-            DiagnosticCode::MechanismNonDrivingJoint,
+            &nondriving_joint_code,
             "joint has no free motion variable (coupling or fixed)",
             None,
         );
@@ -1382,9 +1366,7 @@ fn detect_nondriving_joint_errors(values: &ValueMap, module: &CompiledModule) ->
     };
     detect_error_map_diagnostics(
         values,
-        None,
-        "nondriving_joint",
-        DiagnosticCode::MechanismNonDrivingJoint,
+        &nondriving_joint_code,
         "joint has no free motion variable (coupling or fixed)",
         Some(&pred),
     )
@@ -1614,7 +1596,7 @@ fn detect_unresolved_geometry_consumers(
                 Some(expr) => expr,
                 None => continue,
             };
-            if !crate::geometry_ops::is_geometry_consumer_call(expr) {
+            if !crate::geometry_ops::query::is_geometry_consumer_call(expr) {
                 continue;
             }
 
@@ -4720,17 +4702,17 @@ fn parse_data(data_val: &Value) -> Option<Vec<f64>> {
 
 // ── undef-self-describing α (task 4321): UndefCause classifier ───────────────
 
-/// Populate `map` with `detail` for every auto param in `auto_params`.
+/// Record the typed [`SolveFailure`] for every auto param in `auto_params`.
 ///
 /// Called from the `Infeasible` and `NoProgress` resolution-loop arms so the
 /// two near-identical capture loops don't drift independently.
 fn record_failed_autos(
-    map: &mut HashMap<ValueCellId, String>,
+    map: &mut HashMap<ValueCellId, SolveFailure>,
     auto_params: &[AutoParam],
-    detail: &str,
+    failure: &SolveFailure,
 ) {
     for ap in auto_params {
-        map.insert(ap.id.clone(), detail.to_owned());
+        map.insert(ap.id.clone(), failure.clone());
     }
 }
 
@@ -4881,7 +4863,7 @@ pub(crate) fn revise_awaiting_realization_causes(
 /// 3. **Originating undef** — all direct inputs are determined:
 ///    - `det == Auto | Provisional`: solver variable.
 ///      - id in `solve_failed_autos` → [`UndefCause::SolveFailed`] with the
-///        coarse detail string captured from the actual `SolveResult`.
+///        typed [`SolveFailure`] captured from the actual `SolveResult`.
 ///      - otherwise → [`UndefCause::AwaitingSolve`].
 ///    - `default_expr == Some(Literal(Value::Undef))` → [`UndefCause::UserUndef`].
 ///    - `default_expr == None` → [`UndefCause::Unbound`].
@@ -4896,7 +4878,7 @@ pub(crate) fn revise_awaiting_realization_causes(
 fn classify_undef_origins(
     snap_values: &PersistentMap<ValueCellId, (Value, DeterminacyState)>,
     decls: &HashMap<&ValueCellId, &reify_compiler::ValueCellDecl>,
-    solve_failed_autos: &HashMap<ValueCellId, String>,
+    solve_failed_autos: &HashMap<ValueCellId, SolveFailure>,
 ) -> HashMap<ValueCellId, reify_ir::UndefCause> {
     use reify_ir::{CompiledExprKind, DeterminacyState, UndefCause, Value};
 
@@ -4935,10 +4917,8 @@ fn classify_undef_origins(
         let cause = match det {
             DeterminacyState::Auto | DeterminacyState::Provisional => {
                 // Solver variable.
-                if let Some(detail) = solve_failed_autos.get(id) {
-                    UndefCause::SolveFailed {
-                        detail: detail.clone(),
-                    }
+                if let Some(failure) = solve_failed_autos.get(id) {
+                    UndefCause::SolveFailed(failure.clone())
                 } else {
                     UndefCause::AwaitingSolve { param: id.clone() }
                 }
@@ -5867,11 +5847,12 @@ impl Engine {
         // θ (task 4015): per-auto-cell objective provenance; populated in Solved arm below.
         let mut objective_provenance: HashMap<ValueCellId, ObjectiveProvenance> = HashMap::new();
         // undef-self-describing α (task 4321): side-channel for the cells whose
-        // template solve failed (Infeasible or NoProgress).  The HashMap<id, detail>
-        // shape lets classify_undef_origins emit the coarse SolveResult string
-        // verbatim (§8.3 — no fabricated solver detail). Populated only when
-        // capture_undef_causes is true (gated inside the match arms below).
-        let mut solve_failed_autos: HashMap<ValueCellId, String> = HashMap::new();
+        // template solve failed (Infeasible or NoProgress).  The typed
+        // HashMap<id, SolveFailure> lets classify_undef_origins carry the
+        // SolveResult's own failure verbatim (§8.3 — no fabricated solver
+        // detail). Populated only when capture_undef_causes is true (gated
+        // inside the match arms below).
+        let mut solve_failed_autos: HashMap<ValueCellId, SolveFailure> = HashMap::new();
         // β #4822: compute dependency-ordered resolve order BEFORE the solver
         // gate so `ro` is in scope at the detect_scope_coupling site below.
         // Pure structural analysis — requires no solved values.
@@ -6124,36 +6105,10 @@ impl Engine {
                 let dispatcher = OptimizedComputeDispatcher::from_engine(self);
                 let (solve_result, optimality_status): (SolveResult, Option<OptimalityStatus>) =
                     if problem.objective.is_some() {
-                        match solver.solve_ranked_with_dispatch(&problem, Some(&dispatcher)) {
-                            // `..` drops the `completeness` verdict deliberately:
-                            // the engine does not consume the completeness axis
-                            // yet. δ #6709 → #6901 is the leaf that reads it (the
-                            // §3.4 verdict policy).
-                            RankedSolveResult::Ranked {
-                                mut candidates,
-                                optimality,
-                                ..
-                            } => {
-                                assert!(
-                                    !candidates.is_empty(),
-                                    "RankedSolveResult::Ranked must carry >=1 candidate (I2) (engine seam)"
-                                );
-                                let candidate = candidates.swap_remove(0);
-                                (
-                                    SolveResult::Solved {
-                                        values: candidate.values,
-                                        unique: candidate.unique,
-                                    },
-                                    Some(optimality),
-                                )
-                            }
-                            RankedSolveResult::Infeasible { diagnostics: d } => {
-                                (SolveResult::Infeasible { diagnostics: d }, None)
-                            }
-                            RankedSolveResult::NoProgress { reason: r } => {
-                                (SolveResult::NoProgress { reason: r }, None)
-                            }
-                        }
+                        // `into_winner` drops `completeness` deliberately: the engine does not consume it yet (δ #6709 → #6901 reads it, the §3.4 verdict policy).
+                        let ranked = solver.solve_ranked_with_dispatch(&problem, Some(&dispatcher));
+                        let optimality = ranked.optimality().cloned();
+                        (ranked.into_winner(), optimality)
                     } else {
                         (solver.solve_with_dispatch(&problem, Some(&dispatcher)), None)
                     };
@@ -6354,7 +6309,7 @@ impl Engine {
                             record_failed_autos(
                                 &mut solve_failed_autos,
                                 &problem.auto_params,
-                                "infeasible",
+                                &SolveFailure::Infeasible,
                             );
                         }
                     }
@@ -6372,14 +6327,13 @@ impl Engine {
                             &mut snapshot.values,
                         );
                         // undef-self-describing α: same as Infeasible arm — record
-                        // failed autos with a coarse "no progress: <reason>" detail
-                        // string (§8.3 — no fabricated solver detail).
+                        // failed autos with the solver's own typed reason
+                        // (§8.3 — no fabricated solver detail).
                         if self.capture_undef_causes {
-                            let detail = format!("no progress: {reason}");
                             record_failed_autos(
                                 &mut solve_failed_autos,
                                 &problem.auto_params,
-                                &detail,
+                                &SolveFailure::NoProgress(reason),
                             );
                         }
                     }
@@ -6957,9 +6911,9 @@ impl Engine {
             detect_robustness_floor_applied(&module.templates, &diagnostics);
         diagnostics.extend(floor_applied_diags);
 
-        // Mechanism error diagnostics (task 4308 — E_MECHANISM_DUPLICATE_SOLID).
+        // Mechanism error diagnostics (MechanismError table, tasks 4308/8835).
         // Placed OUTSIDE the `has_active_solver` gate so the error surfaces on
-        // `reify check` (no kernel needed — duplicate-solid detection is at
+        // `reify check` (no kernel needed — mechanism-error detection is at
         // mechanism-builder eval).  Mirrors the detect_scope_coupling seam.
         diagnostics.extend(detect_mechanism_errors(&values));
         // Non-driving-joint diagnostics (task 4309 — E_MECHANISM_NONDRIVING_JOINT).
@@ -7430,7 +7384,7 @@ impl Engine {
         values: &mut ValueMap,
         snapshot: &mut Snapshot,
         resolved_params: &mut HashMap<ValueCellId, Value>,
-        solve_failed_autos: &mut HashMap<ValueCellId, String>,
+        solve_failed_autos: &mut HashMap<ValueCellId, SolveFailure>,
         objective_provenance: &mut HashMap<ValueCellId, ObjectiveProvenance>,
         functions: Arc<[CompiledFunction]>,
         diagnostics: &mut Vec<Diagnostic>,
@@ -7526,34 +7480,10 @@ impl Engine {
         // engine_eval.rs's per-template branch above, B5).
         let (solve_result, optimality_status): (SolveResult, Option<OptimalityStatus>) =
             if problem.objective.is_some() {
-                match solver.solve_ranked_with_dispatch(&problem, Some(&dispatcher)) {
-                    // `..` drops `completeness` for the reason given at the
-                    // per-template site in `eval()`.
-                    RankedSolveResult::Ranked {
-                        mut candidates,
-                        optimality,
-                        ..
-                    } => {
-                        assert!(
-                            !candidates.is_empty(),
-                            "RankedSolveResult::Ranked must carry >=1 candidate (I2) (engine seam)"
-                        );
-                        let candidate = candidates.swap_remove(0);
-                        (
-                            SolveResult::Solved {
-                                values: candidate.values,
-                                unique: candidate.unique,
-                            },
-                            Some(optimality),
-                        )
-                    }
-                    RankedSolveResult::Infeasible { diagnostics: d } => {
-                        (SolveResult::Infeasible { diagnostics: d }, None)
-                    }
-                    RankedSolveResult::NoProgress { reason: r } => {
-                        (SolveResult::NoProgress { reason: r }, None)
-                    }
-                }
+                // `into_winner` drops `completeness` for the reason given at the per-template site in `eval()`.
+                let ranked = solver.solve_ranked_with_dispatch(&problem, Some(&dispatcher));
+                let optimality = ranked.optimality().cloned();
+                (ranked.into_winner(), optimality)
             } else {
                 (solver.solve_with_dispatch(&problem, Some(&dispatcher)), None)
             };
@@ -7813,7 +7743,11 @@ impl Engine {
             } => {
                 diagnostics.extend(solver_diags);
                 if self.capture_undef_causes {
-                    record_failed_autos(solve_failed_autos, &problem.auto_params, "infeasible");
+                    record_failed_autos(
+                        solve_failed_autos,
+                        &problem.auto_params,
+                        &SolveFailure::Infeasible,
+                    );
                 }
             }
             SolveResult::NoProgress { reason } => {
@@ -7822,8 +7756,11 @@ impl Engine {
                     reason
                 )));
                 if self.capture_undef_causes {
-                    let detail = format!("no progress: {reason}");
-                    record_failed_autos(solve_failed_autos, &problem.auto_params, &detail);
+                    record_failed_autos(
+                        solve_failed_autos,
+                        &problem.auto_params,
+                        &SolveFailure::NoProgress(reason),
+                    );
                 }
             }
         }
@@ -9217,10 +9154,10 @@ impl Engine {
             );
         }
 
-        // Mechanism error diagnostics (task 4308 — E_MECHANISM_DUPLICATE_SOLID).
+        // Mechanism error diagnostics (MechanismError table, tasks 4308/8835).
         // Mirrors the eval() call site (above detect_scope_coupling).  eval_cached
         // is the incremental LSP path; without this call the GUI/LSP would drop the
-        // MechanismDuplicateSolid diagnostic on every incremental re-evaluation.
+        // mechanism-error diagnostics on every incremental re-evaluation.
         diagnostics.extend(detect_mechanism_errors(&values));
         // Non-driving-joint diagnostics (task 4309 — E_MECHANISM_NONDRIVING_JOINT).
         // Mirrors eval() call site; eval_cached is the LSP/GUI incremental path.
@@ -12278,7 +12215,9 @@ mod revalidation_tests {
 // no .ri files or CompiledModule construction needed.
 #[cfg(test)]
 mod nondriving_joint_suppression_tests {
-    use super::{detect_error_map_diagnostics, nondriving_joint_compile_spans};
+    use super::{
+        detect_error_map_diagnostics, nondriving_joint_code, nondriving_joint_compile_spans,
+    };
     use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, ValueCellId};
     use reify_ir::{Value, ValueMap};
     use std::collections::{BTreeMap, HashSet};
@@ -12354,9 +12293,7 @@ mod nondriving_joint_suppression_tests {
         // Suppress only the "drop" cell; "keep" must still emit.
         let result = detect_error_map_diagnostics(
             &values,
-            None,
-            "nondriving_joint",
-            DiagnosticCode::MechanismNonDrivingJoint,
+            &nondriving_joint_code,
             "fallback",
             Some(&|cid: &ValueCellId| *cid == ValueCellId::new("E", "drop")),
         );

@@ -19,7 +19,7 @@ use reify_core::{DiagnosticCode, Severity, ValueCellId};
 use reify_ir::{ExportFormat, Satisfaction, Value};
 use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernelHandle};
 use reify_test_support::{
-    collect_errors, decompose_point3, make_simple_engine, parse_and_compile_with_stdlib, read_f64,
+    collect_errors, decompose_point3, make_simple_engine, bootstrap_parse_and_compile_with_stdlib, read_f64,
 };
 
 // ── Path constants ────────────────────────────────────────────────────────────
@@ -50,7 +50,7 @@ fn cmb_source() -> &'static str {
 /// Parse and compile `counter_mass_balance.ri` with stdlib, caching the result.
 fn cmb_compiled() -> &'static CompiledModule {
     static C: OnceLock<CompiledModule> = OnceLock::new();
-    C.get_or_init(|| parse_and_compile_with_stdlib(cmb_source()))
+    C.get_or_init(|| bootstrap_parse_and_compile_with_stdlib(cmb_source()))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -61,7 +61,7 @@ fn cmb_compiled() -> &'static CompiledModule {
 /// Error-severity diagnostics.
 ///
 /// Compilation errors would panic inside `cmb_compiled()` →
-/// `parse_and_compile_with_stdlib`; this test also guards the non-empty file
+/// `bootstrap_parse_and_compile_with_stdlib`; this test also guards the non-empty file
 /// check explicitly so a missing/empty file produces a readable failure.
 #[test]
 fn counter_mass_balance_compiles_clean() {
@@ -188,7 +188,7 @@ fn dp_source() -> &'static str {
 /// Parse and compile `dock_pickup.ri` with stdlib, caching the result.
 fn dp_compiled() -> &'static CompiledModule {
     static C: OnceLock<CompiledModule> = OnceLock::new();
-    C.get_or_init(|| parse_and_compile_with_stdlib(dp_source()))
+    C.get_or_init(|| bootstrap_parse_and_compile_with_stdlib(dp_source()))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -486,7 +486,7 @@ fn fbs_source() -> &'static str {
 /// Parse and compile `four_bar_singular.ri` with stdlib, caching the result.
 fn fbs_compiled() -> &'static CompiledModule {
     static C: OnceLock<CompiledModule> = OnceLock::new();
-    C.get_or_init(|| parse_and_compile_with_stdlib(fbs_source()))
+    C.get_or_init(|| bootstrap_parse_and_compile_with_stdlib(fbs_source()))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

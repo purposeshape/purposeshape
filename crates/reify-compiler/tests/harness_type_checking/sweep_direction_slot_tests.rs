@@ -12,7 +12,7 @@
 use reify_compiler::{CompiledGeometryOp, SweepKind};
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
 use reify_ir::{CompiledExpr, CompiledExprKind, Value};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 /// The user-visible fix hint, hard-coded on purpose: this file is the DRIFT
 /// PIN, so reading `DIRECTION_MIGRATION_HINT` here would make it a tautology.
@@ -25,7 +25,7 @@ fn sweep_source(call: &str) -> String {
 }
 
 fn errors_of(call: &str) -> Vec<Diagnostic> {
-    let module = compile_source_with_stdlib(&sweep_source(call));
+    let module = bootstrap_compile_source_with_stdlib(&sweep_source(call));
     errors_only(&module).into_iter().cloned().collect()
 }
 
@@ -162,7 +162,7 @@ fn the_retired_scalar_arities_are_arity_errors_naming_the_direction_form() {
 
 /// The `CompiledGeometryOp::Sweep` the call lowers to: its kind and op args.
 fn lowered_sweep(call: &str) -> (SweepKind, Vec<(String, CompiledExpr)>) {
-    let module = compile_source_with_stdlib(&sweep_source(call));
+    let module = bootstrap_compile_source_with_stdlib(&sweep_source(call));
     let errors = errors_only(&module);
     assert!(errors.is_empty(), "{call}: {errors:?}");
     module

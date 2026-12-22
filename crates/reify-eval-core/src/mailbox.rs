@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::job::{Note, Product};
 use crate::outcome::{Erased, Outcome};
 use crate::previous::{Given, KeptState};
@@ -304,5 +305,52 @@ impl Future for Exchange<'_> {
                 Poll::Pending
             }
         }
+    }
+}
+
+/// An item read, as the notes of what changed name it.
+impl Fingerprinted for Asked {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        match self {
+            Asked::Ref(r) => r.encode(canon.tag("ref").encoder()),
+            Asked::Child(step) => step.encode(canon.tag("child").encoder()),
+        }
+        Ok(())
+    }
+}
+
+/// A body's mailbox, empty between the core's steps for a body the
+/// fingerprint describes: an ask is taken, and a reply is taken at the
+/// poll owed, before a turn ends; so are the notes of progress and the
+/// partial result, at the step that polled the body. A run that opened a
+/// view, or that holds state it kept, is never described. What the run
+/// was given from last time is its task's `last`, described there.
+impl Fingerprinted for Mailbox {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Mailbox {
+            slot,
+            views,
+            dropped_views,
+            given: _,
+            used_previous,
+            asked_last_time,
+            kept,
+            changed,
+            progress,
+            partial,
+        } = self;
+        let empty = matches!(*lock(slot), Slot::Empty);
+        let no_view = views.load(Ordering::SeqCst) == 0 && lock(dropped_views).is_empty();
+        let no_notes = lock(kept).is_none() && lock(progress).is_empty() && lock(partial).is_none();
+        canon.quiet(empty && no_view && no_notes)?;
+        canon
+            .flag(used_previous.load(Ordering::SeqCst))
+            .flag(asked_last_time.load(Ordering::SeqCst));
+        let changed = lock(changed);
+        canon.sequence(changed.iter(), |canon, (asked, changed)| {
+            canon.item(asked)?;
+            canon.flag(*changed);
+            Ok(())
+        })
     }
 }

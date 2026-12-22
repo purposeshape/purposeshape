@@ -5,10 +5,10 @@
 //! `GmshKernel::mesh_to_volume(&Mesh, &MeshingOptions, ElementOrderTag) ->
 //! Result<VolumeMesh, GeometryError>` is the typed entry point real callers
 //! (e.g. sibling task #2928's FEA orchestration) use to drive surface→volume
-//! tet meshing. The dispatcher's `Convert{from:Mesh}→VolumeMesh` route lives
-//! at the capability-descriptor layer; trait dispatch through
-//! `GeometryKernel::execute()` continues to error with a descriptive
-//! message that points callers at `mesh_to_volume`.
+//! tet meshing. Production reaches gmsh through the VolumeMeshing capability
+//! (`GeometryKernel::volume_meshing()`, called through `reify_ir::kernel_calls`);
+//! every shape-kernel method (`execute`, `query`, `export`, `tessellate`)
+//! refuses with a message naming that route.
 //!
 //! # Concurrency
 //!
@@ -24,6 +24,7 @@ use std::sync::Mutex;
 use reify_ir::{ElementOrderTag, ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, Mesh, QueryError, TessError, Value, VolumeMesh};
 
 use crate::auto_size::{AutoSizeConfig, auto_mesh_size_from_features};
+use crate::element_codes;
 use crate::ffi;
 use crate::init;
 use crate::meshable_region::{FEATURE_EDGE_CLASSIFY_ANGLES, build_meshable_region, read_back_tet_mesh};
@@ -37,17 +38,17 @@ use crate::meshable_region::{FEATURE_EDGE_CLASSIFY_ANGLES, build_meshable_region
 /// # Realized-volume-mesh store (realization-read task γ)
 ///
 /// `volume_mesh_store` is an interior-mutable handle→[`VolumeMesh`] map. The
-/// realization-read accessor [`GeometryKernel::volume_mesh`] is
+/// realization-read accessor [`VolumeMeshing::volume_mesh`](reify_ir::VolumeMeshing::volume_mesh) is
 /// handle-addressable, but gmsh is otherwise stateless (it produces meshes via
 /// the free [`Self::mesh_to_volume`] and every other trait method errors). The
 /// store gives `volume_mesh(handle)` something to read back. The `Mutex`
 /// preserves the trait's `&self` receiver (no `&mut self` churn at call sites)
 /// and mirrors gmsh's existing `GMSH_LOCK` interior-mutability pattern.
 ///
-/// **Population:** γ delivers retrieval ([`GeometryKernel::volume_mesh`]) plus
+/// **Population:** γ delivers retrieval ([`VolumeMeshing::volume_mesh`](reify_ir::VolumeMeshing::volume_mesh)) plus
 /// the [`Self::store_volume_mesh`] population entry point; the production
 /// realize-time VolumeMesh call edge in `reify-eval` (introduced by #4743)
-/// fills the map through the `GeometryKernel::store_volume_mesh` trait method.
+/// fills the map through the `VolumeMeshing::store_volume_mesh` trait method.
 ///
 /// `Send + Sync`: `Mutex<VolumeMeshStore>` is `Send + Sync` because
 /// `VolumeMesh` (plain `Vec`/enum fields) is `Send`. The gmsh *library* state
@@ -95,7 +96,7 @@ impl GmshKernel {
     /// # Global mesh-size options: inherits nothing, leaves nothing
     ///
     /// Gmsh's option table is process-global and `gmshClear()` does not reset
-    /// it. Via [`crate::mesh_size_scope::MeshSizeScope`], this function
+    /// it. Via [`crate::option_scope::OptionScope`], this function
     /// **enters at gmsh's documented defaults for every size option and leaves
     /// them there on every exit path**, early `?`-returns included.
     ///
@@ -118,7 +119,7 @@ impl GmshKernel {
     /// after a call made from a poisoned table (which also requires the tet
     /// count to match an unpoisoned run), by the unpoisoned read alongside
     /// this function's own suite, and by a both-orders pair sweep against the
-    /// other entry points in one process. [`crate::mesh_size_scope`] names
+    /// other entry points in one process. [`crate::option_scope`] names
     /// each of those guards; restating them here would be a second copy of
     /// that map which a test rename could silently falsify.
     ///
@@ -223,7 +224,7 @@ impl GmshKernel {
         // AFTER `_guard`, so it drops FIRST and its FFI writes land while
         // `GMSH_LOCK` is still held. The `PhantomData<&'g MutexGuard>` borrow
         // makes that structural rather than a comment a refactor can violate —
-        // see `mesh_size_scope`'s "Why it borrows the lock guard".
+        // see `option_scope`'s "Why it borrows the lock guard".
         //
         // Defaults are the target in BOTH directions, not the values found on
         // entry — which is what makes the discipline total: entering at
@@ -235,7 +236,7 @@ impl GmshKernel {
         // `MeshSizeExtendFromBoundary` trio this function never writes is no
         // longer carried through from a sibling either (task #6968).
         let _size_scope =
-            crate::mesh_size_scope::MeshSizeScope::entered(_guard.size_scope_witness())?;
+            crate::option_scope::OptionScope::entered(_guard.option_scope_witness())?;
 
         ffi::clear()?;
         // Silence gmsh's stdout chatter — keeps test output readable.
@@ -315,7 +316,12 @@ impl GmshKernel {
         let n_tris = surface.indices.len() / 3;
         let tri_tags: Vec<u64> = (1..=n_tris as u64).collect();
         let tri_node_tags: Vec<u64> = surface.indices.iter().map(|&i| i as u64 + 1).collect();
-        ffi::add_elements_2d(surf_tag, 2, &tri_tags, &tri_node_tags)?;
+        ffi::add_elements_2d(
+            surf_tag,
+            element_codes::TRIANGLE.code,
+            &tri_tags,
+            &tri_node_tags,
+        )?;
 
         // One seam for the model-building span inside `build_meshable_region`:
         // `log_capture` folds gmsh's own Info/Warning stream into whatever
@@ -358,7 +364,7 @@ impl GmshKernel {
     }
 
     /// Store a realized [`VolumeMesh`] and return a fresh handle that
-    /// [`GeometryKernel::volume_mesh`] can later read it back through.
+    /// [`VolumeMeshing::volume_mesh`](reify_ir::VolumeMeshing::volume_mesh) can later read it back through.
     ///
     /// This is the population half of the realization-read VolumeMesh
     /// projection arm (task γ). The receiver is `&self` (interior mutability
@@ -367,7 +373,7 @@ impl GmshKernel {
     ///
     /// **Production caller:** the realize-time VolumeMesh call edge in
     /// `reify-eval`'s `engine_build.rs` (introduced by #4743) reaches this
-    /// through the `GeometryKernel::store_volume_mesh` trait method below.
+    /// through the `VolumeMeshing::store_volume_mesh` trait method below.
     /// γ provides this entry point and the matching retrieval accessor.
     pub fn store_volume_mesh(&self, vm: VolumeMesh) -> GeometryHandleId {
         // Poison recovery mirrors `mesh_to_volume`'s GMSH_LOCK handling: a
@@ -393,8 +399,9 @@ impl Default for GmshKernel {
 // GeometryKernel trait — execute() / query() / etc. all error
 // ---------------------------------------------------------------------------
 
-const TRAIT_DISPATCH_MSG: &str = "Gmsh trait dispatch through GeometryKernel::execute is not \
-    yet routed for Mesh→VolumeMesh; call `GmshKernel::mesh_to_volume` directly.";
+/// The refusal every shape-kernel method returns: gmsh is not a shape kernel.
+const SERVES_ONLY_VOLUME_MESHING: &str = "Gmsh serves only the VolumeMeshing capability; \
+    reach it through `GeometryKernel::volume_meshing()`.";
 
 /// The [`crate::MeshingOptions`] every `GeometryKernel` volume producer below
 /// meshes with: one gmsh thread (`deterministic: true`), per Leo's ruling D-J
@@ -414,7 +421,9 @@ fn trait_producer_meshing_options() -> crate::MeshingOptions {
 
 impl GeometryKernel for GmshKernel {
     fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-        Err(GeometryError::OperationFailed(TRAIT_DISPATCH_MSG.into()))
+        Err(GeometryError::OperationFailed(
+            SERVES_ONLY_VOLUME_MESHING.into(),
+        ))
     }
 
     /// Drop every stored volume mesh, keeping `next_id` so an id is never
@@ -431,7 +440,7 @@ impl GeometryKernel for GmshKernel {
     }
 
     fn query(&self, _query: &GeometryQuery) -> Result<Value, QueryError> {
-        Err(QueryError::QueryFailed(TRAIT_DISPATCH_MSG.into()))
+        Err(QueryError::QueryFailed(SERVES_ONLY_VOLUME_MESHING.into()))
     }
 
     fn export(
@@ -440,43 +449,13 @@ impl GeometryKernel for GmshKernel {
         _format: ExportFormat,
         _writer: &mut dyn std::io::Write,
     ) -> Result<(), ExportError> {
-        Err(ExportError::FormatError(TRAIT_DISPATCH_MSG.into()))
+        Err(ExportError::FormatError(SERVES_ONLY_VOLUME_MESHING.into()))
     }
 
     fn tessellate(&self, _handle: GeometryHandleId, _tolerance: f64) -> Result<Mesh, TessError> {
-        Err(TessError::TessellationFailed(TRAIT_DISPATCH_MSG.into()))
-    }
-
-    fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
-        <Self as reify_ir::VolumeMeshing>::volume_mesh(self, handle)
-    }
-
-    fn mesh_surface_to_volume(
-        &self,
-        surface: &Mesh,
-        element_order: ElementOrderTag,
-    ) -> Result<VolumeMesh, GeometryError> {
-        <Self as reify_ir::VolumeMeshing>::mesh_surface_to_volume(self, surface, element_order)
-    }
-
-    fn store_volume_mesh(&self, vm: VolumeMesh) -> Result<GeometryHandleId, GeometryError> {
-        <Self as reify_ir::VolumeMeshing>::store_volume_mesh(self, vm)
-    }
-
-    fn mesh_surface_to_volume_attributed(
-        &self,
-        surface: &Mesh,
-        element_order: ElementOrderTag,
-        face_anchors: &[(GeometryHandleId, [f64; 3])],
-        match_tolerance: f64,
-    ) -> Result<VolumeMesh, GeometryError> {
-        <Self as reify_ir::VolumeMeshing>::mesh_surface_to_volume_attributed(
-            self,
-            surface,
-            element_order,
-            face_anchors,
-            match_tolerance,
-        )
+        Err(TessError::TessellationFailed(
+            SERVES_ONLY_VOLUME_MESHING.into(),
+        ))
     }
 
     fn volume_meshing(&self) -> Option<&dyn reify_ir::VolumeMeshing> {
@@ -505,8 +484,8 @@ impl reify_ir::VolumeMeshing for GmshKernel {
     /// Returns the stored clone for a handle previously minted by
     /// [`Self::store_volume_mesh`], or `Err(QueryError::InvalidHandle(handle))`
     /// for any handle this kernel never stored. Unlike gmsh's four core
-    /// `GeometryKernel` methods (which uniformly error via
-    /// `TRAIT_DISPATCH_MSG`), this is a real, store-backed accessor.
+    /// `GeometryKernel` methods (which uniformly refuse with
+    /// `SERVES_ONLY_VOLUME_MESHING`), this is a real, store-backed accessor.
     fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
         let store = self
             .volume_mesh_store
@@ -805,6 +784,58 @@ mod tests {
                 StateDisposition::Persist,
                 "field `{name}` must be classified Persist: gmsh has no WarmStartable impl \
                  / no warm-state swap to clear or rebuild against"
+            );
+        }
+    }
+
+    /// Every shape-kernel method gmsh refuses names the route production
+    /// actually takes to gmsh — the VolumeMeshing capability, reached via
+    /// `GeometryKernel::volume_meshing()` through `reify_ir::kernel_calls` —
+    /// and never the inherent `mesh_to_volume`, which bypasses it.
+    #[test]
+    fn every_refused_shape_method_points_at_the_volume_meshing_capability() {
+        let mut k = GmshKernel::new();
+        let messages = [
+            (
+                "execute",
+                match k.execute(&GeometryOp::Union {
+                    left: GeometryHandleId(1),
+                    right: GeometryHandleId(2),
+                }) {
+                    Err(GeometryError::OperationFailed(m)) => m,
+                    other => panic!("execute: expected OperationFailed, got {other:?}"),
+                },
+            ),
+            (
+                "query",
+                match k.query(&GeometryQuery::Volume(GeometryHandleId(1))) {
+                    Err(QueryError::QueryFailed(m)) => m,
+                    other => panic!("query: expected QueryFailed, got {other:?}"),
+                },
+            ),
+            (
+                "export",
+                match k.export(GeometryHandleId(1), ExportFormat::Step, &mut Vec::new()) {
+                    Err(ExportError::FormatError(m)) => m,
+                    other => panic!("export: expected FormatError, got {other:?}"),
+                },
+            ),
+            (
+                "tessellate",
+                match k.tessellate(GeometryHandleId(1), 0.1) {
+                    Err(TessError::TessellationFailed(m)) => m,
+                    other => panic!("tessellate: expected TessellationFailed, got {other:?}"),
+                },
+            ),
+        ];
+        for (method, message) in &messages {
+            assert!(
+                message.contains("volume_meshing()"),
+                "{method}: refusal must name the VolumeMeshing route, got {message:?}"
+            );
+            assert!(
+                !message.contains("mesh_to_volume"),
+                "{method}: refusal must not point at the inherent mesh_to_volume, got {message:?}"
             );
         }
     }

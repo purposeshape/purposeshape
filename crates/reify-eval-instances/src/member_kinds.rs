@@ -20,8 +20,9 @@
 //! The `solves` row is apart from the rows keyed by `MemberKind`, since
 //! `solves` is no member: it is the kind of every instance's `/solves`, the
 //! solve its unknowns read their decisions from. It is empty in `built()`,
-//! so `/solves` answers no-kind-supplied naming the solve (#10610); in
-//! tests, `with_test_solver` fills it with the test solver of decision D8.
+//! so `/solves` answers no-kind-supplied naming the solve, whose kind the
+//! crate reify-eval-solve supplies (its solve introduced by #11840) by
+//! `with_solves`.
 
 use reify_eval_core::{Hash128, KindId};
 use reify_eval_source::MemberKind;
@@ -86,12 +87,11 @@ impl MemberKinds {
         self
     }
 
-    /// This table with its `solves` row filled by the test solver of
-    /// decision D8.
-    // G-allow: the corpus runner loads its entries with the test solver (decision D8)
-    #[cfg(any(test, feature = "test-solver"))]
-    pub fn with_test_solver(mut self) -> Self {
-        self.solves = Some(kind_ids::TEST_SOLVE);
+    /// This table with its `solves` row filled by `kind`, the kind of
+    /// every instance's solve, in place of any it had.
+    // G-allow: reify-eval-solve names its kind at `solves` with it, and the corpus runner loads with that table
+    pub fn with_solves(mut self, kind: KindId) -> Self {
+        self.solves = Some(kind);
         self
     }
 
@@ -117,6 +117,15 @@ impl MemberKinds {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A table filled `with_solves` names that kind at every instance's
+    /// `solves`; the built table names none.
+    #[test]
+    fn with_solves_names_the_kind_of_every_solve() {
+        let kind = KindId("instances.probe.solve");
+        assert_eq!(MemberKinds::built().solves(), None);
+        assert_eq!(MemberKinds::built().with_solves(kind).solves(), Some(kind));
+    }
 
     /// An applied constraint definition is one verdict, which the
     /// constraint kind evaluates as it does a constraint written inline.

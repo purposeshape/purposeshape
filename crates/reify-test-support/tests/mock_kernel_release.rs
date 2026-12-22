@@ -99,12 +99,12 @@ fn released_handle_is_refused_as_an_operand_and_by_every_other_handle_taking_pat
         matches!(compound, Err(GeometryError::InvalidReference(id)) if id == released),
         "make_compound refuses a released input; got {compound:?}"
     );
-    let surfaced = kernel.realize_mesh_from_voxel(released, 0.0, false);
+    let surfaced = kernel_calls::realize_mesh_from_voxel(kernel.as_ref(), released, 0.0, false);
     assert!(
         matches!(surfaced, Err(GeometryError::InvalidReference(id)) if id == released),
         "realize_mesh_from_voxel refuses a released handle; got {surfaced:?}"
     );
-    let volume_mesh = kernel.volume_mesh(released);
+    let volume_mesh = kernel_calls::volume_mesh(kernel.as_ref(), released);
     assert!(
         matches!(volume_mesh, Err(QueryError::InvalidHandle(id)) if id == released),
         "volume_mesh refuses a released handle; got {volume_mesh:?}"

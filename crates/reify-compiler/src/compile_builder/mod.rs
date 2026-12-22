@@ -1,6 +1,7 @@
 // phase submodules populated in later steps
 
 pub(crate) mod aliases_phase;
+pub(crate) mod assignment_path_check;
 pub(crate) mod auto_type_param_phase;
 pub(crate) mod ctx;
 pub(crate) mod defs_phase;
@@ -11,6 +12,7 @@ pub(crate) mod fields_phase;
 pub(crate) mod functions_phase;
 pub(crate) mod hash;
 pub(crate) mod names_phase;
+pub(crate) mod pass_schedule;
 pub(crate) mod post_passes;
 pub(crate) mod pre_pass;
 pub(crate) mod priv_redundant_lint;

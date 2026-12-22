@@ -91,9 +91,11 @@ No implicit coercion from `Real` to `Int`. `Int` promotes to `Real` implicitly (
 "{{braces}}"            // Literal-brace escapes: {{ → {, }} → }
 ```
 
+**Backslash escapes:** the escapes are exactly `\n` (newline), `\t` (tab), `\\` (backslash), `\"` (double quote) and `\uXXXX`. `\uXXXX` takes exactly four hex digits, either case, naming a Unicode scalar value; a surrogate (`\uD800`–`\uDFFF`) is not one. Any other backslash sequence, `\{` and `\}` included, is a parse error located at the escape. Escapes decode identically whether or not the string has interpolation holes.
+
 **String interpolation:** a `{ expr }` hole evaluates the embedded Reify expression and splices its rendered text into the surrounding string. Holes may contain any Reify expression (`{2 * t}`, `{cos(theta)}`, `{a.b}`), not just simple identifiers.
 
-**Brace escapes:** `{{` and `}}` produce the literal characters `{` and `}` without opening an interpolation hole. These are distinct from the backslash escapes listed above; `\{` is **not** a valid escape.
+**Brace escapes:** `{{` and `}}` produce the literal characters `{` and `}` without opening an interpolation hole. These are distinct from the backslash escapes listed above; `\{` and `\}` are **not** valid escapes, so a literal brace is always written doubled.
 
 **Render rules (value → text):** hole contents are rendered via the `__interp_render` builtin (`interp_render` in `crates/reify-expr/src/lib.rs`), not raw `format_display` (which discards units and renders `Undef` as `"undefined"`):
 - Plain strings render bare with no surrounding quotes: `"hi"` → `hi`
@@ -696,6 +698,21 @@ fn clamp_field<D, Q: Dimension>(f: Field<D, Scalar<Q>>, lo: Scalar<Q>, hi: Scala
 
 Using a non-dimension-kinded type parameter in a dimension slot (`Scalar<T>` where `T` has no `Dimension` bound), or using a dimension-kinded parameter as an ordinary type (bare `Q` in a non-dimension position), is a kind misuse and emits `E_DIM_PARAM_KIND`. Dimension-param type arguments are resolved at compile time and erased before evaluation, following the same erasure rule as ordinary type parameters.
 
+**Arithmetic on dimension-kinded values:** Inside a generic function body, a `Scalar<Q>` value's dimension is the one its call site binds `Q` to, erased before evaluation, so an operator over it is typed by these rules:
+
+1. `Scalar<Q>` times or divided by `Int`/`Real`, and `Int`/`Real` times `Scalar<Q>`, is `Scalar<Q>`.
+2. `Scalar<Q> / Scalar<Q>` over the same parameter is `Real`.
+3. `Scalar<Q> ^ 1` is `Scalar<Q>`, and `Scalar<Q> ^ 0` is `Real`.
+4. Every other `*`, `/` or `^` between scalar operands that involves a dimension parameter is rejected with `E_DIM_PARAM_COMPOUND`, because its result needs a compound dimension (Q², Q·Length, Q⁻¹, Q·P) that `Scalar<Q>` cannot express: for example `x * x`, `x * 2mm`, `1 / x`, `x / y` for distinct parameters, and `x ^ 2`. Compound dimension expressions on parameters are out of scope (`docs/prds/v0_6/generic-user-functions.md` §11).
+5. A literal `0` beside a `Scalar<Q>` operand in a comparison or in `+`/`-` takes the argument's dimension at run time, so `x > 0` behaves as in the monomorphic twin. Mechanism: `docs/notes/dimensioned-zero-coercion.md`.
+
+```
+fn area_q<Q: Dimension>(x: Scalar<Q>) -> Scalar<Q> { x * x }        // E_DIM_PARAM_COMPOUND: needs Q²
+fn ratio<Q: Dimension>(a: Scalar<Q>, b: Scalar<Q>) -> Real { a / b }  // accepted: Real
+
+ratio(6mm, 2mm)   // evaluates to 3.0
+```
+
 **Inference-only call sites (v1):** There is no turbofish syntax (`f<Length>(x)`) for explicit type arguments at call sites. All type arguments are inferred solely from the value arguments (D9). Explicit call-site type arguments are a future addition.
 
 **`auto` deferral for function type parameters:** The `auto`-on-type-parameter form (`fn f<auto T: Trait>(…)`) described for *structure* type parameters earlier in §3.9 is **not** available for function type parameters in v0.6. Both `auto` type-params on functions and explicit call-site type arguments are deferred out of scope.
@@ -1233,7 +1250,8 @@ Every argument of a structure construction is checked at compile time against th
 
 - `T(field: v)` and `T(v1, v2)` in any expression position: a `let`, a `constraint`, a `forall` body, a free `fn` body, or a nested argument;
 - `sub x = T(...)`;
-- `sub x : T { field = v }`.
+- `sub x : T { field = v }`;
+- the connector block `connect a -> b : T { field = v }` (§6.1), alone or as a `forall` body. An `auto` entry there (`field = auto`) is checked by name through its own `connect` diagnostic, not by this table.
 
 Parameter defaults obey the same rule (`param label : String = 42` is an error). A non-conforming argument is an Error, so `reify check` exits non-zero. Evaluation does not re-check: compilation is the single enforcement point.
 
@@ -1288,7 +1306,7 @@ structure def Fixture {
 | `List<Geometry>` | a single selector such as `face(body, "y_max")` | **illegal at construction sites** today, though legal as a `fn` argument, where the callee receives the geometry it selects once it is realized and the selector itself where no realization ran (§3.3.3; see Known limitations) |
 | `List<Tr>` / `Set<Tr>` / `Option<Tr>`, `Tr` a trait | a structure conforming to `Tr`, directly or through refinement | legal |
 | `List<Tr>` / `Set<Tr>` / `Option<Tr>`, `Tr` a trait | a non-conforming structure | illegal |
-| bare trait `Tr` | anything | **not checked** in expression-position constructors (`let`, `fn` body, ...), a deliberate escape hatch; **checked** in both `sub` forms |
+| bare trait `Tr` | anything | **not checked** in expression-position constructors (`let`, `fn` body, ...), a deliberate escape hatch; **checked** in both `sub` forms and in a `connect` connector block |
 | structure `S` | another structure, or a primitive | illegal |
 | `String` / `Int` / `Bool` | any type not compatible with it | illegal |
 | `Direction` / `Axis` / `Plane` / `Frame` | any other type, a `Vector3` and another datum type included | illegal: only the same datum type is accepted; a `Vector3` at a `Direction` field is written `dir(x, y, z)` |
@@ -2149,6 +2167,7 @@ When a sub-entity is instantiated within a parent body, its braces are a special
 - An `auto` as a constructor argument inside a member written in the braces.
 - A purpose line: write it in the parent, with the sub as subject.
 - `param`, `port`, `sub`, `sketch`, `fn`, `meta`, and a `match` with declarations.
+- An assignment to a name that is not a parameter of the definition: one it does not declare, or a `let`, a sub or a port it declares (a `let` cannot be set from outside, §4.7). The same holds for an argument in the call form, `sub p = Plate(q: 1mm)`.
 
 A specialization configures an existing definition; it does not extend its schema. To add members, define a new structure that inherits via trait or composition.
 

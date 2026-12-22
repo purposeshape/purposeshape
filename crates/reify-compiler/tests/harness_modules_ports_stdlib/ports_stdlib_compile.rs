@@ -19,7 +19,7 @@ use reify_compiler::{
 };
 use reify_core::{DimensionVector, Severity, Type};
 use reify_ir::{CompiledExpr, CompiledExprKind, EnumDef, Value};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -275,7 +275,7 @@ structure def Sender {
     port out_p : out Port {}
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -656,7 +656,7 @@ structure def RotaryConformer : RotaryPort {
     param axis : Direction = dir(0, 0, 1)
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -700,7 +700,7 @@ structure def RotaryConformerMissingTorque : RotaryPort {
     param axis : Direction = dir(0, 0, 1)
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -739,7 +739,7 @@ structure def RotaryConformerLengthAxis : RotaryPort {
     param axis : Vector3<Length> = vec3(0mm, 0mm, 1mm)
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -1520,7 +1520,7 @@ structure def PwmProbe {
     param k : SignalKind = SignalKind.PWM
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -1727,7 +1727,7 @@ structure def PinHeader<P: PinPort> {
     port pin : P
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -1793,7 +1793,7 @@ structure def PinConformer {
     }
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -2217,7 +2217,7 @@ fn reify_check_accepts_thermal_contact_port() {
 import std.ports.thermal
 structure def ContactInterface<C: ThermalContactPort> { port contact : C }
 ";
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -2267,7 +2267,7 @@ structure def ContactPatch : ThermalContactPort {
     param contact_area : Area = 1m * 1m
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -2486,7 +2486,7 @@ structure def FluidProbe {
     param k : FluidType = FluidType.Liquid
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -2523,7 +2523,7 @@ structure def FluidConformerMissingFluidType : FluidPort {
     // fluid_type intentionally omitted — should trigger a required-member error
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -2658,7 +2658,7 @@ structure def PipeConformer {
     }
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -2834,7 +2834,7 @@ structure def HydroConformer {
     }
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -2883,7 +2883,7 @@ fn example_ports_domains_ri_compiles_clean() {
     let source = std::fs::read_to_string(&example_path)
         .expect("failed to read examples/stdlib/ports_domains.ri");
 
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
 
     let example_errors: Vec<_> = compiled
         .diagnostics
@@ -2983,7 +2983,7 @@ structure def S {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let located_warnings: Vec<_> = compiled
         .diagnostics
@@ -3030,7 +3030,7 @@ fn example_ports_mechanical_ri_compiles_clean() {
     let source = std::fs::read_to_string(&example_path)
         .expect("failed to read examples/stdlib/ports_mechanical.ri");
 
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
 
     let example_errors: Vec<_> = compiled
         .diagnostics
@@ -3157,7 +3157,7 @@ fn torque_alias_removed_builtin_named_dimension_shadows() {
     let source = r#"
 structure def S { param t : Torque = 5N*m/rad }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -3193,7 +3193,7 @@ structure def S { param t : Torque = 5N*m/rad }
     // `5N*m/rad` — and the two vectors differ ONLY in the Angle⁻¹ slot. Pin
     // that the compiler still rejects the mismatch, so the convenience of (c)
     // cannot quietly become a way to write energy into a torque parameter.
-    let bad = compile_source_with_stdlib("structure def S { param t : Torque = 5N*m }\n");
+    let bad = bootstrap_compile_source_with_stdlib("structure def S { param t : Torque = 5N*m }\n");
     let bad_errors: Vec<&String> = bad
         .diagnostics
         .iter()

@@ -48,575 +48,58 @@
 //!
 //! # Shift contract (C1–C6)
 //!
-//! Normative source: `docs/prds/v0_6/shift-invert-eigensolve.md` §6. This
-//! section is the written spec both implementations are built against; the
-//! executable form is `tests/eigensolve_shift_contract.rs`.
+//! Normative source: `docs/prds/v0_6/shift-invert-eigensolve.md` §6. Its executable form is
+//! `crates/reify-solver-elastic/tests/eigensolve_shift_contract.rs`, and the rules every path
+//! shares live in `contract`.
 //!
-//! [`EigenSolverOptions::sigma`] is the shift **in eigenvalue (λ) space** for
-//! both callers. Unit conversion — a modal caller's frequency, say — is the
-//! CALLER's job, not the eigensolver's (PRD §7 seam table). Handing this
-//! function a shift in any other space is a caller bug it cannot detect.
+//! # Layout
 //!
-//! - **C1 — σ=0 is the identity.** `sigma == 0.0` produces the same
-//!   eigenvalues, the same order and the same code path as before this PRD.
-//!   STRUCTURAL, not a tolerance: `λ − 0.0 == λ` bit-exactly in IEEE-754 for
-//!   every finite λ (and `|−0.0 − 0.0| == 0.0`), so the selection sort at σ=0
-//!   IS the pre-PRD `|λ|` sort, the selected prefix is the same slice, and a
-//!   STABLE re-sort of an already-`|λ|`-ascending prefix is a no-op. No
-//!   `if sigma == 0.0` branch exists or is needed on the dense path.
-//! - **C2 — Selection.** The returned set is the `n_modes` converged
-//!   eigenvalues with the smallest `|λ − σ|`.
-//! - **C3 — Order.** `eigenvalues` is ascending by `|λ|` — absolute, not
-//!   signed, exactly as before this PRD: λ=−2 still sorts before λ=+3. The
-//!   `eigenvectors` columns are permuted to match.
-//! - **C4 — Back-shift.** Eigenvalues are returned in the original λ space
-//!   (`λ = σ + 1/μ` on the Lanczos path), never in shifted or μ space.
-//! - **C5 — Provenance.** [`EigenSolverResult::shift_skipped_modes`] reports
-//!   whether any eigenvalue of the pencil lies between zero and σ and is absent
-//!   from the returned set; [`EigenSolverResult::shift`] carries the σ used.
-//!   `false` is reported only when ESTABLISHED (a full-spectrum count, or a
-//!   Cholesky success), never assumed. Exact on the dense path, a conservative
-//!   boolean on Lanczos. The PRD's "between zero and σ" wording is implemented
-//!   verbatim and has a known gap on indefinite pencils — see the known-gap
-//!   section on [`EigenSolverResult::shift_skipped_modes`], which must be
-//!   settled before ε (#7262) ships a refusal keyed on the flag.
-//! - **C6 — Singularity.** A singular or numerically-degenerate `K − σB` is a
-//!   typed failure carrying σ — never a panic, never a silently perturbed
-//!   solve, never a garbage spectrum.
+//! Private children, each importing only from the ones listed above it; this module re-exports
+//! their public items.
 //!
-//! **C2 and C3 are two different rules and no implementation may conflate
-//! them.** Selection decides WHICH eigenvalues come back; order decides in WHAT
-//! ORDER they are presented. A comparator that fuses them returns the right set
-//! in proximity order, so a 300 Hz band inspection reads as 301, 298, 310, 295
-//! instead of 295, 298, 301, 310 — the right answer in a form an engineer
-//! cannot read (PRD §5.2). They are separate functions here for that reason.
+//! - `contract` — the options, result and failure values, the option/shape guards, and the
+//!   C2 selection, C3 order and C5 provenance rules.
+//! - `operators` — the `StiffnessOp` / `MetricOp` seam and its zero-cost sparse adapters.
+//! - `dense` — the dense QZ path, `solve_eigen_dense`.
+//! - `lanczos` — the faer thick-restart driver and post-solve Ritz-pair verification both
+//!   Lanczos cores share.
+//! - `euclidean` — the `B = cI` core, `lanczos_shift_invert`.
+//! - `symmetrized` — the Cholesky-symmetrized core for every other symmetric `B`.
 //!
-//! ## Per-clause implementation status
-//!
-//! | Clause | Dense path ([`solve_eigen_dense`]) | Lanczos path |
-//! |---|---|---|
-//! | C1 | implemented | for `B = cI`: implemented, and STRUCTURAL — σ=0 factors `K` itself; waived for `B ≠ cI` (PRD §6 amendment) |
-//! | C2 | implemented | implemented (same helper), for every symmetric `B` — the operator is chosen per `B` |
-//! | C3 | implemented (shared helper) | implemented (same helper) |
-//! | C4 | n/a — no shift is ever applied to invert | implemented (`λ = σ + 1/μ`) |
-//! | C5 | implemented, EXACT | implemented, conservative BOOLEAN (Sylvester) |
-//! | C6 | vacuous — no `K − σB` is ever formed | implemented, two-part (PRD §5.3) |
-//!
-//! Both paths now honor σ, so [`solve_eigen_shift_invert`] applies the requested
-//! shift at every problem size. [`EigenSolverResult::shift`] still reports the σ
-//! a solve actually USED rather than the one it was asked for — that is a
-//! standing property of the field, not scaffolding for a gap that has closed.
-//!
-//! The dense path honors σ as a SORT-KEY CHANGE AND NOTHING ELSE: `gevd_real`
-//! computes the entire spectrum, so no factorization is formed, `K − σB` never
-//! exists, and no new failure mode is introduced. That is why it landed first
-//! and the Lanczos implementation is held to it: the acceptance criterion is
-//! `tests/eigensolve_shift_contract.rs`, whose σ≠0 arms instantiate the same
-//! harness functions both paths are measured by.
-//!
-//! The two paths differ in exactly two places, both forced and both documented
-//! where they live: C5 is EXACT on dense and a conservative boolean on Lanczos
-//! (see [`shift_provenance_from_factorization`]), and C6 is vacuous on dense
-//! because no `K − σB` is formed there at all.
-//!
-//! # Convergence quality versus σ — MEASURED, not predicted
-//!
-//! faer's `partial_self_adjoint_eigen` orthogonalizes in the EUCLIDEAN inner
-//! product, while `(K − σB)⁻¹B` is self-adjoint in the `(K − σB)` form — which
-//! stops being an inner product at all once that matrix is indefinite, i.e.
-//! exactly when σ rises above some mode.  For `B = cI` the operator is
-//! Euclidean-self-adjoint anyway; whether σ costs accuracy there is an
-//! empirical question, so it was measured rather than argued.
-//!
-//! Measured 2026-09-16 on fixture C (`K` = tridiag(−1,2,−1) 80×80, `B` = I,
-//! closed form `λ_k = 2(1 − cos(kπ/81))`), n_modes=2, tol=1e-10, debug:
-//!
-//! | σ | n_converged | converged | max \|λ − λ_k\| | max residual |
-//! |---|---|---|---|---|
-//! | λ₁/2 = 7.52e-4 | 2 | true | 5.29e-17 | 2.39e-13 |
-//! | mid(λ₉, λ₁₀) = 0.1346 | 2 | true | 2.08e-16 | 4.26e-15 |
-//! | mid(λ₃₉, λ₄₀) = 1.9225 | 2 | true | 2.22e-16 | 2.88e-16 |
-//! | mid(λ₅₉, λ₆₀) = 3.3438 | 2 | true | 4.44e-16 | 2.31e-16 |
-//! | mid(λ₇₄, λ₇₅) = 3.9364 | 2 | true | 0.00 | 1.54e-16 |
-//!
-//! (residual = `‖Kφ − λBφ‖ / ‖Kφ‖`.)  **No degradation as σ grows**, including
-//! at the σ where `K − σB` has 74 negative eigenvalues.  So no
-//! `converged: false` response is called for, and certainly no Krylov rewrite —
-//! a B-orthogonal or `(K − σB)`-orthogonal Lanczos is out of scope per PRD §8.
-//!
-//! **Operator selection.** The table covers `B = cI` only, and only there may
-//! faer be handed `(K − σB)⁻¹B` directly: for any other symmetric `B` that
-//! operator is not Euclidean-symmetric and the Lanczos returns pairs that are
-//! not eigenpairs.  So the sparse entry points run the Euclidean operator iff
-//! `B = cI`, and otherwise the Cholesky-symmetrized operator of
-//! [`LanczosMetric`] (PRD §6, 2026-09-29 amendment) — a change of the operator
-//! faer is handed, not a Krylov rewrite.
-//!
-//! # Design decisions
-//!
-//! See `plan.json` design_decisions entries for rationale on: pure-function
-//! surface, generic (K, M) sign convention, panic-on-SPD-violation, deterministic
-//! start vector, and `faer::Mat<f64>` eigenvector storage.
+//! This module keeps the sparse dispatch above them: σ=0 routing, the dense fallback, the
+//! `K − σB` assembly, the Cholesky-then-LU factorization, the C6 guard and the C5 evidence.
 //!
 //! # Debug performance
 //!
-//! The shift-invert / Lanczos path's debug speed is a **faer build-profile
-//! characteristic**, not an algorithmic defect.  Release is fast and correct;
-//! debug is catastrophically slow without an explicit profile override because
-//! faer's SIMD numeric kernels run unoptimized and with internal
-//! `debug_assertions` enabled.
-//!
-//! Measured timings for the n=80 synthetic pair test
-//! (`shift_invert_and_dense_agree_on_80dof_synthetic_pair`):
-//!
-//! | profile | before fix | after fix (task 4055) |
-//! |---------|------------|----------------------|
-//! | release | ~0.644 s   | ~0.650 s (unchanged) |
-//! | debug   | 300–540 s  | ~0.646 s             |
-//!
-//! Boundary sweep (`shift_invert_no_panic_at_min_dim_boundaries`,
-//! 127 solves n=2..=128): debug ~0.107 s after fix (was 300–540 s).
-//!
-//! **Fast debug requires** the root workspace `Cargo.toml` to contain:
-//!
-//! ```toml
-//! [profile.dev.package."*"]
-//! opt-level = 3
-//! debug-assertions = false
-//! overflow-checks = false
-//!
-//! [profile.dev.package.reify-solver-elastic]
-//! opt-level = 2   # faer generic kernels monomorphised here; assertions kept on
-//! overflow-checks = false   # faer's QZ relies on usize wrapping (task 7602)
-//! ```
-//!
-//! If a debug-mode performance regression appears (hundreds of seconds),
-//! check those overrides first — they are the most likely culprit.
-//!
-//! **Full regression (task 4055 s6):** 478 tests pass in both debug and
-//! release with no collateral drift (CG solver, assembly, buckling, shell
-//! benchmarks all unaffected by the dep opt-level override).
+//! See the root `Cargo.toml` block "Debug-profile optimisation for heavy numeric dependencies
+//! (task 4055)"; a debug-mode slowdown most likely means one of its tables was removed.
 
-use faer::{Col, Conj, Mat, Par};
-use faer::dyn_stack::{MemBuffer, MemStack, StackReq};
-use faer::linalg::gevd::{ComputeEigenvectors, gevd_real, gevd_scratch};
-use faer::linalg::solvers::SolveCore;
-use faer::mat::{MatMut, MatRef};
-use faer::matrix_free::LinOp;
-use faer::matrix_free::eigen::{
-    PartialEigenParams, partial_self_adjoint_eigen, partial_self_adjoint_eigen_scratch,
-};
 use faer::sparse::linalg::LltError as SparseLltError;
 use faer::sparse::linalg::LuError as SparseLuError;
-use faer::sparse::{SparseColMat, SparseRowMat, SparseRowMatRef};
+use faer::sparse::{SparseColMat, SparseRowMat};
 use faer::sparse::linalg::solvers::Lu;
-use faer::reborrow::ReborrowMut;
 
 use crate::split_cholesky::SplitCholesky;
 
+mod contract;
+pub use contract::{
+    EigenSolverOptions, EigenSolverResult, ShiftInvertFailure, conservative_shift_provenance,
+};
+use contract::{check_options_and_shapes, shift_provenance_from_factorization};
+
+mod dense;
+pub use dense::solve_eigen_dense;
+
+mod euclidean;
+pub use euclidean::lanczos_shift_invert;
+
+mod lanczos;
+
+mod operators;
+pub use operators::{MetricOp, SparseFactorRef, SparseMetricOp, SparseStiffnessOp, StiffnessOp};
+
 mod symmetrized;
 pub use symmetrized::{LanczosMetric, lanczos_shift_invert_in_metric};
-
-/// Options controlling the eigensolver kernel.
-///
-/// # Defaults
-///
-/// `n_modes = 10`, `tol = 1e-8`, `max_iters = 1000`, `sigma = 0.0`.
-/// Per PRD §4 BucklingOptions defaults.
-#[derive(Debug, Clone)]
-pub struct EigenSolverOptions {
-    /// Number of eigenmode pairs to compute (must be ≥ 1).
-    pub n_modes: usize,
-    /// Convergence tolerance for iterative paths (must be finite and > 0).
-    pub tol: f64,
-    /// Maximum number of Lanczos **thick-restart cycles** (not inner Krylov
-    /// iterations) for the shift-invert path; must be ≥ 1.
-    ///
-    /// One restart cycle expands and compresses the Krylov subspace up to
-    /// `max_dim`, so the inner iteration count is roughly
-    /// `max_iters · max_dim` — set this knob accordingly.  Mirrors faer's
-    /// `PartialEigenParams.max_restarts`; do not extrapolate the value from
-    /// `CgResult::iterations` (which counts inner iterations).
-    pub max_iters: usize,
-    /// Spectral shift σ, in eigenvalue (λ) space.
-    ///
-    /// Selects the `n_modes` eigenvalues nearest σ rather than nearest zero.
-    /// Unit conversion is the caller's job — see the module-level
-    /// "Shift contract (C1–C6)" section, which is the normative spec for how
-    /// every path must treat this value.
-    pub sigma: f64,
-}
-
-impl Default for EigenSolverOptions {
-    fn default() -> Self {
-        Self {
-            n_modes: 10,
-            tol: 1e-8,
-            max_iters: 1000,
-            sigma: 0.0,
-        }
-    }
-}
-
-/// Result of an eigensolver kernel call.
-pub struct EigenSolverResult {
-    /// Eigenvalues sorted ascending by |λ|, length = number of converged modes.
-    pub eigenvalues: Vec<f64>,
-    /// Column-major eigenvector matrix of shape `n × eigenvalues.len()`.
-    pub eigenvectors: Mat<f64>,
-    /// Number of eigenvalues converged by the underlying solver.
-    ///
-    /// For the **dense path** this is always `0` — the direct path has no
-    /// iterative budget to report (the full spectrum is computed in one pass).
-    /// For the **shift-invert path** this equals `info.n_converged_eigen` from
-    /// faer's `partial_self_adjoint_eigen` — the count of Krylov eigenpairs
-    /// that satisfied the tolerance criterion.  Normally equals
-    /// `eigenvalues.len()`; may exceed it only in the rare case that some
-    /// converged Krylov eigenvalues were near-zero and filtered out.
-    pub n_converged: usize,
-    /// `true` iff all requested `n_modes` eigenvalues were returned
-    /// (`eigenvalues.len() == n_modes`) AND every returned pair passed the
-    /// post-solve residual check
-    /// ([`residual_check_failures`](Self::residual_check_failures) `== 0`).
-    pub converged: bool,
-    /// How many RETURNED Lanczos pairs failed the post-solve residual check.
-    ///
-    /// faer's lock test reads a Krylov ESTIMATE and never re-applies the
-    /// operator, so a pair is re-checked here on the operator `S` the Lanczos
-    /// actually ran: it is verified iff
-    /// `‖S·y − μ·y‖ ≤ max(10·tol·μ_max, 1e-6·|μ|)·‖y‖`, where `μ_max` is the
-    /// largest returned `|μ|`, a lower bound on `‖S‖₂`.
-    ///
-    /// Both arms are RELATIVE, so the check means the same thing in any units.
-    /// That matters because `μ = 1/(λ − σ)` carries the pencil's units: an
-    /// SI-unit modal pencil has `|μ| ~ 1e-8`, and an absolute bound near `tol`
-    /// would pass every pair there however wrong.  By Bauer–Fike, a verified μ
-    /// is within `10·tol·‖S‖₂` of an eigenvalue of `S`, or within 1e-6 of one
-    /// relative to itself.  For the Cholesky-symmetrized operator the residual
-    /// equals `|μ|·‖G⁻¹(Kφ − λBφ)‖`: the generalized residual, in the `W⁻¹`
-    /// norm the Lanczos ran in.
-    ///
-    /// Failed pairs are still returned (C2 selection is unchanged); they make
-    /// [`converged`](Self::converged) `false`.  Always `0` on the dense path,
-    /// which computes the spectrum directly.
-    pub residual_check_failures: usize,
-    /// Whether any eigenvalue of the pencil lies STRICTLY between zero and
-    /// [`shift`](Self::shift) AND is absent from the returned set — i.e.
-    /// whether this result is a *window* around σ rather than the bottom of the
-    /// spectrum (contract clause C5).
-    ///
-    /// Per C5, `false` is only ever reported when it has been ESTABLISHED,
-    /// never assumed.  Like [`n_converged`](Self::n_converged) the basis differs
-    /// per path: [`solve_eigen_dense`] computes the whole spectrum via QZ and so
-    /// answers EXACTLY — it compares source indices between the full spectrum
-    /// and the selected set — while the **shift-invert path** reads its answer
-    /// off which factorization succeeded, by Sylvester's law of inertia, giving
-    /// a conservative boolean (an exact count would need an inertia-revealing
-    /// LDL^T that faer's sparse LU does not expose).  The two predicates are
-    /// therefore not the same predicate — absence-based versus position-based —
-    /// and the shift-invert path OVER-reports in one configuration, which is the
-    /// direction C5 permits; see [`shift_provenance_from_factorization`] for the
-    /// full statement.  At σ=0 every path reports `false`, and that `false` is
-    /// established rather than assumed: the open interval strictly between 0
-    /// and 0 is empty, so no eigenvalue can lie in it.
-    ///
-    /// # Known gap: an interval rule under an absolute-value order
-    ///
-    /// The predicate is the PRD §6 wording *verbatim* — "between zero and σ" —
-    /// but C3 orders by `|λ|`, so "the first mode" means smallest `|λ|`, and the
-    /// two do not coincide when the pencil is indefinite.  With spectrum
-    /// {−0.1, 0.5, 1.0}, σ=0.6 and `n_modes=1`, C2 selects {0.5}; nothing lies
-    /// in the open interval (0, 0.6) that is absent, so this field is `false` —
-    /// yet the true first mode by `|λ|` is −0.1 and it did NOT come back.
-    /// Consumers that key a refusal on this flag (ε #7262's `critical_load` /
-    /// `safety_factor_buckling` / `first_frequency`) therefore inherit the
-    /// precondition that the pencil has no eigenvalue on the far side of zero
-    /// from σ.  Indefinite pencils are not hypothetical here: `buckling_kernel`
-    /// assembles a `neg_sigma` geometric stiffness for the reversed-load case.
-    ///
-    /// No caller passes σ≠0 today, so the gap is unreachable.  Closing it means
-    /// amending PRD §6 C5 to the predicate that serves the stated purpose —
-    /// "some eigenvalue with `|λ|` strictly less than `min |λ|` over the
-    /// selected set is absent from it", which subsumes the interval rule for
-    /// both signs of σ and is still exact on the dense path — rather than
-    /// diverging from the PRD here.  That amendment must be settled before ε
-    /// (#7262) ships a refusal keyed on this field.
-    pub shift_skipped_modes: bool,
-    /// The shift σ actually used for this solve (contract clause C5).
-    ///
-    /// Carried on the result so a diagnostic can name the offending σ without
-    /// the caller re-deriving it from its own options.  In eigenvalue (λ) space,
-    /// like [`EigenSolverOptions::sigma`] — unit conversion is the caller's job.
-    ///
-    /// "Actually used" is load-bearing: this is NOT an echo of
-    /// [`EigenSolverOptions::sigma`], and a path that did not honor the
-    /// requested σ would report the one it did solve at.  Both paths honor σ
-    /// today, so the two now agree on every successful solve — but the field
-    /// keeps its meaning rather than becoming a copy, because a caller must
-    /// never have to infer from the problem dimension which σ was applied.
-    pub shift: f64,
-}
-
-// ---------------------------------------------------------------------------
-// Contract guard (shared by the sparse-wrapper entry points)
-// ---------------------------------------------------------------------------
-
-/// Validate preconditions shared by both sparse-wrapper solver entry points.
-///
-/// Panics with named-offending-value messages matching the `solve_cg` style
-/// (Task-2544 contract-explicitness convention).
-fn check_eigen_options_and_shapes(
-    k: &SparseRowMat<usize, f64>,
-    b: &SparseRowMat<usize, f64>,
-    opts: &EigenSolverOptions,
-) {
-    assert!(
-        opts.n_modes > 0,
-        "EigenSolverOptions.n_modes = {} is invalid; must be >= 1",
-        opts.n_modes,
-    );
-    assert!(
-        opts.tol.is_finite() && opts.tol > 0.0,
-        "EigenSolverOptions.tol = {} must be a finite positive value",
-        opts.tol,
-    );
-    // σ is a live selection key (C2), so a non-finite one is a caller bug that
-    // must be loud.  Left unguarded it degrades silently instead: every
-    // `(λ − σ).abs()` is NaN, `total_cmp` orders all NaNs equal so the stable
-    // sort is a no-op, and the caller receives gevd's arbitrary internal order
-    // as if it were the nearest-σ set — well-formed and wrong, which is the
-    // silent-substitution class this contract exists to close.  ±∞ collapses
-    // the same way (every distance is ∞).
-    assert!(
-        opts.sigma.is_finite(),
-        "EigenSolverOptions.sigma = {} must be finite",
-        opts.sigma,
-    );
-    assert!(
-        opts.max_iters >= 1,
-        "EigenSolverOptions.max_iters = 0 is invalid; must be >= 1",
-    );
-    assert_eq!(
-        k.nrows(),
-        k.ncols(),
-        "K must be square: k.nrows() = {} but k.ncols() = {}",
-        k.nrows(),
-        k.ncols(),
-    );
-    assert!(
-        b.nrows() == k.nrows() && b.ncols() == k.ncols(),
-        "B must match K dimensions: b = {}×{} but K = {}×{}",
-        b.nrows(),
-        b.ncols(),
-        k.nrows(),
-        k.ncols(),
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Operator-pair traits
-// ---------------------------------------------------------------------------
-
-/// Apply K⁻¹ in place on a vector (or multi-vector).
-///
-/// Implementations wrap a pre-computed factorization of the matrix the caller
-/// intends to invert.  On the UNSHIFTED path that matrix is K itself and is
-/// SPD; once a shift is applied it is `K − σB`, which is symmetric but may be
-/// INDEFINITE — a σ placed above some eigenvalue of the pencil is exactly the
-/// case where it is.  So self-adjointness is the standing assumption here;
-/// positive-definiteness is not, and an implementation must not rely on it.
-/// (That is why [`SparseStiffnessOp`] carries a [`SparseFactorRef`] rather than
-/// a Cholesky factor: an indefinite `K − σB` factors through LU instead.)
-///
-/// # Design
-///
-/// Separate from [`MetricOp`] because the two operators have fundamentally
-/// different kernels: K⁻¹ requires a factorization + back-solve (in-place);
-/// M is a forward matvec (possibly sparse CSR, lumped diagonal, or
-/// matrix-free).  See `plan.json` design_decisions for full rationale.
-///
-/// The `Sync` supertrait is required because [`lanczos_shift_invert`] wraps
-/// the operator pair in a [`faer::matrix_free::LinOp`] implementor, which
-/// itself requires `Sync + Debug` (faer-0.24).
-pub trait StiffnessOp: Sync {
-    /// Problem dimension n.
-    fn n(&self) -> usize;
-    /// Solve K · out = out in place (overwrites `out` with K⁻¹ · out).
-    fn solve_in_place(&self, out: MatMut<'_, f64>);
-}
-
-/// Apply the mass / metric matrix M as a forward matvec.
-///
-/// Implementations may use sparse CSR matvec, a diagonal lumped mass, or a
-/// matrix-free assembly routine.
-///
-/// The `Sync` supertrait is required because [`lanczos_shift_invert`] wraps
-/// the operator pair in a [`faer::matrix_free::LinOp`] implementor, which
-/// itself requires `Sync + Debug` (faer-0.24).
-pub trait MetricOp: Sync {
-    /// Problem dimension n.
-    fn n(&self) -> usize;
-    /// Compute out ← M · rhs.
-    fn apply(
-        &self,
-        out: MatMut<'_, f64>,
-        rhs: MatRef<'_, f64>,
-        par: Par,
-        stack: &mut MemStack,
-    );
-    /// Scratch requirement for `apply`; passed through to
-    /// `partial_self_adjoint_eigen_scratch`.
-    fn apply_scratch(&self, rhs_ncols: usize, par: Par) -> StackReq;
-}
-
-// ---------------------------------------------------------------------------
-// Sparse adapters (zero-cost borrowed-reference wrappers)
-// ---------------------------------------------------------------------------
-
-/// A borrowed sparse factorization, of whichever kind the matrix admitted.
-///
-/// Cholesky is the preferred arm and the only one the unshifted path ever
-/// reaches: it is cheaper, and its SUCCESS is itself evidence (by Sylvester's
-/// law of inertia) that the factored matrix is positive definite.  LU is the
-/// fallback for a `K − σB` that is symmetric but indefinite, where Cholesky
-/// necessarily fails with a non-positive pivot.
-///
-/// Both arms are borrowed references, so this enum is one discriminant plus one
-/// fat pointer — no heap allocation and no matrix copy, the same zero-cost
-/// shape [`SparseStiffnessOp`] has always had.
-pub enum SparseFactorRef<'a> {
-    /// `LLᵀ` of a positive-definite matrix, from the crate's one Cholesky
-    /// driver.
-    Cholesky(&'a SplitCholesky),
-    /// `PAQ = LU` of a matrix that is not positive definite.
-    Lu(&'a Lu<usize, f64>),
-}
-
-/// Zero-cost adapter: wraps a sparse factorization as a [`StiffnessOp`].
-///
-/// Field layout: one [`SparseFactorRef`] (discriminant + fat pointer) + one
-/// `usize`.  No heap allocation or matrix copy.
-pub struct SparseStiffnessOp<'a> {
-    pub factor: SparseFactorRef<'a>,
-    pub n: usize,
-}
-
-impl StiffnessOp for SparseStiffnessOp<'_> {
-    #[inline]
-    fn n(&self) -> usize {
-        self.n
-    }
-
-    #[inline]
-    fn solve_in_place(&self, out: MatMut<'_, f64>) {
-        // The Cholesky arm runs the driver's composed solve at `Par::Seq`: the
-        // same faer `LltRef` solve faer's own `Llt` runs, pinned bit for bit by
-        // tests/split_cholesky.rs, so the σ=0 goldens are untouched.  The LU
-        // arm is faer's `Lu` solve.
-        match self.factor {
-            SparseFactorRef::Cholesky(split) => split.solve_in_place(out),
-            SparseFactorRef::Lu(lu) => {
-                SolveCore::<f64>::solve_in_place_with_conj(lu, Conj::No, out);
-            }
-        }
-    }
-}
-
-/// Zero-cost adapter: wraps a sparse CSR matrix as a [`MetricOp`].
-///
-/// Field layout: one `SparseRowMatRef` fat pointer — no copy, no allocation.
-pub struct SparseMetricOp<'a> {
-    pub m: SparseRowMatRef<'a, usize, f64>,
-}
-
-impl MetricOp for SparseMetricOp<'_> {
-    #[inline]
-    fn n(&self) -> usize {
-        self.m.nrows()
-    }
-
-    #[inline]
-    fn apply(
-        &self,
-        out: MatMut<'_, f64>,
-        rhs: MatRef<'_, f64>,
-        par: Par,
-        stack: &mut MemStack,
-    ) {
-        LinOp::<f64>::apply(&self.m, out, rhs, par, stack);
-    }
-
-    #[inline]
-    fn apply_scratch(&self, _rhs_ncols: usize, _par: Par) -> StackReq {
-        // SparseRowMatRef::apply is scratch-free.
-        StackReq::EMPTY
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Shift-contract rules: SELECTION (C2) and ORDER (C3)
-//
-// These are two different rules and no implementation may conflate them
-// (PRD §5.2).  They are separate, separately named functions precisely so the
-// two are not expressible as one tangled comparator: `select_nearest_to_shift`
-// decides WHICH eigenvalues come back, `order_by_abs_lambda` decides in WHAT
-// ORDER they are presented.  Conflating them turns a 300 Hz band inspection
-// into the mode table 301, 298, 310, 295 instead of 295, 298, 301, 310.
-//
-// Both sorts are STABLE and keyed via `total_cmp`, so equidistant eigenvalues
-// resolve deterministically from gevd's own index order — the crate's
-// determinism suite depends on it.
-// ---------------------------------------------------------------------------
-
-/// **C2 — Selection.** Reorder `pairs` so its first `n_take` entries are the
-/// eigenvalues nearest σ, and return that `n_take`.
-///
-/// The tail beyond `n_take` is left in place (still sorted by |λ − σ|) rather
-/// than dropped: it is the *unselected* set, which the C5 provenance
-/// computation needs.
-fn select_nearest_to_shift(pairs: &mut [(f64, usize)], sigma: f64, n_modes: usize) -> usize {
-    pairs.sort_by(|a, b| (a.0 - sigma).abs().total_cmp(&(b.0 - sigma).abs()));
-    pairs.len().min(n_modes)
-}
-
-/// **C3 — Order.** Sort a selected set ascending by |λ|.
-///
-/// Absolute, not signed, which is the pre-PRD convention preserved unchanged:
-/// with negative eigenvalues present λ=−2 still sorts before λ=+3.  Shared by
-/// both implementations (SPOT) so the Lanczos path's presentation order cannot
-/// drift from the dense path's.
-fn order_by_abs_lambda(pairs: &mut [(f64, usize)]) {
-    pairs.sort_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
-}
-
-/// **C5 — Provenance.** Whether some eigenvalue of the pencil lies STRICTLY
-/// between zero and σ and is absent from the selected set.
-///
-/// Discrimination is on the `usize` source index, never on float equality of λ:
-/// a pencil with a repeated eigenvalue would otherwise report one of the two
-/// copies as "skipped" while its twin was returned.
-///
-/// Both signs of σ are covered, so a negative shift on the reversed-load
-/// buckling side is handled by the same rule rather than a second one.  That is
-/// a statement about the sign of **σ**, not about the sign of λ: an eigenvalue
-/// on the far side of zero from σ is outside the interval by construction and
-/// is never reported here, even when it is the smallest by `|λ|` and absent from
-/// the selected set.  See the known-gap section on
-/// [`EigenSolverResult::shift_skipped_modes`] — this function implements the PRD
-/// §6 wording verbatim, and closing the gap is a PRD amendment, not a local fix.
-///
-/// At σ=0 the open interval is empty, so this is unconditionally `false` with no
-/// branch — C1 preserved, and that `false` is ESTABLISHED rather than assumed.
-fn any_eigenvalue_skipped_between_zero_and_shift(
-    all_pairs: &[(f64, usize)],
-    selected: &[(f64, usize)],
-    sigma: f64,
-) -> bool {
-    all_pairs.iter().any(|&(lam, src_col)| {
-        let between = (0.0 < lam && lam < sigma) || (sigma < lam && lam < 0.0);
-        between && !selected.iter().any(|&(_, sel_col)| sel_col == src_col)
-    })
-}
 
 // ---------------------------------------------------------------------------
 // The shifted pencil K − σB
@@ -685,641 +168,6 @@ fn assembly_resource_failure(what: &str, e: faer::sparse::FaerError) -> String {
     )
 }
 
-/// A DOMAIN failure of the shift-invert path — a fact about the (K, B, σ) the
-/// caller handed in, never about the machine it ran on.
-///
-/// Both arms are things an author can act on by changing the model or the
-/// shift, which is precisely why they are typed values rather than panics.  A
-/// resource failure (`FaerError::OutOfMemory` / `IndexOverflow`) is NOT in this
-/// enum and never will be: it is not a fact about the model, so it keeps the
-/// panicking contract and cannot arrive disguised as one of these.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum ShiftInvertFailure {
-    /// `K` is not symmetric positive definite — its Cholesky hit a non-positive
-    /// pivot.  The model is under-constrained (a DOF no element and no
-    /// Dirichlet BC restrains), or the assembled `K` is otherwise singular.
-    ///
-    /// Reported at σ=0, and at σ≠0 when `B ≠ cI` and `K − σB` is indefinite:
-    /// that arm runs in the `K` inner product (PRD §6 amendment), which needs
-    /// `K` SPD.  NOT detected on the `B = cI` σ≠0 path or the dense fallback:
-    /// see [`try_solve_eigen_shift_invert`] for why that detection limit is
-    /// deliberate and what a caller using this as an under-constrained-model
-    /// detector must do about it.
-    KNotSpd,
-    /// `K − σB` is singular, or numerically indistinguishable from singular, at
-    /// this shift: σ sits on (or within the pencil's own resolution floor of)
-    /// an eigenvalue, so shift-invert has no operator to apply.  The remedy is
-    /// to MOVE σ — which is why σ is carried here rather than left for the
-    /// caller to re-derive from its own options (contract clause C6).
-    ///
-    /// # Distinct fault, distinct remedy — the canonical statement
-    ///
-    /// This and [`Self::KNotSpd`] must never be merged, and every consumer that
-    /// carries the distinction upward cites THIS paragraph rather than restating
-    /// it.  `KNotSpd` says "the model is under-constrained, add supports";  this
-    /// one says "`K − σB` is singular AT THE REQUESTED SHIFT, move σ" — on a
-    /// model whose supports may be perfectly fine.  Collapsing the two sends an
-    /// author to check boundary conditions for a problem that is entirely about
-    /// where σ was put, which is a confidently wrong diagnosis rather than a
-    /// merely unhelpful one.
-    ///
-    /// # Honesty limit
-    ///
-    /// [`shift_is_numerically_singular`] also answers `true` for an EMPTY or
-    /// non-finite spectrum, so this arm can be reached when a σ≠0 solve simply
-    /// converged nothing.  The conflation is real, pinned by
-    /// `empty_spectrum_at_a_healthy_shift_is_reported_as_a_singular_shift`, and
-    /// deliberately not split here — the split is tracked as #7617.
-    ShiftAtEigenvalue { sigma: f64 },
-}
-
-/// **C5 — Provenance, conservative form.** The answer a path that did not
-/// compute a spectrum it can count must give.
-///
-/// C5 permits `false` only when ESTABLISHED, never assumed, so any path without
-/// the evidence to establish it reports `true` at σ≠0.  At σ=0 `false` IS
-/// established with no evidence needed: the open interval strictly between 0 and
-/// 0 is empty, so no eigenvalue can lie in it.
-///
-/// Exposed (and `pub`) rather than inlined because two crates need the identical
-/// rule for the identical reason — they have NO SPECTRUM AT ALL to reason about.
-/// Its two callers are [`lanczos_shift_invert`], which is handed an opaque
-/// pre-built factorization and cannot inspect it, and `reify-eval`'s degenerate
-/// `singular_k_over_ceiling` early return, which computes nothing. Writing the
-/// rule twice across a crate boundary is how the two drift.
-///
-/// It is NOT the answer the sparse shift-invert path gives. That path DOES have
-/// evidence — which of Cholesky / LU factored `K − σB` — and
-/// [`try_solve_eigen_shift_invert`] uses it to establish `false` where this
-/// helper could only assume `true`. The refinement is not expressible as a
-/// function of σ alone, which is why it lives at the dispatch rather than
-/// replacing this helper.
-#[inline]
-pub fn conservative_shift_provenance(sigma: f64) -> bool {
-    sigma != 0.0
-}
-
-/// **C5 — Provenance, from the Sylvester evidence the §5.1 dispatch produced.**
-///
-/// Cholesky of a symmetric matrix succeeds iff that matrix is positive definite.
-/// `K − σB` is positive definite iff the pencil has no eigenvalue between zero
-/// and σ — so which factorization won IS the answer, computed for free by a
-/// dispatch that had to run anyway.
-///
-/// For buckling's indefinite `B = −K_g` this correctly means no mode has been
-/// passed in EITHER direction, because definiteness is a two-sided statement;
-/// no second rule for negative σ is needed.
-///
-/// # Precision limit, fixed by the PRD and not negotiable here
-///
-/// This is a BOOLEAN and can never be a count. An exact count of the modes
-/// below σ needs the INERTIA of `K − σB`, which requires an inertia-revealing
-/// `LDL^T`; faer's sparse LU does not expose one. The dense path counts exactly.
-/// So a consumer formatting a diagnostic must use ONE message template with an
-/// OPTIONAL count, never two templates that drift apart.
-///
-/// # This predicate is POSITION-based; the dense one is ABSENCE-based
-///
-/// [`any_eigenvalue_skipped_between_zero_and_shift`] asks whether an eigenvalue
-/// in the interval is ABSENT from the returned set. This one can only ask
-/// whether an eigenvalue is IN the interval at all — it has no spectrum to check
-/// absence against.
-///
-/// Cholesky SUCCESS implies nothing is in the interval, hence nothing in it is
-/// absent, so `false` here is always sound and always established. Cholesky
-/// FAILURE implies only that something is in the interval; it may still have
-/// been RETURNED, and in that configuration the dense path answers `false` while
-/// this one answers `true`. **Lanczos over-reports, and over-reporting is the
-/// direction C5 permits** — `false` only when established. It is not a defect
-/// and must not be "fixed" by weakening either side.
-///
-/// `cholesky_succeeded` is about the matrix the dispatch actually factored —
-/// `K − σB`, which at σ=0 is `K` itself.
-#[inline]
-fn shift_provenance_from_factorization(sigma: f64, cholesky_succeeded: bool) -> bool {
-    // σ=0: established `false` with no evidence needed — the open interval
-    // strictly between 0 and 0 is empty.
-    sigma != 0.0 && !cholesky_succeeded
-}
-
-// ---------------------------------------------------------------------------
-// Dense path
-// ---------------------------------------------------------------------------
-
-/// Solve the generalized symmetric eigenproblem `K φ = λ B φ` via dense QZ.
-///
-/// Densifies K and B, calls `faer::linalg::gevd::gevd_real`, recovers
-/// `λ_i = S_re[i] / beta[i]` (skipping near-zero or infinite beta), then applies
-/// the shift contract's two rules in order: selects the `n_modes` eigenvalues
-/// nearest `opts.sigma` (C2) and presents them ascending by `|λ|` (C3).
-///
-/// Because `gevd_real` yields the ENTIRE spectrum, this path's
-/// `shift_skipped_modes` answer is EXACT — it compares source indices between
-/// the full spectrum and the selected set — whereas the shift-invert path can
-/// only report a conservative boolean from its Cholesky/LU discriminator
-/// (PRD §5.4 precision limit).
-///
-/// Sets `n_converged = 0` (direct path; no iterative budget consumed).
-/// Sets `converged = (n_take == opts.n_modes)` — `false` only when B is
-/// nearly singular and too many eigenvalues are filtered out.
-///
-/// # Panics
-///
-/// - See [`check_eigen_options_and_shapes`] for option/shape contract guards.
-/// - Panics with `"eigensolve: gevd_real failed on dense (K, B) pair"` if
-///   faer's `gevd_real` returns an error.  In practice this fires only for
-///   genuinely ill-conditioned (K, B) pairs (e.g. both nearly singular, or
-///   B = 0 to machine precision); the routine handles benign degenerate β
-///   internally by filtering eigenvalues, so the panic indicates a
-///   pre-decomposition QZ breakdown rather than a near-singular eigenvalue.
-/// - That claim holds only under release ARITHMETIC semantics.  faer's QZ is
-///   monomorphised in this crate and relies on `usize` wrapping in its
-///   aggressive-early-deflation step, so a build of this crate with
-///   overflow-checks ON panics "attempt to subtract with overflow" on healthy
-///   pencils (e.g. an indefinite B).  The root `Cargo.toml` disables
-///   overflow-checks for this package in dev for that reason;
-///   `dense_solve_completes_on_the_indefinite_136dof_pencil` is the tripwire.
-pub fn solve_eigen_dense(
-    k: &SparseRowMat<usize, f64>,
-    b: &SparseRowMat<usize, f64>,
-    opts: EigenSolverOptions,
-) -> EigenSolverResult {
-    check_eigen_options_and_shapes(k, b, &opts);
-    let n = k.nrows();
-
-    // Densify K and B by iterating over stored entries.
-    let mut k_dense = Mat::<f64>::zeros(n, n);
-    let mut b_dense = Mat::<f64>::zeros(n, n);
-    {
-        let k_ref = k.as_ref();
-        let b_ref = b.as_ref();
-        // Hoist symbolic() calls outside the row loop — each call is a
-        // lightweight pointer borrow, but recomputing it per row is noisy.
-        let k_sym = k_ref.symbolic();
-        let b_sym = b_ref.symbolic();
-        for i in 0..n {
-            let k_cols = k_sym.col_idx_of_row_raw(i);
-            let k_vals = k_ref.val_of_row(i);
-            for (col_idx, &val) in k_cols.iter().zip(k_vals.iter()) {
-                let j = *col_idx;
-                k_dense[(i, j)] = val;
-            }
-            let b_cols = b_sym.col_idx_of_row_raw(i);
-            let b_vals = b_ref.val_of_row(i);
-            for (col_idx, &val) in b_cols.iter().zip(b_vals.iter()) {
-                let j = *col_idx;
-                b_dense[(i, j)] = val;
-            }
-        }
-    }
-
-    // Allocate result containers.
-    let mut s_re = Col::<f64>::zeros(n);
-    let mut s_im = Col::<f64>::zeros(n);
-    let mut beta_col = Col::<f64>::zeros(n);
-    let mut u_right = Mat::<f64>::zeros(n, n);
-
-    // Allocate scratch and call gevd_real.
-    let scratch_req = gevd_scratch::<f64>(
-        n,
-        ComputeEigenvectors::No,
-        ComputeEigenvectors::Yes,
-        Par::Seq,
-        Default::default(),
-    );
-    let mut buf = MemBuffer::new(scratch_req);
-    let stack = MemStack::new(&mut buf);
-
-    gevd_real(
-        k_dense.as_mut(),
-        b_dense.as_mut(),
-        s_re.as_diagonal_mut(),
-        s_im.as_diagonal_mut(),
-        beta_col.as_diagonal_mut(),
-        None,
-        Some(u_right.as_mut()),
-        Par::Seq,
-        stack,
-        Default::default(),
-    )
-    .expect("eigensolve: gevd_real failed on dense (K, B) pair");
-
-    // Recover eigenvalues: λ_i = S_re[i] / beta[i]; skip degenerate beta.
-    let mut pairs: Vec<(f64, usize)> = (0..n)
-        .filter_map(|i| {
-            let b_i = beta_col[i];
-            if b_i.abs() < f64::MIN_POSITIVE {
-                return None;
-            }
-            let lambda = s_re[i] / b_i;
-            if lambda.is_finite() { Some((lambda, i)) } else { None }
-        })
-        .collect();
-
-    // C2 then C3, in that order and never fused (see the helper block above).
-    //
-    // C1 (σ=0 is the identity) needs NO `if sigma == 0.0` branch: `λ − 0.0 == λ`
-    // bit-exactly in IEEE-754 for every finite λ, so at σ=0 the selection sort
-    // IS the pre-PRD `|λ|` sort, the prefix is the same slice, and a STABLE
-    // re-sort of an already-|λ|-ascending prefix is a no-op.  Same faer calls in
-    // the same order, so the buckling and modal goldens pass bit-for-bit.
-    let n_take = select_nearest_to_shift(&mut pairs, opts.sigma, opts.n_modes);
-    // C5 is EXACT here, so compute it from the whole vector and its selected
-    // prefix while both are still in hand — nothing is re-derived later.
-    let shift_skipped_modes =
-        any_eigenvalue_skipped_between_zero_and_shift(&pairs, &pairs[..n_take], opts.sigma);
-    order_by_abs_lambda(&mut pairs[..n_take]);
-    let eigenvalues: Vec<f64> = pairs[..n_take].iter().map(|&(lam, _)| lam).collect();
-
-    let mut eigenvectors = Mat::<f64>::zeros(n, n_take);
-    for (out_col, &(_, src_col)) in pairs[..n_take].iter().enumerate() {
-        // Column-major faer storage: copy whole column slice in one memcpy.
-        eigenvectors
-            .col_as_slice_mut(out_col)
-            .copy_from_slice(u_right.col_as_slice(src_col));
-    }
-
-    EigenSolverResult {
-        eigenvalues,
-        eigenvectors,
-        n_converged: 0,
-        converged: n_take == opts.n_modes,
-        residual_check_failures: 0,
-        shift: opts.sigma,
-        shift_skipped_modes,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Generic shift-invert Lanczos core
-// ---------------------------------------------------------------------------
-
-/// Internal composite operator: K⁻¹ · M · v.
-///
-/// Used inside the Lanczos loop to invert the spectrum of `K φ = λ M φ`.
-/// The Krylov method finds the largest |μ| of `K⁻¹ M φ = μ φ` (μ = 1/λ),
-/// which correspond to the smallest |λ|.
-struct CompositeShiftInvertOp<'a, K: StiffnessOp, M: MetricOp> {
-    k_op: &'a K,
-    m_op: &'a M,
-    n: usize,
-}
-
-impl<K: StiffnessOp, M: MetricOp> core::fmt::Debug for CompositeShiftInvertOp<'_, K, M> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "CompositeShiftInvertOp(n={})", self.n)
-    }
-}
-
-impl<K: StiffnessOp, M: MetricOp> LinOp<f64> for CompositeShiftInvertOp<'_, K, M> {
-    #[inline]
-    fn nrows(&self) -> usize {
-        self.n
-    }
-
-    #[inline]
-    fn ncols(&self) -> usize {
-        self.n
-    }
-
-    #[inline]
-    fn apply_scratch(&self, rhs_ncols: usize, par: Par) -> StackReq {
-        // K⁻¹ back-solve allocates its own internal scratch;
-        // M matvec scratch is provided by the MetricOp impl.
-        self.m_op.apply_scratch(rhs_ncols, par)
-    }
-
-    fn apply(
-        &self,
-        mut out: MatMut<'_, f64>,
-        rhs: MatRef<'_, f64>,
-        par: Par,
-        stack: &mut MemStack,
-    ) {
-        // Step 1: out ← M · rhs
-        self.m_op.apply(out.rb_mut(), rhs, par, stack);
-        // Step 2: out ← K⁻¹ · out  (in-place back-solve)
-        self.k_op.solve_in_place(out.rb_mut());
-    }
-
-    fn conj_apply(
-        &self,
-        out: MatMut<'_, f64>,
-        rhs: MatRef<'_, f64>,
-        par: Par,
-        stack: &mut MemStack,
-    ) {
-        // Real symmetric: conj_apply ≡ apply.
-        self.apply(out, rhs, par, stack);
-    }
-}
-
-/// Shift-invert Lanczos eigensolver over arbitrary self-adjoint operator pairs.
-///
-/// Solves `K φ = λ M φ` using shift-invert Lanczos.  Finds the λ nearest σ by
-/// maximizing |μ| = 1/|λ − σ| in the Krylov subspace of `(K − σM)⁻¹ · M`.
-///
-/// # Valid ONLY for `M = cI`
-///
-/// faer's Lanczos assumes the operator it is handed is Euclidean-symmetric, and
-/// `(K − σM)⁻¹M` is that only when `M` is a scalar multiple of the identity.
-/// For any other symmetric `M` it returns Ritz pairs that are not eigenpairs
-/// and labels them converged.  Such a pencil must use
-/// [`lanczos_shift_invert_in_metric`].
-///
-/// # `opts.sigma` is a DESCRIPTION of `k_op`, not an instruction to it
-///
-/// This function never forms `K − σB`; it is handed an already-built
-/// factorization and applies it.  `opts.sigma` tells it which σ that
-/// factorization embeds, so that it can back-shift (C4, `λ = σ + 1/μ`) and
-/// select (C2, nearest `|λ − σ|`) correctly.
-///
-/// **The core cannot verify the claim.** A `k_op` factoring `K − 0.3·B` passed
-/// with `opts.sigma = 0.7` produces a plausible, wrong spectrum, and nothing
-/// here can detect it — the operator is opaque by design, which is what lets
-/// matrix-free callers use this path at all.  Keeping the two consistent is the
-/// caller's obligation.
-///
-/// C6 (a singular or numerically-degenerate `K − σB` is a typed failure
-/// carrying σ) therefore belongs to whoever BUILT the factorization, not here:
-/// only that code has the matrices needed to size a resolution floor and decide
-/// the question.  [`try_solve_eigen_shift_invert`] is where it lives for the
-/// sparse path.
-///
-/// This is the generic core — it operates over any [`StiffnessOp`] /
-/// [`MetricOp`] pair without knowledge of the underlying representation
-/// (sparse CSR, matrix-free, lumped diagonal, etc.).  **No dense fallback**:
-/// the caller is responsible for small-problem dispatch.  For the common
-/// sparse case with automatic dense fallback use [`solve_eigen_shift_invert`].
-///
-/// # Parameters
-///
-/// - `k_op`: a pre-factored inverse of whatever matrix the caller means to
-///   invert (e.g. sparse Cholesky or LU via [`SparseStiffnessOp`])
-/// - `m_op`: mass / metric matvec (e.g. CSR via [`SparseMetricOp`])
-/// - `opts`: solver options (n_modes, tol, max_iters)
-///
-/// # Panics
-///
-/// Named-offending-value messages (Task-2544 convention), verified by
-/// `lanczos_shift_invert_panics_on_*` tests:
-///
-/// - `opts.n_modes == 0` → `"EigenSolverOptions.n_modes = 0 is invalid; must be >= 1"`
-/// - `opts.tol` not finite or ≤ 0 → `"EigenSolverOptions.tol = … must be a finite positive value"`
-/// - `opts.max_iters == 0` → `"EigenSolverOptions.max_iters = 0 is invalid; must be >= 1"`
-/// - `k_op.n() != m_op.n()` → `"lanczos_shift_invert: dimension mismatch — k_op.n() = … but m_op.n() = …"`
-pub fn lanczos_shift_invert<K: StiffnessOp, M: MetricOp>(
-    k_op: &K,
-    m_op: &M,
-    opts: EigenSolverOptions,
-) -> EigenSolverResult {
-    check_lanczos_options(&opts);
-    assert_eq!(
-        k_op.n(),
-        m_op.n(),
-        "lanczos_shift_invert: dimension mismatch — k_op.n() = {} but m_op.n() = {}",
-        k_op.n(),
-        m_op.n(),
-    );
-
-    let n = k_op.n();
-    let op = CompositeShiftInvertOp { k_op, m_op, n };
-    let ritz = run_partial_self_adjoint_eigen(&op, n, &opts);
-    // Euclidean operator: the Ritz vectors ARE the pencil's eigenvectors.
-    finish_lanczos_result(&op, ritz, &opts, |_| {})
-}
-
-/// The `κ` in `‖S·y − μ·y‖ ≤ max(κ·tol·μ_max, δ·|μ|)·‖y‖`: a pair meeting the
-/// caller's tolerance RELATIVE TO THE OPERATOR is never rejected (PRD
-/// `docs/prds/v0_6/shift-invert-eigensolve.md` §11 Q1).
-const RITZ_RESIDUAL_TOL_SLACK: f64 = 10.0;
-
-/// The `δ` in the same bound: a pair accurate to 1e-6 relative is never
-/// rejected, even below the operator's rounding floor (PRD §11 Q1).
-const RITZ_RELATIVE_RESIDUAL_FLOOR: f64 = 1e-6;
-
-/// Whether a Ritz pair `(μ, y)` with recomputed residual `‖S·y − μ·y‖` is a
-/// verified eigenpair of `S`.  A non-finite residual never is.
-///
-/// `operator_scale` is `μ_max`, the largest returned `|μ|`.  BOTH arms are
-/// relative — one to the operator, one to the pair — so the verdict does not
-/// depend on the pencil's units.  An absolute `κ·tol` would pass every pair once
-/// `|μ|` drops below `tol`, and an SI-unit modal pencil has `|μ| ~ 1e-8`.
-fn ritz_pair_is_verified(
-    residual_norm: f64,
-    mu: f64,
-    y_norm: f64,
-    tol: f64,
-    operator_scale: f64,
-) -> bool {
-    residual_norm
-        <= y_norm
-            * f64::max(
-                RITZ_RESIDUAL_TOL_SLACK * tol * operator_scale,
-                RITZ_RELATIVE_RESIDUAL_FLOOR * mu.abs(),
-            )
-}
-
-/// How many of the pairs `(mu[j], ritz_vectors[:, j])` fail
-/// [`ritz_pair_is_verified`] on `op`, with one batched apply.
-///
-/// The operator scale is the largest `|mu[j]|`.  `S` is symmetric, so `‖S‖₂` is
-/// its largest `|eigenvalue|` and no Ritz value exceeds it: this is a LOWER
-/// bound on `‖S‖₂`, which can only make the check stricter.
-fn count_unverified_ritz_pairs(
-    op: &dyn LinOp<f64>,
-    ritz_vectors: MatRef<'_, f64>,
-    mu: &[f64],
-    tol: f64,
-) -> usize {
-    let n_pairs = ritz_vectors.ncols();
-    if n_pairs == 0 {
-        return 0;
-    }
-    let operator_scale = mu.iter().fold(0.0_f64, |scale, m| scale.max(m.abs()));
-    let mut applied = Mat::<f64>::zeros(ritz_vectors.nrows(), n_pairs);
-    let mut buf = MemBuffer::new(op.apply_scratch(n_pairs, Par::Seq));
-    op.apply(applied.as_mut(), ritz_vectors, Par::Seq, MemStack::new(&mut buf));
-    (0..n_pairs)
-        .filter(|&j| {
-            let y = ritz_vectors.col(j);
-            let residual = (applied.col(j) - y * faer::Scale(mu[j])).norm_l2();
-            !ritz_pair_is_verified(residual, mu[j], y.norm_l2(), tol, operator_scale)
-        })
-        .count()
-}
-
-/// Option guards shared by both Lanczos cores.
-fn check_lanczos_options(opts: &EigenSolverOptions) {
-    assert!(
-        opts.n_modes >= 1,
-        "EigenSolverOptions.n_modes = {} is invalid; must be >= 1",
-        opts.n_modes,
-    );
-    assert!(
-        opts.tol.is_finite() && opts.tol > 0.0,
-        "EigenSolverOptions.tol = {} must be a finite positive value",
-        opts.tol,
-    );
-    assert!(
-        opts.max_iters >= 1,
-        "EigenSolverOptions.max_iters = 0 is invalid; must be >= 1",
-    );
-    assert!(
-        opts.sigma.is_finite(),
-        "EigenSolverOptions.sigma = {} must be finite",
-        opts.sigma,
-    );
-}
-
-/// The Ritz pairs faer's thick-restart Lanczos converged on an operator, before
-/// any back-shift, selection or eigenvector recovery.
-struct RitzPairs {
-    vectors: Mat<f64>,
-    mu: Vec<f64>,
-    n_converged: usize,
-}
-
-/// Run `partial_self_adjoint_eigen` on `op` with the deterministic start vector
-/// and Krylov window shared by both Lanczos cores.
-fn run_partial_self_adjoint_eigen(
-    op: &dyn LinOp<f64>,
-    n: usize,
-    opts: &EigenSolverOptions,
-) -> RitzPairs {
-    // Deterministic unit start vector: v₀ = (1/√n) · 1ₙ
-    // (PRD §14 tactical default; fixes Lanczos seed for bit-stable test output).
-    let v0 = Col::<f64>::from_fn(n, |_| 1.0 / (n as f64).sqrt());
-
-    // Lanczos subspace dimensions.
-    // faer's partial_self_adjoint_eigen_imp requires max_dim < n strictly.
-    // See solve_eigen_shift_invert comment for the full FAER_MIN_DIM rationale;
-    // callers that need the dense-fallback safety net should use the wrapper.
-    let min_dim = opts.n_modes;
-    let max_dim = (2 * opts.n_modes).max(32).min(n);
-
-    let params = PartialEigenParams {
-        min_dim,
-        max_dim,
-        max_restarts: opts.max_iters,
-        ..PartialEigenParams::default()
-    };
-
-    // Allocate eigenvector and eigenvalue storage (n_modes slots).
-    let mut eigvecs = Mat::<f64>::zeros(n, opts.n_modes);
-    let mut eigvals_mu = vec![0.0_f64; opts.n_modes];
-
-    let scratch_req = partial_self_adjoint_eigen_scratch::<f64>(op, opts.n_modes, Par::Seq, params);
-    let mut buf = MemBuffer::new(scratch_req);
-    let stack = MemStack::new(&mut buf);
-
-    let info = partial_self_adjoint_eigen(
-        eigvecs.as_mut(),
-        &mut eigvals_mu,
-        op,
-        v0.as_ref(),
-        opts.tol,
-        Par::Seq,
-        stack,
-        params,
-    );
-
-    RitzPairs {
-        vectors: eigvecs,
-        mu: eigvals_mu,
-        n_converged: info.n_converged_eigen,
-    }
-}
-
-/// Turn converged Ritz pairs into an [`EigenSolverResult`]: back-shift (C4),
-/// select (C2), order (C3), verify each selected pair on `op` — the operator
-/// the Lanczos ran on — and then `recover_eigenvectors` maps the selected Ritz
-/// vectors to the pencil's eigenvectors in place (identity for the Euclidean
-/// operator).
-fn finish_lanczos_result(
-    op: &dyn LinOp<f64>,
-    ritz: RitzPairs,
-    opts: &EigenSolverOptions,
-    recover_eigenvectors: impl FnOnce(MatMut<'_, f64>),
-) -> EigenSolverResult {
-    // The σ this solve ACTUALLY uses, which is what `EigenSolverResult::shift`
-    // is documented to report.  It is `opts.sigma` because the operator embeds
-    // a factorization of `K − σB` for THAT σ — see `lanczos_shift_invert`'s
-    // rustdoc on why the core cannot verify that and why C6 belongs to whoever
-    // built it.
-    let shift_used = opts.sigma;
-    let n_conv = ritz.n_converged;
-
-    // C4 — back-shift μ → λ = σ + 1/μ for the converged modes only.  (At σ=0
-    // this is the pre-PRD `λ = 1/μ`, bit-exactly: `0.0 + x == x` for every
-    // finite x.)
-    //
-    // The two filters are UNCHANGED and both are about spurious pencil modes,
-    // not about a singular shift: μ≈0 means λ→∞, an eigenvector of B's null
-    // space rather than of the pencil.  A σ sitting ON an eigenvalue is the
-    // opposite limit — |μ|→∞ — and is caught by the §5.3 guard in
-    // `try_solve_eigen_shift_invert`, which has the matrices needed to size it.
-    let mut pairs: Vec<(f64, usize)> = (0..n_conv)
-        .filter_map(|i| {
-            let mu = ritz.mu[i];
-            if mu.abs() < f64::MIN_POSITIVE {
-                return None;
-            }
-            let lambda = shift_used + 1.0 / mu;
-            if lambda.is_finite() { Some((lambda, i)) } else { None }
-        })
-        .collect();
-
-    // C2 then C3, in that order, via the shared helpers (SPOT).  SELECTION
-    // must run BEFORE presentation: truncating an |λ|-ordered list to n_modes
-    // would select by |λ| instead of |λ − σ| and silently violate C2 whenever
-    // faer converges more pairs than were asked for.
-    //
-    // At σ=0 this is structurally a no-op: |λ − 0.0| == |λ| bit-exactly, so
-    // `select_nearest_to_shift` produces the same order the old
-    // `order_by_abs_lambda` did, and a STABLE re-sort of an already-ascending
-    // prefix cannot move anything.  C1 is preserved.
-    let n_take = select_nearest_to_shift(&mut pairs, shift_used, opts.n_modes);
-    order_by_abs_lambda(&mut pairs[..n_take]);
-    let eigenvalues: Vec<f64> = pairs[..n_take].iter().map(|&(lam, _)| lam).collect();
-
-    let mut eigenvectors = Mat::<f64>::zeros(ritz.vectors.nrows(), n_take);
-    for (out_col, &(_, src_col)) in pairs[..n_take].iter().enumerate() {
-        // Column-major faer storage: copy whole column slice in one memcpy.
-        eigenvectors
-            .col_as_slice_mut(out_col)
-            .copy_from_slice(ritz.vectors.col_as_slice(src_col));
-    }
-    let selected_mu: Vec<f64> = pairs[..n_take].iter().map(|&(_, src)| ritz.mu[src]).collect();
-    let residual_check_failures =
-        count_unverified_ritz_pairs(op, eigenvectors.as_ref(), &selected_mu, opts.tol);
-    recover_eigenvectors(eigenvectors.as_mut());
-
-    // Track what the caller actually receives: converged iff we hand back all
-    // n_modes eigenvalues AND every one of them is a verified eigenpair.
-    let converged = n_take == opts.n_modes && residual_check_failures == 0;
-
-    EigenSolverResult {
-        eigenvalues,
-        eigenvectors,
-        n_converged: n_conv,
-        converged,
-        residual_check_failures,
-        shift: shift_used,
-        // Shared with `reify-eval`'s degenerate early return (SPOT): a path that
-        // cannot count what it skipped may not assume `false`.  Both cores are
-        // handed OPAQUE factorizations, so they have no evidence to establish
-        // `false` at σ≠0 and C5 forbids them assuming one.
-        //
-        // `try_solve_eigen_shift_invert` BUILT the factorization and therefore
-        // does have the evidence; it overrides this with
-        // `shift_provenance_from_factorization` via `with_provenance`.  A caller
-        // driving a core directly keeps the conservative answer, which is the
-        // correct one for what it knows.
-        shift_skipped_modes: conservative_shift_provenance(shift_used),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Sparse shift-invert wrapper (with dense fallback)
 // ---------------------------------------------------------------------------
@@ -1357,11 +205,12 @@ fn finish_lanczos_result(
 /// - **`K − σB` is singular at this σ** — σ sits on, or within the pencil's own
 ///   resolution floor of, an eigenvalue. Names the offending σ and says to move
 ///   it. This message deliberately shares NO wording with the one above.
-/// - **A `Generic` resource failure** from the `K − σB` assembly or from either
-///   factorization (`OutOfMemory` / `IndexOverflow`). Raised inside
+/// - **A `Generic` resource failure** (`OutOfMemory` / `IndexOverflow`) from
+///   assembling a shifted pencil or from any factorization — of `K`, `K − σB`,
+///   or `K − tB` at C5's reflected bound. Raised inside
 ///   [`try_solve_eigen_shift_invert`] and names the resource failure, so it is
 ///   never mistaken for either domain fault.
-/// - See also [`check_eigen_options_and_shapes`] for the option/shape guards.
+/// - See also [`check_options_and_shapes`] for the option/shape guards.
 ///
 /// A caller that can legitimately be handed either DOMAIN failure — a singular
 /// `K` from an under-constrained modal model, or a σ it cannot place safely in
@@ -1399,7 +248,7 @@ pub fn solve_eigen_shift_invert(
 /// `Err(KNotSpd)` in particular means EXACTLY that `K` is not SPD
 /// (a Cholesky of `K` returned `LltError::Numeric`, i.e. a non-positive pivot).
 /// Every other precondition is still a hard contract and still panics: the
-/// option/shape preconditions via [`check_eigen_options_and_shapes`] (bad
+/// option/shape preconditions via [`check_options_and_shapes`] (bad
 /// `n_modes`, shape mismatch, …), and a `LltError::Generic` factorization
 /// failure (`FaerError::OutOfMemory` / `IndexOverflow`) via an explicit panic at
 /// the match. `Err(KNotSpd)` is therefore never ambiguous between "singular K",
@@ -1439,12 +288,16 @@ pub fn solve_eigen_shift_invert(
 /// what `reify-eval`'s `solve_generalized_eigen` does — it pre-screens the whole
 /// dense regime before ever reaching here.
 ///
-/// The factorization is performed exactly ONCE: on `Ok` the very same factor
-/// feeds [`SparseStiffnessOp`], so the healthy path pays no extra cost relative
-/// to calling [`solve_eigen_shift_invert`] directly. (This is why the shape
-/// here is `try_` + delegate rather than "probe with a throwaway Cholesky,
-/// then call the panicking entry point", which would factor K twice on every
-/// well-posed solve.)
+/// Each matrix is factored exactly ONCE: on `Ok` the very factor whose success
+/// was tested feeds the Lanczos operator, so the healthy path pays no extra
+/// cost relative to calling [`solve_eigen_shift_invert`] directly. (This is why
+/// the shape here is `try_` + delegate rather than "probe with a throwaway
+/// Cholesky, then call the panicking entry point", which would factor K twice
+/// on every well-posed solve.) On the σ≠0 Cholesky arm a SECOND, different
+/// matrix may be factored as well — `K − tB` at C5's reflected bound, which is
+/// evidence for [`EigenSolverResult::shift_skipped_modes`] and feeds no
+/// operator (PRD §6 C5 amendment, #7508).  The crate Cholesky driver's probe
+/// pins both counts in `tests/eigensolve_try_shift_invert.rs`.
 ///
 /// # Singular shifts (C6), detected in TWO parts because either alone is unsound
 ///
@@ -1472,10 +325,11 @@ pub fn solve_eigen_shift_invert(
 ///
 /// # Panics
 ///
-/// - See [`check_eigen_options_and_shapes`].
-/// - Either factorization fails with a `Generic` error (`OutOfMemory` /
-///   `IndexOverflow`), as does the `K − σB` assembly — resource/index failures,
-///   not properties of the model or the shift.
+/// - See [`check_options_and_shapes`].
+/// - Any factorization fails with a `Generic` error (`OutOfMemory` /
+///   `IndexOverflow`) — of `K`, of `K − σB`, or of `K − tB` at C5's reflected
+///   bound — as does the assembly of either shifted pencil: resource/index
+///   failures, not properties of the model or the shift.
 ///
 /// Neither a non-SPD `K` nor a singular shift panics here; both are `Err`.
 pub fn try_solve_eigen_shift_invert(
@@ -1483,7 +337,7 @@ pub fn try_solve_eigen_shift_invert(
     b: &SparseRowMat<usize, f64>,
     opts: EigenSolverOptions,
 ) -> Result<EigenSolverResult, ShiftInvertFailure> {
-    check_eigen_options_and_shapes(k, b, &opts);
+    check_options_and_shapes(k, b, &opts);
     if is_scalar_multiple_of_identity(b) {
         solve_with_operator::<EuclideanOperator>(k, b, opts)
     } else {
@@ -1667,26 +521,27 @@ fn solve_with_operator<O: PencilOperator>(
     //
     // The Cholesky attempt is not merely an optimization and must NOT be
     // collapsed into an unconditional LU: by Sylvester's law of inertia its
-    // SUCCESS proves `K − σB` is positive definite, which is exactly the
-    // statement that no eigenvalue of the pencil lies between zero and σ.  That
-    // one bit is the C5 discriminator `with_provenance` reads off this dispatch.
+    // SUCCESS proves `K − σB` is positive definite, which for `K` SPD is
+    // exactly the statement that no eigenvalue of the pencil lies between zero
+    // and σ.  That bit is NECESSARY for C5's `false`, not sufficient: under
+    // C3's |λ| order the first mode can lie on the far side of zero from σ,
+    // which `far_side_of_zero_is_covered` checks below, and that pair of
+    // factorizations needs no `K` SPD (PRD §6 C5 amendment, #7508).
     //
     // PRD §5.3 PART A — the one singular-shift case faer reports directly —
     // lives in `lu_of_indefinite_shifted_pencil`.
-    let (result, cholesky_succeeded) = match SplitCholesky::try_new_col_major(shifted.as_ref()) {
+    let (result, cholesky_succeeded) = match spd_factor_or_not_positive_definite(
+        SplitCholesky::try_new_col_major(shifted.as_ref()),
+        "K − σB",
+        "a singular shift",
+    ) {
         Ok(factor) => (O::lanczos_on_spd_factor(&factor, &b_op, opts), true),
         // `K − σB` is indefinite — the expected case for a σ above some mode,
         // not an error. LU handles it.
-        Err(SparseLltError::Numeric(_)) => {
+        Err(NotPositiveDefinite) => {
             let lu = lu_of_indefinite_shifted_pencil(&shifted, sigma)?;
             (O::lanczos_on_indefinite_pencil(k, &lu, &b_op, opts)?, false)
         }
-        Err(e @ SparseLltError::Generic(_)) => panic!(
-            "eigensolve: sparse Cholesky of K − σB failed for a non-numeric reason \
-             ({e:?}) — this is a resource/index failure (allocation or index \
-             overflow), NOT a property of the pencil; do not report it as a \
-             singular shift"
-        ),
     };
 
     // PRD §5.3 PART B, on the WHOLE σ≠0 branch — including the arm where the
@@ -1700,35 +555,134 @@ fn solve_with_operator<O: PencilOperator>(
         return Err(ShiftInvertFailure::ShiftAtEigenvalue { sigma });
     }
 
-    Ok(with_provenance(result, sigma, cholesky_succeeded))
+    // C5: Cholesky at σ is necessary; the far-side check completes it.  `&&`
+    // keeps the LU arm free of the extra factorization — that arm already
+    // reports `true`.
+    //
+    // `result.converged` is in the conjunction because the far-side evidence
+    // leans on C2 being COMPLETE for the returned set, which the old interval
+    // rule never needed: no factorization covers the gap between σ and a
+    // same-side min-|λ| mode, nor the far side in the shortcut case, so only
+    // "C2 would have returned anything nearer σ" does.  A non-converged result
+    // does not establish that, so it reports `true` — the over-report C5
+    // permits (PRD §6 C5 amendment, item 3).
+    let nothing_skipped = cholesky_succeeded
+        && result.converged
+        && far_side_of_zero_is_covered(k, b, sigma, &result.eigenvalues);
+    Ok(with_provenance(result, sigma, nothing_skipped))
+}
+
+/// Whether no eigenvalue on the far side of zero from σ has smaller `|λ|` than
+/// every returned one — the half of C5's `false` that a Cholesky of `K − σB`
+/// cannot see.  `eigenvalues` is the returned set in C3's `|λ|` order.
+///
+/// If the returned min-`|λ|` eigenvalue is zero or itself on the far side, C2
+/// (nearest σ) already returned everything nearer zero than it.  Otherwise
+/// factor `K − tB` at the reflected bound `t = −sign(σ)·min|λ|`: for a definite
+/// pencil, `K − σB` SPD and `K − tB` SPD ⇔ no eigenvalue lies between t and σ,
+/// with no need for K SPD.  Full argument: PRD §6 C5 amendment (#7508).
+///
+/// # Precondition: C2 is complete for `eigenvalues`
+///
+/// `true` is only as good as the returned set being the TRUE nearest-σ set.
+/// The factorizations cover the intervals they bracket; what lies between σ and
+/// a same-side min-`|λ|` mode, and the whole far side in the shortcut case, is
+/// covered only by C2 having returned anything nearer σ.  The dense path is
+/// exact, but a Lanczos result establishes C2 only when it reports
+/// `converged`, so the caller ([`solve_with_operator`]) asks this only of a
+/// converged result.
+///
+/// # Panics
+///
+/// On a non-numeric (resource/index) failure assembling or factoring
+/// `K − tB` — the policy of [`spd_factor_or_not_positive_definite`], shared
+/// with every other SPD factorization here.
+fn far_side_of_zero_is_covered(
+    k: &SparseRowMat<usize, f64>,
+    b: &SparseRowMat<usize, f64>,
+    sigma: f64,
+    eigenvalues: &[f64],
+) -> bool {
+    // No returned mode is no evidence: stay conservative.  (The C6 guard
+    // already refuses an empty σ≠0 spectrum before this point.)
+    let Some(&first) = eigenvalues.first() else {
+        return false;
+    };
+    // Load-bearing, not an optimization: without it t would be the returned
+    // eigenvalue itself, where `K − tB` is singular to rounding and Cholesky
+    // success is decided by noise rather than established.  Pinned by count,
+    // not outcome, in tests/eigensolve_try_shift_invert.rs
+    // (`a_far_side_min_abs_lambda_mode_needs_no_reflected_bound_factorisation`).
+    if first == 0.0 || first.signum() != sigma.signum() {
+        return true;
+    }
+    let t = -sigma.signum() * first.abs();
+    let reflected = shifted_pencil(k, b, t);
+    // `Err`: an eigenvalue lies between t and σ, on the far side of zero, with
+    // smaller |λ| than every returned one.
+    spd_factor_or_not_positive_definite(
+        SplitCholesky::try_new_col_major(reflected.as_ref()),
+        &format!("K − tB at the reflected bound t = {t}"),
+        "a skipped mode",
+    )
+    .is_ok()
+}
+
+/// A Cholesky whose matrix is NOT positive definite: faer's
+/// `LltError::Numeric`, a non-positive pivot.  The one failure each call site
+/// reads as a domain fact of its own — `Err(KNotSpd)` for `K`, the LU fallback
+/// for an indefinite `K − σB`, an uncovered far side for `K − tB`.
+struct NotPositiveDefinite;
+
+/// The one Cholesky-outcome policy for every SPD factorization this module
+/// attempts: `Ok` is the factor, a NUMERIC failure is [`NotPositiveDefinite`]
+/// for the caller to interpret, and anything else PANICS.
+///
+/// The error is MATCHED rather than `.ok()`'d because faer's sparse `LltError`
+/// also carries a `Generic` arm (`FaerError::OutOfMemory` / `IndexOverflow`).
+/// That is not a fact about the matrix, and letting it reach a caller's domain
+/// reading of a numeric failure would be a confidently wrong diagnosis of an
+/// allocation problem — a "singular" `K_free` reported as
+/// `W_ModalRigidBodyMode`, a fall-through to LU, a skipped mode — on exactly
+/// the large-mesh path `DENSE_FALLBACK_MAX_DIM` exists to serve.
+///
+/// ONE helper rather than one match per site (SPOT), so the policy cannot
+/// drift between sites and a resource-failure test of any one site exercises
+/// the panic every site shares.  `matrix` names what was factored and
+/// `misreading` the domain fault the failure must not be reported as; both go
+/// into the panic message.
+fn spd_factor_or_not_positive_definite(
+    factorization: Result<SplitCholesky, SparseLltError>,
+    matrix: &str,
+    misreading: &str,
+) -> Result<SplitCholesky, NotPositiveDefinite> {
+    match factorization {
+        Ok(factor) => Ok(factor),
+        Err(SparseLltError::Numeric(_)) => Err(NotPositiveDefinite),
+        Err(e @ SparseLltError::Generic(_)) => panic!(
+            "eigensolve: sparse Cholesky of {matrix} failed for a non-numeric reason \
+             ({e:?}) — this is a resource/index failure (allocation or index \
+             overflow), NOT a property of the model or the shift; do not report it \
+             as {misreading}"
+        ),
+    }
 }
 
 /// A Cholesky of `K` itself: a NUMERIC failure is the documented
-/// `Err(KNotSpd)`, and anything else panics.
-///
-/// The error is MATCHED rather than `.ok()?`'d so that `Err(KNotSpd)` really
-/// does mean only that. faer's sparse `LltError` also carries a `Generic` arm
-/// (`FaerError::OutOfMemory` / `IndexOverflow`), and mapping those into the
-/// failure channel would let a resource failure factorizing a large `K_free`
-/// surface to the user as `W_ModalRigidBodyMode: K_free is singular (the model
-/// is under-constrained)` — a confidently wrong diagnosis of an allocation
-/// problem, on the exact large-mesh path `DENSE_FALLBACK_MAX_DIM` exists to
-/// serve. A `Generic` failure is not a domain fact about the model, so it keeps
-/// the panicking contract.
+/// `Err(KNotSpd)`, and anything else panics
+/// ([`spd_factor_or_not_positive_definite`]), so `Err(KNotSpd)` really does
+/// mean only that — never an allocation failure factorizing a large `K_free`
+/// surfacing as `W_ModalRigidBodyMode: K_free is singular (the model is
+/// under-constrained)`.
 fn stiffness_factor_or_k_not_spd(
     factorization: Result<SplitCholesky, SparseLltError>,
 ) -> Result<SplitCholesky, ShiftInvertFailure> {
-    match factorization {
-        Ok(factor) => Ok(factor),
-        // K is not SPD (a non-positive pivot) — the documented `Err(KNotSpd)`.
-        Err(SparseLltError::Numeric(_)) => Err(ShiftInvertFailure::KNotSpd),
-        Err(e @ SparseLltError::Generic(_)) => panic!(
-            "eigensolve: sparse Cholesky of K failed for a non-numeric reason \
-             ({e:?}) — this is a resource/index failure (allocation or index \
-             overflow), NOT an under-constrained model; do not report it as a \
-             rigid-body mode"
-        ),
-    }
+    spd_factor_or_not_positive_definite(
+        factorization,
+        "K",
+        "an under-constrained model (a rigid-body mode)",
+    )
+    .map_err(|NotPositiveDefinite| ShiftInvertFailure::KNotSpd)
 }
 
 /// LU of a `K − σB` whose Cholesky found it indefinite — the expected case for a
@@ -1810,7 +764,7 @@ fn pencil_lambda_resolution_floor(
     // silently disappears. Neither is visible from the outside, which is the
     // argument for a loud panic over a defensive default.
     //
-    // Checked HERE rather than in `check_eigen_options_and_shapes` on purpose:
+    // Checked HERE rather than in `check_options_and_shapes` on purpose:
     // this is the only site that divides by it, and the σ=0 path — every pinned
     // golden — forms no floor at all, so a guard hoisted to the shared entry
     // check would newly refuse σ=0 callers over a quantity they never use.
@@ -1897,7 +851,8 @@ fn routes_to_dense_fallback(n: usize, n_modes: usize) -> bool {
 }
 
 /// Replace the generic core's conservative C5 answer with the one this module's
-/// dispatch can ESTABLISH from which factorization succeeded.
+/// dispatch can ESTABLISH from which factorizations succeeded (Cholesky of
+/// `K − σB`, plus [`far_side_of_zero_is_covered`] on that arm).
 ///
 /// Rebuilt immutably rather than mutated after the fact: the core's result is a
 /// value, and a caller reading the intermediate would see a field this module
@@ -1910,12 +865,12 @@ fn routes_to_dense_fallback(n: usize, n_modes: usize) -> bool {
 fn with_provenance(
     result: EigenSolverResult,
     sigma: f64,
-    cholesky_succeeded: bool,
+    nothing_skipped_established: bool,
 ) -> EigenSolverResult {
     EigenSolverResult {
         shift_skipped_modes: shift_provenance_from_factorization(
             sigma,
-            cholesky_succeeded,
+            nothing_skipped_established,
         ),
         ..result
     }
@@ -1986,76 +941,6 @@ mod singular_shift_predicate_tests {
             !shift_is_numerically_singular(&[0.5 + 2.0 * floor], 0.5, floor),
             "the floor is a threshold, not a neighbourhood the guard rounds up",
         );
-    }
-}
-
-/// Unit tests for the private post-solve residual predicate.
-///
-/// In-crate for the same reason as `singular_shift_predicate_tests`: the
-/// predicate is private, and its PUBLIC consequence —
-/// [`EigenSolverResult::residual_check_failures`] — is pinned from
-/// `tests/eigensolve_synthetic.rs`. What these add is the boundary between its
-/// two arms, which no solve can place exactly.
-#[cfg(test)]
-mod ritz_verification_predicate_tests {
-    use super::ritz_pair_is_verified;
-
-    /// A pair meeting the caller's tolerance relative to the operator is never
-    /// rejected, however large its residual relative to ITSELF: μ = 1e-6 under
-    /// an operator of scale 1 makes ρ = 5e-4 here.
-    #[test]
-    fn a_residual_within_ten_tol_of_the_operator_is_verified_even_when_relatively_large() {
-        assert!(ritz_pair_is_verified(5e-10, 1e-6, 1.0, 1e-10, 1.0));
-        assert!(
-            ritz_pair_is_verified(10.0 * 1e-10 * 1e3 * 2.0, 1e-6, 2.0, 1e-10, 1e3),
-            "the tol arm is inclusive at exactly 10·tol·μ_max·‖y‖",
-        );
-    }
-
-    /// A pair accurate to 1e-6 relative is never rejected, even when the
-    /// caller's tol is below the operator's rounding floor.
-    #[test]
-    fn a_relatively_small_residual_is_verified_even_above_ten_tol() {
-        assert!(ritz_pair_is_verified(1e-8, 1e3, 1.0, 1e-14, 1e3));
-        assert!(
-            ritz_pair_is_verified(1e-6 * 1e3 * 2.0, 1e3, 2.0, 1e-14, 1e3),
-            "the relative arm is inclusive at exactly 1e-6·|μ|·‖y‖",
-        );
-    }
-
-    #[test]
-    fn a_residual_exceeding_both_arms_is_not_verified() {
-        assert!(!ritz_pair_is_verified(1.0, 1.0, 1.0, 1e-10, 1.0));
-        assert!(!ritz_pair_is_verified(2e-6, 1.0, 1.0, 1e-10, 1.0));
-    }
-
-    /// The verdict is unit-free: shrinking the whole operator by 1e10 shrinks
-    /// the residual and every μ by 1e10, and the answer must not change. An
-    /// absolute `10·tol` arm would flip the rejected pair to verified here.
-    #[test]
-    fn the_verdict_does_not_depend_on_the_operator_scale() {
-        let (residual, mu, tol) = (1e-2, 1e3, 1e-8);
-        assert!(!ritz_pair_is_verified(residual, mu, 1.0, tol, mu));
-        assert!(
-            !ritz_pair_is_verified(residual * 1e-10, mu * 1e-10, 1.0, tol, mu * 1e-10),
-            "a ρ = 1e-5 pair must not become verified because |μ| fell below tol",
-        );
-        assert!(ritz_pair_is_verified(1e-12, mu, 1.0, tol, mu));
-        assert!(ritz_pair_is_verified(1e-22, mu * 1e-10, 1.0, tol, mu * 1e-10));
-    }
-
-    /// The relative arm scales with |μ|, so a negative μ (λ below σ) is judged
-    /// exactly as its positive mirror.
-    #[test]
-    fn a_negative_mu_is_judged_by_its_magnitude() {
-        assert!(ritz_pair_is_verified(1e-8, -1e3, 1.0, 1e-14, 1e3));
-        assert!(!ritz_pair_is_verified(1e-2, -1e3, 1.0, 1e-14, 1e3));
-    }
-
-    #[test]
-    fn a_non_finite_residual_is_not_verified() {
-        assert!(!ritz_pair_is_verified(f64::NAN, 1.0, 1.0, 1e-10, 1.0));
-        assert!(!ritz_pair_is_verified(f64::INFINITY, 1.0, 1.0, 1e-10, 1.0));
     }
 }
 

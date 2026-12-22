@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Infrastructure test for task 9780: tests/infra/run-all-skip-closures.manifest
-# declares every tracked input of each mapped member that
-# tests/infra/skip_closures_guard.py can see (PRD §4.1, K3). An under-declared
-# row lets run_all.sh's content-skip engine skip a member whose input changed.
+# Infrastructure test for tasks 9780 and 12224: tests/infra/skip_closures_guard.py
+# computes each content-skip member's closure from its source (what
+# run_all.sh's skip engine reads through `--print-closures`), and lints
+# tests/infra/run-all-skip-closures.manifest and run-all-skip-literals.manifest
+# (globs in rows, literal exemptions, exclusion records; PRD §4.1, K3).
 #
 # This wrapper is the member run_all.sh actually discovers (it globs
 # `test_*.sh` only); the assertions live in the sibling .py.

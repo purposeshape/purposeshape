@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use reify_core::{
     ConstraintNodeId, Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type, ValueCellId,
@@ -17,10 +17,7 @@ use crate::determinacy_intrinsic::{DeterminacyDesugar, desugar_determinacy_intri
 use crate::expr::compile_expr;
 use crate::fn_return_check::require_bodyless_return_annotation;
 use crate::scope::CompilationScope;
-use crate::type_resolution::{
-    TypeAliasRegistry, convert_type_params, resolve_enum_type_with_args,
-    resolve_type_expr_with_aliases, unresolved_alias_body_name,
-};
+use crate::type_resolution::{ResolutionCtx, convert_type_params, resolve_type_expr};
 use crate::types::{
     CompiledAssocFnSig, CompiledConstraint, CompiledPurpose, CompiledPurposeLet,
     CompiledPurposeParam, CompiledTrait, DefaultKind, RequirementKind, ResolvedSchemaQuery,
@@ -34,26 +31,21 @@ use crate::units::UnitRegistry;
 ///   1. Early-reject `DimensionalOp` with the historical "unexpected dimensional
 ///      expression" wording (the resolver silently returns None for it; pinned by
 ///      `type_expr_kind_dispatch_tests::dim_op_in_trait_param_emits_diagnostic`).
-///   2. Early-reject `IntegerLiteral` — `resolve_type_expr_with_aliases` pushes its
+///   2. Early-reject `IntegerLiteral` — `resolve_type_expr` pushes its
 ///      own "integer literal `N` is only allowed as a type argument of Tensor or
 ///      Matrix" diagnostic and returns None; without an early skip we would emit a
 ///      second, less-useful "unknown type name" cascade.
-///   3. Otherwise call `resolve_type_expr_with_aliases` (handles parameterized
+///   3. Otherwise call `resolve_type_expr` (handles parameterized
 ///      builtins `Option<T>`/`List<T>`/`Set<T>`/`Map<K,V>`, parametric aliases,
-///      structures, traits). On `None`, fall back to enum lookup, then the
+///      structures, traits, and enums bare or applied). On `None`, emit the
 ///      "unresolved type in trait" diagnostic.
 ///
 /// All resolution-failure paths return `Type::Error` (poison) so downstream trait
 /// machinery short-circuits via `is_error()` instead of cascading off a silent `Real`.
-#[allow(clippy::too_many_arguments)]
 fn resolve_trait_member_type_annotation(
     type_expr: &reify_ast::TypeExpr,
     trait_decl: &reify_ast::TraitDecl,
-    enum_defs: &[reify_ir::EnumDef],
-    empty_params: &HashSet<String>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Type {
     match &type_expr.kind {
@@ -74,66 +66,26 @@ fn resolve_trait_member_type_annotation(
         reify_ast::TypeExprKind::IntegerLiteral(_) => {
             // Let the resolver emit its specific diagnostic by calling it once for
             // its side effect, then return Real without adding a cascade.
-            let _ = resolve_type_expr_with_aliases(
-                type_expr,
-                empty_params,
-                alias_registry,
-                diagnostics,
-                structure_names,
-                trait_names,
-            );
+            let _ = resolve_type_expr(type_expr, rctx, diagnostics);
             return Type::Error;
         }
         _ => {}
     }
-    match resolve_type_expr_with_aliases(
-        type_expr,
-        empty_params,
-        alias_registry,
-        diagnostics,
-        structure_names,
-        trait_names,
-    ) {
+    // `rctx` carries compile_trait's enum fallback for a bare enum, and the
+    // shared resolver binds an applied enum itself (task 9358 α₁), so `None`
+    // is an unknown name.
+    match resolve_type_expr(type_expr, rctx, diagnostics) {
         Some(t) => t,
         None => {
-            // `enum_defs` is this site's PRIVATE enum namespace — no
-            // `EnumNameScope` is installed around trait-member resolution, so
-            // the ambient set the deferred alias arm in
-            // `resolve_type_expr_with_aliases_kinded` consults is empty here.
-            // `type AL = Zq` therefore arrives still spelled `AL`, and looking
-            // `AL` up in `enum_defs` misses the enum-ness of its body. Hop the
-            // unresolved-alias chain to the name the body ultimately spells
-            // (task 6259).
-            //
-            // Strictly additive: this fallback runs only after
-            // `resolve_type_expr_with_aliases` above already returned `None`, so
-            // it cannot perturb the direct spelling.
-            if let reify_ast::TypeExprKind::Named { name, type_args } = &type_expr.kind
-                && let Some(t) = resolve_enum_type_with_args(
-                    &unresolved_alias_body_name(name, alias_registry)
-                        .unwrap_or_else(|| name.clone()),
-                    type_args,
-                    enum_defs,
-                    empty_params,
-                    alias_registry,
-                    diagnostics,
-                    structure_names,
-                    trait_names,
-                    type_expr.span,
-                )
-            {
-                t
-            } else {
-                diagnostics.push(
-                    Diagnostic::error(format!(
-                        "unresolved type in trait '{}': {}",
-                        trait_decl.name, type_expr
-                    ))
-                    .with_code(DiagnosticCode::UnresolvedType)
-                    .with_label(DiagnosticLabel::new(type_expr.span, "unknown type name")),
-                );
-                Type::Error
-            }
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "unresolved type in trait '{}': {}",
+                    trait_decl.name, type_expr
+                ))
+                .with_code(DiagnosticCode::UnresolvedType)
+                .with_label(DiagnosticLabel::new(type_expr.span, "unknown type name")),
+            );
+            Type::Error
         }
     }
 }
@@ -148,15 +100,10 @@ fn resolve_trait_member_type_annotation(
 /// same diagnostics). A missing return type defaults to `Type::dimensionless_scalar()`, matching
 /// `compile_function`'s convention; a bodyless one is reported by
 /// `require_bodyless_return_annotation`. Added by task 3939 δ.
-#[allow(clippy::too_many_arguments)]
 fn assoc_fn_sig(
     fn_def: &reify_ast::FnDef,
     trait_decl: &reify_ast::TraitDecl,
-    enum_defs: &[reify_ir::EnumDef],
-    empty_params: &HashSet<String>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledAssocFnSig {
     let mut has_self = false;
@@ -169,29 +116,11 @@ fn assoc_fn_sig(
             has_self = true;
             continue;
         }
-        let ty = resolve_trait_member_type_annotation(
-            &p.type_expr,
-            trait_decl,
-            enum_defs,
-            empty_params,
-            alias_registry,
-            structure_names,
-            trait_names,
-            diagnostics,
-        );
+        let ty = resolve_trait_member_type_annotation(&p.type_expr, trait_decl, rctx, diagnostics);
         params.push(ty);
     }
     let return_type = match &fn_def.return_type {
-        Some(te) => resolve_trait_member_type_annotation(
-            te,
-            trait_decl,
-            enum_defs,
-            empty_params,
-            alias_registry,
-            structure_names,
-            trait_names,
-            diagnostics,
-        ),
+        Some(te) => resolve_trait_member_type_annotation(te, trait_decl, rctx, diagnostics),
         None => Type::dimensionless_scalar(),
     };
     CompiledAssocFnSig {
@@ -204,13 +133,19 @@ fn assoc_fn_sig(
 
 pub(crate) fn compile_trait(
     trait_decl: &reify_ast::TraitDecl,
-    enum_defs: &[reify_ir::EnumDef],
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    enum_defs: &crate::type_resolution::EnumTable,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledTrait {
-    let empty_params = HashSet::new();
+    // The enums the module may name are the enum fallback for every member
+    // annotation of this trait (param, let, assoc-fn signature, assoc-type
+    // default), as they are for a conformer's members in compile_entity, so an
+    // enum may appear as an inner type arg of a parameterized builtin
+    // (`param m : Option<E>`) and trait and conformer resolve it alike (#12211).
+    // `rctx` is shadowed by the derived context for the rest of this function.
+    let enum_fallback = crate::type_resolution::EnumFallback::of(enum_defs);
+    let rctx = &rctx.with_enum_fallback(&enum_fallback);
+
     let mut required_members = Vec::new();
     let mut defaults = Vec::new();
 
@@ -218,16 +153,7 @@ pub(crate) fn compile_trait(
         match member {
             reify_ast::MemberDecl::Param(param) => {
                 let ty = if let Some(type_expr) = &param.type_expr {
-                    resolve_trait_member_type_annotation(
-                        type_expr,
-                        trait_decl,
-                        enum_defs,
-                        &empty_params,
-                        alias_registry,
-                        structure_names,
-                        trait_names,
-                        diagnostics,
-                    )
+                    resolve_trait_member_type_annotation(type_expr, trait_decl, rctx, diagnostics)
                 } else {
                     Type::dimensionless_scalar()
                 };
@@ -259,16 +185,7 @@ pub(crate) fn compile_trait(
                 // identical diagnostics for unresolved / DimensionalOp / IntegerLiteral
                 // type expressions.
                 let cell_type = let_decl.type_expr.as_ref().map(|type_expr| {
-                    resolve_trait_member_type_annotation(
-                        type_expr,
-                        trait_decl,
-                        enum_defs,
-                        &empty_params,
-                        alias_registry,
-                        structure_names,
-                        trait_names,
-                        diagnostics,
-                    )
+                    resolve_trait_member_type_annotation(type_expr, trait_decl, rctx, diagnostics)
                 });
                 defaults.push(TraitDefault {
                     name: Some(let_decl.name.clone()),
@@ -308,16 +225,7 @@ pub(crate) fn compile_trait(
                 // Associated function (task 3939 δ). A bodyless fn is a required
                 // member the conformer must provide; a fn with a body is a
                 // default-providing member injected when not overridden.
-                let sig = assoc_fn_sig(
-                    fn_def,
-                    trait_decl,
-                    enum_defs,
-                    &empty_params,
-                    alias_registry,
-                    structure_names,
-                    trait_names,
-                    diagnostics,
-                );
+                let sig = assoc_fn_sig(fn_def, trait_decl, rctx, diagnostics);
                 if fn_def.body.is_none() {
                     require_bodyless_return_annotation(fn_def, &trait_decl.name, diagnostics);
                     required_members.push(TraitRequirement {
@@ -347,16 +255,8 @@ pub(crate) fn compile_trait(
                         });
                     }
                     Some(te) => {
-                        let ty = resolve_trait_member_type_annotation(
-                            te,
-                            trait_decl,
-                            enum_defs,
-                            &empty_params,
-                            alias_registry,
-                            structure_names,
-                            trait_names,
-                            diagnostics,
-                        );
+                        let ty =
+                            resolve_trait_member_type_annotation(te, trait_decl, rctx, diagnostics);
                         defaults.push(TraitDefault {
                             name: Some(at.name.clone()),
                             kind: DefaultKind::AssocType(ty),
@@ -374,7 +274,7 @@ pub(crate) fn compile_trait(
     let content_hash = trait_decl.content_hash;
 
     // Convert parsed type parameters to compiled TypeParam structs
-    let type_params = convert_type_params(&trait_decl.type_params);
+    let type_params = convert_type_params(&trait_decl.type_params, rctx);
 
     let annotations = lower_annotations(&trait_decl.annotations, diagnostics);
     validate_annotations(&annotations, "trait", diagnostics);
@@ -413,7 +313,7 @@ pub(crate) fn compile_trait(
 fn compile_constraint_expr_desugared(
     expr: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledExpr {
@@ -436,7 +336,7 @@ fn compile_constraint_expr_desugared(
 /// Compile a parsed purpose declaration into a CompiledPurpose.
 pub(crate) fn compile_purpose(
     purpose_def: &reify_ast::PurposeDef,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     template_registry: &HashMap<String, &TopologyTemplate>,
     unit_registry: &UnitRegistry,
@@ -991,6 +891,8 @@ mod tests {
     //!
     //! `compile_trait` is `pub(crate)`, so these tests must live in-crate.
     use super::*;
+    use crate::type_resolution::TypeAliasRegistry;
+    use std::collections::HashSet;
 
     fn span() -> reify_core::SourceSpan {
         reify_core::SourceSpan::new(0, 0)
@@ -1058,25 +960,28 @@ mod tests {
 
     /// Run `compile_trait` with empty enum/alias/name registries.
     fn run(decl: &reify_ast::TraitDecl) -> (CompiledTrait, Vec<Diagnostic>) {
-        run_with_enums(decl, &[])
+        run_with_enums(decl, &crate::type_resolution::EnumTable::default())
     }
 
     /// Run `compile_trait` with `enums` as its enum table and empty
     /// alias/name registries.
     fn run_with_enums(
         decl: &reify_ast::TraitDecl,
-        enums: &[reify_ir::EnumDef],
+        enums: &crate::type_resolution::EnumTable,
     ) -> (CompiledTrait, Vec<Diagnostic>) {
         let alias_registry = TypeAliasRegistry::new();
-        let structure_names = HashSet::new();
+        let ctors = crate::type_ctor_table::TypeCtorTable::default();
         let trait_names = HashSet::new();
         let mut diagnostics = Vec::new();
         let compiled = compile_trait(
             decl,
             enums,
-            &alias_registry,
-            &structure_names,
-            &trait_names,
+            &crate::type_resolution::ResolutionCtx::module(
+                &alias_registry,
+                &ctors,
+                &trait_names,
+                &crate::type_resolution::EnumShadow::default(),
+            ),
             &mut diagnostics,
         );
         (compiled, diagnostics)
@@ -1169,16 +1074,20 @@ mod tests {
         decl: &reify_ast::TraitDecl,
         structure_names: HashSet<String>,
     ) -> (CompiledTrait, Vec<Diagnostic>) {
-        let enums: Vec<reify_ir::EnumDef> = vec![];
+        let enums = crate::type_resolution::EnumTable::default();
         let alias_registry = TypeAliasRegistry::new();
+        let ctors = crate::type_ctor_table::TypeCtorTable::of_structure_names(structure_names);
         let trait_names = HashSet::new();
         let mut diagnostics = Vec::new();
         let compiled = compile_trait(
             decl,
             &enums,
-            &alias_registry,
-            &structure_names,
-            &trait_names,
+            &crate::type_resolution::ResolutionCtx::module(
+                &alias_registry,
+                &ctors,
+                &trait_names,
+                &crate::type_resolution::EnumShadow::default(),
+            ),
             &mut diagnostics,
         );
         (compiled, diagnostics)
@@ -1360,7 +1269,10 @@ mod tests {
     fn a_trait_member_type_cannot_spell_an_enum_its_module_hides() {
         let decl = trait_decl(vec![ds_param_member(named_type("Pick"))]);
 
-        let (compiled, diags) = run_with_enums(&decl, &non_pub_pick());
+        let (compiled, diags) = run_with_enums(
+            &decl,
+            &crate::type_resolution::EnumTable::all_nameable(non_pub_pick()),
+        );
         assert_eq!(
             required_param_type(&compiled),
             Type::Enum("Pick".to_string())
@@ -1370,15 +1282,63 @@ mod tests {
             "an unhidden enum resolves cleanly, got: {diags:?}"
         );
 
-        let _hidden =
-            crate::type_resolution::HiddenEnumNameScope::new(HashSet::from(["Pick".to_string()]));
-        let (compiled, diags) = run_with_enums(&decl, &non_pub_pick());
+        let hidden = crate::type_resolution::EnumTable::new(
+            non_pub_pick(),
+            HashSet::from(["Pick".to_string()]),
+        );
+        let (compiled, diags) = run_with_enums(&decl, &hidden);
         assert!(required_param_type(&compiled).is_error());
         assert!(
             diags
                 .iter()
                 .any(|d| d.message == "unresolved type in trait 'T': Pick"),
             "a hidden enum must not type a trait member, got: {diags:?}"
+        );
+    }
+
+    /// `Option<inner>` as a trait-member annotation.
+    fn option_of(inner: reify_ast::TypeExpr) -> reify_ast::TypeExpr {
+        reify_ast::TypeExpr {
+            kind: reify_ast::TypeExprKind::Named {
+                name: "Option".to_string(),
+                type_args: vec![inner],
+            },
+            span: span(),
+        }
+    }
+
+    // #12211: compile_trait resolves its members inside an enum-fallback extent
+    // derived over its module's enums, so an enum nested in a parameterized
+    // builtin types the member; the module's hide set still reaches through it.
+    #[test]
+    fn a_trait_member_type_resolves_a_nameable_enum_inside_option() {
+        let decl = trait_decl(vec![ds_param_member(option_of(named_type("Pick")))]);
+
+        let (compiled, diags) = run_with_enums(
+            &decl,
+            &crate::type_resolution::EnumTable::all_nameable(non_pub_pick()),
+        );
+        assert_eq!(
+            required_param_type(&compiled),
+            Type::Option(Box::new(Type::Enum("Pick".to_string())))
+        );
+        assert!(
+            diags.is_empty(),
+            "a nameable enum inside Option resolves cleanly, got: {diags:?}"
+        );
+
+        // Control: a hidden enum stays unnameable through the builtin.
+        let hidden = crate::type_resolution::EnumTable::new(
+            non_pub_pick(),
+            HashSet::from(["Pick".to_string()]),
+        );
+        let (compiled, diags) = run_with_enums(&decl, &hidden);
+        assert!(required_param_type(&compiled).is_error());
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.message == "unresolved type in trait 'T': Option<Pick>"),
+            "a hidden enum inside Option must not type a trait member, got: {diags:?}"
         );
     }
 }

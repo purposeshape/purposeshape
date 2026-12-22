@@ -3,7 +3,7 @@
 //!
 //! produce (OCCT box + tessellate) → check_mesh_contract(0.0) Ok → build face_anchors
 //! (`common::occt_face_anchors`: `extract_faces` + face centroid) → consume
-//! (`GeometryKernel::mesh_surface_to_volume_attributed`) → re-validate
+//! (`VolumeMeshing::mesh_surface_to_volume_attributed`) → re-validate
 //! (per-node attribution preserved + VolumeMesh structural invariants). See
 //! `docs/prds/kernel-seam-contracts.md` §5 for the producer×consumer matrix
 //! this crate implements.
@@ -16,7 +16,7 @@
 
 mod common;
 
-use reify_ir::{ElementOrderTag, GeometryKernel, GeometryOp, Value};
+use reify_ir::{ElementOrderTag, GeometryOp, Value, VolumeMeshing};
 use reify_kernel_gmsh::GmshKernel;
 use reify_kernel_occt::OcctKernel;
 

@@ -27,30 +27,30 @@
 #                    [--lane-lock] [--assume-lane-lock-held])
 #
 #   Lane-lock exclusivity (PRD §9.5 inv.11; esc-5214/task 5354 fail-safe flip):
-#     an EXCLUSIVE flock on the sibling-path ${LANE_DIR}.lock -- the same
-#     convention thin-warm-lane.sh (T3) and warm-lane-gc.sh (live-consumer probe)
-#     use -- acquired BEFORE any target mutation and held across the whole run,
-#     so a destructive reseed never races a live consumer (inv.2). Under
-#     --fresh-checkout it is acquired BY DEFAULT: the #5223 guard was opt-in via
+#     an EXCLUSIVE flock on the lane's sibling-path lock (`${LANE_DIR}.lock`,
+#     derived, acquired, released and asserted ONLY by scripts/lib_lane_lock.sh,
+#     the same lock thin-warm-lane.sh and warm-lane-gc.sh take through it) is in
+#     force BEFORE any target mutation and across the whole run, so a
+#     destructive reseed never races a live consumer (inv.2). Under
+#     --fresh-checkout seed acquires it BY DEFAULT: the #5223 guard was opt-in via
 #     --lane-lock and thus bypassable by an acquire-path caller that simply
 #     omitted the flag (exactly esc-5214, where a reseed clobbered a live
 #     consumer's in-flight build). Non-blocking by default: refuses when a live
-#     consumer already holds it -- with EX_TEMPFAIL (75) by default, or 77 under
-#     --distinct-lock-refusal-rc (task #5568). Either way the refusal is
-#     prefixed `LANE_LOCK_CONTENDED:` on stderr.
+#     consumer already holds it -- exiting LANE_LOCK_REFUSED by default, or
+#     LANE_LOCK_CONTENDED under --distinct-lock-refusal-rc (task #5568). Either
+#     way the refusal is prefixed `LANE_LOCK_CONTENDED:` on stderr.
 #   --lane-lock: still accepted (implied under --fresh-checkout; still the
 #     explicit opt-in for --reset-in-place -- the B13 control arm).  But whether
-#     THIS script self-acquires is settled by the OPT-OUT, not by the mode:
-#     --assume-lane-lock-held clears the default-on flag AFTER --fresh-checkout
-#     has set it, and DF's `_seed_warm_lane` appends that flag on EVERY
-#     `take_lane_lock=True` call (capability-probed; reify-5556 livelock fix) --
-#     which is BOTH production pool acquires, task and merge-spec alike.  So on
-#     the production pool path seed never takes the lane lock for EITHER role,
-#     and inv.11 is held for both by DF's own OUTER
-#     `flock -x -w 30 -E 124 <lane_dir>.lock` on this same sibling path.  Seed
-#     does still self-acquire for a caller that omits the opt-out: tests/infra,
-#     and DF's ephemeral warm-seed path (`take_lane_lock=False`), which is not a
-#     pool lane.
+#     THIS script acquires is settled by the OPT-OUT, not by the mode:
+#     --assume-lane-lock-held overrides the --fresh-checkout default, and DF's
+#     `_seed_warm_lane` appends that flag on EVERY `take_lane_lock=True` call
+#     (capability-probed; reify-5556 livelock fix) -- which is BOTH production
+#     pool acquires, task and merge-spec alike.  So on the production pool path
+#     seed never takes the lane lock for EITHER role, and inv.11 is held for
+#     both by DF's own OUTER `flock -x -w 30 -E 124 <lane_dir>.lock` on this
+#     same sibling path.  Seed does still acquire for a caller that omits the
+#     opt-out: tests/infra, and DF's ephemeral warm-seed path
+#     (`take_lane_lock=False`), which is not a pool lane.
 #     REIFY_WARM_LANE_LANE_LOCK_WAIT (env, whenever the lock is acquired): 0
 #     (default) = non-blocking refuse; N>0 = queue up to N seconds (flock -w N)
 #     before refusing; "unlimited" = block until acquired, never refuses. The
@@ -58,22 +58,27 @@
 #     FREE lane.  It is INERT on BOTH production pool acquires per the paragraph
 #     above -- DF's outer flock carries its own bounded wait (30s) and its own
 #     timeout code (124) instead.
-#     FD 9 (fixed, matching thin-warm-lane.sh's T3 convention): a caller that
-#     lets seed acquire the lock MUST NOT itself hold a load-bearing FD 9 open
-#     across this invocation -- `exec 9>"$LANE_LOCK"` would silently reassign it.
-#     RELEASE CONTRACT (task #5705): when seed acquires the lock itself, it is
-#     released by an EXPLICIT `flock -u 9` in an EXIT trap -- NOT by process
-#     exit -- and announced on stderr ("... explicit flock -u before exit ...").
-#     An inherited FD 9 is never unlocked. Full rationale, signal coverage and
-#     measured rates: the LANE-LOCK RELEASE CONTRACT block at the flock acquire
-#     below (single source of truth; do not restate it here).
+#     FD 8 (LANE_LOCK_FD, fixed, shared with thin-warm-lane.sh and
+#     warm-lane-gc.sh): a caller that lets seed acquire the lock MUST NOT itself
+#     hold a load-bearing FD 8 open across this invocation -- the acquire
+#     re-opens it.
+#     RELEASE: when seed acquires the lock itself, an EXIT trap installed only
+#     on that path drops it with lane_lock_release (an explicit `flock -u`, NOT
+#     process exit) and announces it on stderr ("... explicit flock -u before
+#     exit ..."). An inherited FD 8 is never unlocked. Why: the LANE-LOCK
+#     RELEASE CONTRACT block in scripts/lib_lane_lock.sh (single source of
+#     truth; do not restate it here).
 #   --assume-lane-lock-held: opt OUT of the default acquire for a caller that
-#     ALREADY holds ${LANE_DIR}.lock itself (thin-warm-lane.sh --reseed on FD 9,
-#     warm-lane-gc.sh reclaim on FD 8). flock is not re-entrant across a process
-#     tree, so having seed re-open+flock the same file would self-refuse against
-#     the caller's own held lock; this flag makes seed skip its own acquire, so
-#     the caller's lock provides the inv.2 exclusivity. Mutually exclusive with
-#     --lane-lock (passing both is a usage error, exit 2).
+#     ALREADY holds the lane lock itself (thin-warm-lane.sh --reseed and
+#     warm-lane-gc.sh reclaim, both on FD 8). flock is not re-entrant across a
+#     process tree, so having seed re-open+flock the same file would self-refuse
+#     against the caller's own held lock; this flag makes seed take none and
+#     rely on the caller's for the inv.2 exclusivity. The claim is VERIFIED,
+#     not trusted (task 8624): unless lane_lock_assert_held observes an
+#     exclusive holder, seed exits LANE_LOCK_NOT_HELD with `LANE_LOCK_NOT_HELD:`
+#     on stderr before any target mutation (dark-factory maps that code to
+#     FAULT). Mutually exclusive with --lane-lock (passing both exits USAGE).
+#     Every exit code, by name: `seed-warm-lane.sh --exit-codes`.
 #
 # Usage (record-base mode):
 #   sidecar=$(scripts/seed-warm-lane.sh --record-base <base_target_dir>)
@@ -110,9 +115,9 @@
 #   here), and every OTHER inherited descriptor is
 #   closed generically by `_close_inherited_fds` (defined with the log
 #   helpers below) -- so ANY lock FD a caller holds is closed in the child,
-#   not just the two this pool's callers happen to use today (FD 9: seed's
-#   own --lane-lock acquire and thin-warm-lane.sh's --reseed; FD 8:
-#   warm-lane-gc.sh's reclaim). So a caller may capture this stdout through a
+#   not just the lane lock's FD 8 (LANE_LOCK_FD) that seed's own acquire,
+#   thin-warm-lane.sh's --reseed and warm-lane-gc.sh's reclaim hold today.
+#   So a caller may capture this stdout through a
 #   pipe -- `$(...)`, `| consumer`, or the `2>&1 | while read` shape
 #   warm-lane-gc.sh:648-649 uses -- without blocking on that background rm of
 #   a possibly large tree, and without the rm silently outliving the
@@ -138,8 +143,8 @@
 #   --fresh-checkout: a non-empty <lane_dir>/target is REPLACED (mv to pool-level
 #     trash sidecar at dirname(lane_dir)/.reseed-trash/basename(lane_dir).PID,
 #     reflink-clone, rm trash).  Misuse refusals (checked first, cp never reached):
-#     (a) REIFY_WARM_LANE_MOUNT set + LANE_TARGET not under it → exit 1; (b) LANE_TARGET
-#     or LANE_DIR == BASE_TARGET_DIR (self-clobber of base) → exit 1.
+#     (a) REIFY_WARM_LANE_MOUNT set + LANE_TARGET not under it → FAILED; (b) LANE_TARGET
+#     or LANE_DIR == BASE_TARGET_DIR (self-clobber of base) → FAILED.
 #     Knobs: REIFY_WARM_LANE_RESEED_TRASH_SYNC (foreground rm, tests).
 #   --reset-in-place: a non-empty <lane_dir>/target is still REFUSED (clobber guard).
 #
@@ -199,11 +204,60 @@
 
 set -euo pipefail
 
+# ── exit codes ────────────────────────────────────────────────────────────────
+# The ONE table of this script's exit codes, one row per code:
+# "<code> <NAME> <meaning>". The RC_<NAME> constants every exit site uses are
+# assigned from these rows, and `--exit-codes` prints them, so the number of
+# each failure code is stated here and nowhere else in this file. Comments and
+# _usage name a failure code by its NAME (or its RC_<NAME> constant) and never
+# restate its number; success alone is written as 0. The `75)` and `64)` case
+# labels in the lane-lock acquire are lane_lock_acquire's return codes, not
+# rows of this table. EXC in tests/infra/test_seed_warm_lane.sh pins the names
+# and checks each against the exit it names.
+# dark-factory's _seed_rc_to_unavailable is to cite `--exit-codes` in place of
+# its hand-kept code list when dark_factory:14055 lands.
+readonly _SEED_EXIT_CODES=(
+    "0 OK success"
+    "1 FAILED a guard refused or a step failed"
+    "2 USAGE unknown flag, bad argv, or an incomplete deployment such as a missing sibling lib"
+    "64 BAD_KNOB an environment knob holds an invalid value"
+    "70 LANE_LOCK_NOT_HELD --assume-lane-lock-held, but no exclusive holder of the lane lock was observed"
+    "75 LANE_LOCK_REFUSED lane-lock refusal: a live consumer holds the lane (the default code)"
+    "76 BASE_ABSENT the warm base target dir is absent or unresolvable"
+    "77 LANE_LOCK_CONTENDED lane-lock refusal under --distinct-lock-refusal-rc"
+)
+for _row in "${_SEED_EXIT_CODES[@]}"; do
+    read -r _code _name _ <<< "$_row"
+    readonly "RC_${_name}=${_code}"
+done
+unset _row _code _name
+
+# _print_exit_codes: the table, one `<code><TAB><NAME><TAB><meaning>` line per row.
+_print_exit_codes() {
+    local row code name meaning
+    for row in "${_SEED_EXIT_CODES[@]}"; do
+        read -r code name meaning <<< "$row"
+        printf '%s\t%s\t%s\n' "$code" "$name" "$meaning"
+    done
+}
+
 # Resolved once so sibling scripts/ helpers can be invoked by absolute path
 # regardless of the caller's CWD (this script is run from dark-factory, from
 # tests/infra fixtures, and by hand). Used by every sibling-helper delegation
 # below.
 _SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# The lane lock (path, acquire, release, held-assertion) lives in ONE place,
+# scripts/lib_lane_lock.sh. A seed without it is an incomplete deployment:
+# exit RC_USAGE (WIRING, the same class as an unknown flag), sited before _usage and
+# argv parsing so even --help trips it, and via `echo >&2` because err() is
+# defined below. Mirrors warm-lane-gc.sh's lib_live_refs.sh guard.
+if [ ! -f "$_SCRIPT_DIR/lib_lane_lock.sh" ]; then
+    echo "seed-warm-lane.sh: ERROR — scripts/lib_lane_lock.sh not found next to seed-warm-lane.sh" >&2
+    exit "$RC_USAGE"
+fi
+# shellcheck source=scripts/lib_lane_lock.sh
+source "$_SCRIPT_DIR/lib_lane_lock.sh"
 
 # Seed start, for the lane seed stamp and the seed timing record written at the
 # successful end of seed mode.
@@ -221,14 +275,15 @@ err()   { printf '\033[1;31m[error]\033[0m %s\n' "$*" >&2; }
 # reseed-trash rm), so the child holds NO descriptor inherited from its
 # caller -- whatever it may be, present or future -- instead of enumerating
 # each caller's private FD-locking convention by number at every call site.
-# This codebase's callers currently use FD 9 for seed's own --lane-lock
-# acquire and thin-warm-lane.sh's --reseed, and FD 8 for warm-lane-gc.sh's
-# reclaim; before this function existed, a third convention would have
-# needed a third numbered close added at both call sites below -- an
-# inverted dependency (the callee needing to track every caller's private
-# implementation detail) that had already produced the same class of leak
-# twice (FD 9 in #5705, FD 8 in #6219). See the LANE-LOCK RELEASE CONTRACT
-# block below for why an inherited dup of a caller's flock'd descriptor
+# Seed's own acquire, thin-warm-lane.sh's --reseed and warm-lane-gc.sh's
+# reclaim all hold the lane lock on FD 8 (LANE_LOCK_FD, scripts/
+# lib_lane_lock.sh) today, but they once used two numbers; before this
+# function existed, each convention needed its own numbered close added at
+# both call sites below -- an inverted dependency (the callee needing to
+# track every caller's private implementation detail) that had already
+# produced the same class of leak twice (FD 9 in #5705, FD 8 in #6219). See
+# the LANE-LOCK RELEASE CONTRACT block in scripts/lib_lane_lock.sh for why an
+# inherited dup of a caller's flock'd descriptor
 # matters at all (short version: a flock is attached to the OPEN FILE
 # DESCRIPTION, not the descriptor, so a detached child holding a dup keeps
 # the caller's lock held for the child's entire lifetime, even after the
@@ -284,6 +339,8 @@ Usage:
       [--base-commit <sha>] [--touch <path>]... [--lane-lock] [--assume-lane-lock-held] \
       [--distinct-lock-refusal-rc]
   seed-warm-lane.sh --record-base <base_target_dir>
+  seed-warm-lane.sh --capabilities
+  seed-warm-lane.sh --exit-codes
 
 Seed mode: CoW-clone a warm base target/ into a pool lane.
   <base_target_dir>   Path to the warm base target/ directory to clone.
@@ -308,53 +365,69 @@ Seed mode: CoW-clone a warm base target/ into a pool lane.
                       Where seed DOES acquire, it holds an exclusive flock on the
                       sibling ${LANE_DIR}.lock across the whole run, BEFORE any target
                       mutation; refuses if a live consumer already holds it (inv.2
-                      one-consumer-per-lane) -- with EX_TEMPFAIL 75 by default, 77
-                      under --distinct-lock-refusal-rc.
+                      one-consumer-per-lane) -- exiting LANE_LOCK_REFUSED by
+                      default, LANE_LOCK_CONTENDED under --distinct-lock-refusal-rc.
                       REIFY_WARM_LANE_LANE_LOCK_WAIT (env, whenever the lock is
                       acquired): 0 (default) = non-blocking refuse (flock -n); N>0 =
                       queue up to N seconds before refusing (flock -w N); "unlimited"
                       (case-insensitive) = block until acquired, never refuses
-                      (flock). Anything else is a usage error (exit 64).
-                      Uses a fixed FD 9 (matching thin-warm-lane.sh's T3): a caller
-                      that lets seed acquire the lock must not itself hold a
-                      load-bearing FD 9 open across this invocation.
-                      Released by an explicit `flock -u 9` in an EXIT trap (task
-                      #5705), NOT by process exit; see the LANE-LOCK RELEASE
-                      CONTRACT block at the flock acquire in this script for why.
+                      (flock). Anything else exits BAD_KNOB.
+                      Holds it on the fixed FD 8 (LANE_LOCK_FD, shared with thin
+                      and gc): a caller that lets seed acquire the lock must not
+                      itself hold a load-bearing FD 8 open across this invocation.
+                      Released by an explicit `flock -u` (lane_lock_release) in an
+                      EXIT trap (task #5705), NOT by process exit; see the
+                      LANE-LOCK RELEASE CONTRACT block in scripts/lib_lane_lock.sh
+                      for why.
   --assume-lane-lock-held
                       Opt OUT of the default acquire for a caller that ALREADY holds
-                      ${LANE_DIR}.lock itself (thin --reseed on FD 9, gc reclaim on
+                      ${LANE_DIR}.lock itself (thin --reseed and gc reclaim, both on
                       FD 8, and -- the caller that dominates in production -- DF
                       `_seed_warm_lane`, on BOTH pool acquires regardless of mode).
                       flock is not re-entrant across a process tree, so having
                       seed re-acquire the same file would self-refuse; this makes seed
-                      skip its own acquire. Mutually exclusive with --lane-lock (usage
-                      error, exit 2). Seed never unlocks an FD 9 it did not open, so
-                      the caller's own lock is untouched (#5705).
+                      take none of its own. VERIFIED, not trusted: unless an
+                      exclusive holder is observed, seed exits LANE_LOCK_NOT_HELD
+                      with `LANE_LOCK_NOT_HELD:` on stderr before touching the lane
+                      (dark-factory maps that code to FAULT). Mutually exclusive
+                      with --lane-lock (passing both exits USAGE). Seed never
+                      unlocks a lock it did not take, so the caller's own lock is
+                      untouched (#5705).
   --distinct-lock-refusal-rc
-                      Exit 77 (EX_NOPERM — "another consumer owns this lane")
-                      instead of 75 (EX_TEMPFAIL) on a lane-lock refusal — either
-                      arm: the flock -n immediate refusal and the flock -w N queue
-                      timeout share ONE code (same cause, same remediation).
-                      OPT-IN: omit the flag and the exit code is unchanged at 75.
-                      Task #5568; the rationale (why 75 is the wrong code, why the
+                      Exit LANE_LOCK_CONTENDED (EX_NOPERM — "another consumer owns
+                      this lane") instead of LANE_LOCK_REFUSED (EX_TEMPFAIL) on a
+                      lane-lock refusal — either arm: the flock -n immediate
+                      refusal and the flock -w N queue timeout share ONE code
+                      (same cause, same remediation).
+                      OPT-IN: omit the flag and the exit code stays
+                      LANE_LOCK_REFUSED. Task #5568; the rationale (why
+                      LANE_LOCK_REFUSED is the wrong code, why the
                       flag is opt-in rather than an unconditional flip, the
                       dark-factory arm) lives in ONE place — see
                       docs/prds/warm-lane-pool-cow-seeding.md §9.5 inv.11.
                       ACCEPTED-BUT-INERT wherever no refusal is reachable
                       (--assume-lane-lock-held, --record-base, WAIT=unlimited) --
-                      never a usage error, so a caller may pass it unconditionally
+                      never exits USAGE, so a caller may pass it unconditionally
                       without replicating this script's internal mode logic.
-                      The flag string above is what dark-factory's capability probe
-                      text-greps the lane's own copy of this script for, so it must
-                      stay a literal in the arg parser.
                       INDEPENDENT of this flag, both refusal arms ALWAYS prefix
                       `LANE_LOCK_CONTENDED:` onto the first stderr line, so
                       `grep LANE_LOCK_CONTENDED` separates lock contention from disk
-                      pressure even on a fleet still receiving 75.
+                      pressure even on a fleet still receiving LANE_LOCK_REFUSED.
 
 Record-base mode: stamp provenance beside the base target dir.
   --record-base dir   Write sidecar at $(dirname dir)/.warm-base-meta; print path on stdout.
+
+Capabilities mode: print the optional flags a caller must probe per lane vintage.
+  --capabilities      Print the capability-gated flags, one per line, on stdout and
+                      exit 0, ignoring every other argument.  The base flags every
+                      vintage accepts are not listed.
+
+Exit-codes mode: print this script's exit-code table.
+  --exit-codes        Print one row per exit code, <code><TAB><NAME><TAB><meaning>,
+                      on stdout and exit 0, ignoring every other argument.
+                      This text names each failure code by its NAME (FAILED,
+                      USAGE, BAD_KNOB, LANE_LOCK_REFUSED, ...); that table gives
+                      the values.
 
 Options:
   -h, --help          Print this message and exit (0).
@@ -371,8 +444,8 @@ Guards (seed mode, fail-closed before any work):
            (pool-level sibling — same XFS mount → atomic mv; dot-prefixed → invisible
            to any walker rooted at the lane: DF git clean, find, cargo; #4896).
          Misuse refusals (checked before any rename; --fresh-checkout only):
-           REIFY_WARM_LANE_MOUNT set + LANE_TARGET not under mount → exit 1.
-           LANE_TARGET or LANE_DIR == BASE_TARGET_DIR (self-clobber) → exit 1.
+           REIFY_WARM_LANE_MOUNT set + LANE_TARGET not under mount → FAILED.
+           LANE_TARGET or LANE_DIR == BASE_TARGET_DIR (self-clobber) → FAILED.
          REIFY_WARM_LANE_RESEED_TRASH_SYNC=1 forces synchronous trash rm (tests).
 
 Environment (escape hatch):
@@ -384,6 +457,43 @@ EOF
 }
 
 # ── arg parsing ───────────────────────────────────────────────────────────────
+# The parser admits exactly the flags these two arrays list, and no other:
+#   BASE_FLAGS    the flags every vintage of this script accepts. Never listed
+#                 by --capabilities.
+#   CAPABILITIES  the capability-gated flags: optional flags an older checkout's
+#                 parser rejects, so a caller must probe each lane's own copy
+#                 before passing one. `--capabilities` prints this list.
+# A flag neither array lists is refused as unknown before any parser arm is
+# consulted, so an arm alone never ships a flag. B9 in
+# tests/infra/test_seed_warm_lane.sh checks this by running seed (rule: PRD
+# docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md D10).
+# dark-factory's git_ops._seed_script_supports still probes by substring search of this file's text until dark_factory:6855 lands: keep every capability flag spelled literally here.
+readonly BASE_FLAGS=(-h --help --fresh-checkout --reset-in-place --lane-lock --base-commit --touch --record-base)
+readonly CAPABILITIES=(--assume-lane-lock-held --distinct-lock-refusal-rc)
+
+# _seed_flag_known <flag>: 0 iff <flag> is listed in BASE_FLAGS or CAPABILITIES.
+_seed_flag_known() {
+    local known
+    for known in "${BASE_FLAGS[@]}" "${CAPABILITIES[@]}"; do
+        [ "$known" = "$1" ] && return 0
+    done
+    return 1
+}
+
+# Answer the query modes before argv parsing, so that no other argument can fail them.
+for _arg in "$@"; do
+    case "$_arg" in
+        --capabilities)
+            printf '%s\n' "${CAPABILITIES[@]}"
+            exit "$RC_OK"
+            ;;
+        --exit-codes)
+            _print_exit_codes
+            exit "$RC_OK"
+            ;;
+    esac
+done
+
 MODE=""             # set to "seed" or "record-base" after validation
 FRESH_CHECKOUT=""
 RESET_IN_PLACE=""
@@ -397,9 +507,18 @@ _POSITIONALS=()
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        -*)
+            if ! _seed_flag_known "$1"; then
+                err "Unknown flag: $1"
+                err "Run '$(basename "$0") --help' for usage."
+                exit "$RC_USAGE"
+            fi
+            ;;
+    esac
+    case "$1" in
         -h|--help)
             _usage
-            exit 0
+            exit "$RC_OK"
             ;;
         --fresh-checkout)
             FRESH_CHECKOUT=1
@@ -417,35 +536,31 @@ while [ $# -gt 0 ]; do
             ASSUME_LANE_LOCK_HELD=1
             shift
             ;;
-        # NOTE: this flag string must stay a LITERAL here. dark-factory's
-        # capability probe text-greps the LANE's own copy of this script for
-        # it (the proven _seed_script_supports_assume_lane_lock_held
-        # mechanism), so a value synthesised from a variable would be
-        # invisible to the probe and the flag would never be passed.
         --distinct-lock-refusal-rc)
             DISTINCT_LOCK_REFUSAL_RC=1
             shift
             ;;
         --base-commit)
-            [ $# -ge 2 ] || { err "--base-commit requires a value"; exit 2; }
+            [ $# -ge 2 ] || { err "--base-commit requires a value"; exit "$RC_USAGE"; }
             BASE_COMMIT="$2"
             shift 2
             ;;
         --touch)
-            [ $# -ge 2 ] || { err "--touch requires a value"; exit 2; }
+            [ $# -ge 2 ] || { err "--touch requires a value"; exit "$RC_USAGE"; }
             TOUCH_PATHS+=("$2")
             shift 2
             ;;
         --record-base)
-            [ $# -ge 2 ] || { err "--record-base requires a value"; exit 2; }
+            [ $# -ge 2 ] || { err "--record-base requires a value"; exit "$RC_USAGE"; }
             RECORD_BASE_DIR="$2"
             MODE="record-base"
             shift 2
             ;;
         -*)
-            err "Unknown flag: $1"
-            err "Run '$(basename "$0") --help' for usage."
-            exit 2
+            # Reached only by a flag BASE_FLAGS or CAPABILITIES lists with no
+            # arm above: the script itself is miswired.
+            err "internal wiring error: flag $1 is listed in BASE_FLAGS or CAPABILITIES but has no parser arm"
+            exit "$RC_USAGE"
             ;;
         *)
             _POSITIONALS+=("$1")
@@ -459,11 +574,11 @@ if [ "$MODE" = "record-base" ]; then
     # record-base mode: no positionals or mode flags allowed
     if [ "${#_POSITIONALS[@]}" -gt 0 ]; then
         err "--record-base mode: unexpected positional arguments: ${_POSITIONALS[*]}"
-        exit 2
+        exit "$RC_USAGE"
     fi
     if [ -n "$FRESH_CHECKOUT" ] || [ -n "$RESET_IN_PLACE" ]; then
         err "--record-base mode: --fresh-checkout/--reset-in-place are invalid here"
-        exit 2
+        exit "$RC_USAGE"
     fi
 else
     # seed mode: require exactly 2 positionals + exactly one of the mode flags
@@ -471,20 +586,20 @@ else
     if [ "${#_POSITIONALS[@]}" -lt 2 ]; then
         err "seed mode requires <base_target_dir> and <lane_dir> as positional arguments"
         err "Run '$(basename "$0") --help' for usage."
-        exit 2
+        exit "$RC_USAGE"
     fi
     if [ "${#_POSITIONALS[@]}" -gt 2 ]; then
         err "seed mode: unexpected extra positional arguments: ${_POSITIONALS[*]:2}"
-        exit 2
+        exit "$RC_USAGE"
     fi
     if [ -n "$FRESH_CHECKOUT" ] && [ -n "$RESET_IN_PLACE" ]; then
         err "Specify exactly one of --fresh-checkout or --reset-in-place, not both."
-        exit 2
+        exit "$RC_USAGE"
     fi
     if [ -z "$FRESH_CHECKOUT" ] && [ -z "$RESET_IN_PLACE" ]; then
         err "Specify exactly one of --fresh-checkout or --reset-in-place."
         err "Run '$(basename "$0") --help' for usage."
-        exit 2
+        exit "$RC_USAGE"
     fi
     # --assume-lane-lock-held (opt-out for callers that already hold the lane
     # lock) and --lane-lock (tell seed to acquire it) are contradictory: one
@@ -495,7 +610,7 @@ else
     if [ -n "$ASSUME_LANE_LOCK_HELD" ] && [ -n "$LANE_LOCK_OPT" ]; then
         err "--assume-lane-lock-held and --lane-lock are mutually exclusive: --assume-lane-lock-held asserts the caller already holds \${LANE_DIR}.lock (seed must NOT acquire), while --lane-lock tells seed to acquire it. Pass at most one."
         err "Run '$(basename "$0") --help' for usage."
-        exit 2
+        exit "$RC_USAGE"
     fi
 
     BASE_TARGET_DIR="${_POSITIONALS[0]}"
@@ -787,7 +902,7 @@ _DELTA_PATHS=()
 _touch_existing_delta_path() {
     local path="$1"
     [ -e "$path" ] || return 1
-    touch "$path" || exit 1
+    touch "$path" || exit "$RC_FAILED"
     _DELTA_PATHS+=("$path")
 }
 
@@ -983,14 +1098,14 @@ _relocate_depinfo_inputs() {
         depinfo_helper="$_SCRIPT_DIR/relocate-depinfo-paths.py"
         if [ ! -f "$depinfo_helper" ]; then
             err "relocate-depinfo-paths.py not found at $depinfo_helper — cargo dep-info input paths stay under the base's build root, so lane edits to inputs outside a unit's package would be invisible (§9.5 inv.15); seed aborted (cold rebuild forced)"
-            exit 1
+            exit "$RC_FAILED"
         fi
         depinfo_rc=0
         python3 "$depinfo_helper" --from-root "$from_root" \
             --to-root "$lane_rp" "$LANE_TARGET" >&2 || depinfo_rc=$?
         if [ "$depinfo_rc" -ne 0 ]; then
             err "relocate-depinfo-paths.py exited $depinfo_rc — cargo dep-info input paths may still name the base's build root (§9.5 inv.15); seed aborted (cold rebuild forced)"
-            exit 1
+            exit "$RC_FAILED"
         fi
     fi
 }
@@ -1121,12 +1236,12 @@ _drop_canon_invocation_files() {
     local helper="$_SCRIPT_DIR/drop-canon-invocation-files.py" rc=0
     if [ ! -f "$helper" ]; then
         err "drop-canon-invocation-files.py not found at $helper — the clone may carry another tree's canonical-build-path journal or session files (§9.5 inv.17); seed aborted (cold rebuild forced)"
-        exit 1
+        exit "$RC_FAILED"
     fi
     python3 "$helper" "$LANE_TARGET" >&2 || rc=$?
     if [ "$rc" -ne 0 ]; then
         err "drop-canon-invocation-files.py exited $rc — the clone may still carry another tree's canonical-build-path journal or session files (§9.5 inv.17); seed aborted (cold rebuild forced)"
-        exit 1
+        exit "$RC_FAILED"
     fi
 }
 
@@ -1153,7 +1268,7 @@ if [ "$MODE" = "record-base" ]; then
     ok "Base provenance recorded at $SIDECAR"
     # STDOUT contract: print sidecar path on success
     echo "$SIDECAR"
-    exit 0
+    exit "$RC_OK"
 fi
 
 # ── main: seed mode ───────────────────────────────────────────────────────────
@@ -1162,7 +1277,7 @@ info "seed-warm-lane.sh: base=$BASE_TARGET_DIR  lane=$LANE_DIR"
 
 # ── Base-absent guard (distinct from reflink-unsupported; esc-triaged 2026-07-03) ──
 # A MISSING CoW base (absent dir / removed-or-dangling base symlink / non-dir) is
-# NOT a reflink-capability fault. Fail with a distinct code (76) and an accurate
+# NOT a reflink-capability fault. Fail with a distinct code (RC_BASE_ABSENT) and an accurate
 # diagnostic BEFORE the clone so operators + DF's BASE_ABSENT discriminant are not
 # sent down a reflink/filesystem dead-end (the actual cp error would be
 # "cannot stat <base>/target: No such file or directory").
@@ -1178,7 +1293,7 @@ if [ ! -d "$BASE_TARGET_DIR" ]; then
     err "Warm base target dir absent/unresolvable: $BASE_TARGET_DIR"
     err "The warm base is missing — run scripts/refresh-warm-base.sh (or scripts/seed-warm-base-initial.sh for first standup) to (re)establish it."
     err "NOT a reflink-capability fault; the CoW base source does not exist."
-    exit 76
+    exit "$RC_BASE_ABSENT"
 fi
 
 # ── read sidecar ──────────────────────────────────────────────────────────────
@@ -1192,7 +1307,7 @@ if [ "$ENV_RUSTFLAGS" != "$RECORDED_RUSTFLAGS" ]; then
     err "RUSTFLAGS mismatch: env RUSTFLAGS=${ENV_RUSTFLAGS@Q} but base recorded RUSTFLAGS=${RECORDED_RUSTFLAGS@Q}"
     err "The base artifact was built with different RUSTFLAGS — seeding would produce a cold rebuild."
     err "Re-build the warm base with matching RUSTFLAGS, or update the base sidecar via --record-base."
-    exit 1
+    exit "$RC_FAILED"
 fi
 
 # ── S1: invocation fingerprint guard (fail-closed, before any work) ──────────
@@ -1201,49 +1316,51 @@ if [ "$ENV_INVOCATION" != "$RECORDED_INVOCATION" ]; then
     err "Invocation mismatch: env REIFY_WARM_LANE_INVOCATION=${ENV_INVOCATION@Q} but base recorded INVOCATION=${RECORDED_INVOCATION@Q}"
     err "The base artifact was built with a different invocation fingerprint — seeding would produce a cold rebuild."
     err "Re-build the warm base with matching REIFY_WARM_LANE_INVOCATION, or update via --record-base."
-    exit 1
+    exit "$RC_FAILED"
 fi
 
 # ── acquire-time lane-lock exclusivity (PRD §9.5 inv.11; esc-5214/task 5354) ──
-# Acquire an EXCLUSIVE flock on the sibling-path ${LANE_DIR}.lock -- the SAME
-# convention thin-warm-lane.sh's T3 (FD 9) and warm-lane-gc.sh's live-consumer
-# probe (FD 8) already use -- BEFORE any target mutation (i.e. before the
-# mode-split below / the fresh-checkout mv), and hold it across the whole run so
-# the destructive replace+clone never races a live consumer (inv.2: one consumer
-# per lane at a time). Runs before the mode-split so it guards BOTH
-# --fresh-checkout and --reset-in-place.
+# An EXCLUSIVE flock on the lane's sibling-path lock -- lane_lock_path's
+# output, held on LANE_LOCK_FD (8), the same lock and FD thin-warm-lane.sh and
+# warm-lane-gc.sh hold it on, all owned by scripts/lib_lane_lock.sh -- is in
+# force BEFORE any target mutation (i.e. before the mode-split below / the
+# fresh-checkout mv) and across the whole run, so the destructive
+# replace+clone never races a live consumer (inv.2: one consumer per lane at a
+# time). Runs before the mode-split so it guards BOTH --fresh-checkout and
+# --reset-in-place. Exactly one of two arms provides it:
 #
-# FAIL-SAFE DEFAULT (esc-5214/task 5354): acquire whenever --fresh-checkout is in
-# effect, OR when --lane-lock is explicitly passed (the latter preserves the
-# --reset-in-place opt-in). The #5223 guard was opt-in via --lane-lock and thus
-# BYPASSABLE by any acquire-path caller (dark-factory ζ) that simply omitted the
-# flag -- exactly esc-5214, where a --fresh-checkout reseed clobbered a live
+# ASSUMED (--assume-lane-lock-held): the caller ALREADY holds the lock (thin
+# --reseed and gc reclaim on FD 8, and -- the caller that dominates in
+# production -- DF _seed_warm_lane's outer flock, which passes this flag on
+# BOTH pool acquires, so the acquire arm below is live for neither). flock is
+# not re-entrant across a process tree, so seed re-opening+flocking the same
+# file would self-refuse against the caller's own held lock: seed acquires
+# nothing. The claim is VERIFIED, not trusted (task 8624):
+# lane_lock_assert_held must observe an exclusive holder, or seed exits
+# RC_LANE_LOCK_NOT_HELD with `LANE_LOCK_NOT_HELD:` before touching the lane.
+# dark-factory maps that code to FAULT: a caller claiming a hold it does not have is a wiring fault, not
+# contention. No trap is installed on this arm, because the lock (and its FD
+# 8, inherited) is the caller's to release (lib header, LANE-LOCK RELEASE
+# CONTRACT).
+#
+# ACQUIRED (FAIL-SAFE DEFAULT, esc-5214/task 5354): otherwise seed takes the
+# lock itself whenever --fresh-checkout is in effect, OR when --lane-lock is
+# explicitly passed (the latter preserves the --reset-in-place opt-in). The
+# #5223 guard was opt-in via --lane-lock and thus BYPASSABLE by any
+# acquire-path caller (dark-factory ζ) that simply omitted the flag --
+# exactly esc-5214, where a --fresh-checkout reseed clobbered a live
 # consumer's in-flight build (zero-byte rmeta, ENOENT). A fail-safe default
 # cannot be bypassed by omission. Per the "reify ships the primitive,
 # dark-factory wires the invocation" seam, the durable fix belongs here in the
-# primitive; dark-factory needs no change (it already handles exit-75/queue per
-# #5223, it just never triggered it because the flag was never passed).
-#
-# flock is NOT re-entrant across a process tree, so a caller that ALREADY holds
-# ${LANE_DIR}.lock itself (thin --reseed on FD 9, gc reclaim on FD 8) must opt
-# OUT via --assume-lane-lock-held rather than have seed re-open+flock the same
-# file (which would self-refuse against the caller's own held lock).
-_should_acquire_lane_lock=""
-if [ -n "$FRESH_CHECKOUT" ] || [ -n "$LANE_LOCK_OPT" ]; then
-    _should_acquire_lane_lock=1
-fi
-# --assume-lane-lock-held (opt-out): the caller asserts it ALREADY holds
-# ${LANE_DIR}.lock (thin --reseed on FD 9, gc reclaim on FD 8, and -- the caller
-# that dominates in production -- DF _seed_warm_lane's outer flock, which passes
-# this on BOTH pool acquires, so the default above is live for neither). flock is not
-# re-entrant across a process tree, so seed re-opening+flocking the same file
-# would self-refuse against the caller's own held lock. Skip our own acquire
-# entirely; the caller's held lock already provides the inv.2 exclusivity.
+# primitive.
+LANE_LOCK="$(lane_lock_path "$LANE_DIR")"
 if [ -n "$ASSUME_LANE_LOCK_HELD" ]; then
-    _should_acquire_lane_lock=""
-fi
-if [ -n "$_should_acquire_lane_lock" ]; then
-    LANE_LOCK="${LANE_DIR}.lock"
+    if ! lane_lock_assert_held "$LANE_DIR"; then
+        err "LANE_LOCK_NOT_HELD: $LANE_LOCK_ASSERT_DETAIL"
+        err "--assume-lane-lock-held asserts the caller holds the lane lock; refusing to touch the lane without it (inv.2)."
+        exit "$RC_LANE_LOCK_NOT_HELD"
+    fi
+elif [ -n "$FRESH_CHECKOUT" ] || [ -n "$LANE_LOCK_OPT" ]; then
     # Mirrors thin-warm-lane.sh's breadcrumb: the pool's acquire/release
     # convention (inv.2) guarantees this lock file already exists for any
     # lane that went through acquire_lane; a missing lock here likely means
@@ -1251,8 +1368,8 @@ if [ -n "$_should_acquire_lane_lock" ]; then
     [ -e "$LANE_LOCK" ] || info "Lane lock does not exist yet, creating: $LANE_LOCK (lane may never have been acquired through the pool)"
 
     # REIFY_WARM_LANE_LANE_LOCK_WAIT (opt-in knob, default 0): it governs THIS
-    # block, so it binds only a caller that REACHES it -- one that lets seed
-    # self-acquire. Neither production pool acquire does: both pass
+    # arm, so it binds only a caller that REACHES it -- one that lets seed
+    # acquire. Neither production pool acquire does: both pass
     # --assume-lane-lock-held, so the knob is inert for BOTH roles and DF's
     # outer flock carries its own bounded wait (30s) and timeout code (124)
     # instead (see the --lane-lock header note). The callers it does bind are
@@ -1266,11 +1383,11 @@ if [ -n "$_should_acquire_lane_lock" ]; then
     # WITHDRAWN as advice addressed to a non-caller (PRD §9.3 NAMING
     # paragraph). Validation mirrors lib_lane_x_flock.sh's
     # REIFY_LANE_X_FLOCK_WAIT gate (non-negative integer or "unlimited",
-    # else exit 64/usage) and runs BEFORE the lock FD is even opened, so a
+    # else RC_BAD_KNOB) and runs BEFORE the lock FD is even opened, so a
     # bad knob can never touch the target.
     # ══ LANE-LOCK REFUSAL EXIT CODE (task #5568) ═════════════════════════════
     #
-    # WHY (75-as-disk-pressure conflation, esc-5556-1, why the flag is opt-in,
+    # WHY (LANE_LOCK_REFUSED-as-disk-pressure conflation, esc-5556-1, why the flag is opt-in,
     # the reserved-code survey, the dark-factory arm): docs/prds/
     # warm-lane-pool-cow-seeding.md §9.5 inv.11 is the SINGLE normative home.
     # Deliberately not restated here (G7 no-lockstep-duplication) -- the same
@@ -1278,167 +1395,66 @@ if [ -n "$_should_acquire_lane_lock" ]; then
     #
     # MECHANICS (defined ONCE here, used by BOTH refusal arms below -- the
     # flock -n immediate refusal and the flock -w queue timeout share ONE code):
-    #   75 (EX_TEMPFAIL) by DEFAULT -- unchanged from before #5568.
-    #   77 (EX_NOPERM)   under --distinct-lock-refusal-rc.
+    #   RC_LANE_LOCK_REFUSED (EX_TEMPFAIL) by DEFAULT -- unchanged from before #5568.
+    #   RC_LANE_LOCK_CONTENDED (EX_NOPERM) under --distinct-lock-refusal-rc.
+    # (Values: `seed-warm-lane.sh --exit-codes`.)
     # (Tests: Block Q Q11a/Q11b, Q12a/Q12b.)
-    LANE_LOCK_REFUSAL_RC=75
+    LANE_LOCK_REFUSAL_RC="$RC_LANE_LOCK_REFUSED"
     if [ -n "$DISTINCT_LOCK_REFUSAL_RC" ]; then
-        LANE_LOCK_REFUSAL_RC=77
+        LANE_LOCK_REFUSAL_RC="$RC_LANE_LOCK_CONTENDED"
     fi
     # The flag is ACCEPTED-BUT-INERT, never a usage error, wherever no refusal
     # is reachable (--assume-lane-lock-held, --record-base, WAIT=unlimited), so
     # a caller may pass it unconditionally. (Q11d/Q11e/Q11f pin the inert
     # paths; contrast --assume-lane-lock-held + --lane-lock, which IS a usage
     # error because those two contradict each other.) The `LANE_LOCK_CONTENDED:`
-    # stderr prefix both arms emit is INDEPENDENT of this flag -- always on.
-    # (Tests: Block Q Q13.)
+    # stderr prefix both arms emit (lane_lock_acquire prints it) is
+    # INDEPENDENT of this flag -- always on. (Tests: Block Q Q13.)
     # ═════════════════════════════════════════════════════════════════════════
 
     LANE_LOCK_WAIT="${REIFY_WARM_LANE_LANE_LOCK_WAIT:-0}"
-    _llw_unlimited=0
+    # The '' alternative is defensive-only: `:-` substitutes the default for
+    # both unset AND empty, so LANE_LOCK_WAIT can never actually be empty here
+    # -- kept in case that assignment ever changes. The lib takes `unlimited`
+    # in lower case only, so the case-insensitive spelling is folded here.
     case "$LANE_LOCK_WAIT" in
-        [Uu][Nn][Ll][Ii][Mm][Ii][Tt][Ee][Dd]) _llw_unlimited=1 ;;
+        [Uu][Nn][Ll][Ii][Mm][Ii][Tt][Ee][Dd]) LANE_LOCK_WAIT=unlimited ;;
+        ''|*[!0-9]*)
+            err "REIFY_WARM_LANE_LANE_LOCK_WAIT must be a non-negative integer or 'unlimited' (got '${LANE_LOCK_WAIT}')"
+            exit "$RC_BAD_KNOB"
+            ;;
     esac
-    if [ "$_llw_unlimited" -eq 0 ]; then
-        # The '' alternative is defensive-only: LANE_LOCK_WAIT is assigned via
-        # ${REIFY_WARM_LANE_LANE_LOCK_WAIT:-0}, and `:-` substitutes the
-        # default for both unset AND empty, so LANE_LOCK_WAIT can never
-        # actually be empty here -- kept in case that assignment ever changes.
-        case "$LANE_LOCK_WAIT" in
-            ''|*[!0-9]*)
-                err "REIFY_WARM_LANE_LANE_LOCK_WAIT must be a non-negative integer or 'unlimited' (got '${LANE_LOCK_WAIT}')"
-                exit 64
-                ;;
-        esac
-    fi
 
-    # Fixed FD 9 (matches thin-warm-lane.sh's T3 convention, not dynamically
-    # allocated): this silently reassigns any FD 9 already open in this
-    # process, so callers passing --lane-lock must not hold a load-bearing
-    # FD 9 of their own across this invocation -- see the --lane-lock header
-    # note above and thin-warm-lane.sh --reseed, the one caller that already
-    # holds ${LANE_DIR}.lock on FD 9 itself and therefore omits --lane-lock.
-    exec 9>"$LANE_LOCK"
-    if [ "$_llw_unlimited" -eq 1 ]; then
-        flock 9   # block until acquired -- never refuses, no refusal-rc case
-    elif [ "$LANE_LOCK_WAIT" = "0" ]; then
-        if ! flock -n 9; then
-            exec 9>&-
-            err "LANE_LOCK_CONTENDED: Lane lock held by a live consumer (flock -n failed): $LANE_LOCK"
+    _acq_rc=0
+    lane_lock_acquire "$LANE_DIR" "$LANE_LOCK_WAIT" || _acq_rc=$?
+    case "$_acq_rc" in
+        0)
+            ;;
+        75)
+            # lane_lock_acquire already printed the one LANE_LOCK_CONTENDED line.
             err "Refusing to reseed an ASSIGNED lane (inv.2: one consumer per lane at a time)."
             exit "$LANE_LOCK_REFUSAL_RC"
-        fi
-    else
-        if ! flock -w "$LANE_LOCK_WAIT" 9; then
-            exec 9>&-
-            err "LANE_LOCK_CONTENDED: Lane lock still held by a live consumer after waiting ${LANE_LOCK_WAIT}s (flock -w timed out): $LANE_LOCK"
-            err "Refusing to reseed an ASSIGNED lane (inv.2: one consumer per lane at a time)."
-            exit "$LANE_LOCK_REFUSAL_RC"
-        fi
-    fi
-    unset _llw_unlimited
-    # FD 9 stays open (lock held) for the rest of the run -- spanning the
-    # mv+clone below with no check-then-act gap.
-    #
-    # ══ LANE-LOCK RELEASE CONTRACT (task #5705) ══════════════════════════════
-    #
-    # THIS BLOCK IS THE SINGLE SOURCE OF TRUTH for the mechanism and for the
-    # measured rates. Every other site that touches FD 9 -- the --lane-lock
-    # header note, _usage(), the two detached background jobs below (each
-    # spelled `{ _close_inherited_fds; rm -rf ...; } </dev/null >/dev/null 2>&1 &`,
-    # task #6219 amendment), tests/infra/test_seed_lane_lock_release_soak.sh,
-    # tests/infra/README.md --
-    # carries a ONE-LINE POINTER here, never a copy of the argument or of the
-    # numbers. Re-measuring (which is exactly what the soak harness exists to
-    # make easy) must then edit one place, not six; the house G7
-    # no-lockstep-duplication rule, and the reason the pre-amendment version of
-    # this comment was cut down.
-    #
-    # WHY AN EXPLICIT LOCK_UN AND NOT JUST PROCESS EXIT / `exec 9>&-`:
-    # a flock is attached to the OPEN FILE DESCRIPTION, not to the descriptor.
-    # The detached background jobs below (the orphan sweep and the
-    # reseed-trash rm) close every inherited descriptor, INCLUDING this one,
-    # via `_close_inherited_fds` (see its own doc-comment near the log
-    # helpers) in the forked CHILD, AFTER the fork -- so between fork() and
-    # that close the child holds a dup of this very OFD and the exclusive
-    # lock is STILL HELD, even once this process has exited. A consumer
-    # probing the instant seed exits then sees a held lock, and
-    # acquire_lane's default is a non-blocking `flock -n` (refusing with
-    # $LANE_LOCK_REFUSAL_RC -- 75 EX_TEMPFAIL by default, 77 under
-    # --distinct-lock-refusal-rc), so it is spuriously refused. Note the
-    # refusal is spurious EITHER WAY: #5568's rc only makes a real refusal
-    # legible, it does not make this window benign. `flock -u` on any
-    # descriptor referring to the OFD drops the lock for every process holding
-    # a dup, which closes the window; closing our own descriptor provably does
-    # not. Measured on a 32-core host under 24 busy-spin workers (against the
-    # then-current explicit `9<&-` close; `_close_inherited_fds` closes FD 9
-    # the same way -- in the child, after the fork -- just discovered
-    # generically rather than by number, so this timing measurement is
-    # unchanged by the task #6219 amendment), held-after-exit over 200
-    # trials: `9<&-` alone 16/200, `9<&-` + parent `exec 9>&-` 14/200,
-    # `9<&-` + parent `flock -u 9` 0/200.
-    #
-    # WHY AN EXIT TRAP AND NOT A STATEMENT AT THE SUCCESS TAIL: a tail
-    # statement is unreachable the moment seed aborts after acquiring -- the
-    # hard reflink error, the same-FS check, and every `set -euo pipefail`
-    # abort in the mid-run find walks / the _assert_delta_newer_than_build_
-    # outputs post-condition are all DOWNSTREAM of the orphan sweep that has
-    # already forked a detached child, so they carry the identical race.
-    # (test_seed_warm_lane.sh Q4e pins that failure-path coverage.)
-    #
-    # SIGNAL COVERAGE -- what "every exit path" does and does not include:
-    # an EXIT trap covers signal death too, for TERM/INT/HUP. That is not an
-    # assumption, it is bash's documented termsig_handler behaviour: on a
-    # terminating signal bash runs the EXIT trap FIRST and only then re-raises
-    # the signal against itself, so the exit status stays signal-accurate.
-    # Measured directly against this release shape (parent holds the lock, a
-    # live child holds a dup of the OFD and never closes it, probe fires after
-    # the parent is gone), for both a foreground-child and a builtin-loop
-    # victim: TERM -> trap ran, rc 143, lock FREE; INT -> trap ran, rc 130,
-    # lock FREE; HUP -> trap ran, rc 129, lock FREE; KILL -> trap did NOT run,
-    # lock HELD. So SIGKILL is the ONE uncovered case, and it is uncoverable in
-    # principle: no userspace release can run. Its residual exposure is the
-    # same fork window described above and no wider -- the kernel closes FD 9,
-    # and only a detached child forked microseconds earlier can still be
-    # holding a dup; in the dominant real shapes (systemd stop, an orchestrator
-    # tearing down a cgroup, Ctrl-C on a pipeline) the signal reaches the whole
-    # process group, so that child dies with us.
-    # REJECTED ALTERNATIVE -- adding `trap _release_lane_lock EXIT INT TERM HUP`
-    # explicitly: it is redundant given the above, and it would be actively
-    # harmful. Installing a handler for a terminating signal switches bash from
-    # "die now" to bash's DEFERRED-trap semantics -- a trapped signal received
-    # while a foreground command runs is not delivered until that command
-    # completes -- so a SIGTERM arriving during the multi-GB `cp -a` clone or a
-    # whole-tree `find` walk would be ignored for the duration, blowing through
-    # an orchestrator stop window that today kills seed promptly.
-    #
-    # WHY THE TRAP IS INSTALLED *HERE* RATHER THAN UNCONDITIONALLY WITH AN
-    # IN-BODY GUARD: under --assume-lane-lock-held (thin --reseed on FD 9,
-    # warm-lane-gc.sh reclaim) _should_acquire_lane_lock is empty, we never
-    # open FD 9, and FD 9 is INHERITED from the caller -- an unguarded
-    # `flock -u 9` would release the CALLER's lock, strictly worse than the bug
-    # being fixed. Installing inside this branch makes that structurally
-    # impossible rather than conditionally avoided: on the inheritance path the
-    # trap does not exist at all. (Q7b pins it.)
-    #
-    # Ordering note: the $LANE_LOCK_REFUSAL_RC refusal paths above do their own `exec 9>&-`
-    # and error out BEFORE this line, so they never reach the trap and there is
-    # no double-close. The script has no other trap to compose with.
-    # ═════════════════════════════════════════════════════════════════════════
+            ;;
+        64)
+            exit "$RC_BAD_KNOB"
+            ;;
+        *)
+            err "Could not take the lane lock $LANE_LOCK (lane_lock_acquire exited $_acq_rc); refusing to touch the lane."
+            exit "$RC_FAILED"
+            ;;
+    esac
+    unset _acq_rc
+    # The lock stays held on FD 8 for the rest of the run -- spanning the
+    # mv+clone below with no check-then-act gap -- and is dropped by an
+    # explicit lane_lock_release from an EXIT trap installed HERE, on the
+    # acquire arm only. Why both: scripts/lib_lane_lock.sh, LANE-LOCK RELEASE
+    # CONTRACT (task #5705). The script has no other trap to compose with.
     _release_lane_lock() {
         # $? on the FIRST line captures the status that triggered the trap;
         # `return $_rc` preserves it so exit codes are unchanged (notably the
-        # exit 1 of the reflink hard-error path, which is downstream of here).
+        # RC_FAILED exit of the reflink hard-error path, which is downstream of here).
         local _rc=$?
-        # Every command is `|| true`-guarded: `set -euo pipefail` is in force,
-        # and a failing command inside an EXIT trap would abort the trap
-        # mid-way and lose the exit status. `exec 9>&-` is deliberately NOT
-        # written as `exec 9>&- 2>/dev/null || true` -- an `exec` carrying
-        # redirections and NO command applies them PERMANENTLY to the shell,
-        # so that `2>/dev/null` would silence every later diagnostic rather
-        # than just this close.
-        flock -u 9 2>/dev/null || true
-        exec 9>&- || true
+        lane_lock_release
         # STRUCTURAL RELEASE MARKER (technique S, docs/prds/
         # infra-test-wallclock-deflake.md §2): proves this path ran without a
         # timing assertion. test_seed_warm_lane.sh's Q4b/Q4e grep the literal
@@ -1476,7 +1492,7 @@ if [ -n "$FRESH_CHECKOUT" ]; then
                 err "  LANE_TARGET: $_rp_lane_target"
                 err "  REIFY_WARM_LANE_MOUNT (canonicalized): $_rp_mount"
                 err "  The --fresh-checkout replace path is restricted to the warm-lane mount."
-                exit 1
+                exit "$RC_FAILED"
                 ;;
         esac
     fi
@@ -1506,7 +1522,7 @@ if [ -n "$FRESH_CHECKOUT" ]; then
         err "  LANE_DIR: $_rp_lane_dir"
         err "  BASE_TARGET_DIR: $_rp_base_target"
         err "  Renaming the base to trash and cloning onto it would destroy the warm base."
-        exit 1
+        exit "$RC_FAILED"
     fi
 
     # --fresh-checkout: replace-existing semantics (D10 always-re-seed-at-acquire).
@@ -1546,7 +1562,7 @@ if [ -n "$FRESH_CHECKOUT" ]; then
             err "  RESEED_TRASH_DIR ($RESEED_TRASH_DIR, dev=$_rp_trash_dev) are on different filesystems."
             err "  mv LANE_TARGET→RESEED_TRASH cannot be atomic; aborting seed."
             err "  Resolution: ensure LANE_DIR is a plain dir, not a mount point (provision-warm-lane-fs.sh contract)."
-            exit 1
+            exit "$RC_FAILED"
         fi
         unset _rp_lane_dev _rp_trash_dev
         # Sweep orphaned trash entries for this lane left by a prior crash/SIGKILL.
@@ -1558,8 +1574,8 @@ if [ -n "$FRESH_CHECKOUT" ]; then
         # near the log helpers for the full argument -- not restated here
         # (G7). Closes any lane-lock FD this or another caller may hold,
         # generically. It only NARROWS the fork-to-close window and cannot
-        # close it entirely -- see the LANE-LOCK RELEASE CONTRACT block at
-        # the flock acquire above (#5705).
+        # close it entirely -- see the LANE-LOCK RELEASE CONTRACT block in
+        # scripts/lib_lane_lock.sh (#5705).
         # </dev/null >/dev/null 2>&1 (task #6219): same rationale as the
         # reseed-trash rm below (see its comment for the full fd-1/fd-2
         # argument) -- this detached child must not hold a descriptor of a
@@ -1593,7 +1609,7 @@ else
     if [ -d "$LANE_TARGET" ] && [ -n "$(ls -A "$LANE_TARGET" 2>/dev/null)" ]; then
         err "Clobber guard: <lane_dir>/target already exists and is non-empty: $LANE_TARGET"
         err "seed-warm-lane.sh --reset-in-place only seeds cold/empty lanes. Remove the lane first."
-        exit 1
+        exit "$RC_FAILED"
     fi
 fi
 
@@ -1618,7 +1634,7 @@ info "Cloning $BASE_TARGET_DIR → $LANE_TARGET (--reflink=always) ..."
 if ! cp -a --reflink=always "$BASE_TARGET_DIR" "$LANE_TARGET"; then
     err "Reflink clone FAILED: cp -a --reflink=always $BASE_TARGET_DIR $LANE_TARGET"
     err "The filesystem does not support reflinks — seeding aborted (S2: no silent full-copy fallback)."
-    exit 1
+    exit "$RC_FAILED"
 fi
 _CLONE_ENDED_AT="${EPOCHREALTIME/,/.}"
 info "Clone complete: $LANE_TARGET"
@@ -1778,8 +1794,8 @@ if [ -n "$FRESH_CHECKOUT" ]; then
     # The SYNC (foreground) branch needs no change: it completes before seed
     # exits either way, so it never forks a detached child to close anything
     # for. As at the orphan sweep above, the close only NARROWS the
-    # fork-to-close window -- see the LANE-LOCK RELEASE CONTRACT block at the
-    # flock acquire above (#5705).
+    # fork-to-close window -- see the LANE-LOCK RELEASE CONTRACT block in
+    # scripts/lib_lane_lock.sh (#5705).
     # </dev/null >/dev/null 2>&1 (task #6219): this script's stdout is a single-use
     # machine-readable result channel -- exactly one echo "$LANE_TARGET" at
     # the very end (see the Stdout contract in the header) -- so a detached
@@ -1833,8 +1849,8 @@ fi
 # that file is tracked in THIS repo, so one grep re-checks it), never trust a date.
 #   The lane lock is the one gate that reads like a counterexample: seed's own
 #   acquire is default-on under $FRESH_CHECKOUT, but DF's `--assume-lane-lock-held`
-#   clears it on BOTH production pool acquires — see the --lane-lock note in the
-#   header.
+#   replaces it with a verified-held check (RC_LANE_LOCK_NOT_HELD when unheld) on BOTH production
+#   pool acquires — see the --lane-lock note in the header.
 
 # Both modes reach this drop. It follows the fresh-checkout block so that a seed
 # the inv.13 probe refuses pays no walk of the clone. Its walk covers

@@ -6,7 +6,7 @@
 mod clamp_probe;
 
 use reify_kernel_gmsh::{GmshKernel, MeshingOptions};
-use reify_ir::{ElementOrderTag, GeometryHandleId, GeometryKernel, QueryError};
+use reify_ir::{ElementOrderTag, GeometryHandleId, GeometryKernel, QueryError, VolumeMeshing};
 use reify_test_support::mesh_fixtures::{tessellated_cylinder_mesh, unit_cube_mesh};
 use reify_kernel_gmsh::{ffi, init};
 
@@ -76,7 +76,7 @@ fn cube_surface_produces_nonempty_p1_tet_mesh() {
 
 /// γ store/retrieve round-trip: a `VolumeMesh` produced by `mesh_to_volume`
 /// can be stored in the kernel via `store_volume_mesh` and read back by handle
-/// through the `GeometryKernel::volume_mesh` accessor, preserving its
+/// through the `VolumeMeshing::volume_mesh` accessor, preserving its
 /// structural invariants (multiple-of-4 P1 connectivity, >0 tets,
 /// `element_order == P1`).
 ///
@@ -137,9 +137,9 @@ fn trait_mesh_surface_to_volume_then_store_round_trips_through_dyn_kernel() {
     let kernel_ref: &dyn GeometryKernel = &kernel;
 
     // (1) Produce a tet VolumeMesh VALUE via the trait method.
-    let produced = kernel_ref
-        .mesh_surface_to_volume(&cube, ElementOrderTag::P1)
-        .expect("trait mesh_surface_to_volume must succeed for a closed unit-cube surface");
+    let produced =
+        reify_ir::kernel_calls::mesh_surface_to_volume(kernel_ref, &cube, ElementOrderTag::P1)
+            .expect("trait mesh_surface_to_volume must succeed for a closed unit-cube surface");
     assert_eq!(
         produced.element_order(),
         Some(ElementOrderTag::P1),
@@ -160,13 +160,11 @@ fn trait_mesh_surface_to_volume_then_store_round_trips_through_dyn_kernel() {
 
     // (2) Store it via the trait method → handle.
     let produced_clone = produced.clone();
-    let handle = kernel_ref
-        .store_volume_mesh(produced)
+    let handle = reify_ir::kernel_calls::store_volume_mesh(kernel_ref, produced)
         .expect("trait store_volume_mesh must return Ok(handle)");
 
     // (3) Read it back by handle → equal VolumeMesh (round-trip).
-    let read_back = kernel_ref
-        .volume_mesh(handle)
+    let read_back = reify_ir::kernel_calls::volume_mesh(kernel_ref, handle)
         .expect("volume_mesh(handle) must return the stored VolumeMesh");
     assert_eq!(
         read_back.element_order(),
@@ -207,11 +205,14 @@ fn trait_mesh_surface_to_volume_output_is_reproducible_across_repeated_calls() {
     const REPS: usize = 3;
     let reps: Vec<(Vec<f32>, Vec<u32>)> = (0..REPS)
         .map(|rep| {
-            let vm = kernel_ref
-                .mesh_surface_to_volume(&surface, ElementOrderTag::P1)
-                .unwrap_or_else(|e| {
-                    panic!("plain producer must succeed on the closed cylinder (rep {rep}): {e:?}")
-                });
+            let vm = reify_ir::kernel_calls::mesh_surface_to_volume(
+                kernel_ref,
+                &surface,
+                ElementOrderTag::P1,
+            )
+            .unwrap_or_else(|e| {
+                panic!("plain producer must succeed on the closed cylinder (rep {rep}): {e:?}")
+            });
             assert_eq!(
                 vm.element_order(),
                 Some(ElementOrderTag::P1),
@@ -408,7 +409,9 @@ fn p2_element_order_produces_stride_10_tet_indices() {
 /// set.
 ///
 /// The literals are coupled to the gmsh build in `/opt/reify-deps`; a gmsh pin
-/// bump re-captures them.
+/// bump re-captures them. #12559 re-captured the node counts when the readback
+/// stopped returning each node once per entity in its closure; the element
+/// counts did not move.
 #[test]
 fn deterministic_unit_cube_p1_and_p2_meshes_keep_their_node_and_element_counts() {
     struct PinnedCounts {
@@ -422,14 +425,14 @@ fn deterministic_unit_cube_p1_and_p2_meshes_keep_their_node_and_element_counts()
         PinnedCounts {
             order: ElementOrderTag::P1,
             stride: 4,
-            nodes: 272,
+            nodes: 80,
             tet_index_len: 744,
             elements: 186,
         },
         PinnedCounts {
             order: ElementOrderTag::P2,
             stride: 10,
-            nodes: 933,
+            nodes: 423,
             tet_index_len: 1860,
             elements: 186,
         },
@@ -698,7 +701,7 @@ fn mesh_to_volume_leaves_the_gmsh_logger_stopped() {
 /// One of the four per-entry-point outbound guards task #6968 added, all four
 /// sharing the read-back loop
 /// [`clamp_probe::assert_all_size_options_at_gmsh_defaults`], which iterates
-/// the production `mesh_size_scope::GMSH_SIZE_OPTION_DEFAULTS` rather than
+/// the production `option_scope::GMSH_SIZE_OPTION_DEFAULTS` rather than
 /// naming options — so a sixth process-global added to the production list is
 /// asserted against every writer on the day it lands.
 ///
@@ -730,7 +733,7 @@ fn mesh_to_volume_leaves_the_gmsh_logger_stopped() {
 ///
 /// # Measured RED
 ///
-/// With `MeshSizeScope::entered` commented out of `kernel_real::mesh_to_volume`
+/// With `OptionScope::entered` commented out of `kernel_real::mesh_to_volume`
 /// — unit cube, `deterministic: true`, P1, exactly the call below:
 ///
 /// ```text
@@ -755,6 +758,37 @@ fn mesh_to_volume_leaves_every_size_option_at_gmsh_defaults() {
 
     clamp_probe::assert_all_size_options_at_gmsh_defaults(
         "mesh_to_volume(mesh_size: None)",
-        "`MeshSizeScope` in kernel_real.rs",
+        "`OptionScope` in kernel_real.rs",
     );
+}
+
+/// A P2 `mesh_to_volume` leaves every sequence option it writes
+/// (`General.NumThreads`, `Mesh.Algorithm3D`, `Mesh.ElementOrder`,
+/// `General.Terminal`, and `Mesh.RecombinationAlgorithm` though this producer
+/// never writes it) at its resting value. gmsh's option table survives
+/// `gmshClear()`, so a value left behind is inherited by every later caller
+/// that does not write it: `Mesh.ElementOrder` reading 2 here is #7389's leak.
+///
+/// Order-independent, for the reason
+/// [`mesh_to_volume_leaves_every_size_option_at_gmsh_defaults`] gives: once the
+/// scope restores these options, "at the resting value" is what every sibling
+/// in this binary also leaves behind, so the read only re-acquires
+/// `GMSH_LOCK` to avoid racing a mesher mid-flight.
+#[test]
+fn a_p2_mesh_to_volume_leaves_every_sequence_option_at_its_resting_value() {
+    let cube = unit_cube_mesh();
+    GmshKernel::new()
+        .mesh_to_volume(&cube, &MeshingOptions::default(), ElementOrderTag::P2)
+        .expect("P2 mesh_to_volume must succeed for a closed unit-cube surface");
+
+    let _guard = init::GMSH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for (option, resting) in reify_kernel_gmsh::option_scope::SEQUENCE_OPTION_RESTING_VALUES {
+        let observed = ffi::option_get_number(option)
+            .unwrap_or_else(|e| panic!("ffi::option_get_number({option}) failed: {e:?}"));
+        assert_eq!(
+            observed, resting,
+            "a P2 mesh_to_volume must leave {option} at its resting value {resting}; it \
+             reads {observed}"
+        );
+    }
 }

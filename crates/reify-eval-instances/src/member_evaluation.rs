@@ -58,7 +58,7 @@ use crate::kind_ids;
 use crate::member_kinds::MemberKinds;
 use crate::member_lists::Contained;
 use crate::name_declarations;
-use crate::placement::Placement;
+use crate::placement::{self, Placement};
 use crate::table_site::TableSite;
 use crate::unit_key;
 use crate::written_arguments::{WrittenArgument, WrittenArguments, WrittenFor};
@@ -110,6 +110,37 @@ impl DeclaredMember {
     pub(crate) fn declaration(&self, place: &UnitPlace<'_>) -> Declaration {
         declarations::under_choice(self.evaluated_by.declaration(place), &self.guards)
     }
+
+    /// Whether the member reads its instance's solve: an unknown, or a
+    /// parameter given a guarded braces argument whose default is its
+    /// solve's decision.
+    fn reads_own_solve(&self) -> bool {
+        match &self.evaluated_by {
+            Evaluation::Unknown => true,
+            Evaluation::Cell(CellSource::GuardedBraces { defaults, .. }) => {
+                defaults.contains(&GuardedDefault::Decision)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Whether `table`, written at `site`, declaring `members` and writing an
+/// unknown as an argument or a placement where `writes_autos`, writes an
+/// unknown or an objective, judged from declarations alone: then its
+/// instance's summary reads the instance's planning node (PRD
+/// solve-on-the-core 5.4), and an instance with neither runs no node of a
+/// solve. The table's objectives are found at any depth of its branches, as
+/// the problem lists them.
+pub(crate) fn writes_unknown_or_objective(
+    table: &MemberTable,
+    site: TableSite<'_>,
+    members: &[DeclaredMember],
+    writes_autos: bool,
+) -> bool {
+    writes_autos
+        || members.iter().any(DeclaredMember::reads_own_solve)
+        || placement::writes_objective(table, site)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -461,18 +492,38 @@ fn cell_evaluation(name: &PathName, declared: &[&Member], scope: &Scope<'_>) -> 
             guard.index,
             GuardedArgument::WritersUnknown(arguments.unknown_site(name)),
         ),
-        Some(WrittenArgument::Unit {
-            written_in,
-            unit,
-            autos_at,
-        }) => {
+        Some(
+            ref argument @ WrittenArgument::Unit {
+                unit, ref autos_at, ..
+            },
+        ) => {
             let unit = unit_key::of(arguments.writer(), unit);
-            Evaluation::Cell(match written_in {
-                ArgumentScope::Call => CellSource::Call { unit, autos_at },
-                ArgumentScope::Braces => CellSource::Braces { unit },
+            Evaluation::Cell(if read_at_writer(argument) {
+                CellSource::Call {
+                    unit,
+                    autos_at: autos_at.clone(),
+                }
+            } else {
+                CellSource::Braces { unit }
             })
         }
     }
+}
+
+/// Whether the cell of a parameter given `argument` reads its unit's names
+/// at its instance's writer: a call-form argument is the caller's
+/// expression, its names the caller's; a braces assignment reads a bare
+/// name at the cell's own instance. The one home of the rule: a cell is
+/// evaluated by it, and a problem lists by it where a cause the cell gives
+/// is followed (`crate::cause_follow`).
+pub(crate) fn read_at_writer(argument: &WrittenArgument) -> bool {
+    matches!(
+        argument,
+        WrittenArgument::Unit {
+            written_in: ArgumentScope::Call,
+            ..
+        }
+    )
 }
 
 /// The cell with the declarations `declared` given `argument` under the

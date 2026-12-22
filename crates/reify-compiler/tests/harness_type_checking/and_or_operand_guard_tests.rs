@@ -24,7 +24,7 @@
 //! so without the guard `5 and 3` silently type-checks as Bool — these tests pin the guard.
 
 use reify_core::{DiagnosticCode, Severity};
-use reify_test_support::{assert_no_error_diagnostics, compile_source};
+use reify_test_support::{assert_no_error_diagnostics, bootstrap_compile_source};
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -42,7 +42,7 @@ structure def T {{
 }}
 "#
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     module
         .diagnostics
         .into_iter()
@@ -60,7 +60,7 @@ structure def T {{
 }}
 "#
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     module.diagnostics
 }
 

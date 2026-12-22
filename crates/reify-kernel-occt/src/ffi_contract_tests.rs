@@ -147,7 +147,7 @@ fn index_range_and_tolerance_prechecks_cross_as_contract_faults() {
 // --- Query FFI null-topology guards ---
 
 /// Each OCCT geometry-query FFI entry point rejects a null-topology shape with
-/// a Contract fault raised by `live_topology` (cpp/occt_wrapper.cpp) — never a
+/// a Contract fault raised by `live_topology` (cpp/shape_queries.cpp) — never a
 /// hardware SIGSEGV — even when called DIRECTLY, bypassing the `get_shape`
 /// boundary guard. This pins the C++ precondition independently of the Rust
 /// chokepoint, so any future or direct-FFI path that skips `get_shape` still
@@ -359,14 +359,25 @@ fn make_circle_wire_valid_produces_wire() {
 
 // --- Extrude tests ---
 
+/// The prism `make_prism_with_history` builds, its records dropped.
+fn prism_shape(
+    profile: &ffi::ffi::OcctShape,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+) -> Result<cxx::UniquePtr<ffi::ffi::OcctShape>, cxx::Exception> {
+    ffi::ffi::make_prism_with_history(profile, dx, dy, dz)
+        .map(|history| crate::history_decode::decode_sweep_history(history).0)
+}
+
 #[test]
 fn extrude_circle_face_volume() {
-    // Tests via direct FFI: make_circle_face → make_prism → query_volume.
+    // Tests via direct FFI: make_circle_face → make_prism_with_history → query_volume.
     // Circle radius=5, extrude distance=10 → volume ≈ π * 5² * 10 = 785.4
     let face = ffi::ffi::make_circle_face(5.0, 0.0)
         .expect("make_circle_face should succeed for radius=5");
-    let prism = ffi::ffi::make_prism(&face, 0.0, 0.0, 10.0)
-        .expect("make_prism should succeed for circle face");
+    let prism = prism_shape(&face, 0.0, 0.0, 10.0)
+        .expect("make_prism_with_history should succeed for circle face");
     let vol =
         ffi::ffi::query_volume(&prism).expect("query_volume should work for extruded circle");
     let expected = std::f64::consts::PI * 25.0 * 10.0; // π * r² * h
@@ -385,13 +396,13 @@ fn extrude_negative_distance_same_volume() {
     // Extruding in -Z should produce the same volume as +Z.
     let face = ffi::ffi::make_circle_face(5.0, 0.0).expect("make_circle_face should succeed");
     let prism_pos =
-        ffi::ffi::make_prism(&face, 0.0, 0.0, 10.0).expect("make_prism +Z should succeed");
+        prism_shape(&face, 0.0, 0.0, 10.0).expect("make_prism_with_history +Z should succeed");
     let vol_pos = ffi::ffi::query_volume(&prism_pos).expect("query_volume +Z should work");
 
     let face2 = ffi::ffi::make_circle_face(5.0, 0.0)
         .expect("make_circle_face should succeed for negative test");
     let prism_neg =
-        ffi::ffi::make_prism(&face2, 0.0, 0.0, -10.0).expect("make_prism -Z should succeed");
+        prism_shape(&face2, 0.0, 0.0, -10.0).expect("make_prism_with_history -Z should succeed");
     let vol_neg = ffi::ffi::query_volume(&prism_neg).expect("query_volume -Z should work");
 
     let rel_diff = (vol_pos - vol_neg).abs() / vol_pos;
@@ -404,6 +415,19 @@ fn extrude_negative_distance_same_volume() {
 }
 
 // --- Revolve FFI tests ---
+
+/// The solid `make_revolve_with_history` builds about the axis through `origin`
+/// along `dir`, its records dropped.
+fn revolve_shape(
+    profile: &ffi::ffi::OcctShape,
+    origin: [f64; 3],
+    dir: [f64; 3],
+    angle_rad: f64,
+) -> Result<cxx::UniquePtr<ffi::ffi::OcctShape>, cxx::Exception> {
+    let ([ox, oy, oz], [ax, ay, az]) = (origin, dir);
+    ffi::ffi::make_revolve_with_history(profile, ox, oy, oz, ax, ay, az, angle_rad)
+        .map(|history| crate::history_decode::decode_sweep_history(history).0)
+}
 
 #[test]
 fn make_rect_face_creates_valid_face() {
@@ -440,17 +464,13 @@ fn revolve_ffi_circle_face_full_rotation() {
     // Translate 20 along X so centroid is offset from Z axis
     let translated = ffi::ffi::translate_shape(&rotated, 20.0, 0.0, 0.0)
         .expect("translate_shape should succeed");
-    let revolved = ffi::ffi::make_revolve(
+    let revolved = revolve_shape(
         &translated,
-        0.0,
-        0.0,
-        0.0, // axis origin
-        0.0,
-        0.0,
-        1.0, // axis direction (Z)
+        [0.0, 0.0, 0.0], // axis origin
+        [0.0, 0.0, 1.0], // axis direction (Z)
         std::f64::consts::TAU,
     )
-    .expect("make_revolve should succeed for full rotation");
+    .expect("make_revolve_with_history should succeed for full rotation");
     let vol =
         ffi::ffi::query_volume(&revolved).expect("query_volume should work for revolved shape");
     assert!(
@@ -462,22 +482,18 @@ fn revolve_ffi_circle_face_full_rotation() {
 
 #[test]
 fn revolve_result_is_solid_not_shell() {
-    // Regression test: make_revolve must always return a volumetric Solid,
+    // Regression test: make_revolve_with_history must always return a volumetric Solid,
     // never a Shell. A Shell shape returns 0 or near-0 for volume queries,
     // which would silently produce wrong results.
     let profile = revolve_profile();
     // Revolve around Z axis by full rotation
-    let revolved = ffi::ffi::make_revolve(
+    let revolved = revolve_shape(
         &profile,
-        0.0,
-        0.0,
-        0.0, // axis origin
-        0.0,
-        0.0,
-        1.0, // axis direction (Z)
+        [0.0, 0.0, 0.0], // axis origin
+        [0.0, 0.0, 1.0], // axis direction (Z)
         std::f64::consts::TAU,
     )
-    .expect("make_revolve should succeed");
+    .expect("make_revolve_with_history should succeed");
 
     // Volume must be positive (a Shell would give 0 or near-0)
     let vol = ffi::ffi::query_volume(&revolved).expect("query_volume should succeed");
@@ -877,7 +893,7 @@ fn revolve_profile() -> cxx::UniquePtr<ffi::ffi::OcctShape> {
     ffi::ffi::translate_shape(&rotated, 10.0, 0.0, 0.0).expect("translate_shape should succeed")
 }
 
-/// `make_revolve` honours the generated `CPP_AXIS_MAG_SQ_MIN`: an axis whose
+/// `make_revolve_with_history` honours the generated `CPP_AXIS_MAG_SQ_MIN`: an axis whose
 /// squared magnitude sits just below it is refused with the C++ floor's
 /// message, and one just above it revolves.
 #[test]
@@ -886,14 +902,10 @@ fn cpp_axis_floor_matches_rust_const() {
     let floor_mag = crate::floor_constants::CPP_AXIS_MAG_SQ_MIN.sqrt();
     let tau = std::f64::consts::TAU;
 
-    let below = fault_of(ffi::ffi::make_revolve(
+    let below = fault_of(revolve_shape(
         &profile,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        floor_mag * 0.99,
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, floor_mag * 0.99],
         tau,
     ));
     assert!(
@@ -903,11 +915,11 @@ fn cpp_axis_floor_matches_rust_const() {
         "below the C++ axis floor: {below:?}"
     );
 
-    ffi::ffi::make_revolve(&profile, 0.0, 0.0, 0.0, 0.0, 0.0, floor_mag * 1.01, tau)
-        .expect("make_revolve just above the C++ axis floor should succeed");
+    revolve_shape(&profile, [0.0, 0.0, 0.0], [0.0, 0.0, floor_mag * 1.01], tau)
+        .expect("make_revolve_with_history just above the C++ axis floor should succeed");
 }
 
-/// `make_revolve` honours the generated `CPP_ANGLE_ABS_MIN`: an angle just
+/// `make_revolve_with_history` honours the generated `CPP_ANGLE_ABS_MIN`: an angle just
 /// below it is refused with the C++ floor's message, and one just above it
 /// is not. OCCT's own angular precision may still refuse the latter, so only
 /// the floor's message is ruled out there.
@@ -916,14 +928,10 @@ fn cpp_angle_floor_matches_rust_const() {
     let profile = revolve_profile();
     let floor = crate::floor_constants::CPP_ANGLE_ABS_MIN;
 
-    let below = fault_of(ffi::ffi::make_revolve(
+    let below = fault_of(revolve_shape(
         &profile,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0,
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
         floor * 0.99,
     ));
     assert!(
@@ -931,7 +939,7 @@ fn cpp_angle_floor_matches_rust_const() {
         "below the C++ angle floor: {below:?}"
     );
 
-    if let Err(err) = ffi::ffi::make_revolve(&profile, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, floor * 1.01) {
+    if let Err(err) = revolve_shape(&profile, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], floor * 1.01) {
         let above = FfiFault::from(err);
         assert!(
             !above.detail.contains("angle must not be zero"),
@@ -1178,8 +1186,8 @@ fn make_wedge_ffi_produces_solid_with_expected_volume_and_face_count() {
 fn make_rectangle_face_ffi_extrude_volume() {
     let face = ffi::ffi::make_rectangle_face(0.020, 0.010, 0.0)
         .expect("make_rectangle_face(0.020, 0.010, 0.0) should succeed");
-    let prism = ffi::ffi::make_prism(&face, 0.0, 0.0, 0.003)
-        .expect("make_prism should succeed for rectangle face");
+    let prism = prism_shape(&face, 0.0, 0.0, 0.003)
+        .expect("make_prism_with_history should succeed for rectangle face");
     let vol =
         ffi::ffi::query_volume(&prism).expect("query_volume should work for extruded rect");
     let expected = 0.020_f64 * 0.010 * 0.003; // w·h·d = 6.0e-7 m³
@@ -1222,8 +1230,8 @@ fn make_polygon_face_ffi_square_extrude_volume() {
     let coords = [0.0_f64, 0.0, 0.01, 0.0, 0.01, 0.01, 0.0, 0.01];
     let face = ffi::ffi::make_polygon_face(&coords, 4, 0.0)
         .expect("make_polygon_face(4-vertex square) should succeed");
-    let prism = ffi::ffi::make_prism(&face, 0.0, 0.0, 0.005)
-        .expect("make_prism should succeed for polygon square face");
+    let prism = prism_shape(&face, 0.0, 0.0, 0.005)
+        .expect("make_prism_with_history should succeed for polygon square face");
     let vol = ffi::ffi::query_volume(&prism)
         .expect("query_volume should work for extruded polygon square");
     let expected = 1e-4_f64 * 0.005; // area × height = 5e-7 m³
@@ -1417,5 +1425,251 @@ fn brep_serialization_roundtrip() {
     assert!(
         (vol - 6000.0).abs() < 1.0,
         "expected volume ~6000, got {vol}"
+    );
+}
+
+// --- make_thicken_asymmetric (task 4194) ---
+
+/// `make_thicken_asymmetric` produces an asymmetric slab solid from a planar
+/// rectangle face, mirroring `zone_slab_shape` but with distinct above/below
+/// setbacks instead of a single centered width.
+///
+/// Rectangle w=0.020 m, h=0.010 m (area = 2.0e-4 m²), above=0.001 m,
+/// below=0.002 m → V = area·(above+below) = 6.0e-7 m³ (exact right-prism
+/// volume for a planar face). bbox z ∈ [-below, +above] within 1e-6.
+#[test]
+fn make_thicken_asymmetric_ffi_contract() {
+    let face = ffi::ffi::make_rectangle_face(0.020, 0.010, 0.0)
+        .expect("make_rectangle_face(0.020, 0.010, 0.0) should succeed");
+
+    let above = 0.001;
+    let below = 0.002;
+    let slab = ffi::ffi::make_thicken_asymmetric(&face, above, below)
+        .expect("make_thicken_asymmetric should succeed for a planar rectangle face");
+
+    let expected_vol = 0.020_f64 * 0.010 * (above + below);
+    let vol = ffi::ffi::query_volume(&slab).expect("query_volume should succeed");
+    let rel_err = (vol - expected_vol).abs() / expected_vol;
+    assert!(
+        rel_err < 0.03,
+        "thicken_asymmetric volume: expected ≈ {expected_vol:.3e}, got {vol:.3e} (rel_err={rel_err:.4})"
+    );
+
+    let bbox = ffi::ffi::query_bbox(&slab).expect("query_bbox should succeed");
+    assert!(
+        (bbox.zmin - (-below)).abs() < 1e-6,
+        "thicken_asymmetric bbox zmin should be ≈ {}, got {}",
+        -below,
+        bbox.zmin
+    );
+    assert!(
+        (bbox.zmax - above).abs() < 1e-6,
+        "thicken_asymmetric bbox zmax should be ≈ {}, got {}",
+        above,
+        bbox.zmax
+    );
+}
+
+/// Degenerate input: above=0 must return Err (not panic).
+#[test]
+fn make_thicken_asymmetric_ffi_zero_above_returns_err() {
+    let face = ffi::ffi::make_rectangle_face(0.020, 0.010, 0.0)
+        .expect("make_rectangle_face should succeed");
+    let result = ffi::ffi::make_thicken_asymmetric(&face, 0.0, 0.002);
+    assert!(
+        result.is_err(),
+        "make_thicken_asymmetric with above=0 should return Err, got Ok"
+    );
+}
+
+/// Degenerate input: negative below must return Err (not panic).
+#[test]
+fn make_thicken_asymmetric_ffi_negative_below_returns_err() {
+    let face = ffi::ffi::make_rectangle_face(0.020, 0.010, 0.0)
+        .expect("make_rectangle_face should succeed");
+    let result = ffi::ffi::make_thicken_asymmetric(&face, 0.001, -0.002);
+    assert!(
+        result.is_err(),
+        "make_thicken_asymmetric with below=-0.002 should return Err, got Ok"
+    );
+}
+
+/// Precondition: a non-planar face is refused by name. The prism construction
+/// is exact only for a planar face; on a cylinder it would extrude the whole
+/// curved face along one normal and return a plausible but wrong solid.
+#[test]
+fn make_thicken_asymmetric_rejects_a_non_planar_face() {
+    let face = ffi::ffi::make_cylindrical_face(0.005, 0.010)
+        .expect("make_cylindrical_face(0.005, 0.010) should succeed");
+    let fault = fault_of(ffi::ffi::make_thicken_asymmetric(&face, 0.001, 0.002));
+    let msg = fault.to_string();
+    assert!(
+        msg.contains("planar"),
+        "a cylindrical face must be refused naming planarity, got: {msg}"
+    );
+}
+
+/// Precondition: a shape with more than one face is refused, rather than
+/// prismed whole along its first face's normal.
+#[test]
+fn make_thicken_asymmetric_rejects_a_multi_face_shape() {
+    let solid = ffi::ffi::make_box(0.010, 0.010, 0.010).expect("make_box should succeed");
+    let fault = fault_of(ffi::ffi::make_thicken_asymmetric(&solid, 0.001, 0.002));
+    let msg = fault.to_string();
+    assert!(
+        msg.contains("one face"),
+        "a six-face box must be refused naming the one-face precondition, got: {msg}"
+    );
+}
+
+/// The slab of `face` measured along its outward normal from its centroid:
+/// `(outward, inward)` extents, for an axis-aligned planar face.
+fn slab_extents_along_outward_normal(
+    face: &ffi::ffi::OcctShape,
+    slab: &ffi::ffi::OcctShape,
+) -> (f64, f64) {
+    let n = ffi::ffi::query_face_normal(face).expect("query_face_normal");
+    let c = ffi::ffi::query_face_centroid(face).expect("query_face_centroid");
+    let b = ffi::ffi::query_bbox(slab).expect("query_bbox");
+    let axes = [
+        (n.x, c.x, b.xmin, b.xmax),
+        (n.y, c.y, b.ymin, b.ymax),
+        (n.z, c.z, b.zmin, b.zmax),
+    ];
+    let (sign, centre, lo, hi) = axes
+        .into_iter()
+        .find(|(component, ..)| component.abs() > 0.5)
+        .expect("an axis-aligned face normal");
+    if sign > 0.0 {
+        (hi - centre, centre - lo)
+    } else {
+        (centre - lo, hi - centre)
+    }
+}
+
+/// `above` lies on the face's outward side whatever its topological
+/// orientation: three of a box's six faces are REVERSED, so their
+/// parametric du×dv points into the box.
+#[test]
+fn make_thicken_asymmetric_puts_above_on_the_outward_side_of_every_box_face() {
+    let (above, below) = (0.001, 0.002);
+    let boxx = ffi::ffi::make_box(0.010, 0.010, 0.010).expect("make_box");
+    let faces = ffi::ffi::get_faces(&boxx).expect("get_faces on box");
+    assert_eq!(ffi::ffi::shape_vec_len(&faces), 6);
+    for i in 0..6 {
+        let face = ffi::ffi::shape_vec_at(&faces, i).expect("box face");
+        let slab = ffi::ffi::make_thicken_asymmetric(&face, above, below).unwrap_or_else(|e| {
+            panic!("box face {i}: make_thicken_asymmetric should succeed: {e}")
+        });
+        let (outward, inward) = slab_extents_along_outward_normal(&face, &slab);
+        assert!(
+            (outward - above).abs() < 1e-6 && (inward - below).abs() < 1e-6,
+            "box face {i}: expected outward {above} / inward {below}, got {outward} / {inward}"
+        );
+        let vol = ffi::ffi::query_volume(&slab).expect("query_volume");
+        let expected = 0.010_f64 * 0.010 * (above + below);
+        assert!(
+            (vol - expected).abs() / expected < 1e-6,
+            "box face {i}: volume expected {expected:.4e}, got {vol:.4e}"
+        );
+    }
+}
+
+/// A degree-1 NURBS patch over the given 2×2 poles (row-major, u outer).
+fn bilinear_nurbs_face(poles: [[f64; 3]; 4]) -> cxx::UniquePtr<ffi::ffi::OcctShape> {
+    let coords: Vec<f64> = poles.iter().flatten().copied().collect();
+    let face = ffi::ffi::make_nurbs_surface(
+        &coords,
+        2,
+        2,
+        &[1.0; 4],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[0.0, 0.0, 1.0, 1.0],
+        1,
+        1,
+    )
+    .expect("make_nurbs_surface should build a bilinear patch");
+    assert_eq!(
+        ffi::ffi::face_surface_kind(&face).expect("face_surface_kind"),
+        "BSplineSurface",
+        "the patch must not be a Geom_Plane, or this test proves nothing about planarity detection"
+    );
+    face
+}
+
+/// A geometrically planar face whose surface is a B-spline, not a
+/// `Geom_Plane`, is accepted: planarity is judged on the geometry.
+#[test]
+fn make_thicken_asymmetric_accepts_a_planar_bspline_face() {
+    let (w, h, above, below) = (0.020, 0.010, 0.001, 0.002);
+    let face = bilinear_nurbs_face([[0.0, 0.0, 0.0], [0.0, h, 0.0], [w, 0.0, 0.0], [w, h, 0.0]]);
+    let slab = ffi::ffi::make_thicken_asymmetric(&face, above, below)
+        .expect("a planar B-spline face should be accepted");
+    assert_eq!(
+        ffi::ffi::body_shape_kind(&slab).expect("body_shape_kind"),
+        ffi::ffi::FfiShapeKind::Solid
+    );
+    let (outward, inward) = slab_extents_along_outward_normal(&face, &slab);
+    assert!(
+        (outward - above).abs() < 1e-6 && (inward - below).abs() < 1e-6,
+        "expected outward {above} / inward {below}, got {outward} / {inward}"
+    );
+    let vol = ffi::ffi::query_volume(&slab).expect("query_volume");
+    let expected = w * h * (above + below);
+    assert!(
+        (vol - expected).abs() / expected < 1e-6,
+        "volume expected {expected:.4e}, got {vol:.4e}"
+    );
+}
+
+/// A planar patch with a collapsed edge has a zero du×dv at its first
+/// parameter corner; the slab still follows the face's real outward normal
+/// (here -Z) rather than a default direction.
+#[test]
+fn make_thicken_asymmetric_follows_the_normal_of_a_patch_with_a_collapsed_corner() {
+    let (w, h, above, below) = (0.020, 0.010, 0.001, 0.002);
+    let face = bilinear_nurbs_face([
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [w, 0.0, 0.0],
+        [w, -h, 0.0],
+    ]);
+    let n = ffi::ffi::query_face_normal(&face).expect("query_face_normal");
+    assert!(
+        n.z < -0.5,
+        "the patch's outward normal is -Z, got ({}, {}, {})",
+        n.x,
+        n.y,
+        n.z
+    );
+    let slab = ffi::ffi::make_thicken_asymmetric(&face, above, below)
+        .expect("a planar patch with a collapsed edge should be accepted");
+    let b = ffi::ffi::query_bbox(&slab).expect("query_bbox");
+    assert!(
+        (b.zmin - (-above)).abs() < 1e-6 && (b.zmax - below).abs() < 1e-6,
+        "expected z in [{}, {below}], got [{}, {}]",
+        -above,
+        b.zmin,
+        b.zmax
+    );
+}
+
+/// An offset surface of a rectangle is accepted and still yields one Solid.
+#[test]
+fn make_thicken_asymmetric_of_an_offset_surface_is_a_single_solid() {
+    let rect = ffi::ffi::make_rectangle_face(0.020, 0.010, 0.0).expect("make_rectangle_face");
+    let lifted = ffi::ffi::make_offset_surface(&rect, 0.005).expect("make_offset_surface");
+    let slab = ffi::ffi::make_thicken_asymmetric(&lifted, 0.001, 0.002)
+        .expect("an offset rectangle should be accepted");
+    assert_eq!(
+        ffi::ffi::body_shape_kind(&slab).expect("body_shape_kind"),
+        ffi::ffi::FfiShapeKind::Solid
+    );
+    let b = ffi::ffi::query_bbox(&slab).expect("query_bbox");
+    assert!(
+        (b.zmin - 0.003).abs() < 1e-6 && (b.zmax - 0.006).abs() < 1e-6,
+        "expected z in [0.003, 0.006], got [{}, {}]",
+        b.zmin,
+        b.zmax
     );
 }

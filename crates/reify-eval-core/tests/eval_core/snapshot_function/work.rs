@@ -30,6 +30,7 @@
 
 use std::collections::BTreeSet;
 
+use super::account::{Names, RequestName, SnapshotName, Spent};
 use super::driver::{Driver, HeldDemand, Played};
 use super::family::{Asks, Design, SnapshotNo, shown};
 use super::judge::Fault;
@@ -55,7 +56,7 @@ pub struct WorkCheck {
 /// An `Open` that inherited: its request and what it asked, the snapshot
 /// it is on and the one it inherited from, what the live requests there
 /// demanded and were not told pending, and the core's work and the faults
-/// met before it.
+/// spent before it.
 #[derive(Clone)]
 struct Inherited {
     request: RequestNo,
@@ -64,7 +65,7 @@ struct Inherited {
     from: SnapshotNo,
     kept_by: BTreeSet<ModelPath>,
     before: toy::Work,
-    faults_met: u64,
+    faults_spent: u64,
 }
 
 impl WorkCheck {
@@ -101,6 +102,25 @@ impl WorkCheck {
         }
         self.settled = driver.settled();
         judged
+    }
+
+    /// What a later verdict reads of the work checks, named by `names`:
+    /// on a design whose work is judged (`Design::Plain`), whether the core
+    /// was settled, the inheriting `Open` P8 judges at the next run, with
+    /// the work done since just before it, and the volume of each box the
+    /// kernel made, which P7 reads. The inheriting `Open`s of the session
+    /// are left out: only a count reads them.
+    pub fn account(&self, driver: &Driver, names: &Names) -> WorkAccount {
+        if driver.family().design != Design::Plain {
+            return WorkAccount::default();
+        }
+        let opened_settled = self.opened_settled.as_ref();
+        let sides = driver.watch().sides_in_order().into_iter();
+        WorkAccount {
+            settled: self.settled,
+            opened_settled: opened_settled.map(|opened| opened.account(driver, names)),
+            volumes_made: sides.map(|side| side.pow(3)).collect(),
+        }
     }
 
     /// At the rest that opens the closing probe, on `driver`: P7 where the
@@ -145,6 +165,52 @@ impl WorkCheck {
     }
 }
 
+impl Inherited {
+    /// The `Open` as an account holds it, its work before it as the work
+    /// done since, and the faults spent before it as whether one was spent
+    /// since, which is all P8 reads of them.
+    fn account(&self, driver: &Driver, names: &Names) -> InheritedAccount {
+        let Inherited {
+            request,
+            asks,
+            on,
+            from,
+            kept_by,
+            before,
+            faults_spent,
+        } = self;
+        InheritedAccount {
+            request: names.request(*request),
+            asks: *asks,
+            on: names.snapshot(*on),
+            from: names.snapshot(*from),
+            kept_by: kept_by.clone(),
+            spent: Spent::since(driver, before),
+            fault_spent_since: driver.counts().faults_spent > *faults_spent,
+        }
+    }
+}
+
+/// What a later verdict reads of the work checks: `WorkCheck::account`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct WorkAccount {
+    settled: bool,
+    opened_settled: Option<InheritedAccount>,
+    volumes_made: BTreeSet<i64>,
+}
+
+/// An inheriting `Open` as an account holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct InheritedAccount {
+    request: RequestName,
+    asks: Asks,
+    on: SnapshotName,
+    from: SnapshotName,
+    kept_by: BTreeSet<ModelPath>,
+    spent: Spent,
+    fault_spent_since: bool,
+}
+
 /// The `Open` `played` made, if it inherited.
 fn inherited_in(played: &Played, driver: &Driver) -> Option<Inherited> {
     let Step::Move(Move::Open { .. }) = played.step else {
@@ -165,7 +231,7 @@ fn inherited_in(played: &Played, driver: &Driver) -> Option<Inherited> {
         from,
         kept_by: kept_by.cloned().collect(),
         before: played.before.work.clone(),
-        faults_met: played.before.faults_met,
+        faults_spent: played.before.faults_spent,
     })
 }
 
@@ -179,10 +245,13 @@ struct Judging<'a, 'f> {
 
 impl Judging<'_, '_> {
     /// P8 and nothing done over the run `run`, the last of `steps`, which
-    /// followed at once `opened`, unless a transient fault was met from
-    /// the open to the rest.
+    /// followed at once `opened`, unless a transient fault was spent from
+    /// the open to the rest. The skip is conservative, losing a judgment
+    /// where the section that spent it failed no run: P8 also judges
+    /// sessions whose runs are not logged, so it cannot read the run log's
+    /// failures outside the inputs.
     fn reworked(&mut self, opened: &Inherited, run: &Played, steps: &[Step]) -> Result<(), Fault> {
-        if run.after.faults_met > opened.faults_met {
+        if run.after.faults_spent > opened.faults_spent {
             return Ok(());
         }
         let family = self.driver.family();

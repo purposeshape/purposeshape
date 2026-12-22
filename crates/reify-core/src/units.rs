@@ -135,17 +135,16 @@ pub const BUILTIN_UNITS: &[(&str, f64, DimensionVector)] = &[
     ("kg", 1.0, DimensionVector::MASS),
     ("g", 0.001, DimensionVector::MASS),
     ("s", 1.0, DimensionVector::TIME),
-    // Kelvin needs a hardcoded fallback because `std.units` itself uses
-    // `1K` in `BOLTZMANN_CONSTANT()`s body — fn bodies in std.units load
-    // with no unit_registry seeded, so the K declared at units.ri can't
-    // satisfy the same file's own quantity literals. Mirrors the kg/s/m
-    // self-bootstrap entries above.
+    // Kelvin needs a hardcoded fallback because `1K` must resolve where no
+    // `std.units` registry is in reach: a module compiled without the stdlib,
+    // and the scopes that carry no unit registry at all (reify-compiler's
+    // `CompilationScope::unit_registry` names them). Mirrors the kg/s/m
+    // entries above.
     ("K", 1.0, DimensionVector::TEMPERATURE),
     // Bare SI base units completing the standard set (factor 1.0).
     // A/mol/cd are the SI bases for Current/AmountOfSubstance/LuminousIntensity;
-    // they need the same hardcoded fallback as kg/s/K so that stdlib fn bodies
-    // and other unseeded-registry scopes can resolve these unit literals
-    // (PRD §2.2 / decision D5).
+    // they need the same hardcoded fallback as kg/s/K so that unseeded-registry
+    // scopes can resolve these unit literals (PRD §2.2 / decision D5).
     ("A", 1.0, DimensionVector::CURRENT),
     ("mol", 1.0, DimensionVector::AMOUNT_OF_SUBSTANCE),
     ("cd", 1.0, DimensionVector::LUMINOUS_INTENSITY),

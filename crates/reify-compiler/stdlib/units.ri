@@ -197,11 +197,8 @@ pub type Pressure3 = Pressure2 * Pressure
 
 /// Standard acceleration of gravity (g_n), 9.80665 m/s² — BIPM/CGPM 1901 §70
 /// reference value. Use in body-force loads: `gravity(5 * STANDARD_GRAVITY())`.
-/// Body uses the compositional `1m / (1s * 1s)` form rather than the compound
-/// literal `9.80665m/s^2`: compound-unit resolution requires the unit registry
-/// in scope, but std.units bootstraps that registry, so its own function
-/// bodies compile in the registry-less scope guarded in expr.rs (same
-/// constraint documented for BOLTZMANN_CONSTANT below). SI value is identical.
+/// Body uses the compositional `1m / (1s * 1s)` form, an equivalent spelling of
+/// the compound literal `9.80665m/s^2`: same SI value, same type.
 pub fn STANDARD_GRAVITY() -> Acceleration { 9.80665 * 1m / (1s * 1s) }
 
 /// Speed of light in vacuum (c), 299792458 m/s exactly — SI definition
@@ -240,16 +237,14 @@ pub fn STEFAN_BOLTZMANN_CONSTANT() -> StefanBoltzmannDim {
 
 /// Vacuum electric permittivity (ε₀), 8.8541878128×10⁻¹² F/m — CODATA 2018.
 /// Fundamental constant in electrostatics: F = ε₀·E²/2. Dimension: kg⁻¹·m⁻³·s⁴·A².
-/// Body uses base units; F from std.si_units is unavailable here. Requires
-/// dependency α bare `1A` arm in unit_to_scalar.
+/// Body uses base units; F from std.si_units is unavailable here.
 pub fn VACUUM_PERMITTIVITY() -> Permittivity {
     8.8541878128e-12 * 1s * 1s * 1s * 1s * 1A * 1A / 1kg / 1m / 1m / 1m
 }
 
 /// Vacuum magnetic permeability (μ₀), 1.25663706212×10⁻⁶ H/m — CODATA 2018.
 /// Fundamental constant in magnetostatics: B = μ₀·H. Dimension: kg·m·s⁻²·A⁻².
-/// Body uses base units; H from std.si_units is unavailable here. Requires
-/// dependency α bare `1A` arm in unit_to_scalar.
+/// Body uses base units; H from std.si_units is unavailable here.
 pub fn VACUUM_PERMEABILITY() -> Permeability {
     1.25663706212e-6 * 1kg * 1m / 1s / 1s / 1A / 1A
 }
@@ -257,8 +252,7 @@ pub fn VACUUM_PERMEABILITY() -> Permeability {
 /// Molar gas constant (R), 8.314462618 J·mol⁻¹·K⁻¹ — exact by the 2019 SI
 /// redefinition (R = N_A·k_B; 26th CGPM, Resolution 1). Used in ideal-gas
 /// computations: `let pV = MOLAR_GAS_CONSTANT() * n * T`. Dimension: kg·m²·s⁻²·mol⁻¹·K⁻¹.
-/// Body uses base units; J from std.si_units is unavailable here. Requires
-/// dependency α bare `1mol` arm in unit_to_scalar.
+/// Body uses base units; J from std.si_units is unavailable here.
 pub fn MOLAR_GAS_CONSTANT() -> MolarGasConstant {
     8.314462618 * 1kg * 1m * 1m / 1s / 1s / 1mol / 1K
 }
@@ -266,5 +260,5 @@ pub fn MOLAR_GAS_CONSTANT() -> MolarGasConstant {
 /// Elementary charge (e), 1.602176634×10⁻¹⁹ C — exact by the 2019 SI
 /// redefinition (26th CGPM, Resolution 1). This equals the eV factor in
 /// si_units.rs. Uses the pre-existing `Charge` named dimension (no new alias).
-/// Dimension: s·A. Requires dependency α bare `1A` arm in unit_to_scalar.
+/// Dimension: s·A.
 pub fn ELEMENTARY_CHARGE() -> Charge { 1.602176634e-19 * 1A * 1s }

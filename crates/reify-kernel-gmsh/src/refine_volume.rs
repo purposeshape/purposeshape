@@ -10,7 +10,8 @@
 //! Different size fields produce byte-distinct `VolumeMesh` outputs
 //! (different tet counts and connectivity) so upstream cache keys — which are
 //! keyed on all inputs — diverge automatically. No new cache-key field is
-//! needed; the existing `volume_mesh_cache_key` derivation already covers this.
+//! needed: on the new evaluation core a mesh's identity is the volume-mesh
+//! kind's own key (#12321).
 //!
 //! # Global mesh-size options: inherits nothing, leaves nothing
 //!
@@ -22,13 +23,13 @@
 //!   behind, so its output is a function of its own arguments alone and not of
 //!   call order within the process; and
 //! * **outbound**: restores every size option to gmsh's documented defaults
-//!   before returning (via [`crate::mesh_size_scope::MeshSizeScope`]),
+//!   before returning (via [`crate::option_scope::OptionScope`]),
 //!   so a later *defaults-relying* call — e.g. `mesh_plane_2d` with no
 //!   requested size, which deliberately writes no clamp — is not silently
 //!   pinned to a fine `MeshSizeMax` left over from an adaptive-refinement
 //!   iteration.
 //!
-//! That guard now lives in [`crate::mesh_size_scope`] rather than in this
+//! That guard now lives in [`crate::option_scope`] rather than in this
 //! file: since task #6298 it is shared infrastructure with a second consumer,
 //! `kernel_real::GmshKernel::mesh_to_volume`, and one implementation cannot
 //! drift from itself the way two hand-written resets could.
@@ -45,7 +46,7 @@
 //! not just the `MeshSizeMin`/`MeshSizeMax` pair. The
 //! `Mesh.MeshSizeFromPoints` / `MeshSizeFromCurvature` /
 //! `MeshSizeExtendFromBoundary` writes below used to be left behind for a
-//! later caller to inherit; `MeshSizeScope` now restores them too. Two of the
+//! later caller to inherit; `OptionScope` now restores them too. Two of the
 //! three deviate from gmsh 4.15.2's measured defaults.
 //! `MeshSizeExtendFromBoundary` — written `0` here against a default of `1` —
 //! was the only one before task #7447, and it deviated far enough to change a
@@ -55,7 +56,7 @@
 //! would DISABLE point-driven sizing for every later call in the process,
 //! where the `1` this function used to write merely re-asserted the default.
 //! See the inline rationale at the option writes below, and
-//! [`crate::mesh_size_scope`] for which guard holds this writer; that map is
+//! [`crate::option_scope`] for which guard holds this writer; that map is
 //! kept in one place rather than restated per writer.
 //!
 //! # Cost basis: full remesh from surface
@@ -90,11 +91,12 @@
 use reify_ir::{ElementOrderTag, GeometryError, Mesh, VolumeMesh};
 
 use crate::background_size_field::BackgroundSizeField;
+use crate::element_codes;
 use crate::options::MeshingOptions;
 
 use crate::meshable_region::{ClassifyAngles, build_meshable_region, read_back_tet_mesh};
 use crate::log_capture::LogCapture;
-use crate::mesh_size_scope::{GMSH_MESH_SIZE_MIN_DEFAULT, MeshSizeScope};
+use crate::option_scope::{GMSH_MESH_SIZE_MIN_DEFAULT, OptionScope};
 
 /// Refine's `classify_surfaces` thresholds: π/12 (15°) for both angles.
 ///
@@ -200,8 +202,8 @@ pub fn refine_volume_with_size_field(
     // Declared after `_guard` so it drops first (Rust drops locals in reverse
     // declaration order): its restore writes land while GMSH_LOCK is still
     // held. Hoisted above the first `?` below so every early return is
-    // covered, not only the success path — see `mesh_size_scope`.
-    let _size_scope = MeshSizeScope::entered(_guard.size_scope_witness())?;
+    // covered, not only the success path — see `option_scope`.
+    let _size_scope = OptionScope::entered(_guard.option_scope_witness())?;
     ffi::clear()?;
     ffi::option_set_number("General.Terminal", 0.0)?;
     // gmsh's diagnosis now reaches only the capture; armed and dropped exactly
@@ -233,7 +235,12 @@ pub fn refine_volume_with_size_field(
     let n_tris = surface.indices.len() / 3;
     let tri_tags: Vec<u64> = (1..=n_tris as u64).collect();
     let tri_node_tags: Vec<u64> = surface.indices.iter().map(|&i| i as u64 + 1).collect();
-    ffi::add_elements_2d(surf_tag, 2, &tri_tags, &tri_node_tags)?;
+    ffi::add_elements_2d(
+        surf_tag,
+        element_codes::TRIANGLE.code,
+        &tri_tags,
+        &tri_node_tags,
+    )?;
 
     build_meshable_region(
         &_guard,
@@ -247,7 +254,7 @@ pub fn refine_volume_with_size_field(
     // The whole size field, interior included. Declared after `_size_scope`,
     // so the field is torn down before the size options are restored, and
     // both land before `_guard` releases the lock.
-    let _background_field = BackgroundFieldGuard::install(_guard.size_scope_witness(), size_field)
+    let _background_field = BackgroundFieldGuard::install(_guard.option_scope_witness(), size_field)
         .map_err(|e| log_capture.annotate(e))?;
 
     // --- Size sources: the background field and nothing else ---
@@ -264,7 +271,7 @@ pub fn refine_volume_with_size_field(
     // overriding what the background field asks for there.
     //
     // All three are written unconditionally and independently of
-    // `mesh_size_scope::GMSH_SIZE_OPTION_DEFAULTS`: each is a REQUIREMENT of
+    // `option_scope::GMSH_SIZE_OPTION_DEFAULTS`: each is a REQUIREMENT of
     // the background field, so this function states it rather than inheriting
     // it from a default that is gmsh's to change. `FromCurvature = 0` happens
     // to coincide with today's default; see "no test can tell" below for what
@@ -284,7 +291,7 @@ pub fn refine_volume_with_size_field(
     // restored them used to pin every element of THIS remesh to ITS size,
     // leaving the per-vertex field inert (task #6211: one identical tet count
     // for every hint). Since task #6968 every entry point in this crate enters
-    // a `mesh_size_scope::MeshSizeScope`, so the table these writes land on
+    // a `option_scope::OptionScope`, so the table these writes land on
     // holds gmsh's defaults whatever ran earlier in the process.
     //
     // NO TEST CAN TELL whether a write whose value coincides with gmsh's
@@ -334,7 +341,7 @@ pub fn refine_volume_with_size_field(
     // every emitted size at construction, so `max_size()` is finite and
     // positive by construction.
     //
-    // `MeshSizeScope` closes the outbound direction: every size option — this
+    // `OptionScope` closes the outbound direction: every size option — this
     // pair and the three set above — is returned to gmsh's defaults on every
     // exit path, so the same leak does not run from here into a later
     // defaults-relying call.
@@ -366,7 +373,7 @@ pub fn refine_volume_with_size_field(
 /// every later mesh in the process — the same defect class as task #6211.
 ///
 /// Borrows the `GMSH_LOCK` guard for its lifetime on the same reasoning as
-/// [`MeshSizeScope`]: the FFI calls in `drop` mutate process-global gmsh
+/// [`OptionScope`]: the FFI calls in `drop` mutate process-global gmsh
 /// state, so the type is unconstructible without a live lock guard in hand and
 /// dropck forces the removal to land before that lock is released.
 struct BackgroundFieldGuard<'g> {
@@ -430,7 +437,7 @@ impl<'g> BackgroundFieldGuard<'g> {
 
 impl Drop for BackgroundFieldGuard<'_> {
     fn drop(&mut self) {
-        // Best-effort, like `MeshSizeScope`'s restore and the trailing
+        // Best-effort, like `OptionScope`'s restore and the trailing
         // `ffi::clear()`: a failure here cannot be reported from `drop` and
         // must not mask the real result.
         if let Some(field_tag) = self.field_tag {

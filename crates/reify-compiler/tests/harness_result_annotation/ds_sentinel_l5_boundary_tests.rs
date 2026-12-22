@@ -31,13 +31,13 @@
 //! | (h) L4 method-receiver trio | `(5kg).sum`, `.keys`, `.values` | AggregationReceiverNotCollection + 1 error |
 //! | (h2) struct-ref missing member | `w.nonexistent` | StructureMemberNotFound + 1 error |
 //!
-//! ## NON-asserted cells (documented here, NOT via compile_source)
+//! ## NON-asserted cells (documented here, NOT via bootstrap_compile_source)
 //!
 //! - **Field domain/codomain structurally-invalid** (e.g. `field f : Int -> 5kg`):
 //!   these are PARSE-ERRORs per the L1 test header and a fresh 2026-06-17 probe
 //!   (the `5kg` in type-expression position is rejected by the parser before
 //!   entity/functions.rs even runs). Covered by the type-arg substitution cell (g)
-//!   and the L1 in-crate `#[cfg(test)]` tests. Asserting them via `compile_source`
+//!   and the L1 in-crate `#[cfg(test)]` tests. Asserting them via `bootstrap_compile_source`
 //!   would be a doomed RED (parse error → empty module → no UnresolvedType).
 //!
 //! - **Assoc-fn unresolved-type sites**: the `pub(crate)` functions.rs path is
@@ -60,7 +60,7 @@
 use reify_compiler::{CompiledModule, find_template};
 use reify_core::{DiagnosticCode, Severity, Type};
 use reify_test_support::{
-    assert_no_type_cascade, collect_errors, compile_source, errors_only, get_let_expr,
+    assert_no_type_cascade, collect_errors, bootstrap_compile_source, errors_only, get_let_expr,
     get_let_expr_in,
 };
 
@@ -97,7 +97,7 @@ fn error_count(m: &CompiledModule) -> usize {
 /// default-vs-`Real` mismatch as a second error.
 #[test]
 fn structure_param_unknown_name_headline_one_error_no_cascade() {
-    let module = compile_source("structure W { param p : Bogus = 5kg }");
+    let module = bootstrap_compile_source("structure W { param p : Bogus = 5kg }");
     let errors = errors_only(&module);
 
     assert_eq!(
@@ -145,7 +145,7 @@ trait MockPort {
     param x : Real
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert_eq!(
@@ -182,7 +182,7 @@ trait MockPort {
 #[test]
 fn fn_return_unknown_name_headline_no_cascade() {
     // Root-cause probe.
-    let module = compile_source("module m\nfn f() -> Bogus { 0 }");
+    let module = bootstrap_compile_source("module m\nfn f() -> Bogus { 0 }");
     assert!(
         has_error_code(&module, DiagnosticCode::UnresolvedType),
         "expected an UnresolvedType error for `fn f() -> Bogus {{ 0 }}`; diagnostics: {:?}",
@@ -190,7 +190,7 @@ fn fn_return_unknown_name_headline_no_cascade() {
     );
 
     // End-to-end anti-cascade: use site must not spawn a dimension-mismatch.
-    let module2 = compile_source("fn f() -> Bogus { 0 }\nstructure S { let broken = f() + 5mm }");
+    let module2 = bootstrap_compile_source("fn f() -> Bogus { 0 }\nstructure S { let broken = f() + 5mm }");
     let broken = get_let_expr_in(&module2, "S", "broken");
     assert_eq!(
         broken.result_type,
@@ -216,7 +216,7 @@ fn fn_return_unknown_name_headline_no_cascade() {
 /// must produce the root-cause `UnresolvedType` with no cascade.
 #[test]
 fn fn_param_unknown_name_headline_one_error() {
-    let module = compile_source("module m\nfn g(x : Bogus) -> Real { 0.0 }");
+    let module = bootstrap_compile_source("module m\nfn g(x : Bogus) -> Real { 0.0 }");
     assert!(
         has_error_code(&module, DiagnosticCode::UnresolvedType),
         "expected an UnresolvedType error for `fn g(x : Bogus) -> Real {{ 0.0 }}`; \
@@ -246,7 +246,7 @@ fn fn_param_unknown_name_headline_one_error() {
 #[test]
 fn trait_member_unknown_name_headline_no_cascade() {
     // Root-cause probe.
-    let module = compile_source("module m\ntrait T { param x : Bogus }");
+    let module = bootstrap_compile_source("module m\ntrait T { param x : Bogus }");
     assert!(
         has_error_code(&module, DiagnosticCode::UnresolvedType),
         "expected an UnresolvedType error for `trait T {{ param x : Bogus }}`; \
@@ -255,7 +255,7 @@ fn trait_member_unknown_name_headline_no_cascade() {
     );
 
     // Anti-cascade: conforming structure must not spawn a secondary mismatch.
-    let module2 = compile_source(
+    let module2 = bootstrap_compile_source(
         "module m\ntrait T { param x : Bogus }\nstructure def S : T { param x : Real = 1.0 }",
     );
     // The root-cause UnresolvedType must be present.
@@ -299,7 +299,7 @@ structure def W : T {
     param x
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     // Exactly one error.
@@ -345,7 +345,7 @@ fn sub_invalid_type_arg_headline_type_error_no_cascade() {
 structure def Foo<T> { param x : Real = 1.0 }
 structure def Asm { sub b = Foo<5>() }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // The type-arg must be Type::Error (not dimensionless_scalar).
     let tmpl = find_template(&module.templates, "Asm")
@@ -382,7 +382,7 @@ structure def Asm { sub b = Foo<5>() }
 #[test]
 fn method_receiver_sum_headline_one_error() {
     let source = "structure S { let broken = (5kg).sum }";
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
 
     assert!(
         has_error_code(&m, DiagnosticCode::AggregationReceiverNotCollection),
@@ -409,7 +409,7 @@ fn method_receiver_sum_headline_one_error() {
 #[test]
 fn method_receiver_keys_headline_one_error() {
     let source = "structure S { let broken = (5kg).keys }";
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
 
     assert!(
         has_error_code(&m, DiagnosticCode::AggregationReceiverNotCollection),
@@ -437,7 +437,7 @@ fn method_receiver_keys_headline_one_error() {
 #[test]
 fn method_receiver_values_headline_one_error() {
     let source = "structure S { let broken = (5kg).values }";
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
 
     assert!(
         has_error_code(&m, DiagnosticCode::AggregationReceiverNotCollection),
@@ -477,7 +477,7 @@ structure Holder {
     let broken = w.nonexistent
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
 
     assert!(
         has_error_code(&m, DiagnosticCode::StructureMemberNotFound),

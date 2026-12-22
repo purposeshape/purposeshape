@@ -46,12 +46,18 @@ const SATISFIED_ID = 'TriVerdict#constraint[0]';
 const VIOLATED_ID = 'TriVerdict#constraint[1]';
 const INDETERMINATE_ID = 'TriVerdict#constraint[2]';
 
+/**
+ * The producer's real tokens, read from engine.rs. Never a literal. Read once,
+ * at module scope (collection), never in a test body: see
+ * docs/notes/gui-vitest-shared-workers.md (Rules for gui test authors).
+ */
+const engineTokens = extractVerdictTokens(readEngineSource());
+
 /** State as the real reducer produced it, shared by every case below. */
 let constraints: Record<string, ConstraintData>;
 
 beforeAll(() => {
-  // (1) The producer's real tokens, read from engine.rs. Never a literal.
-  const tokens = extractVerdictTokens(readEngineSource());
+  // (1) The producer's real tokens: `engineTokens`, read at module scope above.
 
   // (2) A wire-format payload carrying exactly those tokens.
   const raw: RawGuiState = {
@@ -61,21 +67,21 @@ beforeAll(() => {
       {
         node_id: SATISFIED_ID,
         expression: 'width > 10mm',
-        status: tokens.get('Satisfied')!,
+        status: engineTokens.get('Satisfied')!,
         label: null,
         parameter_ids: [],
       },
       {
         node_id: VIOLATED_ID,
         expression: 'thickness > 2mm',
-        status: tokens.get('Violated')!,
+        status: engineTokens.get('Violated')!,
         label: null,
         parameter_ids: [],
       },
       {
         node_id: INDETERMINATE_ID,
         expression: 'tolerance > 0.1mm',
-        status: tokens.get('Indeterminate')!,
+        status: engineTokens.get('Indeterminate')!,
         label: null,
         parameter_ids: [],
       },
@@ -119,7 +125,7 @@ describe('constraint verdict wire contract — the frontend’s closed set is ex
     // The cases below prove every engine token is accepted and rendered; this
     // closes the other direction: the union carries no token the producer
     // never emits (e.g. one left stale by a Rust rename).
-    const emitted = new Set(extractVerdictTokens(readEngineSource()).values());
+    const emitted = new Set(engineTokens.values());
     expect(emitted).toStrictEqual(new Set(CONSTRAINT_STATUSES));
   });
 });

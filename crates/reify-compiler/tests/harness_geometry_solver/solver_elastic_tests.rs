@@ -17,7 +17,7 @@
 use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
-use reify_test_support::collect_value_ref_members;
+use reify_test_support::{collect_value_ref_members, get_let_expr_in_template};
 
 /// Look up a structure template by name within the `std/solver/elastic` module.
 ///
@@ -430,19 +430,6 @@ fn elastic_options_struct_has_correct_param_shape() {
 
 // ─── step-7: ElasticOptions defaults ─────────────────────────────────────────
 
-/// Look up the named param cell on `template` and return its `default_expr`.
-/// Panics with a clear message if the cell or its default is missing.
-fn require_default<'a>(template: &'a TopologyTemplate, member: &str) -> &'a CompiledExpr {
-    let cell = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("{}.{} missing", template.name, member));
-    cell.default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("{}.{} missing default_expr", template.name, member))
-}
-
 /// Each `ElasticOptions` param must carry the canonical default declared in
 /// the PRD (with the encoding adjustments documented in the file header):
 ///
@@ -464,7 +451,7 @@ fn elastic_options_param_defaults_match_spec() {
     let template = find_structure("ElasticOptions");
 
     // element_order = ElementOrder.P1
-    let element_order_default = require_default(template, "element_order");
+    let element_order_default = get_let_expr_in_template(template, "element_order");
     match &element_order_default.kind {
         CompiledExprKind::Literal(Value::Enum {
             type_name, variant, ..
@@ -487,7 +474,7 @@ fn elastic_options_param_defaults_match_spec() {
     }
 
     // mesh_size = none, with result_type Option<Length>
-    let mesh_size_default = require_default(template, "mesh_size");
+    let mesh_size_default = get_let_expr_in_template(template, "mesh_size");
     assert!(
         matches!(&mesh_size_default.kind, CompiledExprKind::OptionNone),
         "mesh_size default should be OptionNone, got: {:?}",
@@ -503,7 +490,7 @@ fn elastic_options_param_defaults_match_spec() {
     );
 
     // max_iter = 20000
-    let max_iter_default = require_default(template, "max_iter");
+    let max_iter_default = get_let_expr_in_template(template, "max_iter");
     match &max_iter_default.kind {
         CompiledExprKind::Literal(Value::Int(v)) => {
             assert_eq!(*v, 20000, "max_iter default should be 20000, got: {}", v)
@@ -522,7 +509,7 @@ fn elastic_options_param_defaults_match_spec() {
     // change); strict equality catches that regression while remaining
     // bit-stable across platforms because IEEE-754 round-to-nearest is
     // deterministic on the same decimal input.
-    let cg_tolerance_default = require_default(template, "cg_tolerance");
+    let cg_tolerance_default = get_let_expr_in_template(template, "cg_tolerance");
     match &cg_tolerance_default.kind {
         CompiledExprKind::Literal(Value::Real(v)) => assert_eq!(
             *v, 0.000001,
@@ -536,7 +523,7 @@ fn elastic_options_param_defaults_match_spec() {
     }
 
     // threads = none, with result_type Option<Int>
-    let threads_default = require_default(template, "threads");
+    let threads_default = get_let_expr_in_template(template, "threads");
     assert!(
         matches!(&threads_default.kind, CompiledExprKind::OptionNone),
         "threads default should be OptionNone, got: {:?}",
@@ -552,7 +539,7 @@ fn elastic_options_param_defaults_match_spec() {
     // force_tet = false (PRD docs/prds/v0_3/hex-wedge-meshing.md task #9,
     // §"Two opposing escape hatches"; default false preserves the
     // "promotion is automatic when detection succeeds" policy)
-    let force_tet_default = require_default(template, "force_tet");
+    let force_tet_default = get_let_expr_in_template(template, "force_tet");
     match &force_tet_default.kind {
         CompiledExprKind::Literal(Value::Bool(v)) => {
             assert!(!v, "force_tet default should be false, got: {}", v)
@@ -566,7 +553,7 @@ fn elastic_options_param_defaults_match_spec() {
     // require_hex_wedge = false (PRD docs/prds/v0_3/hex-wedge-meshing.md task #9,
     // §"Two opposing escape hatches"; default false preserves the
     // "promotion is automatic when detection succeeds" policy)
-    let require_hex_wedge_default = require_default(template, "require_hex_wedge");
+    let require_hex_wedge_default = get_let_expr_in_template(template, "require_hex_wedge");
     match &require_hex_wedge_default.kind {
         CompiledExprKind::Literal(Value::Bool(v)) => {
             assert!(!v, "require_hex_wedge default should be false, got: {}", v)
@@ -581,7 +568,7 @@ fn elastic_options_param_defaults_match_spec() {
     // performance path (multi-threaded for large problems); deterministic = true
     // is an opt-in that forces single-threaded + fixed-order reductions for
     // bit-stable cross-machine reproducibility.
-    let deterministic_default = require_default(template, "deterministic");
+    let deterministic_default = get_let_expr_in_template(template, "deterministic");
     match &deterministic_default.kind {
         CompiledExprKind::Literal(Value::Bool(v)) => {
             assert!(!v, "deterministic default should be false, got: {}", v)
@@ -624,7 +611,7 @@ fn elastic_options_shell_param_defaults_match_spec() {
     let template = find_structure("ElasticOptions");
 
     // shell_threshold = 0.2 (strict equality, PRD T17 line 63)
-    let shell_threshold_default = require_default(template, "shell_threshold");
+    let shell_threshold_default = get_let_expr_in_template(template, "shell_threshold");
     match &shell_threshold_default.kind {
         CompiledExprKind::Literal(Value::Real(v)) => assert_eq!(
             *v, 0.2,
@@ -638,7 +625,7 @@ fn elastic_options_shell_param_defaults_match_spec() {
     }
 
     // shell_voxel_size = none, with result_type Option<Length>
-    let shell_voxel_size_default = require_default(template, "shell_voxel_size");
+    let shell_voxel_size_default = get_let_expr_in_template(template, "shell_voxel_size");
     assert!(
         matches!(&shell_voxel_size_default.kind, CompiledExprKind::OptionNone),
         "shell_voxel_size default should be OptionNone, got: {:?}",
@@ -658,7 +645,8 @@ fn elastic_options_shell_param_defaults_match_spec() {
     // so `1.0` now correctly lowers to Value::Real(1.0) rather than Value::Int(1).
     // The stdlib was previously set to 1.01 as a workaround; that workaround
     // is now reverted.
-    let shell_branch_prune_ratio_default = require_default(template, "shell_branch_prune_ratio");
+    let shell_branch_prune_ratio_default =
+        get_let_expr_in_template(template, "shell_branch_prune_ratio");
     match &shell_branch_prune_ratio_default.kind {
         CompiledExprKind::Literal(Value::Real(v)) => assert_eq!(
             *v, 1.0,
@@ -672,7 +660,7 @@ fn elastic_options_shell_param_defaults_match_spec() {
     }
 
     // shell_force = ShellForce.Auto
-    let shell_force_default = require_default(template, "shell_force");
+    let shell_force_default = get_let_expr_in_template(template, "shell_force");
     match &shell_force_default.kind {
         CompiledExprKind::Literal(Value::Enum {
             type_name, variant, ..
@@ -721,7 +709,7 @@ fn elastic_options_aposteriori_param_defaults_match_spec() {
     let template = find_structure("ElasticOptions");
 
     // target_accuracy = 0.05 (strict Real equality)
-    let target_accuracy_default = require_default(template, "target_accuracy");
+    let target_accuracy_default = get_let_expr_in_template(template, "target_accuracy");
     match &target_accuracy_default.kind {
         CompiledExprKind::Literal(Value::Real(v)) => assert_eq!(
             *v, 0.05,
@@ -735,7 +723,8 @@ fn elastic_options_aposteriori_param_defaults_match_spec() {
     }
 
     // max_refinement_iterations = 5
-    let max_refinement_iterations_default = require_default(template, "max_refinement_iterations");
+    let max_refinement_iterations_default =
+        get_let_expr_in_template(template, "max_refinement_iterations");
     match &max_refinement_iterations_default.kind {
         CompiledExprKind::Literal(Value::Int(v)) => assert_eq!(
             *v, 5,
@@ -749,7 +738,7 @@ fn elastic_options_aposteriori_param_defaults_match_spec() {
     }
 
     // max_dofs = 5000000 (no underscores — Reify number-literal grammar)
-    let max_dofs_default = require_default(template, "max_dofs");
+    let max_dofs_default = get_let_expr_in_template(template, "max_dofs");
     match &max_dofs_default.kind {
         CompiledExprKind::Literal(Value::Int(v)) => assert_eq!(
             *v, 5000000,
@@ -763,7 +752,7 @@ fn elastic_options_aposteriori_param_defaults_match_spec() {
     }
 
     // target_quantity_of_interest = none, with result_type Option<Enum(QoIDescriptor)>
-    let target_qoi_default = require_default(template, "target_quantity_of_interest");
+    let target_qoi_default = get_let_expr_in_template(template, "target_quantity_of_interest");
     assert!(
         matches!(&target_qoi_default.kind, CompiledExprKind::OptionNone),
         "target_quantity_of_interest default should be OptionNone, got: {:?}",
@@ -781,7 +770,7 @@ fn elastic_options_aposteriori_param_defaults_match_spec() {
     // non-adaptive path (byte-identical historical behaviour); adaptive = true
     // is an opt-in that drives the a-posteriori refine/re-solve loop bounded by
     // the target_accuracy / max_refinement_iterations / max_dofs budget knobs.
-    let adaptive_default = require_default(template, "adaptive");
+    let adaptive_default = get_let_expr_in_template(template, "adaptive");
     match &adaptive_default.kind {
         CompiledExprKind::Literal(Value::Bool(v)) => {
             assert!(!v, "adaptive default should be false, got: {}", v)
@@ -1479,7 +1468,7 @@ fn elastic_result_aposteriori_field_defaults_match_spec() {
     let template = find_structure("ElasticResult");
 
     // error_indicator = none, result_type Option<Field<Point3<Length>, Pressure>>
-    let error_indicator_default = require_default(template, "error_indicator");
+    let error_indicator_default = get_let_expr_in_template(template, "error_indicator");
     assert!(
         matches!(&error_indicator_default.kind, CompiledExprKind::OptionNone),
         "error_indicator default should be OptionNone, got: {:?}",
@@ -1500,7 +1489,7 @@ fn elastic_result_aposteriori_field_defaults_match_spec() {
     );
 
     // global_relative_energy_error = none, result_type Option<Real>
-    let global_err_default = require_default(template, "global_relative_energy_error");
+    let global_err_default = get_let_expr_in_template(template, "global_relative_energy_error");
     assert!(
         matches!(&global_err_default.kind, CompiledExprKind::OptionNone),
         "global_relative_energy_error default should be OptionNone, got: {:?}",
@@ -1514,7 +1503,7 @@ fn elastic_result_aposteriori_field_defaults_match_spec() {
     );
 
     // convergence_status = Converged { final_indicator: 0.0 }, result_type Enum(ConvergenceStatus)
-    let convergence_status_default = require_default(template, "convergence_status");
+    let convergence_status_default = get_let_expr_in_template(template, "convergence_status");
     assert_eq!(
         convergence_status_default.result_type,
         Type::Enum("ConvergenceStatus".to_string()),
@@ -1528,7 +1517,7 @@ fn elastic_result_aposteriori_field_defaults_match_spec() {
 #[test]
 fn elastic_result_warm_started_defaults_to_false() {
     let template = find_structure("ElasticResult");
-    match &require_default(template, "warm_started").kind {
+    match &get_let_expr_in_template(template, "warm_started").kind {
         CompiledExprKind::Literal(Value::Bool(v)) => {
             assert!(!*v, "warm_started default should be false, got: {v}")
         }
@@ -1554,7 +1543,7 @@ fn a_ri_reading_result_warm_started_type_checks() {
         &original[..close],
         &original[close..]
     );
-    let compiled = reify_test_support::strict_compile::compile_entry_source(&path, &source)
+    let compiled = reify_test_support::strict_compile::bootstrap_compile_entry_source(&path, &source)
         .unwrap_or_else(|errors| panic!("the probed source must parse: {errors:?}"));
     let errors: Vec<_> = compiled
         .entry()

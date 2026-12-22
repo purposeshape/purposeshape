@@ -1,22 +1,25 @@
-"""knobs — every environment knob verify reads: scripts/verify.sh's own (PRD D1), plus
+"""knobs — every environment knob verify reads: the gate's own (PRD D1), plus
 REIFY_VERIFY_DEBUG, which only the package reads (PRD D8).
 
-Each Knob names the parser its bash read form applies: a ${X:-d} read is TEXT,
-a ${X-d} read keeps an explicit empty value (TEXT_UNSET_ONLY), a
-`= "1"` comparison is FLAG_ONE, a `-n` test is FLAG_SET, and
-_resolve_timeout_knob is DURATION. A default computed where the knob is used
-is a DerivedDefault, and an unset knob with one resolves to None.
+Each Knob names its parser. TEXT takes the default for an unset or empty
+value; TEXT_UNSET_ONLY keeps an explicit empty value; FLAG_ONE is on exactly
+for "1"; FLAG_SET is on for any non-empty value; DURATION takes the default,
+with a warning, for a value that is not a duration. A default computed where
+the knob is used is a DerivedDefault, and an unset knob with one resolves to
+None.
 
 REIFY_PROC_REAPER_DISABLE and REIFY_REAPER_GRACE_SECS are the executor's own
 teardown knobs (stepproc.spawn, teardown.tear_down). Not here, because something else
 owns them: DF_VERIFY_ROLE (policy.parse_role reads it); DF_VERIFY_TEST_COUNTS
 (attestation names it, testcounts.open_tally reads it); the knobs only
-verify.sh's bash libs read (REIFY_TEST_SEMAPHORE_*, REIFY_CLOCK_HEARTBEAT_SECS);
+the shell libs the gate calls read (REIFY_TEST_SEMAPHORE_*, REIFY_CLOCK_HEARTBEAT_SECS);
 the host-wide reaper's REIFY_REAPER_* knobs, which only `lib_proc_reaper.sh
-reap-orphans` reads, outside verify; and the values verify.sh sets for its children rather than
+reap-orphans` reads, outside verify; and the values verify sets for its children rather than
 reads (REIFY_AMBIENT_LD_LIBRARY_PATH, REIFY_RUN_ALL_TIMING_OUT,
 REIFY_HEAVY_NEXTEST_FILTER, REIFY_VERIFY_EVENT_LOG, which it passes through or
-removes, and REIFY_VITEST_TEST_COUNTS, which testcounts sets on the gui vitest step).
+removes, REIFY_VITEST_TEST_COUNTS, which testcounts sets on the gui vitest step,
+and REIFY_VITEST_CONFIRM_EVENTS, which a recording gui vitest step exports to
+its reporter).
 
 It imports nothing from the package: scripts/verify.py's PRD D8 boundary
 imports it before cli, outside the boundary's try.
@@ -268,6 +271,14 @@ CONFIRM_SIDECAR_RELEASE = Knob(
     "REIFY_VERIFY_CONFIRM_SIDECAR_RELEASE", Parser.TEXT, "target/reify-confirm-failed-release.json",
     "tree OID the release manifest was recorded against",
 )
+CONFIRM_RECORD_GUI = Knob(
+    "REIFY_VERIFY_CONFIRM_RECORD_GUI", Parser.TEXT, "target/reify-confirm-failed-gui.json",
+    "failing gui vitest tests and the step's exit a recording run wrote, for --confirm-failed",
+)
+CONFIRM_EVENTS_GUI = Knob(
+    "REIFY_VERIFY_CONFIRM_EVENTS_GUI", Parser.TEXT, "target/reify-confirm-gui-events.jsonl",
+    "event stream the gui vitest reporter appends during a recording run",
+)
 CONFIRM_JUNIT = Knob(
     "REIFY_VERIFY_CONFIRM_JUNIT", Parser.TEXT, "target/nextest/default/reify-confirm.xml",
     "JUnit report nextest writes for the recording and confirm passes",
@@ -276,6 +287,15 @@ CONFIRM_LOG = Knob(
     "REIFY_VERIFY_CONFIRM_LOG", Parser.TEXT,
     DerivedDefault("<repo root>/target/reify-confirm-failed.log"),
     "private log that takes every --confirm-failed diagnostic",
+)
+CONFIRM_OUTCOME = Knob(
+    "REIFY_VERIFY_CONFIRM_OUTCOME", Parser.TEXT, "target/reify-confirm-failed-outcome.json",
+    "--confirm-failed's structured answer: the recorded ids it reproduced, cleared and left inconclusive",
+)
+CONFIRM_DETECT_RECORD = Knob(
+    "REIFY_VERIFY_CONFIRM_DETECT_RECORD", Parser.TEXT, "target/reify-confirm-failed-detect.json",
+    "a recording test run's verdict, its tree, exit status and failing steps, which --confirm-failed reads "
+    "when no leg recorded an id",
 )
 NEXTEST_CONFIG = Knob(
     "REIFY_VERIFY_NEXTEST_CONFIG", Parser.TEXT, "",

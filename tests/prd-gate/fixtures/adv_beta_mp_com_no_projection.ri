@@ -1,0 +1,13 @@
+// ADVERSARY probe (γ decompose-phase, leaf β).
+// B8's headline signal is "a translated copy of a body yields a TRANSLATED com".
+// That signal has NO in-language acceptance channel today: MassProperties.com is
+// a `Point3<Scalar[m]>` with no component projection and no indexing, so no
+// `constraint` can be written over the com's x/y/z. `mp.mass` IS assertable
+// (verified separately), so this is a com-specific gap, not a constraint-channel gap.
+structure Moved {
+    let g = translate(box(50mm, 30mm, 10mm), 100mm, 0mm, 0mm)
+    let rho = 7850kg/m^3
+    let mp = body_mass_props(g, rho)
+    let comx = mp.com.x
+    constraint comx > 99mm
+}

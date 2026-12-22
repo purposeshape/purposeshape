@@ -33,6 +33,7 @@ mod builtin_signatures;
 mod call_table;
 mod datum_projection;
 mod determinacy_intrinsic;
+mod dfm_signatures;
 mod diagnostics;
 mod direction_operators;
 mod entity;
@@ -69,10 +70,13 @@ mod member_path;
 pub mod module_dag;
 mod module_dir;
 mod module_pragmas;
+mod name_uses;
 pub mod name_env;
 mod operator_typing;
 mod orientation_signatures;
 mod overload_resolution;
+mod parameterized_builtins;
+mod pending_bound_check;
 mod poison;
 mod port_path;
 pub mod prelude_context;
@@ -101,7 +105,9 @@ mod traits;
 mod trajectory_signatures;
 mod type_acceptance;
 mod type_arg_bounds;
+mod type_args;
 mod type_compat;
+mod type_ctor_table;
 mod type_resolution;
 #[cfg(test)]
 mod type_test_fixtures;
@@ -123,15 +129,28 @@ pub use compile_builder::units_phase::seed_prelude_units;
 pub use determinacy_intrinsic::{DeterminacyDesugar, desugar_determinacy_intrinsic};
 #[doc(hidden)]
 pub use entity::{instantiate_constraint_predicates, unbound_required_params};
+/// [`expr::compile_expr`] over `enum_defs`, every one of them nameable: the entry for
+/// callers outside a module's compile, where no enum is hidden.
 #[doc(hidden)]
-pub use expr::compile_expr;
+pub fn compile_expr(
+    expr: &reify_ast::Expr,
+    scope: &CompilationScope,
+    enum_defs: &[reify_ir::EnumDef],
+    functions: &[CompiledFunction],
+    diagnostics: &mut Vec<reify_core::Diagnostic>,
+) -> reify_ir::CompiledExpr {
+    let enum_defs = type_resolution::EnumTable::all_nameable_borrowed(enum_defs);
+    expr::compile_expr(expr, scope, &enum_defs, functions, diagnostics)
+}
 pub use trait_bounds::satisfies_trait_bound;
 #[doc(hidden)]
 pub const WILDCARD_STRUCTURE_KIND: &str = reserved_names::WILDCARD_STRUCTURE_KIND;
 pub use port_path::{ElementIndex, PortPath, PortRoot};
 pub use prelude_context::PreludeContext;
 #[doc(hidden)]
-pub use scope::{ArmMemberMap, AssocFnDispatchCandidate, CompilationScope, SubClusterEntry};
+pub use scope::sub_facts::{ArmMemberMap, ResolvedSub, SubClusterEntry};
+#[doc(hidden)]
+pub use scope::{AssocFnDispatchCandidate, CompilationScope};
 #[doc(hidden)]
 pub use source_unit::{
     ElementBinder, ElementStanding, SourceUnitNames, SourceUnitSpec, compile_source_unit,
@@ -144,7 +163,7 @@ pub use source_unit_tables::{
 #[doc(hidden)]
 pub use template_substitution::{substituted_template, substituted_type};
 #[doc(hidden)]
-pub use trait_contracts::{TraitContracts, assoc_fn_keys, assoc_fn_symbol};
+pub use trait_contracts::{TraitContracts, assoc_fn_symbol};
 pub use type_compat::{implicitly_converts_to, type_compatible};
 pub use types::*;
 #[doc(hidden)]
@@ -620,18 +639,17 @@ fn compile_module_body(
         parsed,
         &mut compile_ctx.diagnostics,
     );
+    compile_builder::assignment_path_check::validate_module(parsed, &mut compile_ctx.diagnostics);
     compile_builder::sketch_unsupported::validate_module(parsed, &mut compile_ctx.diagnostics);
     compile_builder::purpose_application::validate_module(parsed, &mut compile_ctx.diagnostics);
 
     // The resolution context, the same one `module_trait_contracts` builds.
-    // The enum-shadow guard is bound to a leading-underscore NAME, never
-    // `_` (which would drop it at the end of this statement): it stays live
-    // to the end of this function.
+    // Its `ctx.enum_shadow` is the module's enum shadow, which every phase
+    // below resolves with.
     let compile_builder::resolution_context::ResolutionContext {
         ctx: mut compile_ctx,
         decl_refs,
         prelude_refs,
-        enum_shadow_scope: _enum_shadow_scope,
     } = compile_builder::resolution_context::resolution_context(compile_ctx, parsed, ctx);
 
     // Resolve each enum variant's named-field payload TypeExprs into the IR
@@ -724,7 +742,7 @@ fn compile_module_body(
 
     // Definition-site validation guard for pub parametric type aliases (task #4796).
     // Runs immediately after phase_pending_bound_checks so that alias_registry,
-    // resolution_structure_names, templates, and trait_defs are all fully populated.
+    // resolution_ctors, templates, and trait_defs are all fully populated.
     // Note: resolution_trait_names is empty here (phase_traits moves it out); the
     // hook rebuilds the trait-name set from the trait_registry keys instead.
     compile_builder::aliases_phase::phase_validate_pub_parametric_alias_defs(
@@ -872,18 +890,18 @@ pub fn module_trait_contracts(
         parsed,
         prelude,
     );
-    let structure_names = written_types::structure_names(&resolution);
     let trait_registry = compile_builder::traits_phase::build_trait_registry(
         &compiled.trait_defs,
         resolution.prelude_refs,
     );
     TraitContracts::build(
         &trait_registry,
-        trait_contracts::ResolutionNames {
-            aliases: &resolution.ctx.alias_registry,
-            structures: &structure_names,
-            traits: &resolution.ctx.resolution_trait_names,
-        },
+        &type_resolution::ResolutionCtx::module(
+            &resolution.ctx.alias_registry,
+            &resolution.ctx.resolution_ctors,
+            &resolution.ctx.resolution_trait_names,
+            &resolution.ctx.enum_shadow,
+        ),
         |_| true,
     )
 }

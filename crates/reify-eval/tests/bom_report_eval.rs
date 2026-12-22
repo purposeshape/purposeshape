@@ -7,11 +7,11 @@
 //! `Input` (e.g. `STEPInput`) becomes a provenance row. The cost path reuses the
 //! same Money-scalar substrate as `cost_aggregation_eval.rs`.
 //!
-//! Harness mirrors `cost_aggregation_eval.rs`: `parse_and_compile_with_stdlib`
+//! Harness mirrors `cost_aggregation_eval.rs`: `bootstrap_parse_and_compile_with_stdlib`
 //! + `make_simple_engine` (the io traits live in the stdlib prelude).
 
 use reify_eval::{BomLine, BomReport};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Absolute path to the canonical BOM-lifecycle example fixture (ε row).
 /// Mirrors the examples-path pattern from `cost_aggregation_eval.rs`.
@@ -22,7 +22,7 @@ fn example_path() -> std::path::PathBuf {
 /// Compile `source` with the stdlib prelude, eval it (asserting zero Error
 /// diagnostics), and roll up the BOM report. Shared by every test below.
 fn build_report(source: &str) -> BomReport {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
     let eval_errors: Vec<_> = result

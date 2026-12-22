@@ -16,7 +16,7 @@
 use reify_core::ValueCellId;
 use reify_eval::EvalResult;
 use reify_ir::Value;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 const GUARDED_LET: &str = r#"
     structure LInner {
@@ -49,7 +49,7 @@ fn cold_eval(source: &str, overrides: &[(ValueCellId, Value)]) -> EvalResult {
     for (param, value) in overrides {
         engine.set_param_and_invalidate(param, value.clone());
     }
-    engine.eval(&parse_and_compile_with_stdlib(source))
+    engine.eval(&bootstrap_parse_and_compile_with_stdlib(source))
 }
 
 /// The template's own `LInner.<member>`, asserted present and determined.

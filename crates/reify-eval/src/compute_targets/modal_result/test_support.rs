@@ -4,7 +4,7 @@ use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_test_support::field_honesty::{
     HonestyViolation, Witness, degraded_fields_are_undef, populated_fields_are_witnessed,
 };
-use reify_test_support::result_parity::{disposition_partition, key_set_parity};
+use reify_test_support::result_parity::key_set_parity;
 
 use super::MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE;
 
@@ -13,7 +13,7 @@ use super::MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE;
 /// exactly the fields `std.modal.analysis` declares, `topology` admitted only
 /// by its registry entry beside `build_modal_result` (#7097).
 pub(crate) fn assert_modal_result_parity(result: &Value) {
-    let engine = reify_test_support::make_engine();
+    let engine = reify_test_support::bootstrap_make_engine();
     let registry = engine.structure_registry();
     let undeclared_writes = [MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE];
     assert_eq!(
@@ -26,50 +26,6 @@ pub(crate) fn assert_modal_result_parity(result: &Value) {
             key_set_parity(registry, mode, &undeclared_writes),
             Ok(()),
             "modes[{i}]"
-        );
-    }
-}
-
-/// Asserts each of `decls` holds (INV-PD-2 C1′): it partitions its structure
-/// ([`assert_declarations_partition`]) and names a registered producer
-/// ([`assert_declarations_name_registered_producers`]).
-pub(crate) fn assert_declarations_hold(decls: &[FieldDispositionDeclaration]) {
-    assert_declarations_partition(decls);
-    assert_declarations_name_registered_producers(decls);
-}
-
-/// Asserts the populated, degraded and allowlisted sets of each of `decls`
-/// partition the fields its structure declares in the prelude's registry.
-pub(crate) fn assert_declarations_partition(decls: &[FieldDispositionDeclaration]) {
-    let prelude = reify_test_support::make_engine();
-    for decl in decls {
-        assert_eq!(
-            disposition_partition(prelude.structure_registry(), decl),
-            Ok(()),
-            "the {} declaration for {}",
-            decl.producer,
-            decl.structure
-        );
-    }
-}
-
-/// Asserts the producer each of `decls` names is a registered production
-/// compute target.
-pub(crate) fn assert_declarations_name_registered_producers(decls: &[FieldDispositionDeclaration]) {
-    let mut production = crate::Engine::new(
-        crate::SolverPosture::SolverFree,
-        Box::new(reify_constraints::SimpleConstraintChecker),
-        None,
-    );
-    production.register_production_compute_fns(crate::compute_targets::MorphRegistration::Unavailable {
-        reason: "reify-mesh-morph is a dev-only dep of reify-eval (task 4744) — a normal dep back would cycle",
-    });
-    for decl in decls {
-        assert!(
-            production.compute_dispatch(decl.producer).is_some(),
-            "the {} declaration names {}, which is not a registered compute target",
-            decl.structure,
-            decl.producer
         );
     }
 }

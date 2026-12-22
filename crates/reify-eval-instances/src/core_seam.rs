@@ -5,11 +5,11 @@
 //! only.
 //!
 //! The claim of determinism (PRD 5.4, rule 8): no kind of this crate uses
-//! what was there last time, and none but the test solver (decision D8,
-//! compiled for tests only) opens a view, so every result follows from its
-//! reads alone. The test solver's follows from its reads and from its
-//! trials' reads, each through a view it opens once its own reads are done
-//! (O9) and drops before the next opens; the core (#10562) stores its
+//! what was there last time, and none opens a view but a solve, which
+//! opens each as a `trial_walk::Trial` (a solve of the solve crate), so
+//! every other result follows from its reads alone. A solve's follows from its reads and from
+//! its trials' reads, each through a view it opens once its own reads are
+//! done (O9) and drops before the next opens; the core (#10562) stores its
 //! result with what its trials rested on.
 //!
 //! What each helper promises:
@@ -17,10 +17,13 @@
 //!   where the ref names nothing, blocked by the ref where it failed;
 //! - `optional`: the value at a ref, or none where the ref names nothing;
 //!   blocked by the ref where it failed;
-//! - `optional_sharing_cycle`, for an unknown reading its decision: as
-//!   `optional`, but where what it read is on a ring of waits the body
-//!   answers that ring's cycle as its own, which the core files as any
-//!   other result (first used by μ₁, #10655);
+//! - `optional_sharing_solve_failure`, for an unknown reading its
+//!   decision: as `optional`, but where what it read is on a ring of waits
+//!   the body answers that ring's cycle as its own, which the core files as
+//!   any other result (first used by μ₁, #10655), and where what it read
+//!   answered a solve's own failure ([`SolveFailure`]) the body answers
+//!   that failure as its own (β, #11835); any other failure blocks it by
+//!   the ref;
 //! - `value` and `passed_on`: the body answers a value it made, or one it
 //!   read, unchanged;
 //! - `read_cells`: what each of a batch of refs gave, read as cells in one
@@ -45,19 +48,31 @@
 //!   answer, whatever the type of a value there;
 //! - `blocked_by`: the body answers that what it read at a ref failed;
 //! - `failed`: the body answers this crate's own failure, described;
+//! - `solve_failed`, in tests only: the body, a solve, answers a solve's
+//!   own failure, described, as a solve of the solve crate answers one
+//!   from that crate's own seam (first used by β, #11835);
+//! - `exclusive`, in tests only: a section on a resource the test adds
+//!   (first used by #12012);
 //! - `absent`: the body answers that its node is not there, a member whose
 //!   guard is false (first used by θ₁, #10647);
 //! - `presence_undetermined`: the body answers that whether its node is
 //!   there is undetermined, described (first used by θ₁, #10647).
 //! - `ambiguous_declaration`: the body answers that two or more of its
 //!   name's declarations hold, described (first used by θ₂, #10648).
-//! - `child_value`, for the test solver: the value of a child the body
-//!   declares, none where it is absent; where it failed, the body answers
-//!   that failure;
-//! - `Trial`, for the test solver: a view the body opens supposing each of
-//!   a batch of cells to hold a defined value, and what a read through it
-//!   gave, read as `read_each` reads, with whether it depended on what the
-//!   view supposes.
+//! - `child_value`, in tests only: the value of a child the body declares,
+//!   none where it is absent; where it failed, the body answers that
+//!   failure;
+//! - `suppose`, for a solve's trial alone: the view the body opens
+//!   supposing each of a batch of cells to hold a result, and what a read
+//!   through it gave, read as `read_each` reads, with whether it depended
+//!   on what the view supposes (β, #11835). It is the view's primitive and
+//!   checks nothing of where the cells are. The trial is
+//!   `trial_walk::Trial`, which holds a `Supposition` in a field of that
+//!   module alone and makes one only in `Trial::supposing`: that takes
+//!   only the body's own unknowns, and supposes for each the content its
+//!   cell will hold (Leo's ruling of 2026-12-15, esc-11425-3; contract
+//!   O18). So nothing that takes a `Trial`, the walk included, can be
+//!   handed a view of any other place.
 //!
 //! `Answered` is what one read of a cell gave, in the adapter's terms: a
 //! defined value, with the class a value the cell made was made with where
@@ -77,6 +92,7 @@ use crate::cause::{Class, Undefined};
 use crate::cell_result::CellResult;
 use crate::failure::InstanceFailure;
 use crate::presence::PresenceUndetermined;
+use crate::solve_failure::SolveFailure;
 
 /// What one read of a `T` gave.
 pub(crate) enum Read<T> {
@@ -125,15 +141,15 @@ pub(crate) async fn optional<T: Value, Out: Value>(
     }
 }
 
-pub(crate) async fn optional_sharing_cycle<T: Value, Out: Value>(
+pub(crate) async fn optional_sharing_solve_failure<T: Value, Out: Value>(
     cx: &Cx,
     at: &Ref,
 ) -> Result<Option<Arc<T>>, Produced<Out>> {
     match cx.read::<T>(at).await {
         Outcome::Value(value) => Ok(Some(value)),
         Outcome::Absent => Ok(None),
-        Outcome::Failure(Failure::Cycle) => {
-            Err(Produced::Deterministic(Outcome::Failure(Failure::Cycle)))
+        Outcome::Failure(failure) if SolveFailure::is_solves_own(&failure) => {
+            Err(Produced::Deterministic(Outcome::Failure(failure)))
         }
         Outcome::Failure(_) => Err(blocked_by(at.clone())),
     }
@@ -219,7 +235,7 @@ fn read_of<T>(outcome: Outcome<T>) -> Read<T> {
     }
 }
 
-#[cfg(any(test, feature = "test-solver"))]
+#[cfg(test)]
 pub(crate) async fn child_value<T: Value, Out: Value>(
     cx: &Cx,
     step: Step,
@@ -232,40 +248,46 @@ pub(crate) async fn child_value<T: Value, Out: Value>(
     }
 }
 
-/// A view a body opened supposing cells to hold values: one trial of a
-/// solve. Dropping it closes the view.
-#[cfg(any(test, feature = "test-solver"))]
-pub(crate) struct Trial<'a> {
+/// A view a solve's body opened supposing the cells at some refs to hold
+/// results. Dropping it closes the view. Only `trial_walk::Trial` holds
+/// one.
+pub(crate) struct Supposition<'a> {
     view: reify_eval_core::View<'a>,
 }
 
-#[cfg(any(test, feature = "test-solver"))]
-impl<'a> Trial<'a> {
-    /// The trial supposing the cell at each ref of `cells` to hold its
-    /// value, defined.
-    ///
-    /// # Panics
-    ///
-    /// If a value is undefined: a supposed cell holds a defined value.
-    pub(crate) fn supposing(
-        cx: &'a Cx,
-        cells: impl IntoIterator<Item = (Ref, reify_ir::Value)>,
-    ) -> Self {
-        let supposed = cells.into_iter().map(|(at, value)| {
-            let cell = CellResult::new(value, None, &[]);
-            let content = cell.content();
-            (at, Outcome::of(reify_eval_core::Input::of(cell, content)))
-        });
-        Self {
-            view: cx.suppose(reify_eval_core::Substitution::of(supposed)),
-        }
+/// The view supposing the cell at each ref of `cells` to hold its result.
+/// Its one caller is `trial_walk::Trial::supposing`, which makes each ref
+/// from an own unknown's step.
+pub(crate) fn suppose(cx: &Cx, cells: Vec<(Ref, CellResult)>) -> Supposition<'_> {
+    let supposed = cells.into_iter().map(|(at, cell)| {
+        let content = cell.content();
+        (at, Outcome::of(reify_eval_core::Input::of(cell, content)))
+    });
+    Supposition {
+        view: cx.suppose(reify_eval_core::Substitution::of(supposed)),
     }
+}
 
-    /// What the read at `at` gave through the trial's view, and whether it
+impl Supposition<'_> {
+    /// What the read at `at` gave through the view, and whether it
     /// depended on what the view supposes.
     pub(crate) async fn read<T: Value>(&self, at: &Ref) -> (Read<T>, bool) {
         let viewed = self.view.read::<T>(at).await;
         (read_of(viewed.outcome), viewed.depended)
+    }
+
+    /// As [`Supposition::read`], with the core's failure where the read
+    /// failed, so a walk can follow it to where it starts.
+    pub(crate) async fn read_failing<T: Value>(
+        &self,
+        at: &Ref,
+    ) -> (Read<T>, Option<Failure>, bool) {
+        let viewed = self.view.read::<T>(at).await;
+        let failure = match &viewed.outcome {
+            Outcome::Failure(failure) => Some(failure.clone()),
+            Outcome::Value(_) | Outcome::Absent => None,
+        };
+        (read_of(viewed.outcome), failure, viewed.depended)
     }
 }
 
@@ -337,6 +359,25 @@ pub(crate) fn ambiguous_declaration<T: Value>(
         kind,
         code: AmbiguousDeclaration::CODE,
         description: Description::of(ambiguous.clone(), ambiguous.content()),
+    }))
+}
+
+#[cfg(test)]
+pub(crate) async fn exclusive<R, T, F>(cx: &Cx, section: F) -> T
+where
+    R: 'static,
+    T: Send + 'static,
+    F: FnOnce(&mut R, &reify_eval_core::Section<R>) -> T + Send + 'static,
+{
+    cx.exclusive(section).await
+}
+
+#[cfg(test)]
+pub(crate) fn solve_failed<T: Value>(kind: KindId, failure: &SolveFailure) -> Produced<T> {
+    Produced::Deterministic(Outcome::Failure(Failure::Described {
+        kind,
+        code: failure.code(),
+        description: Description::of(failure.clone(), failure.content()),
     }))
 }
 

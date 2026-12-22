@@ -1,15 +1,15 @@
 //! The LSP's reporting of `reify-eval`'s eval-readiness answer,
 //! [`reify_eval::first_unrepresentable_cell`].
 //!
-//! Both LSP production entry points,
-//! [`crate::diagnostics::compute_diagnostics_with_state`] and
-//! `crate::analysis::AnalysisContext::from_parsed`, ask [`skip_reason`]
-//! immediately before they would hand a compiled module to the engine, and skip
-//! their eval/check pass when it answers `Some`. This contains the
-//! unrepresentable-value-cell panic whose root cause is task **#6851**'s; the
-//! module is that task's caller-side "fix-site 2", scoped to `reify-lsp`.
-//! `reify-eval` owns the question; what this module owns is how the LSP tells
-//! the user and the server log that it skipped eval.
+//! `crate::analysis::analyse` asks that predicate once per document version
+//! and records the answer as [`crate::analysis::Analysis::skipped`]; every
+//! consumer of the analysis (the diagnostics pass, and hover and completion
+//! through their views) skips its eval/check pass when it is `Some`. This
+//! contains the unrepresentable-value-cell panic whose root cause is task
+//! **#6851**'s; the module is that task's caller-side "fix-site 2", scoped to
+//! `reify-lsp`. `reify-eval` owns the question and `crate::analysis` asks it;
+//! what this module owns is how the LSP tells the user and the server log that
+//! it skipped eval. Only the diagnostics pass reports, through [`skip_reason`].
 
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,13 +18,15 @@ use reify_core::ContentHash;
 use reify_eval::UnrepresentableCell;
 use tower_lsp::lsp_types;
 
+use crate::analysis::Analysis;
+use crate::lsp_diagnostic::{LspDiagnosticCode, lsp_diagnostic};
+
 /// Fingerprint of the last skip reported to the server log.
 ///
 /// Log throttling, not state: a document left in the guarded state is
-/// re-compiled on every keystroke AND on every hover / completion /
-/// goto-definition / document-symbols request (`server.rs` builds a fresh
-/// `AnalysisContext` per request), so an unthrottled line per call makes the
-/// very files that most need a legible log the least legible ones. Zero is
+/// re-diagnosed on every keystroke, and on every repeat of an unchanged
+/// document, so an unthrottled line per call makes the very files that most
+/// need a legible log the least legible ones. Zero is
 /// both the initial value and "nothing reported yet"; a first skip whose
 /// fingerprint is genuinely zero costs one log line, once, in 2^-64 of cases.
 static LAST_REPORTED_SKIP: AtomicU64 = AtomicU64::new(0);
@@ -32,13 +34,10 @@ static LAST_REPORTED_SKIP: AtomicU64 = AtomicU64::new(0);
 /// Why the eval/check pass was skipped for a document, and the ONE place that
 /// renders that reason for a human — server log and editor alike.
 ///
-/// The two production entry points hold two different return types and so
-/// keep two different early-return bodies, but the reason they return early
-/// is one thing and is spelled once here. Before this type the predicate call
-/// and a character-for-character identical two-line `eprintln!` were
-/// triplicated across `compute_diagnostics_with_state`, `compute_diagnostics`
-/// and `AnalysisContext::from_parsed`, with the shared wording enforced only
-/// by convention.
+/// Before this type the predicate call and a character-for-character
+/// identical two-line `eprintln!` were triplicated across three LSP entry
+/// points, with the shared wording enforced only by convention; the reason is
+/// one thing and is spelled once here.
 pub(crate) struct SkippedEval {
     cell: UnrepresentableCell,
 }
@@ -63,10 +62,10 @@ impl SkippedEval {
     /// compile-CLEAN while their graphs carry a `TypeParam` cell. On those
     /// inputs "the compile-stage `E_AUTO_TYPE_PARAM_*` error is still the
     /// actionable signal" is simply false: there is no such error, so every
-    /// eval-time diagnostic, every constraint result and (via the same guard
-    /// in `AnalysisContext::from_parsed`) every hover/completion computed
-    /// value would vanish for the whole document with nothing but a line on
-    /// the server's stderr. Pinned by
+    /// eval-time diagnostic, every constraint result and (through the same
+    /// `Analysis::skipped` verdict their views read) every hover/completion
+    /// computed value would vanish for the whole document with nothing but a
+    /// line on the server's stderr. Pinned by
     /// `crate::diagnostics::tests::compile_clean_unrepresentable_graph_is_contained_and_reported`.
     ///
     /// Range is the start of the document, matching `convert_diagnostic`'s
@@ -77,25 +76,18 @@ impl SkippedEval {
     /// compiler accepted, and the LSP is reporting its own reduced service
     /// rather than a defect in the source.
     pub(crate) fn diagnostic(&self) -> lsp_types::Diagnostic {
-        lsp_types::Diagnostic {
-            range: lsp_types::Range {
-                start: lsp_types::Position::new(0, 0),
-                end: lsp_types::Position::new(0, 0),
-            },
-            severity: Some(lsp_types::DiagnosticSeverity::WARNING),
-            code: Some(lsp_types::NumberOrString::String(
-                "EvalSkippedUnrepresentableCell".to_string(),
-            )),
-            message: format!(
+        lsp_diagnostic(
+            lsp_types::DiagnosticSeverity::WARNING,
+            Some(LspDiagnosticCode::EvalSkippedUnrepresentableCell),
+            lsp_types::Range::default(),
+            format!(
                 "constraint checking and computed values are unavailable for this \
                  file: {} — that type has no runtime value (typically an unresolved \
                  generic type parameter), so evaluation was skipped rather than fed \
                  a graph it cannot evaluate (task #6851)",
                 self.cell_description()
             ),
-            source: Some("reify".to_string()),
-            ..Default::default()
-        }
+        )
     }
 
     /// The SERVER-LOG half: one line per distinct (document content,
@@ -123,33 +115,29 @@ impl SkippedEval {
     }
 }
 
-/// `Some(reason)` when `compiled`'s evaluation graph must NOT be fed to the
-/// engine, already reported to the server log — the form both production
-/// entry points call.
+/// `Some(reason)` when `analysis`'s evaluation graph must NOT be fed to the
+/// engine ([`Analysis::skipped`]), already reported to the server log.
 ///
 /// The question is [`reify_eval::first_unrepresentable_cell`]'s, and so is its
 /// derivation: why it asks the evaluation graph rather than the compile
-/// diagnostics or the templates, and its two-stage cost model. This function
-/// folds in the reporting, so the guard's observability policy has ONE
-/// definition rather than one per call site. The caller decides only what to
-/// DO about it: `diagnostics.rs`'s `compute_diagnostics_with_state` pushes
-/// [`SkippedEval::diagnostic`] and returns its partial diagnostics,
-/// `AnalysisContext::from_parsed` returns an empty `CheckResult`.
+/// diagnostics or the templates, and its two-stage cost model.
+/// `crate::analysis::analyse` asks it once per document version; this
+/// function only folds in the reporting, so the guard's observability policy
+/// has ONE definition. The caller decides what to DO about it:
+/// `crate::diagnostics::compute_document_diagnostics` pushes
+/// [`SkippedEval::diagnostic`] and returns its partial diagnostics, and the
+/// views' `AnalysisContext::check_result` is `None`.
 ///
 /// The report names WHICH cell suppressed the eval/check pass. Without it the
 /// degradation is silent: the document loses every eval-time diagnostic and
-/// every constraint result (and in `analysis.rs`, every hover/completion
-/// computed value), making "my constraints stopped being checked"
-/// indistinguishable in the field from "the engine thinks they're satisfied".
+/// every constraint result (and in hover and completion, every computed
+/// value), making "my constraints stopped being checked" indistinguishable in
+/// the field from "the engine thinks they're satisfied".
 ///
 /// ## Cost on the warm path
 ///
-/// `compute_diagnostics_with_state` takes the `content_unchanged` branch on a
-/// repeat request, where the gated work is `eval_cached` + `check_snapshot`,
-/// and asks this function on every such request. The predicate's allocation-free
-/// first stage answers healthy modules without building a graph, so the
-/// repeat path does not duplicate `eval_cached`'s own graph build; only a
-/// module that actually carries a candidate pays for the exact walk.
+/// None beyond a field read: the verdict is the per-version analysis memo's,
+/// so a repeat diagnostics pass over an unchanged document re-asks nothing.
 ///
 /// ## Blast radius: wider than `auto:`, deliberately
 ///
@@ -180,9 +168,10 @@ impl SkippedEval {
 /// representable does not suppress eval here — pinned at the production entry
 /// points by
 /// `crate::diagnostics::tests::non_auto_compile_error_still_yields_eval_diagnostics`.
-pub(crate) fn skip_reason(compiled: &reify_compiler::CompiledModule) -> Option<SkippedEval> {
-    let cell = reify_eval::first_unrepresentable_cell(compiled)?;
-    let reason = SkippedEval { cell };
-    reason.report_to_log(compiled.content_hash);
+pub(crate) fn skip_reason(analysis: &Analysis) -> Option<SkippedEval> {
+    let reason = SkippedEval {
+        cell: analysis.skipped()?.clone(),
+    };
+    reason.report_to_log(analysis.compiled().content_hash);
     Some(reason)
 }

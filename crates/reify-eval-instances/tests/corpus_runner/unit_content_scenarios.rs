@@ -191,7 +191,8 @@ fn writes_auto(expr: &Expr) -> bool {
 }
 
 /// The arguments the written member `decl` must list, in source order: an
-/// unguarded single sub's call-form arguments, then its braces assignments,
+/// unguarded single sub's call-form arguments, then its braces assignments
+/// named by one parameter's name (an assignment written by path lists none),
 /// and an unguarded applied constraint definition's arguments. Each has a
 /// unit, guarded or not, unless it is written `auto`. `None` for every
 /// other member.
@@ -202,11 +203,13 @@ fn expected_arguments(decl: &MemberDecl) -> Option<Vec<ExpectedArgument<'_>>> {
         {
             let braces = sub
                 .guarded_spec_param_overrides()
-                .map(|(parameter, value, guard)| ExpectedArgument {
-                    parameter,
-                    written: ArgumentScope::Braces,
-                    guarded: guard.is_some(),
-                    unknown: is_auto(value),
+                .filter_map(|(path, value, guard)| {
+                    Some(ExpectedArgument {
+                        parameter: path.as_name()?.name.as_str(),
+                        written: ArgumentScope::Braces,
+                        guarded: guard.is_some(),
+                        unknown: is_auto(value),
+                    })
                 });
             Some(sub.args.iter().map(call_argument).chain(braces).collect())
         }

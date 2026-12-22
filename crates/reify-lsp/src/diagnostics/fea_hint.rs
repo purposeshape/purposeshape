@@ -8,11 +8,12 @@ use reify_core::{ConstraintNodeId, ValueCellId};
 use reify_ir::Satisfaction;
 use tower_lsp::lsp_types;
 
-use super::document_compile::CompiledDocument;
+use crate::analysis::CompiledDocument;
+use crate::lsp_diagnostic::{LspDiagnosticCode, lsp_diagnostic};
 
 /// Task 5078 (PRD `compute-fea-hardening.md` C2): hint diagnostics for
 /// FEA-dependent constraints that go unevaluated under
-/// `diagnostics::compute_diagnostics_with_state`'s trampoline-free posture.
+/// `diagnostics::compute_document_diagnostics`'s trampoline-free posture.
 /// A constraint reading an `@optimized` FEA result (e.g.
 /// `solve_elastic_static`'s `max_von_mises`) body-inlines to `Value::Undef`
 /// and therefore checks as `Satisfaction::Indeterminate` — neither the
@@ -154,16 +155,12 @@ pub(super) fn fea_not_evaluated_hints(
         ) {
             continue;
         }
-        hints.push(lsp_types::Diagnostic {
-            range: document.template_span_range(source, template_index, constraint.span),
-            severity: Some(lsp_types::DiagnosticSeverity::INFORMATION),
-            code: Some(lsp_types::NumberOrString::String(
-                FEA_NOT_EVALUATED_CODE.to_string(),
-            )),
-            source: Some("reify".to_string()),
-            message: FEA_NOT_EVALUATED_HINT.to_string(),
-            ..Default::default()
-        });
+        hints.push(lsp_diagnostic(
+            lsp_types::DiagnosticSeverity::INFORMATION,
+            Some(LspDiagnosticCode::FeaNotEvaluated),
+            document.template_span_range(source, template_index, constraint.span),
+            FEA_NOT_EVALUATED_HINT.to_string(),
+        ));
     }
     hints
 }
@@ -177,26 +174,11 @@ pub(super) fn fea_not_evaluated_hints(
 /// on it share one source of truth: a future wording change updates every
 /// consumer at once instead of requiring each test to be hand-edited to
 /// keep matching. Tests should NOT use this to *identify* the diagnostic
-/// (i.e. as a `filter` predicate) — use [`FEA_NOT_EVALUATED_CODE`] for
+/// (i.e. as a `filter` predicate) — use [`LspDiagnosticCode::FeaNotEvaluated`] for
 /// that, and reserve this for asserting the human-readable wording once a
 /// diagnostic is already known to be the FEA hint.
 pub(super) const FEA_NOT_EVALUATED_HINT: &str =
     "FEA constraint not evaluated in editor — run `reify test`";
-
-/// Stable `code` for task 5078's FEA "not evaluated in editor" hint (PRD
-/// `compute-fea-hardening.md` C2), set on the `lsp_types::Diagnostic`
-/// emitted by [`fea_not_evaluated_hints`] alongside
-/// [`FEA_NOT_EVALUATED_HINT`].
-///
-/// Unlike the message, which is free-text prose, this is the
-/// wording-independent handle consumers — including the pipeline's
-/// regression tests in `diagnostics/tests.rs` — should match on to identify the
-/// diagnostic, mirroring the `"computation-pending"` / `"computation-failed"`
-/// codes the freshness diagnostics carry (emitted by
-/// `diagnostics::freshness_diagnostics`). A future copy-edit to
-/// [`FEA_NOT_EVALUATED_HINT`] must never silently break identification for a
-/// consumer matching on this code.
-pub(super) const FEA_NOT_EVALUATED_CODE: &str = "fea-not-evaluated";
 
 /// Static discriminator for task 5078's FEA "not evaluated in editor" hint
 /// (PRD `compute-fea-hardening.md` C2).
@@ -205,7 +187,7 @@ pub(super) const FEA_NOT_EVALUATED_CODE: &str = "fea-not-evaluated";
 /// value cell it transitively depends on — calls a function whose
 /// `@optimized("target")` annotation names a compute target with no
 /// registered trampoline on `engine`. Under this crate's trampoline-free LSP
-/// posture (see `diagnostics::compute_diagnostics_with_state`'s doc comment)
+/// posture (see `diagnostics::compute_document_diagnostics`'s doc comment)
 /// such a target always body-inlines to `Value::Undef`, so this predicate is
 /// exactly the "is this constraint's `Indeterminate` result caused by an
 /// unevaluated FEA/compute solve, as opposed to some other cause (e.g. a
@@ -327,21 +309,23 @@ fn constraint_depends_on_unregistered_optimized_compute(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analysis::{DocumentInput, EngineMode, analyse};
     use crate::convert::span_to_range;
-    use crate::diagnostics::document_compile::compile_document;
     use crate::test_fixtures::{FEA_BEARING_SRC, FEA_WITH_AUTO_PARAM_SRC, test_uri};
     use reify_compiler::cfg::CfgSet;
-    use reify_constraints::SimpleConstraintChecker;
-    use reify_core::{ModulePath, Severity, VersionId};
+    use reify_core::{Severity, VersionId};
 
-    /// `source` compiled by the production route and evaluated once on the
-    /// engine `EvalState::new()` builds: solver-free, with no compute
-    /// trampoline registered.
+    /// `source` compiled by the production route (`analyse`), loaded into
+    /// the engine `EvalState::new()` builds (solver-free, with no compute
+    /// trampoline registered), and evaluated once there.
     fn compile_and_eval(source: &str) -> (CompiledDocument, reify_eval::Engine) {
-        let parsed = reify_compiler::parse_with_stdlib(source, ModulePath::single("test"));
-        let document = compile_document(&parsed, source, &test_uri(), &CfgSet::host_default());
-        let compile_errors: Vec<_> = document
-            .module()
+        let cfg = CfgSet::host_default();
+        let analysis = analyse(
+            DocumentInput::parse(source, &test_uri(), &cfg),
+            EngineMode::Untraced,
+        );
+        let compile_errors: Vec<_> = analysis
+            .compiled()
             .diagnostics
             .iter()
             .filter(|d| d.severity == Severity::Error)
@@ -350,11 +334,8 @@ mod tests {
             compile_errors.is_empty(),
             "fixture sanity: the source must compile without errors; got: {compile_errors:#?}"
         );
-        let mut engine = reify_eval::Engine::new(
-            reify_eval::SolverPosture::SolverFree,
-            Box::new(SimpleConstraintChecker),
-            None,
-        );
+        let mut engine = crate::analysis::new_engine(EngineMode::Untraced);
+        let document = analysis.document().loaded_into(&mut engine);
         let _ = engine.eval(document.module());
         (document, engine)
     }

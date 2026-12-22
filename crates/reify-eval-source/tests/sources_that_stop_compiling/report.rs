@@ -11,15 +11,17 @@ use crate::compiles::Compile;
 use crate::meaning::MeaningTest;
 use crate::own_diagnostics::Refusal;
 use crate::rulings::Ruling;
-use crate::sweep::{Category, PartOneRow, PartTwoRow, Sweep, Unexplained, UnexplainedKind};
+use crate::sweep::{Category, PartTwoRow, RulingRow, Sweep, Unexplained, UnexplainedKind};
 
-/// The census, the standard library's own errors, part 1 by ruling, part 2
-/// by test, and the unexplained refusals, for a sweep made at `commit`.
+/// The census, the standard library's own errors, part 1 by ruling, the files
+/// both compiles refuse by ruling, part 2 by test, and the unexplained
+/// refusals, for a sweep made at `commit`.
 pub fn render(sweep: &Sweep, commit: &str) -> String {
     let mut out = String::new();
     census(&mut out, sweep, commit);
     standard_library(&mut out, &sweep.standard_library_errors);
     part_one(&mut out, &sweep.part_one);
+    refused_by_both(&mut out, &sweep.refused_by_both);
     part_two(&mut out, &sweep.part_two);
     unexplained(&mut out, &sweep.unexplained);
     out
@@ -60,12 +62,31 @@ fn standard_library(out: &mut String, errors: &[Refusal]) {
     out.push('\n');
 }
 
-fn part_one(out: &mut String, rows: &[PartOneRow]) {
+/// The heading of part 1.
+pub const PART_ONE: &str = "## Part 1: the existing compile accepts, the second output refuses";
+
+/// The heading of the list beside part 1.
+pub const REFUSED_BY_BOTH: &str = "## Beside part 1: the existing compile refuses too, and the \
+                                   second output refuses by a ruling";
+
+fn part_one(out: &mut String, rows: &[RulingRow]) {
+    let _ = writeln!(out, "{PART_ONE}\n");
+    by_ruling(out, rows);
+}
+
+fn refused_by_both(out: &mut String, rows: &[RulingRow]) {
+    let _ = writeln!(out, "{REFUSED_BY_BOTH}\n");
     let _ = writeln!(
         out,
-        "## Part 1: the existing compile accepts, the second output refuses\n"
+        "These files do not compile today either; each refusal below is one a ruling names.\n"
     );
-    let mut by_ruling: BTreeMap<Ruling, Vec<&PartOneRow>> = BTreeMap::new();
+    by_ruling(out, rows);
+}
+
+/// `rows` grouped by ruling, a heading per ruling counting its files and
+/// refusals, or "none".
+fn by_ruling(out: &mut String, rows: &[RulingRow]) {
+    let mut by_ruling: BTreeMap<Ruling, Vec<&RulingRow>> = BTreeMap::new();
     for row in rows {
         by_ruling.entry(row.ruling).or_default().push(row);
     }

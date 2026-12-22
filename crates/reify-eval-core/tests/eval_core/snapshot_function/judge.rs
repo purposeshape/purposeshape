@@ -30,6 +30,7 @@ use super::driver::{Driver, Live, Played, Shown, Told};
 use super::family::{Asks, Family, Rule, SnapshotNo, shown};
 use super::meaning::Meaning;
 use super::moves::{RequestNo, Step, in_words};
+use super::released::Breached;
 use crate::sequences::answer_reads::{NotInverse, readers_against_reads};
 use crate::sequences::seen::Seen;
 use crate::toy;
@@ -61,6 +62,8 @@ pub enum Check {
     NothingChangedNothingDone,
     /// A rule of the run checks.
     Runs(Rule),
+    /// A rule of T10 (`released`).
+    ReleasedOnce,
 }
 
 impl fmt::Display for Check {
@@ -123,6 +126,10 @@ impl fmt::Display for Check {
                 "R6, a box is made once per stretch of need: one is made again within one"
             }
             Check::Runs(Rule::R7) => "R7, a solve runs as often as its family says: it does not",
+            Check::ReleasedOnce => {
+                "T10, what is held is released once, where it must be, and never used after: the \
+                 toy kernel's record shows otherwise"
+            }
         })
     }
 }
@@ -216,6 +223,17 @@ pub enum Fault {
         completed: u64,
         filed: u64,
     },
+    /// The run log noted fewer completions of `kind`, `logged`, than the
+    /// display runs of it the core counted run to their end, `ran_to_end`,
+    /// and the bodies of it that failed outside the inputs,
+    /// `failed_outside`, so it cannot give the body completions, or those
+    /// that file.
+    CompletionsPastTheLog {
+        kind: KindId,
+        logged: u64,
+        ran_to_end: u64,
+        failed_outside: u64,
+    },
     RunLost {
         kind: KindId,
         started: u64,
@@ -270,6 +288,7 @@ pub enum Fault {
         last: Box<Seen>,
         meanings: Vec<(SnapshotNo, Seen)>,
     },
+    NotReleasedOnce(Box<Breached>),
 }
 
 /// What a quiet core did (R5): kept a body alive, or worked over a turn.
@@ -310,6 +329,7 @@ impl Fault {
             Fault::FreshUnlikeTheReference { .. } => Check::Runs(Rule::R0),
             Fault::FiledPastFresh { .. } => Check::Runs(Rule::R1),
             Fault::CompletedWithoutFiling { .. } => Check::Runs(Rule::R2),
+            Fault::CompletionsPastTheLog { .. } => Check::Runs(Rule::R2),
             Fault::RunLost { .. } => Check::Runs(Rule::R3),
             Fault::NotTheBodiesNeeded { .. } => Check::Runs(Rule::R4),
             Fault::WorkWhileQuiet(_) => Check::Runs(Rule::R5),
@@ -318,6 +338,7 @@ impl Fault {
             Fault::Reads { .. } | Fault::NotInverse { .. } => Check::WhatAnAnswerRead,
             Fault::StoreSizeNotRecounted { .. } => Check::StoreSizeRecounted,
             Fault::LastFinal { .. } => Check::LastFinal,
+            Fault::NotReleasedOnce(_) => Check::ReleasedOnce,
         }
     }
 }
@@ -470,6 +491,18 @@ impl fmt::Display for Fault {
                 "R2: {completed} {} bodies completed and {filed} {} results are filed",
                 kind.0, kind.0
             ),
+            Fault::CompletionsPastTheLog {
+                kind,
+                logged,
+                ran_to_end,
+                failed_outside,
+            } => write!(
+                f,
+                "R2: the run log noted {logged} {} completions, fewer than the {ran_to_end} \
+                 display runs of {} the core counted run to their end and the \
+                 {failed_outside} bodies that failed outside the inputs",
+                kind.0, kind.0
+            ),
             Fault::RunLost {
                 kind,
                 started,
@@ -592,6 +625,7 @@ impl fmt::Display for Fault {
                  last final result there, where the reference meanings of that path on the \
                  snapshots that have had an index are {meanings:?}"
             ),
+            Fault::NotReleasedOnce(breached) => write!(f, "{breached}"),
         }
     }
 }

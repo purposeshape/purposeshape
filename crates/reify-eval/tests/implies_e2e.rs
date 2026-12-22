@@ -17,7 +17,7 @@
 
 use reify_core::ValueCellId;
 use reify_ir::Value;
-use reify_test_support::{assert_no_eval_errors, make_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{assert_no_eval_errors, bootstrap_make_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -75,8 +75,8 @@ structure def ImpliesPrec {
 /// `true implies false` → `Bool(false)` (modus ponens: antecedent true, consequent false).
 #[test]
 fn implies_e2e_true_implies_false() {
-    let compiled = parse_and_compile_with_stdlib(SIGNAL_SOURCE);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SIGNAL_SOURCE);
+    let mut engine = bootstrap_make_engine();
     let result = engine.eval(&compiled);
     assert_no_eval_errors(&result);
     let id = ValueCellId::new("ImpliesSignal", "p1");
@@ -90,8 +90,8 @@ fn implies_e2e_true_implies_false() {
 /// `false implies <undef>` → `Bool(true)` (vacuous truth: false antecedent short-circuits).
 #[test]
 fn implies_e2e_false_implies_undef_is_true() {
-    let compiled = parse_and_compile_with_stdlib(SIGNAL_SOURCE);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SIGNAL_SOURCE);
+    let mut engine = bootstrap_make_engine();
     let result = engine.eval(&compiled);
     assert_no_eval_errors(&result);
     let id = ValueCellId::new("ImpliesSignal", "p2");
@@ -105,8 +105,8 @@ fn implies_e2e_false_implies_undef_is_true() {
 /// `<undef> implies false` → `Undef` (unknown antecedent, consequent is false).
 #[test]
 fn implies_e2e_undef_implies_false_is_undef() {
-    let compiled = parse_and_compile_with_stdlib(SIGNAL_SOURCE);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SIGNAL_SOURCE);
+    let mut engine = bootstrap_make_engine();
     let result = engine.eval(&compiled);
     assert_no_eval_errors(&result);
     let id = ValueCellId::new("ImpliesSignal", "p3");
@@ -125,8 +125,8 @@ fn implies_e2e_undef_implies_false_is_undef() {
 /// Left-assoc result (wrong): `(false implies true) implies false` = `true implies false` = `false`.
 #[test]
 fn implies_e2e_right_associativity() {
-    let compiled = parse_and_compile_with_stdlib(ASSOC_SOURCE);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile_with_stdlib(ASSOC_SOURCE);
+    let mut engine = bootstrap_make_engine();
     let result = engine.eval(&compiled);
     assert_no_eval_errors(&result);
     let id = ValueCellId::new("ImpliesAssoc", "p4");
@@ -143,8 +143,8 @@ fn implies_e2e_right_associativity() {
 /// Wrong (if or had lower prec): `true or true` = `true`.
 #[test]
 fn implies_e2e_or_binds_tighter_than_implies() {
-    let compiled = parse_and_compile_with_stdlib(PREC_SOURCE);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile_with_stdlib(PREC_SOURCE);
+    let mut engine = bootstrap_make_engine();
     let result = engine.eval(&compiled);
     assert_no_eval_errors(&result);
     let id = ValueCellId::new("ImpliesPrec", "p5");

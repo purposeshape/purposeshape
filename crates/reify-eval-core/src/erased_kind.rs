@@ -1,12 +1,19 @@
-//! A kind as the core holds it: every kind behind one interface.
+//! A kind as the core holds it: every kind behind one interface. `Of<K>`
+//! is the one place the core calls the functions a kind supplies beside
+//! its body, and it contains their panics: each such call returns the
+//! panic, naming the function, in place of what the function gives
+//! (contract 9; Leo's ruling of 2026-12-15 on O17).
 
 use std::any::{Any, type_name};
 use std::future::Future;
 use std::marker::PhantomData;
+use std::ops::ControlFlow;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 
 use crate::cx::Cx;
 use crate::declaration::Declaration;
+use crate::failure::{BesideBody, Panicked, panic_message};
 use crate::hash::Hash128;
 use crate::kind::Kind;
 use crate::outcome::Erased;
@@ -23,15 +30,25 @@ pub(crate) trait ErasedKind: Send + Sync {
     fn recipe(&self) -> Recipe;
 
     /// The content of `out`, a value this kind produced, if it is hashed
-    /// by value.
-    fn content(&self, out: &Erased) -> Option<Hash128>;
+    /// by value; the panic, where the kind's `content` panicked.
+    fn content(&self, out: &Erased) -> Result<Option<Hash128>, Panicked>;
 
-    /// What `out`, a value this kind produced, declares at `step`.
-    fn declares(&self, out: &Erased, step: &Step) -> Option<Declaration>;
+    /// What `out`, a value this kind produced, declares at `step`; the
+    /// panic, where the kind's `declares` panicked.
+    fn declares(&self, out: &Erased, step: &Step) -> Result<Option<Declaration>, Panicked>;
 
-    /// The steps at which `out`, a value this kind produced, declares
-    /// children.
-    fn steps<'a>(&self, out: &'a Erased) -> Box<dyn Iterator<Item = Step> + 'a>;
+    /// Gives `each`, in order, the steps at which `out`, a value this kind
+    /// produced, declares children, until `each` breaks or the steps end,
+    /// and then drops the kind's iterator. Whether `each` broke; the panic,
+    /// where the kind's `steps`, the iterator it gave, or that iterator's
+    /// drop panicked, whether or not `each` broke. After a panic in the
+    /// iterator the iterator is still dropped, and a panic in that drop is
+    /// not given: the first is.
+    fn for_each_step(
+        &self,
+        out: &Erased,
+        each: &mut dyn FnMut(Step) -> ControlFlow<()>,
+    ) -> Result<ControlFlow<()>, Panicked>;
 
     /// Whether `out` is of this kind's `Out`: a value a body produced is,
     /// and a value a view supposes may not be.
@@ -40,8 +57,9 @@ pub(crate) trait ErasedKind: Send + Sync {
     /// The name of the kind's result type.
     fn out_name(&self) -> &'static str;
 
-    /// What `out`, a value this kind produced, costs the store.
-    fn size(&self, out: &Erased) -> u64;
+    /// What `out`, a value this kind produced, costs the store; the panic,
+    /// where the kind's `size` panicked.
+    fn size(&self, out: &Erased) -> Result<u64, Panicked>;
 }
 
 pub(crate) struct Of<K>(PhantomData<fn() -> K>);
@@ -64,16 +82,40 @@ impl<K: Kind> ErasedKind for Of<K> {
         }
     }
 
-    fn content(&self, out: &Erased) -> Option<Hash128> {
-        K::content(typed::<K>(out))
+    fn content(&self, out: &Erased) -> Result<Option<Hash128>, Panicked> {
+        let out = typed::<K>(out);
+        caught(BesideBody::Content, || K::content(out))
     }
 
-    fn declares(&self, out: &Erased, step: &Step) -> Option<Declaration> {
-        K::declares(typed::<K>(out), step)
+    fn declares(&self, out: &Erased, step: &Step) -> Result<Option<Declaration>, Panicked> {
+        let out = typed::<K>(out);
+        caught(BesideBody::Declares, || K::declares(out, step))
     }
 
-    fn steps<'a>(&self, out: &'a Erased) -> Box<dyn Iterator<Item = Step> + 'a> {
-        Box::new(K::steps(typed::<K>(out)))
+    fn for_each_step(
+        &self,
+        out: &Erased,
+        each: &mut dyn FnMut(Step) -> ControlFlow<()>,
+    ) -> Result<ControlFlow<()>, Panicked> {
+        let out = typed::<K>(out);
+        let mut steps = caught(BesideBody::Steps, || K::steps(out))?;
+        let flow = loop {
+            match caught(BesideBody::Steps, || steps.next()) {
+                Ok(Some(step)) => {
+                    if each(step).is_break() {
+                        break ControlFlow::Break(());
+                    }
+                }
+                Ok(None) => break ControlFlow::Continue(()),
+                Err(panicked) => {
+                    // A panic in this drop is not given: the iterator's is.
+                    let _ = caught(BesideBody::Steps, || drop(steps));
+                    return Err(panicked);
+                }
+            }
+        };
+        caught(BesideBody::Steps, || drop(steps))?;
+        Ok(flow)
     }
 
     fn is_out(&self, out: &Erased) -> bool {
@@ -85,9 +127,21 @@ impl<K: Kind> ErasedKind for Of<K> {
         type_name::<K::Out>()
     }
 
-    fn size(&self, out: &Erased) -> u64 {
-        K::size(typed::<K>(out))
+    fn size(&self, out: &Erased) -> Result<u64, Panicked> {
+        let out = typed::<K>(out);
+        caught(BesideBody::Size, || K::size(out))
     }
+}
+
+/// What `call`, a call of the kind's `function`, gives; the panic, with
+/// its message, where it panicked. The downcast of the value it is called
+/// on is made before, outside the catch, so that a breach of the core's
+/// own invariant is never reported as the kind's panic.
+fn caught<T>(function: BesideBody, call: impl FnOnce() -> T) -> Result<T, Panicked> {
+    catch_unwind(AssertUnwindSafe(call)).map_err(|payload| Panicked {
+        function,
+        message: panic_message(&*payload),
+    })
 }
 
 fn typed<K: Kind>(out: &Erased) -> &K::Out {

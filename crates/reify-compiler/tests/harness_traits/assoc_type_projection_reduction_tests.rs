@@ -10,7 +10,7 @@
 //!   - step-9 RED: cycle guard — normalize_type terminates on cyclic bindings
 
 use reify_core::{Type, diagnostics::DiagnosticCode};
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::{bootstrap_compile_source, errors_only};
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -53,7 +53,7 @@ structure def Coupling<P: DrivingJoint + HasMotion> : HasMotion {
     type MotionValue = P::MotionValue
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -125,7 +125,7 @@ structure def UseCoupling {
     param b : Coupling<Revolute>::MotionValue
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -196,7 +196,7 @@ structure def UseCoupling {
     param x : Coupling<Prismatic>::MotionValue
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let all_errors = errors_only(&module);
 
     // Root-cause: Coupling must not be unbound.
@@ -286,7 +286,7 @@ structure def UseC {
     param p : C<A>::X
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let all_errors = errors_only(&module);
 
     // Exactly one recursive-type diagnostic must be present (cycle guard).
@@ -351,7 +351,7 @@ structure def UseC2 {
     param q : C2<A>::X
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let all_errors = errors_only(&module);
 
     // Exactly one recursive-type diagnostic must be present (cycle guard).
@@ -437,7 +437,7 @@ structure def UseNested {
     param a : Wrap<Wrap<Prismatic>>::MotionValue
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let all_diags = errors_only(&module);
 
     // (1) No false-cycle UnresolvedType diagnostic mentioning "recursive".
@@ -512,7 +512,7 @@ structure def UseIt {
     param x : Coupling<Prismatic>::Bogus
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let all_errors = errors_only(&module);
 
     // An UnresolvedType diagnostic mentioning the missing member must be present.
@@ -549,7 +549,7 @@ structure def UseIt {
     param x : UnknownStructure<Prismatic>::MotionValue
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let all_errors = errors_only(&module);
 
     // An UnresolvedType diagnostic mentioning the unknown base name must be present.
@@ -605,7 +605,7 @@ structure def UseInfWrap {
     param x : InfWrap<Prismatic>::MotionValue
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let all_errors = errors_only(&module);
 
     // Must emit exactly one "too deep" UnresolvedType (depth limit).
@@ -667,7 +667,7 @@ structure def UseAdapter {
     param x : Adapter::MotionValue
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(

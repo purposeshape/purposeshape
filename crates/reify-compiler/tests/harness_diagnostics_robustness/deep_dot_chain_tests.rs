@@ -6,13 +6,13 @@
 //! (= 4). `a.b.c.d` (length 4) is at-threshold and does not warn;
 //! `a.b.c.d.e` (length 5) warns.
 //!
-//! These integration tests use the public `compile_source` / `warnings_only`
+//! These integration tests use the public `bootstrap_compile_source` / `warnings_only`
 //! helpers from `reify-test-support`, mirroring the style of
 //! `import_warning_tests.rs` and `diagnostic_coverage_checkpoint.rs`.
 
 use reify_ast::{Declaration, ExprKind, MemberDecl};
 use reify_core::{DiagnosticCode, ModulePath};
-use reify_test_support::{compile_source, warnings_only};
+use reify_test_support::{bootstrap_compile_source, warnings_only};
 
 /// A chain at exactly the threshold (length 4 — `a.b.c.d`) must not warn.
 ///
@@ -40,7 +40,7 @@ structure S {
     let y = a.b.c.d.e.f
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let deep_dot_chain_warnings: Vec<_> = warnings
         .iter()
@@ -89,7 +89,7 @@ structure S {
     let x = a.b.c.d.e
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let deep_dot_chain_warnings: Vec<_> = warnings
         .iter()
@@ -119,7 +119,7 @@ structure S {
     let x = a.b.c.d.e
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let deep_dot_chain_warning = warnings
         .iter()
@@ -144,7 +144,7 @@ structure S {
     let x = a.b.c.d.e
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let deep_dot_chain_warning = warnings
         .iter()
@@ -191,7 +191,7 @@ structure S {
     let x = a.b[0].c.d.e.f
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let deep_dot_chain_warnings: Vec<_> = warnings
         .iter()
@@ -245,7 +245,7 @@ structure S {
     let x = Direction.In.a.b.c
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let deep_dot_chain_warnings: Vec<_> = warnings
         .iter()
@@ -280,7 +280,7 @@ structure S {
     let x = f(a).a.b.c.d.e
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let deep_dot_chain_warnings: Vec<_> = warnings
         .iter()
@@ -324,7 +324,7 @@ structure S {
 
 #[track_caller]
 fn assert_deep_chain_warning_count(source: &str, expected: usize, position_label: &str) {
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let warnings = warnings_only(&module);
     let deep_dot_chain_warnings: Vec<_> = warnings
         .iter()
@@ -400,7 +400,7 @@ structure S { sub p : Plate { t = a.b.c.d.e } }
             structure_s_members(source).as_slice(),
             [MemberDecl::Sub(s)] if matches!(
                 s.spec_param_overrides.as_slice(),
-                [(name, value)] if name == "t"
+                [(name, value)] if name.to_string() == "t"
                     && matches!(value.kind, ExprKind::MemberAccess { .. })
             )
         ),
@@ -425,7 +425,7 @@ structure S { sub vents : Keyed<Vent> { "intake" => { area = a.b.c.d.e } } }
                 s.keyed_members.as_slice(),
                 [entry] if matches!(
                     entry.param_overrides.as_slice(),
-                    [(name, value)] if name == "area"
+                    [(name, value)] if name.to_string() == "area"
                         && matches!(value.kind, ExprKind::MemberAccess { .. })
                 )
             )

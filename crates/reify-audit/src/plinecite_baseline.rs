@@ -32,6 +32,19 @@ macro_rules! regenerate_command {
 /// stale-baseline-entry remedy and [`BASELINE_HEADER`] quote it.
 pub const REGENERATE_COMMAND: &str = regenerate_command!();
 
+/// The command that carries a moved file's rows to `new_path`, with the old
+/// path left as the `<old-path>` placeholder for the mover to fill in. The
+/// line-cite remedy quotes it. The `--rename` spelling here is one of two
+/// homes; the other is `plinecite-baseline-gen`'s lane flag, and
+/// `tests/plinecite_baseline.rs` runs this command verbatim to hold the two
+/// equal.
+pub fn rename_command(new_path: &str) -> String {
+    format!(
+        concat!(generator_invocation!(), " --rename <old-path>={} --write"),
+        new_path
+    )
+}
+
 /// The preamble [`render_baseline`] writes above the rows. Every line is a
 /// `#` comment, so [`parse_baseline`] reads none of it as a row.
 pub const BASELINE_HEADER: &str = concat!(
@@ -55,6 +68,13 @@ pub const BASELINE_HEADER: &str = concat!(
 # is to cite the enclosing symbol, or to mark a deliberate dated cite
 # `plinecite:allow — <reason>`. Re-numbering a cite is not a fix: the new
 # number is new debt.
+#
+# A new cite reds the merge gate tests/infra/test_reify_audit_plinecite.sh; a
+# stale row never does. A file you MOVE leaves its rows behind, so its cites
+# read as new debt: carry them, one flag per moved file, with
+#   ",
+    generator_invocation!(),
+    " --rename <old>=<new> --write
 #
 # A row that matches no live cite is STALE, and `reify-audit --pattern
 # PLINECITE` reports it as `stale-baseline-entry`: delete it, or rerun the
@@ -96,6 +116,18 @@ impl CiteRow {
             path: path.to_string(),
             cite: cite.to_string(),
         }
+    }
+}
+
+impl CiteRow {
+    /// This row re-keyed under `new` when it is keyed by exactly `old` —
+    /// a moved file's row carried to its new path — else `None`. The cite
+    /// text is untouched.
+    pub fn moved(&self, old: &str, new: &str) -> Option<CiteRow> {
+        (self.path == old).then(|| CiteRow {
+            path: new.to_string(),
+            cite: self.cite.clone(),
+        })
     }
 }
 
@@ -231,6 +263,26 @@ mod tests {
             row(STDLIB_FEA, "units.ri esc-4026-121:80"),
         ]);
         assert_eq!(parse_baseline(&render_baseline(&ledger)), ledger);
+    }
+
+    /// A move re-keys a row only on an EXACT path match: a sibling sharing a
+    /// prefix, a backup copy and an extension-less stem are other files.
+    #[test]
+    fn a_row_moves_only_on_an_exact_path_match() {
+        let old = "crates/x/src/a.rs";
+        let new = "crates/y/src/a.rs";
+        assert_eq!(
+            row(old, "foo.rs:12").moved(old, new),
+            Some(row(new, "foo.rs:12")),
+            "the cite text is untouched"
+        );
+        for other in [
+            "crates/x/src/ab.rs",
+            "crates/x/src/a.rs.bak",
+            "crates/x/src/a",
+        ] {
+            assert_eq!(row(other, "foo.rs:12").moved(old, new), None, "{other}");
+        }
     }
 
     #[test]

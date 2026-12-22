@@ -21,6 +21,10 @@
 //!   (c) at least one error message contains `"unknown member"` (root-cause pin:
 //!       the specific producer diagnostic from `expr.rs` is still present).
 //!
+//! Every source is compiled through
+//! `reify_test_support::check_faithful::check_source_as`, exactly as
+//! `reify check` compiles it.
+//!
 //! ## Scenarios covered
 //!
 //! **Scenario A** (`poisoned_structure_let_preserves_root_cause_error`):
@@ -40,13 +44,33 @@
 //! `type_compatible(Length, Type::Error)` at line 526 fires the wildcard →
 //! no "type mismatch for trait let" cascade.  This scenario directly exercises
 //! the wildcard call-site that task-1936 targets.
+//!
+//! **Scenario F** (`unresolved_trait_*`): the TRAIT side of the invariant. A
+//! trait member whose own annotation does not resolve (`NotAType`,
+//! `Option<NotAType>`) is reported once by `compile_trait` as
+//! `unresolved type in trait 'T': <annotation>` and lowered to `Type::Error`.
+//! Conformance must not judge anything against that type: `type_compat`
+//! forbids `Type::Error` on the expected side (a debug build panics there), and
+//! a mismatch would only cascade off the root cause. The defaulted forms are
+//! the ones at risk, because a default never enters the requirements loop: a
+//! conformer redeclaring it reaches the collision check, and an injected `let`
+//! reaches the annotation check. An assoc fn whose trait-side signature does
+//! not resolve, required or defaulted, is the same rule on a signature: a
+//! conformer override must not draw a `TraitFnSignatureMismatch` off it.
 
-use reify_core::Diagnostic;
-use reify_test_support::{compile_source, errors_only};
+use reify_core::{Diagnostic, DiagnosticCode, Severity};
+use reify_test_support::check_faithful::{
+    FaithfulCheck, FaithfulPhase, PhasedDiagnostic, check_source_as,
+};
+
+/// Check `source` as `reify check` would, as the file `trait_conformance_type_error.ri`.
+fn faithful(source: &str) -> FaithfulCheck {
+    check_source_as("trait_conformance_type_error", source)
+}
 
 // ── Shared assertion helper ───────────────────────────────────────────────────
 
-/// Asserts the three-part poisoned-conformance invariant on a compiled module:
+/// Asserts the three-part poisoned-conformance invariant on a checked source:
 ///
 /// (a) At least one `Severity::Error` diagnostic is present — wildcard silence
 ///     is always paired with a root-cause producer error.
@@ -55,8 +79,8 @@ use reify_test_support::{compile_source, errors_only};
 ///     the conformance layer were to downgrade the mismatch to `Warning`.
 /// (c) At least one `Severity::Error` diagnostic contains `"unknown member"` —
 ///     the specific root-cause producer diagnostic from `expr.rs` is present.
-fn assert_poisoned_conformance_invariant(module: &reify_compiler::CompiledModule) {
-    let errors = errors_only(module);
+fn assert_poisoned_conformance_invariant(check: &FaithfulCheck) {
+    let errors = check.errors();
 
     // (a) At least one Severity::Error must be present.
     assert!(
@@ -71,15 +95,15 @@ fn assert_poisoned_conformance_invariant(module: &reify_compiler::CompiledModule
     //     — checked across ALL severities so a Warning-severity downgrade is
     //     also caught.
     assert!(
-        !module
+        !check
             .diagnostics
             .iter()
-            .any(|d| d.message.contains("type mismatch for trait")),
+            .any(|d| d.diagnostic.message.contains("type mismatch for trait")),
         "unexpected 'type mismatch for trait' cascade diagnostic (regardless of \
          severity) — the Type::Error wildcard should suppress conformance-layer \
          mismatches when a producer-site error is already present; \
          all diagnostics: {:?}",
-        module.diagnostics,
+        check.diagnostics,
     );
 
     // (c) The specific root-cause "unknown member" diagnostic must be present.
@@ -114,8 +138,7 @@ structure def S : HasX {
     let x : Length = self.unsupported
 }
 "#;
-    let module = compile_source(source);
-    assert_poisoned_conformance_invariant(&module);
+    assert_poisoned_conformance_invariant(&faithful(source));
 }
 
 // ── Scenario B: trait-provided default with poisoned expression ───────────────
@@ -140,8 +163,7 @@ trait HasX {
 }
 structure def S : HasX {}
 "#;
-    let module = compile_source(source);
-    assert_poisoned_conformance_invariant(&module);
+    assert_poisoned_conformance_invariant(&faithful(source));
 }
 
 // ── Shared helper for Scenarios C and D ──────────────────────────────────────
@@ -156,8 +178,8 @@ structure def S : HasX {}
 ///     `"type mismatch for trait member"` — so a future Warning-severity
 ///     downgrade of the cascade is also caught.
 fn assert_unresolved_annotation_suppresses_cascade(source: &str) {
-    let module = compile_source(source);
-    let errors = errors_only(&module);
+    let check = faithful(source);
+    let errors = check.errors();
 
     assert!(
         errors.iter().any(|d| {
@@ -171,15 +193,15 @@ fn assert_unresolved_annotation_suppresses_cascade(source: &str) {
     );
 
     assert!(
-        !module
-            .diagnostics
-            .iter()
-            .any(|d| d.message.contains("type mismatch for trait member")),
+        !check.diagnostics.iter().any(|d| d
+            .diagnostic
+            .message
+            .contains("type mismatch for trait member")),
         "unexpected 'type mismatch for trait member' cascade diagnostic (regardless of \
          severity) — Type::Error returned from resolve_member_annotation_type should \
          suppress this via the producer-side wildcard in type_compat.rs:3–26; \
          all diagnostics: {:?}",
-        module.diagnostics,
+        check.diagnostics,
     );
 }
 
@@ -265,21 +287,21 @@ structure def W : T {
     param x
 }
 "#;
-    let module = compile_source(source);
-    let errors = errors_only(&module);
+    let check = faithful(source);
+    let errors = check.errors();
 
     // (a) Anti-cascade pin: NO diagnostic at ANY severity contains "type mismatch
     //     for trait member" — catches a future Warning-severity downgrade too.
     assert!(
-        !module
-            .diagnostics
-            .iter()
-            .any(|d| d.message.contains("type mismatch for trait member")),
+        !check.diagnostics.iter().any(|d| d
+            .diagnostic
+            .message
+            .contains("type mismatch for trait member")),
         "unexpected 'type mismatch for trait member' cascade diagnostic (regardless of \
          severity) — Type::Error returned from the missing-annotation arm should suppress \
          this via the producer-side wildcard in type_compat.rs; \
          all diagnostics: {:?}",
-        module.diagnostics,
+        check.diagnostics,
     );
 
     // (b) Exactly-one-error + root-cause pin: the missing-annotation root cause
@@ -300,23 +322,153 @@ structure def W : T {
     );
 }
 
+// ── Scenario F: the trait's own annotation does not resolve ──────────────────
+
+/// Asserts that compiling `source` reports the trait member annotation
+/// `annotation` as unresolved exactly once, as an `UnresolvedType` error, that
+/// this root cause is the module's ONLY error (so a cascade of any wording,
+/// such as a `TraitFnSignatureMismatch` or an error off the Error-typed
+/// injected cell, fails), and that no diagnostic at any severity cascades a
+/// `type mismatch for trait` off it. A panic inside the faithful check (an
+/// expected-side `Type::Error` reaching `type_compat`) fails the test before
+/// any assertion runs.
+fn assert_trait_side_unresolved_annotation_reported_once(source: &str, annotation: &str) {
+    let check = faithful(source);
+    let root_cause = format!("unresolved type in trait 'T': {annotation}");
+    let reports: Vec<&Diagnostic> = check
+        .diagnostics
+        .iter()
+        .map(|d| &d.diagnostic)
+        .filter(|d| d.message == root_cause)
+        .collect();
+    assert_eq!(
+        reports.len(),
+        1,
+        "expected exactly one {root_cause:?}; all diagnostics: {:?}",
+        check.diagnostics,
+    );
+    assert_eq!(reports[0].severity, Severity::Error);
+    assert_eq!(reports[0].code, Some(DiagnosticCode::UnresolvedType));
+    assert_eq!(
+        check.errors().len(),
+        1,
+        "the unresolved trait annotation must be the only error, with no cascade \
+         of any wording; all diagnostics: {:?}",
+        check.diagnostics,
+    );
+    assert!(
+        !check
+            .diagnostics
+            .iter()
+            .any(|d| d.diagnostic.message.contains("type mismatch for trait")),
+        "unexpected 'type mismatch for trait' cascade off the unresolved trait \
+         annotation; all diagnostics: {:?}",
+        check.diagnostics,
+    );
+}
+
+/// Reproducer for defect `followup:8643:f0748d68c59e8957`.
+///
+/// A conformer redeclaring a defaulted trait `param` whose annotation does not
+/// resolve reaches the conformance collision check.
+#[test]
+fn unresolved_trait_param_default_redeclared_by_conformer() {
+    assert_trait_side_unresolved_annotation_reported_once(
+        "trait T { param m : NotAType = 1 }\n\
+         structure def S : T { param m : Int = 1 }\n",
+        "NotAType",
+    );
+}
+
+/// Reproducer for defect `followup:8643:f0748d68c59e8957`.
+///
+/// The same collision with the unresolvable name nested in a builtin: no enum
+/// resolution can rescue it.
+#[test]
+fn unresolved_option_trait_param_default_redeclared_by_conformer() {
+    assert_trait_side_unresolved_annotation_reported_once(
+        "trait T { param m : Option<NotAType> = none }\n\
+         structure def S : T { param m : Int = 1 }\n",
+        "Option<NotAType>",
+    );
+}
+
+/// Reproducer for defect `followup:8643:f0748d68c59e8957`.
+///
+/// An injected trait `let` whose annotation does not resolve reaches the
+/// injection's annotation-vs-expression check.
+#[test]
+fn unresolved_trait_let_default_injected() {
+    assert_trait_side_unresolved_annotation_reported_once(
+        "trait T { let m : NotAType = 1 }\n\
+         structure def S : T { }\n",
+        "NotAType",
+    );
+}
+
+/// Reproducer for defect `followup:8643:f0748d68c59e8957`.
+///
+/// The injected-`let` form with the unresolvable name nested in a builtin.
+#[test]
+fn unresolved_option_trait_let_default_injected() {
+    assert_trait_side_unresolved_annotation_reported_once(
+        "trait T { let m : Option<NotAType> = none }\n\
+         structure def S : T { }\n",
+        "Option<NotAType>",
+    );
+}
+
+/// A required (bodyless) trait assoc fn whose param annotation does not
+/// resolve, provided by a conformer override: the requirement's signature
+/// carries `Type::Error`, so the signature comparison must not report a
+/// `TraitFnSignatureMismatch` off it.
+#[test]
+fn unresolved_trait_fn_requirement_overridden_by_conformer() {
+    assert_trait_side_unresolved_annotation_reported_once(
+        "trait T { fn f(self, c: NotAType) -> Int }\n\
+         structure def S : T { fn f(self, c: Int) -> Int { 1 } }\n",
+        "NotAType",
+    );
+}
+
+/// The default-providing form: a trait assoc fn with a body whose param
+/// annotation does not resolve, overridden by the conformer. The override's
+/// signature lock compares against the default's signature, which carries
+/// `Type::Error` the same way.
+#[test]
+fn unresolved_trait_fn_default_overridden_by_conformer() {
+    assert_trait_side_unresolved_annotation_reported_once(
+        "trait T { fn f(self, c: NotAType) -> Int { 1 } }\n\
+         structure def S : T { fn f(self, c: Int) -> Int { 1 } }\n",
+        "NotAType",
+    );
+}
+
 // ── Severity-robustness regression test ──────────────────────────────────────
 
 /// Robustness test: check (b) must catch a "type mismatch for trait" cascade
 /// even when emitted at `Severity::Warning` (not just `Severity::Error`).
 ///
-/// If the helper only filtered `module.diagnostics` by `Severity::Error` before
+/// If the helper only filtered `check.diagnostics` by `Severity::Error` before
 /// searching for the cascade message, a Warning-severity offender would be
 /// invisible and the test would silently pass — the invariant inverted.
 #[test]
 #[should_panic(expected = "unexpected 'type mismatch for trait' cascade")]
 fn helper_flags_cascade_at_warning_severity() {
-    // CompiledModule has many fields; cheapest way to obtain a valid instance
-    // is a trivial compile, then overwrite .diagnostics with synthetic entries.
-    let mut module = compile_source("structure def Dummy {}");
-    module.diagnostics = vec![
-        Diagnostic::error("unknown member 'unsupported' in scope S"),
-        Diagnostic::warning("type mismatch for trait let x: expected Length, got Error"),
-    ];
-    assert_poisoned_conformance_invariant(&module);
+    // The helper reads only the diagnostics, so a synthetic check result
+    // carrying them needs no compile.
+    let check = FaithfulCheck {
+        diagnostics: [
+            Diagnostic::error("unknown member 'unsupported' in scope S"),
+            Diagnostic::warning("type mismatch for trait let x: expected Length, got Error"),
+        ]
+        .into_iter()
+        .map(|diagnostic| PhasedDiagnostic {
+            phase: FaithfulPhase::Check,
+            diagnostic,
+        })
+        .collect(),
+        program: None,
+    };
+    assert_poisoned_conformance_invariant(&check);
 }

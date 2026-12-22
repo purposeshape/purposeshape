@@ -13,7 +13,7 @@
 use reify_compiler::*;
 use reify_core::Type;
 use reify_core::ty::SelectorKind;
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -68,7 +68,7 @@ fn watertight_refines_closed_and_manifold() {
 fn assert_trait_resolves_from_prelude(trait_name: &str, struct_name: &str) {
     let source =
         format!("structure def {struct_name} : {trait_name} {{\n    param x : Real = 1.0\n}}\n");
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
 
     let errors = errors_only(&compiled);
     assert!(
@@ -128,7 +128,7 @@ structure def Bracket {{
 }}
 "#
     );
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -213,7 +213,7 @@ structure def Bracket {{
 }}
 "#
     );
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -281,7 +281,7 @@ fn angle_between_surfaces_let_binding_compiles_with_angle_type() {
 // ─── Task 2699 — table-driven coverage for all 11 topology-selector cells ─────
 //
 // Single source of truth: one `Bracket` template with all 11 let-bindings
-// compiled via one `compile_source_with_stdlib` call. The table below pins
+// compiled via one `bootstrap_compile_source_with_stdlib` call. The table below pins
 // (cell_name, expected cell_type) per name; iterating with
 // `assert_helper_cell_typed` covers the same regression-lock as the 11 former
 // per-name `*_let_binding_compiles_with_*_type` tests, at ~1/11 the stdlib-
@@ -293,7 +293,7 @@ fn angle_between_surfaces_let_binding_compiles_with_angle_type() {
 // The cost is that if any single registry row regresses, only the first compile
 // error surfaces and the per-cell `assert_helper_cell_typed` loop never runs.
 // If a maintainer hits that case, the recovery is straightforward: split the
-// failing row into its own `compile_source_with_stdlib(...)` call (mirroring
+// failing row into its own `bootstrap_compile_source_with_stdlib(...)` call (mirroring
 // the existing helpers `assert_topology_selector_let_compiles` /
 // `assert_helper_let_compiles`) to isolate. Adding a 12th task-2699 name
 // remains a one-line table edit.
@@ -379,7 +379,7 @@ fn task_2699_topology_selector_cells_typed_per_registry() {
     }
     source.push_str("}\n");
 
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),

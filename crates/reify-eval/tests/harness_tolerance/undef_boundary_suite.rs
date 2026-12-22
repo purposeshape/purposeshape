@@ -26,7 +26,7 @@
 //! | BT8  | **Transparency** (A1/G3)            | PARTIAL upstream: `reify-eval/tests/undef_cause_capture.rs` fn `capture_is_byte_transparent` + `reify-eval/tests/undef_cause_op_contract.rs` fn `g3_transparency_capture_off_is_byte_identical` (both on the geometry-free layer1/op-contract fixtures). STRENGTHENED (this file, genuinely new): `bt8_transparency_representative_design` below — realizing + constrained design |
 //! | BT9  | CLI surface (S1)                    | `reify-cli/tests/harness_cli/cli_undef_self_describing.rs` fns `eval_undef_emits_note_with_complete_cause_set`, `eval_determined_emits_no_undef_notes`, `eval_explain_undef_surfaces_all_undef_cells`, `eval_default_gates_out_unbound_param_subject_lines` |
 //! | BT10 | GUI surface (S2)                    | `gui/src-tauri/src/tests/engine_tests.rs` fns `build_gui_state_populates_reason_for_unbound_param`, `get_parameters_mcp_carries_reason_for_unbound_param`, `build_gui_state_populates_reason_for_propagated_undef` |
-//! | BT11 | LSP surface (S3)                    | `reify-lsp/src/hover.rs` fns `hover_on_undef_param_appends_cause_set`, `hover_on_determined_param_appends_no_cause_set`, `hover_on_undef_let_shows_propagated_root_cause`; `reify-lsp/src/analysis.rs` fns `undef_cause_line_unbound_param_returns_cause`, `undef_cause_line_determined_param_returns_none` |
+//! | BT11 | LSP surface (S3)                    | `reify-lsp/src/hover.rs` fns `hover_on_undef_param_appends_cause_set`, `hover_on_determined_param_appends_no_cause_set`, `hover_on_undef_let_shows_propagated_root_cause`; `reify-lsp/src/analysis/tests.rs` fns `undef_cause_line_unbound_param_returns_cause`, `undef_cause_line_determined_param_returns_none` |
 //! | BT12 | Surface agreement (S4)              | NOT covered anywhere upstream — inherently an integration test no single dependency task could write. Added (genuinely new) as SET-level anchors across `reify-cli/tests/harness_cli/cli_undef_self_describing.rs`, `gui/src-tauri/src/tests/engine_tests.rs`, `reify-lsp/src/hover.rs` (see those files; see design_decisions for why set-level, not byte-identical strings) |
 //!
 //! This gate does not re-run BT1–BT11 — see the table above for their owner
@@ -37,17 +37,17 @@ use std::collections::BTreeSet;
 
 use reify_core::{Diagnostic, ValueCellId};
 use reify_eval::Engine;
-use reify_ir::{ExportFormat, UndefCause};
+use reify_ir::{ExportFormat, SolveFailure, UndefCause};
 use reify_test_support::{
     MockConstraintChecker, MockConstraintSolver, MockGeometryKernel, collect_errors,
-    compile_source_with_stdlib,
+    bootstrap_compile_source_with_stdlib,
 };
 
 // ── fixture helpers ───────────────────────────────────────────────────────────
 
 fn representative_module() -> reify_compiler::CompiledModule {
     let src = include_str!("../fixtures/undef_boundary_representative.ri");
-    let m = compile_source_with_stdlib(src);
+    let m = bootstrap_compile_source_with_stdlib(src);
     let errors = collect_errors(&m.diagnostics);
     assert!(
         errors.is_empty(),
@@ -173,7 +173,7 @@ fn bt8_transparency_representative_design() {
 /// also defines its own local fixture helpers).
 fn layer1_module() -> reify_compiler::CompiledModule {
     let src = include_str!("../fixtures/undef_causes_layer1.ri");
-    let m = compile_source_with_stdlib(src);
+    let m = bootstrap_compile_source_with_stdlib(src);
     let errors = collect_errors(&m.diagnostics);
     assert!(
         errors.is_empty(),
@@ -184,7 +184,7 @@ fn layer1_module() -> reify_compiler::CompiledModule {
 
 fn solve_failed_module() -> reify_compiler::CompiledModule {
     let src = include_str!("../fixtures/undef_cause_solve_failed.ri");
-    let m = compile_source_with_stdlib(src);
+    let m = bootstrap_compile_source_with_stdlib(src);
     let errors = collect_errors(&m.diagnostics);
     assert!(
         errors.is_empty(),
@@ -216,8 +216,8 @@ fn bt4_tracer_surfaces_solve_origins() {
         "trace_undef_causes(k) must surface AwaitingSolve, got {k_causes:?}"
     );
 
-    // (b) infeasible solve on auto param "x" → tracer surfaces SolveFailed
-    // with a non-empty detail string.
+    // (b) infeasible solve on auto param "x" → tracer surfaces
+    // SolveFailed(Infeasible).
     let solve_failed = solve_failed_module();
     let solver = MockConstraintSolver::new_infeasible(vec![Diagnostic::error(
         "constraints are infeasible",
@@ -231,11 +231,12 @@ fn bt4_tracer_surfaces_solve_origins() {
     let x_causes = engine2.trace_undef_causes(&x_id);
     let solve_failed_cause = x_causes
         .iter()
-        .find(|c| matches!(c, UndefCause::SolveFailed { .. }))
+        .find(|c| matches!(c, UndefCause::SolveFailed(_)))
         .unwrap_or_else(|| {
             panic!("trace_undef_causes(x) must surface SolveFailed, got {x_causes:?}")
         });
-    if let UndefCause::SolveFailed { detail } = solve_failed_cause {
-        assert!(!detail.is_empty(), "SolveFailed.detail must not be empty");
-    }
+    assert_eq!(
+        solve_failed_cause,
+        &UndefCause::SolveFailed(SolveFailure::Infeasible)
+    );
 }

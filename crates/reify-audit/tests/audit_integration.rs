@@ -9,12 +9,12 @@
 //! part of those paths). To make the substring `audit_integration::tests`
 //! resolve, the file body is wrapped in
 //! `mod audit_integration { mod tests { ... } }` so each test's path
-//! becomes `audit_integration::tests::<name>` — matching the p5.rs/p1.rs/p2.rs
-//! convention.
+//! becomes `audit_integration::tests::<name>` — matching the
+//! `tests/p5_*.rs`/p1.rs/p2.rs convention.
 //!
 //! ## Relationship to per-detector test files
 //!
-//! `tests/p5.rs`, `tests/p1.rs`, and `tests/p2.rs` are the authoritative
+//! `tests/p5_*.rs`, `tests/p1.rs`, and `tests/p2.rs` are the authoritative
 //! detectors for their respective detectors and already cover each scenario in
 //! depth. The three single-detector tests here (`p5_phantom_done_task_3242_*`,
 //! `p1_producer_orphan_c04_*`, `p2_consumer_stub_c39_*`) are minimal smoke
@@ -186,7 +186,7 @@ mod tests {
             "215".to_string(),
             TaskMetadata {
                 task_id: "215".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec!["crates/x/215_file.rs".to_string()],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -205,7 +205,7 @@ mod tests {
             "250".to_string(),
             TaskMetadata {
                 task_id: "250".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("found_on_main".to_string()),
@@ -251,7 +251,7 @@ mod tests {
             "2358_c".to_string(),
             TaskMetadata {
                 task_id: "2358_c".to_string(),
-                status: "pending".to_string(),
+                status: "pending".into(),
                 consumer_ref: Some("docs/feature-x.md".to_string()),
                 ..legacy_meta("2358_c")
             },
@@ -302,7 +302,7 @@ mod tests {
             .with_tasks(task_metadata)
             .at_time(NOW);
 
-        let p5_findings = p5_phantom_done::check(&ctx);
+        let p5_findings = p5_phantom_done::check(&ctx).0;
         let p1_findings = p1_producer_orphan::check(&ctx);
         let p2_findings = p2_consumer_stub::check(&ctx);
 
@@ -361,7 +361,7 @@ mod tests {
             "2657".to_string(),
             TaskMetadata {
                 task_id: "2657".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![hook_path.to_string()],
                 done_provenance: None,
                 // Benign title: no "stub"/"placeholder" → Medium not Low.
@@ -447,14 +447,14 @@ mod tests {
             }],
         );
         // Zero callers → true orphan.
-        jc.set_find_references("crates/reify-eval/src/selector_resolution.rs", "resolve_unique_by_attribute", vec![]);
+        jc.set_find_references("resolve_unique_by_attribute", vec![]);
 
         let mut task_metadata = HashMap::new();
         task_metadata.insert(
             "7301".to_string(),
             TaskMetadata {
                 task_id: "7301".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![],
                 // Commit required so P1's commit-resolution guard can form the range.
                 done_provenance: Some(DoneProvenance {
@@ -516,7 +516,7 @@ mod tests {
     ///
     /// Re-exercises the same incident shape as
     /// `p5::tests::task_3242_shape_returns_high_severity_phantom_done` (in
-    /// `tests/p5.rs`) but via the integration-test binary's public-lib
+    /// `tests/p5_sweep.rs`) but via the integration-test binary's public-lib
     /// invocation path rather than the unit-test seam.
     #[test]
     fn p5_phantom_done_task_3242_shape_flagged_high() {
@@ -541,7 +541,7 @@ mod tests {
             "3242".to_string(),
             TaskMetadata {
                 task_id: "3242".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 // The actual May-09 3242 incident path from the task write-up.
                 files: vec!["crates/reify-shell-extract/src/pruning.rs".to_string()],
                 done_provenance: Some(DoneProvenance {
@@ -568,7 +568,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         assert_eq!(
             findings.len(),
             1,

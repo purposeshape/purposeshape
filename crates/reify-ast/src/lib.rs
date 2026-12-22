@@ -21,6 +21,7 @@
 // core stack; reify-ast itself has no current trigger.
 #![allow(clippy::mutable_key_type)]
 
+mod assignment_path;
 pub mod ast;
 pub mod decl;
 pub mod import_kind;
@@ -59,6 +60,8 @@ pub use decl::{
     find_param_default_span, has_test_annotation,
     walk_all_member_bodies, walk_specialization_scope_members,
 };
+
+pub use assignment_path::AssignmentPath;
 
 pub use import_kind::{EntityBinding, ImportBinding, ImportKind};
 

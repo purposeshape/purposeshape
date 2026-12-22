@@ -3,16 +3,17 @@
 //! A [`Runner`] runs one fixture through the driver it stands for and reports
 //! typed diagnostics, or the reason it could not observe the fixture at all.
 //! A [`RunnerSet`] maps each (tier, [`fixture::Driver`]) pair to a registered
-//! runner, or to the reason none exists. At C1 (#6907) [`RunnerSet::in_tree`]
-//! registers NO runner: wiring today's unfaithful in-process rungs would
-//! produce false verdicts, so every tier is honestly unavailable with a reason
-//! naming the task that builds it. #6908 (the check-faithful rung) and #6909
-//! (the §9.2 slice) register through [`RunnerSet::register`]; tests register
-//! doubles the same way.
+//! runner, or to the reason none exists. [`RunnerSet::in_tree`] — what the
+//! bins use — registers NO runner, so every tier is honestly unavailable to
+//! them with a reason naming the task that builds it. The fast-tier `check`
+//! runner, over reify-test-support's check-faithful rung (introduced by
+//! #6908), is registered through [`RunnerSet::register`] by this crate's test
+//! targets (`tests/support/mod.rs`), the only targets that may depend on that
+//! dev-only crate; tests register doubles the same way.
 
 use std::collections::BTreeMap;
 
-use reify_core::{DiagnosticCode, Severity};
+use reify_core::{Diagnostic, DiagnosticCode, Severity, byte_offset_to_line_col};
 
 use crate::fixture::{self, Fixture, Phase, Tier};
 
@@ -26,6 +27,30 @@ pub struct ObservedDiagnostic {
     /// 1-based source line, when the diagnostic carries a span.
     pub line: Option<usize>,
     pub message: String,
+}
+
+impl ObservedDiagnostic {
+    /// `d`, raised in `phase` compiling `source`. The line is that of the
+    /// primary (first) label's start; a diagnostic with no label, a prelude
+    /// span, or an offset past the end of `source` (a span into another file)
+    /// has none.
+    // G-allow: test-facing pub fn (sole external caller: the fast-tier runner in tests/support/mod.rs, a separate crate); a [[bin]] cannot host that runner, since the check-faithful rung is dev-only
+    pub fn from_diagnostic(phase: Phase, d: &Diagnostic, source: &str) -> ObservedDiagnostic {
+        let line = d
+            .labels
+            .first()
+            .filter(|label| !label.span.is_prelude())
+            .map(|label| label.span.start as usize)
+            .filter(|&offset| offset <= source.len())
+            .map(|offset| byte_offset_to_line_col(source, offset).0);
+        ObservedDiagnostic {
+            severity: d.severity,
+            code: d.code,
+            phase,
+            line,
+            message: d.message.clone(),
+        }
+    }
 }
 
 /// Everything a runner observed running one fixture.
@@ -52,7 +77,9 @@ pub struct RunnerSet {
 fn unavailable_reason(tier: Tier) -> &'static str {
     match tier {
         Tier::Fast => {
-            "no fast-tier driver: the in-process check-faithful rung is not built yet (#6908)"
+            "no fast-tier runner in the bins: the fast tier compiles through reify-test-support's \
+             check-faithful rung, a dev-only crate, so only this crate's test targets register \
+             it; bringing the measured fast tier to the bins is #12143"
         }
         Tier::Cli | Tier::CrossDriver => {
             "no cli/cross-driver runner: external-driver runners are not built yet (#6913)"
@@ -64,7 +91,7 @@ fn unavailable_reason(tier: Tier) -> &'static str {
 }
 
 impl RunnerSet {
-    /// The runners this tree provides. At C1: none (see the module doc).
+    /// The runners the bins provide: none (see the module doc).
     pub fn in_tree() -> RunnerSet {
         RunnerSet {
             runners: BTreeMap::new(),
@@ -72,7 +99,7 @@ impl RunnerSet {
     }
 
     /// Register `runner` for (`tier`, `driver`), replacing any earlier one.
-    // G-allow: the runner seam: #6908's check-faithful rung registers the fast/check runner through it and #6909's §9.2 slice runs fixtures on that set; no non-test caller until then
+    // G-allow: the runner seam: the crate's test targets register the check-faithful fast/check runner through it (tests/support/mod.rs); a [[bin]] cannot depend on the dev-only rung, so there is no non-test caller
     pub fn register(&mut self, tier: Tier, driver: fixture::Driver, runner: Box<dyn Runner>) {
         self.runners.insert((tier, driver), runner);
     }
@@ -90,6 +117,7 @@ impl RunnerSet {
 mod tests {
     use super::*;
     use crate::fixture::Driver;
+    use reify_core::{Diagnostic, DiagnosticLabel, SourceSpan};
 
     struct Silent;
     impl Runner for Silent {
@@ -106,15 +134,65 @@ mod tests {
                 let reason = set
                     .lookup(*tier, *driver)
                     .err()
-                    .expect("nothing registered at C1");
+                    .expect("the bins register no runner");
                 assert!(!reason.is_empty());
+                let owner = match tier {
+                    Tier::Fast => "#12143",
+                    Tier::Cli | Tier::CrossDriver => "#6913",
+                    Tier::Kernel | Tier::Geometry => "#6912",
+                };
                 assert!(
-                    ["#6908", "#6912", "#6913"]
-                        .iter()
-                        .any(|t| reason.contains(t)),
-                    "{tier:?}: {reason}"
+                    reason.contains(owner),
+                    "{tier:?} reason must cite its owner {owner}: {reason}"
                 );
             }
+        }
+    }
+
+    fn at(start: u32, end: u32) -> DiagnosticLabel {
+        DiagnosticLabel::new(SourceSpan::new(start, end), "here")
+    }
+
+    const SOURCE: &str = "line one\nline two\nline three\n";
+
+    #[test]
+    fn from_diagnostic_takes_the_line_of_the_primary_labels_start() {
+        let third = SOURCE.find("three").unwrap() as u32;
+        let first = SOURCE.find("one").unwrap() as u32;
+        let d = Diagnostic::error("boom")
+            .with_code(DiagnosticCode::ModulePathMismatch)
+            .with_label(at(third, third + 5))
+            .with_label(at(first, first + 3));
+        let observed = ObservedDiagnostic::from_diagnostic(Phase::Check, &d, SOURCE);
+        assert_eq!(
+            observed,
+            ObservedDiagnostic {
+                severity: Severity::Error,
+                code: Some(DiagnosticCode::ModulePathMismatch),
+                phase: Phase::Check,
+                line: Some(3),
+                message: "boom".to_string(),
+            }
+        );
+        let at_start = Diagnostic::warning("w").with_label(at(0, 4));
+        let observed = ObservedDiagnostic::from_diagnostic(Phase::Parse, &at_start, SOURCE);
+        assert_eq!(observed.line, Some(1));
+        assert_eq!(observed.severity, Severity::Warning);
+        assert_eq!(observed.code, None);
+        assert_eq!(observed.phase, Phase::Parse);
+    }
+
+    #[test]
+    fn from_diagnostic_has_no_line_without_a_label_in_the_source() {
+        let unlabelled = Diagnostic::error("no label");
+        let prelude = Diagnostic::error("prelude")
+            .with_label(DiagnosticLabel::new(SourceSpan::prelude(), "std"));
+        let past_end = SOURCE.len() as u32 + 1;
+        let out_of_range = Diagnostic::error("elsewhere").with_label(at(past_end, past_end + 2));
+        for d in [&unlabelled, &prelude, &out_of_range] {
+            let observed = ObservedDiagnostic::from_diagnostic(Phase::Check, d, SOURCE);
+            assert_eq!(observed.line, None, "{d:?}");
+            assert_eq!(observed.message, d.message);
         }
     }
 

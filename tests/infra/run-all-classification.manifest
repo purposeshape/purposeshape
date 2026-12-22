@@ -51,6 +51,9 @@ test_reify_audit_ptodo.sh intra-run-serial
 # test_reify_audit_pdoccover.sh (task #6931): same reason — reify_audit_guard
 # rebuild-budget-safe may fork cargo build and mutate the lane-shared CoW target/.
 test_reify_audit_pdoccover.sh intra-run-serial
+# test_reify_audit_plinecite.sh (task #8822): same reason — reify_audit_guard
+# rebuild-budget-safe may fork cargo build and mutate the lane-shared CoW target/.
+test_reify_audit_plinecite.sh intra-run-serial
 test_verify_semaphore_e2e.sh intra-run-serial
 # test_live_refs_namespace.sh (task #10228) enters mount namespaces with
 # /usr/bin/bwrap and runs whole-/proc liveness scans against holder processes it
@@ -133,7 +136,6 @@ test_e3_analysis.sh pool
 test_engine_hash_closure.sh pool
 test_ensure_gui_sidecar_placeholder.sh pool
 test_ensure_warm_base.sh pool
-test_eval_core_store_validity_record.sh pool
 test_event_inventory_wired.sh pool
 test_evict_dirty_target_units.sh pool
 test_fd_probe_self_reference.sh pool
@@ -190,6 +192,7 @@ test_migration_note.sh pool
 test_migration_note_v0_2.sh pool
 test_migration_note_v0_3.sh pool
 test_nan_safe_ordering_guard_wired.sh pool
+test_narrow_merge_gate_policy.sh pool
 test_nextest_slow_priority.sh pool
 test_no_bare_holder_sleep_grace.sh pool
 test_no_dead_taskmaster_artifacts.sh pool
@@ -198,6 +201,7 @@ test_no_new_wallclock_upper_bounds.sh pool
 test_no_prebuilt_reify_bin_spawn.sh pool
 test_no_shared_tmp_python_helpers.sh pool
 test_npm_ci_hardening.sh pool
+test_occt_closure_guard.sh pool
 test_occt_deps_preflight.sh pool
 test_occt_flock_gate_bounds.sh pool
 test_occt_flock_gate.sh pool
@@ -205,6 +209,7 @@ test_occt_gated_scope.sh pool
 test_orchestrator_config_canonical_path.sh pool
 test_orchestrator_redeploy_restart.sh pool
 test_orchestrator_runtime_dirs_gitignored.sh pool
+test_pinned_build_tools.sh pool
 test_plan_capture_lib.sh pool
 test_portable_mtime.sh pool
 test_portable_sha256.sh pool
@@ -213,6 +218,7 @@ test_prd_capability_check.sh pool
 test_prd_decompose_verify.sh pool
 test_prd_gate_compiler_type_hygiene.sh pool
 test_prd_gate_corpus.sh pool
+test_prd_gate_fixture_census.sh pool
 test_prd_gate_objective_inheritance.sh pool
 test_prd_gate_struct_ctor_conformance.sh pool
 test_prd_gate_substrate_guard.sh pool
@@ -268,13 +274,24 @@ test_run_all_classification.sh pool
 test_run_all.sh pool
 test_run_all_clock_marker_sanitize.sh pool
 test_run_all_content_skip.sh pool
+# pool: temp fixtures with private pool locks and a per-test FLAKY ledger in the fixture's temp dir; no real CPU burn, no cgroups.
+test_run_all_flaky.sh pool
+# pool: temp fixtures with a private REIFY_LANE_X_FLOCK_LOCK and private pool locks; no real CPU burn, no cgroups.
+test_run_all_host_infra.sh pool
 test_run_all_ledger_paths.sh pool
+# pool: SIGTERM reaches only the suite's own fixture run_all.sh processes; private pool locks, no real CPU burn, no cgroups.
+test_run_all_markers.sh pool
 test_run_all_member_lifetime.sh pool
 test_run_all_member_tmpdir.sh pool
 test_run_all_phase_log.sh pool
+# pool: temp fixtures with private pool locks, PSI disabled or read from a fake file; no real CPU burn, no cgroups.
+test_run_all_pool.sh pool
 test_run_all_pool_lock_host_global.sh pool
 test_run_all_skip_closures.sh pool
 test_run_all_spawn_order.sh pool
+# pool: temp fixtures run serially (subset branch, unclassified members) or under private pool locks; no real CPU burn, no cgroups.
+test_run_all_subset.sh pool
+test_run_all_test_preamble_lib.sh pool
 test_run_all_tiering.sh pool
 test_run_all_timing.sh pool
 test_run_gui_scripts.sh pool
@@ -292,6 +309,8 @@ test_setup_dev_jobserver_units.sh pool
 test_setup_dev_no_ldconfig.sh pool
 test_setup_worktree_debug_port.sh pool
 test_sidecar_typecheck_test_path.sh pool
+test_skill_coverage_records.sh pool
+test_skip_closure_trace.sh pool
 test_slot_event_log.sh pool
 test_slot_holder_handshake_lib.sh pool
 test_slot_timeout_marker.sh pool
@@ -349,6 +368,7 @@ test_verify_admission_knob_parity.sh pool
 test_verify_background_sweep_ledger.sh pool
 test_verify_compile_gate.sh pool
 test_verify_confirm_failed.sh pool
+test_verify_confirm_outcome.sh pool
 test_verify_env_ambient_isolation.sh pool
 test_verify_events.sh pool
 test_verify_executor_contract.sh pool
@@ -361,8 +381,10 @@ test_verify_ld_library_path_scope.sh pool
 test_verify_ledger_cli.sh pool
 test_verify_ledger_e2e.sh pool
 test_verify_ledger_lane_seed.sh pool
+test_verify_narrow_merge_gate.sh pool
 test_verify_narrowing_selection.sh pool
 test_verify_offline_debug_profile.sh pool
+test_verify_offline_gui_confirm.sh pool
 test_verify_offline_partition.sh pool
 test_verify_pipeline_guard.sh pool
 test_verify_plan_cases.sh pool
@@ -386,6 +408,8 @@ test_verify_semaphore_wiring.sh pool
 test_verify_test_counts.sh pool
 test_verify_test_threads.sh pool
 test_verify_throughput.sh pool
+test_vitest_confirm_record.sh pool
+test_wallclock_rust_guard_lib.sh pool
 test_warm_base_coherence.sh pool
 test_warm_lane_audit.sh pool
 test_warm_lane_boot_persistence.sh pool

@@ -6,29 +6,10 @@
 //!
 //! ## Wire protocol
 //!
-//! MCP streamable-HTTP, protocol version `2024-11-05`. The SSE/JSON body
-//! decode is shared via [`crate::mcp_wire::decode_body`]; same
-//! `into_reader()` no-10 MiB cap discipline as `fused_memory_client.rs`.
-//!
-//! ## Session lifecycle
-//!
-//! The session id is assigned by the **server**, never minted by the
-//! client:
-//!
-//! 1. `initialize` is POSTed with **no** `mcp-session-id` request header.
-//! 2. The id the server returns in that response's `Mcp-Session-Id`
-//!    header is stored on the client.
-//! 3. Every subsequent POST — starting with `notifications/initialized` —
-//!    replays that stored id verbatim.
-//!
-//! A client-minted id is not merely redundant: a live jcodemunch serve
-//! answers such an `initialize` with `404 Invalid or expired session ID`,
-//! which [`post`](JcodemunchClient::post) maps to [`LoadError::Status`] and
-//! `reify-audit` then fail-softs into a no-op detector — silently.
-//!
-//! `fused_memory_client.rs` still mints its own id. That divergence is
-//! deliberate: fixing it is out of scope here (it works today against the
-//! fused-memory server) and belongs to its own task.
+//! MCP streamable-HTTP through [`McpHttpSession`], whose module doc holds the
+//! transport and the session lifecycle. jcodemunch is a stateful server, so
+//! the session is [`SessionId::ServerAssigned`]: the id is the one the server
+//! assigns in its `initialize` response, never one this client mints.
 //!
 //! ## MUNCH/1 encoding
 //!
@@ -43,16 +24,14 @@
 //! `structuredContent` or `content[0].text`. [`decode_tool_result`] routes
 //! between the two formats by inspecting the `#MUNCH/` prefix.
 
-use std::cell::Cell;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::mcp_handshake::check_initialize_response;
+use crate::mcp_session::{McpError, McpHttpSession, SessionId};
 use crate::source_shape::{
     CfgGate, TEST_ONLY_STRICT, allow_dead_code_attr, g_allow_marker_for, leading_block,
 };
@@ -61,47 +40,8 @@ use crate::{
     SymbolReference, UntestedSymbol,
 };
 
-const PROTOCOL_VERSION: &str = "2024-11-05";
 const CLIENT_NAME: &str = "reify-audit-jcodemunch";
 const HTTP_TIMEOUT_SECS: u64 = 60;
-
-// -----------------------------------------------------------------------
-// LoadError
-// -----------------------------------------------------------------------
-
-/// Errors returned by [`JcodemunchClient`]. At the [`RealJCodemunchOps`]
-/// boundary a per-call error becomes a [`JCodemunchCallFailed`], which its
-/// detector records as unexamined, so a down serve never crashes the sweep
-/// (per design decision).
-#[derive(Debug)]
-pub enum LoadError {
-    /// Transport-level failure — the endpoint never answered: connection
-    /// refused or reset, or a timeout, before any status line arrived.
-    Http(String),
-    /// The endpoint answered with a non-2xx HTTP status: reachable, but it
-    /// refused the request (a live serve's `404 Invalid or expired session
-    /// ID`, or a foreign HTTP service on the port).
-    Status(String),
-    /// The endpoint answered with a 2xx status, but its body could not be
-    /// read whole: it broke off, timed out, or was not UTF-8.
-    Body(String),
-    /// Protocol-level failure: malformed JSON-RPC envelope, missing expected
-    /// fields, server-returned `error` payload, MUNCH decode failure.
-    Protocol(String),
-}
-
-impl std::fmt::Display for LoadError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            LoadError::Http(m) => write!(f, "jcodemunch HTTP error: {m}"),
-            LoadError::Status(m) => write!(f, "jcodemunch HTTP status error: {m}"),
-            LoadError::Body(m) => write!(f, "jcodemunch HTTP body error: {m}"),
-            LoadError::Protocol(m) => write!(f, "jcodemunch protocol error: {m}"),
-        }
-    }
-}
-
-impl std::error::Error for LoadError {}
 
 // -----------------------------------------------------------------------
 // MUNCH/1 decoder
@@ -113,13 +53,13 @@ impl std::error::Error for LoadError {}
 /// JSON array of row objects keyed by column name. Types are coerced per the
 /// `__tables` type list (int/float→Number, T/F→Bool, str→String).
 ///
-/// Returns `Err(LoadError::Protocol(...))` if the header is missing, the
+/// Returns `Err(McpError::Protocol(...))` if the header is missing, the
 /// `__tables` declaration is absent, or a row cannot be parsed.
-fn munch_decode(text: &str) -> Result<Value, LoadError> {
+fn munch_decode(text: &str) -> Result<Value, McpError> {
     // 1. Verify header
     let first_line = text.lines().next().unwrap_or("");
     if !first_line.starts_with("#MUNCH/") {
-        return Err(LoadError::Protocol(format!(
+        return Err(McpError::Protocol(format!(
             "munch_decode: expected #MUNCH/ header, got: {:?}",
             first_line.chars().take(40).collect::<String>()
         )));
@@ -138,9 +78,8 @@ fn munch_decode(text: &str) -> Result<Value, LoadError> {
             }
         } else if line.contains("__tables=") {
             // Meta line — parse __tables declaration
-            table_specs = parse_tables_decl(line).map_err(|e| {
-                LoadError::Protocol(format!("munch_decode: __tables parse: {e}"))
-            })?;
+            table_specs = parse_tables_decl(line)
+                .map_err(|e| McpError::Protocol(format!("munch_decode: __tables parse: {e}")))?;
             // Pre-populate empty arrays for each table
             for spec in &table_specs {
                 result_obj.insert(spec.table_name.clone(), Value::Array(Vec::new()));
@@ -158,7 +97,7 @@ fn munch_decode(text: &str) -> Result<Value, LoadError> {
             if let Some(spec) = table_specs.iter().find(|s| s.prefix == prefix) {
                 let fields = split_munch_row(&line[comma_pos + 1..]);
                 if fields.len() != spec.columns.len() {
-                    return Err(LoadError::Protocol(format!(
+                    return Err(McpError::Protocol(format!(
                         "munch_decode: row has {} fields, expected {} for table {}; row={:?}",
                         fields.len(),
                         spec.columns.len(),
@@ -184,7 +123,7 @@ fn munch_decode(text: &str) -> Result<Value, LoadError> {
     // Require at least one table spec — a MUNCH payload with no __tables=
     // line is malformed (the caller cannot know what to do with unlabelled rows).
     if table_specs.is_empty() {
-        return Err(LoadError::Protocol(
+        return Err(McpError::Protocol(
             "munch_decode: no __tables= declaration found in MUNCH payload".to_string(),
         ));
     }
@@ -442,7 +381,7 @@ fn coerce_value(s: &str, col_type: &ColType) -> Value {
 ///
 /// This resolves the non-uniform wire shape described in the fixtures README:
 /// some tools return MUNCH, others return plain JSON.
-fn decode_tool_result(result: &Value) -> Result<Value, LoadError> {
+fn decode_tool_result(result: &Value) -> Result<Value, McpError> {
     // Check content[0].text first — MUNCH must always route through munch_decode.
     if let Some(content) = result.get("content").and_then(|c| c.as_array()) {
         for entry in content {
@@ -472,7 +411,7 @@ fn decode_tool_result(result: &Value) -> Result<Value, LoadError> {
                 && let Some(text) = entry.get("text").and_then(|t| t.as_str())
             {
                 return serde_json::from_str(text).map_err(|e| {
-                    LoadError::Protocol(format!(
+                    McpError::Protocol(format!(
                         "decode_tool_result: content text not JSON: {e}; text={:?}",
                         text.chars().take(80).collect::<String>()
                     ))
@@ -1149,185 +1088,33 @@ fn extract_suppression(lines: &[String], decl_line_1based: usize) -> Option<Decl
 /// Sync MCP streamable-HTTP client for jcodemunch. One instance == one
 /// MCP session.
 ///
-/// `session_id` holds the id the **server** assigned during the handshake
-/// (see the module-level "Session lifecycle" notes); it is never minted
-/// here. Differs from [`crate::fused_memory_client::FusedMemoryClient`] in
-/// that session handling, in `CLIENT_NAME`, and in the `call_tool` content
-/// step (which routes MUNCH-vs-JSON via [`decode_tool_result`]).
+/// The transport is [`McpHttpSession`], opened [`SessionId::ServerAssigned`]:
+/// the session id is the one the **server** assigned during the handshake,
+/// never minted here. What this client adds is jcodemunch's `tools/call`
+/// content step, which routes MUNCH-vs-JSON via [`decode_tool_result`].
 pub struct JcodemunchClient {
-    url: String,
-    session_id: String,
-    agent: ureq::Agent,
-    next_id: Cell<u64>,
+    session: McpHttpSession,
 }
 
 impl JcodemunchClient {
     /// Connect to `url` and complete the MCP handshake
-    /// (initialize + notifications/initialized).
-    ///
-    /// The `session_id` starts empty and is filled in by
-    /// [`Self::initialize`] before the value is returned. That window is
-    /// unobservable: `new` is the only constructor and it propagates a
-    /// failed handshake, so every instance a caller can hold carries a
-    /// real server-assigned id.
-    pub fn new(url: impl Into<String>) -> Result<Self, LoadError> {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
-            .build();
-        let mut client = Self {
-            url: url.into(),
-            session_id: String::new(),
-            agent,
-            next_id: Cell::new(1),
-        };
-        client.initialize()?;
-        Ok(client)
+    /// (initialize + notifications/initialized). A failed handshake is
+    /// returned, so every instance a caller can hold carries a real
+    /// server-assigned id.
+    pub fn new(url: impl Into<String>) -> Result<Self, McpError> {
+        let session = McpHttpSession::connect(
+            url.into(),
+            CLIENT_NAME,
+            SessionId::ServerAssigned,
+            Duration::from_secs(HTTP_TIMEOUT_SECS),
+            None,
+        )?;
+        Ok(Self { session })
     }
 
-    /// Run the MCP handshake: `initialize` with no session header, store
-    /// the id the server assigns in its response, then acknowledge with
-    /// `notifications/initialized` carrying that id.
-    ///
-    /// An `initialize` response that assigns no session id is a hard
-    /// failure, not an empty session: without an id every later POST is
-    /// answered `400 Missing session ID`, so an `Ok` here would hand back
-    /// a client that cannot make a single successful call. So is one whose
-    /// body is not an MCP `InitializeResult`
-    /// ([`check_initialize_response`]): a session id alone does not make a
-    /// responder a live seam.
-    ///
-    /// Gotcha, observed against a live serve: a jcodemunch **404**
-    /// response also carries a fresh `mcp-session-id` header, so the id
-    /// must only ever be read off a *success* response. `ureq` returns
-    /// `Err(Error::Status(..))` for 4xx and [`Self::post_raw`] maps that to
-    /// [`LoadError::Status`] before the header is read, so the confusion is
-    /// unreachable today — this note exists so a future refactor (e.g. one
-    /// that inspects error responses) does not quietly make it reachable.
-    fn initialize(&mut self) -> Result<(), LoadError> {
-        let payload = json!({
-            "jsonrpc": "2.0",
-            "id": self.next_id(),
-            "method": "initialize",
-            "params": {
-                "protocolVersion": PROTOCOL_VERSION,
-                "clientInfo": {
-                    "name": CLIENT_NAME,
-                    "version": env!("CARGO_PKG_VERSION"),
-                },
-                "capabilities": {},
-            },
-        });
-        // No session header on `initialize`: the server assigns it.
-        let (assigned, response) = self.post_raw(&payload, None)?;
-        let session_id = assigned.ok_or_else(|| {
-            LoadError::Protocol(
-                "initialize response carried no Mcp-Session-Id header — the \
-                 server did not assign a session; not a live jcodemunch seam"
-                    .into(),
-            )
-        })?;
-        check_initialize_response(&response)
-            .map_err(|rejection| LoadError::Protocol(rejection.to_string()))?;
-        self.session_id = session_id;
-
-        let ack = json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/initialized",
-            "params": {},
-        });
-        let _ = self.post_raw(&ack, Some(&self.session_id))?;
-        Ok(())
-    }
-
-    fn next_id(&self) -> u64 {
-        let id = self.next_id.get();
-        self.next_id.set(id + 1);
-        id
-    }
-
-    /// POST `payload`, attaching `mcp-session-id` only when `session` is
-    /// `Some`. Returns the response's own `mcp-session-id` header (if any)
-    /// alongside the decoded body.
-    ///
-    /// The session header is copied out **before** anything else touches
-    /// the response: the 202 branch returns early, and `into_reader()`
-    /// consumes the response by value, so any later read is impossible.
-    /// `ureq`'s `Response::header` matches case-insensitively — a live
-    /// jcodemunch serve emits the name lowercase.
-    fn post_raw(
-        &self,
-        payload: &Value,
-        session: Option<&str>,
-    ) -> Result<(Option<String>, Value), LoadError> {
-        let mut request = self
-            .agent
-            .post(&self.url)
-            .set("Content-Type", "application/json")
-            .set("Accept", "application/json, text/event-stream");
-        if let Some(session) = session {
-            request = request.set("mcp-session-id", session);
-        }
-        let response = request.send_json(payload.clone()).map_err(|e| {
-            let msg = format!("POST {}: {e}", self.url);
-            match e {
-                ureq::Error::Status(..) => LoadError::Status(msg),
-                ureq::Error::Transport(..) => LoadError::Http(msg),
-            }
-        })?;
-
-        let assigned = response.header("mcp-session-id").map(|s| s.to_string());
-
-        if response.status() == 202 {
-            return Ok((assigned, Value::Null));
-        }
-
-        let ctype = response
-            .header("content-type")
-            .unwrap_or("")
-            .to_string();
-        // Use into_reader() to avoid ureq's 10 MiB into_string cap
-        let mut body = String::new();
-        response
-            .into_reader()
-            .read_to_string(&mut body)
-            .map_err(|e| LoadError::Body(format!("read body: {e}")))?;
-
-        let value = crate::mcp_wire::decode_body(&ctype, &body)
-            .map_err(|e| LoadError::Protocol(e.to_string()))?;
-
-        if let Some(err) = value.get("error") {
-            return Err(LoadError::Protocol(format!("JSON-RPC error: {err}")));
-        }
-        Ok((assigned, value))
-    }
-
-    /// POST `payload` on the established session. Thin wrapper over
-    /// [`Self::post_raw`] for every call after the handshake.
-    fn post(&self, payload: &Value) -> Result<Value, LoadError> {
-        self.post_raw(payload, Some(&self.session_id))
-            .map(|(_, value)| value)
-    }
-
-    fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, LoadError> {
-        let resp = self
-            .post(&json!({
-                "jsonrpc": "2.0",
-                "id": self.next_id(),
-                "method": "tools/call",
-                "params": {"name": name, "arguments": arguments},
-            }))
-            .map_err(|e| match e {
-                LoadError::Protocol(m) => {
-                    LoadError::Protocol(format!("{name}: {m}"))
-                }
-                other => other,
-            })?;
-        let result = resp.get("result").cloned().unwrap_or(Value::Null);
-        decode_tool_result(&result)
-            .map_err(|e| match e {
-                LoadError::Protocol(m) => LoadError::Protocol(format!("{name}: {m}")),
-                other => other,
-            })
+    fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, McpError> {
+        let result = self.session.call_tool(name, arguments)?;
+        decode_tool_result(&result).map_err(|e| e.in_tool(name))
     }
 
     /// Client-side counterpart of the MCP `tools/list` method: the names of
@@ -1339,14 +1126,15 @@ impl JcodemunchClient {
     /// `tests/jcodemunch_session_live.rs` asserts against a real serve.
     ///
     /// A missing or non-array `result.tools`, or an entry with no `name`, is
-    /// a [`LoadError::Protocol`] — never an empty or silently shortened
+    /// a [`McpError::Protocol`] — never an empty or silently shortened
     /// list. An absent tool list is a protocol violation, not a server with
     /// no tools, and reporting it as `Ok(vec![])` would recreate exactly the
     /// PASS-shaped nothing this client's session handling exists to prevent.
     ///
-    /// Goes through [`Self::post`], so it carries the stored server-assigned
-    /// session id and reuses the SSE-vs-JSON routing unchanged (a live serve
-    /// answers `tools/list` as `text/event-stream`). It deliberately does
+    /// Goes through [`McpHttpSession::request`], so it carries the stored
+    /// server-assigned session id and reuses the SSE-vs-JSON routing
+    /// unchanged (a live serve answers `tools/list` as `text/event-stream`).
+    /// It deliberately does
     /// NOT route through [`decode_tool_result`], which decodes a
     /// `tools/call` result's MUNCH-vs-JSON content and does not apply to a
     /// `tools/list` envelope.
@@ -1359,24 +1147,19 @@ impl JcodemunchClient {
     /// without the surface leaking into the released API.
     #[cfg(any(test, feature = "test-support"))]
     // G-allow: test-facing pub fn, compiled out of production builds by the `test-support` gate above (sole external caller: tests/jcodemunch_session_live.rs, a separate crate; pub(crate) would break it). The observable signal for PRD boundary scenario B1 — that a live serve advertises the tools the detectors call. The marker stays because scripts/audit-orphan-producers.sh masks only a literal `#[cfg(test)]`, not this gate.
-    pub fn list_tools(&self) -> Result<Vec<String>, LoadError> {
-        let resp = self.post(&json!({
-            "jsonrpc": "2.0",
-            "id": self.next_id(),
-            "method": "tools/list",
-            "params": {},
-        }))?;
+    pub fn list_tools(&self) -> Result<Vec<String>, McpError> {
+        let resp = self.session.request("tools/list", json!({}))?;
         let tools = resp
             .get("result")
             .and_then(|r| r.get("tools"))
             .ok_or_else(|| {
-                LoadError::Protocol(format!(
+                McpError::Protocol(format!(
                     "tools/list: response carried no `result.tools`; got {resp}"
                 ))
             })?
             .as_array()
             .ok_or_else(|| {
-                LoadError::Protocol(format!(
+                McpError::Protocol(format!(
                     "tools/list: `result.tools` is not an array; got {resp}"
                 ))
             })?;
@@ -1387,7 +1170,7 @@ impl JcodemunchClient {
                     .and_then(|n| n.as_str())
                     .map(str::to_string)
                     .ok_or_else(|| {
-                        LoadError::Protocol(format!(
+                        McpError::Protocol(format!(
                             "tools/list: tool entry has no string `name`; got {tool}"
                         ))
                     })
@@ -1421,7 +1204,7 @@ impl RealJCodemunchOps {
         url: impl Into<String>,
         repo: impl Into<String>,
         project_root: impl Into<PathBuf>,
-    ) -> Result<Self, LoadError> {
+    ) -> Result<Self, McpError> {
         let client = JcodemunchClient::new(url)?;
         Ok(Self {
             client,
@@ -1687,7 +1470,7 @@ mod tests {
             "x=1 __stypes= __tables=r:__rows__\n",
         );
         match munch_decode(munch) {
-            Err(LoadError::Protocol(msg)) => {
+            Err(McpError::Protocol(msg)) => {
                 assert!(
                     msg.contains("colon-segments"),
                     "error should mention colon-segments: {msg}"
@@ -1733,7 +1516,7 @@ mod tests {
             "content": [{"type": "text", "text": "#MUNCH/1 tool=t enc=gen1\n\nbad line with no __tables\ndata,row\n"}]
         });
         match decode_tool_result(&result) {
-            Err(LoadError::Protocol(_)) => {} // expected
+            Err(McpError::Protocol(_)) => {} // expected
             Ok(_) => panic!("expected Protocol error for garbage MUNCH, got Ok"),
             Err(other) => panic!("expected Protocol error, got {other}"),
         }
@@ -2605,7 +2388,7 @@ mod tests {
             "t,one,two\n", // only 2 fields, expected 3
         );
         match munch_decode(munch) {
-            Err(LoadError::Protocol(msg)) => {
+            Err(McpError::Protocol(msg)) => {
                 assert!(
                     msg.contains("row has") && msg.contains("fields"),
                     "error should mention field count: {msg}"
@@ -3281,7 +3064,8 @@ mod tests {
     mod session_contract {
         use super::*;
 
-        use std::io::{self, BufRead, BufReader, Write};
+        use crate::mcp_session::PROTOCOL_VERSION;
+        use std::io::{self, BufRead, BufReader, Read, Write};
         use std::net::{SocketAddr, TcpListener, TcpStream};
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, Mutex};
@@ -3871,7 +3655,7 @@ mod tests {
         /// In MCP streamable-HTTP the session is assigned by the server on
         /// `initialize`. A client-minted id makes a real jcodemunch serve
         /// answer `404 Invalid or expired session ID`, which `post` maps to
-        /// `LoadError::Status` and `reify-audit` fail-softs into a no-op —
+        /// `McpError::Status` and `reify-audit` fail-softs into a no-op —
         /// silently, which is how the seam stayed dead for ten weeks.
         #[test]
         fn initialize_carries_no_client_minted_session_header() {
@@ -3947,7 +3731,7 @@ mod tests {
             let stub = RecordingStub::start_with(InitializeReply::NoSessionHeader);
 
             match JcodemunchClient::new(stub.url()) {
-                Err(LoadError::Protocol(_)) => {} // expected
+                Err(McpError::Protocol(_)) => {} // expected
                 Ok(_) => panic!(
                     "expected Protocol error when the initialize response \
                      carries no Mcp-Session-Id header, got Ok — a client with \
@@ -3968,7 +3752,7 @@ mod tests {
             let stub = RecordingStub::start_with(InitializeReply::AcceptedEmpty);
 
             match JcodemunchClient::new(stub.url()) {
-                Err(LoadError::Protocol(_)) => {} // expected
+                Err(McpError::Protocol(_)) => {} // expected
                 Ok(_) => panic!(
                     "expected Protocol error when initialize is answered 202 \
                      with no Mcp-Session-Id header, got Ok",
@@ -4013,7 +3797,7 @@ mod tests {
         }
 
         /// Every malformed `tools/list` shape must surface as
-        /// `LoadError::Protocol`.
+        /// `McpError::Protocol`.
         ///
         /// Never `Ok`: a silently empty or silently shortened tool list is
         /// exactly the PASS-shaped nothing this client's session handling
@@ -4026,7 +3810,7 @@ mod tests {
             let client = JcodemunchClient::new(stub.url()).expect("handshake");
 
             match client.list_tools() {
-                Err(LoadError::Protocol(_)) => {} // expected
+                Err(McpError::Protocol(_)) => {} // expected
                 Ok(tools) => panic!(
                     "expected a Protocol error for {what}; got Ok({tools:?}) — a \
                      malformed tool list must never be reported as a (possibly \

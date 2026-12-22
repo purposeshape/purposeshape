@@ -9,9 +9,14 @@
 //! a function no round calls, still counts. Reads are the reader's to find,
 //! when the walk asks for one, so a read in an untaken arm fails nothing
 //! (rule A). A constructor call and a call of a function written in source
-//! are built (#10651), and so is a member read on a structure value,
-//! whatever its receiver and wherever it is written: the walk reads a field
-//! the value carries and opens the value for any other member (#10652).
+//! are built (#10651), save a compute call: a call of a function with an
+//! optimized target is refused naming its target
+//! ([`Unbuilt::ComputeCall`]) wherever the census finds it, since evaluated
+//! it would answer the function's body in place of its compute target, a
+//! placeholder for the FEA targets. A member read on a structure value is
+//! built too, whatever its receiver and wherever it is written: the walk
+//! reads a field the value carries and opens the value for any other member
+//! (#10652).
 //! Inside a function body every state test is refused,
 //! `determined` included: no determinacy map is there, and `determined`
 //! would answer undefined rather than refuse. Outside one, `determined` is
@@ -68,26 +73,32 @@ fn forms(
     });
     let tree = std::iter::once((tree, false));
     tree.chain(bodies.map(|body| (body, true)))
-        .find_map(|(node, in_function)| visit(node, in_function, references).break_value())
+        .find_map(|(node, in_function)| {
+            visit(node, in_function, references, functions).break_value()
+        })
 }
 
 fn visit(
     node: &CompiledExpr,
     in_function: bool,
     references: &ReferenceTable,
+    functions: &[CompiledFunction],
 ) -> ControlFlow<Unbuilt> {
-    if let Some(unbuilt) = unbuilt_form(node, in_function, references) {
+    if let Some(unbuilt) = unbuilt_form(node, in_function, references, functions) {
         return ControlFlow::Break(unbuilt);
     }
-    node.try_for_each_child(&mut |child| visit(child, in_function, references))
+    node.try_for_each_child(&mut |child| visit(child, in_function, references, functions))
 }
 
 /// A read is the reader's to answer, whatever its type: a read of a
-/// geometry member no kind supplies is blocked (scenario G1).
+/// geometry member no kind supplies is blocked (scenario G1). A call of a
+/// function written in source is resolved as the evaluator resolves it;
+/// one that resolves to no function is the reader's to answer.
 fn unbuilt_form(
     node: &CompiledExpr,
     in_function: bool,
     references: &ReferenceTable,
+    functions: &[CompiledFunction],
 ) -> Option<Unbuilt> {
     let read = matches!(node.kind, CompiledExprKind::ValueRef(_));
     if !read
@@ -120,9 +131,14 @@ fn unbuilt_form(
         CompiledExprKind::ValueRef(id) if id.entity == FIELD_ENTITY_PREFIX => {
             Some(Unbuilt::FieldRead)
         }
+        CompiledExprKind::UserFunctionCall {
+            function_name,
+            args,
+        } => reify_expr::find_matching_compiled_function(functions, function_name, args)
+            .and_then(|function| function.optimized_target.clone())
+            .map(|target| Unbuilt::ComputeCall { target }),
         CompiledExprKind::Literal(_)
         | CompiledExprKind::StructureInstanceCtor { .. }
-        | CompiledExprKind::UserFunctionCall { .. }
         | CompiledExprKind::ValueRef(_)
         | CompiledExprKind::BinOp { .. }
         | CompiledExprKind::UnOp { .. }
@@ -160,6 +176,8 @@ pub(super) fn names_a_member_of_an_instance(reference: &Reference) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use reify_ir::CompiledExprKind;
+
     use super::census;
     use crate::failure::Unbuilt;
     use crate::test_support::{compiled, compiled_with_imports, in_entry, member_of, member_unit};
@@ -333,5 +351,92 @@ mod tests {
             Some(Unbuilt::IndistinguishableFunctions)
         );
         assert_eq!(census(member_unit(&definitions, "A", "one")), None);
+    }
+
+    /// A function with an optimized target, `doubled` of one argument, and
+    /// an overload of it with none: a call of the first is a compute call,
+    /// directly, through a reached function's body, or in an arm no round
+    /// takes.
+    const COMPUTE: &str = "@optimized(\"test::doubled\")\n\
+                           fn doubled(x : Length) -> Length { x * 2 }\n\
+                           fn doubled(x : Length, k : Real) -> Length { x * k }\n\
+                           fn via(x : Length) -> Length { doubled(x) }\n\
+                           structure def C { param t : Length = 1mm  \
+                           let direct = doubled(t)  \
+                           let through = via(t)  \
+                           let untaken = if t > 1m then doubled(t) else t  \
+                           let other = doubled(t, 2.0) }\n";
+
+    #[test]
+    fn a_compute_call_is_not_built_naming_its_target() {
+        let definitions = compiled(COMPUTE);
+        for member in ["direct", "through", "untaken"] {
+            assert_eq!(
+                census(member_unit(&definitions, "C", member)),
+                Some(Unbuilt::ComputeCall {
+                    target: "test::doubled".to_string()
+                }),
+                "`{member}`"
+            );
+        }
+    }
+
+    /// The census refuses the function the evaluator's lookup resolves the
+    /// call to, not every function of its name.
+    #[test]
+    fn a_call_of_an_overload_with_no_optimized_target_is_built() {
+        let definitions = compiled(COMPUTE);
+        assert_eq!(census(member_unit(&definitions, "C", "other")), None);
+    }
+
+    /// A call naming a function with an optimized target that resolves to
+    /// none of its overloads, relying on a parameter default of `undef`
+    /// whose filled-in literal the compile types `Error`, is the reader's to
+    /// answer (`NoMatchingOverload`): the census refuses no call by name.
+    #[test]
+    fn a_call_resolving_to_no_overload_of_a_compute_function_is_the_reader_s() {
+        let definitions = compiled(
+            "@optimized(\"test::padded\")\n\
+             fn padded(x : Length = undef) -> Length { x * 2 }\n\
+             structure def P { let p = padded() }\n",
+        );
+        let unit = member_unit(&definitions, "P", "p");
+        assert!(
+            unit.functions
+                .iter()
+                .any(|function| function.optimized_target.as_deref() == Some("test::padded")),
+            "the unit reaches `padded`, with its optimized target"
+        );
+        match &unit.tree.kind {
+            CompiledExprKind::UserFunctionCall {
+                function_name,
+                args,
+            } => assert!(
+                reify_expr::find_matching_compiled_function(&unit.functions, function_name, args)
+                    .is_none(),
+                "the call resolves to no overload"
+            ),
+            other => panic!("`p` is a call of `padded`, not {other:?}"),
+        }
+        assert_eq!(census(unit), None);
+    }
+
+    /// Scenario F1's call of a stdlib compute function.
+    #[test]
+    fn a_stdlib_compute_call_names_its_target() {
+        let definitions = compiled(
+            "import std.materials.fea\n\
+             import std.si_units\n\
+             import std.solver.elastic\n\
+             structure def Cantilever { param length : Length = 1000mm  \
+             let result = solve_elastic_static(Steel_AISI_1045(), 1000mm, 100mm, 100mm, \
+             [], [], ElasticOptions()) }\n",
+        );
+        assert_eq!(
+            census(member_unit(&definitions, "Cantilever", "result")),
+            Some(Unbuilt::ComputeCall {
+                target: "solver::elastic_static".to_string()
+            })
+        );
     }
 }

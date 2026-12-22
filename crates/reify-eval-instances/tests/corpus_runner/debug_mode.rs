@@ -9,7 +9,7 @@ use reify_eval_instances::{CoreReport, Host, HostAnswer, MemberKinds, Settings};
 
 use crate::corpus_tree::{EntryId, Problem};
 use crate::scenario_builders::{compiled, in_entry, path};
-use crate::solving::{load, solving_host_and_kinds};
+use crate::solving::{host_and_kinds, load};
 
 /// One problem per report of the core, each naming `entry`, the path and
 /// what the core found.
@@ -52,10 +52,12 @@ fn report_text(report: &CoreReport) -> String {
 const SOURCE: &str = "structure def A { param t : Length = 1mm  let u = t * 2 }\n";
 
 /// Each way the runner builds a core, by what builds it: every corpus
-/// flow's, and every scenario test's.
+/// flow's and every solve scenario's, on the solve crate's kinds
+/// (`solving::solve_host`, which `host_and_kinds` builds on and is the one
+/// solve host of the runner), and every other scenario test's.
 fn runners_hosts() -> [(&'static str, (Host, MemberKinds)); 2] {
     [
-        ("solving_host_and_kinds", solving_host_and_kinds()),
+        ("solving::host_and_kinds", host_and_kinds()),
         ("Host::debugging", (Host::debugging(), MemberKinds::built())),
     ]
 }

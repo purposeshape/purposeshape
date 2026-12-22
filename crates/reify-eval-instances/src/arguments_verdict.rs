@@ -19,9 +19,13 @@
 //! undetermined, of the guard's class, read at the guard (D10(a) and D13
 //! item 3 together; neither names that case alone).
 //!
-//! An argument naming a parameter the table does not declare, which the
-//! second output accepts and no ruling covers, is counted as a read of
-//! nothing there, undefined of class other; that is no rule.
+//! An argument that names no parameter of the instance's definition (a name
+//! the table does not declare, or a member that is no `param`, an instance
+//! among them) is the second output's compile error
+//! `SubArgumentNamesNoParameter` (PRD 5.7), so it reaches this verdict only
+//! in a program carrying that error. There an undeclared name is counted as
+//! a read of nothing, undefined of class other, and an argument to an
+//! instance answers the failure the first paragraph names.
 
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
 use reify_ir::Value;
@@ -33,6 +37,7 @@ use crate::failure::{InstanceFailure, Unbuilt};
 use crate::guards::{self, GuardReading};
 use crate::kind_ids;
 use crate::step_map;
+use crate::subject_bindings::SubjectNames;
 use crate::verdict::{Verdict, VerdictState};
 
 pub(crate) struct ArgumentsVerdictKind;
@@ -156,6 +161,7 @@ impl Judged {
             return Verdict {
                 state: VerdictState::Violated,
                 about: self.absent,
+                subjects: SubjectNames::default(),
             };
         }
         let state = match Undefined::read(self.undetermined) {
@@ -165,6 +171,7 @@ impl Judged {
         Verdict {
             state,
             about: cells,
+            subjects: SubjectNames::default(),
         }
     }
 }

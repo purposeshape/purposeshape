@@ -19,7 +19,7 @@
 mod strict_routing;
 
 use reify_core::Severity;
-use reify_test_support::{compile_source_with_stdlib, make_engine_with_mock_kernel};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, make_engine_with_mock_kernel};
 
 /// Absolute path to the committed example under the workspace `examples/` dir.
 fn example_src() -> std::path::PathBuf {
@@ -32,7 +32,7 @@ fn example_src() -> std::path::PathBuf {
 fn compiled_example() -> reify_compiler::CompiledModule {
     let source = std::fs::read_to_string(example_src())
         .expect("examples/affine_tapered_spacer.ri must exist (created in step-2)");
-    compile_source_with_stdlib(&source)
+    bootstrap_compile_source_with_stdlib(&source)
 }
 
 // ── Engine builder helpers (copied from sub_placement_assembly_gate.rs) ───────

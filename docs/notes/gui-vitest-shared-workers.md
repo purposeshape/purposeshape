@@ -78,6 +78,42 @@ previous jsdom's values over the new environment.
 - **Write module-registry `vi` calls in the test file itself.** That is what
   routes the file to `fresh-modules`. A helper module that calls `vi.mock` is
   invisible to the classifier.
+- **Import the module under test statically at top level, never with
+  `await import()` in a test body**; vitest hoists `vi.mock` above it. An
+  in-body import charges the cold worker→host fetch, queued behind every other
+  worker's collection under load, to the first test's `testTimeout`
+  (`gui/vitest.config.ts`); on a timeout the body resumes after cleanup and
+  renders into the next test's DOM
+  (task 12228). Import in a body only after `vi.doMock` / `vi.resetModules`,
+  and use those only when a test must not inherit the subject's module-level
+  state: with `vi.resetModules` in `beforeEach`, every test pays the fetch. A
+  subject whose state lives in the objects it returns needs neither
+  (`feaDiagnosticOverlay.overlay.test.ts`, task 12234). To reproduce, merge
+  `vitest.config.ts` with a scratch `enforce: 'pre'` plugin whose `transform`
+  awaits a timer longer than `testTimeout` for the subject.
+- **Never resolve a test from inside a Solid root's async callback**, as in
+  `await new Promise((done) => createRoot(async (dispose) => { …expect…; done(); }))`.
+  `createRoot` does not await its callback, so a failing `expect` there is an
+  unhandled rejection, `done()` is never reached, and vitest reports a
+  `testTimeout` timeout instead of the assertion, which the flake ledger cannot
+  tell from a host-load flake (task 12561). Either `await createRoot(async
+  (dispose) => { … })`, or mount the subject in a synchronous `createRoot` that
+  registers `onTestFinished(dispose)` and returns its handles, then await and
+  assert in the test body (`mountActivation` in
+  `useDefPreviewActivation.test.ts`).
+- **Keep host IO out of test bodies.** Read on-disk fixtures, such as
+  `gui/src-tauri` sources via `gui/src/__tests__/tauriSource.ts`, at
+  collection (module scope or a `describe` body), never in a test or hook
+  body; the offline lane runs gui vitest at
+  idle IO class (`ionice -c3`), where a synchronous read in a body can outlast
+  `testTimeout`. Likewise stub a jsdom not-implemented API the subject probes
+  (`vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)`,
+  jsdom's own return value) rather than letting jsdom report it: the first
+  report formats a source-mapped stack, which reads each frame's source file
+  synchronously inside the test (task 12234). To reproduce, add a scratch
+  `setupFiles` entry that wraps `fs.readFileSync` for one path with an
+  `Atomics.wait` longer than `testTimeout`, then calls
+  `syncBuiltinESMExports()` so named ESM imports see the wrapper.
 - **In `shared-modules`, do not rely on fresh module-level state.** A module
   imported by an earlier file in the same worker is already evaluated.
 - **Remove globals you set yourself** (`window.foo = …`, `globalThis.bar = …`)

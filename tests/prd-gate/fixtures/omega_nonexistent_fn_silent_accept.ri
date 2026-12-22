@@ -1,0 +1,14 @@
+module omega_nonexistent_fn_silent_accept
+
+// Fixture (γ decompose-phase premise, omega-fallback-deletion PRE-state):
+// `line` is a genuinely nonexistent function name (no compiler-registered
+// builtin — no arm in crates/reify-compiler/src/geometry_curve.rs, no
+// stdlib def). Today a call to it with >=1 arg compiles with ZERO
+// diagnostics — `reify check` exits 0, no unresolved-function diagnostic
+// (the omega fallback silently accepts it). This fixture pins that hole;
+// when omega-fallback deletion lands, this probe flips to rejection and
+// the corpus row must be updated.
+
+structure def OmegaFallbackSilentAccept {
+    let l = line(point3(0mm, 0mm, 0mm), point3(10mm, 0mm, 0mm))
+}

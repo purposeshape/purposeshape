@@ -27,14 +27,14 @@
 //! uncoerced dimensioned-vs-Real comparison yields in `eval_cmp` if it ever
 //! reaches eval.
 //!
-//! NOTE on the harness: `check_source_with_stdlib` asserts a clean compile
+//! NOTE on the harness: `bootstrap_check_source_with_stdlib` asserts a clean compile
 //! before evaluating, so these tests presuppose the compile pins above; they do
 //! not stand in for them.
 //!
 //! Mechanism digest: `docs/notes/dimensioned-zero-coercion.md`.
 
 use reify_ir::Satisfaction;
-use reify_test_support::check_source_with_stdlib;
+use reify_test_support::bootstrap_check_source_with_stdlib;
 
 /// Assert `result` holds exactly `expected` constraint results and every one is
 /// `Satisfied`, with a readable failure.
@@ -74,7 +74,7 @@ fn assert_all_satisfied(result: &reify_eval::CheckResult, expected: usize, what:
 /// the coerced constraint genuinely EVALUATES to `Satisfied` at runtime.
 #[test]
 fn trait_body_member_access_gt_bare_zero_satisfied() {
-    let result = check_source_with_stdlib(
+    let result = bootstrap_check_source_with_stdlib(
         r#"
 trait HasBody {
     param material : Material
@@ -97,7 +97,7 @@ structure Widget : HasBody {
 /// plain `0.0` Real literal (not `0`), matching the stdlib site's `0.0V/m`.
 #[test]
 fn trait_body_inherited_param_gt_bare_zero_satisfied() {
-    let result = check_source_with_stdlib(
+    let result = bootstrap_check_source_with_stdlib(
         r#"
 trait Charged {
     param dielectric_strength : DielectricStrength
@@ -127,7 +127,7 @@ structure Insulator : NonDegenerate {
 /// produced `Undef`, would be caught here.
 #[test]
 fn trait_body_member_access_gt_bare_zero_violated_when_zero() {
-    let result = check_source_with_stdlib(
+    let result = bootstrap_check_source_with_stdlib(
         r#"
 trait HasBody {
     param material : Material

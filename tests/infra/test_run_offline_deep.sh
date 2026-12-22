@@ -287,7 +287,11 @@ assert "fake verify.sh: wrapper outcome line reports the exact exit code ($FAKE_
 # nothing here, but it would misdescribe the contract being protected.
 #
 # The confirm state is pointed at a scratch dir so the invocation resolves a
-# vacuous (absent) manifest and returns immediately, running no tests.
+# vacuous (absent) manifest and returns immediately, running no tests. With
+# nothing recorded and no detect record beside it, the confirm refuses with
+# one `verify.sh: ERROR` line and exit 64 (task 12226); the gui record and
+# event stream, the detect record and the outcome record are scratch paths
+# too, so the call neither reads nor writes the lane's own target/.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Test 6: --confirm-failed suppresses the wrapper outcome line (merged-stream contract) ---"
@@ -301,6 +305,10 @@ REIFY_VERIFY_CONFIRM_SIDECAR_DEBUG="$_t6_scratch/absent-debug.json" \
 REIFY_VERIFY_CONFIRM_SIDECAR_RELEASE="$_t6_scratch/absent-release.json" \
 REIFY_VERIFY_CONFIRM_JUNIT="$_t6_scratch/absent-junit.xml" \
 REIFY_VERIFY_CONFIRM_LOG="$_t6_scratch/confirm.log" \
+REIFY_VERIFY_CONFIRM_RECORD_GUI="$_t6_scratch/absent-gui.json" \
+REIFY_VERIFY_CONFIRM_EVENTS_GUI="$_t6_scratch/absent-gui-events.jsonl" \
+REIFY_VERIFY_CONFIRM_DETECT_RECORD="$_t6_scratch/absent-detect.json" \
+REIFY_VERIFY_CONFIRM_OUTCOME="$_t6_scratch/confirm-outcome.json" \
     timeout 300 bash "$RUN_OFFLINE_DEEP" --test-threads=1 --confirm-failed >"$_t6_merged" 2>&1 || T6_RC=$?
 T6_MERGED="$(cat "$_t6_merged")"
 rm -f "$_t6_merged"
@@ -310,12 +318,12 @@ assert "--confirm-failed: the MERGED capture carries NO '$OUTCOME_TOKEN' outcome
     bash -c '! printf "%s\n" "$1" | grep -qiF -- "$2"' \
     _ "$T6_MERGED" "$OUTCOME_TOKEN"
 
-assert "--confirm-failed: on a vacuous (nothing recorded) run the MERGED capture is empty — the wire encoding of 'no confirmed failures'" \
-    bash -c '[ -z "$(printf "%s" "$1" | tr -d "[:space:]")" ]' \
+assert "--confirm-failed: on a vacuous (nothing recorded, no detect record) run the MERGED capture is exactly one 'verify.sh: ERROR' line — the refusal, never the empty 'no confirmed failures'" \
+    bash -c '[ "$(printf "%s\n" "$1" | grep -c .)" -eq 1 ] && printf "%s\n" "$1" | grep -qE "^verify\.sh: ERROR\b"' \
     _ "$T6_MERGED"
 
-assert "--confirm-failed: the wrapper still propagates verify.sh's exit code (0 on the vacuous path)" \
-    test "$T6_RC" -eq 0
+assert "--confirm-failed: the wrapper still propagates verify.sh's exit code (64, the refusal, on the vacuous path)" \
+    test "$T6_RC" -eq 64
 
 # The suppression must be scoped to the flag, not a blanket removal: Tests 3-5
 # above already pin the outcome line on the normal, --print-plan and

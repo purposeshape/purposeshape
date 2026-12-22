@@ -9,7 +9,7 @@
 //! project_regression_c88ca9635.md).
 
 use reify_core::*;
-use reify_test_support::{compile_first_template, compile_source};
+use reify_test_support::{bootstrap_compile_first_template, bootstrap_compile_source};
 
 // ── step-1 ────────────────────────────────────────────────────────────────────
 
@@ -32,7 +32,7 @@ structure def S : A {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -87,7 +87,7 @@ structure def S : A + B {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -134,7 +134,7 @@ structure def S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -178,7 +178,7 @@ structure def S : A {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -221,7 +221,7 @@ structure def S : A {
 }
 "#;
 
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -267,7 +267,7 @@ structure def Outer {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics

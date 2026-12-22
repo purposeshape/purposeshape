@@ -1341,6 +1341,37 @@ The **standing** half survives unchanged and governs every future lane: any furt
 of §8.1 must arrive with the same shape of evidence — a fresh live-corpus enumeration, a
 hand-inspected FP count, and a dated row here, including a row when the answer is no.
 
+### Addendum 2026-12-17 (task #9145): δ-A evidence rehomed from the detector source
+
+These measurements were recorded in `crates/reify-audit/src/ptodo.rs` doc comments until
+S23 ζ₁ moved them here; the code keeps only the contracts and points at this block. All
+are as measured under #6087 (2026-08-07); the line numbers are that day's and are not
+maintained.
+
+- **`allow_dead_code_rationale` is same-line only.** A rationale on the PRECEDING line was
+  measured as a population of **2 sites**, `crates/reify-stdlib/src/loads.rs:71` and
+  `crates/reify-stdlib/src/supports.rs:76`, and **both are `///` doc comments** describing
+  the item, the class the `///`/`//!` guard already excludes on the same-line form. The
+  plain-`//` preceding-line form had **zero** occurrences. A lookback would buy no signal
+  while widening the anchor to doc-comment prose. Revisit only if that count moves.
+- **The classes behind `has_deferral_prose`'s three guards.** Every false-positive line
+  cited a task already `done`, so each would have been a High `orphaned` finding.
+  - Guard 1 (case-sensitive, lowercase-only) killed six of the seven originally-pinned
+    sites: prose naming the `Pending` freshness variant at
+    `crates/reify-eval/src/cache.rs:977`, `:1055`, `:1418`, `:3917`, `:4156` and
+    `crates/reify-eval/src/engine_demand.rs:110`.
+  - Guard 2 (`"`/backtick delimiter) killed the seventh, `gui/src-tauri/src/types.rs:1010`
+    (`/// "pending"` …), which is lowercase and survives guard 1.
+  - Guard 3 (identifier context) is the identifier class of Row 2 class (a):
+    `mark_pending_with_cause` and `mark_pruned_pending` at
+    `crates/reify-eval/src/cache.rs:968` and `:3651`.
+- **Why arm (5) keeps a malformed-cite branch.** Three of δ-A's live findings at adoption
+  (Row 1's "3 legacy-cited") were `// production wiring deferred to task 4050 (…)` at
+  `crates/reify-eval/src/engine_build.rs:2199`, `:2278` and `:2292`, the legacy
+  `task NNNN` form. #6934 later deleted those three attributes, the wiring having landed,
+  so the shape has no live instance; the branch stays because §8.3 defines the trigger
+  lane-independently.
+
 ## 17. Amendment 2026-08-12 (task #5654): inverse lane distinguishes renamed from deleted
 
 **DECISION: the ζ inverse lane reports a renamed-not-deleted `metadata.files` citation as

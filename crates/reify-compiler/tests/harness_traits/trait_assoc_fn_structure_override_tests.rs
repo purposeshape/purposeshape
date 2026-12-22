@@ -13,7 +13,7 @@
 //! No new compiler or parser production code is needed — this test file only
 //! confirms that the previously-dead path is now reachable.
 //!
-//! Uses `reify_test_support::{compile_source, errors_only}` and the
+//! Uses `reify_test_support::{bootstrap_compile_source, errors_only}` and the
 //! `template.assoc_fns` inspection pattern from
 //! `trait_assoc_fn_overload_tests.rs`.
 //!
@@ -21,7 +21,7 @@
 //! test fast and the signature-exact for the sig-lock (§5.4/§8.8).
 
 use reify_core::DiagnosticCode;
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::{bootstrap_compile_source, errors_only};
 
 // ── Override-beats-default resolution ────────────────────────────────────────
 
@@ -52,7 +52,7 @@ structure def Tube : T {
 
 structure def Pin : T {}
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // (a) Conformance must be clean — no TraitFnSignatureMismatch and no
     //     TraitFnNotSatisfied errors.
@@ -136,7 +136,7 @@ structure def Mismatch : T {
     fn f(self) -> Real { 1.0 }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // (a) Must emit at least one TraitFnSignatureMismatch diagnostic.
     let mismatch_diags: Vec<_> = module

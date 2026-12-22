@@ -5,11 +5,11 @@
 //! `DiagnosticCode::MechanismNonDrivingJoint` naming the offending type, and
 //! accepts `bind(prismatic(...), v)` without that diagnostic.
 //!
-//! ## Why `compile_source_with_stdlib`
+//! ## Why `bootstrap_compile_source_with_stdlib`
 //!
 //! `bind`, `couple`, `prismatic`, and `fixed` are eval-builtins whose
 //! `FunctionCall` IR nodes only appear when the stdlib prelude is active.
-//! Using `compile_source_with_stdlib` provides the full kinematic stdlib
+//! Using `bootstrap_compile_source_with_stdlib` provides the full kinematic stdlib
 //! (trait Joint / DrivingJoint, structure defs for Coupling / Prismatic /
 //! Fixed, etc.) so `check_mechanism_joint_bound` can look up trait_bounds
 //! in the template_registry.
@@ -29,7 +29,7 @@
 //! is generalised to `dim` (arg0) and `sweep@arity4` (arg1).
 
 use reify_core::DiagnosticCode;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 // ── bind path ────────────────────────────────────────────────────────────────
 
@@ -40,7 +40,7 @@ use reify_test_support::compile_source_with_stdlib;
 /// RED until step-6: no compile check exists yet.
 #[test]
 fn bind_couple_emits_mechanism_nondriving_joint_naming_coupling() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
 structure def Test {
     let b = bind(couple(prismatic(dir(1, 0, 0)), -1.0), 5mm)
@@ -74,7 +74,7 @@ structure def Test {
 /// RED until step-6.
 #[test]
 fn bind_fixed_emits_mechanism_nondriving_joint_naming_fixed() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
 structure def Test {
     let b = bind(fixed(), 5mm)
@@ -111,7 +111,7 @@ structure def Test {
 /// doesn't over-fire).
 #[test]
 fn bind_prismatic_emits_no_mechanism_nondriving_joint() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
 structure def Test {
     let b = bind(prismatic(dir(1, 0, 0)), 5mm)
@@ -141,7 +141,7 @@ structure def Test {
 /// handles `bind`; `dim` is not yet in the builtin table.
 #[test]
 fn dim_couple_emits_mechanism_nondriving_joint_naming_coupling() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
 structure def Test {
     let d = dim(couple(prismatic(dir(1, 0, 0)), -1.0), 0mm..1m, 11)
@@ -176,7 +176,7 @@ structure def Test {
 /// step-8 doesn't over-fire.
 #[test]
 fn dim_prismatic_emits_no_mechanism_nondriving_joint() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
 structure def Test {
     let d = dim(prismatic(dir(1, 0, 0)), 0mm..1m, 11)
@@ -207,7 +207,7 @@ structure def Test {
 /// handles `bind`; arity-4 `sweep` is not yet in the builtin table.
 #[test]
 fn sweep_arity4_couple_emits_mechanism_nondriving_joint_naming_coupling() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
 structure def Test {
     let s = sweep(mechanism(), couple(prismatic(dir(1, 0, 0)), -1.0), 0mm..1m, 11)
@@ -242,7 +242,7 @@ structure def Test {
 /// Trivially passes until step-8; kept to confirm step-8 doesn't over-fire.
 #[test]
 fn sweep_arity4_prismatic_emits_no_mechanism_nondriving_joint() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
 structure def Test {
     let s = sweep(mechanism(), prismatic(dir(1, 0, 0)), 0mm..1m, 11)
@@ -271,7 +271,7 @@ structure def Test {
 /// arity-4 guard and does not mis-check geometry sweeps.
 #[test]
 fn sweep_geometry_arity2_untouched_no_mechanism_nondriving_joint() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
 structure def Test {
     let s = sweep(cylinder(5mm, 10mm), line_segment(0mm, 0mm, 0mm, 0mm, 0mm, 10mm))
@@ -308,7 +308,7 @@ structure def Test {
 /// a Coupling, typed `Applied "Coupling"` → "Coupling" → MechanismNonDrivingJoint.
 #[test]
 fn bind_gear_emits_mechanism_nondriving_joint_naming_coupling() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
 structure def Test {
     let b = bind(gear(revolute(dir(0, 0, 1)), 10, 20), 5mm)
@@ -340,7 +340,7 @@ structure def Test {
 /// MechanismNonDrivingJoint.
 #[test]
 fn bind_screw_emits_mechanism_nondriving_joint_naming_coupling() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
 structure def Test {
     let b = bind(screw(prismatic(dir(1, 0, 0)), 1mm), 5mm)
@@ -372,7 +372,7 @@ structure def Test {
 /// MechanismNonDrivingJoint.
 #[test]
 fn bind_rack_and_pinion_emits_mechanism_nondriving_joint_naming_coupling() {
-    let module = compile_source_with_stdlib(
+    let module = bootstrap_compile_source_with_stdlib(
         r#"
 structure def Test {
     let b = bind(rack_and_pinion(prismatic(dir(1, 0, 0)), 5mm), 10mm)

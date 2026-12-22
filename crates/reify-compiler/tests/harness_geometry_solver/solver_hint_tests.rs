@@ -10,22 +10,22 @@
 //! `solver_hint_on_let_compiles`, `solver_hint_in_guarded_block_compiles`,
 //! `solver_hint_multiple_on_same_param`) intentionally reference real `std.stock`
 //! names (`standard_bolt_lengths`, `standard_sheet_thicknesses`) and compile via
-//! `compile_source_with_stdlib`.  This coupling is deliberate — the PRD acceptance
-//! criteria cite these names explicitly, and `compile_source_with_stdlib` is the
+//! `bootstrap_compile_source_with_stdlib`.  This coupling is deliberate — the PRD acceptance
+//! criteria cite these names explicitly, and `bootstrap_compile_source_with_stdlib` is the
 //! realistic production code path.  Pure extraction-only coverage (independent of
 //! stdlib contents) is provided by the `validate_collections_*` unit tests in
 //! `crates/reify-compiler/src/annotations.rs`.  If the `std.stock` names are ever
 //! renamed, update these five tests to match.
 
 use reify_core::ModulePath;
-use reify_test_support::{compile_source, compile_source_with_stdlib, errors_only, warnings_only};
+use reify_test_support::{bootstrap_compile_source, bootstrap_compile_source_with_stdlib, errors_only, warnings_only};
 
 // ── Step 7: @solver_hint("discrete_set", ...) on param compiles ─────────────
 
 #[test]
 fn solver_hint_discrete_set_compiles() {
     let source = r#"structure S { @solver_hint("discrete_set", standard_bolt_lengths) param length : Length = auto }"#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -57,7 +57,7 @@ fn solver_hint_discrete_set_compiles() {
 #[test]
 fn solver_hint_prefer_stock_compiles() {
     let source = r#"structure S { @solver_hint("prefer_stock", standard_sheet_thicknesses) param width : Length = auto }"#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -87,7 +87,7 @@ fn solver_hint_prefer_stock_compiles() {
 #[test]
 fn solver_hint_on_let_compiles() {
     let source = r#"structure S { @solver_hint("discrete_set", standard_bolt_lengths) let t : Length = 5mm }"#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -121,7 +121,7 @@ fn solver_hint_on_let_compiles() {
 fn solver_hint_invalid_kind_warns() {
     let source =
         r#"structure S { @solver_hint("invalid_kind", collection) param length : Length = auto }"#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -151,7 +151,7 @@ fn solver_hint_invalid_kind_warns() {
 #[test]
 fn solver_hint_missing_collection_warns() {
     let source = r#"structure S { @solver_hint("discrete_set") param length : Length = auto }"#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -181,7 +181,7 @@ fn solver_hint_missing_collection_warns() {
 #[test]
 fn solver_hint_zero_args_warns() {
     let source = r#"structure S { @solver_hint param x : Real = auto }"#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -217,7 +217,7 @@ fn solver_hint_in_guarded_block_compiles() {
             param width : Length = auto
         }
     }"#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -258,7 +258,7 @@ fn solver_hint_multiple_on_same_param() {
         @solver_hint("prefer_stock", standard_sheet_thicknesses)
         param length : Length = auto
     }"#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -300,7 +300,7 @@ fn solver_hint_preferred_strategy_accepts_any_ident() {
         let source = format!(
             r#"structure S {{ @solver_hint("preferred_strategy", {ident}) param length : Length = auto }}"#
         );
-        let module = compile_source(&source);
+        let module = bootstrap_compile_source(&source);
         assert!(
             errors_only(&module).is_empty(),
             "{ident}: expected no errors, got: {:?}",
@@ -336,7 +336,7 @@ fn solver_hint_preferred_strategy_accepts_any_ident() {
 fn solver_hint_invalid_kind_message_lists_preferred_strategy() {
     let source =
         r#"structure S { @solver_hint("invalid_kind", collection) param length : Length = auto }"#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",

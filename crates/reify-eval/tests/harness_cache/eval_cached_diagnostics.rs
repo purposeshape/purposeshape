@@ -215,7 +215,9 @@ fn eval_cached_emits_solver_infeasible_diagnostic() {
 /// Fails today because eval_cached never invokes the solver.
 #[test]
 fn eval_cached_emits_solver_no_progress_warning() {
-    let solver = MockConstraintSolver::new_no_progress("iteration limit reached");
+    let solver = MockConstraintSolver::new_no_progress(reify_ir::NoProgressReason::ExecutorError(
+        "iteration limit reached".into(),
+    ));
 
     let template = TopologyTemplateBuilder::new("S")
         .auto_param("S", "x", Type::length())
@@ -819,7 +821,9 @@ fn eval_cached_repeat_call_re_emits_solver_infeasible_diagnostic() {
 /// solver is silently skipped — the NoProgress warning is dropped.
 #[test]
 fn eval_cached_repeat_call_re_emits_solver_no_progress_warning() {
-    let solver = MockConstraintSolver::new_no_progress("iteration limit reached");
+    let solver = MockConstraintSolver::new_no_progress(reify_ir::NoProgressReason::ExecutorError(
+        "iteration limit reached".into(),
+    ));
 
     let template = TopologyTemplateBuilder::new("S")
         .auto_param("S", "x", Type::length())
@@ -1346,8 +1350,12 @@ fn eval_and_eval_cached_emit_byte_identical_circular_let_diagnostic() {
 /// was constructed with — there is no format string to keep in sync.
 #[test]
 fn eval_and_eval_cached_emit_byte_identical_solver_no_progress_warning() {
-    let solver_a = MockConstraintSolver::new_no_progress("iteration limit reached");
-    let solver_b = MockConstraintSolver::new_no_progress("iteration limit reached");
+    let solver_a = MockConstraintSolver::new_no_progress(
+        reify_ir::NoProgressReason::ExecutorError("iteration limit reached".into()),
+    );
+    let solver_b = MockConstraintSolver::new_no_progress(
+        reify_ir::NoProgressReason::ExecutorError("iteration limit reached".into()),
+    );
 
     let template = TopologyTemplateBuilder::new("S")
         .auto_param("S", "x", Type::length())
@@ -1399,7 +1407,7 @@ structure def DuplicateSolid {
     let m2 = body(m1, "a", j_b)
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(DUPLICATE_SOLID_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(DUPLICATE_SOLID_SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval_cached(&compiled, VersionId(1));
 

@@ -116,8 +116,9 @@ struct FfiSweepOpHistoryRecords;
 struct FfiLoftOpHistoryRecords;
 /// Element types of the op-history structs' record vectors; defined by the cxx
 /// bridge (ffi.rs). A `std::vector` member of an incomplete type is legal C++17,
-/// and the only TUs that instantiate those structs' special members
-/// (occt_wrapper.cpp and the generated ffi.rs.cc) see the definitions first.
+/// and the only TUs that instantiate those structs' special members (the
+/// wrapper units, whose first include, occt_wrapper_internal.h, opens with
+/// ffi.rs.h, and the generated ffi.rs.cc) see the definitions first.
 struct FfiHistoryRecord;
 struct FfiDeletedRecord;
 struct TopologyCacheBuildCounts;
@@ -245,28 +246,7 @@ uint64_t parallel_bop_build_count();
 /// 1-solid COMPOUND wrappers are Solid; throws on a null shape.
 FfiShapeKind body_shape_kind(const OcctShape& shape);
 
-// --- Boolean operations ---
-
-/// Fuse / cut / intersect two shapes.
-///
-/// The stored result is NORMALIZED, not the raw `BRepAlgoAPI_*::Shape()`:
-/// BRepAlgoAPI always wraps its answer in a bare `TopoDS_COMPOUND`, which fails
-/// the SOLID|COMPSOLID|SHELL guard in `is_watertight`/`is_closed` and defeats
-/// `BRepExtrema_DistShapeShape`'s inner-solution test in
-/// `query_distance`/`min_clearance`. All three ops route through the shared
-/// `normalize_boolean_result` (occt_wrapper.cpp), which tightens the wrapper to
-/// the topology-preserving type the result actually is — one solid → bare
-/// SOLID, several → COMPSOLID, none → the compound untouched (task 7054).
-/// Callers must therefore classify the stored repr from the real shape (see
-/// `body_shape_kind`) rather than assuming Solid.
-std::unique_ptr<OcctShape> boolean_fuse(const OcctShape& left, const OcctShape& right,
-    const BooleanProgressPort& port);
-std::unique_ptr<OcctShape> boolean_cut(const OcctShape& left, const OcctShape& right,
-    const BooleanProgressPort& port);
-std::unique_ptr<OcctShape> boolean_common(const OcctShape& left, const OcctShape& right,
-    const BooleanProgressPort& port);
-
-// --- BRepAlgoAPI_* history (v0.2 persistent-naming-v2, task 2590) ---
+// --- BRepAlgoAPI_* booleans with history (v0.2 persistent-naming-v2, task 2590) ---
 
 /// Records the per-parent face/edge correspondence emitted by a single
 /// `BRepAlgoAPI_*` boolean: an `FfiHistoryRecord` `{parent_index,
@@ -319,6 +299,17 @@ struct BooleanOpHistory {
 /// because the parent has no result analogue. Empty result-side lookups
 /// (a child shape that BRepAlgoAPI reports but that doesn't appear in
 /// the result `face_map`/`edge_map`) are silently skipped.
+///
+/// The result shape is NORMALIZED, not the raw `BRepAlgoAPI_*::Shape()`:
+/// BRepAlgoAPI always wraps its answer in a bare `TopoDS_COMPOUND`, which fails
+/// the SOLID|COMPSOLID|SHELL guard in `is_watertight`/`is_closed` and defeats
+/// `BRepExtrema_DistShapeShape`'s inner-solution test in
+/// `query_distance`/`min_clearance`. All three booleans route through the
+/// shared `normalize_boolean_result` (boolean_ops.cpp), which tightens the
+/// wrapper to the topology-preserving type the result actually is — one solid
+/// → bare SOLID, several → COMPSOLID, none → the compound untouched (task
+/// 7054). Callers must therefore classify the stored repr from the real shape
+/// (see `body_shape_kind`) rather than assuming Solid.
 std::unique_ptr<BooleanOpHistory> boolean_fuse_with_history(const OcctShape& left, const OcctShape& right,
     const BooleanProgressPort& port);
 
@@ -476,9 +467,9 @@ std::unique_ptr<SweepOpHistory> make_prism_with_history(
 /// drop. Debug builds additionally assert the post-dedup records are strictly
 /// increasing in `parent_subshape_index`.
 ///
-/// Honors the same Shell→Solid + `BRepLib::OrientClosedSolid`
-/// post-processing as `make_revolve` (the result shape may be a Solid
-/// constructed from the algorithm's Shell output).
+/// Applies Shell→Solid + `BRepLib::OrientClosedSolid` post-processing (the
+/// result shape may be a Solid constructed from the algorithm's Shell
+/// output).
 ///
 /// Profile sub-shapes are walked in canonical TopExp order (1-based,
 /// deduplicated by `IsSame`); per-record indices are 0-based at the
@@ -578,8 +569,7 @@ struct LoftOpHistory {
 /// `is_solid=true` produces a closed solid (caps populated from
 /// `FirstShape()` / `LastShape()`); `is_solid=false` produces an open
 /// shell with empty cap-index lists. `is_ruled` is hard-coded to
-/// `Standard_False` to match the `loft_profiles` non-history variant
-/// (smooth interpolation between sections).
+/// `Standard_False` (smooth interpolation between sections).
 ///
 /// `parent_index` in every `face_generated` record is the section index
 /// (0..N-1 across N profiles); `parent_subshape_index` is the per-section
@@ -621,7 +611,8 @@ RevolveSynthesisPostSortResult revolve_synthesis_post_sort_for_test(
 
 /// Forward declaration of the cxx-generated Transform3Props POD struct.
 /// Full definition is generated by cxx into `ffi.rs.h` which is included
-/// first by `ffi.rs.cc` and by `occt_wrapper.cpp`. The forward declaration
+/// first by `ffi.rs.cc` and by `occt_wrapper_internal.h`, every wrapper unit's
+/// first include. The forward declaration
 /// here lets the function signatures below compile independently of include
 /// ordering in other translation units that include only this header.
 struct Transform3Props;
@@ -836,6 +827,25 @@ std::unique_ptr<OcctShape> thicken_shape(const OcctShape& shape, double offset);
 
 std::unique_ptr<OcctShape> zone_slab_shape(const OcctShape& face, double width);
 
+/// Offset a planar face by distinct `above`/`below` setbacks along its normal
+/// and cap into an asymmetric slab solid (the asymmetric generalisation of
+/// `zone_slab_shape`'s centered ±width/2 slab).
+///
+/// Algorithm: translate the face by `-below` along its outward normal (the
+/// orientation-aware normal `query_face_normal` reports), then extrude by
+/// `(above + below)` via `BRepPrimAPI_MakePrism`. The bare face is prismed, so
+/// a one-face Shell or Compound still yields one Solid. The result is a right
+/// prism: bbox spans exactly `[-below, +above]` along the outward normal
+/// and volume = face_area·(above+below) (GProp-analytic), mirroring
+/// `zone_slab_shape`'s planar-exactness guarantee. Both `above` and `below`
+/// must be finite and positive.
+///
+/// Precondition: `face` is exactly one face, and that face is planar (a
+/// geometrically planar B-spline or offset surface counts). Anything else
+/// throws (surfaced as `Err`) naming the face count or the surface kind,
+/// since the prism is the two-sided offset of a planar face only.
+std::unique_ptr<OcctShape> make_thicken_asymmetric(const OcctShape& face, double above, double below);
+
 std::unique_ptr<OcctShape> shell_shape(const OcctShape& shape, double thickness,
     const rust::Vec<uint32_t>& face_indices);
 
@@ -930,7 +940,7 @@ std::unique_ptr<OcctShape> make_helix_wire(
 /// Create a polyline wire from N >= 2 points (flat coords array of 3*N doubles).
 /// Produces N-1 line edges connecting consecutive points.  Stable kernel FFI
 /// primitive: backing wire for planned polygon faces, multi-segment sweep/pipe
-/// paths (make_pipe, make_pipe_shell), and BRepAdaptor_CompCurve composite testing.
+/// paths (make_pipe_with_history, make_pipe_shell), and BRepAdaptor_CompCurve composite testing.
 std::unique_ptr<OcctShape> make_polyline_wire(
     rust::Slice<const double> coords, size_t n_points);
 
@@ -958,13 +968,7 @@ std::unique_ptr<OcctShape> make_nurbs_surface(
     rust::Slice<const double> v_knots,
     int u_degree, int v_degree);
 
-/// Loft through N wire profiles (N >= 2) to create a solid.
-std::unique_ptr<OcctShape> loft_profiles(const OcctShapeVec& profiles);
-
 // --- Sweep ---
-
-/// Sweep a profile along a wire path (BRepOffsetAPI_MakePipe).
-std::unique_ptr<OcctShape> make_pipe(const OcctShape& profile, const OcctShape& spine);
 
 /// Sweep a profile along a spine path, with an auxiliary guide wire
 /// constraining orientation (BRepOffsetAPI_MakePipeShell + SetMode).
@@ -1002,11 +1006,7 @@ std::unique_ptr<OcctShape> make_pipe_shell(const OcctShape& profile,
 std::unique_ptr<OcctShape> loft_guided_profiles(const OcctShapeVec& profiles,
                                                 const OcctShapeVec& guides);
 
-// --- Sweep / Extrude / Revolve ---
-
-/// Extrude a profile shape by a direction vector (dx, dy, dz).
-/// The direction vector must have non-zero magnitude.
-std::unique_ptr<OcctShape> make_prism(const OcctShape& profile, double dx, double dy, double dz);
+// --- Infinite extrude ---
 
 /// Extrude a profile shape to (semi-)infinity along a direction axis (dx, dy, dz).
 /// The axis must have non-zero, finite magnitude and is normalised internally to gp_Dir.
@@ -1014,13 +1014,6 @@ std::unique_ptr<OcctShape> make_prism(const OcctShape& profile, double dx, doubl
 /// If `both` is true, the result is a bi-infinite prism extending in both ±axis directions.
 std::unique_ptr<OcctShape> make_prism_infinite(const OcctShape& profile,
     double dx, double dy, double dz, bool both);
-
-/// Revolve a profile shape around an axis by angle_rad radians.
-/// Axis defined by origin point (ox,oy,oz) and direction (ax,ay,az).
-std::unique_ptr<OcctShape> make_revolve(const OcctShape& profile,
-    double ox, double oy, double oz,
-    double ax, double ay, double az,
-    double angle_rad);
 
 /// Create a rectangular face (planar) centered at (cx, cy, cz) with
 /// given width (X direction) and height (Y direction) in the XY plane.

@@ -13,7 +13,7 @@ use reify_compiler::CompiledModule;
 use reify_core::{DimensionVector, ValueCellId};
 use reify_eval::EvalResult;
 use reify_ir::Value;
-use reify_test_support::{collect_errors, make_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{collect_errors, bootstrap_make_engine, bootstrap_parse_and_compile_with_stdlib};
 
 fn file_path() -> std::path::PathBuf {
     reify_test_support::examples_corpus::examples_dir().join("unit_expressions.ri")
@@ -32,14 +32,14 @@ fn file_source() -> &'static str {
 
 /// Parse and compile (with stdlib) the example file, caching the result.
 ///
-/// `parse_and_compile_with_stdlib` panics with "compile errors: …" if there are
+/// `bootstrap_parse_and_compile_with_stdlib` panics with "compile errors: …" if there are
 /// any error-severity diagnostics, so the compile-gate is enforced by this
 /// shared initialiser — no additional zero-errors test is needed at the compile
 /// phase.  The eval-phase gate (`unit_expressions_evaluates_with_zero_errors`)
 /// asserts separately that no *evaluation* errors arise.
 fn compiled() -> &'static CompiledModule {
     static C: OnceLock<CompiledModule> = OnceLock::new();
-    C.get_or_init(|| parse_and_compile_with_stdlib(file_source()))
+    C.get_or_init(|| bootstrap_parse_and_compile_with_stdlib(file_source()))
 }
 
 /// Evaluate the example file with the default engine, caching the result.
@@ -49,7 +49,7 @@ fn compiled() -> &'static CompiledModule {
 fn eval_result() -> &'static EvalResult {
     static E: OnceLock<EvalResult> = OnceLock::new();
     E.get_or_init(|| {
-        let mut engine = make_engine();
+        let mut engine = bootstrap_make_engine();
         engine.eval(compiled())
     })
 }
@@ -100,7 +100,7 @@ fn assert_scalar(member: &str, expected_si: f64, expected_dim: DimensionVector) 
 /// Assert that eval-phase produces zero error-severity diagnostics.
 ///
 /// Note: compile-phase errors are already caught by `compiled()` (which calls
-/// `parse_and_compile_with_stdlib` and panics on errors), so a separate
+/// `bootstrap_parse_and_compile_with_stdlib` and panics on errors), so a separate
 /// compile-phase test would be dead.  This test guards the eval phase only.
 #[test]
 fn unit_expressions_evaluates_with_zero_errors() {
@@ -126,14 +126,14 @@ fn gravity_resolves_to_acceleration_si_value() {
     assert_scalar("gravity", 9.81, DimensionVector::ACCELERATION);
 }
 
-/// `torque = 5kN*m` → si_value ≈ 5000.0, dim ENERGY (kg·m²·s⁻²)
+/// `torque = 5kN*m/rad` → si_value ≈ 5000.0, dim TORQUE (kg·m²·s⁻²·rad⁻¹)
 ///
-/// 5 kN·m = 5 × 1000 N·m = 5000 kg·m²·s⁻².  Dimensionally identical to ENERGY
-/// in SI; the `Energy` type annotation is used because `Torque` is not a named
-/// alias in `NAMED_DIMENSIONS` (see design decision in plan.json).
+/// 5 kN·m/rad = 5 × 1000 N·m/rad = 5000 kg·m²·s⁻²·rad⁻¹; `rad`'s SI factor is
+/// exactly 1. Written `5kN*m` alone, with no angle divisor, it would be an
+/// Energy.
 #[test]
-fn torque_resolves_to_energy_dimension_si_value() {
-    assert_scalar("torque", 5000.0, DimensionVector::ENERGY);
+fn torque_resolves_to_torque_dimension_si_value() {
+    assert_scalar("torque", 5000.0, DimensionVector::TORQUE);
 }
 
 /// `area = 25mm^2` → si_value ≈ 2.5e-5, dim AREA (m²)

@@ -15,6 +15,10 @@
 /// therefore carry an explicit, justified allowlist for names in those two
 /// families; when the re-export lands, move those entries here and delete the
 /// allowlist rather than growing it.
+///
+/// `DATUM_CONSTRUCTOR_NAMES` (`dir`, `plane_xy`, `axis_z`, …) went that way:
+/// lib.rs re-exports it from `builtin_families`, so it is listed below and the
+/// callers' `dir` allowlist entries were deleted (task 5790).
 pub(crate) const CALLABLE_NAME_REGISTRIES: &[(&str, &[&str])] = &[
     (
         "GEOMETRY_FUNCTION_NAMES",
@@ -33,6 +37,10 @@ pub(crate) const CALLABLE_NAME_REGISTRIES: &[(&str, &[&str])] = &[
         reify_compiler::GEOMETRY_TOPOLOGY_SELECTOR_NAMES,
     ),
     ("GEOMETRY_QUERY_NAMES", reify_compiler::GEOMETRY_QUERY_NAMES),
+    (
+        "DATUM_CONSTRUCTOR_NAMES",
+        reify_compiler::DATUM_CONSTRUCTOR_NAMES,
+    ),
 ];
 
 /// The [`CALLABLE_NAME_REGISTRIES`] family `name` belongs to, or `None`.

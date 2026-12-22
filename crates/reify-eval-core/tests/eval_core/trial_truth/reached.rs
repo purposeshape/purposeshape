@@ -14,7 +14,9 @@ use std::fmt;
 use reify_eval_core::{Failure, StepKey};
 
 use crate::probe::{Log, Saw, Sight};
-use crate::sequences::dependence::{Trace, declaration_depended};
+use crate::sequences::dependence::{
+    Trace, declaration_depended, declared_beside_a_read_that_depended,
+};
 use crate::sequences::design::{ModelPath, ToyKind};
 use crate::sequences::expected::{Expect, Out};
 use crate::sequences::reference::Trial;
@@ -68,6 +70,10 @@ pub enum Count {
     /// A read of a child a call's run declared under the trial after the
     /// run first depended on what the trial supposed.
     ChildDeclaredAfterItsRunDepended,
+    /// A read of a child a call's run declared under the trial in the same
+    /// request as a read whose answer depended on the trial, the child's
+    /// declaration not having depended.
+    ChildDeclaredInTheRequestOfAReadThatDepended,
     /// A read that depended on the trial and read a passed binding through
     /// a declarer whose declaration did not depend: an argument on trial.
     ArgumentOnTrialThroughADeclarerThatDidNot,
@@ -109,6 +115,12 @@ pub enum Count {
     Decided,
     DecidedNotAtTheFirst,
     DecidedNotAtTheLast,
+    /// A solve decided on a candidate one of whose parts leaves its
+    /// unknown absent.
+    DecidedOnAnAbsentPart,
+    /// A solve decided on a candidate one of whose parts leaves its
+    /// unknown unassigned.
+    DecidedOnAnUnassignedPart,
     NoCandidateHolds,
     /// A candidate up to the decision rejected, on its edited snapshot,
     /// by a deciding constraint that is not the first of its list.
@@ -131,7 +143,7 @@ pub enum Count {
 }
 
 impl Count {
-    pub const EVERY: [Count; 50] = [
+    pub const EVERY: [Count; 53] = [
         Count::Cases,
         Count::Trials,
         Count::ReadsJudged,
@@ -154,6 +166,7 @@ impl Count {
         Count::GuardOpenedByTheTrial,
         Count::ChildDeclaredBeforeItsRunDepended,
         Count::ChildDeclaredAfterItsRunDepended,
+        Count::ChildDeclaredInTheRequestOfAReadThatDepended,
         Count::ArgumentOnTrialThroughADeclarerThatDidNot,
         Count::ThroughADeclarerThatDepended,
         Count::FirstReadThroughAViewNamingAPassedBinding,
@@ -169,6 +182,8 @@ impl Count {
         Count::Decided,
         Count::DecidedNotAtTheFirst,
         Count::DecidedNotAtTheLast,
+        Count::DecidedOnAnAbsentPart,
+        Count::DecidedOnAnUnassignedPart,
         Count::NoCandidateHolds,
         Count::RejectedNotByTheFirstDeciding,
         Count::K6NotJudged,
@@ -212,6 +227,9 @@ impl Count {
                 "children declared before their run depended"
             }
             Count::ChildDeclaredAfterItsRunDepended => "children declared after their run depended",
+            Count::ChildDeclaredInTheRequestOfAReadThatDepended => {
+                "children declared in the request of a read that depended"
+            }
             Count::ArgumentOnTrialThroughADeclarerThatDidNot => {
                 "arguments on trial, through a declarer that did not depend"
             }
@@ -243,6 +261,12 @@ impl Count {
             Count::Decided => "solves decided",
             Count::DecidedNotAtTheFirst => "decided at a candidate not the first",
             Count::DecidedNotAtTheLast => "decided at a candidate not the last",
+            Count::DecidedOnAnAbsentPart => {
+                "solves decided on a candidate leaving an unknown absent"
+            }
+            Count::DecidedOnAnUnassignedPart => {
+                "solves decided on a candidate leaving an unknown unassigned"
+            }
             Count::NoCandidateHolds => "solves where no candidate holds",
             Count::RejectedNotByTheFirstDeciding => {
                 "candidates rejected by a deciding constraint not the first"
@@ -303,6 +327,16 @@ impl Reached {
         self.add(Count::DecidedNotAtTheFirst, u64::from(not_first));
         let not_last = decided.is_some_and(|at| at + 1 < candidates);
         self.add(Count::DecidedNotAtTheLast, u64::from(not_last));
+        let parts: &[toy::Part] = match decision {
+            Decision::At { parts, .. } => parts,
+            Decision::NoCandidateHolds => &[],
+        };
+        let leaves = |part: toy::Part| u64::from(parts.contains(&part));
+        self.add(Count::DecidedOnAnAbsentPart, leaves(toy::Part::Absent));
+        self.add(
+            Count::DecidedOnAnUnassignedPart,
+            leaves(toy::Part::Unassigned),
+        );
         self.add(
             Count::RejectedNotByTheFirstDeciding,
             judged.rejected_not_by_the_first,
@@ -338,6 +372,12 @@ impl Reached {
     fn trial(&mut self, truth: &Truth, at: usize, trial: &Trial, row: &[Saw]) {
         self.add(Count::Trials, 1);
         self.add(Count::ReadsJudged, row.len() as u64);
+        let supposes = |outcome: &Expect| u64::from(trial.supposing().any(|(_, at)| at == outcome));
+        self.add(Count::TrialsSupposingAbsent, supposes(&Expect::Absent));
+        self.add(
+            Count::TrialsSupposingAFailure,
+            supposes(&Expect::Failure(toy::unassigned())),
+        );
         match &truth.edited[at] {
             Some(edited) => {
                 let compared = edited.compared.len() as u64;
@@ -437,6 +477,9 @@ impl Reached {
             };
             self.add(count, 1);
         }
+        if shown.child_declared_in_the_request_of_a_read_that_depended(place) {
+            self.add(Count::ChildDeclaredInTheRequestOfAReadThatDepended, 1);
+        }
         if let Some(declarer_depended) = shown.through_a_declarer_that_depended(place) {
             let count = match declarer_depended {
                 true => Count::ThroughADeclarerThatDepended,
@@ -522,6 +565,14 @@ impl Shown<'_> {
         }
         let seeds = self.trial.own_seeds();
         Some(declaration_depended(trace, self.own, &seeds, place))
+    }
+
+    /// Whether `place` is a child a call's run declared under the trial, the
+    /// run having depended on the trial and the child's declaration not,
+    /// in the same request as a read whose answer depended on the trial.
+    fn child_declared_in_the_request_of_a_read_that_depended(&self, place: &ModelPath) -> bool {
+        self.child_declared_after_its_run_depended(place) == Some(false)
+            && declared_beside_a_read_that_depended(self.trial.reference(), self.own, place)
     }
 
     /// Where `place` depended on the trial and read a passed binding
