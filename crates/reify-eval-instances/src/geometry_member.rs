@@ -20,9 +20,11 @@
 //! `/tolerance` ([`declarations::mesh_child`]), which the member itself
 //! never reads, so it is not keyed by it.
 //!
-//! A member its writer gives a shape, of a sub written with `at`, holds
-//! that shape re-expressed in the sub's frame, read after the unit's value
-//! ([`handed_down`]); its kernel children are declared from that.
+//! A member its writer gives a geometry value (a shape, or a list, set,
+//! keyed value or option of shapes), of a sub written with `at`, holds that
+//! value with every shape re-expressed in the sub's frame, read after the
+//! unit's value ([`handed_down`]); its kernel children are declared from
+//! that.
 
 use reify_eval_core::{Cx, Declaration, Hash128, Kind, KindId, Produced, Ref, Step};
 use reify_ir::{GeometryDescription, Value};

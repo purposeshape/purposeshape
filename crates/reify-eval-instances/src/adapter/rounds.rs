@@ -50,14 +50,16 @@
 //! site numbers ends the rounds unsupplied, naming it
 //! (`Unbuilt::UnnumberedCall`), before it is asked.
 //!
-//! A geometry read through a sub is placed ([`crate::placed_read`]): its
-//! need asks, after every reference's read, the placement of each sub on
-//! its way, and the read is the member's description placed by each
-//! placement there is. A placement that reads nothing there (a sub with no
-//! `at`) leaves it as it is; an undefined one makes the read undefined of
-//! its class, the placement recorded among the undefined reads; a failed
-//! one blocks the unit there, unless a reference's read failed first; a
-//! selector read through a placed sub ends the rounds unsupplied
+//! A read typed geometry through a sub (a shape, a selector, or a list,
+//! set, keyed value or option of them) is placed ([`crate::placed_read`]):
+//! its need asks, after every reference's read, the placement of each sub
+//! on its way, and the read is the member's value with every shape it
+//! holds placed by each placement there is. A placement that reads nothing
+//! there (a sub with no `at`) leaves it as it is; an undefined one makes
+//! the read undefined of its class, the placement recorded among the
+//! undefined reads; a failed one blocks the unit there, unless a
+//! reference's read failed first; a value a placement refuses, one holding
+//! a selector or a value that is no shape, ends the rounds unsupplied
 //! (`Unbuilt::SelectorOrGeometry`). Each placement read is a ref the unit
 //! read.
 //!
@@ -498,7 +500,7 @@ impl Rounds<'_> {
     /// Takes the placed read `reference`, whose member read the defined
     /// `member`: placed by each placement there is; undefined of the class
     /// of the outermost undefined one; none where one failed, which has
-    /// ended the rounds; unsupplied where a selector is placed.
+    /// ended the rounds; unsupplied where a placement refuses it.
     fn take_placed(&mut self, reference: ValueCellId, member: &Value) {
         let mut placements = Vec::new();
         for at in &self.placed[&reference] {
@@ -513,17 +515,13 @@ impl Rounds<'_> {
                 None => return,
             }
         }
-        let a_selector =
-            matches!(member, Value::Geometry(description) if description.selector_kind().is_some());
-        if a_selector && placements.iter().any(Option::is_some) {
-            self.ended
-                .get_or_insert(Next::Unsupplied(InstanceFailure::NotBuilt(
-                    Unbuilt::SelectorOrGeometry,
-                )));
-            return;
+        match composed(member, &placements) {
+            Ok(value) => self.take(reference, value, None),
+            Err(unbuilt) => {
+                self.ended
+                    .get_or_insert(Next::Unsupplied(InstanceFailure::NotBuilt(unbuilt)));
+            }
         }
-        let value = composed(member, &placements);
-        self.take(reference, value, None);
     }
 }
 

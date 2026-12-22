@@ -7,24 +7,27 @@
 //! passed its sub's name where the sub is written with `at` and given a
 //! shape ([`crate::declarations::PLACED_SUB`]). After the unit's value, its body
 //! reads that sub's placement cell in the writer, `/at[name]` below
-//! `writer`, and the shape description it evaluated becomes the placed node
-//! of it under the placement's inverse
-//! ([`reify_expr::transform_inverse::inverse_transform`]). A sub with no
+//! `writer`, and every shape description the value it evaluated holds
+//! becomes the placed node of it under the placement's inverse
+//! ([`reify_expr::transform_inverse::inverse_transform`]), by
+//! [`crate::placing`]. A sub with no
 //! `at` binds no name, and a placement that reads nothing there leaves the
 //! description as it is. An undefined placement, an `at auto` whose
 //! unknown is undefined, makes the member undefined of its class, and a
 //! failed one blocks it there. Under a braces guard, only the argument is
 //! re-expressed, where the guard holds; the member's own default is in the
-//! sub's own frame. A value that is no shape description is never placed;
-//! a selector handed down to a placed sub is not built
-//! (`Unbuilt::SelectorOrGeometry`), as a selector read through one is
-//! ([`crate::placed_read`]). A made or an opened instance's argument binds
-//! no name, so it is the argument as given.
+//! sub's own frame. A geometry value handed down to a placed sub (a shape,
+//! a selector, or a list, set, keyed value or option of them) is placed
+//! throughout or refused: one holding a selector or a value that is no
+//! shape is not built (`Unbuilt::SelectorOrGeometry`), as it is read
+//! through one ([`crate::placed_read`]); `undef` is never placed. A made or
+//! an opened instance's argument binds no name, so it is the argument as
+//! given.
 
 use reify_core::PathName;
 use reify_eval_core::{Cx, KindId, Outcome, Produced, Ref};
 use reify_expr::transform_inverse::inverse_transform;
-use reify_ir::{GeometryDescription, Value};
+use reify_ir::Value;
 
 use crate::cause::{Class, Undefined};
 use crate::cell_result::CellResult;
@@ -32,17 +35,18 @@ use crate::core_seam::{self, Answered};
 use crate::declarations::{ARGUMENT_GUARD, INSTANCE, PLACED_SUB, WRITER};
 use crate::failure::{InstanceFailure, Unbuilt};
 use crate::guards::{self, GuardReading};
+use crate::placing;
 use crate::step_map;
 
 /// `produced`, what a geometry member's body of the kind `kind` answered,
-/// re-expressed where it is a shape handed down to a placed sub, as this
-/// module says.
+/// re-expressed where it is a geometry value handed down to a placed sub,
+/// as this module says.
 pub(crate) async fn re_expressed(
     cx: &Cx,
     kind: KindId,
     produced: Produced<CellResult>,
 ) -> Produced<CellResult> {
-    let Some(description) = handed_shape(&produced) else {
+    let Some(handed) = handed_value(&produced) else {
         return produced;
     };
     let sub = match core_seam::optional::<PathName, _>(cx, &Ref::binding(PLACED_SUB)).await {
@@ -68,19 +72,13 @@ pub(crate) async fn re_expressed(
         .pop()
         .expect("one read gives one answer");
     match read {
-        Answered::Value(placement, _) => {
-            if description.selector_kind().is_some() {
-                return core_seam::failed(
-                    kind,
-                    &InstanceFailure::NotBuilt(Unbuilt::SelectorOrGeometry),
-                );
-            }
-            let placed = in_the_sub_s_frame(&placement, description);
-            core_seam::changed(produced, |result| CellResult {
-                value: Value::Geometry(placed),
+        Answered::Value(placement, _) => match in_the_sub_s_frame(&placement, &handed) {
+            Ok(placed) => core_seam::changed(produced, |result| CellResult {
+                value: placed,
                 ..result
-            })
-        }
+            }),
+            Err(unbuilt) => core_seam::failed(kind, &InstanceFailure::NotBuilt(unbuilt)),
+        },
         Answered::Absent => produced,
         Answered::Undefined(why) => undefined(why.class()),
         Answered::PresenceUndetermined(class) => undefined(class),
@@ -89,17 +87,15 @@ pub(crate) async fn re_expressed(
     }
 }
 
-/// The description `produced` holds as its value, where it holds one.
-fn handed_shape(produced: &Produced<CellResult>) -> Option<GeometryDescription> {
+/// The value `produced` holds, where it holds one other than `undef`, so
+/// an undefined member reads no placement.
+fn handed_value(produced: &Produced<CellResult>) -> Option<Value> {
     let (Produced::Deterministic(Outcome::Value(result))
     | Produced::NotDeterministic(Outcome::Value(result))) = produced
     else {
         return None;
     };
-    match &result.value {
-        Value::Geometry(description) => Some(description.clone()),
-        _ => None,
-    }
+    (!result.value.is_undef()).then(|| result.value.clone())
 }
 
 /// Whether the member evaluated the argument its writer gave it: always,
@@ -116,19 +112,18 @@ async fn argument_taken(cx: &Cx) -> Result<bool, Produced<CellResult>> {
     ))
 }
 
-/// `description`, a shape handed down to a sub placed at `placement`,
-/// expressed in the sub's frame: the placed node of it under the
-/// placement's inverse.
+/// `value`, a geometry value handed down to a sub placed at `placement`,
+/// expressed in the sub's frame: every shape it holds placed under the
+/// placement's inverse, or refused where it holds what is no shape.
 ///
 /// # Panics
 ///
 /// If `placement` is no rigid transform, which a sub's placement cell
 /// answers, as [`crate::placed_read::composed`] relies on too.
-fn in_the_sub_s_frame(placement: &Value, description: GeometryDescription) -> GeometryDescription {
+fn in_the_sub_s_frame(placement: &Value, value: &Value) -> Result<Value, Unbuilt> {
     let inverse = inverse_transform(placement)
         .unwrap_or_else(|| panic!("a sub's placement is a rigid transform: {placement}"));
-    GeometryDescription::placed(inverse, description)
-        .unwrap_or_else(|refused| panic!("a transform places a shape: {refused}"))
+    placing::placed(&inverse, value)
 }
 
 #[cfg(test)]

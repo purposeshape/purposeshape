@@ -5,7 +5,9 @@
 //!
 //! Which reads are placed is found from the unit's tree, before any round:
 //! a reference read by a `CrossSubGeometryRef`, or by a `ValueRef` typed
-//! `Geometry`, as a value, whose steps pass through a sub, a member's step
+//! geometry (`reify_eval_source::is_geometry_type`: a shape, a selector, or
+//! a list, set, keyed value or option of them), as a value, whose steps
+//! pass through a sub, a member's step
 //! followed by a member's or a braces step, before any open or as-value
 //! step. Each such read asks, beside its member, the placement cell of
 //! every sub on its way, `<holder>/at[name]` below the reference's own
@@ -15,19 +17,22 @@
 //! for a sub written with `at` (`crate::at_cells`), so one written with
 //! none reads absent and leaves the description as it is.
 //!
-//! The description read is placed by each placement there is, the
-//! outermost sub's outermost, with no normalisation ([`composed`]). The
-//! rounds give an undefined placement's read the placement's class, block
-//! on a failed one, and refuse a selector read through a placed sub, which
-//! only leaf θ (#12302) routes.
+//! The value read is placed by each placement there is, the outermost
+//! sub's outermost, with no normalisation ([`composed`]), every shape it
+//! holds placed by [`crate::placing`], which refuses a selector, which only
+//! leaf θ (#12302) routes, and any value that is no shape. The rounds give
+//! an undefined placement's read the placement's class, block on a failed
+//! one, and end unsupplied on a refusal.
 
 use std::collections::HashMap;
 
-use reify_core::{PathStep, Type, ValueCellId};
+use reify_core::{PathStep, ValueCellId};
 use reify_eval_core::Ref;
-use reify_eval_source::{Reference, ReferenceRead, ReferenceRoot, Unit};
-use reify_ir::{CompiledExprKind, GeometryDescription, Value};
+use reify_eval_source::{Reference, ReferenceRead, ReferenceRoot, Unit, is_geometry_type};
+use reify_ir::{CompiledExprKind, Value};
 
+use crate::failure::Unbuilt;
+use crate::placing;
 use crate::step_map;
 
 /// The core ref path steps reach from a reference's root's binding: the
@@ -42,7 +47,7 @@ pub(crate) fn placements(unit: &Unit, walked: Walked) -> HashMap<ValueCellId, Ve
     unit.tree.walk(&mut |node| {
         let id = match &node.kind {
             CompiledExprKind::CrossSubGeometryRef(id) => id,
-            CompiledExprKind::ValueRef(id) if node.result_type == Type::Geometry => id,
+            CompiledExprKind::ValueRef(id) if is_geometry_type(&node.result_type) => id,
             _ => return,
         };
         if placed.contains_key(id) {
@@ -79,30 +84,22 @@ fn through_subs(reference: &Reference, walked: Walked) -> Vec<Ref> {
     placements
 }
 
-/// `member`, a description read through subs placed by `placements`,
+/// `member`, a geometry value read through subs placed by `placements`,
 /// outermost first, each none where its sub is written with no `at`:
-/// placed by each there is, the outermost outermost. What is no
-/// description is not placed.
+/// placed by each there is ([`placing::placed`]), innermost first, so the
+/// outermost ends outermost. With no placement it is as it is, never
+/// walked; under one, what holds a selector or a value that is no shape is
+/// refused.
 ///
 /// # Panics
 ///
-/// If a placement is no transform, or `member` is a selector and some
-/// placement places it: a placement cell answers a transform, and the
-/// rounds refuse a selector read through a placed sub before composing.
-pub(crate) fn composed(member: &Value, placements: &[Option<&Value>]) -> Value {
-    let Value::Geometry(description) = member else {
-        return member.clone();
-    };
-    let placed = placements
+/// If a placement is no transform, which a placement cell always answers.
+pub(crate) fn composed(member: &Value, placements: &[Option<&Value>]) -> Result<Value, Unbuilt> {
+    placements
         .iter()
         .rev()
         .flatten()
-        .fold(description.clone(), |operand, at| {
-            GeometryDescription::placed((*at).clone(), operand).unwrap_or_else(|refused| {
-                panic!("a sub's placement places the shape read through it: {refused}")
-            })
-        });
-    Value::Geometry(placed)
+        .try_fold(member.clone(), |value, at| placing::placed(at, &value))
 }
 
 #[cfg(test)]
@@ -213,22 +210,21 @@ mod tests {
 
     /// The description read is placed by each placement there is, the
     /// outermost one outermost, with no normalisation; a sub with no
-    /// placement leaves it as it is, and what is no description is not
-    /// placed.
+    /// placement leaves it as it is, and `undef` is not placed.
     #[test]
     fn a_description_is_placed_by_each_placement_outermost_first() {
         let body = Value::Geometry(cube());
         let (outer, inner) = (transform(1.0), transform(2.0));
-        assert_eq!(composed(&body, &[None]), body);
+        assert_eq!(composed(&body, &[None]), Ok(body.clone()));
         assert_eq!(
             composed(&body, &[Some(&inner)]),
-            Value::Geometry(placed(&inner, cube()))
+            Ok(Value::Geometry(placed(&inner, cube())))
         );
         assert_eq!(
             composed(&body, &[Some(&outer), None, Some(&inner)]),
-            Value::Geometry(placed(&outer, placed(&inner, cube())))
+            Ok(Value::Geometry(placed(&outer, placed(&inner, cube()))))
         );
-        assert_eq!(composed(&Value::Undef, &[Some(&outer)]), Value::Undef);
+        assert_eq!(composed(&Value::Undef, &[Some(&outer)]), Ok(Value::Undef));
     }
 
     /// The answers at `paths` of `SOURCE` loaded with a root at `root`.

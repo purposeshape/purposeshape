@@ -99,8 +99,9 @@ pub enum Unbuilt {
     StateTest,
     /// What only geometry leaf θ (#12302) routes: an ad-hoc selector, a
     /// selector resolved to its sub-shapes, `single` of a selector, and any
-    /// node typed `Feature`; a selector read through, or handed down to, a
-    /// sub written with `at`, which would need placing. Also a parameter read
+    /// node typed `Feature`; a selector, or a value that is no shape, held
+    /// in a geometry value read through, or handed down to, a sub written
+    /// with `at`, which would need placing. Also a parameter read
     /// into its instance's value whose node answers no cell's result, which
     /// no row this crate builds evaluates and only a member kind supplied
     /// from outside it could. A shape, a selector call over one, a read of

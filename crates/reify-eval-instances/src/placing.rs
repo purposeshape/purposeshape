@@ -1,15 +1,55 @@
 //! Placing a geometry value (docs/prds/geometry-on-the-core.md 5.5, Q5,
 //! Q22): every shape description a geometry value holds, placed by a
-//! transform.
+//! transform. The one mechanism by which both a read through a placed sub
+//! ([`crate::placed_read`]) and a body handed down to one
+//! ([`crate::handed_down`]) are placed: a geometry value under a placement
+//! is either placed throughout or refused, and nothing in it passes
+//! through as it is.
 
-use reify_ir::Value;
+use reify_ir::{GeometryDescription, Value};
 
 use crate::failure::Unbuilt;
 
 /// `value`, a geometry value, with every shape description it holds placed
-/// by `at`.
-pub(crate) fn placed(_at: &Value, value: &Value) -> Result<Value, Unbuilt> {
-    Ok(value.clone())
+/// by `at`: a shape becomes its placed node under `at`; a list, a set, the
+/// values of a keyed value and a present option are placed element by
+/// element; an absent option and `undef` are as they are. A selector, which
+/// only leaf θ (#12302) places, and any value that is no shape, is refused
+/// (`Unbuilt::SelectorOrGeometry`).
+///
+/// # Panics
+///
+/// If `at` is no transform, which a sub's placement cell always answers.
+pub(crate) fn placed(at: &Value, value: &Value) -> Result<Value, Unbuilt> {
+    match value {
+        Value::Geometry(description) if description.selector_kind().is_none() => {
+            Ok(Value::Geometry(
+                GeometryDescription::placed(at.clone(), description.clone()).unwrap_or_else(
+                    |refused| panic!("a sub's placement places a shape: {refused}"),
+                ),
+            ))
+        }
+        Value::List(elements) => elements
+            .iter()
+            .map(|element| placed(at, element))
+            .collect::<Result<_, _>>()
+            .map(Value::List),
+        Value::Set(elements) => elements
+            .iter()
+            .map(|element| placed(at, element))
+            .collect::<Result<_, _>>()
+            .map(Value::Set),
+        Value::Map(entries) => entries
+            .iter()
+            .map(|(key, entry)| Ok((key.clone(), placed(at, entry)?)))
+            .collect::<Result<_, _>>()
+            .map(Value::Map),
+        Value::Option(Some(inner)) => {
+            placed(at, inner).map(|inner| Value::Option(Some(Box::new(inner))))
+        }
+        Value::Option(None) | Value::Undef => Ok(value.clone()),
+        _ => Err(Unbuilt::SelectorOrGeometry),
+    }
 }
 
 #[cfg(test)]
