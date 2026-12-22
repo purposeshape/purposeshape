@@ -82,7 +82,7 @@ members of its record in a `Trials` (`Views::Opened`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '54ad8b3a6624edbb8d5ea4a5d1908542929ff9a1'
+blob = '43d7260928e3eda1ae0e458e4fbc7acf73613a7c'
 what = '''
 `read_through_view`, `open_view`, `close`, `ensure`, `resolve`, `work_out` (the
 depth limit, the opener's own path, the supposed outcome, the lookup, an absent

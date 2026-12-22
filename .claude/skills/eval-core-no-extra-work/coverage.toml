@@ -13,7 +13,7 @@ released'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '54ad8b3a6624edbb8d5ea4a5d1908542929ff9a1'
+blob = '43d7260928e3eda1ae0e458e4fbc7acf73613a7c'
 what = '''
 `look_up`, `step_lookup`, `follow` (a filed request, then one a run in flight
 made, then a standing run), `join_or_miss`, `miss`, `start` (where bodies are
