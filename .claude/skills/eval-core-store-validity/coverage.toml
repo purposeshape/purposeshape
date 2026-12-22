@@ -119,7 +119,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '5b19a275a41564dedeeead725c57cfa0eaeb8677'
+blob = '08e3f305caa4b6e34e47c5ef12aa77a814c3014b'
 what = '''
 `filed`, with what a view-opener's views read outside them, and since #10576
 the members of its record as the places they are at (`Trials`), beside its
@@ -242,7 +242,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'e10946eee69f2e4d3ce0204ad3a964f5a0ff3c99'
+blob = '54ad8b3a6624edbb8d5ea4a5d1908542929ff9a1'
 what = '''
 `step_lookup`, `follow` (a record reached in a view decides as the node's body
 would on opening its first view there, `serve::view_read::opens`: `defer` or

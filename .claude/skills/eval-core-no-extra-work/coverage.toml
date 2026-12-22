@@ -13,7 +13,7 @@ released'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'e10946eee69f2e4d3ce0204ad3a964f5a0ff3c99'
+blob = '54ad8b3a6624edbb8d5ea4a5d1908542929ff9a1'
 what = '''
 `look_up`, `step_lookup`, `follow` (a filed request, then one a run in flight
 made, then a standing run), `join_or_miss`, `miss`, `start` (where bodies are
@@ -73,7 +73,7 @@ mutators put on and take off as nodes start and stop being wanted,
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '5b19a275a41564dedeeead725c57cfa0eaeb8677'
+blob = '08e3f305caa4b6e34e47c5ef12aa77a814c3014b'
 what = '''
 `finish::filed` (what a finished body files, and where; since #10576 it keeps
 a view-opener's members beside its outside set, which files nothing more; since
