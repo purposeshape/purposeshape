@@ -404,6 +404,20 @@ mod tests {
         }
     }
 
+    /// A separate test, not a `VARIANTS` row: `aux` cannot be written on
+    /// `BASE`'s `param`, only on a `let` or a sub.
+    #[test]
+    fn a_member_table_differing_in_its_aux_mark_has_another_content() {
+        assert_ne!(
+            member_table_content(&members_of_a(
+                "structure def A { let t = box(1mm, 1mm, 1mm) }"
+            )),
+            member_table_content(&members_of_a(
+                "structure def A { aux let t = box(1mm, 1mm, 1mm) }"
+            )),
+        );
+    }
+
     #[test]
     fn equal_values_have_one_content_and_different_values_another() {
         assert_eq!(content_of(&(1_u32, "a")), content_of(&(1_u32, "a")));
