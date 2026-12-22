@@ -14,8 +14,9 @@ use crate::failure::Unbuilt;
 /// by `at`: a shape becomes its placed node under `at`; a list, a set, the
 /// values of a keyed value and a present option are placed element by
 /// element; an absent option and `undef` are as they are. A selector, which
-/// only leaf θ (#12302) places, and any value that is no shape, is refused
-/// (`Unbuilt::SelectorOrGeometry`).
+/// only leaf θ (#12302) places, is refused (`Unbuilt::SelectorOrGeometry`),
+/// and so is any other value that is no shape
+/// (`Unbuilt::NotAShapeUnderPlacement`).
 ///
 /// # Panics
 ///
@@ -48,7 +49,8 @@ pub(crate) fn placed(at: &Value, value: &Value) -> Result<Value, Unbuilt> {
             placed(at, inner).map(|inner| Value::Option(Some(Box::new(inner))))
         }
         Value::Option(None) | Value::Undef => Ok(value.clone()),
-        _ => Err(Unbuilt::SelectorOrGeometry),
+        Value::Geometry(_) | Value::Selector(_) => Err(Unbuilt::SelectorOrGeometry),
+        _ => Err(Unbuilt::NotAShapeUnderPlacement),
     }
 }
 
@@ -172,11 +174,11 @@ mod tests {
         let at = transform(1.0);
         assert_eq!(
             placed(&at, &Value::Int(1)),
-            Err(Unbuilt::SelectorOrGeometry)
+            Err(Unbuilt::NotAShapeUnderPlacement)
         );
         assert_eq!(
             placed(&at, &Value::List(vec![shape(), Value::Int(1)])),
-            Err(Unbuilt::SelectorOrGeometry)
+            Err(Unbuilt::NotAShapeUnderPlacement)
         );
     }
 }

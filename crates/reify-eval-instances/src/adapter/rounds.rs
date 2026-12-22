@@ -59,9 +59,9 @@
 //! the read undefined of its class, the placement recorded among the
 //! undefined reads; a failed one blocks the unit there, unless a
 //! reference's read failed first; a value a placement refuses, one holding
-//! a selector or a value that is no shape, ends the rounds unsupplied
-//! (`Unbuilt::SelectorOrGeometry`). Each placement read is a ref the unit
-//! read.
+//! a selector (`Unbuilt::SelectorOrGeometry`) or any other value that is no
+//! shape (`Unbuilt::NotAShapeUnderPlacement`), ends the rounds unsupplied.
+//! Each placement read is a ref the unit read.
 //!
 //! The rounds end in a `UnitEnd`: the value, its diagnostics, the refs
 //! read, in need order and each once, and, where the value is undefined,

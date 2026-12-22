@@ -97,11 +97,7 @@ fn field(answered: Answered) -> Result<Option<Value>, Unmade> {
         Answered::Undefined(_) | Answered::PresenceUndetermined(_) => Ok(Some(Value::Undef)),
         Answered::Absent => Ok(None),
         Answered::Failed => Err(Unmade::Blocked),
-        // A parameter whose node answers no cell's result: no row this
-        // crate builds is one, since a geometry parameter is its geometry
-        // member's cell result; only a kind supplied from outside this
-        // crate could be.
-        Answered::NotACell => Err(Unmade::NotBuilt(Unbuilt::SelectorOrGeometry)),
+        Answered::NotACell => Err(Unmade::NotBuilt(Unbuilt::ParameterAnswersNoCell)),
     }
 }
 
@@ -132,7 +128,7 @@ mod tests {
     fn a_parameter_whose_node_answers_no_cell_result_leaves_the_value_not_built() {
         assert_eq!(
             field(Answered::NotACell),
-            Err(Unmade::NotBuilt(Unbuilt::SelectorOrGeometry))
+            Err(Unmade::NotBuilt(Unbuilt::ParameterAnswersNoCell))
         );
     }
 

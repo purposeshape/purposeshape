@@ -18,8 +18,9 @@
 //! re-expressed, where the guard holds; the member's own default is in the
 //! sub's own frame. A geometry value handed down to a placed sub (a shape,
 //! a selector, or a list, set, keyed value or option of them) is placed
-//! throughout or refused: one holding a selector or a value that is no
-//! shape is not built (`Unbuilt::SelectorOrGeometry`), as it is read
+//! throughout or refused: one holding a selector is not built
+//! (`Unbuilt::SelectorOrGeometry`), and one holding any other value that is
+//! no shape is refused (`Unbuilt::NotAShapeUnderPlacement`), as it is read
 //! through one ([`crate::placed_read`]); `undef` is never placed. A made or
 //! an opened instance's argument binds no name, so it is the argument as
 //! given.
