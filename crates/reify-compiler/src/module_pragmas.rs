@@ -924,3 +924,158 @@ fn apply_deterministic_pragma(parsed: &ParsedModule, module: &mut CompiledModule
         first_seen = true;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use reify_ast::{Pragma, PragmaArg, PragmaValue};
+    use reify_core::{Severity, SourceSpan};
+
+    use super::parse_precision_pragma;
+
+    fn precision(args: Vec<PragmaArg>) -> Pragma {
+        Pragma {
+            name: "precision".to_string(),
+            args,
+            span: SourceSpan::new(3, 17),
+        }
+    }
+
+    fn quantity(value: f64, unit: &str) -> PragmaArg {
+        PragmaArg::Bare(PragmaValue::Quantity {
+            value,
+            unit: unit.to_string(),
+        })
+    }
+
+    /// The extracted parse of one `#precision` accepts each length the
+    /// module-level pass stores on `default_tolerance`, in SI metres, bit
+    /// for bit (`pragma_compile_tests.rs`: 0.001m, 1mm, 2cm, 1in, and 1m at
+    /// the inclusive cap).
+    #[test]
+    fn the_parse_accepts_what_the_module_level_pass_stores() {
+        for (value, unit, metres) in [
+            (0.001, "m", 0.001_f64),
+            (1.0, "mm", 0.001),
+            (2.0, "cm", 0.02),
+            (1.0, "in", 0.0254),
+            (1.0, "m", 1.0),
+            (0.05, "mm", 0.05 * 0.001),
+        ] {
+            let parsed = parse_precision_pragma(&precision(vec![quantity(value, unit)]));
+            match parsed {
+                Ok(si) => assert_eq!(si.to_bits(), metres.to_bits(), "{value}{unit}"),
+                Err(refusal) => panic!("{value}{unit} is accepted, not {refusal:?}"),
+            }
+        }
+    }
+
+    /// The extracted parse refuses each form the module-level pass refuses,
+    /// with the diagnostic it emits for it, labelled at the pragma's span.
+    #[test]
+    fn the_parse_refuses_what_the_module_level_pass_refuses() {
+        let cases: Vec<(&str, Vec<PragmaArg>, Severity, &str)> = vec![
+            (
+                "0.001s",
+                vec![quantity(0.001, "s")],
+                Severity::Warning,
+                "expected a Length quantity",
+            ),
+            (
+                "1foo",
+                vec![quantity(1.0, "foo")],
+                Severity::Warning,
+                "unrecognised unit 'foo'",
+            ),
+            (
+                "0m",
+                vec![quantity(0.0, "m")],
+                Severity::Warning,
+                "must be positive",
+            ),
+            (
+                "1000m",
+                vec![quantity(1000.0, "m")],
+                Severity::Warning,
+                "exceeds the v0.1 cap",
+            ),
+            (
+                "-1m",
+                vec![quantity(-1.0, "m")],
+                Severity::Error,
+                "internal invariant violated",
+            ),
+            (
+                "inf m",
+                vec![quantity(f64::INFINITY, "m")],
+                Severity::Error,
+                "not finite",
+            ),
+            (
+                "float64",
+                vec![PragmaArg::Bare(PragmaValue::Ident("float64".to_string()))],
+                Severity::Info,
+                "#precision(float64) recognised but ignored",
+            ),
+            (
+                "0.001",
+                vec![PragmaArg::Bare(PragmaValue::Number(0.001))],
+                Severity::Warning,
+                "got a bare number",
+            ),
+            (
+                "value=64",
+                vec![PragmaArg::KeyValue {
+                    key: "value".to_string(),
+                    value: PragmaValue::Number(64.0),
+                }],
+                Severity::Warning,
+                "key=value form",
+            ),
+            (
+                "()",
+                Vec::new(),
+                Severity::Warning,
+                "expected a Length literal",
+            ),
+            (
+                "0.001m, 0.002m",
+                vec![quantity(0.001, "m"), quantity(0.002, "m")],
+                Severity::Warning,
+                "expected a Length literal",
+            ),
+            (
+                "\"0.001m\"",
+                vec![PragmaArg::Bare(PragmaValue::String("0.001m".to_string()))],
+                Severity::Warning,
+                "expected a Length literal",
+            ),
+            (
+                "true",
+                vec![PragmaArg::Bare(PragmaValue::Bool(true))],
+                Severity::Warning,
+                "expected a Length literal",
+            ),
+            (
+                "somename",
+                vec![PragmaArg::Bare(PragmaValue::Ident("somename".to_string()))],
+                Severity::Warning,
+                "expected a Length literal",
+            ),
+        ];
+        for (written, args, severity, message) in cases {
+            let refusal = parse_precision_pragma(&precision(args))
+                .expect_err(&format!("#precision({written}) is refused"));
+            assert_eq!(refusal.severity, severity, "#precision({written})");
+            assert!(
+                refusal.message.contains(message),
+                "#precision({written}): {:?} names {message:?}",
+                refusal.message
+            );
+            assert_eq!(
+                refusal.labels.first().map(|label| label.span),
+                Some(SourceSpan::new(3, 17)),
+                "#precision({written}) is labelled at the pragma"
+            );
+        }
+    }
+}

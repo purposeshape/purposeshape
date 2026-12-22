@@ -54,6 +54,7 @@ mod objective;
 pub mod objective_terms;
 mod padded_defaults;
 mod port_body;
+mod precision;
 mod program_modules;
 mod purpose_application;
 mod purpose_body;
