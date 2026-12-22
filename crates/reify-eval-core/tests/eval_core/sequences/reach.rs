@@ -434,6 +434,10 @@ pub struct Reach {
     shapes: BTreeMap<Shape, u64>,
     /// Distinct paths of a snapshot answered.
     answered: u64,
+    /// Answers compared by no check: check 1 skipped them, and check 2
+    /// left them out. Outside `Shape::ALL`, since the gate holds it at
+    /// zero.
+    compared_by_no_check: u64,
 }
 
 impl Reach {
@@ -467,6 +471,16 @@ impl Reach {
         self.answered
     }
 
+    /// Counts `times` answers compared by no check.
+    pub fn compared_by_no_check_times(&mut self, times: u64) {
+        self.compared_by_no_check += times;
+    }
+
+    /// How many answers no check compared.
+    pub fn compared_by_no_check(&self) -> u64 {
+        self.compared_by_no_check
+    }
+
     /// How many answers the order check compared.
     pub fn order_compared(&self) -> u64 {
         self.count(Shape::OrderComparison)
@@ -481,6 +495,7 @@ impl Reach {
             *self.shapes.entry(*shape).or_default() += count;
         }
         self.answered += other.answered;
+        self.compared_by_no_check += other.compared_by_no_check;
     }
 
     /// The shapes never reached, in the order of `Shape::ALL`.

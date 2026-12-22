@@ -1593,3 +1593,40 @@ fn a_warm_started_solve_that_is_filed_is_compared_by_check_2_and_the_order_check
         assert_eq!(reach.count(shape), 0, "{shape:?}: {reach:?}");
     }
 }
+
+/// The len/k pattern of probe E1, its outer solve warm-started, offering
+/// len 1 alone, then an edit offering 3, 2, 1, each request demanding len,
+/// a reader of the outer solve, and never the solve. Check 2 and the order
+/// check leave len out: it is worked out from the solve's answer, which no
+/// store carries (contract 6, "When nothing is filed"). Check 1 compares
+/// it on each snapshot, so no answer is compared by no check (Leo's ruling
+/// of 2026-12-17 on esc-11997-3).
+#[test]
+fn a_reader_of_a_warm_started_solve_filed_nowhere_is_compared_by_check_1() {
+    let mut inputs = len_k(Start::Warm);
+    inputs.insert(named("len.problem"), counts(&[1]));
+    let edit = HostEvent::Edit {
+        from: 0,
+        changes: vec![(named("len.problem"), Some(counts(&[3, 2, 1])))],
+    };
+    let case = Case {
+        inputs,
+        events: vec![
+            evaluate_on(0, vec![r(&["len"])], Then::End),
+            edit,
+            evaluate_on(1, vec![r(&["len"])], Then::End),
+        ],
+    };
+    let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    assert!(
+        reach.count(Shape::FreshCheckLeftOutFiledNowhere) > 0,
+        "len is worked out from the solve's answer: {reach:?}"
+    );
+    assert_eq!(reach.compared_by_no_check(), 0, "{reach:?}");
+    for snapshot in [0, 1] {
+        assert!(
+            reach.checked_on(snapshot) > 0,
+            "check 1 compared len on snapshot {snapshot}: {reach:?}"
+        );
+    }
+}
