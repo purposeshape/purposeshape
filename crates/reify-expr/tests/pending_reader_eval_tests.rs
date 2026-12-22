@@ -14,8 +14,8 @@ use std::collections::{BTreeSet, HashMap};
 use reify_ast::QuantifierKind;
 use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, Type, ValueCellId};
 use reify_expr::{
-    CellRead, EvalContext, Evaluated, MakeRequest, OpenRequest, PendingReader, UncalledFunction,
-    eval_expr, eval_expr_or_pending,
+    CallRequest, CellRead, EvalContext, Evaluated, MakeRequest, OpenRequest, PendingReader,
+    UncalledFunction, eval_expr, eval_expr_or_pending,
 };
 use reify_ir::{
     BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledMatchArm, CompiledPattern,
@@ -79,6 +79,10 @@ impl PendingReader for TestReader {
 
     fn function_not_called(&self, function: &str, why: UncalledFunction) -> CellRead {
         panic!("no expression of this file calls a function: {function} ({why:?})")
+    }
+
+    fn call(&self, request: &CallRequest) -> CellRead {
+        panic!("no expression of this file calls a built-in given a shape: {request:?}")
     }
 }
 

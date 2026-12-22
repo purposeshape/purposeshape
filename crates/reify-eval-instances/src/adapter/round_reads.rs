@@ -12,7 +12,7 @@ use reify_core::{CallChain, DimensionVector, PathName, ValueCellId};
 use reify_eval_core::Ref;
 use reify_eval_source::Unit;
 use reify_expr::{
-    CellRead, EvalContext, Evaluated, MadeAt, MakeRequest, OpenRequest, PendingReader,
+    CallRequest, CellRead, EvalContext, Evaluated, MadeAt, MakeRequest, OpenRequest, PendingReader,
     UncalledFunction, eval_expr_or_pending,
 };
 use reify_ir::{Value, ValueMap};
@@ -264,6 +264,10 @@ impl PendingReader for FullPass<'_> {
 
     fn function_not_called(&self, function: &str, why: UncalledFunction) -> CellRead {
         panic!("the full pass cannot call `{function}`: {why:?}")
+    }
+
+    fn call(&self, request: &CallRequest) -> CellRead {
+        panic!("no case of this file calls a built-in given a shape: {request:?}")
     }
 }
 

@@ -4,7 +4,7 @@ use reify_core::{CallChain, ValueCellId};
 use reify_ir::{Value, ValueMap};
 
 use super::{CellRead, CellReader, PendingReader, RoundReader, UncalledFunction};
-use crate::{MadeAt, MakeRequest, OpenRequest};
+use crate::{CallRequest, MadeAt, MakeRequest, OpenRequest};
 
 /// The chain of these numbers.
 fn chain(numbers: &[u64]) -> CallChain {
@@ -62,6 +62,10 @@ impl PendingReader for StubStore {
 
     fn function_not_called(&self, function: &str, why: UncalledFunction) -> CellRead {
         panic!("this file calls reached functions only: {function} ({why:?})")
+    }
+
+    fn call(&self, request: &CallRequest) -> CellRead {
+        panic!("no expression of this file calls a built-in given a shape: {request:?}")
     }
 }
 

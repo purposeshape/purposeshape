@@ -32,6 +32,10 @@
 //! (`Unbuilt::UnnumberedOpen`): the rounds end unsupplied. Each field the value holds undefined is of the
 //! class the arguments of a make of the unit that answered an equal value
 //! were made with, taken together, else other (D10(h)).
+//!
+//! A built-in call given a shape, which a child kind answers, is not here
+//! yet, and is recorded as a call no kind builds, naming the built-in
+//! (`Unbuilt::CallChild`): the rounds end unsupplied.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -42,7 +46,8 @@ use reify_eval_source::{
     ConstructorAuto, Reference, ReferenceRead, ReferenceRoot, ReferenceTable, Unit,
 };
 use reify_expr::{
-    ArgumentOrigin, CellRead, MadeAt, MakeRequest, OpenRequest, PendingReader, UncalledFunction,
+    ArgumentOrigin, CallRequest, CellRead, MadeAt, MakeRequest, OpenRequest, PendingReader,
+    UncalledFunction,
 };
 use reify_ir::Value;
 
@@ -305,6 +310,16 @@ impl PendingReader for Reader<'_> {
         let unbuilt = match why {
             UncalledFunction::NotInTable => Unbuilt::UnreachedFunction,
             UncalledFunction::NoOverloadMatches => Unbuilt::NoMatchingOverload,
+        };
+        self.asked.borrow_mut().unbuilt.get_or_insert(unbuilt);
+        CellRead::NotHereYet
+    }
+
+    /// A built-in call given a shape is not here yet, recorded as a call no
+    /// kind builds, naming the built-in: the rounds end unsupplied.
+    fn call(&self, request: &CallRequest) -> CellRead {
+        let unbuilt = Unbuilt::CallChild {
+            name: request.name.to_string(),
         };
         self.asked.borrow_mut().unbuilt.get_or_insert(unbuilt);
         CellRead::NotHereYet

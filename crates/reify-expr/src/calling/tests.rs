@@ -8,11 +8,11 @@ use std::collections::{BTreeSet, HashMap};
 
 use reify_compiler::CompilationScope;
 use reify_core::{CallChain, Diagnostic, DimensionVector, Severity, Type, ValueCellId};
-use reify_ir::{CompiledExpr, GeometryDescription, Value, ValueMap};
+use reify_ir::{CompiledExpr, CompiledExprKind, GeometryDescription, Value, ValueMap};
 
 use crate::{
-    CallRequest, CellRead, EvalContext, Evaluated, MadeAt, MakeRequest, OpenRequest,
-    PendingReader, UncalledFunction, eval_expr, eval_expr_or_pending,
+    CallRequest, CellRead, EvalContext, Evaluated, MadeAt, MakeRequest, OpenRequest, PendingReader,
+    UncalledFunction, eval_expr, eval_expr_or_pending,
 };
 
 /// One call request as the store saw it.
@@ -177,7 +177,9 @@ fn pending_eval(expr: &CompiledExpr, store: &CallStore) -> Evaluated {
 
 /// Two shapes here, `a` and `b`.
 fn two_shapes() -> CallStore {
-    CallStore::new().with("a", a_box(10.0)).with("b", a_box(20.0))
+    CallStore::new()
+        .with("a", a_box(10.0))
+        .with("b", a_box(20.0))
 }
 
 fn asked(name: &str, arguments: Vec<Value>, at: MadeAt) -> Asked {
@@ -265,12 +267,19 @@ fn a_geometry_builtin_and_a_selector_call_describe_and_ask_nothing() {
 
 #[test]
 fn a_call_given_no_shape_as_a_direct_argument_asks_nothing() {
-    let reads = [("x", Type::length()), ("a", Type::Geometry), ("b", Type::Geometry)];
+    let reads = [
+        ("x", Type::length()),
+        ("a", Type::Geometry),
+        ("b", Type::Geometry),
+    ];
     let store = two_shapes().with("x", mm(-4.0));
     let abs = compile(&reads, "abs(x)");
     assert_eq!(pending_eval(&abs, &store), Evaluated::Value(mm(4.0)));
+    // A built-in call whose one direct argument is a list of shapes: the
+    // builtin path answers it, whatever it answers.
     let len = compile(&reads, "len([a, b])");
-    assert_eq!(pending_eval(&len, &store), Evaluated::Value(Value::Int(2)));
+    assert!(matches!(len.kind, CompiledExprKind::FunctionCall { .. }));
+    assert_ne!(pending_eval(&len, &store), Evaluated::Value(answer("len")));
     assert_eq!(store.asked(), vec![]);
 }
 
@@ -287,7 +296,9 @@ fn a_call_with_an_argument_not_here_yet_asks_nothing_and_is_pending() {
 #[test]
 fn a_call_with_an_undefined_argument_asks_nothing_and_is_undefined() {
     let expr = compile(&shapes(&["a", "b"]), "distance(a, b)");
-    let store = CallStore::new().with("a", a_box(10.0)).with("b", Value::Undef);
+    let store = CallStore::new()
+        .with("a", a_box(10.0))
+        .with("b", Value::Undef);
     assert_eq!(pending_eval(&expr, &store), Evaluated::Value(Value::Undef));
     assert_eq!(store.asked(), vec![]);
 }

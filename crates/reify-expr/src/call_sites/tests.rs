@@ -261,9 +261,21 @@ fn built_in_calls_are_numbered_in_pre_order_in_a_sequence_of_their_own() {
     assert_eq!(numbers.call(item(&tree, 0)), Some(0), "`volume(a)`");
     assert_eq!(numbers.call(abs), Some(1), "`abs(..)`");
     assert_eq!(numbers.call(&args[0]), Some(2), "`volume(b)`");
-    assert_eq!(numbers.call(item(&tree, 1)), None, "a constructor is no call");
-    assert_eq!(numbers.call(item(&tree, 3)), None, "a member read is no call");
-    assert_eq!(numbers.site(item(&tree, 1)), Some(0), "the sites keep theirs");
+    assert_eq!(
+        numbers.call(item(&tree, 1)),
+        None,
+        "a constructor is no call"
+    );
+    assert_eq!(
+        numbers.call(item(&tree, 3)),
+        None,
+        "a member read is no call"
+    );
+    assert_eq!(
+        numbers.site(item(&tree, 1)),
+        Some(0),
+        "the sites keep theirs"
+    );
     let inner_plate = {
         let CompiledExprKind::IndexAccess { object, .. } = &item(&tree, 3).kind else {
             panic!("a member read");

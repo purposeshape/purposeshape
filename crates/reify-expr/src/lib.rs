@@ -53,7 +53,7 @@ pub use dual_eval::{eval_dual, eval_dual_with_env, jacobian_row, jacobian_row_wi
 pub use dual_seeds::Seeds;
 pub use non_differentiable::NonDifferentiable;
 pub use reader::{
-    CellRead, MadeArgument, MakeRequest, OpenRequest, PendingReader, UncalledFunction,
+    CallRequest, CellRead, MadeArgument, MakeRequest, OpenRequest, PendingReader, UncalledFunction,
 };
 pub use realized::{RealizedAnswer, RealizedQueries};
 pub use upstream_values_hash::realization_upstream_values_hash;
@@ -492,6 +492,10 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             }
             if let Some(element) = probe_single_of_selector(&function.name, &evaluated_args, ctx) {
                 return element;
+            }
+            if let Some(answered) = calling::call_child(expr, &function.name, &evaluated_args, ctx)
+            {
+                return answered;
             }
             // Field operations: sample, gradient, divergence, curl
             // These need access to the eval context for lambda application,

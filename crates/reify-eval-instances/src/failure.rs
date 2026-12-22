@@ -210,4 +210,8 @@ pub enum Unbuilt {
     /// by-name intercept could run. Leaf β₁ (#12311) builds the compute
     /// slot that answers it instead.
     ComputeCall { target: String },
+    /// A built-in call given a shape, which a child kind answers
+    /// (geometry-on-the-core 5.5), naming the built-in: the adapter
+    /// declares no call child for it yet.
+    CallChild { name: String },
 }
