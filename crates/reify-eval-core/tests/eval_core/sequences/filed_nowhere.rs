@@ -51,14 +51,59 @@ pub fn worked_out_from_answers_in_no_store(
         let _judged_by_the_case_check = reference.answer(path);
     }
     let openers = openers_with_their_members_answered(reference);
-    let shared: &Reference = reference;
-    let filed_nowhere: BTreeSet<ModelPath> = shared
-        .paths_answered()
-        .filter(|place| warm_solve_filed_nowhere(shared, place))
+    let worked_out_from = worked_out_from_solves(reference, &openers, filed_nowhere(reference));
+    paths
+        .iter()
+        .filter(|path| worked_out_from.contains(*path))
         .cloned()
-        .collect();
+        .collect()
+}
+
+/// The warm-started solves filed nowhere (`warm_solve_filed_nowhere`) that
+/// some answer at `paths` is worked out from, by the same rule as
+/// `worked_out_from_answers_in_no_store`, leaving out those among `paths`.
+/// A session that demands `paths` asks for these too, so that the core
+/// tells each and check 1 is handed it.
+pub fn unstored_solves_worked_out_into(
+    reference: &mut Reference,
+    paths: &[ModelPath],
+) -> Vec<ModelPath> {
+    for path in paths {
+        let _judged_by_the_case_check = reference.answer(path);
+    }
+    let openers = openers_with_their_members_answered(reference);
+    let solves = filed_nowhere(reference);
+    solves
+        .into_iter()
+        .filter(|solve| !paths.contains(solve))
+        .filter(|solve| {
+            let worked_out_from =
+                worked_out_from_solves(reference, &openers, BTreeSet::from([solve.clone()]));
+            paths.iter().any(|path| worked_out_from.contains(path))
+        })
+        .collect()
+}
+
+/// Every place `reference` answered that is a warm-started solve filed
+/// nowhere.
+fn filed_nowhere(reference: &Reference) -> BTreeSet<ModelPath> {
+    reference
+        .paths_answered()
+        .filter(|place| warm_solve_filed_nowhere(reference, place))
+        .cloned()
+        .collect()
+}
+
+/// The places worked out from the answers at `solves`: what depended on
+/// them (`dependence`), and each of `openers` among whose trials' members
+/// is such a place, and so on to a fixed point.
+fn worked_out_from_solves(
+    reference: &mut Reference,
+    openers: &[ModelPath],
+    solves: BTreeSet<ModelPath>,
+) -> BTreeSet<ModelPath> {
     let mut seeds = Seeds {
-        supposed: filed_nowhere,
+        supposed: solves,
         openers: BTreeSet::new(),
     };
     let mut worked_out_from = BTreeSet::new();
@@ -81,11 +126,7 @@ pub fn worked_out_from_answers_in_no_store(
         }
         seeds.supposed.extend(resting);
     }
-    paths
-        .iter()
-        .filter(|path| worked_out_from.contains(*path))
-        .cloned()
-        .collect()
+    worked_out_from
 }
 
 /// The view-openers `reference` has run trials of, once each node member

@@ -45,7 +45,7 @@ use super::design::{Claim, Inputs, Key, ModelPath, ModelRef, Start, ToyKind, Val
 use super::dropped_shapes;
 use super::edited_trials;
 use super::expected::{Expect, Expected, Out};
-use super::filed_nowhere::worked_out_from_answers_in_no_store;
+use super::filed_nowhere::{unstored_solves_worked_out_into, worked_out_from_answers_in_no_store};
 use super::flag_shapes;
 use super::inherited_shapes::{self, Side, changed_keys, places_reached};
 use super::kernel_census;
@@ -655,28 +655,15 @@ impl<'m> Session<'m> {
     }
 
     /// `paths`, demanded on snapshot `on`, and after them each
-    /// warm-started solve they reach (`places_reached`) whose answer no
-    /// store can carry (`filed_nowhere`). Check 2 and the order check leave
-    /// out what is worked out from it, so the core is asked for it too: it
-    /// tells it, the session hands it to the reference (`warm_told`), and
-    /// check 1 compares what reads it.
+    /// warm-started solve filed nowhere that one of them is worked out from
+    /// (`filed_nowhere::unstored_solves_worked_out_into`, the rule check 2
+    /// and the order check leave out by). Those checks leave out what is
+    /// worked out from it, so the core is asked for it too: it tells it,
+    /// the session hands it to the reference (`warm_told`), and check 1
+    /// compares what reads it.
     fn demanding_unstored_solves(&mut self, on: usize, paths: &[ModelPath]) -> Vec<ModelPath> {
         let reference = self.reference(on);
-        let warm_solves: Vec<ModelPath> = places_reached(reference, paths)
-            .into_iter()
-            .filter(|place| !paths.contains(place))
-            .filter(|place| {
-                let declared = reference.declared(place);
-                declared.is_some_and(|decl| decl.kind == ToyKind::Solve(Start::Warm))
-            })
-            .collect();
-        if warm_solves.is_empty() {
-            return paths.to_vec();
-        }
-        let unstored = worked_out_from_answers_in_no_store(reference, &warm_solves);
-        let added = warm_solves
-            .into_iter()
-            .filter(|solve| unstored.contains(solve));
+        let added = unstored_solves_worked_out_into(reference, paths);
         paths.iter().cloned().chain(added).collect()
     }
 

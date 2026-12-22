@@ -1630,3 +1630,45 @@ fn a_reader_of_a_warm_started_solve_filed_nowhere_is_compared_by_check_1() {
         );
     }
 }
+
+/// A place that reads a warm-started solve filed nowhere through a
+/// declaration or a passed binding (the element's `k`, the element's solve)
+/// is worked out from that solve's answer (`filed_nowhere`), so demanding it
+/// alone makes the session ask for the solve too: the core tells it, the
+/// reference is handed it (`warm_told`), and check 1 compares the place
+/// against the answer the core gave, not against a cold run of the solve.
+#[test]
+fn a_place_reading_a_warm_started_solve_filed_nowhere_through_a_declaration_asks_for_the_solve() {
+    for demanded in [
+        vec![element_place("k")],
+        vec![element_place("inner")],
+        vec![element_place("k"), element_place("inner")],
+    ] {
+        let mut inputs = len_k(Start::Warm);
+        inputs.insert(named("len.problem"), counts(&[1]));
+        let edit = HostEvent::Edit {
+            from: 0,
+            changes: vec![(named("len.problem"), Some(counts(&[3, 2, 1])))],
+        };
+        let case = Case {
+            inputs,
+            events: vec![
+                evaluate_on(0, demanded.clone(), Then::End),
+                edit,
+                evaluate_on(1, demanded.clone(), Then::End),
+            ],
+        };
+        let reach = check(&case, &toy_core)
+            .unwrap_or_else(|mismatch| panic!("demanding {demanded:?}: {mismatch}"));
+        assert!(
+            reach.count(Shape::FreshCheckLeftOutFiledNowhere) > 0,
+            "demanding {demanded:?}, the place is worked out from the solve's answer: {reach:?}"
+        );
+        assert_eq!(reach.compared_by_no_check(), 0, "demanding {demanded:?}: {reach:?}");
+    }
+}
+
+/// The place `step` under the len/k pattern's first element.
+fn element_place(step_name: &str) -> ModelPath {
+    r(&["elems"]).child(index(0)).child(step(step_name))
+}
