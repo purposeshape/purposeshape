@@ -14,6 +14,7 @@ use crate::cause::Class;
 use crate::cell_result::CellResult;
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::decision::{Decision, Note};
+use crate::display_list::{DisplayList, Drawn, Placement};
 use crate::elements::Elements;
 use crate::failure::InstanceFailure;
 use crate::forall_block::BlockElements;
@@ -58,11 +59,43 @@ pub enum HostAnswer {
     /// The names of an instance's members that are bodies, in declaration
     /// order (docs/prds/geometry-on-the-core.md 5.5).
     Bodies(Vec<String>),
+    /// An instance's display list: its bodies, then its single subs, each
+    /// in declaration order (docs/prds/geometry-on-the-core.md 5.8).
+    DisplayList(Vec<DrawnAnswer>),
     Failed(AnswerFailure),
     /// No answer follows from the inputs: a failure outside them, as text.
     Pending(String),
     /// A value of a type no answer classifies yet, by its type's name.
     Internal(&'static str),
+}
+
+/// One item of an instance's display list (geometry-on-the-core 5.8): a
+/// body of the instance, or a single sub with its placement, each with
+/// whether it is written `aux`. A drawer hides everything below a hidden
+/// sub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DrawnAnswer {
+    Body {
+        name: String,
+        hidden: bool,
+    },
+    Sub {
+        name: String,
+        hidden: bool,
+        at: PlacementAnswer,
+    },
+}
+
+/// Where a sub of a display list is placed in its declarer's frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlacementAnswer {
+    /// Written with no `at`.
+    Unplaced,
+    /// The value of its placement cell.
+    At(reify_ir::Value),
+    /// Its placement is undefined, or whether it is there undetermined, of
+    /// this class.
+    Undefined(Class),
 }
 
 /// Where the gap of an undetermined verdict starts, its cause followed
@@ -377,6 +410,8 @@ pub(crate) fn of_value(value: &Erased) -> HostAnswer {
                 .map(|name| name.as_str().to_string())
                 .collect(),
         )
+    } else if let Some(list) = any.downcast_ref::<DisplayList>() {
+        HostAnswer::DisplayList(list.items().iter().map(drawn_answer).collect())
     } else if let Some(verdict) = any.downcast_ref::<Verdict>() {
         HostAnswer::Verdict(verdict_answer(verdict))
     } else if let Some(summary) = any.downcast_ref::<SummaryResult>() {
@@ -413,6 +448,25 @@ pub(crate) fn of_value(value: &Erased) -> HostAnswer {
         })
     } else {
         HostAnswer::Internal(<Erased as Value>::type_name(value))
+    }
+}
+
+/// The answer one item of a display list gives.
+fn drawn_answer(drawn: &Drawn) -> DrawnAnswer {
+    match drawn {
+        Drawn::Body { name, hidden } => DrawnAnswer::Body {
+            name: name.as_str().to_string(),
+            hidden: *hidden,
+        },
+        Drawn::Sub { name, hidden, at } => DrawnAnswer::Sub {
+            name: name.as_str().to_string(),
+            hidden: *hidden,
+            at: match at {
+                Placement::Unplaced => PlacementAnswer::Unplaced,
+                Placement::At(at) => PlacementAnswer::At(at.clone()),
+                Placement::Undefined(class) => PlacementAnswer::Undefined(*class),
+            },
+        },
     }
 }
 

@@ -1,3 +1,203 @@
+//! An instance's display list (docs/prds/geometry-on-the-core.md 5.8,
+//! bullet 1): what a drawer draws of the instance, its fixed child
+//! `/display`. Contract Example 6: "the parent's displayable geometry is a
+//! node whose result is a list: (a, its transform), (b, its transform)",
+//! so moving a sub changes its declarer's list, which reads the sub's
+//! placement cell, with no kernel work.
+//!
+//! The list is per instance and not flattened: the instance's own bodies
+//! ([`crate::bodies`]) in declaration order, then its own single subs in
+//! declaration order, as the old walk drew its own realizations and then
+//! recursed into its non-collection subs. A collection sub is in no list
+//! (PRD 5.8). A body item holds its name and its aux mark; a sub item its
+//! name, its aux mark and its placement: unplaced, the value of its
+//! `/at[name]`, or undefined with its class. Each item's mark is its own:
+//! a drawer walking the lists from the root hides everything below a
+//! hidden sub, as the old engine ORed aux down its walk
+//! (`geometry_ops.rs::surface_subtree`).
+//!
+//! An item is left out only where its read answers absent, a member or sub
+//! its guard leaves out, since only places are listed. A body or sub that
+//! failed, or whose presence is undetermined, is listed, and the drawer
+//! meets that at its own step, so no failure is hidden. A placement cell
+//! that failed blocks the list: the sub cannot be placed without it.
+//!
+//! What the list is made from is handed it as a constant
+//! ([`DrawnMembers`]), and `/bodies` names the bodies; the list reads each
+//! body's and each sub's node, for presence, and each placed sub's
+//! placement cell, in one request.
+
+use std::hash::{Hash, Hasher};
+
+use reify_core::PathName;
+use reify_eval_core::{Binding, Cx, Declaration, Hash128, Input, Kind, KindId, Produced, Ref};
+
+use crate::bodies::Bodies;
+use crate::cause::Class;
+use crate::content::content_of;
+use crate::core_seam::{self, Answered};
+use crate::declarations::INSTANCE;
+use crate::drawn_members::DrawnMembers;
+use crate::kind_ids;
+use crate::step_map;
+
+/// The binding of what the list is made from, a constant
+/// ([`DrawnMembers`]).
+const DRAWN: &str = "drawn";
+
+/// The display list of its declarer, an instance, made from `drawn`.
+pub(crate) fn declaration(drawn: &DrawnMembers) -> Declaration {
+    Declaration::new(kind_ids::DISPLAY_LIST)
+        .bind(INSTANCE, Binding::Declarer(Vec::new()))
+        .bind(
+            DRAWN,
+            Binding::Constant(Input::of(drawn.clone(), drawn.content())),
+        )
+}
+
+/// An instance's display list: its items, bodies then single subs, each in
+/// declaration order.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct DisplayList(Vec<Drawn>);
+
+impl DisplayList {
+    pub(crate) fn items(&self) -> &[Drawn] {
+        &self.0
+    }
+
+    fn content(&self) -> Hash128 {
+        content_of(self)
+    }
+}
+
+/// One item of a display list.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Drawn {
+    /// A body of the instance, and whether it is written `aux`.
+    Body { name: PathName, hidden: bool },
+    /// A single sub of the instance, whether it is written `aux`, and its
+    /// placement.
+    Sub {
+        name: PathName,
+        hidden: bool,
+        at: Placement,
+    },
+}
+
+/// Where a sub is placed in its declarer's frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Placement {
+    /// Written with no `at`: in its declarer's frame.
+    Unplaced,
+    /// The value of its placement cell.
+    At(reify_ir::Value),
+    /// Its placement cell answered undefined, or whether it is there is
+    /// undetermined, of this class.
+    Undefined(Class),
+}
+
+/// A placement, hashed as its variant, then a placement value's content
+/// hash, as a cell's result hashes its value.
+impl Hash for Placement {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match self {
+            Placement::Unplaced => state.write_u8(0),
+            Placement::At(at) => {
+                state.write_u8(1);
+                at.content_hash().hash(state);
+            }
+            Placement::Undefined(class) => {
+                state.write_u8(2);
+                class.hash(state);
+            }
+        }
+    }
+}
+
+/// The kind of an instance's `/display`.
+pub(crate) struct DisplayListKind;
+
+impl Kind for DisplayListKind {
+    type Out = DisplayList;
+    const ID: KindId = kind_ids::DISPLAY_LIST;
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<DisplayList> {
+        let drawn = match core_seam::need::<DrawnMembers, _>(cx, &Ref::binding(DRAWN)).await {
+            Ok(drawn) => drawn,
+            Err(answered) => return answered,
+        };
+        let bodies_at = Ref::binding(INSTANCE).step(step_map::bodies());
+        let bodies = match core_seam::need::<Bodies, _>(cx, &bodies_at).await {
+            Ok(bodies) => bodies,
+            Err(answered) => return answered,
+        };
+        let member = |name: &PathName| Ref::binding(INSTANCE).step(step_map::member(name));
+        let placed: Vec<_> = drawn.subs().iter().filter(|sub| sub.is_placed()).collect();
+        let placement_at: Vec<Ref> = placed
+            .iter()
+            .map(|sub| Ref::binding(INSTANCE).step(step_map::at(sub.name())))
+            .collect();
+        let reads: Vec<Ref> = bodies
+            .names()
+            .iter()
+            .map(member)
+            .chain(drawn.subs().iter().map(|sub| member(sub.name())))
+            .chain(placement_at.iter().cloned())
+            .collect();
+        let answered = core_seam::read_cells(cx, &reads).await;
+        let (body_reads, rest) = answered.split_at(bodies.names().len());
+        let (sub_reads, placement_reads) = rest.split_at(drawn.subs().len());
+        let mut items: Vec<Drawn> = bodies
+            .names()
+            .iter()
+            .zip(body_reads)
+            .filter(|(_, read)| **read != Answered::Absent)
+            .map(|(name, _)| Drawn::Body {
+                name: name.clone(),
+                hidden: drawn.is_hidden(name),
+            })
+            .collect();
+        let mut placements = placed.iter().zip(placement_reads).zip(&placement_at);
+        for (sub, read) in drawn.subs().iter().zip(sub_reads) {
+            let at = if sub.is_placed() {
+                let ((_, placement), placement_at) = placements
+                    .next()
+                    .expect("one placement read per placed sub, in order");
+                match placement {
+                    Answered::Value(at, _) => Placement::At(at.clone()),
+                    Answered::Undefined(undefined) => Placement::Undefined(undefined.class()),
+                    Answered::PresenceUndetermined(class) => Placement::Undefined(*class),
+                    Answered::Absent => continue,
+                    Answered::Failed | Answered::NotACell => {
+                        return core_seam::blocked_by(placement_at.clone());
+                    }
+                }
+            } else {
+                Placement::Unplaced
+            };
+            if *read == Answered::Absent {
+                continue;
+            }
+            items.push(Drawn::Sub {
+                name: sub.name().clone(),
+                hidden: sub.is_hidden(),
+                at,
+            });
+        }
+        core_seam::value(DisplayList(items))
+    }
+
+    fn content(out: &DisplayList) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(out: &DisplayList) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.0.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::str::FromStr;

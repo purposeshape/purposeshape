@@ -112,6 +112,10 @@
 //! ([`crate::tolerance_class`]): its definition's own, else the class its
 //! declaration gives it; and `/bodies`, the members of its definition's own
 //! table that are bodies ([`crate::bodies`]). The summary reads neither.
+//! Every instance declares `/display`, its display list
+//! ([`crate::display_list`], geometry leaf ι #12303), made from its own
+//! table's bodies and single subs ([`crate::drawn_members`]); the summary
+//! does not read it.
 
 use reify_core::{AutoSite, DefinitionName, PathName};
 use reify_eval_core::{Cx, Declaration, Hash128, InputKey, Kind, KindId, Produced, Ref, Step};
@@ -134,6 +138,8 @@ use crate::declarations::{
     ConstraintSource, DEFINITION, GIVEN_SOLVES, Given, GivenSolves, MADE_ARGUMENTS, MEMBER_KINDS,
     Position, SummaryReads, TABLE, UnitPlace,
 };
+use crate::display_list;
+use crate::drawn_members;
 use crate::failure::{CountFailure, InstanceFailure};
 use crate::given_arguments::GivenArguments;
 use crate::guards::GuardTest;
@@ -291,6 +297,12 @@ impl Kind for InstanceKind {
         if *step == step_map::bodies() {
             return Some(bodies::declaration(&bodies::candidates(&out.own.members)));
         }
+        if *step == step_map::display() {
+            return Some(display_list::declaration(&drawn_members::of(
+                &out.own.members,
+                &out.own.ats,
+            )));
+        }
         if *step == step_map::solves() {
             let Solve {
                 kind,
@@ -367,6 +379,7 @@ impl Kind for InstanceKind {
             step_map::solves(),
             step_map::tolerance(),
             step_map::bodies(),
+            step_map::display(),
         ];
         let constrained = out
             .own
@@ -1049,6 +1062,7 @@ mod tests {
                 step_map::solves(),
                 step_map::tolerance(),
                 step_map::bodies(),
+                step_map::display(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants),
@@ -1081,6 +1095,7 @@ mod tests {
                 step_map::solves(),
                 step_map::tolerance(),
                 step_map::bodies(),
+                step_map::display(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants),
@@ -1114,6 +1129,7 @@ mod tests {
                 step_map::solves(),
                 step_map::tolerance(),
                 step_map::bodies(),
+                step_map::display(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants),
@@ -1179,6 +1195,7 @@ mod tests {
                 step_map::solves(),
                 step_map::tolerance(),
                 step_map::bodies(),
+                step_map::display(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants),
