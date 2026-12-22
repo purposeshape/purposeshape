@@ -1,0 +1,30 @@
+tests = "each instance's tolerance class is its nearest writer's: a root takes its module's `#precision`, an instance with none of its own its declarer's, a definition writing its own `#precision` sets it for its instances and every instance below, and a made instance takes the class of the instance whose text makes it."
+rule = "docs/prds/geometry-on-the-core.md 5.5 (\"The tolerance class (Q6)\"), D9 (a block-level `#precision(<length>)`), D10 (the written length, compared exactly); Leo's ruling Q6 of 2026-12-16, esc-10611-1: \"Setting flows down; purpose checks\"."
+provenance = "geometry-on-the-core leaf γ (#12296), scenario G4."
+needs = ["instance", "made", "geometry-value"]
+answer_basis = '''
+traced from PRD 5.5 and Q6. The module writes `#precision(0.05mm)`, so a root takes 0.05 mm: `Top` and `Leaf`, both roots. `Top.l` is a `Leaf`, whose body writes no `#precision`, so it takes its declarer's, `Top`'s 0.05 mm. `Fine`'s body writes `#precision(0.5mm)`, a block-level `#precision` (D9), so `Top.f` takes 0.5 mm, and `Top.f.leaf`, below it with none of its own, takes `Top.f`'s 0.5 mm. "A made instance takes the class of the instance whose text makes it": `Leaf()` is written in `Fine`'s text, so the `Leaf` that `Top.f.made` makes takes `Top.f`'s 0.5 mm. A class is the written length (D10), printed as a length.'''
+
+[[expect]]
+path = "Top/tolerance"
+value = "0.05 mm"
+
+[[expect]]
+path = "Top.l/tolerance"
+value = "0.05 mm"
+
+[[expect]]
+path = "Top.f/tolerance"
+value = "0.5 mm"
+
+[[expect]]
+path = "Top.f.leaf/tolerance"
+value = "0.5 mm"
+
+[[expect]]
+path = "Top.f.made/made[0]/tolerance"
+value = "0.5 mm"
+
+[[expect]]
+path = "Leaf/tolerance"
+value = "0.05 mm"

@@ -73,6 +73,7 @@ mod table_site;
 mod term_cells;
 #[cfg(test)]
 mod test_support;
+mod tolerance_class;
 pub mod trial_walk;
 mod unit_key;
 mod unknown;

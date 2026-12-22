@@ -181,3 +181,74 @@ fn scenario_geo_g3() {
         "the made value holds the body `tool.body` reads"
     );
 }
+
+/// The answer of a tolerance class of `metres` SI metres.
+fn class(metres: f64) -> HostAnswer {
+    HostAnswer::Value(Value::length(metres))
+}
+
+/// The answers at `paths` of `source` with a root at each of `roots`, on
+/// the runner's one host, asked in order.
+fn answers_with_roots(source: &str, roots: &[&str], paths: &[&str]) -> Vec<HostAnswer> {
+    let (mut host, kinds) = host_and_kinds();
+    let roots: Vec<_> = roots.iter().map(|root| in_entry(root)).collect();
+    let loaded = host.load(&compiled(source), &kinds, &roots, &Settings::default());
+    let answered = paths
+        .iter()
+        .map(|at| {
+            host.answer(&loaded, &path(at))
+                .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
+        })
+        .collect();
+    assert_quiet(&mut host);
+    answered
+}
+
+/// Scenario G4: the class flows down (Q6). A root takes its module's
+/// `#precision`, 0.05 mm, and so does a sub with none of its own; `Fine`
+/// writes its own 0.5 mm, which its instance and every instance below it
+/// take; the instance `Fine`'s cell `made` makes takes its maker's 0.5 mm.
+/// A root of a module with no `#precision` takes the default 0.1 mm.
+/// Asked in either order, the answers are the same.
+#[test]
+fn scenario_geo_g4() {
+    const SOURCE: &str = "#precision(0.05mm)\n\
+                          structure def Fine { #precision(0.5mm)  sub leaf : Leaf  \
+                          let made = Leaf() }\n\
+                          structure def Leaf { let body = box(1mm, 1mm, 1mm) }\n\
+                          structure def Top { sub f : Fine  sub l : Leaf }\n";
+    let paths = [
+        "Top/tolerance",
+        "Top.l/tolerance",
+        "Top.f/tolerance",
+        "Top.f.leaf/tolerance",
+        "Top.f.made/made[0]/tolerance",
+        "Leaf/tolerance",
+    ];
+    let in_order = answers_with_roots(SOURCE, &["Top", "Leaf"], &paths);
+    let mut reversed = paths;
+    reversed.reverse();
+    let mut backwards = answers_with_roots(SOURCE, &["Top", "Leaf"], &reversed);
+    backwards.reverse();
+    assert_eq!(in_order, backwards, "asked in either order");
+    let (module, fine) = (class(5e-5), class(5e-4));
+    assert_eq!(
+        in_order,
+        [
+            module.clone(),
+            module.clone(),
+            fine.clone(),
+            fine.clone(),
+            fine,
+            module
+        ]
+    );
+
+    let default = answers_with_roots(
+        "structure def Leaf { let body = box(1mm, 1mm, 1mm) }\n\
+         structure def Top { sub l : Leaf }\n",
+        &["Top"],
+        &["Top/tolerance", "Top.l/tolerance"],
+    );
+    assert_eq!(default, [class(1e-4), class(1e-4)]);
+}
