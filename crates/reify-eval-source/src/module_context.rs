@@ -15,6 +15,8 @@ use reify_compiler::{
 use reify_core::{DefinitionName, ModuleName, ModulePath, PathName};
 use reify_ir::{CompiledFunction, EnumDef};
 
+use crate::precision::{self, PrecisionLength};
+
 /// One module as the second output lowers it: its parse, its compile, and the
 /// modules its compile bound names against.
 pub(crate) struct ModuleContext<'m> {
@@ -292,6 +294,29 @@ impl<'m> ModuleContext<'m> {
                     trait_default: (!assoc_fn.is_override).then_some(assoc_fn.trait_name.as_str()),
                 })
             })
+    }
+
+    /// The module's tolerance class: its first well-formed module-level
+    /// `#precision`, as the existing compile stores it.
+    pub(crate) fn precision(&self) -> Option<PrecisionLength> {
+        precision::of_module(self.compiled)
+    }
+
+    /// The own tolerance class of the structure or occurrence definition or
+    /// the purpose `name` this module declares, the first of that name: the
+    /// first well-formed `#precision` its body writes.
+    pub(crate) fn own_precision(&self, name: &str) -> Option<PrecisionLength> {
+        let pragmas = self
+            .parsed
+            .declarations
+            .iter()
+            .find_map(|decl| match decl {
+                Declaration::Structure(def) if def.name == name => Some(&def.pragmas),
+                Declaration::Occurrence(def) if def.name == name => Some(&def.pragmas),
+                Declaration::Purpose(def) if def.name == name => Some(&def.pragmas),
+                _ => None,
+            })?;
+        precision::of_block(pragmas)
     }
 
     /// The trait bounds and the members of the structure or occurrence

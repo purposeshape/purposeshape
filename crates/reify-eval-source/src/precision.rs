@@ -1,7 +1,66 @@
 //! The `#precision` a definition is given (docs/prds/geometry-on-the-core.md
 //! D9, D10): its module's, the first well-formed module-level pragma the
 //! existing compile stores, and its own, the first well-formed one its body
-//! writes, read by the same parse.
+//! writes, read by the same parse
+//! ([`reify_compiler::parse_precision_pragma`]), so the two levels cannot
+//! disagree on what a `#precision` means. A malformed one does not take the
+//! first slot, and a later one is ignored. The second output reports
+//! nothing of a block-level `#precision`: the existing compile's warning
+//! that it is ignored stays (D9), and its diagnostics are not this
+//! output's.
+
+use std::hash::{Hash, Hasher};
+
+use reify_ast::Pragma;
+use reify_compiler::{CompiledModule, parse_precision_pragma};
+
+/// A tolerance class's length as a `#precision` writes it, in SI metres.
+/// Two are equal when their bits are (D10), so equal classes key equal
+/// results and a class is never rounded.
+#[derive(Debug, Clone, Copy)]
+pub struct PrecisionLength(f64);
+
+impl PrecisionLength {
+    /// The length of `metres` SI metres.
+    pub fn from_metres(metres: f64) -> Self {
+        Self(metres)
+    }
+
+    /// The length in SI metres.
+    pub fn metres(self) -> f64 {
+        self.0
+    }
+}
+
+impl PartialEq for PrecisionLength {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for PrecisionLength {}
+
+impl Hash for PrecisionLength {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.to_bits().hash(state);
+    }
+}
+
+/// The class `compiled`'s module-level `#precision` writes: the length the
+/// existing compile stores for the first well-formed one.
+pub(crate) fn of_module(compiled: &CompiledModule) -> Option<PrecisionLength> {
+    compiled.default_tolerance.map(PrecisionLength::from_metres)
+}
+
+/// The class a definition's own `pragmas`, its block-level ones, write: the
+/// first well-formed `#precision`, by the module level's rule.
+pub(crate) fn of_block(pragmas: &[Pragma]) -> Option<PrecisionLength> {
+    pragmas
+        .iter()
+        .filter(|pragma| pragma.name == "precision")
+        .find_map(|pragma| parse_precision_pragma(pragma).ok())
+        .map(PrecisionLength::from_metres)
+}
 
 #[cfg(test)]
 mod tests {

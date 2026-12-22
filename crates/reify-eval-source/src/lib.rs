@@ -103,6 +103,7 @@ pub use group::BranchCondition;
 pub use guard::Guard;
 pub use link_groups::link_groups;
 pub use member_kind::{MemberKind, is_geometry_type};
+pub use precision::PrecisionLength;
 pub use member_table::{
     CollectionMember, DeclaredType, KeyedEntry, Member, MemberOrigin, MemberTable, PortBody,
     Visibility,
