@@ -672,19 +672,24 @@ impl Executor {
     ///
     /// # Panics
     ///
-    /// Where the two sets differ, naming both.
+    /// With debug assertions on only, where the two sets differ, naming
+    /// both.
     fn check_wanted_marks(&self) {
-        if !cfg!(debug_assertions) {
-            return;
-        }
+        debug_assert!(
+            self.wanted_marks_agree(),
+            "the wanted roots of the wait relation are not the nodes live requests want: \
+             marked {marked:?}, wanted {wanted:?}",
+            marked = self.waits.marked_uncounted(Mark::Wanted),
+            wanted = self.requests.wanted().collect::<BTreeSet<_>>(),
+        );
+    }
+
+    /// Whether the nodes `Mark::Wanted` is on in the wait relation are,
+    /// in key order, the nodes some live request wants. It reads only views
+    /// no counter counts, for `check_wanted_marks`.
+    fn wanted_marks_agree(&self) -> bool {
         let marked = self.waits.marked_uncounted(Mark::Wanted);
-        if !marked.iter().copied().eq(self.requests.wanted()) {
-            let wanted: BTreeSet<_> = self.requests.wanted().collect();
-            panic!(
-                "the wanted roots of the wait relation are not the nodes live requests want: \
-                 marked {marked:?}, wanted {wanted:?}"
-            );
-        }
+        marked.iter().copied().eq(self.requests.wanted())
     }
 
     /// With debug assertions on, checks what the withdrawal rests on, once
@@ -697,20 +702,26 @@ impl Executor {
     ///
     /// # Panics
     ///
-    /// Where such a node is not in `loose`, naming each.
+    /// With debug assertions on only, where such a node is not in `loose`,
+    /// naming each.
     fn check_loose(&self) {
-        if !cfg!(debug_assertions) {
-            return;
-        }
-        let left_out: Vec<_> = self
-            .every_node_in_progress()
-            .filter(|key| !self.waits.is_demanded(**key) && !self.loose.contains(key))
-            .collect();
-        assert!(
-            left_out.is_empty(),
+        debug_assert!(
+            self.left_out_of_loose().is_empty(),
             "nodes in progress that no demanded path waits on are missing from `loose`, so no \
-             drop withdraws them: {left_out:?}"
+             drop withdraws them: {left_out:?}",
+            left_out = self.left_out_of_loose(),
         );
+    }
+
+    /// The nodes in progress that no demanded path waits on and that are
+    /// not in `loose`, in the order `every_node_in_progress` gives them. It
+    /// walks every node in progress through views no counter counts, for
+    /// `check_loose`.
+    fn left_out_of_loose(&self) -> Vec<NodeKey> {
+        self.every_node_in_progress()
+            .copied()
+            .filter(|key| !self.waits.is_demanded(*key) && !self.loose.contains(key))
+            .collect()
     }
 
     /// Every node in progress: a lookup, a body, a path waiting on its
