@@ -24,8 +24,11 @@ pub fn warm_solve_filed_nowhere(reference: &Reference, solve: &ModelPath) -> boo
 
 mod tests {
     use super::super::design::*;
-    use super::super::under_r::{at, len_k, probed, r, read};
-    use super::warm_solve_filed_nowhere;
+    use super::super::reference::Reference;
+    use super::super::under_r::{
+        at, len_k, len_k_beside, probed, warm_solve_meeting_no_view_opener,
+    };
+    use super::{warm_solve_filed_nowhere, worked_out_from_an_answer_in_no_store};
 
     /// The element's solve in the len/k pattern, under its first element.
     fn inner() -> ModelPath {
@@ -71,23 +74,78 @@ mod tests {
 
     #[test]
     fn a_warm_started_solve_whose_trials_meet_no_view_opener_is_not() {
-        let offers = |ints: &[i64]| problem(ints.iter().map(|int| vec![Part::Int(*int)]), 1);
-        let design = r(
-            [
-                (
-                    "solve",
-                    warm_solve(input("problem"), [read(&["n"])], [read(&["k"])]),
-                ),
-                ("n", solved_int(read(&["solve"]), 0)),
-                ("k", cell([read(&["n"]), constant(int(-6))])),
-            ],
-            [(named("problem"), offers(&[8, 6]))],
-        );
+        let design = warm_solve_meeting_no_view_opener();
         let reference = probed(&design, &at(&["solve"]));
         assert!(
             !reference.trials(&at(&["solve"])).is_empty(),
             "the solve ran trials"
         );
         assert!(!warm_solve_filed_nowhere(&reference, &at(&["solve"])));
+    }
+
+    /// The places of `design` for which `worked_out_from_an_answer_in_no_store`
+    /// holds and for which it does not, among `places`, each decided on a
+    /// reference of its own, so that what one place reached answers nothing
+    /// for the next.
+    fn left_out(design: &Inputs, places: &[ModelPath]) -> (Vec<ModelPath>, Vec<ModelPath>) {
+        places.iter().cloned().partition(|place| {
+            let mut reference = Reference::new(design.clone());
+            worked_out_from_an_answer_in_no_store(&mut reference, place)
+        })
+    }
+
+    #[test]
+    fn a_warm_started_solve_filed_nowhere_and_each_answer_that_reads_it_are_worked_out_from_an_answer_in_no_store()
+     {
+        let places = [
+            at(&["solve"]),
+            at(&["len"]),
+            at(&["elems"]),
+            at(&["ck"]),
+            inner(),
+        ];
+        let (out, kept) = left_out(&len_k(Start::Warm), &places);
+        assert_eq!(
+            out, places,
+            "the outer solve, and len, elems, ck and the element's solve, which read it"
+        );
+        assert_eq!(kept, []);
+    }
+
+    #[test]
+    fn nothing_in_the_len_k_pattern_with_its_outer_solve_cold_is_worked_out_from_an_answer_in_no_store()
+     {
+        let places = [
+            at(&["solve"]),
+            at(&["len"]),
+            at(&["elems"]),
+            at(&["ck"]),
+            inner(),
+        ];
+        let (out, kept) = left_out(&len_k(Start::Cold), &places);
+        assert_eq!(out, [], "a cold solve's run is filed wherever it nests");
+        assert_eq!(kept, places);
+    }
+
+    #[test]
+    fn a_place_that_reads_nothing_a_warm_started_solve_filed_nowhere_gives_is_not_worked_out_from_an_answer_in_no_store()
+     {
+        let design = len_k_beside(
+            Start::Warm,
+            [("other", cell([input("other")]))],
+            [(named("other"), int(4))],
+        );
+        let (out, kept) = left_out(&design, &[at(&["other"]), at(&["len"])]);
+        assert_eq!(out, [at(&["len"])], "len reads the outer solve");
+        assert_eq!(kept, [at(&["other"])], "other reads only its input");
+    }
+
+    #[test]
+    fn a_warm_started_solve_whose_trials_meet_no_view_opener_and_its_reader_are_not_worked_out_from_an_answer_in_no_store()
+     {
+        let places = [at(&["solve"]), at(&["n"]), at(&["k"])];
+        let (out, kept) = left_out(&warm_solve_meeting_no_view_opener(), &places);
+        assert_eq!(out, []);
+        assert_eq!(kept, places);
     }
 }
