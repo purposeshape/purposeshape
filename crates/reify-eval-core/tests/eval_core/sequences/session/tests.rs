@@ -1600,7 +1600,10 @@ fn a_warm_started_solve_that_is_filed_is_compared_by_check_2_and_the_order_check
 /// check leave len out: it is worked out from the solve's answer, which no
 /// store carries (contract 6, "When nothing is filed"). Check 1 compares
 /// it on each snapshot, so no answer is compared by no check (Leo's ruling
-/// of 2026-12-17 on esc-11997-3).
+/// of 2026-12-17 on esc-11997-3). The count of answers check 2 left out at
+/// which check 1 compared nothing is what shows len compared: the session
+/// adds the solve to each demand, so a count of what check 1 compared on a
+/// snapshot is above zero by the solve's own comparison.
 #[test]
 fn a_reader_of_a_warm_started_solve_filed_nowhere_is_compared_by_check_1() {
     let mut inputs = len_k(Start::Warm);
@@ -1622,25 +1625,25 @@ fn a_reader_of_a_warm_started_solve_filed_nowhere_is_compared_by_check_1() {
         reach.count(Shape::FreshCheckLeftOutFiledNowhere) > 0,
         "len is worked out from the solve's answer: {reach:?}"
     );
-    assert_eq!(reach.compared_by_no_check(), 0, "{reach:?}");
-    for snapshot in [0, 1] {
-        assert!(
-            reach.checked_on(snapshot) > 0,
-            "check 1 compared len on snapshot {snapshot}: {reach:?}"
-        );
-    }
+    assert_eq!(
+        reach.compared_by_no_check(),
+        0,
+        "check 1 compared len on each snapshot check 2 left it out on: {reach:?}"
+    );
 }
 
 /// A place that reads a warm-started solve filed nowhere through a
-/// declaration or a passed binding (the element's `k`, the element's solve)
-/// is worked out from that solve's answer (`filed_nowhere`), so demanding it
+/// declaration or a passed binding (`ck`, and the element's `k`, `q` and
+/// solve) is worked out from that solve's answer (`filed_nowhere`), so demanding it
 /// alone makes the session ask for the solve too: the core tells it, the
 /// reference is handed it (`warm_told`), and check 1 compares the place
 /// against the answer the core gave, not against a cold run of the solve.
 #[test]
 fn a_place_reading_a_warm_started_solve_filed_nowhere_through_a_declaration_asks_for_the_solve() {
     for demanded in [
+        vec![r(&["ck"])],
         vec![element_place("k")],
+        vec![element_place("q")],
         vec![element_place("inner")],
         vec![element_place("k"), element_place("inner")],
     ] {
@@ -1664,7 +1667,11 @@ fn a_place_reading_a_warm_started_solve_filed_nowhere_through_a_declaration_asks
             reach.count(Shape::FreshCheckLeftOutFiledNowhere) > 0,
             "demanding {demanded:?}, the place is worked out from the solve's answer: {reach:?}"
         );
-        assert_eq!(reach.compared_by_no_check(), 0, "demanding {demanded:?}: {reach:?}");
+        assert_eq!(
+            reach.compared_by_no_check(),
+            0,
+            "demanding {demanded:?}: {reach:?}"
+        );
     }
 }
 
