@@ -17,7 +17,7 @@ pub(crate) mod gate_runs;
 mod gate_walk;
 mod judge;
 mod meaning;
-mod merging;
+pub(crate) mod merging;
 pub(crate) mod moves;
 mod reached;
 mod released;
