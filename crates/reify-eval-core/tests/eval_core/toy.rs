@@ -798,13 +798,15 @@ impl Part {
 
     /// The name of the Rust type a solved node reads a value part as. A
     /// part left absent or unassigned is no value, so it has no such type:
-    /// `part_as` answers it before any type check, and it is named here as
-    /// the part it is.
+    /// `part_as` answers it before any type check, and asking for one
+    /// panics, naming the part.
     pub fn value_type_name(self) -> &'static str {
         match self {
             Part::Int(_) => type_name::<i64>(),
             Part::Flag(_) => type_name::<bool>(),
-            Part::Absent | Part::Unassigned => type_name::<Part>(),
+            Part::Absent | Part::Unassigned => {
+                unreachable!("the part {self:?} is no value, so it has no value type")
+            }
         }
     }
 

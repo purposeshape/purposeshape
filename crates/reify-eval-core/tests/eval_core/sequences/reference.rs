@@ -303,6 +303,23 @@ impl Trial {
         self.supposing().map(|(place, _)| place)
     }
 
+    /// Whether the trial's own view supposes absent at some place, as a
+    /// candidate leaving an unknown absent makes it.
+    pub fn supposes_absent(&self) -> bool {
+        self.supposes(&Expect::Absent)
+    }
+
+    /// Whether the trial's own view supposes the failure `toy::unassigned()`
+    /// at some place, as a candidate leaving an unknown unassigned makes it.
+    pub fn supposes_unassigned(&self) -> bool {
+        self.supposes(&Expect::Failure(toy::unassigned()))
+    }
+
+    /// Whether the trial's own view supposes `outcome` at some place.
+    fn supposes(&self, outcome: &Expect) -> bool {
+        self.supposing().any(|(_, supposed)| supposed == outcome)
+    }
+
     /// Each path the trial answered, with its answer.
     pub fn answers(&self) -> impl Iterator<Item = (&ModelPath, &Expected)> {
         self.reference
