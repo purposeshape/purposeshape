@@ -15,6 +15,10 @@
 //! from its result alone. A member with no shape, undefined or a
 //! selector, declares neither. Like a cell, a member holding a structure
 //! value declares the instance opened from it at `/open`.
+//!
+//! A member its writer gives a shape, of a sub written with `at`, holds
+//! that shape re-expressed in the sub's frame, read after the unit's value
+//! ([`handed_down`]); its kernel children are declared from that.
 
 use reify_eval_core::{Cx, Declaration, Hash128, Kind, KindId, Produced, Ref, Step};
 use reify_ir::{GeometryDescription, Value};
@@ -24,6 +28,7 @@ use crate::cell_result::CellResult;
 use crate::core_seam;
 use crate::declarations::{self, KERNEL};
 use crate::failure::{InstanceFailure, KernelKind};
+use crate::handed_down;
 use crate::kernel_slot::KernelChildren;
 use crate::kind_ids;
 use crate::step_map;
@@ -40,9 +45,9 @@ impl Kind for GeometryMemberKind {
             Ok(kernel) => *kernel,
             Err(answered) => return answered,
         };
-        core_seam::changed(cell::body(cx, Self::ID).await, |result| {
-            result.with_kernel(kernel)
-        })
+        let body = cell::body(cx, Self::ID).await;
+        let body = handed_down::re_expressed(cx, Self::ID, body).await;
+        core_seam::changed(body, |result| result.with_kernel(kernel))
     }
 
     fn content(out: &CellResult) -> Option<Hash128> {

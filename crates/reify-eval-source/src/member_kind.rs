@@ -129,8 +129,10 @@ pub(crate) fn kind<'t>(
 }
 
 /// Whether a value of type `ty` is geometry, or a collection or option of it:
-/// something only a kernel produces.
-fn is_geometry_type(ty: &Type) -> bool {
+/// something only a kernel produces. The one rule for what a geometry
+/// member is, which the instance layer also reads to tell an argument given
+/// to a geometry parameter.
+pub fn is_geometry_type(ty: &Type) -> bool {
     match ty {
         Type::Geometry | Type::Feature | Type::Selector(_) | Type::AnySelector => true,
         Type::List(element) | Type::Set(element) | Type::Keyed(element) | Type::Option(element) => {

@@ -30,7 +30,11 @@
 //! geometry member whose row is this crate's geometry member kind is
 //! evaluated as such a cell is, and declared with a cell's bindings and the
 //! kinds of its kernel children the kernel slot names
-//! ([`declarations::geometry_member`]). A member whose row names a kind
+//! ([`declarations::geometry_member`]). A sub written with `at` and given an
+//! argument for a geometry parameter carries its own name, which each of
+//! its geometry members its writer gives an argument reads its placement
+//! through, to re-express the shape it is handed ([`crate::handed_down`]).
+//! A member whose row names a kind
 //! supplied from outside this crate, a geometry member's, is declared with
 //! exactly a cell's bindings for its own unit where it has one
 //! ([`declarations::supplied`]). A guarded braces argument is read under
@@ -48,6 +52,7 @@ use reify_core::{DefinitionName, PathName};
 use reify_eval_core::{Declaration, KindId};
 use reify_eval_source::{
     ArgumentScope, CollectionMember, DeclaredType, KeyedEntry, Member, MemberKind, MemberTable,
+    is_geometry_type,
 };
 
 use crate::auto_sites::AutosAt;
@@ -152,10 +157,13 @@ pub(crate) fn writes_unknown_or_objective(
 pub(crate) enum Evaluation {
     /// By the kind its row gives, instantiating, where the member is a sub,
     /// as each of `subs` says, one per declaration of its name in table
-    /// order; none where it is no sub.
+    /// order; none where it is no sub. `placed` is the sub's name where it
+    /// is written with `at` and given an argument for a geometry parameter
+    /// ([`declarations::placed_sub`]).
     Kind {
         kind: KindId,
         subs: Vec<Instantiation>,
+        placed: Option<PathName>,
     },
     /// By the collection kind.
     Collection(Box<Collection>),
@@ -184,7 +192,7 @@ impl Evaluation {
     /// instances, or a port.
     fn declares_a_summary(&self) -> bool {
         match self {
-            Evaluation::Kind { kind, subs } => !subs.is_empty() && *kind == kind_ids::INSTANCE,
+            Evaluation::Kind { kind, subs, .. } => !subs.is_empty() && *kind == kind_ids::INSTANCE,
             Evaluation::Collection(_) | Evaluation::Port(_) => true,
             Evaluation::Supplied { .. }
             | Evaluation::Cell(_)
@@ -197,7 +205,13 @@ impl Evaluation {
     /// The child evaluated so, declared at `place`.
     pub(crate) fn declaration(&self, place: &UnitPlace<'_>) -> Declaration {
         match self {
-            Evaluation::Kind { kind, subs } => declarations::member(*kind, subs, place.at_root),
+            Evaluation::Kind { kind, subs, placed } => {
+                let member = declarations::member(*kind, subs, place.at_root);
+                match placed {
+                    Some(sub) => declarations::placed_sub(member, sub),
+                    None => member,
+                }
+            }
             Evaluation::Collection(collection) => {
                 declarations::collection(collection, place.at_root)
             }
@@ -333,6 +347,7 @@ fn several(
                     )
                 })
                 .collect(),
+            placed: None,
         },
         Some(_) => Evaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::SeveralDeclarations)),
     }
@@ -406,8 +421,25 @@ fn by_row(
     }
     Evaluation::Kind {
         kind,
+        placed: sub.as_ref().and_then(|_| placed_sub(name, deciding)),
         subs: sub.into_iter().collect(),
     }
+}
+
+/// The name of the sub `name`, declared by `member`, where it is written
+/// with `at` and given an argument for a geometry parameter: what each of
+/// its geometry members its writer gives an argument reads its placement
+/// through, to re-express the shape it is handed (PRD geometry-on-the-core
+/// 5.5, Q22). None for every other member, so a sub's declaration carries
+/// its name only where a shape handed down to it needs it.
+fn placed_sub(name: &PathName, member: &Member) -> Option<PathName> {
+    let handed_a_shape = member.arguments.iter().any(|argument| {
+        argument
+            .parameter_type
+            .as_ref()
+            .is_some_and(is_geometry_type)
+    });
+    (member.at.is_some() && handed_a_shape).then(|| name.clone())
 }
 
 /// What the declaration `member` of `name`, written in the text of the
