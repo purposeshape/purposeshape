@@ -116,20 +116,25 @@ mod tests {
     use super::{composed, placements};
     use crate::adapter::walked;
     use crate::declarations::INSTANCE;
-    use crate::host::{Host, HostAnswer, Settings};
+    use crate::failure::{InstanceFailure, Unbuilt};
+    use crate::host::{AnswerFailure, Host, HostAnswer, Settings};
     use crate::member_kinds::MemberKinds;
     use crate::step_map;
     use crate::test_support::{compiled, in_entry, member_step, member_unit};
 
     /// `Pair` reads a body through a sub with no `at` (`a`) and one with
-    /// (`b`), a geometry parameter and a length through `b`; `Quad` reads a
-    /// body two subs down, each written with `at`.
+    /// (`b`), a geometry parameter and a length through `b`, and a list and
+    /// an option of shapes through each; `Quad` reads a body two subs down,
+    /// each written with `at`.
     const SOURCE: &str = "structure def Peg { param w : Length = 10mm  \
-                          param p : Solid = box(w, w, 1mm)  pub let body = box(w, w, w) }\n\
+                          param p : Solid = box(w, w, 1mm)  pub let body = box(w, w, w)  \
+                          pub let parts = [box(w, w, w)]  \
+                          param o : Option<Solid> = some(box(w, w, 1mm)) }\n\
                           structure def Pair { sub a : Peg  \
                           sub b : Peg at transform3(orient_identity(), vec3(50mm, 0mm, 0mm))  \
                           let ua = self.a.body  let ub = self.b.body  let up = self.b.p  \
-                          let uw = self.b.w }\n\
+                          let uw = self.b.w  let ups = self.b.parts  let uo = self.b.o  \
+                          let uas = self.a.parts }\n\
                           structure def Quad { \
                           sub c : Pair at transform3(orient_identity(), vec3(0mm, 30mm, 0mm))  \
                           let ucb = self.c.b.body }\n";
@@ -157,6 +162,15 @@ mod tests {
         assert_eq!(placed_in("Pair", "ub"), own_at("b"));
         assert_eq!(placed_in("Pair", "ua"), own_at("a"));
         assert_eq!(placed_in("Pair", "up"), own_at("b"));
+    }
+
+    /// A read typed a list or an option of shapes through a sub is a placed
+    /// read too: detection is by geometry type, not by `Solid` alone.
+    #[test]
+    fn a_list_or_an_option_of_shapes_read_through_a_sub_asks_that_sub_s_placement() {
+        let own_at = |sub| vec![vec![Ref::binding(INSTANCE).step(at(sub))]];
+        assert_eq!(placed_in("Pair", "ups"), own_at("b"));
+        assert_eq!(placed_in("Pair", "uo"), own_at("b"));
     }
 
     /// A read through a sub that is no geometry is no placed read, so it
@@ -277,6 +291,76 @@ mod tests {
             answered[5],
             Value::Geometry(placed(at_b, description(&answered[6]))),
             "`Pair.up`"
+        );
+    }
+
+    /// A list of shapes read through a placed sub has each shape placed by
+    /// the sub's `at`, and an option of a shape has its shape placed; read
+    /// through a sub with no `at`, the list is as it is (Q5).
+    #[test]
+    fn a_list_or_an_option_of_shapes_read_through_a_placed_sub_is_placed() {
+        let answered = answers(
+            "Pair",
+            &[
+                "Pair.ups",
+                "Pair/at[b]",
+                "Pair.b.parts",
+                "Pair.uo",
+                "Pair.b.o",
+                "Pair.uas",
+                "Pair.a.parts",
+            ],
+        );
+        let at_b = &answered[1];
+        let Value::List(parts) = &answered[2] else {
+            panic!("`Pair.b.parts` is a list, not {:?}", answered[2]);
+        };
+        let [part] = parts.as_slice() else {
+            panic!("`Pair.b.parts` holds one shape, not {parts:?}");
+        };
+        assert_eq!(
+            answered[0],
+            Value::List(vec![Value::Geometry(placed(at_b, description(part)))]),
+            "`Pair.ups`"
+        );
+        let Value::Option(Some(inner)) = &answered[4] else {
+            panic!("`Pair.b.o` is some shape, not {:?}", answered[4]);
+        };
+        assert_eq!(
+            answered[3],
+            Value::Option(Some(Box::new(Value::Geometry(placed(
+                at_b,
+                description(inner)
+            ))))),
+            "`Pair.uo`"
+        );
+        assert_eq!(answered[5], answered[6], "`Pair.uas` is `Pair.a.parts`");
+    }
+
+    /// `Labelled` reads a selector over a body through a sub written with
+    /// `at`, which only leaf θ (#12302) places.
+    const SELECTOR: &str = "structure def Peg { pub let body = box(10mm, 10mm, 10mm)  \
+                            pub let f = face(body, \"root\") }\n\
+                            structure def Labelled { \
+                            sub b : Peg at transform3(orient_identity(), vec3(50mm, 0mm, 0mm))  \
+                            let uf = self.b.f }\n";
+
+    /// A selector read through a placed sub is refused, not built.
+    #[test]
+    fn a_selector_read_through_a_placed_sub_is_refused() {
+        let mut host = Host::debugging();
+        let loaded = host.load(
+            &compiled(SELECTOR),
+            &MemberKinds::built(),
+            &[in_entry("Labelled")],
+            &Settings::default(),
+        );
+        let path = InstancePath::from_str("Labelled.uf").expect("a test path parses");
+        assert_eq!(
+            host.answer(&loaded, &path),
+            Ok(HostAnswer::Failed(AnswerFailure::Instance(
+                InstanceFailure::NotBuilt(Unbuilt::SelectorOrGeometry)
+            )))
         );
     }
 

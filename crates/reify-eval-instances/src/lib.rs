@@ -53,6 +53,7 @@ mod name_declarations;
 mod part_reach;
 mod placed_read;
 mod placement;
+mod placing;
 pub mod planning_layout;
 mod port;
 mod port_members;

@@ -282,6 +282,62 @@ mod tests {
         assert_eq!(answered, [Value::Undef, Value::Undef]);
     }
 
+    /// `Stack` hands the plate's body, in a list and in an option, down to
+    /// `l` and `s`, written with `at`, and the list to `n`, written with
+    /// none.
+    const COLLECTIONS: &str = "structure def Plate { pub let body = box(100mm, 100mm, 5mm) }\n\
+                               structure def Carrier { param parts : List<Solid>  \
+                               param o : Option<Solid> = none }\n\
+                               structure def Stack { sub plate : Plate  \
+                               sub l : Carrier { parts = [self.plate.body] } \
+                               at transform3(orient_identity(), vec3(30mm, 0mm, 0mm))  \
+                               sub s : Carrier { parts = [self.plate.body]  \
+                               o = some(self.plate.body) } \
+                               at transform3(orient_identity(), vec3(30mm, 0mm, 0mm))  \
+                               sub n : Carrier { parts = [self.plate.body] }  \
+                               let pb = self.plate.body }\n";
+
+    /// A list or an option of shapes handed down to a placed sub has each
+    /// shape placed by the inverse of the sub's `at` (Q22); handed to a sub
+    /// with no `at`, the list is as given.
+    #[test]
+    fn a_list_or_an_option_of_shapes_handed_down_to_a_placed_sub_is_re_expressed() {
+        let answered = answers_of(
+            COLLECTIONS,
+            "Stack",
+            &[
+                "Stack.l.parts",
+                "Stack/at[l]",
+                "Stack.pb",
+                "Stack.s.o",
+                "Stack/at[s]",
+                "Stack.n.parts",
+            ],
+        );
+        let re_expressed = |at: &Value| {
+            let inverse = inverse_transform(at).expect("a sub's `at` has an inverse");
+            Value::Geometry(
+                GeometryDescription::placed(inverse, description(&answered[2]))
+                    .expect("a transform places a shape"),
+            )
+        };
+        assert_eq!(
+            answered[0],
+            Value::List(vec![re_expressed(&answered[1])]),
+            "`Stack.l.parts`"
+        );
+        assert_eq!(
+            answered[3],
+            Value::Option(Some(Box::new(re_expressed(&answered[4])))),
+            "`Stack.s.o`"
+        );
+        assert_eq!(
+            answered[5],
+            Value::List(vec![answered[2].clone()]),
+            "`Stack.n.parts`"
+        );
+    }
+
     fn answered_length(millimetres: f64) -> Value {
         Value::Scalar {
             si_value: millimetres / 1000.0,
