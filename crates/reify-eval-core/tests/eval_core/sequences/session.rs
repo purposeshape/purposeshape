@@ -297,8 +297,18 @@ pub fn check(case: &Case, make_core: &MakeCore) -> Result<Reach, Mismatch> {
     }
     session.finish(case.events.len())?;
     let kernel = released::kernel(&world.record());
-    session.fresh_check(FreshCheck::Selection, make_core, &world)?;
-    session.fresh_check(FreshCheck::Order, make_core, &toy::World::default())?;
+    let carried = session.carried();
+    session.fresh_check(FreshCheck::Selection, &carried, make_core, &world)?;
+    session.fresh_check(
+        FreshCheck::Order,
+        &carried,
+        make_core,
+        &toy::World::default(),
+    )?;
+    session.reach.reached_times(
+        Shape::FiledWarmSolveComparedByBothChecks,
+        carried.warm_solves,
+    );
     session.trimmed_bare(case.events.len(), &kernel)?;
     Ok(session.reach)
 }
@@ -725,28 +735,30 @@ impl<'m> Session<'m> {
     }
 
     /// A fresh core asked for every answered path a store can carry
-    /// (`Carried`) gives the same answers. Check 2 builds it on the session
-    /// core's selection of the results not claimed deterministic (PRD 5.5
-    /// check 2) and asks in the session's order, so its answers are those
-    /// of an evaluation handed the results the session's run gave. The
-    /// order check asks latest first, on a core handed only the session's
-    /// results of the kinds that start from what was there last time, warm
-    /// nodes' and warm-started solves', claimed deterministic or not: such
-    /// a result depends on what was there before it, so a core asked in
-    /// another order would make others by design (contract 5.7), even where
-    /// the session's run was given nothing and ran cold, the first at its
-    /// path, which a core asked latest first would start from a later
-    /// answer. It is handed no other result, and no shape, which would hold
-    /// a box in a kernel world its own never issued. Both leave out, and
-    /// count, each answer worked out from an answer no store holds,
-    /// whatever it claims: a warm-started solve's first answer, made with
-    /// nothing there last time, claims determinism, yet a core asked latest
-    /// first, holding no record of it, starts it from a later answer. Check
-    /// 2 also counts each answer it leaves out at which check 1 compared
-    /// nothing (`Reach::compared_by_no_check`), which the gate holds at zero.
+    /// (`carried`, the one split both checks are given) gives the same
+    /// answers. Check 2 builds it on the session core's selection of the
+    /// results not claimed deterministic (PRD 5.5 check 2) and asks in the
+    /// session's order, so its answers are those of an evaluation handed the
+    /// results the session's run gave. The order check asks latest first, on
+    /// a core handed only the session's results of the kinds that start from
+    /// what was there last time, warm nodes' and warm-started solves',
+    /// claimed deterministic or not: such a result depends on what was there
+    /// before it, so a core asked in another order would make others by
+    /// design (contract 5.7), even where the session's run was given nothing
+    /// and ran cold, the first at its path, which a core asked latest first
+    /// would start from a later answer. It is handed no other result, and no
+    /// shape, which would hold a box in a kernel world its own never issued.
+    /// Both leave out, and count, each answer worked out from an answer no
+    /// store holds, whatever it claims: a warm-started solve's first answer,
+    /// made with nothing there last time, claims determinism, yet a core
+    /// asked latest first, holding no record of it, starts it from a later
+    /// answer. Check 2 also counts each answer it leaves out at which check
+    /// 1 compared nothing (`Reach::compared_by_no_check`), which the gate
+    /// holds at zero.
     fn fresh_check(
         &mut self,
         check: FreshCheck,
+        carried: &Carried,
         make_core: &MakeCore,
         world: &toy::World,
     ) -> Result<(), Mismatch> {
@@ -769,7 +781,6 @@ impl<'m> Session<'m> {
                 make_core(warm_results, world, &toy::Faults::default())
             }
         };
-        let carried = self.carried();
         let mut fresh = OnePerRequest::new(core, self.models.iter().map(to_core));
         let ask = |at: &At| fresh.ask(at).map(Seen::of_answer);
         let found = match check {
@@ -785,14 +796,7 @@ impl<'m> Session<'m> {
         let left_out = u64::try_from(carried.left_out.len()).expect("a count fits u64");
         self.reach.reached_times(check.left_out(), left_out);
         match check {
-            FreshCheck::Order => {
-                self.reach.reached_times(Shape::OrderComparison, compared);
-                // Check 2 ran first, on the same answers.
-                self.reach.reached_times(
-                    Shape::FiledWarmSolveComparedByBothChecks,
-                    carried.warm_solves,
-                );
-            }
+            FreshCheck::Order => self.reach.reached_times(Shape::OrderComparison, compared),
             FreshCheck::Selection => {
                 let compared_by_check_1 = &self.compared_by_check_1;
                 let uncompared = carried
@@ -820,7 +824,8 @@ impl<'m> Session<'m> {
     }
 
     /// The session's first answers, split by what a store can carry, each
-    /// snapshot's decided at once.
+    /// snapshot's decided at once. `check` works it out once, after the
+    /// session's last event, and hands it to both checks.
     fn carried(&mut self) -> Carried {
         let mut on: BTreeMap<usize, Vec<ModelPath>> = BTreeMap::new();
         for first in &self.first {
@@ -842,18 +847,19 @@ impl<'m> Session<'m> {
             left_out: Vec::new(),
             warm_solves: 0,
         };
-        for first in self.first.clone() {
-            let path = self.model_path(&first.at.path);
-            if worked_out[&first.at.snapshot].contains(&path) {
-                carried.left_out.push(first.at);
+        for index in 0..self.first.len() {
+            let at = self.first[index].at.clone();
+            let path = self.model_path(&at.path);
+            if worked_out[&at.snapshot].contains(&path) {
+                carried.left_out.push(at);
                 continue;
             }
-            let reference = self.reference(first.at.snapshot);
+            let reference = self.reference(at.snapshot);
             let warm_solve = reference
                 .declared(&path)
                 .is_some_and(|decl| decl.kind == ToyKind::Solve(Start::Warm));
             carried.warm_solves += u64::from(warm_solve);
-            carried.compared.push(first);
+            carried.compared.push(self.first[index].clone());
         }
         carried
     }
