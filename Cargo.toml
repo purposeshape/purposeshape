@@ -12,6 +12,7 @@ members = [
     "crates/reify-gcode",
     "crates/reify-mesh-morph",
     "crates/reify-meshing",
+    "crates/reify-mesh-worker",
     "crates/reify-constraints",
     "crates/reify-doc",
     "crates/reify-doc-build",
