@@ -109,20 +109,26 @@ mod tests {
     use reify_core::InstancePath;
     use reify_core::ty::SelectorKind;
     use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
+    use reify_eval_source::MemberKind;
     use reify_ir::{GeometryDescription, Value};
 
+    use crate::cause::Class;
     use crate::cell_result::CellResult;
     use crate::core_seam;
     use crate::failure::{InstanceFailure, KernelKind};
-    use crate::host::{AnswerFailure, Host, HostAnswer, Settings};
-    use crate::kernel_slot::{DESCRIPTION, KernelSlot};
+    use crate::host::{AnswerFailure, Host, HostAnswer, Loaded, Settings};
+    use crate::kernel_slot::{CallAnswer, DESCRIPTION, KernelSlot, call_argument};
     use crate::member_kinds::MemberKinds;
     use crate::test_support::{compiled, in_entry};
 
     const SOURCE: &str = "structure def Block { param w : Length = 10mm  let body = box(w, w, w) }\n\
                           structure def Bare { param shell : Geometry }\n\
                           structure def Sel { param w : Length = 10mm  let b = box(w, w, w)  \
-                          let f = face(b, \"root\")  let t = vertex(b, \"tip\") }\n";
+                          let f = face(b, \"root\")  let t = vertex(b, \"tip\") }\n\
+                          structure def Vol { param w : Length = 10mm  let body = box(w, w, w)  \
+                          let v = volume(body) }\n\
+                          structure def Twice { sub a : Vol  sub b : Vol }\n\
+                          structure def Hollow { param shell : Solid  let v = volume(shell) }\n";
 
     /// A realize kind that reads the description its declaration is bound
     /// and answers it back, so a test sees what the member handed down.
@@ -155,6 +161,60 @@ mod tests {
         }
     }
 
+    /// A call kind that reads the name and the one argument its
+    /// declaration is bound and answers a marker of both, so a test sees
+    /// what the call child was handed.
+    struct StandInVolume;
+
+    impl Kind for StandInVolume {
+        type Out = CallAnswer;
+        const ID: KindId = KindId("instances.test.stand-in-volume");
+        const VERSION: u32 = 1;
+
+        async fn run(cx: &Cx) -> Produced<CallAnswer> {
+            match core_seam::need::<Value, _>(cx, &Ref::binding(call_argument(0))).await {
+                Ok(argument) => core_seam::value(CallAnswer::new(marker(&argument))),
+                Err(answered) => answered,
+            }
+        }
+
+        fn content(out: &CallAnswer) -> Option<Hash128> {
+            Some(out.content())
+        }
+
+        fn size(out: &CallAnswer) -> u64 {
+            u64::try_from(std::mem::size_of_val(out)).unwrap_or(u64::MAX)
+        }
+    }
+
+    /// What [`StandInVolume`] answers for a call given `argument`.
+    fn marker(argument: &Value) -> Value {
+        Value::String(format!("volume of {argument}"))
+    }
+
+    /// The built table with [`StandInVolume`] in the kernel slot for
+    /// `volume`, and a host that evaluates it.
+    fn with_volume() -> (Host, MemberKinds) {
+        let kinds = MemberKinds::built()
+            .with_kernel(KernelSlot::empty().with_call("volume", StandInVolume::ID));
+        (Host::with_kind::<StandInVolume>(), kinds)
+    }
+
+    fn path(at: &str) -> InstancePath {
+        InstancePath::from_str(at).expect("a test path parses")
+    }
+
+    /// `SOURCE` loaded on `host` with a root at `root`, its members
+    /// evaluated by `member_kinds`.
+    fn loaded(host: &mut Host, member_kinds: &MemberKinds, root: &str) -> Loaded {
+        host.load(
+            &compiled(SOURCE),
+            member_kinds,
+            &[in_entry(root)],
+            &Settings::default(),
+        )
+    }
+
     /// The answers at `paths` of `SOURCE` loaded with a root at `root` on
     /// `host`, its members evaluated by `member_kinds`, asked in order.
     fn answers(
@@ -163,17 +223,11 @@ mod tests {
         root: &str,
         paths: &[&str],
     ) -> Vec<HostAnswer> {
-        let loaded = host.load(
-            &compiled(SOURCE),
-            member_kinds,
-            &[in_entry(root)],
-            &Settings::default(),
-        );
+        let loaded = loaded(&mut host, member_kinds, root);
         paths
             .iter()
             .map(|at| {
-                let path = InstancePath::from_str(at).expect("a test path parses");
-                host.answer(&loaded, &path)
+                host.answer(&loaded, &path(at))
                     .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
             })
             .collect()
@@ -319,5 +373,115 @@ mod tests {
             assert_eq!(answered.to_string(), format!("{name}({b}, {label})"));
         }
         assert_eq!(answered[3..], [HostAnswer::Absent, HostAnswer::Absent]);
+    }
+
+    /// With a kind in the kernel slot for `volume`, `volume(body)` declares
+    /// its call child below the cell at `/call[0]`, of that kind, bound the
+    /// evaluated argument as a constant, and the cell answers what the
+    /// child answers.
+    #[test]
+    fn a_call_the_slot_names_a_kind_for_is_answered_by_its_call_child() {
+        let (host, kinds) = with_volume();
+        let answered = answers(host, &kinds, "Vol", &["Vol.body", "Vol.v", "Vol.v/call[0]"]);
+        let HostAnswer::Value(body) = &answered[0] else {
+            panic!("`Vol.body` answers a description: {:?}", answered[0]);
+        };
+        assert!(matches!(body, Value::Geometry(_)), "`Vol.body`: {body:?}");
+        assert_eq!(answered[1], HostAnswer::Value(marker(body)), "`Vol.v`");
+        assert_eq!(answered[2], answered[1], "`Vol.v/call[0]`");
+    }
+
+    /// The call's answer does not depend on the order things are asked in.
+    #[test]
+    fn a_call_answers_alike_in_either_order_of_asking() {
+        let (host, kinds) = with_volume();
+        let call_first = answers(host, &kinds, "Vol", &["Vol.v", "Vol.body"]);
+        let (host, kinds) = with_volume();
+        let mut body_first = answers(host, &kinds, "Vol", &["Vol.body", "Vol.v"]);
+        body_first.reverse();
+        assert_eq!(call_first, body_first);
+    }
+
+    /// Two cells at two places whose calls are given equal arguments read
+    /// call children of equal content: the child is declared by what the
+    /// call is given alone (the two-places check, contract 5.4), so the
+    /// core runs its body once for both.
+    #[test]
+    fn calls_given_equal_arguments_at_two_places_read_children_of_equal_content() {
+        let (mut host, kinds) = with_volume();
+        let loaded = loaded(&mut host, &kinds, "Twice");
+        let a = host
+            .value_at::<CallAnswer>(&loaded, &path("Twice.a.v/call[0]"))
+            .expect("`Twice.a.v` declares its call child");
+        let b = host
+            .value_at::<CallAnswer>(&loaded, &path("Twice.b.v/call[0]"))
+            .expect("`Twice.b.v` declares its call child");
+        assert_eq!(a, b);
+        assert_eq!(a.content(), b.content());
+        assert_eq!(host.body_runs().of_kind(StandInVolume::ID.0), 1);
+        assert_eq!(
+            host.answer(&loaded, &path("Twice.a.v")),
+            host.answer(&loaded, &path("Twice.b.v"))
+        );
+    }
+
+    /// With the kernel slot empty, a call given a shape answers
+    /// `no-kind-supplied`, naming the call, and declares no child.
+    #[test]
+    fn a_call_the_slot_names_no_kind_for_answers_that_none_is_supplied() {
+        let answered = answers(
+            Host::new(),
+            &MemberKinds::built(),
+            "Vol",
+            &["Vol.v", "Vol.v/call[0]"],
+        );
+        assert_eq!(
+            answered,
+            [
+                no_kernel_kind(KernelKind::Call("volume".to_string())),
+                HostAnswer::Absent
+            ]
+        );
+    }
+
+    /// With the geometry member row emptied, the call's operand fails, so
+    /// the cell is blocked by it: the call is never asked, and its kind
+    /// never runs.
+    #[test]
+    fn a_call_whose_operand_fails_is_blocked_by_it_and_never_asked() {
+        let (mut host, kinds) = with_volume();
+        let kinds = kinds.without_row(MemberKind::GeometryMember);
+        let loaded = loaded(&mut host, &kinds, "Vol");
+        assert_eq!(
+            host.answer(&loaded, &path("Vol.v")),
+            Ok(HostAnswer::Failed(AnswerFailure::Blocked))
+        );
+        assert_eq!(
+            host.answer(&loaded, &path("Vol.v/call[0]")),
+            Ok(HostAnswer::Absent)
+        );
+        assert_eq!(host.body_runs().of_kind(StandInVolume::ID.0), 0);
+    }
+
+    /// A call whose operand is undefined declares no child, and the cell is
+    /// undefined of the operand's class: a root's parameter with no value
+    /// given, partial.
+    #[test]
+    fn a_call_whose_operand_is_undefined_is_undefined_of_its_class() {
+        let (mut host, kinds) = with_volume();
+        let loaded = loaded(&mut host, &kinds, "Hollow");
+        let v = host
+            .value_at::<CellResult>(&loaded, &path("Hollow.v"))
+            .expect("`Hollow.v` answers a cell's result");
+        assert!(v.value.is_undef(), "`Hollow.v`: {:?}", v.value);
+        assert_eq!(
+            v.undefined.as_ref().map(|undefined| undefined.class()),
+            Some(Class::Partial)
+        );
+        assert_eq!(
+            host.answer(&loaded, &path("Hollow.v/call[0]")),
+            Ok(HostAnswer::Absent)
+        );
+        assert_eq!(host.body_runs().of_kind(StandInVolume::ID.0), 0);
     }
 }

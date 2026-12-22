@@ -2,6 +2,7 @@
 //! answers its reads have so far, and driven to its end on the core.
 
 pub(crate) mod drive;
+mod call;
 mod make;
 pub(crate) mod open;
 mod reader;
