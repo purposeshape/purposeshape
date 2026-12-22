@@ -71,8 +71,8 @@ use super::design::{
     call_step, constraint, unknown,
 };
 use super::expected::{
-    Expect, Expected, Invalid, Out, Typed, out_of, part_expect, typed_bool, typed_calls, typed_decl,
-    typed_int, typed_members, typed_problem, typed_shape, typed_solution,
+    Expect, Expected, Invalid, Out, Typed, out_of, part_expect, typed_bool, typed_calls,
+    typed_decl, typed_int, typed_members, typed_problem, typed_shape, typed_solution,
 };
 use crate::probe::{Log, Saw, Sight};
 use crate::toy;

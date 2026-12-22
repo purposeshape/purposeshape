@@ -160,7 +160,7 @@ the trace's rule for K3 and K4, in the ruled words of contract 6's "What
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/reference.rs'
-blob = 'a2a441254c980fb5c4925b8c2bcd697a6f25fffb'
+blob = 'de5237803d2cbba38a04b4ded5fc683600c0cbef'
 what = '''
 each trial's structure, as the reference interpreter gives it; since #11593
 `substitution`, which supposes each part's outcome at its unknown's place,
