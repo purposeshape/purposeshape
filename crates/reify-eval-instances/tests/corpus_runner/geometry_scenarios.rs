@@ -115,3 +115,69 @@ fn scenario_geo_g2() {
     assert_eq!(ub.to_string(), format!("placed({at_b}, {b_body})"));
     assert_eq!(reads_first[3], reads_first[4], "`Pair.ua` is `Pair.a.body`");
 }
+
+/// Scenario G3: a made value and a structure value carry geometry. `Shop`
+/// makes a `Tool` given `r`, so `tool.body` is the made `Tool`'s body in
+/// its own frame, `box(3 mm, 3 mm, 3 mm)`, unplaced; `self.s`, the placed
+/// sub read as a value, holds the field `body`, `Shop.s.body`'s description
+/// in the sub's own frame, unplaced by its `at`. The sub's as-value is
+/// built, the value `self.s` reads. Asked in either order, the answers are
+/// the same.
+#[test]
+fn scenario_geo_g3() {
+    const SOURCE: &str = "structure def Tool { param r : Length = 2mm  \
+                          param body : Solid = box(r, r, r) }\n\
+                          structure def Shop { \
+                          sub s : Tool at transform3(orient_identity(), vec3(5mm, 0mm, 0mm))  \
+                          let tool = Tool(r: 3mm)  let d = tool.body  let e = self.s }\n";
+    let paths = [
+        "Shop.d",
+        "Shop.e",
+        "Shop.s/as-value",
+        "Shop.s.body",
+        "Shop.tool",
+    ];
+    let values_first = answers(SOURCE, "Shop", &paths);
+    let mut members_first = answers(
+        SOURCE,
+        "Shop",
+        &[
+            "Shop.tool",
+            "Shop.s.body",
+            "Shop.s/as-value",
+            "Shop.e",
+            "Shop.d",
+        ],
+    );
+    members_first.reverse();
+    assert_eq!(values_first, members_first, "asked in either order");
+
+    let d = description("Shop.d", &values_first[0]);
+    assert_eq!(d.to_string(), "box(0.003 m, 0.003 m, 0.003 m)");
+    let s_body = description("Shop.s.body", &values_first[3]);
+    assert_eq!(s_body.to_string(), "box(0.002 m, 0.002 m, 0.002 m)");
+
+    let HostAnswer::Value(Value::StructureInstance(e)) = &values_first[1] else {
+        panic!("`Shop.e` answers a structure value: {:?}", values_first[1]);
+    };
+    assert_eq!(
+        e.fields.get("body"),
+        Some(&Value::Geometry(s_body)),
+        "`Shop.e` holds `Shop.s.body`, unplaced"
+    );
+    assert_eq!(
+        values_first[2], values_first[1],
+        "`Shop.s/as-value` is built, the value `self.s` reads"
+    );
+    let HostAnswer::Value(Value::StructureInstance(tool)) = &values_first[4] else {
+        panic!(
+            "`Shop.tool` answers a structure value: {:?}",
+            values_first[4]
+        );
+    };
+    assert_eq!(
+        tool.fields.get("body"),
+        Some(&Value::Geometry(d)),
+        "the made value holds the body `tool.body` reads"
+    );
+}

@@ -114,4 +114,94 @@ mod tests {
             Err(Unmade::NotBuilt(Unbuilt::SelectorOrGeometry))
         );
     }
+
+    /// `Shop` makes a `Tool` given `r`, reads the made value's body, and
+    /// reads its placed sub `s` as a value (scenario G3).
+    const SHOP: &str = "structure def Tool { param r : Length = 2mm  \
+                        param body : Solid = box(r, r, r) }\n\
+                        structure def Shop { \
+                        sub s : Tool at transform3(orient_identity(), vec3(5mm, 0mm, 0mm))  \
+                        let tool = Tool(r: 3mm)  let d = tool.body  let e = self.s }\n";
+
+    /// The answers at `paths` of `SHOP` with a root at `Shop`, asked in
+    /// order.
+    fn shop_answers(paths: &[&str]) -> Vec<crate::host::HostAnswer> {
+        use std::str::FromStr;
+
+        use crate::host::{Host, Settings};
+        use crate::member_kinds::MemberKinds;
+        use crate::test_support::{compiled, in_entry};
+
+        let mut host = Host::debugging();
+        let loaded = host.load(
+            &compiled(SHOP),
+            &MemberKinds::built(),
+            &[in_entry("Shop")],
+            &Settings::default(),
+        );
+        let answered = paths
+            .iter()
+            .map(|at| {
+                let path = reify_core::InstancePath::from_str(at).expect("a test path parses");
+                host.answer(&loaded, &path)
+                    .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
+            })
+            .collect();
+        assert!(host.take_reports().is_empty(), "the core reports nothing");
+        answered
+    }
+
+    /// The value `answer` holds.
+    fn value_of(at: &str, answer: &crate::host::HostAnswer) -> Value {
+        match answer {
+            crate::host::HostAnswer::Value(value) => value.clone(),
+            other => panic!("`{at}` answers a value, not {other:?}"),
+        }
+    }
+
+    fn millimetres(length: f64) -> Value {
+        Value::Scalar {
+            si_value: length / 1000.0,
+            dimension: reify_core::DimensionVector::LENGTH,
+        }
+    }
+
+    /// A made value carries its geometry parameter as the description in
+    /// the frame of the instance that made it: `tool.body` is the made
+    /// `Tool`'s `box(3 mm, 3 mm, 3 mm)`, unplaced.
+    #[test]
+    fn a_made_value_carries_its_body_in_its_own_frame() {
+        let d = value_of("Shop.d", &shop_answers(&["Shop.d"])[0]);
+        let expected = reify_ir::GeometryDescription::operation(
+            "box",
+            vec![millimetres(3.0), millimetres(3.0), millimetres(3.0)],
+        )
+        .expect("`box` of three lengths is a description");
+        assert_eq!(d, Value::Geometry(expected));
+    }
+
+    /// A sub read as a value carries its geometry parameter as the sub's
+    /// own description, in its own frame, unplaced by its `at`; and its
+    /// as-value is built, the value `self.s` reads.
+    #[test]
+    fn a_sub_read_as_a_value_carries_its_body_unplaced() {
+        let answered = shop_answers(&["Shop.e", "Shop.s.body", "Shop.s/as-value"]);
+        let e = value_of("Shop.e", &answered[0]);
+        let body = value_of("Shop.s.body", &answered[1]);
+        let own_frame = reify_ir::GeometryDescription::operation(
+            "box",
+            vec![millimetres(2.0), millimetres(2.0), millimetres(2.0)],
+        )
+        .expect("`box` of three lengths is a description");
+        assert_eq!(
+            body,
+            Value::Geometry(own_frame),
+            "`Shop.s.body` is the sub's own box, unplaced"
+        );
+        let Value::StructureInstance(data) = &e else {
+            panic!("`Shop.e` is a structure value: {e:?}");
+        };
+        assert_eq!(data.fields.get("body"), Some(&body));
+        assert_eq!(value_of("Shop.s/as-value", &answered[2]), e);
+    }
 }
