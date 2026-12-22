@@ -823,7 +823,7 @@ impl TryFrom<RawExpectation> for Expectation {
 mod tests {
     use serde::Deserialize;
 
-    use super::{Expectation, GateState, ROW_GATES, RowGate};
+    use super::{Expectation, Form, GateState, ROW_GATES, RowGate};
     use crate::needs::Need;
 
     #[derive(Deserialize)]
@@ -840,6 +840,31 @@ mod tests {
     /// Each word marked `gates_rows` in needs.rs has exactly one row of
     /// `ROW_GATES`, and no other word has one; each row's key is read into
     /// a gate on its word, and has a rule for `"unbuilt"`.
+    /// A `description` row is the geometry plan's: an entry pinning one
+    /// needs `geometry-value`, whose leaf γ (#12296) compares it.
+    #[test]
+    fn a_description_row_needs_geometry_value() {
+        let row = |needs: &str| {
+            format!(
+                "tests = \"t\"\nrule = \"r\"\nprovenance = \"p\"\nneeds = {needs}\n\
+                 answer_basis = \"stated\"\n\n[[expect]]\npath = \"Block.body\"\n\
+                 description = \"box(1, 1, 1)\"\n"
+            )
+        };
+        let loaded = crate::entry::EntryRecord::from_toml(&row(r#"["instance", "geometry-value"]"#))
+            .unwrap_or_else(|error| panic!("a description row needing its word loads: {error}"));
+        assert!(matches!(
+            &loaded.expect[0].form,
+            Form::Description(text) if text == "box(1, 1, 1)"
+        ));
+        let refused = crate::entry::EntryRecord::from_toml(&row(r#"["instance"]"#))
+            .expect_err("a description row whose entry lacks `geometry-value` is refused");
+        assert!(
+            refused.to_string().contains("geometry-value"),
+            "the refusal names the word, got: {refused}"
+        );
+    }
+
     #[test]
     fn every_word_that_gates_rows_has_one_row_gate_read_by_its_key() {
         for word in Need::ALL.iter().copied() {

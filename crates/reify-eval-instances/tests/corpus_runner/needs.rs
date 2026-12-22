@@ -476,3 +476,18 @@ fn the_words_whose_leaves_raise_compile_warnings_are_path_argument_and_decided_b
          objective that reads below (docs/prds/solve-on-the-core.md section 12.2)"
     );
 }
+
+#[test]
+fn geometry_value_is_the_one_word_of_the_geometry_plan_and_its_leaf_gamma_builds_it() {
+    let need = Need::try_from("geometry-value".to_string())
+        .unwrap_or_else(|error| panic!("`geometry-value` must be a word: {error}"));
+    assert_eq!(need.owner(), Owner(12296), "γ #12296 builds `geometry-value`");
+    assert_eq!(need.owning_plan(), Some(Plan::Geometry));
+    assert!(!need.owned_by_instance_plan());
+    let geometry_words: Vec<&str> = Need::ALL
+        .iter()
+        .filter(|need| need.owning_plan() == Some(Plan::Geometry))
+        .map(|need| need.word())
+        .collect();
+    assert_eq!(geometry_words, ["geometry-value"]);
+}

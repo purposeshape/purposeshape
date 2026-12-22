@@ -802,6 +802,49 @@ mod tests {
         assert!(groups_mismatch(&below, &row, &planning(&[&["k"]])).is_some());
     }
 
+    /// The description of a cube of side `si` metres, `box(<v>, <v>, <v>)`.
+    fn cube(si: f64) -> reify_ir::GeometryDescription {
+        let side = Value::Scalar {
+            si_value: si,
+            dimension: reify_core::DimensionVector::LENGTH,
+        };
+        reify_ir::GeometryDescription::operation("box", vec![side.clone(), side.clone(), side])
+            .expect("a box of three lengths")
+    }
+
+    /// A `description` row is met by a description whose printed form is
+    /// the row's text, and missed by any other answer, naming both.
+    #[test]
+    fn a_description_row_is_met_by_the_description_its_text_prints() {
+        let written = cube(0.001);
+        let row = form(&format!("description = {:?}", written.to_string()));
+        assert_eq!(
+            mismatch(&row, &HostAnswer::Value(Value::Geometry(written.clone()))),
+            None
+        );
+        let other = cube(0.002);
+        let missed = mismatch(&row, &HostAnswer::Value(Value::Geometry(other.clone())))
+            .expect("another description misses the row");
+        assert!(
+            missed.contains(&written.to_string()) && missed.contains(&other.to_string()),
+            "the mismatch must name both descriptions, got: {missed}"
+        );
+        for not_a_description in [
+            HostAnswer::Value(Value::Scalar {
+                si_value: 0.001,
+                dimension: reify_core::DimensionVector::LENGTH,
+            }),
+            HostAnswer::Present,
+        ] {
+            let missed = mismatch(&row, &not_a_description)
+                .unwrap_or_else(|| panic!("{not_a_description:?} misses a description row"));
+            assert!(
+                missed.contains(&written.to_string()),
+                "the mismatch must name the expected description, got: {missed}"
+            );
+        }
+    }
+
     #[test]
     fn a_failure_row_pinning_more_than_its_code_names_the_leaf_that_compares_it() {
         for (body, leaf) in [

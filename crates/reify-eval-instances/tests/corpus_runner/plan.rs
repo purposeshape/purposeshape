@@ -66,3 +66,12 @@ fn each_plan_round_trips_through_its_name_and_an_unknown_name_is_refused_naming_
         "an unknown plan is refused naming it and every plan sharing the corpus, got: {refusal}"
     );
 }
+
+#[test]
+fn the_geometry_plan_is_named_by_its_prd_stem_and_shares_the_corpus() {
+    assert_eq!(
+        Plan::try_from("geometry-on-the-core".to_string()),
+        Ok(Plan::Geometry)
+    );
+    assert!(Plan::ALL.contains(&Plan::Geometry));
+}

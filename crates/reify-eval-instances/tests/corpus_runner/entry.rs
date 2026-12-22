@@ -340,3 +340,54 @@ roots = ["Asm"]
         Err(error) => assert_eq!(error.to_string(), "`needs` lists `roots` more than once"),
     }
 }
+
+/// The head of a one-row entry whose `[settings]` empties the geometry
+/// member row with `value`, followed by its row.
+fn emptied_row_entry(value: &str) -> String {
+    format!(
+        r#"tests = "t"
+rule = "r"
+provenance = "p"
+needs = ["instance"]
+answer_basis = "stated"
+
+[settings]
+geometry_member_row = {value}
+
+[[expect]]
+path = "Block.w"
+presence = "present"
+"#
+    )
+}
+
+#[test]
+fn an_entry_may_empty_the_geometry_member_row_and_no_other_value_is_read() {
+    let loaded = crate::seeded::seeded(
+        "geometry-member-row-emptied",
+        &emptied_row_entry(r#""empty""#),
+        "structure def Block { param w : Length = 1mm }\n",
+    );
+    let row = loaded
+        .record
+        .settings
+        .as_ref()
+        .and_then(|settings| settings.geometry_member_row);
+    assert_eq!(row, Some(GeometryMemberRow::Empty));
+
+    for refused in [r#""full""#, "1"] {
+        match EntryRecord::from_toml(&emptied_row_entry(refused)) {
+            Ok(_) => panic!("`geometry_member_row = {refused}` must be refused"),
+            Err(error) => assert!(
+                error.to_string().contains("geometry_member_row"),
+                "the refusal must name the setting, got: {error}"
+            ),
+        }
+    }
+    let unknown = EntryRecord::from_toml(&emptied_row_entry(r#""full""#))
+        .expect_err("an unknown value is refused");
+    assert!(
+        unknown.to_string().contains("`full`"),
+        "the refusal must name the value, got: {unknown}"
+    );
+}
