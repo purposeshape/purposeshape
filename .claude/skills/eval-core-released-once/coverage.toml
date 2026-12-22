@@ -124,7 +124,7 @@ the resources' own state under the record's one lock, and the "let go" a
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/toy.rs'
-blob = 'b3315a27cc9fff20799929339b28d2cfec2efafb'
+blob = 'b44d7e679f9812743b6594991b01dce793cb5e68'
 what = '''
 the kernel's notes, `HeldBox`, `World::record`, `Watch::home`, the gates
 (`gated_in`, `gated_after_progress_in`, `pass_gate`),
@@ -179,7 +179,7 @@ cores, built and dropped in that world before the session goes on'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/session.rs'
-blob = '2690256c1d8fd3e3fe86ea59fbb0b191baafa85b'
+blob = 'f2eaa9d334daa1cb0dc922c5d9084b6207bc4ad5'
 what = '''
 `Session::released_once` and `trimmed_bare`: where the random-sequence test
 judges the rules of T10 after each host event, and its closing sequence;

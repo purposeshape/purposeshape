@@ -160,9 +160,12 @@ the trace's rule for K3 and K4, in the ruled words of contract 6's "What
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/reference.rs'
-blob = 'c58daf2da9783d31decdcd35d9c1802c7a95bae1'
+blob = 'a2a441254c980fb5c4925b8c2bcd697a6f25fffb'
 what = '''
-each trial's structure, as the reference interpreter gives it'''
+each trial's structure, as the reference interpreter gives it; since #11593
+`substitution`, which supposes each part's outcome at its unknown's place,
+absent or the failure `toy::unassigned()` included, and `solved`, which
+answers such a part as it is'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/edited_trials.rs'
@@ -178,10 +181,13 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/toy.rs'
-blob = 'b3315a27cc9fff20799929339b28d2cfec2efafb'
+blob = 'b44d7e679f9812743b6594991b01dce793cb5e68'
 what = '''
 `holds`, `part_as`, the toy kinds, and since #12207 `CallSite::reading_beside`
-and `toy::BESIDE`'''
+and `toy::BESIDE`; since #11593 `Part::Absent` and `Part::Unassigned`,
+`unassigned()`, `Part::outcome` and `supposing`, which supposes absent or that
+failure at an unknown, and `part_as`, which answers them before any type
+check'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/constant.rs'
