@@ -18,6 +18,7 @@ use crate::failure::InstanceFailure;
 use crate::forall_block::BlockElements;
 use crate::forall_values::BlockValues;
 use crate::instance::PresentInstance;
+use crate::kernel_slot::CallAnswer;
 use crate::measured::Measured;
 use crate::port::PortGroup;
 use crate::problem::{
@@ -359,6 +360,8 @@ pub(crate) fn of_value(value: &Erased) -> HostAnswer {
         HostAnswer::Present
     } else if let Some(cell) = any.downcast_ref::<CellResult>() {
         HostAnswer::Value(cell.value.clone())
+    } else if let Some(call) = any.downcast_ref::<CallAnswer>() {
+        HostAnswer::Value(call.value().clone())
     } else if let Some(verdict) = any.downcast_ref::<Verdict>() {
         HostAnswer::Verdict(verdict_answer(verdict))
     } else if let Some(summary) = any.downcast_ref::<SummaryResult>() {

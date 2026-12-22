@@ -110,7 +110,10 @@
 //! bound, and, as a constant, the kinds of its kernel children the kernel
 //! slot names ([`geometry_member`]); each kernel child its description
 //! declares is of the kind the slot names, bound the description as a
-//! constant ([`kernel_child`]). A member of a kind supplied from outside
+//! constant ([`kernel_child`]). A call a unit asks a child kind to answer
+//! is declared below the asking node, of the kind the slot names for it,
+//! bound the call's name and its arguments as constants ([`call_child`]).
+//! A member of a kind supplied from outside
 //! this crate, a geometry member whose row names one, that has a unit is
 //! bound exactly what a cell of that unit is bound, its own unit, instance
 //! and writer, as the place it is written in says ([`supplied`]).
@@ -125,7 +128,7 @@ use crate::cell_result::CellResult;
 use crate::content::content_of;
 use crate::failure::{InstanceFailure, Unbuilt};
 use crate::guards::GuardTest;
-use crate::kernel_slot::{DESCRIPTION, KernelChildren};
+use crate::kernel_slot::{CALL_NAME, DESCRIPTION, KernelChildren, call_argument};
 use crate::kind_ids;
 use crate::made_arguments::{MadeArgument, MadeArguments};
 use crate::member_lists::MemberValues;
@@ -539,6 +542,29 @@ pub(crate) fn kernel_child(kind: KindId, description: &GeometryDescription) -> D
             content_of(&description.content()),
         )),
     )
+}
+
+/// A call child of the kind `kind` the kernel slot names for the built-in
+/// `name`, bound the name and each of `arguments`, in order, as constants
+/// ([`crate::kernel_slot::call_argument`]): what the call is given alone,
+/// so equal calls at two places are declared alike.
+pub(crate) fn call_child(kind: KindId, name: &str, arguments: &[reify_ir::Value]) -> Declaration {
+    let named = Declaration::new(kind).bind(
+        CALL_NAME,
+        Binding::Constant(Input::of(name.to_string(), content_of(&name))),
+    );
+    arguments
+        .iter()
+        .enumerate()
+        .fold(named, |declaration, (index, argument)| {
+            declaration.bind(
+                call_argument(index),
+                Binding::Constant(Input::of(
+                    argument.clone(),
+                    content_of(&argument.content_hash()),
+                )),
+            )
+        })
 }
 
 /// A member of `kind`, a kind supplied from outside this crate, declared at

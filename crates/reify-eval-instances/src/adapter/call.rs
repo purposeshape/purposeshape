@@ -1,3 +1,81 @@
+//! A built-in call a child kind answers (docs/prds/geometry-on-the-core.md
+//! 5.5, G8): a call given a shape that describes nothing, `volume(body)`,
+//! which the evaluator cannot compute and the round reader asks for at the
+//! chain reify-expr numbers it by. The node whose unit asks it declares a
+//! call child at `/call[chain]` below its own place, of the kind the kernel
+//! slot names for the call's name, bound the name and each evaluated
+//! argument as constants ([`declarations::call_child`]), and reads the
+//! child's answer there, a [`CallAnswer`]. It is never in the node's list of
+//! what it made, so it is never counted.
+//!
+//! The reader asks a call only once each of its arguments is here and
+//! defined, so a failed operand blocks the unit first and an undefined one
+//! makes the call undefined of its class, with no child declared. A call
+//! whose name the slot names no kind for declares nothing: the unit answers
+//! `no-kind-supplied` naming the call ([`Call::unsupplied`]).
+
+use reify_core::CallChain;
+use reify_eval_core::{Declaration, KindId, Ref, Step};
+use reify_expr::CallRequest;
+use reify_ir::Value;
+
+use crate::core_seam::Read;
+use crate::declarations::{self, PLACE};
+use crate::failure::{InstanceFailure, KernelKind};
+use crate::kernel_slot::CallAnswer;
+use crate::step_map;
+
+/// A call a round asked and has no answer for: the built-in's name and its
+/// evaluated arguments, at its chain.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Call {
+    pub(crate) chain: CallChain,
+    pub(crate) name: String,
+    arguments: Vec<Value>,
+}
+
+impl Call {
+    /// The call `request` asks at the named chain `chain`.
+    pub(crate) fn of_request(chain: &CallChain, request: &CallRequest) -> Self {
+        Self {
+            chain: chain.clone(),
+            name: request.name.to_string(),
+            arguments: request.arguments.to_vec(),
+        }
+    }
+
+    /// The call child's step below its asker's own place.
+    pub(crate) fn step(&self) -> Step {
+        step_map::call(&self.chain)
+    }
+
+    /// The call child's declaration, of `kind`, the kind the kernel slot
+    /// names for the call.
+    pub(crate) fn declaration(&self, kind: KindId) -> Declaration {
+        declarations::call_child(kind, &self.name, &self.arguments)
+    }
+
+    /// Where its asker reads the call child's answer.
+    pub(crate) fn value_at(&self) -> Ref {
+        Ref::binding(PLACE).step(self.step())
+    }
+
+    /// What the asking unit answers where the kernel slot names no kind for
+    /// the call: no kind is supplied, naming it.
+    pub(crate) fn unsupplied(&self) -> InstanceFailure {
+        InstanceFailure::NoKernelKind {
+            kernel: KernelKind::Call(self.name.clone()),
+        }
+    }
+}
+
+/// What a need's call gave: what its child answered, or that the kernel
+/// slot names no kind for it, so no child is declared.
+pub(crate) enum Called {
+    Answered(Read<CallAnswer>),
+    NoKind,
+}
+
 #[cfg(test)]
 mod tests {
     use reify_core::CallChain;

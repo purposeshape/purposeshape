@@ -40,6 +40,16 @@
 //! an open through an evaluation no call site numbers ends the rounds
 //! unsupplied, naming it (`Unbuilt::UnnumberedOpen`), before it is asked.
 //!
+//! A built-in call given a shape asks a call ([`super::call`]): the answer
+//! of the call child at the call's chain, read below the unit's node, of the
+//! kind the kernel slot names for it. Its value, or undefined of its class,
+//! is the call's; a failed one blocks the unit there, unless a read, a made
+//! instance or an opened member of the same need failed first; a call the
+//! slot names no kind for ends the rounds `no-kind-supplied`, naming the
+//! call, unless one of those failed. A call through an evaluation no call
+//! site numbers ends the rounds unsupplied, naming it
+//! (`Unbuilt::UnnumberedCall`), before it is asked.
+//!
 //! The rounds end in a `UnitEnd`: the value, its diagnostics, the refs
 //! read, in need order and each once, and, where the value is undefined,
 //! why. The first match of this order decides why: the whole unit is the
@@ -73,6 +83,7 @@ use reify_eval_source::{ReferenceRead, Unit};
 use reify_expr::{EvalContext, Evaluated, eval_expr_or_pending};
 use reify_ir::{CompiledExpr, CompiledExprKind, Value, ValueMap};
 
+use super::call::{Call, Called};
 use super::make::{Made, Make};
 use super::open::Open;
 use super::reader::{Answers, Autos, Reader};
@@ -80,8 +91,8 @@ use super::state_tests::{StateTests, constrained, presence, rewritten};
 use super::unbuilt::census;
 use crate::auto_sites::AutosAt;
 use crate::cause::{Class, Undefined};
-use crate::core_seam::Answered;
-use crate::failure::Unbuilt;
+use crate::core_seam::{Answered, Read};
+use crate::failure::{InstanceFailure, Unbuilt};
 
 pub(crate) struct Rounds<'u> {
     unit: &'u Unit,
@@ -95,6 +106,8 @@ pub(crate) struct Rounds<'u> {
     made: Made,
     /// The value of each member read of an opened value, by its chain.
     opened: HashMap<CallChain, Value>,
+    /// The value of each call a child kind answered, by its chain.
+    called: HashMap<CallChain, Value>,
     /// Each ref answered, in need order, once.
     read: Vec<Ref>,
     /// Each ref answered undefined, with its class.
@@ -105,6 +118,7 @@ pub(crate) struct Rounds<'u> {
     need: Vec<Needed>,
     makes: Vec<Make>,
     opens: Vec<Open>,
+    calls: Vec<Call>,
     ended: Option<Next>,
 }
 
@@ -120,17 +134,20 @@ pub(crate) enum Next {
     Need(Need),
     Finished(Box<UnitEnd>),
     Blocked(Ref),
-    /// The unit asks something no kind evaluates yet.
-    Unsupplied(Unbuilt),
+    /// The unit asks something no kind evaluates: what this crate does not
+    /// build yet, or a call the kernel slot names no kind for.
+    Unsupplied(InstanceFailure),
 }
 
 /// What a round still misses: the reads, in first-asked order, each once;
-/// and the makes and the opens, each in first-asked order, each chain once.
+/// and the makes, the opens and the calls, each in first-asked order, each
+/// chain once.
 #[derive(Debug, Clone)]
 pub(crate) struct Need {
     pub(crate) reads: Vec<Ref>,
     pub(crate) makes: Vec<Make>,
     pub(crate) opens: Vec<Open>,
+    pub(crate) calls: Vec<Call>,
 }
 
 /// What a unit's rounds finished with; each kind decides what its result
@@ -163,19 +180,24 @@ impl<'u> Rounds<'u> {
             classes: HashMap::new(),
             made: Made::default(),
             opened: HashMap::new(),
+            called: HashMap::new(),
             read: Vec::new(),
             undefined_reads: Vec::new(),
             made_reads: Vec::new(),
             need: Vec::new(),
             makes: Vec::new(),
             opens: Vec::new(),
-            ended: census(unit).map(Next::Unsupplied),
+            calls: Vec::new(),
+            ended: census(unit).map(|unbuilt| Next::Unsupplied(InstanceFailure::NotBuilt(unbuilt))),
         }
     }
 
     pub(crate) fn next(&mut self) -> Next {
         assert!(
-            self.need.is_empty() && self.makes.is_empty() && self.opens.is_empty(),
+            self.need.is_empty()
+                && self.makes.is_empty()
+                && self.opens.is_empty()
+                && self.calls.is_empty(),
             "a need is answered before the next round"
         );
         if let Some(ended) = &self.ended {
@@ -191,13 +213,14 @@ impl<'u> Rounds<'u> {
             reads: &self.answers,
             made: &self.made,
             opened: &self.opened,
+            called: &self.called,
             classes: &self.classes,
         };
         let reader = Reader::new(&self.unit.references, &self.tests, &self.autos, answers);
         let evaluated = eval_expr_or_pending(&self.tree, &context, &reader);
         let asked = reader.asked();
         if let Some(unbuilt) = asked.unbuilt {
-            return Next::Unsupplied(unbuilt);
+            return Next::Unsupplied(InstanceFailure::NotBuilt(unbuilt));
         }
         match evaluated {
             Evaluated::Value(value) => {
@@ -215,17 +238,22 @@ impl<'u> Rounds<'u> {
             }
             Evaluated::Pending => {
                 assert!(
-                    !asked.missing.is_empty() || !asked.makes.is_empty() || !asked.opens.is_empty(),
-                    "a round of the unit {:?} is pending with no read, make or open missing",
+                    !asked.missing.is_empty()
+                        || !asked.makes.is_empty()
+                        || !asked.opens.is_empty()
+                        || !asked.calls.is_empty(),
+                    "a round of the unit {:?} is pending with no read, make, open or call missing",
                     self.unit.content
                 );
                 self.need = needed(asked.missing);
                 self.makes = asked.makes;
                 self.opens = asked.opens;
+                self.calls = asked.calls;
                 Next::Need(Need {
                     reads: self.need.iter().map(|needed| needed.at.clone()).collect(),
                     makes: self.makes.clone(),
                     opens: self.opens.clone(),
+                    calls: self.calls.clone(),
                 })
             }
         }
@@ -249,12 +277,18 @@ impl<'u> Rounds<'u> {
     }
 
     /// Takes the answers to the last need: its reads', then, in `children`,
-    /// its made instances' values and its opened instances' members, each
-    /// in need order. The first answer that is no value ends the rounds, so
-    /// a failed read before any failed made instance, and that before any
-    /// failed opened member; a made or opened one's at the ref it is read
-    /// at.
-    pub(crate) fn answer(&mut self, answers: Vec<Answered>, mut children: Vec<Answered>) {
+    /// its made instances' values and its opened instances' members, then,
+    /// in `calls`, what each call gave, each in need order. The first answer
+    /// that is no value ends the rounds, so a failed read before any failed
+    /// made instance, that before any failed opened member, and that before
+    /// any failed call or call the kernel slot names no kind for; a made,
+    /// opened or called one's at the ref it is read at.
+    pub(crate) fn answer(
+        &mut self,
+        answers: Vec<Answered>,
+        mut children: Vec<Answered>,
+        calls: Vec<Called>,
+    ) {
         assert_eq!(
             answers.len(),
             self.need.len(),
@@ -264,6 +298,11 @@ impl<'u> Rounds<'u> {
             children.len(),
             self.makes.len() + self.opens.len(),
             "a need is answered make for make, then open for open"
+        );
+        assert_eq!(
+            calls.len(),
+            self.calls.len(),
+            "a need is answered call for call"
         );
         let opened = children.split_off(self.makes.len());
         let made = children;
@@ -297,7 +336,8 @@ impl<'u> Rounds<'u> {
                         continue;
                     }
                     Err(NoValue::Unsupplied(unbuilt)) => {
-                        self.ended.get_or_insert(Next::Unsupplied(unbuilt));
+                        self.ended
+                            .get_or_insert(Next::Unsupplied(InstanceFailure::NotBuilt(unbuilt)));
                         continue;
                     }
                 };
@@ -336,9 +376,34 @@ impl<'u> Rounds<'u> {
                     self.ended.get_or_insert(Next::Blocked(open.value_at()));
                 }
                 Err(NoValue::Unsupplied(unbuilt)) => {
-                    self.ended.get_or_insert(Next::Unsupplied(unbuilt));
+                    self.ended
+                        .get_or_insert(Next::Unsupplied(InstanceFailure::NotBuilt(unbuilt)));
                 }
             }
+        }
+        for (call, called) in std::mem::take(&mut self.calls).into_iter().zip(calls) {
+            let (value, undefined) = match called {
+                Called::NoKind => {
+                    self.ended
+                        .get_or_insert(Next::Unsupplied(call.unsupplied()));
+                    continue;
+                }
+                Called::Answered(Read::Value(answer)) => {
+                    let value = answer.value().clone();
+                    let undefined = value.is_undef().then_some(Class::Other);
+                    (value, undefined)
+                }
+                Called::Answered(Read::Absent) => (Value::Undef, Some(Class::Other)),
+                Called::Answered(Read::PresenceUndetermined(class)) => (Value::Undef, Some(class)),
+                Called::Answered(Read::Failed) => {
+                    self.ended.get_or_insert(Next::Blocked(call.value_at()));
+                    continue;
+                }
+            };
+            if let Some(class) = undefined {
+                self.undefined_reads.push((call.value_at(), class));
+            }
+            self.called.insert(call.chain, value);
         }
     }
 }
@@ -398,7 +463,7 @@ mod tests {
     use crate::cause::{Class, Undefined};
     use crate::core_seam::Answered;
     use crate::declarations::{ELEMENT, INSTANCE, PLACE, WRITER};
-    use crate::failure::Unbuilt;
+    use crate::failure::{InstanceFailure, Unbuilt};
     use crate::step_map;
     use crate::structure_value::StructureValue;
     use crate::test_support::{
@@ -438,7 +503,7 @@ mod tests {
                     assert!(!need.reads.is_empty(), "a need asks for something");
                     let answers = need.reads.iter().map(&mut answer).collect();
                     needs.push(need.reads);
-                    rounds.answer(answers, Vec::new());
+                    rounds.answer(answers, Vec::new(), Vec::new());
                 }
                 end => return (end, needs),
             }
@@ -546,7 +611,7 @@ mod tests {
                 Answered::Value(value.clone(), None)
             })
             .collect();
-        rounds.answer(Vec::new(), made);
+        rounds.answer(Vec::new(), made, Vec::new());
         assert_eq!(finished(rounds.next()), Value::Bool(true));
     }
 
@@ -610,7 +675,7 @@ mod tests {
                     });
                     let answered = made.chain(opened).collect();
                     opens.extend(need.opens.iter().map(|open| open.chain.clone()));
-                    rounds.answer(Vec::new(), answered);
+                    rounds.answer(Vec::new(), answered, Vec::new());
                 }
                 end => break end,
             }
@@ -912,7 +977,7 @@ mod tests {
         };
         assert_eq!(need.reads, [own(&["w"])]);
         assert_eq!(need.makes.len(), 1, "the literal-argument call makes");
-        rounds.answer(vec![Answered::Failed], vec![Answered::Failed]);
+        rounds.answer(vec![Answered::Failed], vec![Answered::Failed], Vec::new());
         match rounds.next() {
             Next::Blocked(at) => assert_eq!(at, own(&["w"])),
             other => panic!("the failed read blocks, not {other:?}"),
@@ -964,7 +1029,7 @@ mod tests {
 
     fn unsupplied(end: Next) -> Unbuilt {
         match end {
-            Next::Unsupplied(unbuilt) => unbuilt,
+            Next::Unsupplied(InstanceFailure::NotBuilt(unbuilt)) => unbuilt,
             other => panic!("the rounds end unsupplied, not {other:?}"),
         }
     }
@@ -1120,7 +1185,7 @@ mod tests {
                         .iter()
                         .map(|_| Answered::Value(made.clone(), None))
                         .collect();
-                    rounds.answer(reads, values);
+                    rounds.answer(reads, values, Vec::new());
                 }
                 Next::Finished(end) => return end.made_with,
                 other => panic!("the rounds finish, not {other:?}"),
@@ -1179,7 +1244,7 @@ mod tests {
                         .map(|_| Answered::Value(made.clone(), None));
                     let open = need.opens.iter().map(|_| opened.clone());
                     opens.extend(need.opens.iter().map(|open| open.value_at()));
-                    rounds.answer(Vec::new(), makes.chain(open).collect());
+                    rounds.answer(Vec::new(), makes.chain(open).collect(), Vec::new());
                 }
                 end => return (end, opens),
             }
@@ -1304,7 +1369,7 @@ mod tests {
                         .collect();
                     reads.extend(need.reads);
                     makes.extend(need.makes.into_iter().map(|make| make.chain));
-                    rounds.answer(answers, made);
+                    rounds.answer(answers, made, Vec::new());
                 }
                 end => return (end, reads, makes),
             }

@@ -77,7 +77,6 @@ use crate::declarations::{
     ARGUMENT_GUARD, AT_ROOT, AUTOS_AT, AtRoot, DECISION, DEFAULT, GUARDED_ARGUMENT, INSTANCE,
     MADE_ARGUMENT, Position, UNIT, WRITER, WRITERS_UNKNOWN, at_position,
 };
-use crate::failure::InstanceFailure;
 use crate::guards::{self, GuardReading};
 use crate::kind_ids;
 use crate::made_arguments::MadeArgument;
@@ -301,6 +300,6 @@ async fn evaluated(
             CellResult::new(end.value, end.undefined, &end.diagnostics).made_with(end.made_with),
         ),
         Ended::Blocked(at) => core_seam::blocked_by(at),
-        Ended::Unsupplied(unbuilt) => core_seam::failed(kind, &InstanceFailure::NotBuilt(unbuilt)),
+        Ended::Unsupplied(failure) => core_seam::failed(kind, &failure),
     }
 }

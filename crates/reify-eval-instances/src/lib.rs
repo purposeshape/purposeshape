@@ -95,7 +95,7 @@ pub use host::{
     ReportAnswer, Settings, SnapshotInputs, SolveAnswer, StoredResults, SummaryAnswer, TermAnswer,
     Totals, UnknownAnswer, VerdictAnswer,
 };
-pub use kernel_slot::KernelSlot;
+pub use kernel_slot::{CALL_NAME, CallAnswer, KernelSlot, call_argument};
 pub use measured::{Comparison, MeasureTree, Measured};
 pub use member_kinds::MemberKinds;
 pub use problem::{PlacementAuto, PlacementParameter, UnknownSort};

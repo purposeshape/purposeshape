@@ -426,7 +426,8 @@ mod tests {
     }
 
     /// With the kernel slot empty, a call given a shape answers
-    /// `no-kind-supplied`, naming the call, and declares no child.
+    /// `no-kind-supplied`, naming the call, and declares no child: below the
+    /// failed cell, its own failure is all there is to answer.
     #[test]
     fn a_call_the_slot_names_no_kind_for_answers_that_none_is_supplied() {
         let answered = answers(
@@ -435,13 +436,8 @@ mod tests {
             "Vol",
             &["Vol.v", "Vol.v/call[0]"],
         );
-        assert_eq!(
-            answered,
-            [
-                no_kernel_kind(KernelKind::Call("volume".to_string())),
-                HostAnswer::Absent
-            ]
-        );
+        let unsupplied = no_kernel_kind(KernelKind::Call("volume".to_string()));
+        assert_eq!(answered, [unsupplied.clone(), unsupplied]);
     }
 
     /// With the geometry member row emptied, the call's operand fails, so
@@ -455,10 +451,6 @@ mod tests {
         assert_eq!(
             host.answer(&loaded, &path("Vol.v")),
             Ok(HostAnswer::Failed(AnswerFailure::Blocked))
-        );
-        assert_eq!(
-            host.answer(&loaded, &path("Vol.v/call[0]")),
-            Ok(HostAnswer::Absent)
         );
         assert_eq!(host.body_runs().of_kind(StandInVolume::ID.0), 0);
     }

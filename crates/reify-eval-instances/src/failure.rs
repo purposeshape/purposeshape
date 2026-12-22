@@ -211,7 +211,7 @@ pub enum Unbuilt {
     /// slot that answers it instead.
     ComputeCall { target: String },
     /// A built-in call given a shape, which a child kind answers
-    /// (geometry-on-the-core 5.5), naming the built-in: the adapter
-    /// declares no call child for it yet.
-    CallChild { name: String },
+    /// (geometry-on-the-core 5.5), reached as an unnumbered make is, so its
+    /// call child would have no name.
+    UnnumberedCall,
 }

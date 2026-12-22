@@ -202,7 +202,7 @@ fn rounds(case: &str, unit: &Unit, world: &World) -> (Value, Vec<BTreeSet<Ref>>)
                     .chain(need.opens.iter().map(|open| world.opened(&open.chain)))
                     .map(|value| Answered::Value(value, None))
                     .collect();
-                rounds.answer(reads, children);
+                rounds.answer(reads, children, Vec::new());
             }
             Next::Finished(end) => return (end.value, needs),
             other => panic!(

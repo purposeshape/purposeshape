@@ -33,9 +33,13 @@
 //! class the arguments of a make of the unit that answered an equal value
 //! were made with, taken together, else other (D10(h)).
 //!
-//! A built-in call given a shape, which a child kind answers, is not here
-//! yet, and is recorded as a call no kind builds, naming the built-in
-//! (`Unbuilt::CallChild`): the rounds end unsupplied.
+//! A built-in call given a shape, which a child kind answers, is read as a
+//! make is, by its chain: answered where the rounds have the call child's
+//! answer there, else recorded missing once a chain ([`super::call`]); which
+//! kind, if any, answers it is the kernel slot's to say, read once the
+//! rounds ask a call. Through an evaluation no call site numbers it is not
+//! here yet, and is recorded as a call no kind builds, never missing
+//! (`Unbuilt::UnnumberedCall`): the rounds end unsupplied.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -51,6 +55,7 @@ use reify_expr::{
 };
 use reify_ir::Value;
 
+use super::call::Call;
 use super::make::{Made, Make};
 use super::open::Open;
 use super::state_tests::{StandIn, StateTests};
@@ -149,15 +154,18 @@ pub(super) struct Answers<'r> {
     pub(super) made: &'r Made,
     /// The value of each member read of an opened value, by its chain.
     pub(super) opened: &'r HashMap<CallChain, Value>,
+    /// The value of each call a child kind answered, by its chain.
+    pub(super) called: &'r HashMap<CallChain, Value>,
     /// The class of each reference answered undefined.
     pub(super) classes: &'r HashMap<ValueCellId, Class>,
 }
 
-/// What asks for an instance at a chain.
+/// What asks for a child at a chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Asking {
     Make,
     Open,
+    Call,
 }
 
 /// What a round asked and found no answer to.
@@ -174,6 +182,8 @@ pub(super) struct Asked {
     pub(super) answered_makes: Vec<CallChain>,
     /// Each open missing, in first-asked order, once a chain.
     pub(super) opens: Vec<Open>,
+    /// Each call missing, in first-asked order, once a chain.
+    pub(super) calls: Vec<Call>,
 }
 
 impl Asked {
@@ -184,6 +194,7 @@ impl Asked {
             (MadeAt::Chain(chain), _) => return Some(chain),
             (MadeAt::Unnumbered, Asking::Make) => Unbuilt::UnnumberedMake,
             (MadeAt::Unnumbered, Asking::Open) => Unbuilt::UnnumberedOpen,
+            (MadeAt::Unnumbered, Asking::Call) => Unbuilt::UnnumberedCall,
         };
         self.unbuilt.get_or_insert(unbuilt);
         None
@@ -315,13 +326,20 @@ impl PendingReader for Reader<'_> {
         CellRead::NotHereYet
     }
 
-    /// A built-in call given a shape is not here yet, recorded as a call no
-    /// kind builds, naming the built-in: the rounds end unsupplied.
+    /// A built-in call given a shape: the call child's answer at its chain,
+    /// where the rounds have it; else not here yet, recorded missing once a
+    /// chain.
     fn call(&self, request: &CallRequest) -> CellRead {
-        let unbuilt = Unbuilt::CallChild {
-            name: request.name.to_string(),
+        let mut asked = self.asked.borrow_mut();
+        let Some(chain) = asked.chain(request.at, Asking::Call) else {
+            return CellRead::NotHereYet;
         };
-        self.asked.borrow_mut().unbuilt.get_or_insert(unbuilt);
+        if let Some(value) = self.answers.called.get(chain) {
+            return CellRead::Here(value.clone());
+        }
+        if !asked.calls.iter().any(|call| call.chain == *chain) {
+            asked.calls.push(Call::of_request(chain, request));
+        }
         CellRead::NotHereYet
     }
 }

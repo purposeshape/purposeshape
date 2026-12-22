@@ -11,16 +11,66 @@
 //! answers `no-kind-supplied` naming that child or call. The geometry host
 //! fills it: the corpus runner's `geometry_host.rs`, and the program's
 //! OCCT from leaf ε (#12298).
+//!
+//! A call child, the node a unit asks for a call the slot names a kind for
+//! (`crate::adapter`'s call child, at `/call[chain]` below the asking
+//! node), is bound the called built-in's name ([`CALL_NAME`]) and each of
+//! the call's evaluated arguments ([`call_argument`]) as constants, so
+//! equal calls at two places are one node's content; it answers a
+//! [`CallAnswer`], the value the asking unit reads.
 
 use std::collections::BTreeMap;
 
 use reify_eval_core::{Hash128, KindId};
+use reify_ir::Value;
 
 use crate::content::content_of;
 
 /// The name of the binding a kernel child is bound the description it
 /// answers for by, a constant: what a kind the slot names reads.
 pub(crate) const DESCRIPTION: &str = "description";
+
+/// The name of the binding a call child is bound the called built-in's
+/// name by, a constant `String`, so one kind may answer calls of several
+/// names and a call of each is its own node's content.
+// G-allow: the call kinds leaves ζ₁ (#12299) and θ (#12302) name in the slot read it; this crate's tests do until then
+pub const CALL_NAME: &str = "call";
+
+/// The name of the binding a call child is bound the call's evaluated
+/// argument at `index` by, a constant `reify_ir::Value`, counted from 0 in
+/// the call's order.
+// G-allow: the call kinds leaves ζ₁ (#12299) and θ (#12302) name in the slot read it; this crate's tests do until then
+pub fn call_argument(index: usize) -> String {
+    format!("argument[{index}]")
+}
+
+/// What a call child answers: the call's value, which the unit that asked
+/// the call reads as the call's result. Geometry leaf ζ₁ (#12299) adds the
+/// tolerance the answer is declared to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallAnswer {
+    value: Value,
+}
+
+impl CallAnswer {
+    /// The answer `value`.
+    // G-allow: the call kinds leaves ζ₁ (#12299) and θ (#12302) name in the slot build it; this crate's tests do until then
+    pub fn new(value: Value) -> Self {
+        Self { value }
+    }
+
+    /// The call's value.
+    pub fn value(&self) -> &Value {
+        &self.value
+    }
+
+    /// The answer's content, by its value's: what a call kind gives the
+    /// core as its result's content.
+    // G-allow: the call kinds leaves ζ₁ (#12299) and θ (#12302) name in the slot give it as their content; this crate's tests do until then
+    pub fn content(&self) -> Hash128 {
+        content_of(&self.value.content_hash())
+    }
+}
 
 /// Which kind answers each kernel child and each call; none named where
 /// the host supplies none.
