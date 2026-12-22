@@ -408,6 +408,11 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
 
         CompiledExprKind::ValueRef(id) => ctx.read(id),
 
+        // Under the round reader (geometry-on-the-core 5.5) a sub's geometry
+        // member is read through the scope as any cell is: the instance layer
+        // answers it, placed. Only the old engine routes it to the drop site.
+        CompiledExprKind::CrossSubGeometryRef(id) if ctx.reads_every_operand() => ctx.read(id),
+
         CompiledExprKind::CrossSubGeometryRef(_id) => {
             // This variant must be consumed by the bare-let drop site in
             // entity.rs (task-3508) before eval_expr is ever invoked. Reaching

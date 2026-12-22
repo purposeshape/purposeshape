@@ -1031,3 +1031,21 @@ fn a_face_or_edge_selector_evaluates_its_arguments() {
         assert_eq!(asked(&reader), ids(&[&n]));
     }
 }
+
+// ── a sub's geometry member is read under the new entry ─────────────────────
+
+/// Under the new entry a sub's geometry member (`self.a.body`) is read
+/// through the scope as any cell is: its value when here, pending when not
+/// here yet (geometry-on-the-core 5.5). The old entry still refuses it, as
+/// `reify-expr`'s own `cross_sub_geometry_ref_panics_in_eval_when_not_consumed`
+/// pins.
+#[test]
+fn a_sub_s_geometry_member_is_read_through_the_scope_under_the_new_entry() {
+    let body = ValueCellId::new("Probe.a", "body");
+    let expr = CompiledExpr::cross_sub_geometry_ref(body.clone(), Type::Geometry);
+    let here = TestReader::new().with(&body, Value::Int(7));
+    assert_eq!(pending_eval(&expr, &here), Evaluated::Value(Value::Int(7)));
+    assert_eq!(asked(&here), ids(&[&body]));
+    let not_yet = TestReader::new().not_yet(&body);
+    assert_eq!(pending_eval(&expr, &not_yet), Evaluated::Pending);
+}

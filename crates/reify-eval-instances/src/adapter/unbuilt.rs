@@ -17,6 +17,13 @@
 //! built too, whatever its receiver and wherever it is written: the walk
 //! reads a field the value carries and opens the value for any other member
 //! (#10652).
+//! Geometry is built (geometry-on-the-core 5.5): a shape, a selector call
+//! over one and a conditional of two are descriptions the evaluator makes,
+//! and a geometry member of another instance, a sub's geometry `let` or
+//! parameter or a structure value's member, is a read. What only geometry
+//! leaf θ (#12302) routes is refused ([`Unbuilt::SelectorOrGeometry`]): an
+//! ad-hoc selector, a selector resolved to its sub-shapes, `single` of a
+//! selector, and any node typed `Feature`.
 //! Inside a function body every state test is refused,
 //! `determined` included: no determinacy map is there, and `determined`
 //! would answer undefined rather than refuse. Outside one, `determined` is
@@ -91,22 +98,18 @@ fn visit(
 }
 
 /// A read is the reader's to answer, whatever its type: a read of a
-/// geometry member no kind supplies is blocked (scenario G1). A call of a
-/// function written in source is resolved as the evaluator resolves it;
-/// one that resolves to no function is the reader's to answer.
+/// geometry member whose shape is not made is blocked (scenario G1). A
+/// node typed geometry or selector is the evaluator's to describe, save
+/// what θ (#12302) routes. A call of a function written in source is
+/// resolved as the evaluator resolves it; one that resolves to no function
+/// is the reader's to answer.
 fn unbuilt_form(
     node: &CompiledExpr,
     in_function: bool,
     references: &ReferenceTable,
     functions: &[CompiledFunction],
 ) -> Option<Unbuilt> {
-    let read = matches!(node.kind, CompiledExprKind::ValueRef(_));
-    if !read
-        && matches!(
-            node.result_type,
-            Type::Geometry | Type::Feature | Type::Selector(_)
-        )
-    {
+    if node.result_type == Type::Feature || single_of_a_selector(node) {
         return Some(Unbuilt::SelectorOrGeometry);
     }
     match &node.kind {
@@ -122,9 +125,9 @@ fn unbuilt_form(
                 (!admitted).then_some(Unbuilt::StateTest)
             }
         },
-        CompiledExprKind::AdHocSelector { .. }
-        | CompiledExprKind::ResolveSelector { .. }
-        | CompiledExprKind::CrossSubGeometryRef(_) => Some(Unbuilt::SelectorOrGeometry),
+        CompiledExprKind::AdHocSelector { .. } | CompiledExprKind::ResolveSelector { .. } => {
+            Some(Unbuilt::SelectorOrGeometry)
+        }
         CompiledExprKind::PurposeReflectiveAggregation { .. }
         | CompiledExprKind::ReflectiveCellList(_) => Some(Unbuilt::PurposeReflection),
         CompiledExprKind::MetaAccess { .. } => Some(Unbuilt::MetaAccess),
@@ -140,6 +143,7 @@ fn unbuilt_form(
         CompiledExprKind::Literal(_)
         | CompiledExprKind::StructureInstanceCtor { .. }
         | CompiledExprKind::ValueRef(_)
+        | CompiledExprKind::CrossSubGeometryRef(_)
         | CompiledExprKind::BinOp { .. }
         | CompiledExprKind::UnOp { .. }
         | CompiledExprKind::FunctionCall { .. }
@@ -157,6 +161,23 @@ fn unbuilt_form(
         | CompiledExprKind::RangeConstructor { .. }
         | CompiledExprKind::VariantCtor { .. } => None,
     }
+}
+
+/// Whether `node` calls the built-in `single` on a selector: coerced to the
+/// one sub-shape it picks, which only a realized shape answers (#12302).
+fn single_of_a_selector(node: &CompiledExpr) -> bool {
+    let CompiledExprKind::FunctionCall { function, args } = &node.kind else {
+        return false;
+    };
+    function.name == "single"
+        && args.iter().any(|argument| {
+            matches!(argument.result_type, Type::Selector(_))
+                || matches!(
+                    argument.kind,
+                    CompiledExprKind::AdHocSelector { .. }
+                        | CompiledExprKind::ResolveSelector { .. }
+                )
+        })
 }
 
 /// Whether `reference`, a reference of a unit, is a value read of a member

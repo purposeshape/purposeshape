@@ -97,8 +97,12 @@ pub enum Unbuilt {
     /// instance read as a value, a structural query or presence test of one,
     /// or a `let` of a sub's braces.
     StateTest,
-    /// A selector, or a node typed geometry, feature or selector, a
-    /// parameter read into its instance's value included (#10611).
+    /// What only geometry leaf θ (#12302) routes: an ad-hoc selector, a
+    /// selector resolved to its sub-shapes, `single` of a selector, and any
+    /// node typed `Feature`; and a parameter read into its instance's value
+    /// whose node is no cell. A shape, a selector call over one and a read
+    /// of another instance's geometry member are built (geometry-on-the-core
+    /// 5.5).
     SelectorOrGeometry,
     /// A purpose's reflective query on its subject, or the reflective list
     /// of cells the old engine expands one to: what either means on this
