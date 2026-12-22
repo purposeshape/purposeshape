@@ -107,6 +107,7 @@ mod tests {
     use std::str::FromStr;
 
     use reify_core::InstancePath;
+    use reify_core::ty::SelectorKind;
     use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
     use reify_ir::{GeometryDescription, Value};
 
@@ -119,7 +120,9 @@ mod tests {
     use crate::test_support::{compiled, in_entry};
 
     const SOURCE: &str = "structure def Block { param w : Length = 10mm  let body = box(w, w, w) }\n\
-                          structure def Bare { param shell : Geometry }\n";
+                          structure def Bare { param shell : Geometry }\n\
+                          structure def Sel { param w : Length = 10mm  let b = box(w, w, w)  \
+                          let f = face(b, \"root\")  let t = vertex(b, \"tip\") }\n";
 
     /// A realize kind that reads the description its declaration is bound
     /// and answers it back, so a test sees what the member handed down.
@@ -276,5 +279,45 @@ mod tests {
         );
         assert_eq!(answered[1], answered[0], "`Block.body/brep` is handed it");
         assert_eq!(answered[2], no_kernel_kind(KernelKind::Mesh));
+    }
+
+    /// On a host whose kernel slot is empty, a selector call over a shape
+    /// answers the selector description of that call, printed as the call
+    /// over the shape's printed description (plan 2's box-form FEA leaves
+    /// rely on it); a selector declares no kernel child.
+    #[test]
+    fn a_selector_call_over_a_shape_answers_its_description_with_no_kernel() {
+        let answered = answers(
+            Host::new(),
+            &MemberKinds::built(),
+            "Sel",
+            &["Sel.b", "Sel.f", "Sel.t", "Sel.f/brep", "Sel.t/mesh"],
+        );
+        let HostAnswer::Value(Value::Geometry(b)) = &answered[0] else {
+            panic!("`Sel.b` answers a description: {:?}", answered[0]);
+        };
+        let calls = [
+            ("Sel.f", SelectorKind::Face, "face", "root"),
+            ("Sel.t", SelectorKind::Vertex, "vertex", "tip"),
+        ];
+        for ((at, kind, name, label), answer) in calls.into_iter().zip(&answered[1..3]) {
+            let label = Value::String(label.to_string());
+            let expected = GeometryDescription::selector_leaf(
+                kind,
+                name,
+                vec![Value::Geometry(b.clone()), label.clone()],
+            )
+            .expect("a selector leaf over a shape is a description");
+            assert_eq!(
+                *answer,
+                HostAnswer::Value(Value::Geometry(expected)),
+                "`{at}`"
+            );
+            let HostAnswer::Value(Value::Geometry(answered)) = answer else {
+                unreachable!("asserted just above");
+            };
+            assert_eq!(answered.to_string(), format!("{name}({b}, {label})"));
+        }
+        assert_eq!(answered[3..], [HostAnswer::Absent, HostAnswer::Absent]);
     }
 }

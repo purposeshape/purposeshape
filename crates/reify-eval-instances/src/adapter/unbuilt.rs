@@ -176,6 +176,7 @@ pub(super) fn names_a_member_of_an_instance(reference: &Reference) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use reify_core::{PathName, PathStep};
     use reify_ir::CompiledExprKind;
 
     use super::census;
@@ -438,5 +439,94 @@ mod tests {
                 target: "solver::elastic_static".to_string()
             })
         );
+    }
+
+    const GEOMETRY: &str = "structure def Tool { param r : Length = 2mm  let body = box(r, r, r) }\n\
+                            structure def Part { param w : Length = 10mm  \
+                            param p : Solid = box(w, w, w)  let body = box(w, w, w) }\n\
+                            structure def G { param w : Length = 10mm  param flag : Bool = true  \
+                            let body = box(w, w, w)  \
+                            let f = face(body, \"root\")  \
+                            let t = vertex(body, \"tip\")  \
+                            let c = if flag then box(w, w, w) else box(w, w, w * 2)  \
+                            let tool = Tool()  \
+                            let d = tool.body  \
+                            sub a : Part  \
+                            let ab = self.a.body  \
+                            let ap = self.a.p  \
+                            let adhoc = body @ face(\"top\")  \
+                            let resolved = faces(body)[0]  \
+                            let one = single(faces(body))  \
+                            let one_leaf = single(face(body, \"root\"))  \
+                            let feat = feature(body) }\n";
+
+    fn name(text: &str) -> PathName {
+        PathName::new(text).expect("an identifier")
+    }
+
+    fn geometry_census(member: &str) -> Option<Unbuilt> {
+        census(member_unit(&compiled(GEOMETRY), "G", member))
+    }
+
+    /// What the evaluator describes or reads is built (geometry-on-the-core
+    /// 5.5): a shape, a selector call over one, a conditional of two
+    /// descriptions, a member read of a structure value typed geometry, a
+    /// sub's geometry `let` and a sub's geometry parameter.
+    #[test]
+    fn what_the_evaluator_describes_or_reads_is_built() {
+        for member in ["body", "f", "t", "c", "d", "ab", "ap"] {
+            assert_eq!(geometry_census(member), None, "`{member}`");
+        }
+    }
+
+    /// The second output reads a sub's geometry `let`, a sub's geometry
+    /// parameter and a structure value's geometry member as references
+    /// whose steps reach the member, never as the old compile's
+    /// `CrossSubGeometryRef`: each is the reader's to answer.
+    #[test]
+    fn geometry_members_of_other_instances_are_read_as_references() {
+        let definitions = compiled(GEOMETRY);
+        for (member, steps) in [
+            (
+                "ab",
+                vec![PathStep::Member(name("a")), PathStep::Member(name("body"))],
+            ),
+            (
+                "ap",
+                vec![PathStep::Member(name("a")), PathStep::Member(name("p"))],
+            ),
+            (
+                "d",
+                vec![
+                    PathStep::Member(name("tool")),
+                    PathStep::Open(None),
+                    PathStep::Member(name("body")),
+                ],
+            ),
+        ] {
+            let unit = member_unit(&definitions, "G", member);
+            let CompiledExprKind::ValueRef(id) = &unit.tree.kind else {
+                panic!("`{member}` is a read: {:?}", unit.tree.kind);
+            };
+            let reference = unit
+                .references
+                .get(id)
+                .unwrap_or_else(|| panic!("`{member}` reads a reference of its unit"));
+            assert_eq!(reference.steps, steps, "`{member}`");
+        }
+    }
+
+    /// What only geometry leaf θ (#12302) routes stays refused: an ad-hoc
+    /// selector, a selector resolved to its sub-shapes, `single` of a
+    /// selector, and a feature.
+    #[test]
+    fn what_only_theta_routes_stays_refused() {
+        for member in ["adhoc", "resolved", "one", "one_leaf", "feat"] {
+            assert_eq!(
+                geometry_census(member),
+                Some(Unbuilt::SelectorOrGeometry),
+                "`{member}`"
+            );
+        }
     }
 }
