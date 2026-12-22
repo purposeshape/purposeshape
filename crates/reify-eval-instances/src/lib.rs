@@ -46,6 +46,7 @@ mod member_lists;
 mod member_table;
 mod member_values;
 mod name_declarations;
+mod objective_line;
 mod part_reach;
 mod placement;
 pub mod planning_layout;
@@ -95,6 +96,7 @@ pub use host::{
 };
 pub use measured::{Comparison, MeasureTree, Measured};
 pub use member_kinds::MemberKinds;
+pub use objective_line::{ObjectiveLine, Writer};
 pub use problem::{PlacementAuto, PlacementParameter, UnknownSort};
 pub use solve_failure::{SolveFailure, UnbuiltSolve};
 pub use solve_reason::{Edge, InnerReason, Reason, Side, StoppedBy};

@@ -90,9 +90,10 @@ use crate::elements::Elements;
 use crate::forall_block::{BlockElements, ForallBlockKind};
 use crate::forall_values::{BlockValues, ForallValuesKind};
 use crate::measured::{MeasureTree, Measured};
+use crate::objective_line::{ObjectiveLine, Writer};
 use crate::affect::Place as RelationPlace;
 use crate::part_reach::{self, Affects, PartReach};
-use crate::problem::{ChildInstances, ConstraintShape, Problem, UnknownAt};
+use crate::problem::{ChildInstances, ConstraintShape, Problem, ProblemObjective, UnknownAt};
 use crate::solve_failure::{SolveFailure, SolvesOwn};
 use crate::step_map;
 use crate::verdict::{Verdict, VerdictState};
@@ -332,6 +333,9 @@ impl Asks {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TermSeen {
     pub term: TermName,
+    /// The objective the term is of, as a solve's comparison names it: its
+    /// line, sense, writer and braces instance (leaf ζ #11842).
+    pub objective: ObjectiveLine,
     pub value: TermValue,
     /// Whether the read depended on what the trial supposes.
     pub depended: bool,
@@ -710,6 +714,9 @@ struct Walk<'t, 'cx, F> {
     readings: Vec<Reading>,
     pending: Vec<Vec<Step>>,
     found: HashSet<Vec<Step>>,
+    /// The instance each instance found was found from, by steps below the
+    /// owner: for a sub or an element, its declarer, which wrote its braces.
+    found_from: HashMap<Vec<Step>, Vec<Step>>,
     entered: Vec<Entered>,
     part: Option<Part>,
     asks: Asks,
@@ -762,6 +769,7 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             readings: Vec::new(),
             pending: Vec::new(),
             found: HashSet::new(),
+            found_from: HashMap::new(),
             entered: Vec::new(),
             part,
             asks,
@@ -801,6 +809,7 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
                 part.reach.entry(at.clone()).or_insert(reach);
             }
             if self.found.insert(at.clone()) {
+                self.found_from.insert(at.clone(), from.to_vec());
                 self.pending.push(at);
             }
         }
@@ -907,6 +916,7 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
     /// `reach`, read through the trial and kept.
     async fn terms_used(&mut self, at: &[Step], problem: &Problem, reach: &PartReach) {
         for (objective, term) in reach.uses(&problem.relation) {
+            let line = self.objective_line(at, objective_of(problem, objective));
             let name = TermName::new(at.to_vec(), objective, term);
             let (read, depended) = self
                 .trial
@@ -914,9 +924,32 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
                 .await;
             self.terms.push(TermSeen {
                 term: name,
+                objective: line,
                 value: term_value(read),
                 depended,
             });
+        }
+    }
+
+    /// The objective `objective` of the instance at `at`, as a solve's
+    /// comparison names it. Its writer is that instance, or for a line its
+    /// declarer wrote in its braces, the declarer: the instance it was
+    /// found from, which for the owner is outside the owner.
+    fn objective_line(&self, at: &[Step], objective: &ProblemObjective) -> ObjectiveLine {
+        let (writer, in_braces_of) = if objective.in_braces {
+            let writer = match self.found_from.get(at) {
+                Some(declarer) => Writer::Below(typed(declarer)),
+                None => Writer::OwnersWriter,
+            };
+            (writer, Some(typed(at)))
+        } else {
+            (Writer::Below(typed(at)), None)
+        };
+        ObjectiveLine {
+            writer,
+            line: Arc::clone(&objective.line),
+            sense: objective.sense,
+            in_braces_of,
         }
     }
 
@@ -1303,6 +1336,18 @@ async fn read_for_follower(trial: &Trial<'_>, wanted: &Wanted) -> Got {
         ReadAs::Problem => Got::of(trial.read::<Problem>(&at).await.0, Got::Problem),
         ReadAs::MadeList => Got::of(trial.read::<MadeList>(&at).await.0, Got::MadeList),
     }
+}
+
+/// The objective at `index` of `problem`, which its relation lists at the
+/// same position.
+fn objective_of(problem: &Problem, index: usize) -> &ProblemObjective {
+    problem.objectives.get(index).unwrap_or_else(|| {
+        panic!(
+            "a problem's relation lists its objectives as the problem does: objective {index} of \
+             {}",
+            problem.objectives.len()
+        )
+    })
 }
 
 /// `steps` typed.

@@ -8,6 +8,7 @@
 //! (contract 5.4).
 
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use reify_core::{AutoSite, DefinitionName, PathKey, PathName, Type};
 use reify_eval_core::{Hash128, InputKey, Step};
@@ -251,6 +252,11 @@ pub(crate) enum ConstraintShape {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ProblemObjective {
     pub(crate) sense: Sense,
+    /// The line as written: the sense's word and the expression's text.
+    pub(crate) line: Arc<str>,
+    /// Whether the instance's declarer wrote it in the instance's braces,
+    /// so that its writer is the declarer.
+    pub(crate) in_braces: bool,
     /// The key of the objective's expression: of the definition's own
     /// units, or of the writer's for one written in braces.
     pub(crate) unit: InputKey,

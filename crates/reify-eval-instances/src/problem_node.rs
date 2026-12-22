@@ -47,6 +47,8 @@
 //! was made with; it declares no children, and its result follows from
 //! those bindings alone.
 
+use std::sync::Arc;
+
 use reify_core::{DefinitionName, PathName};
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
 use reify_eval_source::{CollectionMember, DeclaredType, Member, MemberKind, MemberTable};
@@ -245,6 +247,8 @@ impl Listing<'_> {
                 .ok_or(InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit))?;
             self.problem.objectives.push(ProblemObjective {
                 sense: objective.sense,
+                line: Arc::clone(&objective.line),
+                in_braces: site.in_braces(),
                 unit: site.unit(unit),
                 guards: guards.clone(),
             });
