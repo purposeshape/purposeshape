@@ -30,6 +30,15 @@
 //! no unit and an edit to a geometry member's unit re-runs only its
 //! `/bodies`. Only the definition's own table is listed, never what is
 //! written in braces.
+//!
+//! Two shapes are made in an instance and listed by none, under this rule:
+//! one made by a geometry call written as an argument for a sub
+//! (`sub p : Part { given = box(3mm, 3mm, 3mm) }`), which is no member of
+//! the declarer's table and no body of the sub it is given to; and one held
+//! in a member whose value is a list, a set, a keyed value or an option
+//! (`let parts = [box(w, w, w)]`), since only a member whose value is a
+//! shape is a candidate. PRD 5.5 names neither; whether the display list
+//! and the export set draw them is for leaf ι (#12303) to settle.
 
 use reify_core::PathName;
 use reify_eval_core::{
@@ -221,7 +230,8 @@ mod tests {
     /// defaulted to another member (`b`), a sub (`s`), a `let` of a call
     /// (`a`, `r`), a read of a sub's body (`g`), a read of another member
     /// (`alias`) and a selector (`f`). `Given` writes an argument for
-    /// `given`; `Both` for `given` and `geometry`.
+    /// `given`; `Both` for `given` and `geometry`. `Holder` declares a sub
+    /// and writes no argument.
     const SOURCE: &str = "structure def Sub { pub let body = box(1mm, 1mm, 1mm) }\n\
                           structure def Part { param given : Solid  \
                           param geometry : Solid = difference(box(4mm, 4mm, 4mm), box(1mm, 1mm, 1mm))  \
@@ -230,7 +240,8 @@ mod tests {
                           let f = face(a, \"root\") }\n\
                           structure def Given { sub p : Part { given = box(3mm, 3mm, 3mm) } }\n\
                           structure def Both { sub p : Part { given = box(3mm, 3mm, 3mm)  \
-                          geometry = box(5mm, 5mm, 5mm) } }\n";
+                          geometry = box(5mm, 5mm, 5mm) } }\n\
+                          structure def Holder { sub s : Sub }\n";
 
     fn path(at: &str) -> InstancePath {
         InstancePath::from_str(at).expect("a test path parses")
@@ -313,12 +324,18 @@ mod tests {
     }
 
     /// A sub's body is its own instance's, and an instance with no geometry
-    /// member of its own lists none.
+    /// member of its own, writing no argument, lists none. Whether a
+    /// declarer lists a shape it writes as an argument is ι's (#12303), so
+    /// the declarer here writes none.
     #[test]
     fn a_sub_s_body_is_listed_by_the_sub_and_not_by_its_declarer() {
         assert_eq!(
-            answers(&["Given"], &["Given.p.s/bodies", "Given/bodies"]),
+            answers(&["Holder"], &["Holder.s/bodies", "Holder/bodies"]),
             [bodies(&["body"]), bodies(&[])]
+        );
+        assert_eq!(
+            answers(&["Given"], &["Given.p.s/bodies"]),
+            [bodies(&["body"])]
         );
     }
 }
