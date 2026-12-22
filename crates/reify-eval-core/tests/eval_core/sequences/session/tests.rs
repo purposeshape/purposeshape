@@ -386,9 +386,8 @@ fn unassigned_parts_design() -> Inputs {
     ])
 }
 
-/// What "depended" means at a place supposed absent belongs to #11412, so
-/// the check judges the flags as it always does and this test asserts
-/// none of them.
+/// The check judges the flags against the reference's trace as it always
+/// does; this test asserts none of them by itself.
 #[test]
 fn a_probe_and_a_solve_supposing_absent_and_the_failure_are_checked_and_each_shape_counted() {
     let paths = vec![r(&["p"]), r(&["s"]), r(&["n"])];

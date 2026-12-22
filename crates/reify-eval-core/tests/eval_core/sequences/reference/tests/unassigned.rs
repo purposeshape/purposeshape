@@ -2,8 +2,9 @@
 //! (contract 8): the reference's trial supposes that outcome at the
 //! unknown's place, as it supposes a value, and a solved part of such a
 //! part answers it. These tests assert sights and outcomes only, never a
-//! read's flag: what "depended" means at a place supposed absent belongs
-//! to #11412.
+//! read's flag: the flag is judged against the reference's trace by the
+//! random-sequence test's flag check and the trial-truth check's K3 and
+//! K4, not pinned here.
 
 use reify_eval_core::Read;
 
