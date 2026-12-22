@@ -12,6 +12,10 @@
 //! call written with such an `auto` is made at the chain its site names, or
 //! the static numbering has drifted from the walk's, and the make panics
 //! rather than read another call's unknown.
+//! A placed read ([`crate::placed_read`]), missing, is recorded missing
+//! with each placement of a sub on its way that the rounds have no answer
+//! for, once each, so its member and its placements are asked in one
+//! round; the rounds answer it the member's description placed.
 //! A node read's core ref is the subject's holder, then
 //! `/constrained[name]`. A read no kind builds yet is not here yet, and the
 //! first one asked is recorded.
@@ -58,6 +62,7 @@ use reify_ir::Value;
 use super::call::Call;
 use super::make::{Made, Make};
 use super::open::Open;
+use super::rounds::Placement;
 use super::state_tests::{StandIn, StateTests};
 use super::unbuilt::names_a_member_of_an_instance;
 use crate::auto_sites::AutosAt;
@@ -71,6 +76,8 @@ pub(super) struct Reader<'r> {
     references: &'r ReferenceTable,
     tests: &'r StateTests,
     autos: &'r Autos,
+    /// The placements each placed read asks, outermost first.
+    placed: &'r HashMap<ValueCellId, Vec<Ref>>,
     answers: Answers<'r>,
     asked: RefCell<Asked>,
 }
@@ -156,6 +163,8 @@ pub(super) struct Answers<'r> {
     pub(super) opened: &'r HashMap<CallChain, Value>,
     /// The value of each call a child kind answered, by its chain.
     pub(super) called: &'r HashMap<CallChain, Value>,
+    /// Each placement of a sub a placed read passes through, answered.
+    pub(super) placements: &'r HashMap<Ref, Placement>,
     /// The class of each reference answered undefined.
     pub(super) classes: &'r HashMap<ValueCellId, Class>,
 }
@@ -184,6 +193,9 @@ pub(super) struct Asked {
     pub(super) opens: Vec<Open>,
     /// Each call missing, in first-asked order, once a chain.
     pub(super) calls: Vec<Call>,
+    /// Each placement a missing placed read asks and the rounds have no
+    /// answer for, in first-asked order, once each.
+    pub(super) placements: Vec<Ref>,
 }
 
 impl Asked {
@@ -206,12 +218,14 @@ impl<'r> Reader<'r> {
         references: &'r ReferenceTable,
         tests: &'r StateTests,
         autos: &'r Autos,
+        placed: &'r HashMap<ValueCellId, Vec<Ref>>,
         answers: Answers<'r>,
     ) -> Self {
         Self {
             references,
             tests,
             autos,
+            placed,
             answers,
             asked: RefCell::default(),
         }
@@ -235,6 +249,13 @@ impl<'r> Reader<'r> {
                 Ok(at) => {
                     if !asked.missing.iter().any(|(missing, _)| missing == id) {
                         asked.missing.push((id.clone(), at));
+                    }
+                    for placement in self.placed.get(id).into_iter().flatten() {
+                        if !self.answers.placements.contains_key(placement)
+                            && !asked.placements.contains(placement)
+                        {
+                            asked.placements.push(placement.clone());
+                        }
                     }
                 }
                 Err(unbuilt) => {
@@ -394,7 +415,7 @@ fn node_ref(subject: &Reference) -> Ref {
 
 /// The core ref `steps` reach from `root`'s binding, one core step per path
 /// step, a `let` written in a sub's braces being `/braces` and its name.
-fn walked(root: &ReferenceRoot, steps: &[PathStep]) -> Ref {
+pub(crate) fn walked(root: &ReferenceRoot, steps: &[PathStep]) -> Ref {
     let mut at = match root {
         ReferenceRoot::Instance => Ref::binding(INSTANCE),
         ReferenceRoot::Writer => Ref::binding(WRITER),

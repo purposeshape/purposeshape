@@ -50,6 +50,17 @@
 //! site numbers ends the rounds unsupplied, naming it
 //! (`Unbuilt::UnnumberedCall`), before it is asked.
 //!
+//! A geometry read through a sub is placed ([`crate::placed_read`]): its
+//! need asks, after every reference's read, the placement of each sub on
+//! its way, and the read is the member's description placed by each
+//! placement there is. A placement that reads nothing there (a sub with no
+//! `at`) leaves it as it is; an undefined one makes the read undefined of
+//! its class, the placement recorded among the undefined reads; a failed
+//! one blocks the unit there, unless a reference's read failed first; a
+//! selector read through a placed sub ends the rounds unsupplied
+//! (`Unbuilt::SelectorOrGeometry`). Each placement read is a ref the unit
+//! read.
+//!
 //! The rounds end in a `UnitEnd`: the value, its diagnostics, the refs
 //! read, in need order and each once, and, where the value is undefined,
 //! why. The first match of this order decides why: the whole unit is the
@@ -93,6 +104,7 @@ use crate::auto_sites::AutosAt;
 use crate::cause::{Class, Undefined};
 use crate::core_seam::{Answered, Read};
 use crate::failure::{InstanceFailure, Unbuilt};
+use crate::placed_read::{composed, placements};
 
 pub(crate) struct Rounds<'u> {
     unit: &'u Unit,
@@ -108,6 +120,10 @@ pub(crate) struct Rounds<'u> {
     opened: HashMap<CallChain, Value>,
     /// The value of each call a child kind answered, by its chain.
     called: HashMap<CallChain, Value>,
+    /// The placements each placed read asks, outermost first.
+    placed: HashMap<ValueCellId, Vec<Ref>>,
+    /// What each placement asked read.
+    placements: HashMap<Ref, Placement>,
     /// Each ref answered, in need order, once.
     read: Vec<Ref>,
     /// Each ref answered undefined, with its class.
@@ -116,10 +132,21 @@ pub(crate) struct Rounds<'u> {
     /// value, with their class.
     made_reads: Vec<(Ref, Class)>,
     need: Vec<Needed>,
+    /// The placements of the last need, read after its references'.
+    placement_need: Vec<Ref>,
     makes: Vec<Make>,
     opens: Vec<Open>,
     calls: Vec<Call>,
     ended: Option<Next>,
+}
+
+/// What a sub's placement read: a transform, nothing there (the sub is
+/// written with no `at`), or undefined of a class.
+#[derive(Debug, Clone)]
+pub(super) enum Placement {
+    At(Value),
+    Absent,
+    Undefined(Class),
 }
 
 /// One read of a need: the core ref, and the references it answers.
@@ -181,10 +208,13 @@ impl<'u> Rounds<'u> {
             made: Made::default(),
             opened: HashMap::new(),
             called: HashMap::new(),
+            placed: placements(unit),
+            placements: HashMap::new(),
             read: Vec::new(),
             undefined_reads: Vec::new(),
             made_reads: Vec::new(),
             need: Vec::new(),
+            placement_need: Vec::new(),
             makes: Vec::new(),
             opens: Vec::new(),
             calls: Vec::new(),
@@ -214,9 +244,16 @@ impl<'u> Rounds<'u> {
             made: &self.made,
             opened: &self.opened,
             called: &self.called,
+            placements: &self.placements,
             classes: &self.classes,
         };
-        let reader = Reader::new(&self.unit.references, &self.tests, &self.autos, answers);
+        let reader = Reader::new(
+            &self.unit.references,
+            &self.tests,
+            &self.autos,
+            &self.placed,
+            answers,
+        );
         let evaluated = eval_expr_or_pending(&self.tree, &context, &reader);
         let asked = reader.asked();
         if let Some(unbuilt) = asked.unbuilt {
@@ -246,11 +283,18 @@ impl<'u> Rounds<'u> {
                     self.unit.content
                 );
                 self.need = needed(asked.missing);
+                self.placement_need = asked.placements;
                 self.makes = asked.makes;
                 self.opens = asked.opens;
                 self.calls = asked.calls;
+                let placements = self.placement_need.iter().cloned();
                 Next::Need(Need {
-                    reads: self.need.iter().map(|needed| needed.at.clone()).collect(),
+                    reads: self
+                        .need
+                        .iter()
+                        .map(|needed| needed.at.clone())
+                        .chain(placements)
+                        .collect(),
                     makes: self.makes.clone(),
                     opens: self.opens.clone(),
                     calls: self.calls.clone(),
@@ -285,15 +329,17 @@ impl<'u> Rounds<'u> {
     /// opened or called one's at the ref it is read at.
     pub(crate) fn answer(
         &mut self,
-        answers: Vec<Answered>,
+        mut answers: Vec<Answered>,
         mut children: Vec<Answered>,
         calls: Vec<Called>,
     ) {
         assert_eq!(
             answers.len(),
-            self.need.len(),
+            self.need.len() + self.placement_need.len(),
             "a need is answered read for read"
         );
+        let placement_answers = answers.split_off(self.need.len());
+        let mut placed = Vec::new();
         assert_eq!(
             children.len(),
             self.makes.len() + self.opens.len(),
@@ -341,14 +387,42 @@ impl<'u> Rounds<'u> {
                         continue;
                     }
                 };
-                if let Some(class) = undefined {
-                    self.classes.insert(reference.clone(), class);
-                    if !self.undefined_reads.iter().any(|(at, _)| *at == needed.at) {
-                        self.undefined_reads.push((needed.at.clone(), class));
-                    }
+                if undefined.is_none() && self.placed.contains_key(&reference) {
+                    placed.push((reference, value));
+                } else {
+                    self.take(
+                        reference,
+                        value,
+                        undefined.map(|class| (needed.at.clone(), class)),
+                    );
                 }
-                self.answers.insert(reference, value);
             }
+        }
+        for (at, answered) in std::mem::take(&mut self.placement_need)
+            .into_iter()
+            .zip(placement_answers)
+        {
+            if !self.read.contains(&at) {
+                self.read.push(at.clone());
+            }
+            let placement = match value_read(&answered) {
+                _ if answered == Answered::Absent => Placement::Absent,
+                Ok((value, None)) => Placement::At(value),
+                Ok((_, Some(class))) => Placement::Undefined(class),
+                Err(NoValue::Blocked) => {
+                    self.ended.get_or_insert(Next::Blocked(at));
+                    continue;
+                }
+                Err(NoValue::Unsupplied(unbuilt)) => {
+                    self.ended
+                        .get_or_insert(Next::Unsupplied(InstanceFailure::NotBuilt(unbuilt)));
+                    continue;
+                }
+            };
+            self.placements.insert(at, placement);
+        }
+        for (reference, member) in placed {
+            self.take_placed(reference, &member);
         }
         for (make, answered) in std::mem::take(&mut self.makes).into_iter().zip(made) {
             match answered {
@@ -405,6 +479,51 @@ impl<'u> Rounds<'u> {
             }
             self.called.insert(call.chain, value);
         }
+    }
+}
+
+impl Rounds<'_> {
+    /// Takes `value` as the answer to `reference`, undefined of a class
+    /// where `undefined` gives the ref read and its class.
+    fn take(&mut self, reference: ValueCellId, value: Value, undefined: Option<(Ref, Class)>) {
+        if let Some((at, class)) = undefined {
+            self.classes.insert(reference.clone(), class);
+            if !self.undefined_reads.iter().any(|(read, _)| *read == at) {
+                self.undefined_reads.push((at, class));
+            }
+        }
+        self.answers.insert(reference, value);
+    }
+
+    /// Takes the placed read `reference`, whose member read the defined
+    /// `member`: placed by each placement there is; undefined of the class
+    /// of the outermost undefined one; none where one failed, which has
+    /// ended the rounds; unsupplied where a selector is placed.
+    fn take_placed(&mut self, reference: ValueCellId, member: &Value) {
+        let mut placements = Vec::new();
+        for at in &self.placed[&reference] {
+            match self.placements.get(at) {
+                Some(Placement::At(value)) => placements.push(Some(value)),
+                Some(Placement::Absent) => placements.push(None),
+                Some(Placement::Undefined(class)) => {
+                    let undefined = Some((at.clone(), *class));
+                    self.take(reference, Value::Undef, undefined);
+                    return;
+                }
+                None => return,
+            }
+        }
+        let a_selector =
+            matches!(member, Value::Geometry(description) if description.selector_kind().is_some());
+        if a_selector && placements.iter().any(Option::is_some) {
+            self.ended
+                .get_or_insert(Next::Unsupplied(InstanceFailure::NotBuilt(
+                    Unbuilt::SelectorOrGeometry,
+                )));
+            return;
+        }
+        let value = composed(member, &placements);
+        self.take(reference, value, None);
     }
 }
 
@@ -1041,6 +1160,57 @@ mod tests {
             panic!("`Pair.uw` finishes: {end:?}");
         };
         assert_eq!(end.read, [own(&["b", "w"])]);
+    }
+
+    /// The core ref of `Pair`'s placement of `b`.
+    fn at_b() -> Ref {
+        let b = PathName::new("b").expect("an identifier");
+        Ref::binding(INSTANCE).step(step_map::at(&b))
+    }
+
+    /// `Pair.ub` driven with `b`'s body a box and `b`'s placement answered
+    /// `placement`.
+    fn placed_with(placement: Answered) -> Next {
+        let definitions = compiled(PLACED);
+        let side = length(10.0);
+        let body =
+            reify_ir::GeometryDescription::operation("box", vec![side.clone(), side.clone(), side])
+                .expect("`box` of three lengths is a description");
+        driven(member_unit(&definitions, "Pair", "ub"), |at| {
+            if *at == at_b() {
+                placement.clone()
+            } else {
+                Answered::Value(Value::Geometry(body.clone()), None)
+            }
+        })
+        .0
+    }
+
+    /// An undefined placement makes the placed read undefined of its
+    /// class, the placement among the undefined reads and the refs read.
+    #[test]
+    fn an_undefined_placement_makes_the_placed_read_undefined_of_its_class() {
+        match placed_with(Answered::PresenceUndetermined(Class::Partial)) {
+            Next::Finished(end) => {
+                assert_eq!(end.value, Value::Undef);
+                assert_eq!(
+                    end.undefined,
+                    Undefined::read(vec![(at_b(), Class::Partial)])
+                );
+                assert_eq!(end.read, [own(&["b", "body"]), at_b()]);
+            }
+            other => panic!("the unit finishes undefined, not {other:?}"),
+        }
+    }
+
+    /// A failed placement blocks the placed read at the placement.
+    #[test]
+    fn a_failed_placement_blocks_the_placed_read_there() {
+        let end = placed_with(Answered::Failed);
+        assert!(
+            matches!(&end, Next::Blocked(at) if *at == at_b()),
+            "{end:?}"
+        );
     }
 
     #[test]

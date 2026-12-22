@@ -1,3 +1,106 @@
+//! Placed reads (docs/prds/geometry-on-the-core.md 5.5, Q5): inside a
+//! parent, `self.b.body` is `b`'s geometry member under `b`'s `at`, the
+//! placed node of the two, so a body is read in the frame of the instance
+//! reading it.
+//!
+//! Which reads are placed is found from the unit's tree, before any round:
+//! a reference read by a `CrossSubGeometryRef`, or by a `ValueRef` typed
+//! `Geometry`, as a value, whose steps pass through a sub, a member's step
+//! followed by a member's or a braces step, before any open or as-value
+//! step. Each such read asks, beside its member, the placement cell of
+//! every sub on its way, `<holder>/at[name]` below the reference's own
+//! root, in the same round (rule A), so a placement costs no round, and a
+//! read through a sub that is no geometry (`self.b.w`) asks none and does
+//! not re-run when the sub moves. A sub's placement cell is declared only
+//! for a sub written with `at` (`crate::at_cells`), so one written with
+//! none reads absent and leaves the description as it is.
+//!
+//! The description read is placed by each placement there is, the
+//! outermost sub's outermost, with no normalisation ([`composed`]). The
+//! rounds give an undefined placement's read the placement's class, block
+//! on a failed one, and refuse a selector read through a placed sub, which
+//! only leaf θ (#12302) routes.
+
+use std::collections::HashMap;
+
+use reify_core::{PathStep, Type, ValueCellId};
+use reify_eval_core::Ref;
+use reify_eval_source::{Reference, ReferenceRead, Unit};
+use reify_ir::{CompiledExprKind, GeometryDescription, Value};
+
+use crate::adapter::walked;
+use crate::step_map;
+
+/// The placement refs of each placed read of `unit`, by the reference it
+/// reads, outermost first.
+pub(crate) fn placements(unit: &Unit) -> HashMap<ValueCellId, Vec<Ref>> {
+    let mut placed = HashMap::new();
+    unit.tree.walk(&mut |node| {
+        let id = match &node.kind {
+            CompiledExprKind::CrossSubGeometryRef(id) => id,
+            CompiledExprKind::ValueRef(id) if node.result_type == Type::Geometry => id,
+            _ => return,
+        };
+        if placed.contains_key(id) {
+            return;
+        }
+        let Some(reference) = unit.references.get(id) else {
+            return;
+        };
+        let on_the_way = through_subs(reference);
+        if !on_the_way.is_empty() {
+            placed.insert(id.clone(), on_the_way);
+        }
+    });
+    placed
+}
+
+/// The placement ref of each sub a value read `reference` passes through,
+/// outermost first; none for any other read.
+fn through_subs(reference: &Reference) -> Vec<Ref> {
+    if reference.read != ReferenceRead::Value {
+        return Vec::new();
+    }
+    let steps = &reference.steps;
+    let mut placements = Vec::new();
+    for (at, step) in steps.iter().enumerate() {
+        match (step, steps.get(at + 1)) {
+            (PathStep::Open(_) | PathStep::AsValue, _) => break,
+            (PathStep::Member(sub), Some(PathStep::Member(_) | PathStep::Braces)) => {
+                placements.push(walked(&reference.root, &steps[..at]).step(step_map::at(sub)));
+            }
+            _ => {}
+        }
+    }
+    placements
+}
+
+/// `member`, a description read through subs placed by `placements`,
+/// outermost first, each none where its sub is written with no `at`:
+/// placed by each there is, the outermost outermost. What is no
+/// description is not placed.
+///
+/// # Panics
+///
+/// If a placement is no transform, or `member` is a selector and some
+/// placement places it: a placement cell answers a transform, and the
+/// rounds refuse a selector read through a placed sub before composing.
+pub(crate) fn composed(member: &Value, placements: &[Option<&Value>]) -> Value {
+    let Value::Geometry(description) = member else {
+        return member.clone();
+    };
+    let placed = placements
+        .iter()
+        .rev()
+        .flatten()
+        .fold(description.clone(), |operand, at| {
+            GeometryDescription::placed((*at).clone(), operand).unwrap_or_else(|refused| {
+                panic!("a sub's placement places the shape read through it: {refused}")
+            })
+        });
+    Value::Geometry(placed)
+}
+
 #[cfg(test)]
 mod tests {
     use std::str::FromStr;

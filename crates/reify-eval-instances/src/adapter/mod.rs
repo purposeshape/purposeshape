@@ -11,3 +11,5 @@ mod state_tests;
 #[cfg(test)]
 mod round_reads;
 mod unbuilt;
+
+pub(crate) use reader::walked;
