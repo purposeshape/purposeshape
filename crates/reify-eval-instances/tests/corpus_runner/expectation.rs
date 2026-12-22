@@ -258,6 +258,9 @@ pub enum Form {
     Failure(Failure),
     UndeterminedBecause(UndeterminedClass),
     SameAs(InstancePath),
+    /// A geometry description, by its printed form
+    /// (docs/prds/geometry-on-the-core.md 5.4).
+    Description(String),
     Open {
         owner: Option<Owner>,
     },
@@ -355,6 +358,7 @@ impl Form {
             Form::Ranks(_) => by_word("ranks", Need::Objective),
             Form::Hint(_) => by_word("hint", Need::DecidedBelow),
             Form::Problem(_) => by_word("problem", Need::Claim),
+            Form::Description(_) => by_word("description", Need::GeometryValue),
             Form::CompileWarning { raised_by, .. } => vec![Requirement::word(
                 &format!("a `compile_warning` row raised by `{raised_by}`"),
                 *raised_by,
@@ -573,6 +577,7 @@ struct RawExpectation {
     undetermined_because: Option<UndeterminedClass>,
     #[serde(default, deserialize_with = "crate::path_text::optional_path")]
     same_as: Option<InstancePath>,
+    description: Option<String>,
     open: Option<OpenRow>,
     roots: Option<Vec<String>>,
     compile: Option<Accepted>,
@@ -694,6 +699,7 @@ impl TryFrom<RawExpectation> for Expectation {
                 raw.undetermined_because.map(Form::UndeterminedBecause),
             ),
             ("same_as", raw.same_as.map(Form::SameAs)),
+            ("description", raw.description.map(Form::Description)),
             (
                 "open",
                 raw.open.map(|open| Form::Open { owner: open.owner }),
@@ -851,8 +857,11 @@ mod tests {
                  description = \"box(1, 1, 1)\"\n"
             )
         };
-        let loaded = crate::entry::EntryRecord::from_toml(&row(r#"["instance", "geometry-value"]"#))
-            .unwrap_or_else(|error| panic!("a description row needing its word loads: {error}"));
+        let loaded =
+            crate::entry::EntryRecord::from_toml(&row(r#"["instance", "geometry-value"]"#))
+                .unwrap_or_else(|error| {
+                    panic!("a description row needing its word loads: {error}")
+                });
         assert!(matches!(
             &loaded.expect[0].form,
             Form::Description(text) if text == "box(1, 1, 1)"

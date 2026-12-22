@@ -38,11 +38,12 @@ use std::convert::Infallible;
 
 use reify_core::{DefinitionName, InstancePath, PathStep};
 use reify_eval_instances::{
-    CoreReport, DemandError, GapAnswer, Host, HostAnswer, Loaded, MeasureAnswer, Settings,
+    CoreReport, DemandError, GapAnswer, Host, HostAnswer, Loaded, MeasureAnswer, MemberKinds,
+    Settings,
 };
 use reify_eval_kind_checks::{Answered, FreshMismatch, order_check};
 use reify_eval_solve::ReferenceCandidates;
-use reify_eval_source::DefinitionList;
+use reify_eval_source::{DefinitionList, MemberKind};
 
 use crate::answer_check;
 use crate::bookkeeping::Built;
@@ -50,6 +51,7 @@ use crate::compile_step::{compiled, entry_file, no_entry_file};
 use crate::corpus_tree::{LoadedEntry, Problem};
 use crate::debug_mode::report_problems;
 use crate::declared_roots::{declared_roots, has_roots_row, roots_row_problems};
+use crate::entry::GeometryMemberRow;
 use crate::expectation::Form;
 use crate::gap_check;
 use crate::measure_check;
@@ -59,7 +61,7 @@ use crate::relation_check;
 use crate::row_placement::{BuiltGates, Comparison, ReadyRun, Run, comparison, runs_for};
 use crate::runs::runs_of;
 use crate::seeded::seeded;
-use crate::solving::{entry_candidates, host_and_kinds, load};
+use crate::solving::{entry_candidates, load, solve_host, solve_kinds};
 
 /// What asking one path gave.
 pub type Asked = Result<HostAnswer, DemandError>;
@@ -128,12 +130,14 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
         .collect();
     let paths: Vec<&InstancePath> = rows_paths.into_iter().chain(&summaries).collect();
     let settings = settings(entry);
+    let kinds = entry_kinds(entry);
     let solving = candidates.as_ref();
     let beside_rows = beside_paths(&rows);
     let (forward, beside, forward_reports) = asked_fresh(
         &definitions,
         &roots,
         &settings,
+        &kinds,
         solving,
         paths.iter().copied(),
         &beside_rows,
@@ -145,7 +149,7 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
             seen: forward[*path].clone(),
         })
         .collect();
-    let (mut reverse, loaded) = fresh_host(&definitions, &roots, &settings, solving);
+    let (mut reverse, loaded) = fresh_host(&definitions, &roots, &settings, &kinds, solving);
     let in_reverse = order_check(&answered, |path| {
         Ok::<_, Infallible>(reverse.answer(&loaded, path))
     });
@@ -388,8 +392,25 @@ pub fn settings(entry: &LoadedEntry) -> Settings {
     }
 }
 
+/// The table of member kinds every run of `entry` loads: the runner's one
+/// table ([`solve_kinds`]), with the geometry member row emptied where the
+/// entry's `[settings]` empties it (docs/prds/geometry-on-the-core.md 5.1,
+/// D26).
+pub fn entry_kinds(entry: &LoadedEntry) -> MemberKinds {
+    let kinds = solve_kinds();
+    let row = entry
+        .record
+        .settings
+        .as_ref()
+        .and_then(|settings| settings.geometry_member_row);
+    match row {
+        Some(GeometryMemberRow::Empty) => kinds.without_row(MemberKind::GeometryMember),
+        None => kinds,
+    }
+}
+
 /// Each of `paths` asked in the order given, on a fresh host of the solve
-/// crate's kinds loaded under `settings` with `candidates`, then what is
+/// crate's kinds loaded with `kinds` under `settings` with `candidates`, then what is
 /// asked `beside` them: where the gap of the verdict at each of its gap
 /// paths starts, and the measure of the constraint at each of its measure
 /// paths; and what the host's core reported of itself meanwhile.
@@ -397,11 +418,12 @@ pub fn asked_fresh<'p>(
     definitions: &DefinitionList,
     roots: &[DefinitionName],
     settings: &Settings,
+    kinds: &MemberKinds,
     candidates: Option<&ReferenceCandidates>,
     paths: impl Iterator<Item = &'p InstancePath>,
     beside: &BesidePaths<'_>,
 ) -> (Answers, Beside, Vec<CoreReport>) {
-    let (mut host, loaded) = fresh_host(definitions, roots, settings, candidates);
+    let (mut host, loaded) = fresh_host(definitions, roots, settings, kinds, candidates);
     let answers = ask(&mut host, &loaded, paths);
     let gaps = beside
         .gaps
@@ -417,15 +439,16 @@ pub fn asked_fresh<'p>(
 }
 
 /// A fresh host of the solve crate's kinds, and `definitions` loaded on it
-/// with `roots` under `settings` with `candidates`.
+/// with `kinds` and `roots` under `settings` with `candidates`.
 fn fresh_host(
     definitions: &DefinitionList,
     roots: &[DefinitionName],
     settings: &Settings,
+    kinds: &MemberKinds,
     candidates: Option<&ReferenceCandidates>,
 ) -> (Host, Loaded) {
-    let (mut host, kinds) = host_and_kinds();
-    let loaded = load(&mut host, definitions, &kinds, roots, settings, candidates);
+    let mut host = solve_host();
+    let loaded = load(&mut host, definitions, kinds, roots, settings, candidates);
     (host, loaded)
 }
 

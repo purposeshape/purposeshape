@@ -3,9 +3,12 @@ rule = '''third dialog of 2026-12-13: Leo picked "Blocked (Recommended)". The op
 provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `counting-constraint-that-fails-blocks-the-solve`, from the plan's decision D10 and 5.5 step 5; specification 2.1. Found by the second critic: before it, the two documents gave three answers. Turned into this file by the solve plan's leaf α (#11834).'''
 needs = ["counts", "gap-origins", "reference", "solve-report"]
 answer_basis = '''RULED.'''
-note = '''Existing entry: none. Note on the source: the model needs a cell that answers a failure for a cause `x` cannot affect. `blank` is a geometry member, and on a host that supplies no geometry kinds it answers the failure `no-kind-supplied` (the instance plan's scenario G1). That is the corpus host until task #10611 lands, and it is the case of every tracked solve with a constraint over a shape until then. When the geometry kinds are supplied, the plan's leaf υ moves this entry onto a member of a stand-in kind that fails, so that what it tests does not go away.'''
+note = '''Existing entry: none. Note on the source: the model needs a cell that answers a failure for a cause `x` cannot affect. `blank` is a geometry member, and on a host that supplies no geometry kinds it answers the failure `no-kind-supplied` (the instance plan's scenario G1). The geometry member row is always filled since geometry leaf γ (#12296), so this entry empties it in its own setup, by the `[settings]` key `geometry_member_row` (docs/prds/geometry-on-the-core.md 5.1, D26), until the plan's leaf υ (#11859) moves it onto a member of a stand-in kind that fails, so that what it tests does not go away.'''
 options_not_picked = '''("Left out, and reported"): the third constraint is left out and its fault reported; `S.x` is 6 mm, the middle of 3 mm to 9 mm.'''
 candidates_line = { holds = "yes", text = '''yes for the answer as written (no candidate is ever judged). `S.x`: 4mm, 6mm.''' }
+
+[settings]
+geometry_member_row = "empty"
 
 [[candidates.unknown]]
 path = "S.x"

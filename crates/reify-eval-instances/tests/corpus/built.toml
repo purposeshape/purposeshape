@@ -9,6 +9,7 @@ built = [
     "eval-reads",
     "gap-origins",
     "generic",
+    "geometry-value",
     "grammar-purpose",
     "groups",
     "guard",

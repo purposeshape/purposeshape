@@ -1,7 +1,8 @@
 //! The fixed vocabulary of what an entry needs, and the one task that builds
 //! each word: a leaf of docs/prds/instances-on-the-core.md (section 5.8), a
-//! leaf of docs/prds/solve-on-the-core.md (section 12.2), or a task outside
-//! both plans.
+//! leaf of docs/prds/solve-on-the-core.md (section 12.2), a leaf of
+//! docs/prds/geometry-on-the-core.md (section 5.14), or a task outside
+//! every plan.
 
 use std::fmt;
 
@@ -22,8 +23,9 @@ impl fmt::Display for Owner {
 
 /// One row per word: the variant, the word as an entry spells it, its
 /// owner, a `leaf` of docs/prds/instances-on-the-core.md, a `solve` leaf of
-/// docs/prds/solve-on-the-core.md, or a `task` outside every plan sharing the
-/// corpus, and its marks.
+/// docs/prds/solve-on-the-core.md, a `geometry` leaf of
+/// docs/prds/geometry-on-the-core.md, or a `task` outside every plan sharing
+/// the corpus, and its marks.
 /// A row marked `at_or_after_reference` is built by ε₂, which builds
 /// `reference`, or by a leaf that follows it (section 12.3): an entry
 /// needing one is ready no earlier than the reference, which compares a
@@ -94,6 +96,9 @@ macro_rules! owning_plan {
     };
     (solve) => {
         Some(Plan::Solve)
+    };
+    (geometry) => {
+        Some(Plan::Geometry)
     };
     (task) => {
         None
@@ -235,6 +240,7 @@ vocabulary! {
     Claim = "claim", solve 12087;
     DecidedBelow = "decided-below", solve 12089, at_or_after_reference, warns;
     TrackedSources = "tracked-sources", solve 12088;
+    GeometryValue = "geometry-value", geometry 12296;
     Geometry = "geometry", task 10611;
     Session = "session", task 10551;
     IndexedSubs = "indexed-subs", task 5482;
@@ -481,7 +487,11 @@ fn the_words_whose_leaves_raise_compile_warnings_are_path_argument_and_decided_b
 fn geometry_value_is_the_one_word_of_the_geometry_plan_and_its_leaf_gamma_builds_it() {
     let need = Need::try_from("geometry-value".to_string())
         .unwrap_or_else(|error| panic!("`geometry-value` must be a word: {error}"));
-    assert_eq!(need.owner(), Owner(12296), "γ #12296 builds `geometry-value`");
+    assert_eq!(
+        need.owner(),
+        Owner(12296),
+        "γ #12296 builds `geometry-value`"
+    );
     assert_eq!(need.owning_plan(), Some(Plan::Geometry));
     assert!(!need.owned_by_instance_plan());
     let geometry_words: Vec<&str> = Need::ALL

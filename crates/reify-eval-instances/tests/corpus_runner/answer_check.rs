@@ -66,6 +66,7 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
             HostAnswer::Value(answered) => return value_mismatch(expected, answered),
             _ => false,
         },
+        Form::Description(expected) => return description_mismatch(expected, answer),
         Form::Verdict(expected) => match answer {
             HostAnswer::Verdict(answered) => verdict_met(*expected, *answered),
             _ => false,
@@ -147,6 +148,22 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
         Form::Identity { .. } => return not_yet(Need::PathArgument.owner()),
     };
     (!met).then(|| format!("expected {form:?}, answered {answer:?}"))
+}
+
+/// How `answer` misses a `description` row: a description printed other
+/// than as `expected`, or an answer that is no description.
+fn description_mismatch(expected: &str, answer: &HostAnswer) -> Option<String> {
+    match answer {
+        HostAnswer::Value(Value::Geometry(answered)) => {
+            let printed = answered.to_string();
+            (printed != expected).then(|| {
+                format!("expected the description `{expected}`, got the description `{printed}`")
+            })
+        }
+        other => Some(format!(
+            "expected the description `{expected}`, got {other:?}"
+        )),
+    }
 }
 
 /// How the decision `answered` misses the row `row`, as text; none where

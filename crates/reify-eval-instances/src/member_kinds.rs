@@ -87,6 +87,14 @@ impl MemberKinds {
         self
     }
 
+    /// This table with the row of `member` empty, so a member of that kind
+    /// answers `no-kind-supplied`.
+    // G-allow: a test empties a filled row in its own setup with it (geometry-on-the-core 5.1, D26): the corpus runner's emptied-row setting and scenario G1
+    pub fn without_row(mut self, member: MemberKind) -> Self {
+        self.rows.retain(|(filled, _)| *filled != member);
+        self
+    }
+
     /// This table with its `solves` row filled by `kind`, the kind of
     /// every instance's solve, in place of any it had.
     // G-allow: reify-eval-solve names its kind at `solves` with it, and the corpus runner loads with that table

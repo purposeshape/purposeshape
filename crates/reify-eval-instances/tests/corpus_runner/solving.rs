@@ -23,22 +23,34 @@ use reify_ir::Value;
 
 use crate::corpus_tree::{LoadedEntry, Problem};
 use crate::expected_value::ExpectedValue;
+use crate::geometry_host::with_kernel;
 use crate::value_match::in_si;
 
 /// The id text of the solve crate's solve kind, whose body runs are a
 /// solve's own.
 pub const SOLVE_KIND: &str = reify_eval_solve::kind_ids::SOLVE.0;
 
-/// A fresh host whose core evaluates the solve crate's kinds, in the
-/// core's debug mode. Every host the runner builds for a solve is this one.
+/// A fresh host whose core evaluates the solve crate's kinds and the
+/// kernel kinds of the geometry host, in the core's debug mode. Every host
+/// the runner builds for a solve is this one.
 pub fn solve_host() -> Host {
-    Host::debugging_with(reify_eval_solve::kinds(Registration::new()))
+    Host::debugging_with(filled().0)
 }
 
 /// The table of member kinds this crate builds, with the solve crate's
-/// solve at `solves`. Every table the runner builds for a solve is this one.
+/// solve at `solves` and the geometry host's kernel slot. Every table the
+/// runner builds for a solve is this one.
 pub fn solve_kinds() -> MemberKinds {
-    reify_eval_solve::with_solves(MemberKinds::built())
+    filled().1
+}
+
+/// The registration and the table, each with the solve crate's kinds, as
+/// the geometry host fills them (geometry_host.rs).
+fn filled() -> (Registration, MemberKinds) {
+    with_kernel(
+        reify_eval_solve::kinds(Registration::new()),
+        reify_eval_solve::with_solves(MemberKinds::built()),
+    )
 }
 
 /// A fresh [`solve_host`] and the [`solve_kinds`] table, as a corpus flow

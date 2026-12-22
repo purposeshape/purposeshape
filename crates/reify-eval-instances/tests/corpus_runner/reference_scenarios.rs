@@ -20,7 +20,7 @@ use crate::compile_step::{compiled, entry_file};
 use crate::corpus_tree::{self, LoadedEntry};
 use crate::debug_mode::assert_quiet;
 use crate::declared_roots::declared_roots;
-use crate::evaluate_step::{decision_node, settings, summary_of};
+use crate::evaluate_step::{decision_node, entry_kinds, settings, summary_of};
 use crate::ordered_answers::{answers_on, candidates, mm};
 use crate::scenario_builders::{self, in_entry, path};
 use crate::scenario_corpus::scenario_corpus;
@@ -360,7 +360,7 @@ fn scenario_k1() {
             .filter_map(decision_node)
             .chain(roots.iter().map(summary_of))
             .collect();
-        let (mut host, kinds) = host_and_kinds();
+        let (mut host, kinds) = (solve_host(), entry_kinds(entry));
         let loaded = load(
             &mut host,
             &output.definitions,

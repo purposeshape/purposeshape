@@ -1,6 +1,6 @@
-//! The plans that share the corpus (docs/prds/instances-on-the-core.md and
-//! docs/prds/solve-on-the-core.md), each of which owns some of its words
-//! and disputes.
+//! The plans that share the corpus (docs/prds/instances-on-the-core.md,
+//! docs/prds/solve-on-the-core.md and docs/prds/geometry-on-the-core.md),
+//! each of which owns some of its words and disputes.
 
 use std::fmt;
 
@@ -13,15 +13,17 @@ use serde::Deserialize;
 pub enum Plan {
     Instance,
     Solve,
+    Geometry,
 }
 
 impl Plan {
-    pub const ALL: &'static [Plan] = &[Plan::Instance, Plan::Solve];
+    pub const ALL: &'static [Plan] = &[Plan::Instance, Plan::Solve, Plan::Geometry];
 
     pub fn name(self) -> &'static str {
         match self {
             Plan::Instance => "instances-on-the-core",
             Plan::Solve => "solve-on-the-core",
+            Plan::Geometry => "geometry-on-the-core",
         }
     }
 }
