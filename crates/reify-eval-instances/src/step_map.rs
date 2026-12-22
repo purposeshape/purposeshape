@@ -51,6 +51,12 @@
 //! keyed by the sub's name, apart from the member. A connector sub is in
 //! space `connect`, keyed by its connect's position `k` among the table's
 //! connects; one written in a sub's braces in space `braces-connect`.
+//! A geometry member's realized shape and tessellation, `/brep` and
+//! `/mesh`, are its fixed children, and an instance's tolerance class and
+//! list of bodies, `/tolerance` and `/bodies`, are the instance's; a call a
+//! node's unit asks a kernel-slot kind to answer, `/call[chain]`, is in
+//! space `call`, keyed by its chain as a made instance is (geometry leaf γ,
+//! #12296).
 //! A constraint's measure, `/measure`, is its fixed child (leaf ε₁ #11838).
 //! An objective term's cell, `/term[o,j]`, is in space `term`, keyed by two
 //! site links: the objective's position `o` in the problem's order and the
@@ -99,6 +105,7 @@ const REPORT_MEMBER: Space = Space::Named("report-member");
 const SOLVE_AUTO: Space = Space::Named("solve-auto");
 const REPORT_AUTO: Space = Space::Named("report-auto");
 const TERM: Space = Space::Named("term");
+const CALL: Space = Space::Named("call");
 
 /// The fixed child holding the definition table, by the word a typed path
 /// prints for it.
@@ -119,6 +126,14 @@ const OPEN_WORD: &str = "open";
 const SOLVES_WORD: &str = "solves";
 /// The fixed child of a constraint holding its measure.
 const MEASURE_WORD: &str = "measure";
+/// The fixed child of a geometry member holding its realized shape.
+const BREP_WORD: &str = "brep";
+/// The fixed child of a geometry member holding its tessellation.
+const MESH_WORD: &str = "mesh";
+/// The fixed child holding an instance's tolerance class.
+const TOLERANCE_WORD: &str = "tolerance";
+/// The fixed child holding the list of an instance's bodies.
+const BODIES_WORD: &str = "bodies";
 /// The structural query listing each sub's and collection's value.
 const CHILDREN_WORD: &str = "children";
 /// The structural query splicing a collection's elements in.
@@ -238,6 +253,32 @@ fn links(chain: &CallChain) -> impl Iterator<Item = Link> + '_ {
         ChainLink::Number(number) => Link::Site(number),
         ChainLink::Element(key) => Link::Element(key.bits()),
     })
+}
+
+/// A geometry member's realized shape.
+pub(crate) fn brep() -> Step {
+    Step::new(FIXED, StepKey::Name(BREP_WORD.into()))
+}
+
+/// A geometry member's tessellation.
+pub(crate) fn mesh() -> Step {
+    Step::new(FIXED, StepKey::Name(MESH_WORD.into()))
+}
+
+/// The child a node's unit asks to answer the call `chain` names, a call
+/// a kind of the kernel slot answers.
+pub(crate) fn call(chain: &CallChain) -> Step {
+    Step::chain(CALL, links(chain))
+}
+
+/// An instance's tolerance class.
+pub(crate) fn tolerance() -> Step {
+    Step::new(FIXED, StepKey::Name(TOLERANCE_WORD.into()))
+}
+
+/// The list of an instance's members that are bodies.
+pub(crate) fn bodies() -> Step {
+    Step::new(FIXED, StepKey::Name(BODIES_WORD.into()))
 }
 
 /// The solve of an instance's unknowns, which each unknown reads its
@@ -673,7 +714,12 @@ pub(crate) fn braces_child(after: &PathStep) -> Option<Step> {
         | PathStep::Made(_)
         | PathStep::Open(_)
         | PathStep::Problem
-        | PathStep::Solves => None,
+        | PathStep::Solves
+        | PathStep::Brep
+        | PathStep::Mesh
+        | PathStep::Call(_)
+        | PathStep::Tolerance
+        | PathStep::Bodies => None,
     }
 }
 
@@ -696,6 +742,11 @@ fn step_steps(step: &PathStep) -> Option<Vec<Step>> {
         PathStep::Open(None) => Some(vec![open()]),
         PathStep::Open(Some(chain)) => Some(vec![open_chain(chain)]),
         PathStep::Solves => Some(vec![solves()]),
+        PathStep::Brep => Some(vec![brep()]),
+        PathStep::Mesh => Some(vec![mesh()]),
+        PathStep::Call(chain) => Some(vec![call(chain)]),
+        PathStep::Tolerance => Some(vec![tolerance()]),
+        PathStep::Bodies => Some(vec![bodies()]),
         PathStep::Auto(site) => Some(vec![auto(site)]),
         PathStep::Purpose(k) => Some(vec![purpose(*k)]),
         PathStep::At(sub) => Some(vec![at(sub)]),
@@ -753,13 +804,14 @@ mod tests {
     };
 
     use super::{
-        arguments, as_value, at, at_name, auto, auto_site, braces_connect, braces_connect_index,
-        braces_constraint, braces_constraint_index, braces_guard, braces_guard_index,
-        braces_member, braces_member_name, connect, connect_index, constrained, constrained_name,
-        constraint, constraint_index, core_steps, count, count_name, definition, definition_name,
-        defs, element, element_of, guard, guard_index, made, made_by, made_list, member,
-        member_name, open, open_chain, problem, purpose, purpose_index, root, solves,
-        structural_query, structural_query_of, structural_query_steps, summary, typed,
+        arguments, as_value, at, at_name, auto, auto_site, bodies, braces_connect,
+        braces_connect_index, braces_constraint, braces_constraint_index, braces_guard,
+        braces_guard_index, braces_member, braces_member_name, brep, call, connect, connect_index,
+        constrained, constrained_name, constraint, constraint_index, core_steps, count, count_name,
+        definition, definition_name, defs, element, element_of, guard, guard_index,
+        is_made_or_opened, made, made_by, made_list, member, member_name, mesh, open, open_chain,
+        problem, purpose, purpose_index, root, solves, structural_query, structural_query_of,
+        structural_query_steps, summary, tolerance, typed,
     };
 
     fn name(text: &str) -> PathName {
@@ -1501,14 +1553,18 @@ mod tests {
         assert_eq!(core_steps(&[PathStep::Mesh]), Ok(vec![mesh()]));
         assert_eq!(core_steps(&[PathStep::Tolerance]), Ok(vec![tolerance()]));
         assert_eq!(core_steps(&[PathStep::Bodies]), Ok(vec![bodies()]));
-        assert_eq!(
-            core_steps(&[PathStep::Call(c.clone())]),
-            Ok(vec![call(&c)])
-        );
+        assert_eq!(core_steps(&[PathStep::Call(c.clone())]), Ok(vec![call(&c)]));
         let fixed = [brep(), mesh(), tolerance(), bodies()];
         for (position, step) in fixed.iter().enumerate() {
             assert_eq!(member_name(step), None, "{step:?}");
-            for other in [summary(), problem(), as_value(), made_list(), open(), solves()] {
+            for other in [
+                summary(),
+                problem(),
+                as_value(),
+                made_list(),
+                open(),
+                solves(),
+            ] {
                 assert_ne!(*step, other, "{step:?}");
             }
             for later in &fixed[position + 1..] {

@@ -403,7 +403,12 @@ fn walked(root: &ReferenceRoot, steps: &[PathStep]) -> Ref {
             | PathStep::MadeList
             | PathStep::Made(_)
             | PathStep::Problem
-            | PathStep::Solves => panic!(
+            | PathStep::Solves
+            | PathStep::Brep
+            | PathStep::Mesh
+            | PathStep::Call(_)
+            | PathStep::Tolerance
+            | PathStep::Bodies => panic!(
                 "a unit's reference holds only member, element, count, open, braces and \
                  as-value steps, not {step:?}"
             ),

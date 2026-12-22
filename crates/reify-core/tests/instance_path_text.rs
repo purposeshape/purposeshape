@@ -466,15 +466,15 @@ fn the_geometry_children_print_and_parse_back() {
             "Asm.a/tolerance",
             path(asm(), vec![member("a"), PathStep::Tolerance]),
         ),
-        ("Asm.a/bodies", path(asm(), vec![member("a"), PathStep::Bodies])),
+        (
+            "Asm.a/bodies",
+            path(asm(), vec![member("a"), PathStep::Bodies]),
+        ),
         (
             "Asm.brep.mesh",
             path(asm(), vec![member("brep"), member("mesh")]),
         ),
-        (
-            "Asm.call[0]",
-            path(asm(), vec![member("call"), index(0)]),
-        ),
+        ("Asm.call[0]", path(asm(), vec![member("call"), index(0)])),
     ];
     for (text, built) in rows {
         assert_eq!(text.parse::<InstancePath>().as_ref(), Ok(&built), "{text}");
