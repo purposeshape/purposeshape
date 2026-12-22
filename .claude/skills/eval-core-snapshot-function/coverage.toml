@@ -27,7 +27,7 @@ off ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'db5575b0307f801166de1ec7daa705816fd3b68e'
+blob = 'e10946eee69f2e4d3ce0204ad3a964f5a0ff3c99'
 what = '''
 `evaluate`, `inheriting`, `end`, `replace_demand`, `release`, `prune` (a
 snapshot's index kept while it is held, while a live request is on it, or while
@@ -160,7 +160,7 @@ merging is off ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '9ba26746350ea2ffb0e2b34f753d4bb9f7e13ddc'
+blob = '5b19a275a41564dedeeead725c57cfa0eaeb8677'
 what = '''
 since #10574: `finish::failed_outside` (the requests told pending, each owed
 the final from then on, none told pending there twice) and `finish::released`
