@@ -1,6 +1,135 @@
 //! The tolerance class (docs/prds/geometry-on-the-core.md 5.5, Q6; D9,
-//! D10): each instance is given its class as a binding, and answers it at
-//! its fixed child `/tolerance`.
+//! D10): the length a `#precision` writes, which a kind that tessellates
+//! reads. Each instance answers its class at its fixed child `/tolerance`,
+//! of the kind here, so the corpus can observe it and a reader can bind it.
+//!
+//! An instance's class is its definition's own, where its body writes a
+//! block-level `#precision`; else the class it is given by its binding
+//! [`declarations::TOLERANCE`]. A root is given its module's class, or the
+//! default ([`ToleranceClass::DEFAULT`]), as a constant; a sub, a
+//! collection's element, a connector and a purpose instance its declarer's
+//! class, the node `/tolerance` of the instance that declares it; a made
+//! or an opened instance the class of the instance whose unit makes or
+//! opens it, passed on through that node's own binding. So the class flows
+//! down to every instance below one that writes its own.
+//!
+//! Only the kinds that read the class are keyed by it: this kind, and a
+//! geometry member's `mesh`, which is passed its instance's `/tolerance`. No
+//! instance and no cell reads it, and no cell's declaration holds it: a
+//! node declared by an instance is bound the place of that instance's
+//! `/tolerance`, and a node declared by another node is passed its
+//! declarer's binding ([`declarations::UnitPlace`]).
+
+use std::hash::{Hash, Hasher};
+
+use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
+use reify_eval_source::{Definition, PrecisionLength};
+use reify_ir::Value;
+
+use crate::content::content_of;
+use crate::core_seam;
+use crate::declarations::{self, OWN_TOLERANCE};
+use crate::kind_ids;
+
+/// A tolerance class: the length a `#precision` writes, in SI metres. Two
+/// are equal when their bits are (D10), so a class is never rounded and
+/// equal classes key equal results.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ToleranceClass(f64);
+
+impl ToleranceClass {
+    /// The class of a root whose module writes no `#precision`: 0.1 mm.
+    /// The old engine's `Engine::DEFAULT_TESSELLATION_TOLERANCE` holds it
+    /// too: two homes until the switch (#10551).
+    pub(crate) const DEFAULT: ToleranceClass = ToleranceClass(1e-4);
+
+    /// The class `length`, as a `#precision` writes it.
+    pub(crate) fn written(length: PrecisionLength) -> Self {
+        Self(length.metres())
+    }
+
+    /// The class of `definition`'s own body's `#precision`, if it writes
+    /// one.
+    pub(crate) fn own(definition: &Definition) -> Option<Self> {
+        definition.own_precision.map(Self::written)
+    }
+
+    /// The class of a root of `definition`: its module's, else the
+    /// default. The root's own, where its body writes one, is applied below
+    /// it, at its `/tolerance`, as for every instance.
+    pub(crate) fn of_module(definition: &Definition) -> Self {
+        definition
+            .module_precision
+            .map_or(Self::DEFAULT, Self::written)
+    }
+
+    /// The class as a value: its length.
+    pub(crate) fn value(self) -> Value {
+        Value::length(self.0)
+    }
+
+    pub(crate) fn content(self) -> Hash128 {
+        content_of(&self)
+    }
+}
+
+impl PartialEq for ToleranceClass {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for ToleranceClass {}
+
+impl Hash for ToleranceClass {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.to_bits().hash(state);
+    }
+}
+
+/// The class a definition's own body writes, if any: the snapshot input
+/// each definition is given ([`declarations::own_tolerance_key`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct OwnClass(pub(crate) Option<ToleranceClass>);
+
+impl OwnClass {
+    pub(crate) fn content(self) -> Hash128 {
+        content_of(&self)
+    }
+}
+
+/// The kind of an instance's `/tolerance`: its definition's own class,
+/// where its body writes one, else the class the instance is given.
+pub(crate) struct ToleranceClassKind;
+
+impl Kind for ToleranceClassKind {
+    type Out = ToleranceClass;
+    const ID: KindId = kind_ids::TOLERANCE_CLASS;
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<ToleranceClass> {
+        let own = match core_seam::need::<OwnClass, _>(cx, &Ref::binding(OWN_TOLERANCE)).await {
+            Ok(own) => *own,
+            Err(answered) => return answered,
+        };
+        if let OwnClass(Some(own)) = own {
+            return core_seam::value(own);
+        }
+        match core_seam::need::<ToleranceClass, _>(cx, &Ref::binding(declarations::TOLERANCE)).await
+        {
+            Ok(given) => core_seam::passed_on(given),
+            Err(answered) => answered,
+        }
+    }
+
+    fn content(out: &ToleranceClass) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(out: &ToleranceClass) -> u64 {
+        u64::try_from(std::mem::size_of_val(out)).unwrap_or(u64::MAX)
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -106,6 +235,32 @@ mod tests {
             &["Top/tolerance", "Top.l/tolerance"],
         );
         assert_eq!(answered, [class(1e-4), class(1e-4)]);
+    }
+
+    /// A keyed collection's element takes its declarer's class, through
+    /// the collection, and a purpose instance its applier's, or its own
+    /// where the purpose's body writes one: below `Fine`'s 0.5 mm, the
+    /// element `intake` and the purpose `plain` answer 0.5 mm, and the
+    /// purpose `strict`, writing `#precision(0.2mm)`, 0.2 mm.
+    #[test]
+    fn an_element_and_a_purpose_instance_take_their_declarer_s_class_or_their_own() {
+        let answered = answers(
+            "#precision(0.05mm)\n\
+             purpose strict(subject : Structure) { #precision(0.2mm)  constraint subject.w >= 1mm }\n\
+             purpose plain(subject : Structure) { constraint subject.w >= 1mm }\n\
+             structure def Vent { param w : Length = 2mm }\n\
+             structure def Fine { #precision(0.5mm)  param w : Length = 2mm  \
+             sub vents : Keyed<Vent> { \"intake\" => { w = 6mm } }  \
+             purpose strict(self)  purpose plain(self) }\n\
+             structure def Top { sub f : Fine }\n",
+            &["Top"],
+            &[
+                "Top.f.vents[\"intake\"]/tolerance",
+                "Top.f/purpose[0]/tolerance",
+                "Top.f/purpose[1]/tolerance",
+            ],
+        );
+        assert_eq!(answered, [class(5e-4), class(2e-4), class(5e-4)]);
     }
 
     /// The answer does not depend on the order things are asked in.

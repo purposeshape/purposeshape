@@ -24,3 +24,4 @@ pub(crate) const MADE_LIST: KindId = KindId("instances.made-list");
 pub(crate) const UNKNOWN: KindId = KindId("instances.unknown");
 pub(crate) const CONSTRAINED: KindId = KindId("instances.constrained");
 pub(crate) const PORT: KindId = KindId("instances.port");
+pub(crate) const TOLERANCE_CLASS: KindId = KindId("instances.tolerance-class");

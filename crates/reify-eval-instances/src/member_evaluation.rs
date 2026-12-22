@@ -695,6 +695,7 @@ mod tests {
                 at_root: sub.is_none(),
                 step: &member_step(member),
                 subjects: SubjectNames::NONE,
+                by_an_instance: true,
             })
     }
 
@@ -707,6 +708,7 @@ mod tests {
                     at_root: true,
                     step: &member_step("t"),
                     subjects: SubjectNames::NONE,
+                    by_an_instance: true,
                 },
                 None
             )
@@ -725,6 +727,7 @@ mod tests {
                         at_root: false,
                         step: &member_step("len"),
                         subjects: SubjectNames::NONE,
+                        by_an_instance: true,
                     }
                 ),
                 "`{sub}`"
@@ -750,6 +753,7 @@ mod tests {
                     at_root: false,
                     step: &member_step(parameter),
                     subjects: SubjectNames::NONE,
+                    by_an_instance: true,
                 },
             )
         };

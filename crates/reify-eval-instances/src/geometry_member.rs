@@ -16,6 +16,10 @@
 //! selector, declares neither. Like a cell, a member holding a structure
 //! value declares the instance opened from it at `/open`.
 //!
+//! `mesh` is also passed the member's tolerance class, its instance's
+//! `/tolerance` ([`declarations::mesh_child`]), which the member itself
+//! never reads, so it is not keyed by it.
+//!
 //! A member its writer gives a shape, of a sub written with `at`, holds
 //! that shape re-expressed in the sub's frame, read after the unit's value
 //! ([`handed_down`]); its kernel children are declared from that.
@@ -65,7 +69,10 @@ impl Kind for GeometryMemberKind {
         if *step == step_map::brep() {
             Some(kernel_child(kernel.brep, KernelKind::Brep, description))
         } else if *step == step_map::mesh() {
-            Some(kernel_child(kernel.mesh, KernelKind::Mesh, description))
+            Some(match kernel.mesh {
+                Some(kind) => declarations::mesh_child(kind, description),
+                None => kernel_child(None, KernelKind::Mesh, description),
+            })
         } else {
             None
         }
@@ -117,14 +124,17 @@ mod tests {
     use reify_eval_source::MemberKind;
     use reify_ir::{GeometryDescription, Value};
 
+    use super::GeometryMemberKind;
     use crate::cause::Class;
     use crate::cell_result::CellResult;
     use crate::core_seam;
+    use crate::declarations::TOLERANCE;
     use crate::failure::{InstanceFailure, KernelKind};
     use crate::host::{AnswerFailure, Host, HostAnswer, Loaded, Settings};
     use crate::kernel_slot::{CallAnswer, DESCRIPTION, KernelSlot, call_argument};
     use crate::member_kinds::MemberKinds;
     use crate::test_support::{compiled, in_entry};
+    use crate::tolerance_class::ToleranceClass;
 
     const SOURCE: &str = "structure def Block { param w : Length = 10mm  let body = box(w, w, w) }\n\
                           structure def Bare { param shell : Geometry }\n\
@@ -163,6 +173,32 @@ mod tests {
             let bytes =
                 std::mem::size_of_val(out) + std::mem::size_of_val(out.diagnostics.as_slice());
             u64::try_from(bytes).unwrap_or(u64::MAX)
+        }
+    }
+
+    /// A tessellate kind that reads the tolerance class its declaration is
+    /// passed and answers it back, so a test sees which class a member's
+    /// `mesh` is given.
+    struct StandInMesh;
+
+    impl Kind for StandInMesh {
+        type Out = CellResult;
+        const ID: KindId = KindId("instances.test.stand-in-mesh");
+        const VERSION: u32 = 1;
+
+        async fn run(cx: &Cx) -> Produced<CellResult> {
+            match core_seam::need::<ToleranceClass, _>(cx, &Ref::binding(TOLERANCE)).await {
+                Ok(class) => core_seam::value(CellResult::new(class.value(), None, &[])),
+                Err(answered) => answered,
+            }
+        }
+
+        fn content(out: &CellResult) -> Option<Hash128> {
+            Some(out.content())
+        }
+
+        fn size(out: &CellResult) -> u64 {
+            u64::try_from(std::mem::size_of_val(out)).unwrap_or(u64::MAX)
         }
     }
 
@@ -394,6 +430,40 @@ mod tests {
         assert!(matches!(body, Value::Geometry(_)), "`Vol.body`: {body:?}");
         assert_eq!(answered[1], HostAnswer::Value(marker(body)), "`Vol.v`");
         assert_eq!(answered[2], answered[1], "`Vol.v/call[0]`");
+    }
+
+    /// A shape member's `mesh` is passed its instance's tolerance class,
+    /// which the member does not read: `Top.b.body`, of the module's
+    /// 0.05 mm, and `Top.f.b.body`, below `Fine`'s 0.5 mm, share one run of
+    /// the member's body, and each `mesh` is given its own instance's class.
+    #[test]
+    fn a_shape_member_s_mesh_is_passed_its_instance_s_class_which_the_member_does_not_read() {
+        const CLASSES: &str = "#precision(0.05mm)\n\
+                               structure def Block { let body = box(1mm, 1mm, 1mm) }\n\
+                               structure def Fine { #precision(0.5mm)  sub b : Block }\n\
+                               structure def Top { sub f : Fine  sub b : Block }\n";
+        let kinds =
+            MemberKinds::built().with_kernel(KernelSlot::empty().with_mesh(StandInMesh::ID));
+        let mut host = Host::with_kind::<StandInMesh>();
+        let loaded = host.load(
+            &compiled(CLASSES),
+            &kinds,
+            &[in_entry("Top")],
+            &Settings::default(),
+        );
+        let mut answer = |at: &str| {
+            host.answer(&loaded, &path(at))
+                .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
+        };
+        assert_eq!(answer("Top.b.body"), answer("Top.f.b.body"));
+        assert_eq!(
+            [answer("Top.b.body/mesh"), answer("Top.f.b.body/mesh")],
+            [
+                HostAnswer::Value(Value::length(5e-5)),
+                HostAnswer::Value(Value::length(5e-4))
+            ]
+        );
+        assert_eq!(host.body_runs().of_kind(GeometryMemberKind::ID.0), 1);
     }
 
     /// The call's answer does not depend on the order things are asked in.

@@ -46,7 +46,7 @@
 //! - `this_crates_kinds` adds the measure kind of leaf ε₁ (#11838) with one
 //!   more `Registered::kind` call, and the geometry member kind of
 //!   geometry-on-the-core γ (#12296) with another, always registered
-//!   (that plan's 5.1);
+//!   (that plan's 5.1), and γ's tolerance-class kind with one more;
 //! - `body_runs`: the core's count of body runs so far of each kind `new`
 //!   registers, through the one `Registered::kind` call that adds it; a
 //!   later kind leaf adds its kind with one more
@@ -99,6 +99,7 @@ use crate::presence::PresenceUndetermined;
 use crate::problem_node::ProblemKind;
 use crate::solve_failure::SolveFailure;
 use crate::summary::SummaryKind;
+use crate::tolerance_class::ToleranceClassKind;
 use crate::unknown::UnknownKind;
 use crate::unsupplied::UnsuppliedKind;
 
@@ -250,6 +251,7 @@ fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
         .and_then(Registered::kind::<PortKind>)
         .and_then(Registered::kind::<ProblemKind>)
         .and_then(Registered::kind::<SummaryKind>)
+        .and_then(Registered::kind::<ToleranceClassKind>)
         .and_then(Registered::kind::<UnknownKind>)
         .and_then(Registered::kind::<UnsuppliedKind>)
 }

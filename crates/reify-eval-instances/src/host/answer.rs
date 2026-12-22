@@ -30,6 +30,7 @@ use crate::solve_reason::{Reason, StoppedBy};
 use crate::solve_results::{Planning, SolveReport, SolveResult};
 use crate::step_map;
 use crate::summary_result::{Group, SummaryResult};
+use crate::tolerance_class::ToleranceClass;
 use crate::verdict::{Verdict, VerdictState};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -362,6 +363,8 @@ pub(crate) fn of_value(value: &Erased) -> HostAnswer {
         HostAnswer::Value(cell.value.clone())
     } else if let Some(call) = any.downcast_ref::<CallAnswer>() {
         HostAnswer::Value(call.value().clone())
+    } else if let Some(class) = any.downcast_ref::<ToleranceClass>() {
+        HostAnswer::Value(class.value())
     } else if let Some(verdict) = any.downcast_ref::<Verdict>() {
         HostAnswer::Verdict(verdict_answer(verdict))
     } else if let Some(summary) = any.downcast_ref::<SummaryResult>() {
