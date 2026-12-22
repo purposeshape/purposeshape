@@ -125,6 +125,7 @@ impl MemberKinds {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kernel_slot::KernelSlot;
 
     /// A table filled `with_solves` names that kind at every instance's
     /// `solves`; the built table names none.
@@ -133,6 +134,34 @@ mod tests {
         let kind = KindId("instances.probe.solve");
         assert_eq!(MemberKinds::built().solves(), None);
         assert_eq!(MemberKinds::built().with_solves(kind).solves(), Some(kind));
+    }
+
+    /// The geometry member row is filled by this crate's geometry member
+    /// kind; a test empties it in its own setup with `without_row`.
+    #[test]
+    fn built_fills_the_geometry_member_row_and_without_row_empties_it() {
+        assert_eq!(
+            MemberKinds::built().recipe(MemberKind::GeometryMember),
+            Some(kind_ids::GEOMETRY_MEMBER)
+        );
+        let emptied = MemberKinds::built().without_row(MemberKind::GeometryMember);
+        assert_eq!(emptied.recipe(MemberKind::GeometryMember), None);
+        assert_eq!(
+            emptied.recipe(MemberKind::Cell),
+            Some(kind_ids::CELL),
+            "only that row is emptied"
+        );
+    }
+
+    /// The kernel slot is part of the table's content, and the table gives
+    /// back the slot it was filled with; the built table's is empty.
+    #[test]
+    fn with_kernel_changes_the_content_and_kernel_gives_the_slot_back() {
+        let slot = KernelSlot::empty().with_brep(KindId("instances.probe.realize"));
+        let filled = MemberKinds::built().with_kernel(slot.clone());
+        assert_eq!(filled.kernel(), &slot);
+        assert_eq!(MemberKinds::built().kernel(), &KernelSlot::empty());
+        assert_ne!(filled.content(), MemberKinds::built().content());
     }
 
     /// An applied constraint definition is one verdict, which the
