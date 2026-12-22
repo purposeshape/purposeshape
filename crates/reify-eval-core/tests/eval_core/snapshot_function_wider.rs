@@ -11,8 +11,10 @@
 //! ```
 //!
 //! They are a module of their own at the top of the binary so that one
-//! test-scoped atom of that filterset names them. Each test has the name of
-//! the gate test whose walk it lengthens. What they cover, and each gate
+//! test-scoped atom of that filterset names them. Each test of a walk has
+//! the name of the gate test whose walk it lengthens; the last two, the
+//! check that merging is sound, have the names of the dev tests in
+//! `merging` whose check they run in release. What they cover, and each gate
 //! walk, or part of one, that has no test here because one move longer it
 //! costs more than the offline lane gives this file:
 //! .claude/skills/eval-core-snapshot-function/SKILL.md. Where a test calls
@@ -54,6 +56,7 @@ use crate::snapshot_function::gate_runs::{
     twins_asked_reader_first_as_a_chain, two_instances_of_one_solve_as_a_chain,
     two_instances_of_one_solve_as_requests, two_shapes_of_one_side_as_a_chain,
 };
+use crate::snapshot_function::merging;
 use crate::snapshot_function::moves::Ends;
 
 const X: &str = "[x]";
@@ -450,4 +453,22 @@ fn a_slow_node_read_by_a_cell_walked_with_a_fault() {
     a_slow_node_read_by_a_cell_with_a_fault()
         .one_longer()
         .walked();
+}
+
+/// Merging's soundness over every gate walk, the check of the dev test of
+/// that name (`merging`), in the release build: the wider walks merge in
+/// that build, which is another draw than the gate's, so their merges are
+/// held there too. Both tests call the one check, so they cannot drift
+/// apart.
+#[test]
+#[ignore = "wider snapshot-function check, merging's soundness in release: the offline deep-test lane runs it, or run it with --ignored"]
+fn merging_is_sound_over_every_gate_walk() {
+    merging::assert_sound_over_every_gate_walk();
+}
+
+/// Merging's soundness over the narrowed walks, as the test above.
+#[test]
+#[ignore = "wider snapshot-function check, merging's soundness in release: the offline deep-test lane runs it, or run it with --ignored"]
+fn merging_is_sound_over_the_narrowed_walks() {
+    merging::assert_sound_over_the_narrowed_walks();
 }
