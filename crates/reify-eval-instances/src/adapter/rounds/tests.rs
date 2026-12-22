@@ -396,11 +396,11 @@ fn determined_of_a_failure_is_blocked() {
 /// own one, `partially_determined` and `undetermined` of an own one, and
 /// `constrained` in an arm its condition does not take.
 const STATE_TESTS: &str = "structure def Plate { param t : Length = 1mm }\n\
-                           structure def A { param t : Length = 1mm  param on : Bool = true  \
+                           structure def A { param t : Length = 1mm  param taken : Bool = true  \
                            sub s : Plate  let c = constrained(self.s.t)  \
                            let ct = constrained(t)  let pd = partially_determined(t)  \
                            let ud = undetermined(t)  \
-                           let arm = if on then true else constrained(t) }\n";
+                           let arm = if taken then true else constrained(t) }\n";
 
 /// The ref of the `constrained` node of the member `name` of the
 /// instance at `holder`, below the unit's own instance.
@@ -497,7 +497,7 @@ fn undetermined_is_neither_determined_nor_constrained() {
 #[test]
 fn a_state_test_in_an_untaken_arm_asks_nothing() {
     let (end, needs) = state_test("arm", |_| Answered::Value(Value::Bool(true), None));
-    assert_eq!(needs, [vec![own(&["on"])]]);
+    assert_eq!(needs, [vec![own(&["taken"])]]);
     assert_eq!(finished(end), Value::Bool(true));
 }
 
