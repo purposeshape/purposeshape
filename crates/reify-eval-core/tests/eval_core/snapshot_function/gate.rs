@@ -3,9 +3,9 @@
 //! a mismatch or on a count its walk can reach and did not. `--nocapture`
 //! prints each walk's counts, and the most the work checks measured. The
 //! families added for the run checks are walked in `gate_runs`. The wider
-//! walk (`snapshot_function_wider`) walks the same walks one move longer,
-//! or two; the lists of demands by which it splits some of them are kept
-//! here.
+//! walk (`snapshot_function_wider`) walks most of the same walks one move
+//! longer, or two; the lists of demands by which it splits some of them are
+//! kept here.
 
 use super::families::{
     a_call_declaring_its_child, a_call_past_a_children_setting_and_its_reader,
@@ -191,8 +191,11 @@ fn two_cells_one_reading_the_other_walked_as_requests() {
 }
 
 /// The demands the walk's first move opens: one wider test
-/// (`snapshot_function_wider`) walks the parts that open each
-/// (`GateWalk::opening`). The test below holds the list to the walk.
+/// (`snapshot_function_wider`) walks the parts that open [y], and one those
+/// that open [x, y] (`GateWalk::opening`). The parts that open [x] or [],
+/// one move longer, cost more than the offline lane gives that file, so
+/// their sessions are walked only here. The test below holds the list to
+/// the walk.
 pub(crate) const AS_REQUESTS_OPENED_FIRST: [&str; 4] = ["[x]", "[y]", "[x, y]", "[]"];
 
 #[test]
@@ -241,9 +244,12 @@ fn two_cells_apart_walked_with_budgets() {
     two_cells_apart_with_budgets().walked();
 }
 
-/// The demands the walk's first move opens: one wider test
-/// (`snapshot_function_wider`) walks the parts that open each
-/// (`GateWalk::opening`). The test below holds the list to the walk.
+/// The demands the walk's first move opens: the wider tests
+/// (`snapshot_function_wider`) walk the parts that open [x], one test for
+/// each budget (`GateWalk::opening`). The parts that open [y] or [x, y],
+/// one move longer, cost more than the offline lane gives that file, so
+/// their sessions are walked only here. The test below holds the list to
+/// the walk.
 pub(crate) const WITH_BUDGETS_OPENED_FIRST: [&str; 3] = ["[x]", "[y]", "[x, y]"];
 
 #[test]

@@ -86,13 +86,14 @@ impl GateWalk {
 
     /// The parts of the walk whose first move after the setup opens a
     /// request for the demand under `label`, one per budget, each judging
-    /// the runs as far as the walk. `tested` is the labels of the demands
-    /// the caller has a test for, one test splitting the walk by each: so a
-    /// demand added to the family reds every split test rather than leaving
-    /// the sessions it opens unwalked. Each part is held only to the counts
-    /// every walk reaches, and to no failing rule: it drops the walk's
-    /// required counts and failing rules. That loses nothing only for a walk
-    /// made longer, whose gate twin is held to them; why:
+    /// the runs as far as the walk. `tested` is the caller's list of the
+    /// demands the walk's first move opens, the caller splitting the walk by
+    /// each it has a test for: so a demand added to the family reds every
+    /// split test rather than leaving the sessions it opens unwalked
+    /// unnoticed. Each part is held only to the counts every walk reaches,
+    /// and to no failing rule: it drops the walk's required counts and
+    /// failing rules. That loses nothing only for a walk made longer, whose
+    /// gate twin is held to them; why:
     /// .claude/skills/eval-core-snapshot-function/SKILL.md, "Run it".
     ///
     /// # Panics
@@ -100,8 +101,8 @@ impl GateWalk {
     /// Unless `one_longer` made the walk; it judges the runs of a session
     /// that makes a move; every move offered first is an open; the demands
     /// those moves open are those under `tested`; and `tested` holds
-    /// `label`. Only then do the caller's tests, by the demand opened first,
-    /// cover the walk but its session of no move, and lose nothing.
+    /// `label`. Only then can the caller's tests, by the demand opened
+    /// first, cover the walk but its session of no move, and lose nothing.
     pub(crate) fn opening(self, label: &str, tested: &[&str]) -> Vec<GateWalk> {
         let named = self.label();
         assert!(
@@ -126,9 +127,9 @@ impl GateWalk {
     }
 
     /// Panics unless the demands the moves offered first open are those
-    /// under `tested`, the labels of the demands the caller has a test for,
-    /// whatever their order or repeats; or, through `first_opens`, if a move
-    /// offered first is not an open.
+    /// under `tested`, the caller's list of them, whatever their order or
+    /// repeats; or, through `first_opens`, if a move offered first is not
+    /// an open.
     pub(crate) fn assert_opens_first(&self, tested: &[&str]) {
         let opened = self.demands_opened_first();
         let listed: BTreeSet<&str> = tested.iter().copied().collect();

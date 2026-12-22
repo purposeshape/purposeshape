@@ -18,7 +18,7 @@ mod gate_walk;
 mod judge;
 mod meaning;
 mod merging;
-mod moves;
+pub(crate) mod moves;
 mod reached;
 mod released;
 mod runs;

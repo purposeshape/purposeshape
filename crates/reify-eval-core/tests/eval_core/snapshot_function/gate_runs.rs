@@ -2,7 +2,9 @@
 //! (.claude/skills/eval-core-no-extra-work/SKILL.md), judged as the walks
 //! of `gate` are, failing on a mismatch, a fault of a rule a family
 //! asserts, or a count its walk can reach and did not. The wider walk
-//! (`snapshot_function_wider`) walks the same walks one move longer.
+//! (`snapshot_function_wider`) walks the same walks one move longer, but
+//! for the requests walk of two shapes of one side, which one move longer
+//! costs more than the offline lane gives that file.
 
 use super::families::{
     a_sibling_no_demand_reaches, a_solve_beside_a_cell_an_edit_leaves_as_it_was,
