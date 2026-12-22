@@ -48,15 +48,21 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '7c284610f9096a91ed4a61acd019988a89050762'
+blob = '43d7260928e3eda1ae0e458e4fbc7acf73613a7c'
 what = '''
 `drain`, `wait`, `deliver_one`, `hand_over` (a product goes to a waiting
 re-run, then only to a task that waits on that section), `take_in` and
 `waiting_on` (a note or a partial reaches only the run that waits on its
-section), `trim`, `prune`, `end` and `drop_work_not_awaited` as far as they
-let a holder go, `take_events`, `into_store`, `selected_store`; that
-`resources` is the last field of `Executor`, so every other holder is dropped
-before the resources are stopped'''
+section), `trim`, `prune`, `end`, `drop_unawaited_work` and `drop_loose_work`
+(since #11524, in place of `drop_work_not_awaited`; which nodes they withdraw
+is decided by `Waits::is_demanded`, in `waits.rs` and `waits/demanded.rs`) as
+far as they let a holder go, and, since Leo's ruling of 2026-12-20 on
+esc-11524-8, `hand_in` (F), `settled` (S) and `state_fingerprint`'s
+description of `loose` (C), which only add a node key to `loose`, take one out
+or read it, and let no holder go; `take_events`, `into_store`,
+`selected_store`;
+that `resources` is the last field of `Executor`, so every other holder is
+dropped before the resources are stopped'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
@@ -101,9 +107,27 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/requests.rs'
-blob = '93ae8c20a2c4cff1219a70291518af71feefcb2c'
+blob = '1b48ca54c3b50627a2acc3ce2a06f7eea1b1f1e0'
 what = '''
-that `Request` has no `Drop`'''
+that `Request` has no `Drop`, and that the mutators of `Requests`, which since
+#11524 put the roots of demand on and off in `Waits` (`Mark::Wanted`) and hand
+back what that loosened, let no holder go themselves'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/waits.rs'
+blob = '83b0c0a0aeaee670a67bc9e37638f6d348d93802'
+what = '''
+since #11524: `Waits::is_demanded`, which decides which nodes
+`drop_unawaited_work` and `drop_loose_work` of `executor.rs` withdraw, as far
+as they let a holder go'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/waits/demanded.rs'
+blob = '8816e5fed5989e96c8616576e9559fd480fdcaf3'
+what = '''
+since #11524: `Waits::is_demanded`, which decides which nodes
+`drop_unawaited_work` and `drop_loose_work` of `executor.rs` withdraw, as far
+as they let a holder go'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/past_core.rs'
@@ -124,7 +148,7 @@ the resources' own state under the record's one lock, and the "let go" a
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/toy.rs'
-blob = 'd131f84a106a78e9a40dd22fe189828df13a0f27'
+blob = '04b0286fbe9d6bf2919c47276370a040613df712'
 what = '''
 the kernel's notes, `HeldBox`, `World::record`, `Watch::home`, the gates
 (`gated_in`, `gated_after_progress_in`, `pass_gate`),

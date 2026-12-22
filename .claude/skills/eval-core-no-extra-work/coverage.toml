@@ -13,18 +13,67 @@ released'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '7c284610f9096a91ed4a61acd019988a89050762'
+blob = '43d7260928e3eda1ae0e458e4fbc7acf73613a7c'
 what = '''
 `look_up`, `step_lookup`, `follow` (a filed request, then one a run in flight
 made, then a standing run), `join_or_miss`, `miss`, `start` (where bodies are
 counted), `found`, `step_check`, `reply_to_body`, `release_joined`,
-`remove_reader`, the `Ask::Read` arm of `advance`; `needed`, `awaited_work`,
-`drop_unwanted_work`, `drop_work_not_awaited`, `drop_work_if_unwanted`, `end`,
-`replace_demand`, `release`, `charge_resolution`, `prune`; `break_rings`'''
+`remove_reader`, the `Ask::Read` arm of `advance`; `needed`, `sync_roots`,
+`hand_in`, `note_started`, `settled`, `drop_unawaited_work` and
+`drop_loose_work` (since #11524, in place of `awaited_work`,
+`drop_unwanted_work` and `drop_work_not_awaited`: each node of `loose`, what a
+change to the wait relation handed back as loosened and what came into progress
+undemanded, withdrawn and abandoned while in progress and not
+`Waits::is_demanded`, at the events where the whole pass ran; since Leo's
+ruling of 2026-12-20 on esc-11524-8, F: every node goes into `loose` through
+`hand_in`, which takes it only while it is in progress and no demanded path
+waits on it, and `note_started` hands a node in at every way into progress,
+`start` and `defer` included; S: a node answered (`pass_on`, `walk_ended`) or
+failed outside the inputs (`end_outside`) leaves `loose` by `settled`; each
+node a drop takes out of `loose` is a bookkeeping step, a leftover too; since
+#11524's review, with debug assertions on, `check_loose` panics where a node in
+progress that no demanded path waits on is not in `loose` as `drop_loose_work`
+starts, and `check_wanted_marks` where the nodes `Mark::Wanted` is on are not
+the nodes live requests want as `sync_roots` starts, neither moving a counter),
+`drop_work_if_unwanted`, `end`, `replace_demand`, `release`,
+`charge_resolution`, `end_exhausted`, `end_outside`, `prune` (since #11524 by
+`Waits::awaits_work_on`); `break_rings` (since #11524 the nodes it started
+again are marked `Mark::Restarted` in the wait relation, kept until the next
+drop or ring-breaking)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/waits.rs'
+blob = '83b0c0a0aeaee670a67bc9e37638f6d348d93802'
+what = '''
+since #11524: which nodes a demanded path waits on, kept up to date by the
+support forest behind `Waits` (`is_demanded`, `awaits_work_on`), every mutator
+handing back what it loosened; the roots: `Mark::Wanted`, which `Requests`'
+mutators put on and take off as nodes start and stop being wanted,
+`Mark::Turn`, set by `sync_roots`, and `Mark::Restarted`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/waits/demanded.rs'
+blob = '8816e5fed5989e96c8616576e9559fd480fdcaf3'
+what = '''
+since #11524: which nodes a demanded path waits on, kept up to date by the
+support forest behind `Waits` (`is_demanded`, `awaits_work_on`), every mutator
+handing back what it loosened; the roots: `Mark::Wanted`, which `Requests`'
+mutators put on and take off as nodes start and stop being wanted,
+`Mark::Turn`, set by `sync_roots`, and `Mark::Restarted`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/requests.rs'
+blob = '1b48ca54c3b50627a2acc3ce2a06f7eea1b1f1e0'
+what = '''
+since #11524: which nodes a demanded path waits on, kept up to date by the
+support forest behind `Waits` (`is_demanded`, `awaits_work_on`), every mutator
+handing back what it loosened; the roots: `Mark::Wanted`, which `Requests`'
+mutators put on and take off as nodes start and stop being wanted,
+`Mark::Turn`, set by `sync_roots`, and `Mark::Restarted`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '058c5259e593052339f310f34708f217df764660'
+blob = '08e3f305caa4b6e34e47c5ef12aa77a814c3014b'
 what = '''
 `finish::filed` (what a finished body files, and where; since #10576 it keeps
 a view-opener's members beside its outside set, which files nothing more; since
@@ -78,10 +127,13 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirm.rs'
-blob = '4a8e661be6fb5e9706d7a8b77a53c913427d58b5'
+blob = '2f2a1dc09782b9d98f03e710edcd198ea6cae297'
 what = '''
 `Walk::decide` (reader-first; a kept reader that declared the entry, by
-`Entry::declared_child` in `index.rs` since #10576)'''
+`Entry::declared_child` in `index.rs` since #10576; since #11524 it also
+returns what it looked at, `Looked`: the readers, each an index entry touched,
+and the entries and recorded reads examined, each a bookkeeping step, which
+changes no decision)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
@@ -93,11 +145,14 @@ a child it declared'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/counters.rs'
-blob = '4eb23cdc1675b45fb4dd4512120e76d943efaf84'
+blob = 'dbdb7ccc21a1f86109e8dbe38dd891b9289eb2f9'
 what = '''
 `body_runs` (never a display run, since #10574), `display_runs` and
 `count_display_run` (the display runs of `display::publish`, counted apart,
-since #10574), `sections`, `results_trimmed`'''
+since #10574), `sections`, `results_trimmed`; `bookkeeping_steps` (since
+#11524), which the bench's bounds read and no walk does, counted by its
+readers through the one `Bookkeeping` tally, the telling of a note or a partial
+a resource's thread sent included, in whichever call takes the report in'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'

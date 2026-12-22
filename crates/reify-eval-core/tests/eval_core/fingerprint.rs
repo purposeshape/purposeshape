@@ -105,6 +105,16 @@ impl Host {
         (Self::holding(core, watch, inputs), keeper)
     }
 
+    /// A host of a debug core with every toy kind and the snapshot of
+    /// `inputs`, its toy kernel holding each section on entry and again
+    /// after its progress note, each until the keeper lets it through.
+    fn gated_after_progress(inputs: Vec<(InputKey, Input)>) -> (Self, GateKeeper) {
+        let builder = toy::with_every_kind().debug_mode();
+        let watch = Watch::default();
+        let (core, keeper) = toy::gated_after_progress(builder.on_store(Store::default()), &watch);
+        (Self::holding(core, watch, inputs), keeper)
+    }
+
     /// A host of `core` holding the snapshot of `inputs` it makes.
     fn holding(mut core: Core, watch: Watch, inputs: Vec<(InputKey, Input)>) -> Self {
         let first = core.snapshot(inputs);
@@ -598,6 +608,65 @@ fn two_histories_that_give_the_same_last_answer_have_one_fingerprint() {
     assert_eq!(described(&once), described(&twice));
 }
 
+/// Two hosts of one fingerprint, each ending the request it still holds
+/// (`request_once`, `request_twice`) and run to rest: their fingerprints
+/// stay equal, and each raised `bookkeeping_steps` by the same amount
+/// (contract 2.4).
+fn assert_the_same_end_counts_alike(
+    mut once: Host,
+    request_once: Request,
+    mut twice: Host,
+    request_twice: Request,
+) {
+    assert_eq!(described(&once), described(&twice));
+    let before = [&once, &twice].map(|host| host.core.counters().bookkeeping_steps());
+    once.core.end(request_once);
+    once.run();
+    twice.core.end(request_twice);
+    twice.run();
+    let after = [&once, &twice].map(|host| host.core.counters().bookkeeping_steps());
+    assert_eq!(
+        described(&once),
+        described(&twice),
+        "the fingerprints after the end"
+    );
+    let rose = [after[0] - before[0], after[1] - before[1]];
+    assert_eq!(
+        rose[0], rose[1],
+        "one fingerprint, the same end: bookkeeping steps rose by {} in one history and by {} in the other",
+        rose[0], rose[1]
+    );
+}
+
+/// The histories of `two_histories_that_give_the_same_last_answer_have_one_fingerprint`
+/// hold contract 2.4's "raise each counter by the same amount" for `bookkeeping_steps`.
+#[test]
+fn two_histories_that_give_the_same_last_answer_count_alike_at_the_next_end() {
+    let mut once = Host::debug();
+    let x_once = once.answered(&[&x()]);
+    let mut twice = Host::debug();
+    let x_twice = twice.answered(&[&x()]);
+    let again = twice.answered(&[&x()]);
+    twice.core.end(again);
+    twice.run();
+    assert_the_same_end_counts_alike(once, x_once, twice, x_twice);
+}
+
+/// The histories of `two_histories_that_owe_a_request_the_final_answer_at_a_pending_path_have_one_fingerprint`
+/// hold contract 2.4's "raise each counter by the same amount" for `bookkeeping_steps`.
+#[test]
+fn two_histories_that_owe_a_request_the_final_answer_at_a_pending_path_count_alike_at_the_next_end()
+{
+    let mut once = Host::with_kind::<Spent>(a_node_failing_outside_the_inputs());
+    let owed_once = owed(&mut once);
+    let mut twice = Host::with_kind::<Spent>(a_node_failing_outside_the_inputs());
+    let owed_twice = owed(&mut twice);
+    let second = owed(&mut twice);
+    twice.core.end(second);
+    twice.run();
+    assert_the_same_end_counts_alike(once, owed_once, twice, owed_twice);
+}
+
 /// `top { x = cell[a], z = cell[b] }`, a = 1, b = 10, and u = `u`, which
 /// nothing reads.
 fn two_cells_apart(u: i64) -> Vec<(InputKey, Input)> {
@@ -666,6 +735,80 @@ fn two_cores_of_one_fingerprint_part_at_a_trim_when_only_one_s_host_holds_the_va
     }
     assert!(shared.core.last_final(&top).is_some());
     assert!(fresh.core.last_final(&top).is_none());
+}
+
+/// On a measure over a shape, a request for [s] and a turn, which starts
+/// the shape's section, held at the gate on entry; what it told taken.
+fn a_section_at_the_gate() -> (Host, GateKeeper, Request) {
+    let (mut host, keeper) = Host::gated_after_progress(a_measure_over_a_shape());
+    let request = host.open(&[&toy::below("top", &["s"])], Budget::unlimited());
+    assert_eq!(host.core.turn(), Turn::SectionsRunning(1));
+    host.core.take_events();
+    (host, keeper, request)
+}
+
+/// The ruled limit, not a fault: the fingerprint does not see a note of
+/// progress that a resource's thread has sent and the core has not yet
+/// taken in, so the contract promises nothing of which call tells it or
+/// counts the work of telling it (2.4). Here the shape's section is held
+/// after its note in one core and before it in the other: the two have one
+/// fingerprint, and part at the next turn, where only the first tells the
+/// note and counts the steps of telling it. Each tells it once, the second
+/// at a later call.
+#[test]
+fn two_cores_of_one_fingerprint_part_at_the_next_call_when_only_one_s_kernel_has_sent_its_note() {
+    let s = toy::below("top", &["s"]);
+    let (mut sent, sent_keeper, on_sent) = a_section_at_the_gate();
+    let (mut held, held_keeper, on_held) = a_section_at_the_gate();
+    sent_keeper.let_one_through();
+    sent_keeper.progressed();
+    held_keeper.entered();
+    assert_eq!(given(&sent, &[&s]), given(&held, &[&s]));
+    assert_eq!(described(&sent), described(&held));
+
+    let before = [&sent, &held].map(|host| host.core.counters().bookkeeping_steps());
+    let turned = [&mut sent, &mut held].map(|host| host.core.turn());
+    assert_eq!(turned, [Turn::SectionsRunning(1), Turn::SectionsRunning(1)]);
+    let after = [&sent, &held].map(|host| host.core.counters().bookkeeping_steps());
+    let told = [(&mut sent, &on_sent), (&mut held, &on_held)].map(|(host, request)| {
+        let events = host.core.take_events();
+        toy::notes(&events, request.id()).len()
+    });
+    assert_eq!(
+        told,
+        [1, 0],
+        "only the core whose kernel sent the note tells it"
+    );
+    let rose = [after[0] - before[0], after[1] - before[1]];
+    assert!(
+        rose[0] > rose[1],
+        "telling the note counts: bookkeeping steps rose by {} where it was told and by {} where it was not",
+        rose[0],
+        rose[1]
+    );
+
+    sent_keeper.open_after_progress();
+    held_keeper.open();
+    held_keeper.progressed();
+    held_keeper.open_after_progress();
+    let told_later = [(&mut sent, &on_sent), (&mut held, &on_held)].map(|(host, request)| {
+        host.core.run();
+        let events = host.core.take_events();
+        let notes = toy::notes(&events, request.id());
+        for (path, note) in &notes {
+            assert_eq!(*path, s);
+            assert_eq!(note.downcast_ref::<i64>(), Some(&1));
+        }
+        notes.len()
+    });
+    assert_eq!(
+        told_later,
+        [0, 1],
+        "the second core tells the note at a later call"
+    );
+    assert!(sent.core.last_final(&s).is_some());
+    assert_eq!(given(&sent, &[&s]), given(&held, &[&s]));
+    assert_eq!(described(&sent), described(&held));
 }
 
 #[test]

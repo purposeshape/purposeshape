@@ -2051,7 +2051,9 @@ pub fn got(answer: Answer<Erased>) -> Got {
 
 /// The counters G1 asserts on (contract 11), at one moment or between
 /// two: the body runs of each kind counted, store lookups, index entries
-/// touched, paths resolved and sections started.
+/// touched, paths resolved and sections started. The bookkeeping steps
+/// are not among them: only the bench's bounds read those
+/// (`adverse_designs::bench::Cost`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Work {
     runs: BTreeMap<KindId, u64>,

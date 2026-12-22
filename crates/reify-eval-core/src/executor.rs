@@ -70,7 +70,7 @@ use crate::store::{Store, Stored, StoredResult};
 use crate::substitution::Substitution;
 use crate::task::{self, Task};
 use crate::trim::{self, Keepers};
-use crate::waits::Waits;
+use crate::waits::{Mark, Waits};
 use crate::wanted::Wanted;
 use openers::Openers;
 
@@ -143,11 +143,23 @@ pub(crate) struct Executor {
     /// depended on.
     deferring: BTreeMap<NodeKey, Dependence>,
     waits: Waits,
-    /// The nodes `break_rings` last started again, which by O2 wait again
-    /// on what they waited on before: work live requests wait on
-    /// (`awaited_work`) until the next drop pass, though nothing may wait
-    /// on them yet.
-    restarted: Vec<NodeKey>,
+    /// The nodes that may have stopped being awaited since work was last
+    /// dropped, all handed in through `hand_in`: each node a change to the
+    /// wait relation handed back as loosened, and each node as it came into
+    /// progress (`note_started`), that was in progress and that no demanded
+    /// path waited on at the moment it was handed in. Wherever work no
+    /// demanded path waits on is dropped (`drop_unawaited_work`), every such
+    /// node in progress is among them, so it is withdrawn without a pass
+    /// over all the work in progress. A node answered, or failed outside
+    /// the inputs, leaves it then (`settled`). A node can still be left
+    /// over from the moment it went in: awaited again by a demanded path
+    /// before the drop, as the lookups a ring-breaking makes to miss are,
+    /// which it marks restarted in the same call (99,998 of them on a ring
+    /// of 100,000 cells); or out of progress by a way other than a drop or
+    /// an answer, such as the closing of its view. A drop takes each node
+    /// out, leftovers too, and counts one bookkeeping step for each.
+    /// Removing those leftovers is owned by #12629.
+    loose: BTreeSet<NodeKey>,
     /// The runs in flight, where each stands and what it asked on the way,
     /// and the lookups joined to each (contract 10).
     in_progress: InProgress,
@@ -174,6 +186,7 @@ impl Executor {
     ) -> Self {
         let core = CoreId::fresh();
         store.recount();
+        let counters = Counters::default();
         Self {
             core,
             kinds,
@@ -185,18 +198,18 @@ impl Executor {
             debug_mode,
             reruns: Reruns::new(rerun_claims),
             lookups: BTreeMap::new(),
-            confirming: Confirming::default(),
+            confirming: Confirming::new(counters.bookkeeping()),
             tasks: BTreeMap::new(),
             resolving: BTreeSet::new(),
             deferring: BTreeMap::new(),
-            waits: Waits::default(),
-            restarted: Vec::new(),
+            waits: Waits::new(counters.bookkeeping()),
+            loose: BTreeSet::new(),
             in_progress: InProgress::default(),
             readings: BTreeMap::new(),
             intermediates: Intermediates::default(),
             ready: ReadyQueue::default(),
             requests: Requests::new(core),
-            counters: Counters::default(),
+            counters,
             events: Vec::new(),
             in_flight: InFlight::default(),
             resources: Resources::new(core),
@@ -286,9 +299,10 @@ impl Executor {
     /// `cancelled`; what it makes is released when it is delivered.
     pub fn end(&mut self, request: Request) {
         self.core.refuse_foreign(request.id().core, "a request");
-        let demanded = self.requests.end(request);
+        let (demanded, loosened) = self.requests.end(request, &mut self.waits);
+        self.hand_in(loosened);
         self.release(demanded);
-        self.drop_unwanted_work();
+        self.drop_unawaited_work();
         self.prune();
     }
 
@@ -310,8 +324,9 @@ impl Executor {
         let demanded = self.node_keys(StateId::of(snapshot), demand);
         let replaced = self
             .requests
-            .replace_demand(id, demanded.into_iter().collect())
+            .replace_demand(id, demanded.into_iter().collect(), &mut self.waits)
             .expect("the request is live");
+        self.hand_in(replaced.loosened);
         for key in &replaced.added {
             self.indexes.keep_demand(*key, &self.paths);
         }
@@ -319,7 +334,7 @@ impl Executor {
         for key in replaced.added {
             self.demand(id, key);
         }
-        self.drop_unwanted_work();
+        self.drop_unawaited_work();
         self.prune();
     }
 
@@ -403,6 +418,10 @@ impl Executor {
     /// are untaken. The core's id, kinds and settings are fixed when it is
     /// built, a fresh nonce equals nothing held and the marks one caused are
     /// described with each stored result, and the counters only measure.
+    /// `loose` is described: what the next drop withdraws follows from the
+    /// waits and the work in progress, but how many bookkeeping steps it
+    /// counts turns on `loose`, since it counts one for each node it takes
+    /// out, a leftover too (contract 2.4).
     pub fn state_fingerprint(&self) -> Option<Fingerprint> {
         let Executor {
             core: _,
@@ -420,7 +439,7 @@ impl Executor {
             resolving,
             deferring,
             waits,
-            restarted,
+            loose,
             in_progress,
             readings,
             intermediates,
@@ -453,7 +472,7 @@ impl Executor {
             canon.item(resolving)?;
             canon.item(deferring)?;
             canon.item(waits)?;
-            canon.item(restarted)?;
+            canon.item(loose)?;
             canon.item(in_progress)?;
             canon.item(readings)?;
             canon.item(ready)?;
@@ -517,17 +536,20 @@ impl Executor {
 
     /// Drops each snapshot that is no longer live, with its index: the host
     /// holds it in no value and no live request is on it (contract 4.4),
-    /// and no node of the work live requests wait on (`awaited_work`) is on
-    /// it, since that work is not dropped (contract 10) and a lookup may
-    /// join a run on a snapshot the host has let go of. A confirmation of a
-    /// dropped snapshot's entries, paused, goes with its index, so that it
-    /// never outlives the index it confirms.
+    /// and no node a demanded path waits on is on it, since that work is
+    /// not dropped (contract 10) and a lookup may join a run on a snapshot
+    /// the host has let go of. Once the roots are up to date
+    /// (`sync_roots`), the wait relation answers that for each snapshot
+    /// with a lookup (`Waits::awaits_work_on`), with no walk over the work.
+    /// A confirmation of a dropped snapshot's entries, paused, goes with
+    /// its index, so that it never outlives the index it confirms.
     ///
     /// # Panics
     ///
-    /// If a node in progress is still on a dropped snapshot: every place
-    /// where a node loses a waiter runs a drop pass, which keeps only
-    /// `awaited_work`, so work on a snapshot keeps its index.
+    /// If a node in progress is still on a dropped snapshot, which is
+    /// looked for only when an index is dropped: wherever a node can lose
+    /// its last demanded waiter, work no demanded path waits on is dropped
+    /// (`drop_unawaited_work`), so work on a snapshot keeps its index.
     fn prune(&mut self) {
         let (requests, snapshots) = (&self.requests, &self.snapshots);
         snapshots.forget_unheld();
@@ -537,10 +559,16 @@ impl Executor {
         if unused.is_empty() {
             return;
         }
-        let awaited = self.awaited_work();
-        let awaited_on: BTreeSet<_> = awaited.iter().map(|key| key.state.snapshot).collect();
-        let unwanted: BTreeSet<_> = unused.difference(&awaited_on).copied().collect();
+        self.sync_roots();
+        let waits = &self.waits;
+        let unwanted: BTreeSet<_> = unused
+            .into_iter()
+            .filter(|snapshot| !waits.awaits_work_on(*snapshot))
+            .collect();
         let dropped = self.indexes.prune(|snapshot| !unwanted.contains(&snapshot));
+        if dropped.is_empty() {
+            return;
+        }
         if let Some(key) = self
             .nodes_in_progress()
             .find(|key| dropped.contains(&key.state.snapshot))
@@ -565,7 +593,7 @@ impl Executor {
             let answer = Answer::Final(entry.outcome.clone());
             return self.tell(request, key, answer);
         }
-        self.requests.want(request, key);
+        self.requests.want(request, key, &mut self.waits);
         if let Some(shown) = self.intermediates.of(key) {
             let answer = Answer::Intermediate(shown.clone());
             self.tell(request, key, answer);
@@ -583,20 +611,131 @@ impl Executor {
         self.requests.wanted().chain(current).collect()
     }
 
-    /// The work live requests wait on: each node `needed`, each node
-    /// `restarted` still in progress, and every node they wait on, directly
-    /// or through other waits. A drop pass keeps no other node in progress
-    /// (`drop_work_not_awaited`), and `prune` keeps the index of each
-    /// snapshot one of them is on, so the two cannot disagree.
-    fn awaited_work(&self) -> BTreeSet<NodeKey> {
-        let restarted = self.restarted.iter().copied();
-        let restarted = restarted.filter(|key| self.in_progress(*key));
-        self.waits.reach(self.needed().into_iter().chain(restarted))
+    /// Brings the roots of demand the executor sets up to date, before the
+    /// wait relation is asked which work is awaited: the entry each walk
+    /// that is not paused is working on (`Mark::Turn`), which leaf γ
+    /// (#11515) removes; and, of the nodes ring-breaking started again
+    /// (`Mark::Restarted`), only those still in progress. What either
+    /// loosens joins `loose`.
+    fn sync_roots(&mut self) {
+        self.check_wanted_marks();
+        let turns = self.confirming.current(&self.requests);
+        let loosened = self.waits.set_marks(Mark::Turn, turns);
+        self.hand_in(loosened);
+        let restarted = self.waits.marked(Mark::Restarted);
+        let ended: Vec<_> = restarted.filter(|key| !self.in_progress(*key)).collect();
+        let loosened = self.waits.unmark(Mark::Restarted, ended);
+        self.hand_in(loosened);
+    }
+
+    /// The one way into `loose`: of the nodes `handed` (what a change to the
+    /// wait relation loosened, or a node just come into progress), each
+    /// that is in progress and that no demanded path waits on at this
+    /// moment joins it. A node handed in while it is out of progress, as
+    /// between two of its forms, is left out; it is handed in again as it
+    /// comes into progress (`note_started`). Both checks are lookups no
+    /// counter counts, so what joins depends on the state alone, not on
+    /// how many times the history handed a node back.
+    fn hand_in(&mut self, handed: impl IntoIterator<Item = NodeKey>) {
+        for key in handed {
+            if self.in_progress(key) && !self.waits.is_demanded(key) {
+                self.loose.insert(key);
+            }
+        }
+    }
+
+    /// Notes that `key` has just come into progress, as a lookup, a body, a
+    /// re-check, a path waiting on its parent or a node deferring: it is
+    /// handed in (`hand_in`), so where no demanded path waits on it yet it
+    /// joins `loose`, since it may be work none will wait on. A walk's
+    /// entry is such a node until its turn is marked (`sync_roots`), and so
+    /// is a child a re-check declared before it awaits it.
+    fn note_started(&mut self, key: NodeKey) {
+        self.hand_in([key]);
+    }
+
+    /// Takes `key` out of `loose` as it is answered (`pass_on`, and the
+    /// wanted nodes a walk's end settles, `walk_ended`) or fails outside
+    /// the inputs (`end_outside`): it is no longer work in progress, so no
+    /// drop need take it out, and none counts a step for it.
+    fn settled(&mut self, key: NodeKey) {
+        self.loose.remove(&key);
+    }
+
+    /// With debug assertions on, checks that the nodes `Mark::Wanted` is on
+    /// in the wait relation are the nodes some live request wants: the
+    /// roots `drop_loose_work` and `prune` read, and those `needed` gives
+    /// `cycle::broken`, are then the same. Each `Requests` mutator that
+    /// makes a node wanted by a first request, or by none any more, puts or
+    /// takes the mark; one that skipped it would make the two disagree.
+    /// It moves no counter.
+    ///
+    /// # Panics
+    ///
+    /// With debug assertions on only, where the two sets differ, naming
+    /// both.
+    fn check_wanted_marks(&self) {
+        debug_assert!(
+            self.wanted_marks_agree(),
+            "the wanted roots of the wait relation are not the nodes live requests want: \
+             marked {marked:?}, wanted {wanted:?}",
+            marked = self.waits.marked_uncounted(Mark::Wanted),
+            wanted = self.requests.wanted().collect::<BTreeSet<_>>(),
+        );
+    }
+
+    /// Whether the nodes `Mark::Wanted` is on in the wait relation are,
+    /// in key order, the nodes some live request wants. It reads only views
+    /// no counter counts, for `check_wanted_marks`.
+    fn wanted_marks_agree(&self) -> bool {
+        let marked = self.waits.marked_uncounted(Mark::Wanted);
+        marked.iter().copied().eq(self.requests.wanted())
+    }
+
+    /// With debug assertions on, checks what the withdrawal rests on, once
+    /// the roots are up to date (`sync_roots`): every node in progress that
+    /// no demanded path waits on is in `loose`. A way into progress that
+    /// does not call `note_started`, or a change to the waits whose
+    /// loosened nodes are not passed on, would leave such a node out, and
+    /// it would be kept where the whole pass this replaced dropped it. It
+    /// walks every node in progress, and moves no counter.
+    ///
+    /// # Panics
+    ///
+    /// With debug assertions on only, where such a node is not in `loose`,
+    /// naming each.
+    fn check_loose(&self) {
+        debug_assert!(
+            self.left_out_of_loose().is_empty(),
+            "nodes in progress that no demanded path waits on are missing from `loose`, so no \
+             drop withdraws them: {left_out:?}",
+            left_out = self.left_out_of_loose(),
+        );
+    }
+
+    /// The nodes in progress that no demanded path waits on and that are
+    /// not in `loose`, in the order `every_node_in_progress` gives them. It
+    /// walks every node in progress through views no counter counts, for
+    /// `check_loose`.
+    fn left_out_of_loose(&self) -> Vec<NodeKey> {
+        self.every_node_in_progress()
+            .copied()
+            .filter(|key| !self.waits.is_demanded(*key) && !self.loose.contains(key))
+            .collect()
     }
 
     /// Every node in progress: a lookup, a body, a path waiting on its
     /// parent's answer, or a node deferring to its path in another state.
+    /// Each node it gives is a bookkeeping step.
     fn nodes_in_progress(&self) -> impl Iterator<Item = &NodeKey> {
+        let counters = &self.counters;
+        self.every_node_in_progress()
+            .inspect(move |_| counters.count_bookkeeping_steps(1))
+    }
+
+    /// `nodes_in_progress`, uncounted: for a check made only with debug
+    /// assertions on.
+    fn every_node_in_progress(&self) -> impl Iterator<Item = &NodeKey> {
         self.lookups
             .keys()
             .chain(self.confirming.rechecks())
@@ -645,7 +784,9 @@ impl Executor {
                 break;
             }
             self.resolving.insert(at);
-            self.waits.add(at, parent);
+            self.note_started(at);
+            let loosened = self.waits.add(at, parent);
+            self.hand_in(loosened);
             if self.in_progress(parent) {
                 return;
             }
@@ -727,6 +868,8 @@ impl Executor {
         answered: finish::Answered,
         queue: &mut VecDeque<Work>,
     ) {
+        self.hand_in(answered.loosened);
+        self.settled(key);
         for request in answered.tell {
             self.tell(request, key, answer.clone());
         }
@@ -877,7 +1020,9 @@ impl Executor {
             path: key.path,
         };
         self.resolving.insert(key);
-        self.waits.add(key, opener);
+        self.note_started(key);
+        let loosened = self.waits.add(key, opener);
+        self.hand_in(loosened);
     }
 
     /// Works out the child at `path`, which the reader at `reader`, its
@@ -951,7 +1096,8 @@ impl Executor {
         let rechecking = self.confirming.end_recheck(key);
         let took_over = self.resolving.remove(&key) || rechecking;
         if took_over {
-            self.waits.forget(key);
+            let loosened = self.waits.forget(key);
+            self.hand_in(loosened);
             self.drop_work_if_unwanted(reader);
         }
         if let Some(work) = self.work_out_declared_by_run(key, declared) {
@@ -998,7 +1144,8 @@ impl Executor {
             return self.recheck(key, false);
         }
         if self.waits.awaits(key).any(|awaited| awaited == declarer) {
-            self.waits.forget(key);
+            let loosened = self.waits.forget(key);
+            self.hand_in(loosened);
             self.queue(key);
             self.drop_work_if_unwanted(declarer);
         }
@@ -1011,7 +1158,7 @@ impl Executor {
     fn drop_work_if_unwanted(&mut self, key: NodeKey) -> bool {
         let unwanted = self.unwanted(key);
         if unwanted {
-            self.drop_unwanted_work();
+            self.drop_unawaited_work();
         }
         unwanted
     }
@@ -1071,10 +1218,11 @@ impl Executor {
                 snapshot,
                 error,
             });
-            let demanded = self.requests.end_id(request);
+            let (demanded, loosened) = self.requests.end_id(request, &mut self.waits);
+            self.hand_in(loosened);
             self.release(demanded);
         }
-        self.drop_unwanted_work();
+        self.drop_unawaited_work();
     }
 
     /// Meets the store budgets of the live requests, tightest first, then
@@ -1137,7 +1285,8 @@ impl Executor {
     /// ruled, esc-10574-4); nobody is told so.
     fn release_joined(&mut self, joiners: Vec<NodeKey>) {
         for joiner in joiners {
-            self.waits.forget(joiner);
+            let loosened = self.waits.forget(joiner);
+            self.hand_in(loosened);
             self.intermediates.forget(joiner);
             self.queue(joiner);
         }
@@ -1198,7 +1347,8 @@ impl Executor {
         recorder::dropped(key, dependence, recipe, indexes, paths, openers);
         self.resolving.remove(&key);
         self.deferring.remove(&key);
-        self.waits.forget(key);
+        let loosened = self.waits.forget(key);
+        self.hand_in(loosened);
         self.intermediates.forget(key);
         let task = self.remove_reader(key);
         self.confirming.dropped(key, &self.indexes);
@@ -1217,6 +1367,7 @@ impl Executor {
         let start = Key::of_recipe(kind.recipe());
         let lookup = Lookup::new(declared, start);
         self.lookups.insert(key, lookup);
+        self.note_started(key);
         self.queue(key);
     }
 
@@ -1228,7 +1379,8 @@ impl Executor {
     /// forgets it.
     fn miss(&mut self, key: NodeKey) {
         self.readings.remove(&key);
-        self.waits.forget(key);
+        let loosened = self.waits.forget(key);
+        self.hand_in(loosened);
         self.intermediates.forget(key);
         let lookup = self
             .remove_lookup(key)
@@ -1254,6 +1406,7 @@ impl Executor {
         let previous = self.indexes.previous(key);
         let task = Task::start(kind, declared, previous, self.reruns.sample());
         self.tasks.insert(key, task);
+        self.note_started(key);
         self.queue(key);
     }
 
@@ -1261,6 +1414,7 @@ impl Executor {
     fn recheck(&mut self, key: NodeKey, current: bool) {
         self.confirming
             .recheck(key, current, &self.indexes, &mut self.counters);
+        self.note_started(key);
         self.queue(key);
     }
 
@@ -1289,7 +1443,8 @@ impl Executor {
                     state: key.state,
                     path,
                 };
-                self.waits.add(key, node);
+                let loosened = self.waits.add(key, node);
+                self.hand_in(loosened);
                 self.ensure(node);
             }
         }
@@ -1302,7 +1457,8 @@ impl Executor {
     /// too, as a lookup there misses.
     fn answer_again(&mut self, key: NodeKey) {
         self.confirming.end_recheck(key);
-        self.waits.forget(key);
+        let loosened = self.waits.forget(key);
+        self.hand_in(loosened);
         let parent = self.paths.parent(key.path).map(|(parent, _)| NodeKey {
             state: key.state,
             path: parent,
@@ -1312,7 +1468,9 @@ impl Executor {
         match parent {
             Some(parent) if !self.answered(parent) && !declared_by_run => {
                 self.resolving.insert(key);
-                self.waits.add(key, parent);
+                self.note_started(key);
+                let loosened = self.waits.add(key, parent);
+                self.hand_in(loosened);
                 self.ensure(parent);
             }
             _ => self.work(Work::Resolve(key)),
@@ -1353,6 +1511,7 @@ impl Executor {
         match walked {
             WalkOn::Waiting { moved } => moved,
             WalkOn::Rechecking(key) => {
+                self.note_started(key);
                 self.queue(key);
                 true
             }
@@ -1392,7 +1551,10 @@ impl Executor {
                 continue;
             };
             let answer = Answer::Final(entry.outcome.clone());
-            for request in self.requests.settle(&key) {
+            let (wanting, loosened) = self.requests.settle(&key, &mut self.waits);
+            self.hand_in(loosened);
+            self.settled(key);
+            for request in wanting {
                 self.tell(request, key, answer.clone());
             }
         }
@@ -1429,24 +1591,30 @@ impl Executor {
     /// waiter waited through, or a run loses its last waiter as the lookups
     /// joined to it are released at its request. The nodes `break_rings`
     /// last started again are kept no longer unless something waits on
-    /// them.
-    fn drop_unwanted_work(&mut self) {
-        self.restarted.clear();
-        self.drop_work_not_awaited();
+    /// them: their marks go first.
+    fn drop_unawaited_work(&mut self) {
+        let loosened = self.waits.set_marks(Mark::Restarted, []);
+        self.hand_in(loosened);
+        self.drop_loose_work();
     }
 
-    /// Drops every node in progress outside `awaited_work`, in key order. A
-    /// dropped body is abandoned, so a running section it started is told
-    /// through `cancelled`.
-    fn drop_work_not_awaited(&mut self) {
-        let kept = self.awaited_work();
-        let unwanted: BTreeSet<_> = self
-            .nodes_in_progress()
-            .filter(|key| !kept.contains(key))
-            .copied()
-            .collect();
-        for key in unwanted {
-            if let Some(task) = self.withdraw(key) {
+    /// Withdraws, in key order, each node of `loose` still in progress that
+    /// no demanded path waits on once the roots are up to date
+    /// (`sync_roots`): each node in progress outside the reach from the
+    /// roots along the waits. What each withdrawal loosens is taken the
+    /// same way, until none is left. Each node taken out is a bookkeeping
+    /// step, whether it is withdrawn or left alone as a leftover.
+    /// A dropped body is abandoned, so a running section it started is
+    /// told through `cancelled`.
+    fn drop_loose_work(&mut self) {
+        self.sync_roots();
+        self.check_loose();
+        while let Some(key) = self.loose.pop_first() {
+            self.counters.count_bookkeeping_steps(1);
+            if self.in_progress(key)
+                && !self.waits.is_demanded(key)
+                && let Some(task) = self.withdraw(key)
+            {
                 task.abandon();
             }
         }
@@ -1456,8 +1624,9 @@ impl Executor {
     /// 7.7): each lookup on a ring that holds one misses and its body
     /// starts; each node of a ring that holds none answers "cycle". Then
     /// drops the work no live request still waits on, but for the nodes
-    /// started again (`restarted`), which wait on nothing yet; whether it
-    /// broke any.
+    /// started again, which wait on nothing yet: each is marked a root
+    /// (`Mark::Restarted`) in place of those the last ring-breaking
+    /// started; whether it broke any.
     /// Every node that answers leaves the nodes in progress before any
     /// answers, so no answer on a ring resumes a node on it or works out a
     /// path on it. Withdrawing a view's opener closes the view, whose nodes
@@ -1497,8 +1666,9 @@ impl Executor {
         for (key, entry) in cycles {
             self.work(Work::Answered(key, entry));
         }
-        self.restarted = restarted;
-        self.drop_work_not_awaited();
+        let loosened = self.waits.set_marks(Mark::Restarted, restarted);
+        self.hand_in(loosened);
+        self.drop_loose_work();
         true
     }
 
@@ -1754,7 +1924,9 @@ impl Executor {
             path: key.path,
         };
         self.deferring.insert(key, reached);
-        self.waits.add(key, there);
+        self.note_started(key);
+        let loosened = self.waits.add(key, there);
+        self.hand_in(loosened);
         self.ensure(there);
     }
 
@@ -1877,7 +2049,8 @@ impl Executor {
         let Some(run) = self.in_progress.joinable(at, key, &self.waits) else {
             return self.miss(key);
         };
-        self.waits.add(key, run);
+        let loosened = self.waits.add(key, run);
+        self.hand_in(loosened);
         self.in_progress.join(key, run);
         if key.state.view.is_some() {
             return;
@@ -2065,7 +2238,8 @@ impl Executor {
         declaration: &Arc<Declaration>,
     ) {
         for node in &nodes {
-            self.waits.add(key, *node);
+            let loosened = self.waits.add(key, *node);
+            self.hand_in(loosened);
         }
         for (path, child) in to_declare {
             if !self.is_reader(key) {
@@ -2200,6 +2374,8 @@ impl Executor {
                 task.discard();
             }
             let failed = finish::failed_outside(key, &mut self.waits, &mut self.requests);
+            self.hand_in(failed.loosened);
+            self.settled(key);
             let last = self.indexes.last_final(key.path);
             for request in failed.tell {
                 let failure = failure.clone();
@@ -2210,7 +2386,7 @@ impl Executor {
             queue.extend(failed.dropped);
         }
         if released_a_wait {
-            self.drop_unwanted_work();
+            self.drop_unawaited_work();
         }
     }
 
@@ -2463,7 +2639,7 @@ impl Drop for Executor {
         }
         self.reruns.clear();
         self.lookups.clear();
-        self.confirming = Confirming::default();
+        self.confirming = Confirming::new(self.counters.bookkeeping());
         self.readings.clear();
         self.intermediates.clear();
         self.indexes.clear();

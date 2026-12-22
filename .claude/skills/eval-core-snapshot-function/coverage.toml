@@ -27,32 +27,62 @@ off ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '7c284610f9096a91ed4a61acd019988a89050762'
+blob = '43d7260928e3eda1ae0e458e4fbc7acf73613a7c'
 what = '''
 `evaluate`, `inheriting`, `end`, `replace_demand`, `release`, `prune` (a
 snapshot's index kept while it is held, while a live request is on it, or while
-a node of `awaited_work` is on it; a node in progress on a dropped snapshot is
-`index::lost`, since every place a node loses a waiter runs a drop pass, which
-keeps only `awaited_work`), `demand`, `needed`, `awaited_work` (the one reach
-every drop pass keeps, `drop_work_not_awaited`, and `prune` keeps indexes for:
-from the nodes `needed` and the nodes `break_rings` last started again,
-`restarted`, which the next `drop_unwanted_work` lets go of), `turn`, `wait`,
-`run`, `drain`, `deliver_one`, `recheck`, `step_confirmer`, `answer_again`,
-`walk_on`, `walk_on_snapshot`, `walk_ended`, `drop_unwanted_work`,
-`drop_work_not_awaited`, `drop_work_if_unwanted` (the work dropped where a node
-has just lost a waiter, if that node is now unwanted), the `Ask::Read` arm of
-`advance` (a run's joiners released at its request, and the run dropped there
-when nothing else waits on it), `break_rings`, `refuse_stuck`,
-`charge_resolution`, `end_exhausted` (since #10573: how a budget ends a
-request), `keep_store_within_budgets` (since #10573: a store budget met by
-trimming only where trimming all it may would meet it, else its request ended
-with nothing dropped for it, then a prune; no walk offers a store budget),
-`trim` (since #10573), `tell`; `reads` and `readers` (since #10576), which find
-the path without interning it (`PathTable::find`); since #10574 `walk_ended`
-(it asserts that its end answers no node a live request is owed, told pending:
-such a node is told its final where it is answered, by `finish::released`, and
-is worked out for none of them on that account), `end_outside` (a pending
-answer carrying `Indexes::last_final`) and `last_final`; since #12076 `finish`
+a node a demanded path waits on is on it, which since #11524 it asks of the
+wait relation after `sync_roots`, `Waits::awaits_work_on`, where it built
+`awaited_work` before; a node in progress on a dropped snapshot is
+`index::lost`, looked for only when an index is dropped, since every place a
+node loses its last demanded waiter withdraws the work no demanded path waits
+on), `demand`, `needed` (the roots `cycle::broken` walks from), `sync_roots`
+(since #11524: the turn roots, `Mark::Turn`, set from `Confirming::current`,
+and the restart roots of nodes no longer in progress taken off, before the wait
+relation is asked which work is awaited), `hand_in` (since #11524's ruling F,
+esc-11524-8: the one way into `loose`; a node handed in joins it only where it
+is in progress and no demanded path waits on it, two lookups no counter counts,
+so what joins depends on the state and not on how often a history handed it
+back), `note_started` (a node hands itself in at each way into progress: a
+lookup, a body (`start`), a re-check, a path waiting on its parent, a node
+deferring (`defer`)), `settled` (since the ruling's S: a node answered, by
+`pass_on` and by the wanted nodes `walk_ended` settles, or failed outside the
+inputs, by `end_outside`, leaves `loose`), `state_fingerprint` (since the
+ruling's C it describes `loose`, since how many bookkeeping steps the next drop
+counts turns on it; judged by `tests/eval_core/fingerprint.rs`, not by the
+walks while merging is off), `turn`,
+`wait`, `run`, `drain`, `deliver_one`, `recheck`, `step_confirmer`,
+`answer_again`, `walk_on`, `walk_on_snapshot`, `walk_ended`,
+`drop_unawaited_work` and `drop_loose_work` (since #11524, in place of
+`drop_unwanted_work` and `drop_work_not_awaited` and called where they were:
+the restart roots let go of, then each node of `loose`, every node handed in
+while in progress and undemanded, taken out and counted a bookkeeping step (a
+leftover, awaited again or out of progress since, too) and withdrawn while it
+is in progress and `Waits::is_demanded` is false, what each withdrawal loosens
+taken the same way until `loose` is empty; at rest every node in progress that no demanded path waits on is in
+`loose`, so a drop withdraws what the whole pass did; since #11524's review,
+with debug assertions on, `check_loose` checks exactly that as each drop
+starts, and `check_wanted_marks`, as `sync_roots` starts, that the nodes
+`Mark::Wanted` is on are the nodes live requests want, each panicking where it
+does not hold and moving no counter), `drop_work_if_unwanted` (the work dropped
+where a node has just lost a waiter, if that node is now unwanted), the
+`Ask::Read` arm of `advance` (a run's joiners released at its request, and the
+run dropped there when nothing else waits on it), `break_rings` (since #11524
+the lookups and re-checks it made to miss are marked `Mark::Restarted` in the
+wait relation, in place of those it last marked, where they were the executor's
+`restarted`; then `drop_loose_work`), `refuse_stuck`, `charge_resolution`,
+`end_exhausted` (since #10573: how a budget ends a request),
+`keep_store_within_budgets` (since #10573: a store budget met by trimming only
+where trimming all it may would meet it, else its request ended with nothing
+dropped for it, then a prune; no walk offers a store budget), `trim` (since
+#10573), `tell`; `reads` and `readers` (since #10576), which find the path
+without interning it (`PathTable::find`); since #10574 `walk_ended` (it asserts
+that its end answers no node a live request is owed, told pending: such a node
+is told its final where it is answered, by `finish::released`, and is worked
+out for none of them on that account), `end_outside` (a pending answer carrying
+`Indexes::last_final`; since #11524 what its failure's waiters loosened goes to
+`loose`, and it drops where a wait was released, by `drop_unawaited_work`) and
+`last_final`; since #12076 `finish`
 first measures a run's outcome (`finish::measured`) and ends the run through
 `end_outside` where the kind's `content` or `size` panics on it, which no walk's
 kind does'''
@@ -65,7 +95,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirm.rs'
-blob = '4a8e661be6fb5e9706d7a8b77a53c913427d58b5'
+blob = '2f2a1dc09782b9d98f03e710edcd198ea6cae297'
 what = '''
 `Walk`: `start` (what it takes over of a source walk that had not ended),
 `behind`, `next`, `decide` (a kept reader that declared the entry, by
@@ -78,7 +108,7 @@ the walks while merging is off ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirming.rs'
-blob = '791b93ede23ad57bfba635b777eaf20136522b01'
+blob = '0fae903e049f7c6e4a3ea2397e1fcd67fec7e267'
 what = '''
 `Confirming`: `start`, `is_paused`, `forget`, `walk_on`, `end`, `settled`,
 `dropped`, `recheck`, `step`; `impl Fingerprinted for Confirming`: what it
@@ -115,24 +145,27 @@ fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/requests.rs'
-blob = '93ae8c20a2c4cff1219a70291518af71feefcb2c'
+blob = '1b48ca54c3b50627a2acc3ce2a06f7eea1b1f1e0'
 what = '''
 `Requests`: `open`, `demand`, `want`, `settle`, `replace_demand`, `end`,
 `charge`, `any_on`, `demands_on`; since #10574 the live requests told pending
 at a node they still demand (`note_told_pending`, `is_owed_final`,
 `owed_final`, `owed_in`, `unowe`), cleared on `end_id` and for a node
-`replace_demand` drops; `impl Fingerprinted for RequestId` and for `Requests`:
+`replace_demand` drops; since #11524 `want`, `settle`, `replace_demand`, `end`
+and `end_id` keep `Mark::Wanted` on the nodes live requests want, handing back
+what taking it off loosened; `impl Fingerprinted for RequestId` and for `Requests`:
 what each describes of itself and what it leaves out by name, judged by the
 soundness test and `tests/eval_core/fingerprint.rs`, not by the walks while
 merging is off ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '058c5259e593052339f310f34708f217df764660'
+blob = '08e3f305caa4b6e34e47c5ef12aa77a814c3014b'
 what = '''
 since #10574: `finish::failed_outside` (the requests told pending, each owed
 the final from then on, none told pending there twice) and `finish::released`
-(those owed told the final with those that want it)'''
+(those owed told the final with those that want it), each handing back since
+#11524 what its changes to the waits and the wanted roots loosened'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/intermediate.rs'
@@ -221,12 +254,34 @@ rings of waits broken at rest'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/waits.rs'
-blob = '0b485218f25278bda5bb96f334f65b2a27b070dd'
+blob = '83b0c0a0aeaee670a67bc9e37638f6d348d93802'
 what = '''
-what a live request waits on (`Waits::reach`); `Waits::reaches`, which keeps a
-lookup from joining a run that waits on it; both walk the wait relation by one
-stack walk, `walk`; `impl Fingerprinted for Waits`: what it describes of itself
-and what it leaves out by name, judged by the soundness test and
+`Waits::reaches`, which keeps a lookup from joining a run that waits on it, by
+the stack walk `walk`; since #11524, in place of the reach `Waits::reach` gave
+`awaited_work`, which nodes a demanded path waits on, kept up to date as waits
+and root marks (`Mark::Wanted`, `Turn`, `Restarted`) come and go by the support
+forest of `waits/demanded.rs` (each demanded node hangs from one root or one
+demanded waiter; a cut repairs only what hung below it, waits and roots that
+end together cut as one, and hands back what it loosened): `Waits::is_demanded`
+and `awaits_work_on` (a count of demanded nodes per snapshot), each a lookup;
+`impl Fingerprinted for Waits`: what it describes of itself and what it leaves
+out by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`,
+not by the walks while merging is off ("The fingerprint")'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/waits/demanded.rs'
+blob = '8816e5fed5989e96c8616576e9559fd480fdcaf3'
+what = '''
+`Waits::reaches`, which keeps a lookup from joining a run that waits on it, by
+the stack walk `walk`; since #11524, in place of the reach `Waits::reach` gave
+`awaited_work`, which nodes a demanded path waits on, kept up to date as waits
+and root marks (`Mark::Wanted`, `Turn`, `Restarted`) come and go by the support
+forest of `waits/demanded.rs` (each demanded node hangs from one root or one
+demanded waiter; a cut repairs only what hung below it, waits and roots that
+end together cut as one, and hands back what it loosened): `Waits::is_demanded`
+and `awaits_work_on` (a count of demanded nodes per snapshot), each a lookup;
+`impl Fingerprinted for Demanded` and for `Support`: what each describes of
+itself and what it leaves out by name, judged by the soundness test and
 `tests/eval_core/fingerprint.rs`, not by the walks while merging is off ("The
 fingerprint")'''
 
@@ -244,10 +299,18 @@ merging is off ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/counters.rs'
-blob = '4eb23cdc1675b45fb4dd4512120e76d943efaf84'
+blob = 'dbdb7ccc21a1f86109e8dbe38dd891b9289eb2f9'
 what = '''
 `paths_resolved`, `store_lookups`, `index_entries_touched`, `body_runs`,
-`results_trimmed`, which the work checks and counts read'''
+`results_trimmed`, which the work checks and counts read; `bookkeeping_steps`
+(since #11524), which the bench's bounds read
+(`tests/eval_core/adverse_designs/`) and no walk does, counted by the readers
+of the wait relation and of a walk's sets themselves (in `confirm.rs`,
+`Walk::decide`'s frontier fold and the recorded reads `as_it_was_before`
+examines, and the altered nodes `Walk::start` copies; in `confirming.rs`, the
+stalled filter); the `Bookkeeping` tally also counts the steps of telling a
+note of progress or a partial result a resource's thread sent, in whichever of
+`turn`, `wait` or `drain` takes the report in (contract 2.4)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/fingerprint.rs'
