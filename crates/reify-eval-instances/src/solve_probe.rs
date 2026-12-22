@@ -38,7 +38,7 @@ use reify_ir::Value;
 
 use crate::before_trial::{self, OwnProblem, OwnUnknown, Presence, ReadFailed};
 use crate::cell_result::CellResult;
-use crate::constraint_name::{PlaceName, TermName, TermValue, UnknownName};
+use crate::constraint_name::{PlaceName, TermValue, UnknownName};
 use crate::content::content_of;
 use crate::core_seam::{self, Read};
 use crate::decision::{Decision, Supposed};
@@ -47,7 +47,7 @@ use crate::solve_reason::{Reason, StoppedBy};
 use crate::solve_results::Planning;
 use crate::step_map;
 use crate::trial_walk::{
-    self, Asks, InnerDecision, Measure, Reading, Seen, Trial, VerdictSeen, Walked,
+    self, Asks, InnerDecision, Measure, Reading, Seen, TermSeen, Trial, VerdictSeen, Walked,
 };
 
 /// A solve whose kind of problem is not built yet: it reads nothing and
@@ -509,8 +509,8 @@ pub(crate) struct TermProbeAnswer {
 /// terms, read, and its instance's cell `total` read through the trial.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TermTrial {
-    /// Each term the walk read, in order.
-    pub(crate) terms: Vec<(TermName, TermValue)>,
+    /// Each term the walk read, in order, as the walk saw it.
+    pub(crate) terms: Vec<TermSeen>,
     /// Each verdict the walk read, typed below the probe's instance, with
     /// what it was and its measure.
     pub(crate) verdicts: Vec<(Vec<PathStep>, Seen, Option<Measure>)>,
@@ -588,11 +588,7 @@ async fn term_probed(cx: &Cx) -> Result<TermProbeAnswer, ReadFailed> {
             .await
             .0;
         trials.push(TermTrial {
-            terms: walked
-                .terms()
-                .iter()
-                .map(|seen| (seen.term.clone(), seen.value.clone()))
-                .collect(),
+            terms: walked.terms().to_vec(),
             verdicts: walked
                 .readings()
                 .iter()

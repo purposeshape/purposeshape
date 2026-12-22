@@ -12,6 +12,7 @@ use crate::constraint_name::{Located, PlaceName, TermValue, UnknownName};
 use crate::decision::Decision;
 use crate::host::{Host, HostAnswer, Loaded, Registration, Settings};
 use crate::member_kinds::MemberKinds;
+use crate::objective_line::{ObjectiveLine, Writer};
 use crate::solve_failure::{SolveFailure, UnbuiltSolve};
 use crate::solve_probe::{
     GapProbeAnswer, GapProbeKind, GapTrial, GapVerdict, ProbeAnswer, ProbeDecisionKind, ProbeSeen,
@@ -21,6 +22,7 @@ use crate::solve_reason::{Reason, StoppedBy};
 use crate::test_support::{compiled, in_entry, member_step};
 
 use reify_eval_core::Kind;
+use reify_eval_source::Sense;
 use reify_expr::kleene::KBool;
 
 /// A definition with no unknown, so that an instance with a sub of it
@@ -917,7 +919,7 @@ fn scenario_i8() {
         let positions: Vec<(usize, usize)> = first
             .terms
             .iter()
-            .map(|(term, _)| (term.objective(), term.term()))
+            .map(|seen| (seen.term.objective(), seen.term.term()))
             .collect();
         let expected = if root == "FrameTwo" {
             vec![(0, 0), (1, 0)]
@@ -925,10 +927,13 @@ fn scenario_i8() {
             vec![(0, 0), (0, 1)]
         };
         assert_eq!(positions, expected, "{root}: each term by its positions");
-        for (term, _) in first.terms.iter().chain(&second.terms) {
-            assert!(term.typed().is_empty(), "{root}: a term of the owner's own");
+        for seen in first.terms.iter().chain(&second.terms) {
+            assert!(
+                seen.term.typed().is_empty(),
+                "{root}: a term of the owner's own"
+            );
         }
-        let values: Vec<&TermValue> = first.terms.iter().map(|(_, value)| value).collect();
+        let values: Vec<&TermValue> = first.terms.iter().map(|seen| &seen.value).collect();
         assert_eq!(
             values,
             [
@@ -940,7 +945,7 @@ fn scenario_i8() {
         assert_eq!(second.terms.len(), 2, "{root}: {:?}", second.terms);
         assert!(
             matches!(
-                second.terms[0].1,
+                second.terms[0].value,
                 TermValue::Undefined {
                     class: Class::Other,
                     ..
@@ -950,7 +955,7 @@ fn scenario_i8() {
             second.terms[0]
         );
         assert_eq!(
-            second.terms[1].1,
+            second.terms[1].value,
             TermValue::Value(millimetres(2.0)),
             "{root}: post's term has its value"
         );
@@ -975,5 +980,130 @@ fn scenario_i8() {
         matches!(frame_let.trials[1].total, TermValue::Undefined { .. }),
         "FrameLet's `total` reads the unassigned rail: {:?}",
         frame_let.trials[1].total
+    );
+}
+
+/// The models of each term's objective line (leaf ζ #11842): scenario R1's
+/// `AsmBP` (corpus entry `solve-ranks/two-parts-of-opposite-sense-in-one-rank`),
+/// a braces line over a parameter its writer gives `auto` (`Asm`), and a
+/// braces line over a sub's own unknown (`AsmOwn`, solved at `AsmOwn.p`).
+const LINES: &str = "structure def BeamL { param len : Length   constraint len >= 10mm   \
+                     constraint len <= 100mm   minimize len }\n\
+                     structure def Peg   { param h : Length     constraint h >= 0mm      \
+                     constraint h <= 50mm      maximize h }\n\
+                     structure def AsmBP     { sub a : BeamL { len = auto }   \
+                     sub p : Peg { h = auto }\n                          \
+                     constraint self.p.h <= self.a.len\n                          \
+                     maximize self.p.h }\n\
+                     structure def Plate { param t : Length   minimize t }\n\
+                     structure def Asm { sub p : Plate { t = auto   maximize t } }\n\
+                     structure def PlateOwn { param t : Length = auto   constraint t >= 3mm   \
+                     minimize t }\n\
+                     structure def AsmOwn { sub p : PlateOwn { maximize t } }\n";
+
+/// What the term probe at each of `solves` answers over `source`, loaded
+/// with `roots` its roots.
+fn term_probed_at(source: &str, roots: &[&str], solves: &[&str]) -> Vec<TermProbeAnswer> {
+    let mut host = Host::with_registration(Registration::new().kind::<TermProbeKind>());
+    let loaded = host.load(
+        &compiled(source),
+        &MemberKinds::built().with_solves(TermProbeKind::ID),
+        &roots.iter().map(|root| in_entry(root)).collect::<Vec<_>>(),
+        &Settings::default(),
+    );
+    let answers = solves
+        .iter()
+        .map(
+            |at| match host.value_at::<TermProbeAnswer>(&loaded, &path(at)) {
+                Some(answer) => (*answer).clone(),
+                None => panic!(
+                    "the term probe answers at {at}, not {:?}",
+                    host.answer(&loaded, &path(at))
+                ),
+            },
+        )
+        .collect();
+    assert!(host.take_reports().is_empty());
+    answers
+}
+
+/// Each term the probe's trials read, as its objective's line, sense,
+/// writer and braces instance, ordered by line; the same in both trials.
+fn lines_of(answer: &TermProbeAnswer) -> Vec<(String, Sense, Writer, Option<Vec<PathStep>>)> {
+    let in_trial = |index: usize| {
+        let mut lines: Vec<_> = answer.trials[index]
+            .terms
+            .iter()
+            .map(|seen| {
+                let ObjectiveLine {
+                    writer,
+                    line,
+                    sense,
+                    in_braces_of,
+                } = seen.objective.clone();
+                (line.to_string(), sense, writer, in_braces_of)
+            })
+            .collect();
+        lines.sort_by(|a, b| a.0.cmp(&b.0));
+        lines
+    };
+    let first = in_trial(0);
+    assert_eq!(first, in_trial(1), "both trials read the same terms");
+    first
+}
+
+/// Each term the walk reads names its objective's line, sense, writer and
+/// the instance whose braces hold it (spec 2.2, "Writer"; leaf ζ #11842).
+/// A line's writer is the instance whose definition's text holds it, typed
+/// below the solve's owner; a braces line's is the instance that wrote the
+/// braces, and where that is the owner's own declarer it is outside the
+/// owner.
+#[test]
+fn each_term_names_its_objective_line_and_writer() {
+    let answers = term_probed_at(
+        LINES,
+        &["AsmBP", "Asm", "AsmOwn"],
+        &["AsmBP/solves", "Asm/solves", "AsmOwn.p/solves"],
+    );
+    let [asm_bp, asm, asm_own] = answers.as_slice() else {
+        unreachable!("three solves")
+    };
+    let line =
+        |text: &str, sense, writer, in_braces_of| (text.to_owned(), sense, writer, in_braces_of);
+    let below = |steps: &[&str]| Writer::Below(steps.iter().map(|step| member(step)).collect());
+    assert_eq!(
+        lines_of(asm_bp),
+        [
+            line("maximize h", Sense::Maximize, below(&["p"]), None),
+            line("maximize self.p.h", Sense::Maximize, below(&[]), None),
+            line("minimize len", Sense::Minimize, below(&["a"]), None),
+        ],
+        "AsmBP's own line is the owner's; BeamL's is `.a`'s and Peg's `.p`'s"
+    );
+    assert_eq!(
+        lines_of(asm),
+        [
+            line(
+                "maximize t",
+                Sense::Maximize,
+                below(&[]),
+                Some(vec![member("p")])
+            ),
+            line("minimize t", Sense::Minimize, below(&["p"]), None),
+        ],
+        "the braces line in `Asm.p` is written by `Asm`"
+    );
+    assert_eq!(
+        lines_of(asm_own),
+        [
+            line(
+                "maximize t",
+                Sense::Maximize,
+                Writer::OwnersWriter,
+                Some(vec![])
+            ),
+            line("minimize t", Sense::Minimize, below(&[]), None),
+        ],
+        "solved at `AsmOwn.p`, its braces line's writer is the owner's writer, outside it"
     );
 }

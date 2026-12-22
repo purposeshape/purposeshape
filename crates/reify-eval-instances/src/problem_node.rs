@@ -677,6 +677,31 @@ mod unit_tests {
         assert!(problem.objectives[0].guards.is_empty());
     }
 
+    /// Each objective is listed with its line as written and whether the
+    /// instance's declarer wrote it in the instance's braces, where its
+    /// writer is the declarer (spec 2.2, "Writer"; leaf ζ #11842).
+    #[test]
+    fn an_objective_is_listed_with_its_line_and_whether_it_is_written_in_braces() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length = auto   minimize t }\n\
+             structure def Asm { sub p : Plate { maximize t * 2 } }\n",
+        );
+        let problem =
+            problem(&definitions, "Plate", Some(("Asm", "p"))).expect("Plate's problem below Asm");
+        let lines: Vec<(Sense, &str, bool)> = problem
+            .objectives
+            .iter()
+            .map(|objective| (objective.sense, &*objective.line, objective.in_braces))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (Sense::Minimize, "minimize t", false),
+                (Sense::Maximize, "maximize t * 2", true)
+            ]
+        );
+    }
+
     #[test]
     fn the_outside_reads_are_the_arguments_and_writer_names_a_constraint_can_read() {
         let problem = of_asm("Top");
