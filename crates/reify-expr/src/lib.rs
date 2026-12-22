@@ -67,6 +67,15 @@ pub fn is_selector_composition(name: &str) -> bool {
     reify_builtins::geometry_names::SelectorComposition::named(name).is_some()
 }
 
+/// Whether `ty` is a selector's type: of one kind (`Selector(kind)`) or of
+/// any (`AnySelector`, a bare `Selector` annotation). The one definition
+/// both the new engine's call request and the census refusing what the
+/// evaluator does not describe ask, so the two agree on what a
+/// selector-typed node is.
+pub fn is_selector_type(ty: &Type) -> bool {
+    matches!(ty, Type::Selector(_) | Type::AnySelector)
+}
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::ControlFlow;

@@ -19,16 +19,16 @@
 //! always took. Plan 2 adds its compute calls on this one request; there is
 //! no second hook.
 
-use reify_core::Type;
 use reify_ir::{CompiledExpr, Value};
 
-use crate::EvalContext;
 use crate::reader::CallRequest;
+use crate::{EvalContext, is_selector_type};
 
 /// The answer for the built-in call `name(args)` compiled as `node`, when
 /// the round reader asks the store for it: `None` under the old engine's
-/// reader, for a call typed a selector and for a call given no shape as a
-/// direct argument.
+/// reader, for a call typed a selector of one kind or of any
+/// ([`is_selector_type`]) and for a call given no shape as a direct
+/// argument.
 ///
 /// Out of line so `eval_expr`'s recursive frame does not grow (pinned by
 /// `eval_user_fn_recursion_depth_exceeded`).
@@ -40,7 +40,7 @@ pub(crate) fn call_child(
     ctx: &EvalContext,
 ) -> Option<Value> {
     let round = ctx.scope.reader().round()?;
-    if matches!(node.result_type, Type::Selector(_))
+    if is_selector_type(&node.result_type)
         || !args.iter().any(|arg| matches!(arg, Value::Geometry(_)))
     {
         return None;

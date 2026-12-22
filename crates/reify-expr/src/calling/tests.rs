@@ -263,6 +263,23 @@ fn a_geometry_builtin_and_a_selector_call_describe_and_ask_nothing() {
     }
 }
 
+/// A built-in call typed a selector of any kind (`AnySelector`, a bare
+/// `Selector`) describes nothing and asks nothing either, as a call typed a
+/// selector of one kind does not: it is the builtin path's, whatever that
+/// answers. `edges(b)` retyped `AnySelector` stands for such a call, since
+/// no built-in is declared to return one.
+#[test]
+fn a_call_typed_a_selector_of_any_kind_asks_nothing() {
+    let mut expr = compile(&shapes(&["b"]), "edges(b)");
+    expr.result_type = Type::AnySelector;
+    let store = two_shapes();
+    assert_ne!(
+        pending_eval(&expr, &store),
+        Evaluated::Value(answer("edges"))
+    );
+    assert_eq!(store.asked(), vec![]);
+}
+
 // ── (3) a call given no shape as a direct argument asks nothing ─────────────
 
 #[test]

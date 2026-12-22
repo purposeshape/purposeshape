@@ -167,15 +167,16 @@ fn unbuilt_form(
     }
 }
 
-/// Whether `node` calls the built-in `single` on a selector: coerced to the
-/// one sub-shape it picks, which only a realized shape answers (#12302).
+/// Whether `node` calls the built-in `single` on a selector, of one kind or
+/// of any ([`reify_expr::is_selector_type`]): coerced to the one sub-shape
+/// it picks, which only a realized shape answers (#12302).
 fn single_of_a_selector(node: &CompiledExpr) -> bool {
     let CompiledExprKind::FunctionCall { function, args } = &node.kind else {
         return false;
     };
     function.name == "single"
         && args.iter().any(|argument| {
-            matches!(argument.result_type, Type::Selector(_))
+            reify_expr::is_selector_type(&argument.result_type)
                 || matches!(
                     argument.kind,
                     CompiledExprKind::AdHocSelector { .. }
@@ -185,7 +186,8 @@ fn single_of_a_selector(node: &CompiledExpr) -> bool {
 }
 
 /// Whether `node` is a selector call, not a composition, taken over another
-/// selector (`edges(face(body, "root"))`, `edges(faces(body))`): the
+/// selector (`edges(face(body, "root"))`, `edges(faces(body))`), each typed
+/// a selector as [`reify_expr::is_selector_type`] says: the
 /// evaluator describes a selector leaf only over a shape, so evaluated it
 /// would answer undefined with no failure. Only a realized shape answers it
 /// (#12302).
@@ -193,11 +195,10 @@ fn a_selector_over_a_selection(node: &CompiledExpr) -> bool {
     let CompiledExprKind::FunctionCall { function, args } = &node.kind else {
         return false;
     };
-    let is_selector = |ty: &Type| matches!(ty, Type::Selector(_) | Type::AnySelector);
-    is_selector(&node.result_type)
+    reify_expr::is_selector_type(&node.result_type)
         && !reify_expr::is_selector_composition(&function.name)
         && args.first().is_some_and(|first| {
-            is_selector(&first.result_type)
+            reify_expr::is_selector_type(&first.result_type)
                 || matches!(
                     first.kind,
                     CompiledExprKind::AdHocSelector { .. }
