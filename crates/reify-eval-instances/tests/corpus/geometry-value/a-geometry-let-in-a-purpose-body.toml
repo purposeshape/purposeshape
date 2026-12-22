@@ -1,0 +1,18 @@
+tests = "a geometry `let` inside a purpose's body is a cell of the purpose instance, evaluated like any other: it answers its description at the purpose instance's path, and a constraint beside it that reads no geometry is checked as before."
+rule = "docs/prds/geometry-on-the-core.md 5.5 (\"A geometry `let` inside a purpose's body is a cell of the purpose instance, evaluated like any other\") and D11."
+provenance = "geometry-on-the-core leaf γ (#12296), D11."
+needs = ["instance", "constraint", "summary", "purpose", "grammar-purpose", "geometry-value"]
+answer_basis = '''
+traced from PRD 5.5 and D11. `Holder/purpose[0]` is the purpose instance of `review_local` applied to `self.p`, whose `w` is 10 mm. Its `let g` is "a cell of the purpose instance, evaluated like any other", so it answers the description of `box(subject.w, subject.w, subject.w)` with `w` 10 mm, printed `box(0.01 m, 0.01 m, 0.01 m)`. Its constraint reads `subject.w`, 10 mm > 1 mm: satisfied. Nothing fails, so `Holder/summary` counts nothing violated, undetermined or failed.'''
+
+[[expect]]
+path = "Holder/purpose[0].g"
+description = "box(0.01 m, 0.01 m, 0.01 m)"
+
+[[expect]]
+path = "Holder/purpose[0]/constraint[0]"
+verdict = "satisfied"
+
+[[expect]]
+path = "Holder/summary"
+summary = { violated = 0, undetermined = 0, failed = 0 }

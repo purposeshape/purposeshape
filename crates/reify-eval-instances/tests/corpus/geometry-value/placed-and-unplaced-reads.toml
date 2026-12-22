@@ -1,0 +1,22 @@
+tests = "a sub's body read in its parent is placed by the sub's `at`, and read through a sub with no `at` is unchanged."
+rule = "docs/prds/geometry-on-the-core.md 5.5 (\"Placed reads (Q5)\"); Leo's ruling Q5 of 2026-12-16, esc-10611-1: `self.a.body` in a parent is \"Placed\"."
+provenance = "geometry-on-the-core leaf γ (#12296), scenario G2."
+needs = ["instance", "geometry-value"]
+answer_basis = '''
+traced from PRD 5.5 and Q5. `self.b.body` inside `Pair` reads `b`'s geometry member and `b`'s placement cell `Pair/at[b]`, and is the placed node of the two: `placed(<at>, <body>)`, the transform first, unnormalised. `b`'s `at` is `transform3(orient_identity(), vec3(50mm, 0mm, 0mm))`, printed `transform([1, 0, 0, 0]q, vec(0.05 m, 0 m, 0 m))`; `b`'s body is `box(w, w, w)` with `w` 10 mm, printed `box(0.01 m, 0.01 m, 0.01 m)`. "A sub with no `at` reads its description unchanged", so `Pair.ua` is `Pair.a.body`.'''
+
+[[expect]]
+path = "Pair.b.body"
+description = "box(0.01 m, 0.01 m, 0.01 m)"
+
+[[expect]]
+path = "Pair.ub"
+description = "placed(transform([1, 0, 0, 0]q, vec(0.05 m, 0 m, 0 m)), box(0.01 m, 0.01 m, 0.01 m))"
+
+[[expect]]
+path = "Pair.a.body"
+description = "box(0.01 m, 0.01 m, 0.01 m)"
+
+[[expect]]
+path = "Pair.ua"
+same_as = "Pair.a.body"

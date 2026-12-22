@@ -1,0 +1,5 @@
+structure def Plate {
+    let b = box(10mm, 10mm, 10mm)
+    let clamp = face(b, "root")
+    let tip = vertex(b, "tip")
+}

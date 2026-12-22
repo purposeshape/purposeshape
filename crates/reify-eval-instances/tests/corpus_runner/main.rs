@@ -21,6 +21,8 @@ mod expected_value;
 mod forall_set_scenarios;
 mod gap_check;
 mod gap_relation;
+mod geometry_host;
+mod geometry_scenarios;
 mod host_scenarios;
 mod loader_refusal;
 mod measure_check;

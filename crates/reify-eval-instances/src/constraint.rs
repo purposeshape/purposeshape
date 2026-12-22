@@ -18,7 +18,6 @@ use crate::adapter::drive::{self, Ended};
 use crate::core_seam;
 use crate::declaration_choice;
 use crate::declarations::{self, UNIT};
-use crate::failure::InstanceFailure;
 use crate::kind_ids;
 use crate::step_map;
 use crate::subject_bindings::{SUBJECT_NAMES, SubjectNames};
@@ -49,9 +48,7 @@ impl Kind for ConstraintKind {
                 core_seam::value(Verdict::of(&end.value, end.undefined, end.read, subjects))
             }
             Ended::Blocked(at) => core_seam::blocked_by(at),
-            Ended::Unsupplied(unbuilt) => {
-                core_seam::failed(kind_ids::CONSTRAINT, &InstanceFailure::NotBuilt(unbuilt))
-            }
+            Ended::Unsupplied(failure) => core_seam::failed(kind_ids::CONSTRAINT, &failure),
         }
     }
 

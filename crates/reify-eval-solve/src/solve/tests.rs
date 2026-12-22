@@ -10,7 +10,9 @@ use reify_eval_instances::{
 use reify_ir::Value;
 
 use crate::search::Search;
-use crate::test_host::{answers, answers_registered, answers_with_settings, mm};
+use crate::test_host::{
+    answers, answers_geometry_row_emptied, answers_registered, answers_with_settings, mm,
+};
 
 fn decided(value: Value) -> HostAnswer {
     HostAnswer::Decision(DecisionAnswer::Decided {
@@ -209,7 +211,9 @@ fn a_group_is_given_only_what_its_own_constraints_read() {
 /// typed steps below the solve's instance.
 #[test]
 fn a_given_argument_that_fails_blocks_the_solve_naming_it() {
-    let answered = answers(
+    // `blank` fails: the geometry member row is emptied in this test's own
+    // setup (geometry-on-the-core 5.1, D26).
+    let answered = answers_geometry_row_emptied(
         "structure def Beam { param len : Length   let k : Length = auto   constraint k >= len }\n\
          structure def Asm { let blank = box(10mm, 10mm, 10mm)   \
          sub a : Beam { len = volume(self.blank) / 1mm / 1mm } }\n",
@@ -315,7 +319,9 @@ fn a_gap_the_part_can_affect_turns_down_and_one_it_cannot_is_left_out() {
 /// affect blocks the solve, naming where the failure starts.
 #[test]
 fn a_counting_constraint_failing_for_a_cause_the_part_cannot_affect_blocks_the_solve() {
-    let answered = answers(
+    // `blank` fails: the geometry member row is emptied in this test's own
+    // setup (geometry-on-the-core 5.1, D26).
+    let answered = answers_geometry_row_emptied(
         "structure def S { param x : Length = auto   let blank = box(10mm, 10mm, 10mm)   \
          constraint x >= 3mm   constraint x <= 9mm   \
          constraint x * 100mm * 1mm <= volume(blank) }\n",
@@ -342,15 +348,17 @@ fn a_counting_constraint_failing_for_a_cause_the_candidate_affects_turns_it_down
              constraint x * 100mm * 1mm <= volume(blank) where x > 5mm }}\n"
         )
     };
+    // `blank` fails: the geometry member row is emptied in this test's own
+    // setup (geometry-on-the-core 5.1, D26).
     let listed = [("S.x", mms(&[4.0, 6.0]))];
-    let caused = answers(
+    let caused = answers_geometry_row_emptied(
         &model("box(x, 10mm, 10mm)"),
         "S",
         &listed,
         &["S/solves.x", "S.x"],
     );
     assert_eq!(caused, vec![decided(mm(4.0)), HostAnswer::Value(mm(4.0))]);
-    let outside = answers(
+    let outside = answers_geometry_row_emptied(
         &model("box(10mm, 10mm, 10mm)"),
         "S",
         &listed,
@@ -375,7 +383,10 @@ fn a_blocking_failure_read_after_a_violation_still_blocks_in_either_order() {
             "structure def S {{ param x : Length = auto   let blank = box(10mm, 10mm, 10mm)   \
              {body} }}\n"
         );
-        let answered = answers(&source, "S", &[("S.x", mms(&[1.0]))], &["S.x"]);
+        // `blank` fails: the geometry member row is emptied in this test's
+        // own setup (geometry-on-the-core 5.1, D26).
+        let answered =
+            answers_geometry_row_emptied(&source, "S", &[("S.x", mms(&[1.0]))], &["S.x"]);
         assert_eq!(
             answered,
             vec![blocked_by(vec![member("blank")])],
@@ -401,7 +412,9 @@ fn a_block_in_one_part_outranks_a_real_tie_in_another_whichever_is_written_first
              constraint b * 100mm * 1mm <= volume(blank)   \
              constraint a + b <= 100mm where link }}\n"
         );
-        let answered = answers(
+        // `blank` fails: the geometry member row is emptied in this test's
+        // own setup (geometry-on-the-core 5.1, D26).
+        let answered = answers_geometry_row_emptied(
             &source,
             "S",
             &[("S.a", mms(&[4.0, 6.0])), ("S.b", mms(&[4.0]))],

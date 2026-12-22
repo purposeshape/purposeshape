@@ -11,6 +11,7 @@ mod as_value;
 mod at_cells;
 mod auto_sites;
 pub mod before_trial;
+mod bodies;
 mod cause;
 mod cause_follow;
 mod cell;
@@ -31,10 +32,13 @@ mod elements;
 mod failure;
 mod forall_block;
 mod forall_values;
+mod geometry_member;
 mod given_arguments;
 mod guards;
+mod handed_down;
 mod host;
 mod instance;
+mod kernel_slot;
 mod kind_ids;
 mod made_arguments;
 mod made_list;
@@ -47,7 +51,9 @@ mod member_table;
 mod member_values;
 mod name_declarations;
 mod part_reach;
+mod placed_read;
 mod placement;
+mod placing;
 pub mod planning_layout;
 mod port;
 mod port_members;
@@ -69,6 +75,7 @@ mod table_site;
 mod term_cells;
 #[cfg(test)]
 mod test_support;
+mod tolerance_class;
 pub mod trial_walk;
 mod unit_key;
 mod unknown;
@@ -84,7 +91,7 @@ pub use constraint_name::{
     ConstraintName, GuardName, PlaceName, TermCause, TermName, TermValue, UnknownName,
 };
 pub use decision::{Decided, Decision, Note, Supposed};
-pub use failure::{CountFailure, InstanceFailure, Unbuilt};
+pub use failure::{CountFailure, InstanceFailure, KernelKind, Unbuilt};
 pub use host::{
     AnswerFailure, BodyRuns, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, CoreCounts,
     CoreReport, DecisionAnswer, DemandError, GapAnswer, GroupAnswer, GroupCounts, Host, HostAnswer,
@@ -93,6 +100,7 @@ pub use host::{
     ReportAnswer, Settings, SnapshotInputs, SolveAnswer, StoredResults, SummaryAnswer, TermAnswer,
     Totals, UnknownAnswer, VerdictAnswer,
 };
+pub use kernel_slot::{CALL_NAME, CallAnswer, KernelSlot, call_argument};
 pub use measured::{Comparison, MeasureTree, Measured};
 pub use member_kinds::MemberKinds;
 pub use problem::{PlacementAuto, PlacementParameter, UnknownSort};

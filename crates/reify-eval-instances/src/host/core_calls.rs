@@ -44,7 +44,10 @@
 //!   order the core told them; none is kept after, so a long-lived host
 //!   whose reader takes them holds none it has read;
 //! - `this_crates_kinds` adds the measure kind of leaf ε₁ (#11838) with one
-//!   more `Registered::kind` call;
+//!   more `Registered::kind` call, and the geometry member kind of
+//!   geometry-on-the-core γ (#12296) with another, always registered
+//!   (that plan's 5.1), and γ's tolerance-class and bodies kinds with one
+//!   more each;
 //! - `body_runs`: the core's count of body runs so far of each kind `new`
 //!   registers, through the one `Registered::kind` call that adds it; a
 //!   later kind leaf adds its kind with one more
@@ -72,6 +75,7 @@ use reify_eval_core::{
 use crate::ambiguous_declaration::AmbiguousDeclaration;
 use crate::arguments_verdict::ArgumentsVerdictKind;
 use crate::as_value::AsValueKind;
+use crate::bodies::BodiesKind;
 use crate::cell::CellKind;
 use crate::collection::CollectionKind;
 use crate::constrained::ConstrainedKind;
@@ -81,6 +85,7 @@ use crate::definition_table::DefinitionTableKind;
 use crate::failure::InstanceFailure;
 use crate::forall_block::ForallBlockKind;
 use crate::forall_values::ForallValuesKind;
+use crate::geometry_member::GeometryMemberKind;
 use crate::host::answer::{self, AnswerFailure, HostAnswer};
 use crate::host::body_runs::BodyRuns;
 use crate::host::core_counts::CoreCounts;
@@ -96,6 +101,7 @@ use crate::presence::PresenceUndetermined;
 use crate::problem_node::ProblemKind;
 use crate::solve_failure::SolveFailure;
 use crate::summary::SummaryKind;
+use crate::tolerance_class::ToleranceClassKind;
 use crate::unknown::UnknownKind;
 use crate::unsupplied::UnsuppliedKind;
 
@@ -231,6 +237,7 @@ fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
     Registered::default()
         .kind::<ArgumentsVerdictKind>()
         .and_then(Registered::kind::<AsValueKind>)
+        .and_then(Registered::kind::<BodiesKind>)
         .and_then(Registered::kind::<CellKind>)
         .and_then(Registered::kind::<CollectionKind>)
         .and_then(Registered::kind::<ConstrainedKind>)
@@ -238,6 +245,7 @@ fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
         .and_then(Registered::kind::<DefinitionTableKind>)
         .and_then(Registered::kind::<ForallBlockKind>)
         .and_then(Registered::kind::<ForallValuesKind>)
+        .and_then(Registered::kind::<GeometryMemberKind>)
         .and_then(Registered::kind::<InstanceKind>)
         .and_then(Registered::kind::<MadeListKind>)
         .and_then(Registered::kind::<MeasureKind>)
@@ -246,6 +254,7 @@ fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
         .and_then(Registered::kind::<PortKind>)
         .and_then(Registered::kind::<ProblemKind>)
         .and_then(Registered::kind::<SummaryKind>)
+        .and_then(Registered::kind::<ToleranceClassKind>)
         .and_then(Registered::kind::<UnknownKind>)
         .and_then(Registered::kind::<UnsuppliedKind>)
 }

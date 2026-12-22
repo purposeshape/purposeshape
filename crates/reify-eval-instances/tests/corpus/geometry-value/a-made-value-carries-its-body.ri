@@ -1,0 +1,10 @@
+structure def Tool {
+    param r : Length = 2mm
+    param body : Solid = box(r, r, r)
+}
+structure def Shop {
+    sub s : Tool at transform3(orient_identity(), vec3(5mm, 0mm, 0mm))
+    let tool = Tool(r: 3mm)
+    let d = tool.body
+    let e = self.s
+}

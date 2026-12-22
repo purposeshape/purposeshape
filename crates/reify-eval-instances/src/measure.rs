@@ -20,7 +20,6 @@ use reify_eval_source::{MeasureShape, Unit};
 use crate::adapter::drive::{self, Ended};
 use crate::core_seam;
 use crate::declarations::{MEASURE_SHAPE, MEASURE_UNIT};
-use crate::failure::InstanceFailure;
 use crate::kind_ids;
 use crate::measured::Measured;
 
@@ -45,9 +44,7 @@ impl Kind for MeasureKind {
         match drive::run(cx, &unit, None).await {
             Ended::Finished(end) => core_seam::value(Measured::of(&shape, &end.value)),
             Ended::Blocked(at) => core_seam::blocked_by(at),
-            Ended::Unsupplied(unbuilt) => {
-                core_seam::failed(kind_ids::MEASURE, &InstanceFailure::NotBuilt(unbuilt))
-            }
+            Ended::Unsupplied(failure) => core_seam::failed(kind_ids::MEASURE, &failure),
         }
     }
 

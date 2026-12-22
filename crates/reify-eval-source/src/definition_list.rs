@@ -14,6 +14,7 @@ use crate::auto_placement;
 use crate::free_auto_value;
 use crate::member_table::{self, DefinitionBody, LoweredTable, MemberTable};
 use crate::module_context::{ModuleContext, ModuleSet};
+use crate::precision::PrecisionLength;
 use crate::purpose_body;
 use crate::purpose_definition;
 use crate::purpose_parameters::PurposeParameters;
@@ -37,6 +38,11 @@ pub struct Definition {
     /// whose body is not walked (PRD D13 item 9).
     pub uses: Vec<DefinitionName>,
     pub marks: Marks,
+    /// The tolerance class its own body's `#precision` writes, for a
+    /// specialisation its generic's (docs/prds/geometry-on-the-core.md D9).
+    pub own_precision: Option<PrecisionLength>,
+    /// The tolerance class its module's `#precision` writes.
+    pub module_precision: Option<PrecisionLength>,
 }
 
 /// What a definition is declared as.
@@ -194,6 +200,8 @@ pub(crate) struct LoweredDefinition {
     pub(crate) table: LoweredTable,
     pub(crate) marks: Marks,
     pub(crate) form: DefinitionForm,
+    pub(crate) own_precision: Option<PrecisionLength>,
+    pub(crate) module_precision: Option<PrecisionLength>,
 }
 
 /// The definitions and purposes `module` declares, in source order, the
@@ -223,6 +231,8 @@ pub(crate) fn lower_module<'p, 'm>(
                         table: lowered.table,
                         marks: Marks::of(&purpose.annotations, &purpose.type_params),
                         form: DefinitionForm::Purpose(lowered.parameters),
+                        own_precision: module.own_precision(&purpose.name),
+                        module_precision: module.precision(),
                     });
                 }
                 Declared::Definition(source) => source,
@@ -249,6 +259,8 @@ pub(crate) fn lower_module<'p, 'm>(
                 table,
                 marks: source.marks,
                 form: DefinitionForm::Structure,
+                own_precision: module.own_precision(source.name),
+                module_precision: module.precision(),
             })
         })
         .collect()
@@ -323,6 +335,7 @@ fn lower_specialisation<'p, 'm>(
         &mut found,
     );
     report_unrepeated(diagnostics, found);
+    let own_precision = module.own_precision(written);
     Ok(LoweredDefinition {
         marks: Marks {
             needs_type_arguments: false,
@@ -331,6 +344,8 @@ fn lower_specialisation<'p, 'm>(
         name,
         table,
         form: DefinitionForm::Structure,
+        own_precision,
+        module_precision: module.precision(),
     })
 }
 
@@ -387,6 +402,8 @@ mod tests {
                 test: false,
                 needs_type_arguments: false,
             },
+            own_precision: None,
+            module_precision: None,
         }
     }
 

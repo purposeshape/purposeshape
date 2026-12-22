@@ -258,6 +258,12 @@ pub enum Form {
     Failure(Failure),
     UndeterminedBecause(UndeterminedClass),
     SameAs(InstancePath),
+    /// A geometry description, by its printed form
+    /// (docs/prds/geometry-on-the-core.md 5.4).
+    Description(String),
+    /// The names of an instance's members that are bodies, in declaration
+    /// order (docs/prds/geometry-on-the-core.md 5.5), at its `/bodies`.
+    Bodies(Vec<String>),
     Open {
         owner: Option<Owner>,
     },
@@ -355,6 +361,8 @@ impl Form {
             Form::Ranks(_) => by_word("ranks", Need::Objective),
             Form::Hint(_) => by_word("hint", Need::DecidedBelow),
             Form::Problem(_) => by_word("problem", Need::Claim),
+            Form::Description(_) => by_word("description", Need::GeometryValue),
+            Form::Bodies(_) => by_word("bodies", Need::GeometryValue),
             Form::CompileWarning { raised_by, .. } => vec![Requirement::word(
                 &format!("a `compile_warning` row raised by `{raised_by}`"),
                 *raised_by,
@@ -440,7 +448,7 @@ pub enum FailureCode {
 
 /// A failure: its code, and what the code carries where the row pins it.
 /// Written as the bare code, or as `{ code, task?, kind?, objectives?,
-/// blocked_by? }`.
+/// blocked_by?, kernel? }`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Failure {
     pub code: FailureCode,
@@ -452,6 +460,11 @@ pub struct Failure {
     pub objectives: Vec<String>,
     /// What blocks a solve that answers "blocked".
     pub blocked_by: Option<InstancePath>,
+    /// What a "no kind supplied" of the kernel slot names
+    /// (docs/prds/geometry-on-the-core.md 5.5): `brep` or `mesh` of a
+    /// geometry member, or else the name of the function a call's child
+    /// kind would answer.
+    pub kernel: Option<String>,
 }
 
 impl Failure {
@@ -463,6 +476,7 @@ impl Failure {
             (self.task.is_some(), "task", Need::Groups),
             (self.kind.is_some(), "kind", Need::Groups),
             (self.blocked_by.is_some(), "blocked_by", Need::SolveReport),
+            (self.kernel.is_some(), "kernel", Need::GeometryValue),
         ];
         parts
             .into_iter()
@@ -482,6 +496,7 @@ struct RawFailure {
     objectives: Vec<String>,
     #[serde(default, deserialize_with = "crate::path_text::optional_path")]
     blocked_by: Option<InstancePath>,
+    kernel: Option<String>,
 }
 
 impl TryFrom<toml::Value> for Failure {
@@ -499,6 +514,7 @@ impl TryFrom<toml::Value> for Failure {
                     kind: None,
                     objectives: Vec::new(),
                     blocked_by: None,
+                    kernel: None,
                 });
             }
             table => table
@@ -516,12 +532,16 @@ impl TryFrom<toml::Value> for Failure {
         if raw.blocked_by.is_some() && raw.code != FailureCode::Blocked {
             return Err("`blocked_by` is carried only by the failure `blocked`".to_string());
         }
+        if raw.kernel.is_some() && raw.code != FailureCode::NoKindSupplied {
+            return Err("`kernel` is carried only by the failure `no-kind-supplied`".to_string());
+        }
         Ok(Failure {
             code: raw.code,
             task: raw.task,
             kind: raw.kind,
             objectives: raw.objectives,
             blocked_by: raw.blocked_by,
+            kernel: raw.kernel,
         })
     }
 }
@@ -573,6 +593,8 @@ struct RawExpectation {
     undetermined_because: Option<UndeterminedClass>,
     #[serde(default, deserialize_with = "crate::path_text::optional_path")]
     same_as: Option<InstancePath>,
+    description: Option<String>,
+    bodies: Option<Vec<String>>,
     open: Option<OpenRow>,
     roots: Option<Vec<String>>,
     compile: Option<Accepted>,
@@ -694,6 +716,8 @@ impl TryFrom<RawExpectation> for Expectation {
                 raw.undetermined_because.map(Form::UndeterminedBecause),
             ),
             ("same_as", raw.same_as.map(Form::SameAs)),
+            ("description", raw.description.map(Form::Description)),
+            ("bodies", raw.bodies.map(Form::Bodies)),
             (
                 "open",
                 raw.open.map(|open| Form::Open { owner: open.owner }),
@@ -823,7 +847,7 @@ impl TryFrom<RawExpectation> for Expectation {
 mod tests {
     use serde::Deserialize;
 
-    use super::{Expectation, GateState, ROW_GATES, RowGate};
+    use super::{Expectation, Form, GateState, ROW_GATES, RowGate};
     use crate::needs::Need;
 
     #[derive(Deserialize)]
@@ -840,6 +864,34 @@ mod tests {
     /// Each word marked `gates_rows` in needs.rs has exactly one row of
     /// `ROW_GATES`, and no other word has one; each row's key is read into
     /// a gate on its word, and has a rule for `"unbuilt"`.
+    /// A `description` row is the geometry plan's: an entry pinning one
+    /// needs `geometry-value`, whose leaf γ (#12296) compares it.
+    #[test]
+    fn a_description_row_needs_geometry_value() {
+        let row = |needs: &str| {
+            format!(
+                "tests = \"t\"\nrule = \"r\"\nprovenance = \"p\"\nneeds = {needs}\n\
+                 answer_basis = \"stated\"\n\n[[expect]]\npath = \"Block.body\"\n\
+                 description = \"box(1, 1, 1)\"\n"
+            )
+        };
+        let loaded =
+            crate::entry::EntryRecord::from_toml(&row(r#"["instance", "geometry-value"]"#))
+                .unwrap_or_else(|error| {
+                    panic!("a description row needing its word loads: {error}")
+                });
+        assert!(matches!(
+            &loaded.expect[0].form,
+            Form::Description(text) if text == "box(1, 1, 1)"
+        ));
+        let refused = crate::entry::EntryRecord::from_toml(&row(r#"["instance"]"#))
+            .expect_err("a description row whose entry lacks `geometry-value` is refused");
+        assert!(
+            refused.to_string().contains("geometry-value"),
+            "the refusal names the word, got: {refused}"
+        );
+    }
+
     #[test]
     fn every_word_that_gates_rows_has_one_row_gate_read_by_its_key() {
         for word in Need::ALL.iter().copied() {

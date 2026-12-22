@@ -17,6 +17,14 @@
 //! built too, whatever its receiver and wherever it is written: the walk
 //! reads a field the value carries and opens the value for any other member
 //! (#10652).
+//! Geometry is built (geometry-on-the-core 5.5): a shape, a selector call
+//! over one and a conditional of two are descriptions the evaluator makes,
+//! and a geometry member of another instance, a sub's geometry `let` or
+//! parameter or a structure value's member, is a read. What only geometry
+//! leaf θ (#12302) routes is refused ([`Unbuilt::SelectorOrGeometry`]): an
+//! ad-hoc selector, a selector resolved to its sub-shapes, `single` of a
+//! selector, a selector call other than a composition taken over another
+//! selector, and any node typed `Feature`.
 //! Inside a function body every state test is refused,
 //! `determined` included: no determinacy map is there, and `determined`
 //! would answer undefined rather than refuse. Outside one, `determined` is
@@ -91,21 +99,20 @@ fn visit(
 }
 
 /// A read is the reader's to answer, whatever its type: a read of a
-/// geometry member no kind supplies is blocked (scenario G1). A call of a
-/// function written in source is resolved as the evaluator resolves it;
-/// one that resolves to no function is the reader's to answer.
+/// geometry member whose shape is not made is blocked (scenario G1). A
+/// node typed geometry or selector is the evaluator's to describe, save
+/// what θ (#12302) routes. A call of a function written in source is
+/// resolved as the evaluator resolves it; one that resolves to no function
+/// is the reader's to answer.
 fn unbuilt_form(
     node: &CompiledExpr,
     in_function: bool,
     references: &ReferenceTable,
     functions: &[CompiledFunction],
 ) -> Option<Unbuilt> {
-    let read = matches!(node.kind, CompiledExprKind::ValueRef(_));
-    if !read
-        && matches!(
-            node.result_type,
-            Type::Geometry | Type::Feature | Type::Selector(_)
-        )
+    if node.result_type == Type::Feature
+        || single_of_a_selector(node)
+        || a_selector_over_a_selection(node)
     {
         return Some(Unbuilt::SelectorOrGeometry);
     }
@@ -122,9 +129,9 @@ fn unbuilt_form(
                 (!admitted).then_some(Unbuilt::StateTest)
             }
         },
-        CompiledExprKind::AdHocSelector { .. }
-        | CompiledExprKind::ResolveSelector { .. }
-        | CompiledExprKind::CrossSubGeometryRef(_) => Some(Unbuilt::SelectorOrGeometry),
+        CompiledExprKind::AdHocSelector { .. } | CompiledExprKind::ResolveSelector { .. } => {
+            Some(Unbuilt::SelectorOrGeometry)
+        }
         CompiledExprKind::PurposeReflectiveAggregation { .. }
         | CompiledExprKind::ReflectiveCellList(_) => Some(Unbuilt::PurposeReflection),
         CompiledExprKind::MetaAccess { .. } => Some(Unbuilt::MetaAccess),
@@ -140,6 +147,7 @@ fn unbuilt_form(
         CompiledExprKind::Literal(_)
         | CompiledExprKind::StructureInstanceCtor { .. }
         | CompiledExprKind::ValueRef(_)
+        | CompiledExprKind::CrossSubGeometryRef(_)
         | CompiledExprKind::BinOp { .. }
         | CompiledExprKind::UnOp { .. }
         | CompiledExprKind::FunctionCall { .. }
@@ -159,6 +167,46 @@ fn unbuilt_form(
     }
 }
 
+/// Whether `node` calls the built-in `single` on a selector, of one kind or
+/// of any ([`reify_expr::is_selector_type`]): coerced to the one sub-shape
+/// it picks, which only a realized shape answers (#12302).
+fn single_of_a_selector(node: &CompiledExpr) -> bool {
+    let CompiledExprKind::FunctionCall { function, args } = &node.kind else {
+        return false;
+    };
+    function.name == "single"
+        && args.iter().any(|argument| {
+            reify_expr::is_selector_type(&argument.result_type)
+                || matches!(
+                    argument.kind,
+                    CompiledExprKind::AdHocSelector { .. }
+                        | CompiledExprKind::ResolveSelector { .. }
+                )
+        })
+}
+
+/// Whether `node` is a selector call, not a composition, taken over another
+/// selector (`edges(face(body, "root"))`, `edges(faces(body))`), each typed
+/// a selector as [`reify_expr::is_selector_type`] says: the
+/// evaluator describes a selector leaf only over a shape, so evaluated it
+/// would answer undefined with no failure. Only a realized shape answers it
+/// (#12302).
+fn a_selector_over_a_selection(node: &CompiledExpr) -> bool {
+    let CompiledExprKind::FunctionCall { function, args } = &node.kind else {
+        return false;
+    };
+    reify_expr::is_selector_type(&node.result_type)
+        && !reify_expr::is_selector_composition(&function.name)
+        && args.first().is_some_and(|first| {
+            reify_expr::is_selector_type(&first.result_type)
+                || matches!(
+                    first.kind,
+                    CompiledExprKind::AdHocSelector { .. }
+                        | CompiledExprKind::ResolveSelector { .. }
+                )
+        })
+}
+
 /// Whether `reference`, a reference of a unit, is a value read of a member
 /// of an instance: its steps end in a member step no `/braces` step
 /// precedes. A structural query, a presence test or an argument's unknown
@@ -176,6 +224,7 @@ pub(super) fn names_a_member_of_an_instance(reference: &Reference) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use reify_core::{PathName, PathStep};
     use reify_ir::CompiledExprKind;
 
     use super::census;
@@ -438,5 +487,147 @@ mod tests {
                 target: "solver::elastic_static".to_string()
             })
         );
+    }
+
+    const GEOMETRY: &str = "structure def Tool { param r : Length = 2mm  let body = box(r, r, r) }\n\
+                            structure def Part { param w : Length = 10mm  \
+                            param p : Solid = box(w, w, w)  let body = box(w, w, w) }\n\
+                            structure def G { param w : Length = 10mm  param flag : Bool = true  \
+                            let body = box(w, w, w)  \
+                            let f = face(body, \"root\")  \
+                            let t = vertex(body, \"tip\")  \
+                            let c = if flag then box(w, w, w) else box(w, w, w * 2)  \
+                            let tool = Tool()  \
+                            let d = tool.body  \
+                            sub a : Part  \
+                            let ab = self.a.body  \
+                            let ap = self.a.p  \
+                            let adhoc = body @ face(\"top\")  \
+                            let resolved = faces(body)[0]  \
+                            let one = single(faces(body))  \
+                            let one_leaf = single(face(body, \"root\"))  \
+                            let feat = feature(body)  \
+                            let top = face(body, \"root\")  \
+                            let e = edges(top)  \
+                            let e2 = edges(faces(body))  \
+                            let u = union(face(body, \"root\"), face(body, \"tip\")) }\n";
+
+    fn name(text: &str) -> PathName {
+        PathName::new(text).expect("an identifier")
+    }
+
+    fn geometry_census(member: &str) -> Option<Unbuilt> {
+        census(member_unit(&compiled(GEOMETRY), "G", member))
+    }
+
+    /// What the evaluator describes or reads is built (geometry-on-the-core
+    /// 5.5): a shape, a selector call over one, a conditional of two
+    /// descriptions, a member read of a structure value typed geometry, a
+    /// sub's geometry `let` and a sub's geometry parameter.
+    #[test]
+    fn what_the_evaluator_describes_or_reads_is_built() {
+        for member in ["body", "f", "t", "c", "d", "ab", "ap", "top", "u"] {
+            assert_eq!(geometry_census(member), None, "`{member}`");
+        }
+    }
+
+    /// The second output reads a sub's geometry `let`, a sub's geometry
+    /// parameter and a structure value's geometry member as references
+    /// whose steps reach the member, never as the old compile's
+    /// `CrossSubGeometryRef`: each is the reader's to answer.
+    #[test]
+    fn geometry_members_of_other_instances_are_read_as_references() {
+        let definitions = compiled(GEOMETRY);
+        for (member, steps) in [
+            (
+                "ab",
+                vec![PathStep::Member(name("a")), PathStep::Member(name("body"))],
+            ),
+            (
+                "ap",
+                vec![PathStep::Member(name("a")), PathStep::Member(name("p"))],
+            ),
+            (
+                "d",
+                vec![
+                    PathStep::Member(name("tool")),
+                    PathStep::Open(None),
+                    PathStep::Member(name("body")),
+                ],
+            ),
+        ] {
+            let unit = member_unit(&definitions, "G", member);
+            let CompiledExprKind::ValueRef(id) = &unit.tree.kind else {
+                panic!("`{member}` is a read: {:?}", unit.tree.kind);
+            };
+            let reference = unit
+                .references
+                .get(id)
+                .unwrap_or_else(|| panic!("`{member}` reads a reference of its unit"));
+            assert_eq!(reference.steps, steps, "`{member}`");
+        }
+    }
+
+    /// What only geometry leaf θ (#12302) routes stays refused: an ad-hoc
+    /// selector, a selector resolved to its sub-shapes, `single` of a
+    /// selector, and a feature.
+    #[test]
+    fn what_only_theta_routes_stays_refused() {
+        for member in ["adhoc", "resolved", "one", "one_leaf", "feat"] {
+            assert_eq!(
+                geometry_census(member),
+                Some(Unbuilt::SelectorOrGeometry),
+                "`{member}`"
+            );
+        }
+    }
+
+    /// A selector call other than a composition taken over another selector
+    /// (the edges of a chosen face, as a fillet takes) is refused, never an
+    /// undefined value: the evaluator describes a selector leaf only over a
+    /// shape (PRD 12.1 rule 6).
+    #[test]
+    fn a_selector_over_a_selection_is_refused() {
+        for member in ["e", "e2"] {
+            assert_eq!(
+                geometry_census(member),
+                Some(Unbuilt::SelectorOrGeometry),
+                "`{member}`"
+            );
+        }
+    }
+
+    /// On the host, such a member answers not built, never `undef`.
+    #[test]
+    fn a_selector_over_a_selection_answers_not_built_on_the_host() {
+        use std::str::FromStr;
+
+        use reify_core::InstancePath;
+
+        use crate::failure::InstanceFailure;
+        use crate::host::{AnswerFailure, Host, HostAnswer, Settings};
+        use crate::member_kinds::MemberKinds;
+
+        let mut host = Host::debugging();
+        let loaded = host.load(
+            &compiled(
+                "structure def B { let body = box(10mm, 10mm, 10mm)  \
+                 let top = face(body, \"root\")  let e = edges(top)  \
+                 let e2 = edges(faces(body)) }\n",
+            ),
+            &MemberKinds::built(),
+            &[in_entry("B")],
+            &Settings::default(),
+        );
+        for member in ["B.e", "B.e2"] {
+            let path = InstancePath::from_str(member).expect("a test path parses");
+            assert_eq!(
+                host.answer(&loaded, &path),
+                Ok(HostAnswer::Failed(AnswerFailure::Instance(
+                    InstanceFailure::NotBuilt(Unbuilt::SelectorOrGeometry)
+                ))),
+                "`{member}`"
+            );
+        }
     }
 }

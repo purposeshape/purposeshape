@@ -39,8 +39,8 @@
 
 use reify_core::{DimensionVector, InstancePath, PathStep};
 use reify_eval_instances::{
-    AnswerFailure, Class, DecisionAnswer, GroupAnswer, HostAnswer, InstanceFailure, ReasonAnswer,
-    SolveFailure, Totals, VerdictAnswer,
+    AnswerFailure, Class, DecisionAnswer, GroupAnswer, HostAnswer, InstanceFailure, KernelKind,
+    ReasonAnswer, SolveFailure, Totals, VerdictAnswer,
 };
 use reify_ir::Value;
 
@@ -64,6 +64,11 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
         Form::Open { .. } => true,
         Form::Value(expected) => match answer {
             HostAnswer::Value(answered) => return value_mismatch(expected, answered),
+            _ => false,
+        },
+        Form::Description(expected) => return description_mismatch(expected, answer),
+        Form::Bodies(expected) => match answer {
+            HostAnswer::Bodies(answered) => answered == expected,
             _ => false,
         },
         Form::Verdict(expected) => match answer {
@@ -147,6 +152,22 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
         Form::Identity { .. } => return not_yet(Need::PathArgument.owner()),
     };
     (!met).then(|| format!("expected {form:?}, answered {answer:?}"))
+}
+
+/// How `answer` misses a `description` row: a description printed other
+/// than as `expected`, or an answer that is no description.
+fn description_mismatch(expected: &str, answer: &HostAnswer) -> Option<String> {
+    match answer {
+        HostAnswer::Value(Value::Geometry(answered)) => {
+            let printed = answered.to_string();
+            (printed != expected).then(|| {
+                format!("expected the description `{expected}`, got the description `{printed}`")
+            })
+        }
+        other => Some(format!(
+            "expected the description `{expected}`, got {other:?}"
+        )),
+    }
 }
 
 /// How the decision `answered` misses the row `row`, as text; none where
@@ -312,7 +333,27 @@ fn failure_not_compared_by(failure: &Failure) -> Option<Owner> {
 }
 
 fn failure_met(row: &Failure, answer: &HostAnswer) -> bool {
-    code_met(row.code, answer) && unbuilt_kind_met(row, answer)
+    code_met(row.code, answer) && unbuilt_kind_met(row, answer) && kernel_met(row, answer)
+}
+
+/// Whether the kernel child or call `row` pins, where it pins one, is what
+/// the "no kind supplied" of the kernel slot `answer` names. `brep` and
+/// `mesh` name a geometry member's kernel children, never a call (no
+/// built-in has either name); any other text names a call by its function.
+fn kernel_met(row: &Failure, answer: &HostAnswer) -> bool {
+    let Some(expected) = row.kernel.as_deref() else {
+        return true;
+    };
+    let HostAnswer::Failed(AnswerFailure::Instance(InstanceFailure::NoKernelKind { kernel })) =
+        answer
+    else {
+        return false;
+    };
+    match kernel {
+        KernelKind::Brep => expected == "brep",
+        KernelKind::Mesh => expected == "mesh",
+        KernelKind::Call(name) => expected == name && !matches!(expected, "brep" | "mesh"),
+    }
 }
 
 /// Whether the task and kind `row` pins, where it pins either, are those
@@ -337,7 +378,9 @@ fn code_met(code: FailureCode, answer: &HostAnswer) -> bool {
         FailureCode::NoKindSupplied => matches!(
             failure,
             AnswerFailure::Instance(
-                InstanceFailure::NoKindSupplied { .. } | InstanceFailure::NotBuilt(_)
+                InstanceFailure::NoKindSupplied { .. }
+                    | InstanceFailure::NotBuilt(_)
+                    | InstanceFailure::NoKernelKind { .. }
             )
         ),
         FailureCode::Cycle => matches!(failure, AnswerFailure::Cycle),
@@ -446,7 +489,7 @@ fn host_class(class: UndeterminedClass) -> Class {
 mod tests {
     use reify_core::{InstancePath, PathName, PathStep};
     use reify_eval_instances::{
-        AnswerFailure, Class, DecisionAnswer, GroupAnswer, HostAnswer, InstanceFailure,
+        AnswerFailure, Class, DecisionAnswer, GroupAnswer, HostAnswer, InstanceFailure, KernelKind,
         PlanningAnswer, ReasonAnswer, SolveFailure, StoppedBy, UnbuiltSolve,
     };
     use reify_eval_source::MemberKind;
@@ -800,6 +843,91 @@ mod tests {
         let row = groups_row(&[&["S.k.a"]]);
         assert_eq!(groups_mismatch(&below, &row, &planning(&[&["a"]])), None);
         assert!(groups_mismatch(&below, &row, &planning(&[&["k"]])).is_some());
+    }
+
+    /// The description of a cube of side `si` metres, `box(<v>, <v>, <v>)`.
+    fn cube(si: f64) -> reify_ir::GeometryDescription {
+        let side = Value::Scalar {
+            si_value: si,
+            dimension: reify_core::DimensionVector::LENGTH,
+        };
+        reify_ir::GeometryDescription::operation("box", vec![side.clone(), side.clone(), side])
+            .expect("a box of three lengths")
+    }
+
+    /// A `description` row is met by a description whose printed form is
+    /// the row's text, and missed by any other answer, naming both.
+    #[test]
+    fn a_description_row_is_met_by_the_description_its_text_prints() {
+        let written = cube(0.001);
+        let row = form(&format!("description = {:?}", written.to_string()));
+        assert_eq!(
+            mismatch(&row, &HostAnswer::Value(Value::Geometry(written.clone()))),
+            None
+        );
+        let other = cube(0.002);
+        let missed = mismatch(&row, &HostAnswer::Value(Value::Geometry(other.clone())))
+            .expect("another description misses the row");
+        assert!(
+            missed.contains(&written.to_string()) && missed.contains(&other.to_string()),
+            "the mismatch must name both descriptions, got: {missed}"
+        );
+        for not_a_description in [
+            HostAnswer::Value(Value::Scalar {
+                si_value: 0.001,
+                dimension: reify_core::DimensionVector::LENGTH,
+            }),
+            HostAnswer::Present,
+        ] {
+            let missed = mismatch(&row, &not_a_description)
+                .unwrap_or_else(|| panic!("{not_a_description:?} misses a description row"));
+            assert!(
+                missed.contains(&written.to_string()),
+                "the mismatch must name the expected description, got: {missed}"
+            );
+        }
+    }
+
+    fn no_kernel_kind(kernel: KernelKind) -> HostAnswer {
+        HostAnswer::Failed(AnswerFailure::Instance(InstanceFailure::NoKernelKind {
+            kernel,
+        }))
+    }
+
+    /// A `no-kind-supplied` row is met by the kernel slot's "no kind
+    /// supplied" as by an empty row's; one pinning `kernel` only by the
+    /// slot's naming that kernel child or call.
+    #[test]
+    fn a_no_kind_supplied_row_pinning_a_kernel_is_met_by_the_slot_naming_it() {
+        let volume = no_kernel_kind(KernelKind::Call("volume".to_string()));
+        assert_eq!(
+            mismatch(&form(r#"failure = "no-kind-supplied""#), &volume),
+            None
+        );
+        let brep = form(r#"failure = { code = "no-kind-supplied", kernel = "brep" }"#);
+        assert_eq!(mismatch(&brep, &no_kernel_kind(KernelKind::Brep)), None);
+        let call = form(r#"failure = { code = "no-kind-supplied", kernel = "volume" }"#);
+        assert_eq!(mismatch(&call, &volume), None);
+        for missed in [
+            no_kernel_kind(KernelKind::Mesh),
+            no_kernel_kind(KernelKind::Call("brep".to_string())),
+            HostAnswer::Failed(AnswerFailure::Instance(InstanceFailure::NoKindSupplied {
+                member: MemberKind::GeometryMember,
+                under_guard: false,
+            })),
+        ] {
+            assert!(mismatch(&brep, &missed).is_some(), "{missed:?}");
+        }
+        assert!(mismatch(&call, &no_kernel_kind(KernelKind::Brep)).is_some());
+        let refused = toml::from_str::<Rows>(
+            "[[expect]]\npath = \"Asm.x\"\nfailure = { code = \"blocked\", kernel = \"brep\" }\n",
+        )
+        .err()
+        .expect("`kernel` beside another code is refused");
+        assert!(
+            refused.to_string().contains("`kernel` is carried only by"),
+            "got: {refused}"
+        );
     }
 
     #[test]

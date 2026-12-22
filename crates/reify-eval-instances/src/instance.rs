@@ -107,6 +107,11 @@
 //! tables write ([`crate::term_cells`], leaf ε₁ #11838): a cell of the
 //! term's unit, under its objective's guards, which the summary does not
 //! read.
+//!
+//! Every instance declares `/tolerance`, its tolerance class
+//! ([`crate::tolerance_class`]): its definition's own, else the class its
+//! declaration gives it; and `/bodies`, the members of its definition's own
+//! table that are bodies ([`crate::bodies`]). The summary reads neither.
 
 use reify_core::{AutoSite, DefinitionName, PathName};
 use reify_eval_core::{Cx, Declaration, Hash128, InputKey, Kind, KindId, Produced, Ref, Step};
@@ -118,6 +123,7 @@ use crate::applied_purpose::{self, DeclaredPurpose};
 use crate::argument_unknowns::{self, ArgumentUnknown};
 use crate::at_cells::{self, DeclaredAt};
 use crate::auto_sites::AutosAt;
+use crate::bodies;
 use crate::connectors::{self, DeclaredConnector};
 use crate::constraint_form::{ConstraintForm, collection_at};
 use crate::content::content_of;
@@ -279,6 +285,12 @@ impl Kind for InstanceKind {
         if *step == step_map::problem() {
             return Some(declarations::problem(out.position));
         }
+        if *step == step_map::tolerance() {
+            return Some(declarations::tolerance_class(&out.definition));
+        }
+        if *step == step_map::bodies() {
+            return Some(bodies::declaration(&bodies::candidates(&out.own.members)));
+        }
         if *step == step_map::solves() {
             let Solve {
                 kind,
@@ -303,6 +315,7 @@ impl Kind for InstanceKind {
             at_root: out.at_root,
             step,
             subjects: &out.subjects,
+            by_an_instance: true,
         };
         if let Some(k) = step_map::constraint_index(step) {
             return out.own.constraint(k, &place);
@@ -352,6 +365,8 @@ impl Kind for InstanceKind {
             step_map::as_value(),
             step_map::problem(),
             step_map::solves(),
+            step_map::tolerance(),
+            step_map::bodies(),
         ];
         let constrained = out
             .own
@@ -1032,6 +1047,8 @@ mod tests {
                 step_map::as_value(),
                 step_map::problem(),
                 step_map::solves(),
+                step_map::tolerance(),
+                step_map::bodies(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants),
@@ -1062,6 +1079,8 @@ mod tests {
                 step_map::as_value(),
                 step_map::problem(),
                 step_map::solves(),
+                step_map::tolerance(),
+                step_map::bodies(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants),
@@ -1093,6 +1112,8 @@ mod tests {
                 step_map::as_value(),
                 step_map::problem(),
                 step_map::solves(),
+                step_map::tolerance(),
+                step_map::bodies(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants),
@@ -1156,6 +1177,8 @@ mod tests {
                 step_map::as_value(),
                 step_map::problem(),
                 step_map::solves(),
+                step_map::tolerance(),
+                step_map::bodies(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants),
@@ -1183,6 +1206,7 @@ mod tests {
                     at_root: true,
                     step: &step_map::count(&vents),
                     subjects: SubjectNames::NONE,
+                    by_an_instance: true,
                 }
             ))
         );
