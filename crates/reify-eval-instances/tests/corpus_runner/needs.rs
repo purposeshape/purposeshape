@@ -241,6 +241,7 @@ vocabulary! {
     DecidedBelow = "decided-below", solve 12089, at_or_after_reference, warns;
     TrackedSources = "tracked-sources", solve 12088;
     GeometryValue = "geometry-value", geometry 12296;
+    Display = "display", geometry 12303;
     Geometry = "geometry", task 10611;
     Session = "session", task 10551;
     IndexedSubs = "indexed-subs", task 5482;
@@ -485,10 +486,7 @@ fn the_words_whose_leaves_raise_compile_warnings_are_path_argument_and_decided_b
 
 #[test]
 fn the_words_of_the_geometry_plan_are_geometry_value_and_display_each_owned_by_its_leaf() {
-    for (word, owner, leaf) in [
-        ("geometry-value", 12296, "γ"),
-        ("display", 12303, "ι"),
-    ] {
+    for (word, owner, leaf) in [("geometry-value", 12296, "γ"), ("display", 12303, "ι")] {
         let need = Need::try_from(word.to_string())
             .unwrap_or_else(|error| panic!("`{word}` must be a word: {error}"));
         assert_eq!(

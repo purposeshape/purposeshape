@@ -17,6 +17,7 @@ use reify_core::{DiagnosticCode, InstancePath};
 use serde::Deserialize;
 
 use crate::decision_form::Decision;
+use crate::display_forms::{ExpectedDrawn, RawDrawn};
 use crate::expected_value::ExpectedValue;
 use crate::needs::{Need, Owner};
 use crate::objective_forms::{HintItem, PartRanks};
@@ -264,6 +265,12 @@ pub enum Form {
     /// The names of an instance's members that are bodies, in declaration
     /// order (docs/prds/geometry-on-the-core.md 5.5), at its `/bodies`.
     Bodies(Vec<String>),
+    /// An instance's display list, in order (docs/prds/geometry-on-the-core.md
+    /// 5.8), at its `/display`.
+    Display(Vec<ExpectedDrawn>),
+    /// An instance's export set, each entry by its printed description, in
+    /// order (docs/prds/geometry-on-the-core.md 5.8), at its `/export-set`.
+    ExportSet(Vec<String>),
     Open {
         owner: Option<Owner>,
     },
@@ -363,6 +370,8 @@ impl Form {
             Form::Problem(_) => by_word("problem", Need::Claim),
             Form::Description(_) => by_word("description", Need::GeometryValue),
             Form::Bodies(_) => by_word("bodies", Need::GeometryValue),
+            Form::Display(_) => by_word("display", Need::Display),
+            Form::ExportSet(_) => by_word("export_set", Need::Display),
             Form::CompileWarning { raised_by, .. } => vec![Requirement::word(
                 &format!("a `compile_warning` row raised by `{raised_by}`"),
                 *raised_by,
@@ -595,6 +604,8 @@ struct RawExpectation {
     same_as: Option<InstancePath>,
     description: Option<String>,
     bodies: Option<Vec<String>>,
+    display: Option<Vec<RawDrawn>>,
+    export_set: Option<Vec<String>>,
     open: Option<OpenRow>,
     roots: Option<Vec<String>>,
     compile: Option<Accepted>,
@@ -704,6 +715,10 @@ impl TryFrom<RawExpectation> for Expectation {
             return Err("`as_written` is blank".to_string());
         }
         let failure = raw.failure.map(Failure::try_from).transpose()?;
+        let display = raw
+            .display
+            .map(crate::display_forms::drawn_items)
+            .transpose()?;
         let code = raw.code;
         let candidates = [
             ("value", raw.value.map(Form::Value)),
@@ -718,6 +733,8 @@ impl TryFrom<RawExpectation> for Expectation {
             ("same_as", raw.same_as.map(Form::SameAs)),
             ("description", raw.description.map(Form::Description)),
             ("bodies", raw.bodies.map(Form::Bodies)),
+            ("display", display.map(Form::Display)),
+            ("export_set", raw.export_set.map(Form::ExportSet)),
             (
                 "open",
                 raw.open.map(|open| Form::Open { owner: open.owner }),

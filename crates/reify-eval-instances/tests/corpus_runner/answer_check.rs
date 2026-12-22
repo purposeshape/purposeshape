@@ -36,6 +36,8 @@
 //! to meet: `counts` and `ties` rows are compared in `relation_check`
 //! (leaf γ₁, #11836), `gap` and `affected_by` rows in `gap_check` (leaf
 //! γ₂, #11837), and `measure` rows in `measure_check` (leaf ε₁, #11838).
+//! A `display` or `export_set` row is met as display_forms.rs compares it
+//! (geometry-on-the-core 5.8, leaf ι, #12303).
 
 use reify_core::{DimensionVector, InstancePath, PathStep};
 use reify_eval_instances::{
@@ -45,6 +47,7 @@ use reify_eval_instances::{
 use reify_ir::Value;
 
 use crate::decision_form::{Bound, Decision, DecisionWord, Near, ValuePart};
+use crate::display_forms;
 use crate::expectation::{Failure, FailureCode, Form, Presence, UndeterminedClass, Verdict};
 use crate::expected_value::ExpectedValue;
 use crate::needs::{Need, Owner};
@@ -71,6 +74,8 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
             HostAnswer::Bodies(answered) => answered == expected,
             _ => false,
         },
+        Form::Display(expected) => return display_forms::display_mismatch(expected, answer),
+        Form::ExportSet(expected) => return display_forms::export_set_mismatch(expected, answer),
         Form::Verdict(expected) => match answer {
             HostAnswer::Verdict(answered) => verdict_met(*expected, *answered),
             _ => false,
