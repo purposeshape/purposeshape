@@ -489,12 +489,25 @@ tests/infra/run-all-spawn-weights.manifest    tests/infra/test_run_all_spawn_ord
 # its flaky ledger and content-skip state through it, and its own .py suite and
 # the main-checkout resolver it sources select its wrapper.
 tests/infra/run-all-ledger-paths-lib.sh    tests/infra/test_run_all*.sh
-# Task 9780: the content-skip closures manifest, its guard-only literal exemptions,
-# the guard and its suite select the closure-completeness guard's wrapper.
-tests/infra/run-all-skip-closures.manifest    tests/infra/test_run_all_skip_closures.sh
-tests/infra/run-all-skip-literals.manifest    tests/infra/test_run_all_skip_closures.sh
-tests/infra/skip_closures_guard.py    tests/infra/test_run_all_skip_closures.sh
+# Tasks 9780, 12224: the content-skip closures manifest, its literal exemptions
+# and the guard that computes every closure from them change skip decisions, so
+# each selects both the guard's wrapper and the engine's suite; the guard's own
+# suite selects its wrapper.
+tests/infra/run-all-skip-closures.manifest    tests/infra/test_run_all_*skip*.sh
+tests/infra/run-all-skip-literals.manifest    tests/infra/test_run_all_*skip*.sh
+tests/infra/skip_closures_guard.py    tests/infra/test_run_all_*skip*.sh
 tests/infra/test_run_all_skip_closures.py    tests/infra/test_run_all_skip_closures.sh
+# Task 12224: the content-skip trace audit tool and its suite select its wrapper,
+# and so does the guard the tool imports its closures and git helper from. The
+# test-fixture helpers both suites build their fixture repos with (and the
+# hermetic env the tool runs a member in) select both wrappers.
+tests/infra/skip_closure_trace.py    tests/infra/test_skip_closure_trace.sh
+tests/infra/test_skip_closure_trace.py    tests/infra/test_skip_closure_trace.sh
+tests/infra/skip_closures_guard.py    tests/infra/test_skip_closure_trace.sh
+tests/infra/tree_under_test.py    tests/infra/test_run_all_skip_closures.sh
+tests/infra/tree_under_test.py    tests/infra/test_skip_closure_trace.sh
+tests/infra/verify_ledger_env.py    tests/infra/test_run_all_skip_closures.sh
+tests/infra/verify_ledger_env.py    tests/infra/test_skip_closure_trace.sh
 tests/infra/test_run_all_classification.sh     tests/infra/test_run_all_classification.sh
 
 # Task 5252 mechanical early gate: fail verify (naming the offending file) when
@@ -575,6 +588,8 @@ scripts/cpu-admit.sh                 tests/infra/test_verify_*.sh
 # above.
 scripts/cpu-admit.sh                 tests/infra/test_cpu_admit.sh
 tests/infra/run_all.sh               tests/infra/test_run_all*.sh
+# Task 8696: the shared preamble of test_run_all.sh and its satellites.
+tests/infra/run_all_test_preamble_lib.sh    tests/infra/test_run_all*.sh
 scripts/land.sh                      tests/infra/test_land_*.sh
 hooks/pre-merge-commit               tests/infra/test_hooks_call_verify.sh
 hooks/pre-commit                     tests/infra/test_hooks_call_verify.sh
@@ -764,6 +779,16 @@ crates/reify-build-utils/src/lib.rs     tests/infra/test_occt_deps_preflight.sh
 crates/reify-build-utils/native-deps.toml  tests/infra/test_occt_deps_preflight.sh
 scripts/native_deps_table.py            tests/infra/test_occt_deps_preflight.sh
 scripts/setup-dev.sh                    tests/infra/test_occt_deps_preflight.sh
+# Task 7440: the OCCT closure arm of check-manifold-deps.sh and its walker.
+# scripts/occt_closure.py is read by both members (test_occt_deps_preflight.sh
+# derives its gmsh fixtures' pin from it); the shared ELF fixture builder feeds
+# both; the .py row is the wrapper pair shape of flake_density_report above.
+scripts/occt_closure.py                 tests/infra/test_occt_closure_guard.sh
+scripts/occt_closure.py                 tests/infra/test_occt_deps_preflight.sh
+scripts/check-manifold-deps.sh          tests/infra/test_occt_closure_guard.sh
+tests/infra/test_occt_closure_guard.py  tests/infra/test_occt_closure_guard.sh
+tests/infra/occt_closure_fixtures.py    tests/infra/test_occt_closure_guard.sh
+tests/infra/occt_closure_fixtures.py    tests/infra/test_occt_deps_preflight.sh
 # Task 8654: the runtime loader-path helper. Its class outputs are pinned in the
 # ld-scope member; its launcher consumer (lib_gui_launch.sh) in run_gui_scripts.
 # Task 11727: canon_interactive copies the helper into its GUI tree and asserts
@@ -1241,6 +1266,7 @@ tests/infra/run_all_fixture.py    tests/infra/test_run_all_phase_log.sh
 tests/infra/test_run_all_spawn_order.py    tests/infra/test_run_all_spawn_order.sh
 tests/infra/run_all_fixture.py    tests/infra/test_run_all_spawn_order.sh
 tests/infra/test_run_all_ledger_paths.py    tests/infra/test_run_all_ledger_paths.sh
+tests/infra/test_run_all_test_preamble_lib.py    tests/infra/test_run_all_test_preamble_lib.sh
 scripts/lib_main_checkout.sh    tests/infra/test_run_all_ledger_paths.sh
 scripts/seed-warm-lane.sh    tests/infra/test_verify_ledger_lane_seed.sh
 scripts/agent-bin/cargo    tests/infra/test_verify_ledger_lane_seed.sh

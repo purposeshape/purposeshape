@@ -2,7 +2,7 @@
 //! (`docs/prds/v0_3/compliant-joints-flexures.md` task μ, §11).
 //!
 //! Drives `examples/flexures/printer_z_compliant_mount.ri` through the full
-//! parse → `parse_and_compile_with_stdlib` → `make_simple_engine` +
+//! parse → `bootstrap_parse_and_compile_with_stdlib` → `make_simple_engine` +
 //! `register_compute_fns` → `Engine::eval` pipeline and validates all four
 //! user-observable signals:
 //!
@@ -38,7 +38,7 @@
 use reify_core::{DiagnosticCode, ValueCellId};
 use reify_eval::compute_targets::register_compute_fns;
 use reify_ir::Value;
-use reify_test_support::{errors_only, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Absolute path to the printer Z-flexure dogfood example.
 /// Mirrors the examples-path pattern from `toolhead_motor_sizing_e2e.rs`.
@@ -89,7 +89,7 @@ fn eval_fixture() -> reify_eval::EvalResult {
     let source = std::fs::read_to_string(example_path()).expect(
         "examples/flexures/printer_z_compliant_mount.ri should exist (authored by step-2)",
     );
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "printer_z_compliant_mount.ri should compile with no error-severity diagnostics, got:\n{:#?}",

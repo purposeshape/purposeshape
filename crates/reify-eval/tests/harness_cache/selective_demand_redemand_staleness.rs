@@ -61,7 +61,7 @@ use reify_eval::cache::NodeId;
 use reify_eval::{BuildScheduler, Engine};
 use reify_ir::Value;
 use reify_ir::geometry::GeometryHandleId;
-use reify_test_support::{compile_source, MockGeometryKernel};
+use reify_test_support::{bootstrap_compile_source, MockGeometryKernel};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // step-4 RED: after hide → edit_param(w, 20mm) → un-hide, body_b must
@@ -108,7 +108,7 @@ use reify_test_support::{compile_source, MockGeometryKernel};
 /// None` (trivially GREEN before the fix).
 #[test]
 fn redemand_body_b_snapshot_sb_reflects_current_param_after_hidden_edit() {
-    let compiled = compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
+    let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
     let e = "SelectiveMultiBody";
 
     let body_a = NodeId::Realization(RealizationNodeId::new(e, 0));
@@ -219,7 +219,7 @@ fn redemand_body_b_snapshot_sb_reflects_current_param_after_hidden_edit() {
     // (a) eval() suffices to populate snapshot.values[sb] = 40mm, and
     // (b) tessellate_snapshot() does NOT update snapshot.values for value cells,
     //     so the oracle hash is the same whether or not tessellate is called.
-    let oracle_compiled = compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_EDITED_SRC);
+    let oracle_compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_EDITED_SRC);
     let mut oracle_engine = Engine::new(
         reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),
@@ -310,7 +310,7 @@ fn redemand_body_b_snapshot_sb_reflects_current_param_after_hidden_edit() {
 /// causing a full kernel re-dispatch and `last_dispatch_count > 0`.
 #[test]
 fn redemand_body_b_no_edit_reuses_cached_geometry_hash_gate() {
-    let compiled = compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
+    let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_MULTIBODY_SRC);
     let e = "SelectiveMultiBody";
 
     let body_a = NodeId::Realization(RealizationNodeId::new(e, 0));
@@ -489,7 +489,7 @@ fn redemand_body_b_no_edit_reuses_cached_geometry_hash_gate() {
 /// `tessellate_snapshot` does not set it → `None == None` trivially GREEN.
 #[test]
 fn redemand_body_b_excl_param_edited_value_not_reverted_on_unhide() {
-    let compiled = compile_source(differential::SELECTIVE_DEMAND_EXCL_PARAM_SRC);
+    let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_EXCL_PARAM_SRC);
     let e = "SelectiveExclParam";
 
     let body_a = NodeId::Realization(RealizationNodeId::new(e, 0));
@@ -589,7 +589,7 @@ fn redemand_body_b_excl_param_edited_value_not_reverted_on_unhide() {
     // ── Oracle: fresh cold eval at p=20mm ─────────────────────────────────────
     // A fresh engine evaluating SELECTIVE_DEMAND_EXCL_PARAM_EDITED_SRC (p=20mm
     // default) via cold eval(). After eval(), snapshot.values[p] = 20mm.
-    let oracle_compiled = compile_source(differential::SELECTIVE_DEMAND_EXCL_PARAM_EDITED_SRC);
+    let oracle_compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_EXCL_PARAM_EDITED_SRC);
     let mut oracle_engine = Engine::new(
         reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),
@@ -679,7 +679,7 @@ fn redemand_body_b_excl_param_edited_value_not_reverted_on_unhide() {
 /// `the_reuse_pass_after_an_edit_serves_the_edited_geometry_list_not_the_pre_edit_one`.
 #[test]
 fn edit_param_rebuild_keeps_geometry_list_resolved_and_refreshed() {
-    let compiled = compile_source(differential::SELECTIVE_DEMAND_GEOM_LIST_SRC);
+    let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_GEOM_LIST_SRC);
     let e = "SelectiveGeomList";
     let holes_id = ValueCellId::new(e, "holes");
 
@@ -776,7 +776,7 @@ fn edit_param_rebuild_keeps_geometry_list_resolved_and_refreshed() {
 #[test]
 fn set_demand_selective_on_a_strict_subset_of_a_geometry_lists_elements_still_resolves_the_whole_list()
 {
-    let compiled = compile_source(differential::SELECTIVE_DEMAND_GEOM_LIST_SRC);
+    let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_GEOM_LIST_SRC);
     let holes_id = ValueCellId::new(GEOM_LIST_ENTITY, "holes");
 
     // The ALL-VISIBLE arm is the control: it establishes that this surface
@@ -839,7 +839,7 @@ fn set_demand_selective_on_a_strict_subset_of_a_geometry_lists_elements_still_re
 /// is where `holes` came back as `List([Undef; 3])` while `a` stayed resolved.
 #[test]
 fn a_repeat_no_op_tessellate_under_all_visible_selective_demand_keeps_the_geometry_list_resolved() {
-    let compiled = compile_source(differential::SELECTIVE_DEMAND_GEOM_LIST_SRC);
+    let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_GEOM_LIST_SRC);
     let holes_id = ValueCellId::new(GEOM_LIST_ENTITY, "holes");
     let (mut engine, _visible) = selectively_demanded_engine(&compiled, &GEOM_LIST_ALL_VISIBLE);
 
@@ -877,7 +877,7 @@ fn a_repeat_no_op_tessellate_under_all_visible_selective_demand_keeps_the_geomet
 /// backed as `a` is.
 #[test]
 fn redemand_geometry_list_survives_hide_unhide() {
-    let compiled = compile_source(differential::SELECTIVE_DEMAND_GEOM_LIST_SRC);
+    let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_GEOM_LIST_SRC);
     let holes_id = ValueCellId::new(GEOM_LIST_ENTITY, "holes");
     let (mut engine, visible) = selectively_demanded_engine(&compiled, &GEOM_LIST_ALL_VISIBLE);
 
@@ -914,7 +914,7 @@ fn redemand_geometry_list_survives_hide_unhide() {
 /// `upstream_values_hash`es, and the no-op pass after THAT must carry those.
 #[test]
 fn the_reuse_pass_after_an_edit_serves_the_edited_geometry_list_not_the_pre_edit_one() {
-    let compiled = compile_source(differential::SELECTIVE_DEMAND_GEOM_LIST_SRC);
+    let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_GEOM_LIST_SRC);
     let holes_id = ValueCellId::new(GEOM_LIST_ENTITY, "holes");
     let (mut engine, _visible) = selectively_demanded_engine(&compiled, &GEOM_LIST_ALL_VISIBLE);
 
@@ -979,7 +979,7 @@ fn the_reuse_pass_after_an_edit_serves_the_edited_geometry_list_not_the_pre_edit
 /// would need a per-element regroup, and this test must not forbid one.
 #[test]
 fn a_partly_re_executed_geometry_list_is_served_whole_with_current_identities() {
-    let compiled = compile_source(differential::SELECTIVE_DEMAND_HETEROGENEOUS_GEOM_LIST_SRC);
+    let compiled = bootstrap_compile_source(differential::SELECTIVE_DEMAND_HETEROGENEOUS_GEOM_LIST_SRC);
     let entity = "SelectiveHeteroGeomList";
     let parts_id = ValueCellId::new(entity, "parts");
     let (mut engine, _) = selectively_demanded_engine(&compiled, &["parts#0", "parts#1"]);

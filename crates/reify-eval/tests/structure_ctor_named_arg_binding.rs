@@ -7,7 +7,7 @@
 //! binder maps arg-index 1 (value 9mm) into param-index 1 (= `b`), giving b=9mm.
 //!
 //! Why self-contained (not using stdlib tolerancing structures):
-//!   `reify_test_support::eval_source` compiles via `compile_source` which does
+//!   `reify_test_support::bootstrap_eval_source` compiles via `bootstrap_compile_source` which does
 //!   NOT load stdlib. A snippet referencing `effective_tolerance_zone`,
 //!   `MaterialCondition`, or `ZoneShape` would fail to compile — a doomed RED
 //!   that fails for the wrong reason. This file reproduces the identical binder
@@ -76,7 +76,7 @@ structure PositiveProbe {
 /// 1mm, and z = 1mm.
 #[test]
 fn named_arg_beyond_trait_param_binds_by_name_not_position() {
-    let values = reify_test_support::eval_source(SOURCE).values;
+    let values = reify_test_support::bootstrap_eval_source(SOURCE).values;
 
     let zr_id = ValueCellId::new("Probe", "zr");
     let zr = values.get(&zr_id).unwrap_or_else(|| {
@@ -127,7 +127,7 @@ fn named_arg_beyond_trait_param_binds_by_name_not_position() {
 /// matches declaration order and all params are provided.
 #[test]
 fn named_arg_explicit_b_overrides_default() {
-    let values = reify_test_support::eval_source(SOURCE).values;
+    let values = reify_test_support::bootstrap_eval_source(SOURCE).values;
 
     let zr_id = ValueCellId::new("PositiveProbe", "zr");
     let zr = values

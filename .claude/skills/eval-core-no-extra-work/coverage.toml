@@ -13,7 +13,7 @@ released'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '44788e5ea87f0e461996bf5a02043a3f495bb2eb'
+blob = 'ed6b50c1a43f3152972876f773324bd2ffa83825'
 what = '''
 `look_up`, `step_lookup`, `follow` (a filed request, then one a run in flight
 made, then a standing run), `join_or_miss`, `miss`, `start` (where bodies are
@@ -73,10 +73,14 @@ mutators put on and take off as nodes start and stop being wanted,
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '45275adb9db309878a6407f335f04be9109ad9b3'
+blob = '88d58c9129b6d4aa11426fa81be18c7049856645'
 what = '''
 `finish::filed` (what a finished body files, and where; since #10576 it keeps
-a view-opener's members beside its outside set, which files nothing more)'''
+a view-opener's members beside its outside set, which files nothing more; since
+#12076 it takes the outcome measured once at `Executor::finish`
+(`finish::measured`), and where the kind's `content` panics on a held result it
+answers `Failure::FunctionPanicked` in place of that result, which files
+nothing more or less: the run's own result is dropped as before)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
@@ -110,7 +114,7 @@ result or a key where nothing is filed (`Lookup`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/content.rs'
-blob = 'd7f658ffabdf28518d2b61175e623353e845970e'
+blob = '63de1b841503a4f31aded716a5bd56dd1266c198'
 what = '''
 what enters a key, so what makes two nodes one computation: the content of an
 outcome, what a reader sees of it, hashed (`Content`)'''

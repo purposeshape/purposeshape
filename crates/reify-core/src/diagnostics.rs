@@ -1964,6 +1964,45 @@ pub enum DiagnosticCode {
     /// The PRD-prose mnemonic for this code is `E_DIM_PARAM_KIND`
     /// (severity convention: `W_*` → Warning, `E_*` → Error).
     DimParamKind,
+    /// An arithmetic operator in a dimension-generic fn body needs a compound
+    /// dimension of a dimension parameter (Q², Q·Length, Q⁻¹, Q·P, Q/P), which
+    /// `Scalar<Q>` cannot express.
+    ///
+    /// Origin: `crates/reify-compiler/src/expr.rs`,
+    /// `compile_expr_guarded_with_expected_inner`'s binary-operator arm. The
+    /// Mul/Div operand-kind guard emits it when
+    /// `operator_typing::infer_mul_div_result` returns
+    /// `MulDivRefusal::CompoundDimensionParam`. Examples, over
+    /// `x : Scalar<Q>`: `x * x`, `x * 2mm`, `1 / x`, and `x / y` with
+    /// `y : Scalar<P>`. The same arm's `BinOp::Pow` refinement emits it for a
+    /// `Scalar<Q>` base whose exponent is anything but the integer literal 0
+    /// or 1 (`x ^ 2`, `x ^ -1`, `x ^ 0.5`, `x ^ k`), via
+    /// `operator_typing::scalar_param_pow_result` returning `None`.
+    ///
+    /// Canonical message forms. For `*`/`/`, naming the operator and both
+    /// operand types:
+    ///   `"`<left>` <op> `<right>` needs a compound dimension of a dimension parameter, which is not supported"`
+    /// For `^`, naming the integer-literal exponent (or, for any other
+    /// exponent, its type followed by `(not an integer literal)`) and the
+    /// allowed set:
+    ///   `"`<base>` ^ `<n>` needs a compound dimension of a dimension parameter, which is not supported: only `^ 0` and `^ 1` are typeable on a `<base>` base"`
+    /// Both carry a label `"compound dimension on a dimension parameter"` on
+    /// the operator node (spec §3.9.1; generic-user-functions PRD §11 scopes
+    /// dimension arithmetic on parameters out).
+    ///
+    /// Severity: Error. The result type is poisoned to `Type::Error`
+    /// (anti-cascade), so a chain such as `x * x * x` reports once.
+    ///
+    /// Not gradual-skipped: the rule is `operator_typing::infer_mul_div_result`'s.
+    ///
+    /// Distinct from [`ArithOperandKind`], which means the runtime has no arm
+    /// for the operand kinds (every pairing here is runtime-legal; only the
+    /// static type cannot express its result), and from [`DimParamKind`], a
+    /// kind misuse in a signature.
+    ///
+    /// The PRD-prose mnemonic for this code is `E_DIM_PARAM_COMPOUND`
+    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    DimParamCompound,
     /// A generic function call binds the same type parameter to two different
     /// concrete types across its arguments (call-site type-argument inference
     /// conflict).
@@ -3302,15 +3341,24 @@ pub enum DiagnosticCode {
     /// Emitted as a `Severity::Error` at eval time when a *user-declared*
     /// objective transitively reaches at least one `auto` param, yet ZERO
     /// solver components consumed that objective — the
-    /// `reify_constraints::objective_consumption` fact is `NoComponents`,
-    /// `NoAutoParams`, or `FallbackComponentZero` — and at least one reached
-    /// auto is still unbound after the run. The canonical shape is a purely
-    /// unconstrained optimisation (`param a = auto(free)` +
-    /// `minimize (a-3.0)*(a-3.0)` with no constraints), where the
-    /// decomposition builds zero components and the registry drops the
-    /// objective silently.
+    /// `reify_constraints::objective_consumption` fact is `NoComponents` or
+    /// `FallbackComponentZero` — and at least one reached auto is still unbound
+    /// after the run. The canonical shape is a purely unconstrained
+    /// optimisation (`param a = auto(free)` + `minimize (a-3.0)*(a-3.0)` with
+    /// no constraints), where the decomposition builds zero components and the
+    /// registry drops the objective silently.
+    ///
+    /// The third drop verdict, `NoAutoParams`, is NOT a trigger. The registry
+    /// returns it exactly when `auto_params` is empty, so the gate's reach
+    /// condition (the objective reaches an auto in `auto_params`) can never
+    /// hold. An objective that reaches no auto is the compile half's case
+    /// (`ObjectiveInert`, `E_OBJECTIVE_INERT`), which reports it where it can
+    /// prove inertness.
     ///
     /// Correctly excluded cases:
+    /// - A solve that did not succeed (`Infeasible` / `NoProgress`) reports
+    ///   nothing: the objective was dropped because nothing was solved, and the
+    ///   failing solve already reported its own diagnostic.
     /// - A governing objective whose autos a solving component consumed
     ///   (`Consumed { .. }`) — the healthy case.
     /// - The *vacuous-healthy* case: every objective-reachable auto is
@@ -3534,12 +3582,15 @@ pub enum DiagnosticCode {
     ///
     /// Canonical message form — ONE template with an OPTIONAL count, never two
     /// drifting messages (PRD §5.4 precision limit):
-    /// `"W_ShiftSkippedModes: the shift sigma = <σ> skipped [<N> ]mode(s) below it; the result is a window around sigma, not the bottom of the spectrum"`.
+    /// `"W_ShiftSkippedModes: the shift sigma = <σ> skipped [<N> ]mode(s) nearer zero than the window it returned; the result is a window around sigma, not the bottom of the spectrum"`.
     ///
     /// Emitted as a `Severity::Warning` (PRD-prose mnemonic `W_ShiftSkippedModes`)
     /// when a shifted solve reports `EigenSolverResult.shift_skipped_modes == true`
-    /// — i.e. some eigenvalue of the pencil lies strictly between zero and σ and is
-    /// absent from the returned set.
+    /// — i.e. some eigenvalue of the pencil has `|λ|` below every returned one, so
+    /// the first mode in contract clause C3's `|λ|` order is not in the result
+    /// (contract clause C5, as amended by #7508).  The skipped mode can lie on
+    /// either side of zero, which is why the template says "nearer zero than the
+    /// window" rather than "below σ".
     ///
     /// Advisory, not an error: inspecting a frequency band around σ is a
     /// legitimate use, so a user who never asks "what is the first mode?" is
@@ -3593,7 +3644,7 @@ pub enum DiagnosticCode {
     /// Minted here unemitted by leaf α (#7258).
     ///
     /// Canonical message form:
-    /// `"E_FirstModeNotInShiftedResult: <helper> cannot answer 'what is the first mode?' — the solve used shift sigma = <σ>, which skipped mode(s) below it, so the first mode is not in the result"`.
+    /// `"E_FirstModeNotInShiftedResult: <helper> cannot answer 'what is the first mode?' — the solve used shift sigma = <σ>, which skipped mode(s) nearer zero than the window it returned, so the first mode is not in the result"`.
     ///
     /// Emitted as a `Severity::Error` (PRD-prose mnemonic
     /// `E_FirstModeNotInShiftedResult`) when one of those helpers is handed a
@@ -5858,6 +5909,22 @@ pub enum DiagnosticCode {
     ///
     /// Severity: Error.
     PurposeApplicationNeedsNewEngine,
+    /// Origin: the existing compile, `reify-compiler`, at a statement-form
+    /// `forall` block (`crates/reify-compiler/src/forall_elaborate.rs`).
+    ///
+    /// Emitted when a `forall` block, with a constraint or a connect body,
+    /// ranges over a set, which this engine does not elaborate per element
+    /// yet; an error, not a warning, so a file with such a block cannot pass
+    /// `check` with the block unchecked.
+    ///
+    /// Canonical message: ``"`forall <var>` in `<structure>` ranges over a
+    /// set, and this engine does not evaluate a `forall` block over a set yet,
+    /// so <consequence>"``, where a constraint block adds ``"; write it as
+    /// `constraint forall <var> in <set>: <condition>`, which this engine does
+    /// evaluate"``.
+    ///
+    /// Severity: Error.
+    ForallBlockOverSetNeedsNewEngine,
     /// Origin: the second output, `reify-eval-source`
     /// (docs/prds/instances-on-the-core.md, section 5.7).
     ///
@@ -6546,6 +6613,7 @@ impl DiagnosticCode {
             "E_ENUM_UNKNOWN_TYPE_PARAM",
         ),
         (DiagnosticCode::DimParamKind, "E_DIM_PARAM_KIND"),
+        (DiagnosticCode::DimParamCompound, "E_DIM_PARAM_COMPOUND"),
         (DiagnosticCode::FnTypeArgConflict, "E_FN_TYPE_ARG_CONFLICT"),
         (DiagnosticCode::FallbackType, "E_FALLBACK_TYPE"),
         (

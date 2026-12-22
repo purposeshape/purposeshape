@@ -49,7 +49,7 @@
 
 use reify_core::Severity;
 use reify_ir::{CompiledExprKind, Satisfaction};
-use reify_test_support::{make_simple_engine, parse_and_compile};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile};
 use std::collections::BTreeMap;
 
 // ── Shared DSL fixture ────────────────────────────────────────────────────────
@@ -101,7 +101,7 @@ structure Checker {
 /// compiled constraints.
 #[test]
 fn composition_compiles_without_errors() {
-    let compiled = parse_and_compile(INTEGRATION_SOURCE);
+    let compiled = bootstrap_parse_and_compile(INTEGRATION_SOURCE);
 
     // (a1) No Severity::Error diagnostics — the two §12 recognizers do not interfere.
     assert!(
@@ -161,7 +161,7 @@ fn composition_compiles_without_errors() {
 /// constraint.
 #[test]
 fn intrinsic_satisfied_for_fully_determined_structure() {
-    let compiled = parse_and_compile(INTEGRATION_SOURCE);
+    let compiled = bootstrap_parse_and_compile(INTEGRATION_SOURCE);
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
 
@@ -203,7 +203,7 @@ fn intrinsic_satisfied_for_fully_determined_structure() {
 /// works correctly in a module that also has an AllParamsDetermined purpose.
 #[test]
 fn representation_within_violated_when_injected_over_bound() {
-    let compiled = parse_and_compile(INTEGRATION_SOURCE);
+    let compiled = bootstrap_parse_and_compile(INTEGRATION_SOURCE);
     let mut engine = make_simple_engine();
 
     // 5e-3 m = 5 mm > 1 mm (1e-3 m) bound → Violated.
@@ -248,7 +248,7 @@ fn representation_within_violated_when_injected_over_bound() {
 /// intrinsic).
 #[test]
 fn representation_within_satisfied_when_injected_under_bound() {
-    let compiled = parse_and_compile(INTEGRATION_SOURCE);
+    let compiled = bootstrap_parse_and_compile(INTEGRATION_SOURCE);
     let mut engine = make_simple_engine();
 
     // 1e-9 m ≪ 1mm (1e-3 m) bound → Satisfied.
@@ -280,7 +280,7 @@ fn representation_within_satisfied_when_injected_under_bound() {
 /// produce spurious Violated outcomes.
 #[test]
 fn representation_within_indeterminate_when_map_empty() {
-    let compiled = parse_and_compile(INTEGRATION_SOURCE);
+    let compiled = bootstrap_parse_and_compile(INTEGRATION_SOURCE);
     let mut engine = make_simple_engine();
     // Do NOT inject any map — map stays empty → Indeterminate.
 

@@ -2,8 +2,10 @@
 //! reference interpreter (PRD 5.5, leaf γ): the design model, the
 //! interpreter, the cases and the session that runs one on a core.
 
+mod accepted_trial;
 pub(crate) mod answer_reads;
 mod case;
+pub(crate) mod chain_reads;
 mod charge;
 mod child_draws;
 pub(crate) mod dependence;
@@ -13,7 +15,9 @@ pub(crate) mod edited_snapshot;
 pub(crate) mod edited_trials;
 pub(crate) mod expected;
 mod faulty;
+mod faulty_logs;
 mod faulty_probe;
+mod filed_nowhere;
 mod flag_shapes;
 mod g0;
 mod generator;
@@ -32,7 +36,9 @@ mod probe_draws;
 mod reach;
 mod reduce;
 pub(crate) mod reference;
+mod reference_loops;
 mod released;
+mod requirement;
 mod rng;
 pub mod seen;
 pub(crate) mod session;
@@ -40,7 +46,11 @@ mod shrink;
 pub(crate) mod single_view_reads;
 mod slow_draws;
 mod solve_draws;
+mod taken_in;
+mod three_level_draws;
+mod trial_tree;
 mod trials_rested_on;
+mod under_probe;
 pub(crate) mod under_r;
 mod unfinished_shapes;
 mod warm_draws;

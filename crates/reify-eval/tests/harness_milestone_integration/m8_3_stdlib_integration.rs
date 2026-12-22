@@ -5,7 +5,7 @@
 //! .ri fixture files in examples/.
 //!
 //! Unlike m8_stdlib_integration.rs (M8.1: math/linalg), this file uses
-//! `parse_and_compile_with_stdlib` + `SimpleConstraintChecker` because the
+//! `bootstrap_parse_and_compile_with_stdlib` + `SimpleConstraintChecker` because the
 //! fixtures depend on stdlib traits (Material, Physical, Elastic, Strong),
 //! enums (MaterialCondition, SurfaceParameter), structures (Position,
 //! DimensionalTolerance), and unit aliases (1nm, 1Mm, 1in, 1psi).
@@ -15,7 +15,7 @@ use reify_compiler::CompiledModule;
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DiagnosticCode, DimensionVector, ModulePath, Severity, ValueCellId};
 use reify_ir::{CompiledExprKind, ExportFormat, Value};
-use reify_test_support::{make_simple_engine, members_of, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, members_of, bootstrap_parse_and_compile_with_stdlib};
 
 // ── File paths (under the workspace examples/ dir) ───────────────────────────
 
@@ -102,7 +102,7 @@ fn eval_ri_file(path: &std::path::Path, module_name: &str) -> reify_eval::EvalRe
 fn compiled_ri(path: &std::path::Path) -> CompiledModule {
     let source =
         std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{} should exist: {}", path.display(), e));
-    parse_and_compile_with_stdlib(&source)
+    bootstrap_parse_and_compile_with_stdlib(&source)
 }
 
 // ── OCCT-build helpers (GHR-ζ mass-revival) ──────────────────────────────────
@@ -112,7 +112,7 @@ fn compiled_ri(path: &std::path::Path) -> CompiledModule {
 /// `BuildResult`. Returns `None` when OCCT is unavailable (caller skips numeric
 /// assertions). Mirrors `compile_and_build_occt` in geometry_query_kernel_dispatch.rs.
 fn compile_and_build_occt(source: &str) -> Option<reify_eval::BuildResult> {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     {
         let errs: Vec<_> = compiled
             .diagnostics

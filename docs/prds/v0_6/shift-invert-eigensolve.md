@@ -221,6 +221,9 @@ right condition.) So the §5.1 dispatch already computes the answer:
 - **Cholesky fails `Numeric`** ⟹ at least one mode was passed ⟹ helpers would be wrong.
 
 This is exact, not a heuristic, and costs nothing beyond the factorization already being performed.
+*(Amended 2026-12-21, #7508: exact for the interval between zero and σ only. Under C3's |λ| order the
+first mode can lie on the far side of zero from σ, which this Cholesky does not see — see the §6 C5
+amendment for the added reflected-bound factorization.)*
 
 **Precision limit — say "at least one", not a count.** The Cholesky/LU discriminator yields a
 **boolean**. An exact count needs an inertia-revealing LDL^T, which faer's sparse LU does not expose.
@@ -328,12 +331,56 @@ Every implementation of the generalized eigensolve must satisfy all six clauses:
 - **C3 — Order.** `eigenvalues` is ascending by |λ|, with `eigenvectors` columns permuted to match.
 - **C4 — Back-shift.** Eigenvalues are returned in the original λ space (`λ = σ + 1/μ` on the Lanczos
   path), never in shifted or μ space.
-- **C5 — Provenance.** `EigenSolverResult.shift_skipped_modes` reports whether any eigenvalue of the
-  pencil lies between zero and σ and is absent from the returned set, and `EigenSolverResult.shift`
-  carries the σ used. `false` is only ever reported when that has been *established* (Cholesky
-  success, or a full-spectrum count), never assumed.
+- **C5 — Provenance.** `EigenSolverResult.shift_skipped_modes` reports whether some eigenvalue of the
+  pencil with |λ| strictly less than the smallest |λ| in the returned set exists — i.e. whether the
+  first mode in C3's order is absent from the result. `EigenSolverResult.shift` carries the σ used.
+  `false` is only ever reported when that has been *established* (a full-spectrum count on the dense
+  path; on the Lanczos path, Cholesky success of `K − σB` together with the far-side evidence of the
+  amendment below), never assumed. *(Amended 2026-12-21, #7508: was "any eigenvalue lies between zero
+  and σ and is absent" — see below.)*
 - **C6 — Singularity.** A singular or numerically-degenerate `K − σB` is a typed failure carrying σ,
   never a panic, never a silently perturbed solve, never a garbage spectrum.
+
+> **AMENDMENT 2026-12-21 (#7508) — C5 under C3's |λ| order.** C5's consumers (`W_ShiftSkippedModes`
+> at solve time; `critical_load`, `safety_factor_buckling` and `first_frequency` at use time) all ask
+> one question: is the first mode in the result? C3 defines the first mode by |λ|, so C5 now keys on
+> |λ| too.
+>
+> 1. **The old interval wording missed every eigenvalue on the far side of zero from σ.** Dense
+>    counterexample: Fixture D, spectrum {−2, −0.5, 1, 3, 4}, at σ = 0.9 with `n_modes` = 1. C2
+>    returns {1}. −0.5 is the first mode and is absent, yet no eigenvalue lies in (0, 0.9), so the
+>    old rule said `false`.
+> 2. **§5.4's "Cholesky succeeds ⟹ `modes[0]` is the first mode" holds only for the interval between
+>    zero and σ.** Lanczos counterexample: test-support `indefinite_b_pencil(136)`, whose smallest
+>    positive eigenvalue is +6.46e-4 and whose negative eigenvalue nearest zero is −1.76e-2. At
+>    σ = −0.95·1.76e-2 = −1.67e-2 with `n_modes` = 1, C2 returns {−1.76e-2}. σ lies in the
+>    eigenvalue-free interval around zero, so `K − σB` is SPD, yet the first mode +6.46e-4 is absent.
+>    Buckling's `B = −K_g` is indefinite whenever the pre-stress mixes tension and compression, so
+>    this is the buckling shape, reachable through `BucklingOptions.sigma`.
+> 3. **The Lanczos rule is now:** `false` iff the Cholesky of `K − σB` succeeds AND the far side of
+>    zero is covered. It is covered when the returned min-|λ| mode is zero or lies on the far side of
+>    zero from σ (C2, nearest σ, then already returned everything nearer zero than it), or else when
+>    a Cholesky of `K − tB` succeeds at the reflected bound `t = −sign(σ)·min|λ|`. For a definite
+>    pencil, `K − σB` SPD and `K − tB` SPD ⇔ no eigenvalue lies between t and σ (Sylvester; no
+>    assumption that K is SPD), which with C2 establishes `false`. Cost: one further factorization,
+>    on the Cholesky-success arm at σ≠0 only. The LU arm still reports `true` (the permitted
+>    over-report, unchanged), and σ=0 is untouched. The dense path stays EXACT: it compares the whole
+>    spectrum against the selection's minimum |λ|.
+>
+>    **Precondition: C2 is complete for the returned set.** Unlike the old interval rule, which
+>    Cholesky at σ settled alone, this `false` leans on C2 for what no factorization brackets: the
+>    gap between σ and a same-side min-|λ| mode, and the whole far side when the shortcut applies.
+>    The dense path is exact, so C2 is complete there. A Lanczos result establishes it only when it
+>    reports `converged` (every requested mode returned, each passing the residual check). A
+>    non-converged σ≠0 Lanczos result therefore reports `true`, the permitted over-report, because a
+>    nearer-σ mode the solve missed could be the first mode.
+> 4. **One-signed pencils do not move.** For modal (`B = M` SPD) and for `B = cI` with K SPD, the old
+>    and new predicates coincide, except when an exact |λ| tie at the first mode is split by
+>    `n_modes`. There the new rule answers `false`, correctly, because `modes[0]` carries the first
+>    mode's value.
+> 5. **C5 follows `critical_load`'s order.** C5 keys on C3's |λ| order, which is the order
+>    `critical_load` reads today. If §11 Q3's follow-up changes `critical_load` to the smallest
+>    POSITIVE multiplier, C5 must follow it.
 
 ### Implementation status by path
 
@@ -343,12 +390,14 @@ Every implementation of the generalized eigensolve must satisfy all six clauses:
 | C2 | implemented | implemented (same helper), for every symmetric `B` — the operator is chosen per `B` |
 | C3 | implemented (shared helper) | implemented (same helper) |
 | C4 | n/a — no shift is ever applied to invert | implemented (`λ = σ + 1/μ`) |
-| C5 | implemented, EXACT | implemented, conservative BOOLEAN (Sylvester) |
+| C5 | implemented, EXACT | implemented, conservative BOOLEAN (Sylvester at σ and at the reflected bound) |
 | C6 | vacuous — no `K − σB` is ever formed | implemented, two-part (§5.3) |
 
 The two paths differ in exactly two places, both forced and both documented where they live: C5 is
-EXACT on dense and a conservative boolean on Lanczos (see `shift_provenance_from_factorization`), and
-C6 is vacuous on dense because no `K − σB` is formed there at all.
+EXACT on dense and a conservative boolean on Lanczos (see `shift_provenance_from_factorization`,
+which reads the Cholesky of `K − σB` together with `far_side_of_zero_is_covered`'s reflected-bound
+Cholesky — C5 amendment above), and C6 is vacuous on dense because no `K − σB` is formed there at
+all.
 
 ### Two-way boundary tests
 
@@ -366,6 +415,9 @@ face both ways:
 - **BT4 — provenance is honest, both directions.** σ below λ₁ ⟹ `skipped == false` and `modes[0]`
   equals the σ=0 first mode. σ above λ₁ ⟹ `skipped == true`. *The `modes[0]` equality did not hold
   on the Lanczos path for B ≠ cI until #7602 landed (amendment above); it holds again since.*
+  *(Amended 2026-12-21, #7508: "below λ₁" / "above λ₁" mean the first mode in C3's |λ| order. Add
+  the far-side direction: a σ whose window misses a smaller-|λ| eigenvalue on the far side of zero ⟹
+  `skipped == true`, on both paths — C5 amendment above.)*
 - **BT5 — singular shift.** σ placed on a known eigenvalue of a small analytic pencil produces the C6
   typed failure, not a panic and not a finite-looking wrong answer.
 - **BT6 — caller-facing.** Both trampolines convert their surface value into λ-space σ correctly, and

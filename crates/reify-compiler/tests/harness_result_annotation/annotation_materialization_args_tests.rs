@@ -13,7 +13,7 @@
 
 use reify_compiler::{MaterializationAnnotationArg, MaterializationArgType};
 use reify_ir::{Value, ValueMap};
-use reify_test_support::{errors_only, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, bootstrap_parse_and_compile_with_stdlib};
 
 const SMOKE_SOURCE: &str = include_str!("../fixtures/eval_annotation_smoke.ri");
 
@@ -26,7 +26,7 @@ const SMOKE_SOURCE: &str = include_str!("../fixtures/eval_annotation_smoke.ri");
 #[test]
 fn compile_materialization_args_smoke() {
     // Compile with stdlib (required for standard Real type resolution).
-    let module = parse_and_compile_with_stdlib(SMOKE_SOURCE);
+    let module = bootstrap_parse_and_compile_with_stdlib(SMOKE_SOURCE);
 
     // No Error-severity diagnostics on smoke source.
     assert!(

@@ -52,6 +52,12 @@
 //! With warm solves on, the group's solve and the instances' one start
 //! cold or from last time's solution as the warm-solve draws, a stream of
 //! their own, say (`warm_solve_draws`, leaf π).
+//!
+//! A group's problem at times tries a last candidate that leaves the int
+//! unknown absent or unassigned (contract 8), so its trial supposes absent
+//! or the failure `toy::unassigned()` there; whether it does, and which,
+//! is drawn from a stream of its own, so the group's other draws stay as
+//! they were.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -79,6 +85,11 @@ const INSTANCES_STREAM: u64 = 0x1257_A2CE_5EED_1257;
 /// What the seed of the stream of the group call's child reads and site
 /// edits is the case seed mixed with.
 const CALL_CHILD_STREAM: u64 = 0x9710_1DCE_4E7B_FB79;
+
+/// What the seed of the stream that draws whether a group's problem tries
+/// a candidate leaving the int unknown absent or unassigned is the case
+/// seed mixed with.
+const UNASSIGNED_STREAM: u64 = 0x5017_0A55_19ED_5017;
 
 /// The root the sibling instances are declared under, apart from the
 /// generator's roots.
@@ -137,6 +148,9 @@ pub struct SolveDraws {
     /// With nondeterministic shapes on, the stream that draws whether a
     /// group's constraints read a measure of a non-deterministic box.
     nondeterministic_trial: Option<XorShift64Star>,
+    /// Draws whether, and with which int part, a group's problem tries a
+    /// last candidate leaving the int unknown absent or unassigned.
+    unassigned: XorShift64Star,
     /// The path of the group's scope, once drawn.
     scope: Option<ModelPath>,
     instances: SiblingInstances,
@@ -168,6 +182,7 @@ impl SolveDraws {
             call_child: XorShift64Star::new(seed ^ CALL_CHILD_STREAM),
             nondeterministic_trial: nondeterministic_shapes
                 .then(|| XorShift64Star::new(seed ^ NONDETERMINISTIC_TRIAL_STREAM)),
+            unassigned: XorShift64Star::new(seed ^ UNASSIGNED_STREAM),
             scope: None,
             instances: SiblingInstances {
                 rng: XorShift64Star::new(seed ^ INSTANCES_STREAM),
@@ -478,6 +493,10 @@ impl SolveDraws {
             int += if falling { -step } else { step };
             flag = !flag;
         }
+        if self.unassigned.chance(1, 2) {
+            let left = *self.unassigned.choose(&[Part::Absent, Part::Unassigned]);
+            candidates.push(vec![left, Part::Flag(flag)]);
+        }
         problem(candidates, constraints)
     }
 
@@ -493,5 +512,64 @@ impl SolveDraws {
         needed.push((named(&name), value));
         self.inputs.insert(name.clone());
         name
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::case::Case;
+    use super::super::design::{Bind, Part, Problem, Val, named, step};
+    use super::super::generator::gate_cases;
+    use super::is_group_step;
+
+    /// The problem of the group's solve in each snapshot of `case` that
+    /// declares a group.
+    fn group_problems(case: &Case) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        for snapshot in case.snapshots() {
+            let group = snapshot.values().find_map(|value| match value {
+                Val::Members(members) => members
+                    .iter()
+                    .find(|(at, _)| is_group_step(at))
+                    .map(|(_, group)| group),
+                _ => None,
+            });
+            let Some(group) = group else {
+                continue;
+            };
+            let Some(Bind::Input(held)) = group.bindings.get("members") else {
+                panic!("a group is a scope over a members input")
+            };
+            let Some(Val::Members(held)) = snapshot.get(&named(held)) else {
+                panic!("the group's members are an input")
+            };
+            let Some(Bind::Input(problem)) = held[&step("solve")].bindings.get("problem") else {
+                panic!("the group's problem is an input")
+            };
+            let Some(Val::Problem(problem)) = snapshot.get(&named(problem)) else {
+                panic!("the group's problem input holds a problem")
+            };
+            problems.push(problem.clone());
+        }
+        problems
+    }
+
+    /// Some snapshot of a gate case tries a candidate whose int part is
+    /// left absent, and some one whose int part is left unassigned.
+    #[test]
+    fn some_gate_group_solve_tries_an_int_part_left_absent_and_one_left_unassigned() {
+        let ints: Vec<Part> = gate_cases()
+            .flat_map(|(_, case)| group_problems(&case))
+            .flat_map(|problem| problem.candidates)
+            .map(|candidate| candidate[0])
+            .collect();
+        assert!(
+            ints.contains(&Part::Absent),
+            "no group candidate leaves n absent"
+        );
+        assert!(
+            ints.contains(&Part::Unassigned),
+            "no group candidate leaves n unassigned"
+        );
     }
 }

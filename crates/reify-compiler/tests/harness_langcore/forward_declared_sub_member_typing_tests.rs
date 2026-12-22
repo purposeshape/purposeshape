@@ -15,29 +15,15 @@
 //! then asserts the forward order matches it.
 
 use reify_compiler::CompiledModule;
-use reify_core::{ContentHash, DimensionVector, Type};
+use reify_core::ContentHash;
 
 use crate::cell_type_lookup::member_cell_type;
 use crate::realization_lookup::assert_no_realization_named;
-
-/// The Length-dimensioned scalar type, spelled once.
-fn scalar_length() -> Type {
-    Type::Scalar {
-        dimension: DimensionVector::LENGTH,
-    }
-}
+use crate::sub_member_typing_support::{scalar_length, template};
 
 /// Compile `source` against the stdlib prelude (panics on parse errors only).
 fn compile(source: &str) -> CompiledModule {
-    reify_test_support::compile_source_with_stdlib(source)
-}
-
-/// Fetch the named template, panicking with every compiled template's name.
-fn template<'a>(compiled: &'a CompiledModule, name: &str) -> &'a reify_compiler::TopologyTemplate {
-    reify_compiler::find_template(&compiled.templates, name).unwrap_or_else(|| {
-        let names: Vec<&str> = compiled.templates.iter().map(|t| t.name.as_str()).collect();
-        panic!("template {name} absent from compiled module; have: {names:?}")
-    })
+    reify_test_support::bootstrap_compile_source_with_stdlib(source)
 }
 
 /// Assert `compiled` carries no Error-severity diagnostic.

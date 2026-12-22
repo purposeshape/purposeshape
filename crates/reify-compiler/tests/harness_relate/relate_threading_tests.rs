@@ -22,7 +22,7 @@
 
 use reify_compiler::{CompiledModule, SubComponentDecl, TopologyTemplate};
 use reify_ir::{CompiledExpr, CompiledExprKind};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 /// Read the committed §1 worked example so step-1 and the step-17/18 e2e build
 /// exercise the SAME source — no drift between the threading test and the example.
@@ -104,7 +104,7 @@ fn relation_name_arity(expr: &CompiledExpr) -> (String, usize) {
 /// template in source order, each retaining its name + two compiled operand exprs.
 #[test]
 fn bolt_plate_threads_member_relations_in_source_order() {
-    let module = compile_source_with_stdlib(&bolt_plate_source());
+    let module = bootstrap_compile_source_with_stdlib(&bolt_plate_source());
     let bp = template(&module, "BoltPlate");
 
     let rels: Vec<(String, usize)> = bp.relations.iter().map(relation_name_arity).collect();
@@ -121,7 +121,7 @@ fn bolt_plate_threads_member_relations_in_source_order() {
 /// grounded plate sub (no `at auto`) carries no auto-pose spec.
 #[test]
 fn bolt_plate_preserves_auto_pose_only_on_auto_sub() {
-    let module = compile_source_with_stdlib(&bolt_plate_source());
+    let module = bootstrap_compile_source_with_stdlib(&bolt_plate_source());
     let bp = template(&module, "BoltPlate");
 
     let bolt = sub(bp, "bolt");
@@ -149,7 +149,7 @@ fn bolt_plate_preserves_auto_pose_only_on_auto_sub() {
 /// block, textually later). Pins that the merge is true source order.
 #[test]
 fn inline_where_and_member_relate_merge_in_source_order() {
-    let module = compile_source_with_stdlib(INLINE_MERGE_SRC);
+    let module = bootstrap_compile_source_with_stdlib(INLINE_MERGE_SRC);
     let merge = template(&module, "InlineMerge");
 
     let rels: Vec<(String, usize)> = merge.relations.iter().map(relation_name_arity).collect();
@@ -182,7 +182,7 @@ structure Parent {
 /// is caught.
 #[test]
 fn collection_at_auto_is_rejected_and_discards_auto_pose() {
-    let module = compile_source_with_stdlib(COLLECTION_AUTO_SRC);
+    let module = bootstrap_compile_source_with_stdlib(COLLECTION_AUTO_SRC);
 
     assert!(
         module

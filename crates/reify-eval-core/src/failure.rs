@@ -69,9 +69,35 @@ pub enum Failure {
     /// child (O9): from then on it reads only through its views. It names
     /// no path.
     ReadOutsideView,
+    /// The kind's `function`, which it supplies beside its body (contract
+    /// 2.2), panicked with `message` on a result already stored, at the
+    /// path that needed what the function gives (contract 9; Leo's ruling
+    /// of 2026-12-20, esc-12076-3). It names no path. Like `TooDeep`, a
+    /// path is given it in the snapshot's index only, and nothing is filed
+    /// in the store for that path; a reader that answers it as its own, as
+    /// blocked by it, is filed like any other result.
+    FunctionPanicked {
+        function: BesideBody,
+        message: String,
+    },
 }
 
 impl Failure {
+    /// Whether this is a failure the core gives a path in a snapshot's
+    /// index only, never filing it in the store for that path: a fact about
+    /// the path in that snapshot, a cycle (7.7), a limit (7.6) or a panic
+    /// beside the body on a result already stored (contract 9). This is
+    /// the one home of that set.
+    pub(crate) fn is_given_in_index_only(&self) -> bool {
+        matches!(
+            self,
+            Failure::Cycle
+                | Failure::TooDeep { .. }
+                | Failure::TooManyChildren { .. }
+                | Failure::FunctionPanicked { .. }
+        )
+    }
+
     pub(crate) fn encode(&self, encoder: &mut Encoder) {
         match self {
             Failure::WrongType { expected, found } => {
@@ -115,6 +141,12 @@ impl Failure {
             Failure::ReadOutsideView => {
                 encoder.tag("failure.read_outside_view");
             }
+            Failure::FunctionPanicked { function, message } => {
+                encoder
+                    .tag("failure.function_panicked")
+                    .text(function.name())
+                    .text(message);
+            }
         }
     }
 }
@@ -130,6 +162,15 @@ pub enum OutsideFailure {
     /// A body was suspended waiting on something other than the core.
     WaitedOutsideCore,
     BodyPanicked {
+        message: String,
+    },
+    /// The kind's `function`, which it supplies beside its body (contract
+    /// 2.2), panicked with `message` on a value a run had just produced:
+    /// the run ends, nothing is filed for it, and each path that needed it
+    /// is pending with this (contract 9). On a result already stored the
+    /// panic is `Failure::FunctionPanicked` instead.
+    FunctionPanicked {
+        function: BesideBody,
         message: String,
     },
     /// A body asked for a section on a resource nobody added.
@@ -152,6 +193,54 @@ pub enum OutsideFailure {
     OutOfMemory {
         resource: &'static str,
     },
+}
+
+/// A function a kind supplies beside its body (contract 2.2), as a panic
+/// in it is reported (`OutsideFailure::FunctionPanicked`,
+/// `Failure::FunctionPanicked`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BesideBody {
+    Content,
+    Declares,
+    Steps,
+    Size,
+}
+
+impl BesideBody {
+    /// The function's name, as the kind's interface spells it.
+    pub fn name(self) -> &'static str {
+        match self {
+            BesideBody::Content => "content",
+            BesideBody::Declares => "declares",
+            BesideBody::Steps => "steps",
+            BesideBody::Size => "size",
+        }
+    }
+}
+
+/// A panic the core caught in a function a kind supplies beside its body:
+/// which function, and the panic's message. A site that caught it turns it
+/// into an `OutsideFailure` where the function ran on a value a run has
+/// just produced, and into a `Failure` where it ran on a result already
+/// stored (contract 9; Leo's ruling of 2026-12-20, esc-12076-3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Panicked {
+    pub function: BesideBody,
+    pub message: String,
+}
+
+impl From<Panicked> for OutsideFailure {
+    fn from(panicked: Panicked) -> Self {
+        let Panicked { function, message } = panicked;
+        OutsideFailure::FunctionPanicked { function, message }
+    }
+}
+
+impl From<Panicked> for Failure {
+    fn from(panicked: Panicked) -> Self {
+        let Panicked { function, message } = panicked;
+        Failure::FunctionPanicked { function, message }
+    }
 }
 
 /// What killed a resource: the work on its thread that panicked, with the

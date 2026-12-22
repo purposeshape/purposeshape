@@ -17,6 +17,7 @@ class Phase(enum.StrEnum):
     GUI_FEATURE_CHECK = "gui_feature_check"
     CARGO_CHECK = "cargo_check"
     RELEASE_PREBUILD = "release_prebuild"
+    MESH_WORKER_PREBUILD = "mesh_worker_prebuild"
     PSI_GATE = "psi_gate"
     COMPILE_GATE = "compile_gate"
     GUI_NODE_LAUNCH = "gui_node_launch"
@@ -44,5 +45,6 @@ CARGO_BEARING = NEXTEST | frozenset(
         Phase.GUI_FEATURE_CHECK,
         Phase.CARGO_CHECK,
         Phase.RELEASE_PREBUILD,
+        Phase.MESH_WORKER_PREBUILD,
     }
 )

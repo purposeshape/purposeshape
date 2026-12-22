@@ -8,13 +8,13 @@
 //! lists children, and it reads its own unknowns' cells through its trial,
 //! which is what the tests of the trial's content compare.
 //!
-//! Its decision nodes are its own ([`ProbeDecisionKind`]), not the test
-//! solver's, so the seam's tests outlive the test solver, which leaf ε₃
-//! (#11841) deletes.
+//! Its decision nodes are its own ([`ProbeDecisionKind`]), so the seam's
+//! tests need no solver's kinds; they outlived the test solver, which leaf
+//! ε₃ (#11841) deleted.
 //!
 //! The gap probe ([`GapProbeKind`], γ₂ #11837) reads only the same seam. It
-//! opens one trial per own unknown and candidate, its candidates its own
-//! and not the test solver's, and walks the part made of that unknown
+//! opens one trial per own unknown and candidate, its candidates its own,
+//! and walks the part made of that unknown
 //! ([`trial_walk::walk_part`]) to the end, but for an unknown named
 //! `stopped…`, whose walk it stops at the first verdict read.
 //!
@@ -22,6 +22,13 @@
 //! too, but for its instance's cell `total`, read through its trial. It
 //! opens two trials of all its own unknowns and walks the part made of
 //! them, asked for measures and terms ([`trial_walk::Asks`]).
+//!
+//! The deciding probe ([`DecidingProbeKind`]) reads what a body reads before
+//! its first trial and decides each own unknown by its name, walking
+//! nothing, so a test can read what a decided unknown's readers answer in
+//! an instance with subs. A sub's placement written `at auto` is one such
+//! reader: on the solve crate's kinds its unknown answers "not built yet"
+//! naming leaf φ (#11860), so no corpus runner scenario sees it decided.
 
 use reify_core::PathStep;
 use reify_eval_core::{
@@ -43,8 +50,8 @@ use crate::trial_walk::{
     self, Asks, InnerDecision, Measure, Reading, Seen, Trial, VerdictSeen, Walked,
 };
 
-/// A solve that is not built yet: it reads nothing and answers that
-/// failure.
+/// A solve whose kind of problem is not built yet: it reads nothing and
+/// answers that failure, for the real search's kind.
 pub(crate) struct NotBuiltSolveKind;
 
 impl Kind for NotBuiltSolveKind {
@@ -56,7 +63,7 @@ impl Kind for NotBuiltSolveKind {
         core_seam::solve_failed(
             Self::ID,
             &SolveFailure::NotBuiltYet {
-                kind: UnbuiltSolve::Solve,
+                kind: UnbuiltSolve::RealSearch,
             },
         )
     }
@@ -360,7 +367,8 @@ impl Kind for GapProbeKind {
 
     async fn run(cx: &Cx) -> Produced<GapProbeAnswer> {
         match gap_probed(cx).await {
-            Ok(answer) => core_seam::value(answer),
+            Ok(Ok(answer)) => core_seam::value(answer),
+            Ok(Err(own)) => core_seam::solve_failed(Self::ID, &own),
             Err(failed) => core_seam::blocked_by(failed.at().clone()),
         }
     }
@@ -383,8 +391,19 @@ impl Kind for GapProbeKind {
     }
 }
 
-async fn gap_probed(cx: &Cx) -> Result<GapProbeAnswer, ReadFailed> {
+/// The gap probe's answer; a solve's own failure, "not built yet", where
+/// its instance has an unknown named `fails…`, so a test can have an inner
+/// solve that fails as its own.
+async fn gap_probed(cx: &Cx) -> Result<Result<GapProbeAnswer, SolveFailure>, ReadFailed> {
     let problem = before_trial::problem(cx).await?;
+    if problem
+        .unknowns()
+        .any(|unknown| member_name(&unknown).starts_with("fails"))
+    {
+        return Ok(Err(SolveFailure::NotBuiltYet {
+            kind: UnbuiltSolve::DiscreteSearch,
+        }));
+    }
     before_trial::given(cx, &problem).await?;
     let mut own = Vec::new();
     for unknown in problem.unknowns() {
@@ -401,7 +420,7 @@ async fn gap_probed(cx: &Cx) -> Result<GapProbeAnswer, ReadFailed> {
             trials.push(gap_trial(cx, &problem, unknown, candidate).await);
         }
     }
-    Ok(GapProbeAnswer {
+    Ok(Ok(GapProbeAnswer {
         trials,
         decisions: ProbeDecisions(
             decided
@@ -409,7 +428,7 @@ async fn gap_probed(cx: &Cx) -> Result<GapProbeAnswer, ReadFailed> {
                 .map(|unknown| (unknown.step(), decision_for(&member_name(unknown))))
                 .collect(),
         ),
-    })
+    }))
 }
 
 /// The candidates the gap probe tries for an unknown named `name`: those
@@ -466,9 +485,10 @@ fn gap_verdict(walked: &Walked, verdict: &VerdictSeen) -> GapVerdict {
             .map(|place| (place.typed(), walked.part_can_affect(place)))
             .collect()
     };
-    let (first_hop, starts) = match &verdict.gap {
-        Some(gap) => (asked(gap.first_hop()), asked(gap.starts())),
-        None => (Vec::new(), Vec::new()),
+    let (first_hop, starts) = match (&verdict.gap, &verdict.seen) {
+        (Some(gap), _) => (asked(gap.first_hop()), asked(gap.starts())),
+        (None, Seen::Failed(failed)) => (Vec::new(), asked(failed.starts())),
+        (None, _) => (Vec::new(), Vec::new()),
     };
     GapVerdict {
         constraint: verdict.constraint.typed(),
@@ -591,14 +611,62 @@ async fn term_probed(cx: &Cx) -> Result<TermProbeAnswer, ReadFailed> {
     Ok(TermProbeAnswer { trials })
 }
 
+/// A solve that reads what a body reads before its first trial, then
+/// decides each of its own unknowns by its name ([`decision_for`]), whether
+/// or not its problem lists children, and walks nothing.
+pub(crate) struct DecidingProbeKind;
+
+impl Kind for DecidingProbeKind {
+    type Out = ProbeDecisions;
+    const ID: KindId = KindId("instances.test.deciding-probe");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<ProbeDecisions> {
+        match decided_by_name(cx).await {
+            Ok(decisions) => core_seam::value(decisions),
+            Err(failed) => core_seam::blocked_by(failed.at().clone()),
+        }
+    }
+
+    fn content(out: &ProbeDecisions) -> Option<Hash128> {
+        Some(content_of(&format!("{out:?}")))
+    }
+
+    fn declares(out: &ProbeDecisions, step: &Step) -> Option<Declaration> {
+        out.declares(step)
+    }
+
+    fn steps(out: &ProbeDecisions) -> impl Iterator<Item = Step> {
+        out.steps().collect::<Vec<_>>().into_iter()
+    }
+
+    fn size(out: &ProbeDecisions) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.0.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+}
+
+async fn decided_by_name(cx: &Cx) -> Result<ProbeDecisions, ReadFailed> {
+    let problem = before_trial::problem(cx).await?;
+    before_trial::given(cx, &problem).await?;
+    let mut decisions = Vec::new();
+    for unknown in problem.unknowns() {
+        if before_trial::presence(cx, unknown).await == Presence::Own {
+            decisions.push((unknown.step(), decision_for(&member_name(&unknown))));
+        }
+    }
+    Ok(ProbeDecisions(decisions))
+}
+
 #[cfg(test)]
 mod tests {
     use std::str::FromStr;
 
     use reify_core::InstancePath;
     use reify_eval_core::Kind;
+    use reify_ir::Value;
 
-    use super::NotBuiltSolveKind;
+    use super::{DECIDED, DecidingProbeKind, NotBuiltSolveKind, ProbeDecisionKind};
     use crate::host::{AnswerFailure, Host, HostAnswer, Loaded, Registration, Settings, Totals};
     use crate::member_kinds::MemberKinds;
     use crate::solve_failure::{SolveFailure, UnbuiltSolve};
@@ -627,12 +695,12 @@ mod tests {
 
     fn not_built_yet() -> HostAnswer {
         HostAnswer::Failed(AnswerFailure::Solve(SolveFailure::NotBuiltYet {
-            kind: UnbuiltSolve::Solve,
+            kind: UnbuiltSolve::RealSearch,
         }))
     }
 
     /// The solve's own failure is its unknown's, whichever is asked first,
-    /// and names the task that builds the solve.
+    /// and names the task that builds its kind.
     #[test]
     fn an_unknown_answers_its_solve_s_own_failure() {
         let kinds = MemberKinds::built().with_solves(NotBuiltSolveKind::ID);
@@ -650,7 +718,7 @@ mod tests {
         let HostAnswer::Failed(AnswerFailure::Solve(failure)) = not_built_yet() else {
             unreachable!("a solve's failure")
         };
-        assert_eq!(failure.task(), Some(11840), "leaf ε₂ builds the solve");
+        assert_eq!(failure.task(), Some(11848), "leaf λ builds its kind");
     }
 
     /// Only the unknown is the solve's: what reads it is blocked by it, and
@@ -698,5 +766,45 @@ mod tests {
             answer(&mut host, &loaded, "Asm.x"),
             HostAnswer::Failed(AnswerFailure::Blocked)
         );
+    }
+
+    /// A sub placed `at auto` under a guard that holds.
+    const PLACED_AT_AUTO: &str = "structure def Beam { param len : Length = 1mm }\nstructure def \
+                                  Asm { param on : Bool = true   sub b : Beam where on at auto }\n";
+
+    /// A sub's placement written `at auto` reads the instance's own unknown
+    /// at `/auto[name/at]`, so once a solve decides that unknown the
+    /// placement answers the decided value, whichever is asked first. The
+    /// corpus runner's `at auto` scenario asserted this on the test solver;
+    /// on the solve crate's kinds the unknown answers "not built yet" naming
+    /// leaf φ (#11860), so this probe decides it in its place.
+    #[test]
+    fn a_placement_written_at_auto_answers_its_unknown_s_decision() {
+        let kinds = MemberKinds::built().with_solves(DecidingProbeKind::ID);
+        let decided = HostAnswer::Value(Value::Int(DECIDED));
+        for order in [
+            ["Asm/auto[b/at]", "Asm/at[b]"],
+            ["Asm/at[b]", "Asm/auto[b/at]"],
+        ] {
+            let mut host = Host::debugging_with(
+                Registration::new()
+                    .kind::<DecidingProbeKind>()
+                    .kind::<ProbeDecisionKind>(),
+            );
+            let loaded = host.load(
+                &compiled(PLACED_AT_AUTO),
+                &kinds,
+                &[in_entry("Asm")],
+                &Settings::default(),
+            );
+            for at in order {
+                assert_eq!(
+                    answer(&mut host, &loaded, at),
+                    decided,
+                    "{at}, asked in the order {order:?}"
+                );
+            }
+            assert!(host.take_reports().is_empty());
+        }
     }
 }

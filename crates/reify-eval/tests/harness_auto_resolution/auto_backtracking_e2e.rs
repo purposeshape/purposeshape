@@ -20,7 +20,7 @@
 //! is never written by any non-test caller and engine-driven evaluation has
 //! nothing to consume.  Tests therefore invoke
 //! `resolve_auto_type_params_with_backtracking` directly on registries built
-//! by `parse_and_compile`, following the same convention as sibling files
+//! by `bootstrap_parse_and_compile`, following the same convention as sibling files
 //! `auto_type_param_topology_trigger_tests.rs` and
 //! `auto_type_param_determinism_tests.rs`.  The "e2e" suffix is approximate:
 //! tests stop short of `Engine::eval` and are at the same orchestrator-level
@@ -47,7 +47,7 @@ use reify_compiler::auto_type_param::{
 use reify_compiler::{CompiledModule, CompiledTrait, TopologyTemplate};
 use reify_core::{DiagnosticCode, SourceSpan, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledFunction, Satisfaction, Value};
-use reify_test_support::{MockConstraintChecker, TopologyTemplateBuilder, parse_and_compile};
+use reify_test_support::{MockConstraintChecker, TopologyTemplateBuilder, bootstrap_parse_and_compile};
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -119,7 +119,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     // Template carries one literal constraint so the mock's per-call queue
@@ -240,7 +240,7 @@ structure def WaterCooled : Cooled {
     param flow_rate : Real = 12.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     let expr = CompiledExpr::literal(Value::Bool(true), Type::Bool);
@@ -376,7 +376,7 @@ structure def WeldedMount : Mounted {
     param thickness : Real = 3.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     // Template: one cell typed TypeParam("T") + one constraint that ValueRefs
@@ -532,7 +532,7 @@ structure def WeldedMount : Mounted {
     param thickness : Real = 3.0
 }
 "#;
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     let (template_registry, trait_registry) = build_registries(&module);
 
     // Template: one cell typed TypeParam("U") + one constraint that ValueRefs

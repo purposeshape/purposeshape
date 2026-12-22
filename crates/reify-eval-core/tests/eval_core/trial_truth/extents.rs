@@ -1,12 +1,14 @@
-//! The extents of the walks: which combinations of openers, fillings, sets
-//! of slots on trial, problems, readings, views and routes each walk plays,
-//! as data, for the gate's walks and for the wider walks.
+//! The extents of the walks: which combinations of openers, fillings,
+//! outcomes, sets of slots on trial, problems, readings, views and routes
+//! each walk plays, as data, for the gate's walks and for the wider walks.
+//! The gate's walks play the gate's outcomes (`Outcomes::TheGates`); the
+//! wider walks and a wrong kind's one filling play every outcome.
 
 use super::openers::Opener;
 use super::problem::{Problems, SetsOnTrial};
 use super::reading::{Reading, Views};
 use super::route::{Requests, Route};
-use super::template::{Family, Fillings, IntInput, KindOfFamily};
+use super::template::{Family, Fillings, IntInput, KindOfFamily, Outcomes};
 use super::walk::{Deciding, Extent, Line, OfTheFillings, Play, cases};
 
 /// The most cases a wider walk plays: .claude/skills/eval-core-trial-truth/SKILL.md, "Run it".
@@ -91,13 +93,15 @@ fn views_held_together(opener: Opener, deciding: Deciding) -> Line {
     }
 }
 
-/// The gate's extent for a probe family: the gate's fillings; each single
+/// The gate's extent for a probe family: the gate's fillings and outcomes;
+/// each single
 /// slot on trial, each candidate alone, read in order; `the_whole_domain`;
 /// and over the smallest fillings, the problem in order on every route
 /// but cold, and with views held together.
 pub fn probe_gate() -> Extent {
     Extent {
         fillings: Fillings::TheGates,
+        outcomes: Outcomes::TheGates,
         lines: vec![
             each_candidate_alone(Opener::Probe, Deciding::Nothing),
             the_whole_domain(Opener::Probe, Deciding::Nothing),
@@ -147,6 +151,7 @@ fn wider_lines(family: &Family, opener: Opener, deciding: Deciding) -> Vec<Line>
 fn probe_whole(family: &Family) -> Extent {
     Extent {
         fillings: Fillings::Every,
+        outcomes: Outcomes::Every,
         lines: wider_lines(family, Opener::Probe, Deciding::Nothing),
     }
 }
@@ -189,6 +194,7 @@ fn narrowed_lines(family: &Family, opener: Opener, deciding: Deciding) -> Vec<Li
 fn narrowed_probe(family: &Family) -> Extent {
     Extent {
         fillings: Fillings::Every,
+        outcomes: Outcomes::Every,
         lines: narrowed_lines(family, Opener::Probe, Deciding::Nothing),
     }
 }
@@ -202,6 +208,7 @@ fn narrowed_probe(family: &Family) -> Extent {
 pub fn solve_gate() -> Extent {
     Extent {
         fillings: Fillings::TheGates,
+        outcomes: Outcomes::TheGates,
         lines: vec![
             each_candidate_alone(Opener::ReadingSolve, Deciding::TheFirst),
             the_whole_domain(Opener::ReadingSolve, Deciding::TheFirst),
@@ -224,6 +231,7 @@ fn solve_whole(family: &Family) -> Extent {
     let lines = openers.map(|opener| wider_lines(family, opener, Deciding::Every));
     Extent {
         fillings: Fillings::Every,
+        outcomes: Outcomes::Every,
         lines: lines.into_iter().flatten().collect(),
     }
 }
@@ -240,6 +248,7 @@ fn narrowed_solve(family: &Family) -> Extent {
     ];
     Extent {
         fillings: Fillings::Every,
+        outcomes: Outcomes::Every,
         lines: first.into_iter().chain(others).collect(),
     }
 }
@@ -280,12 +289,14 @@ pub fn solve_wider(family: &Family) -> Extent {
 }
 
 /// The gate's extent for a probe family whose row needs no route but
-/// `routes` beside cold: the gate's fillings; each single slot on trial,
+/// `routes` beside cold: the gate's fillings and outcomes; each single slot
+/// on trial,
 /// each candidate alone, read in order; `the_whole_domain`; and over the
 /// smallest fillings, the problem in order on each of `routes`.
 pub fn probe_gate_cold_and(routes: &[Route]) -> Extent {
     Extent {
         fillings: Fillings::TheGates,
+        outcomes: Outcomes::TheGates,
         lines: vec![
             each_candidate_alone(Opener::Probe, Deciding::Nothing),
             the_whole_domain(Opener::Probe, Deciding::Nothing),
@@ -302,6 +313,7 @@ pub fn probe_gate_cold_and(routes: &[Route]) -> Extent {
 pub fn solve_gate_cold_and(routes: &[Route]) -> Extent {
     Extent {
         fillings: Fillings::TheGates,
+        outcomes: Outcomes::TheGates,
         lines: vec![
             each_candidate_alone(Opener::ReadingSolve, Deciding::TheFirst),
             the_whole_domain(Opener::ReadingSolve, Deciding::TheFirst),
@@ -318,6 +330,7 @@ pub fn solve_gate_cold_and(routes: &[Route]) -> Extent {
 pub(super) fn one_filling(opener: Opener, deciding: Deciding) -> Extent {
     Extent {
         fillings: Fillings::TheFirst(1),
+        outcomes: Outcomes::Every,
         lines: vec![each_candidate_alone(opener, deciding)],
     }
 }

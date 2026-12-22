@@ -23,8 +23,8 @@
 use reify_core::PathStep;
 use reify_eval_core::KindId;
 use reify_eval_instances::{
-    AnswerFailure, GroupAnswer, Host, HostAnswer, InstanceFailure, MemberKinds, PlanningAnswer,
-    Registration, Settings, SolveFailure, SummaryAnswer, Totals, Unbuilt, UnbuiltSolve,
+    AnswerFailure, GroupAnswer, HostAnswer, InstanceFailure, MemberKinds, PlanningAnswer, Settings,
+    SolveFailure, SummaryAnswer, Totals, Unbuilt, UnbuiltSolve,
 };
 use reify_eval_solve::kind_ids;
 
@@ -33,17 +33,7 @@ use crate::ordered_answers::{
     answers, answers_on, assert_in_both_orders_on, satisfied, summary_totals,
 };
 use crate::scenario_builders::{compiled, failed, in_entry, path};
-use crate::solving::load;
-
-/// A host built with the solve crate's kinds.
-pub fn solve_crate_host() -> Host {
-    Host::debugging_with(reify_eval_solve::kinds(Registration::new()))
-}
-
-/// The table of member kinds with the solve crate's kind at `solves`.
-pub fn solve_crate_kinds() -> MemberKinds {
-    reify_eval_solve::with_solves(MemberKinds::built())
-}
+use crate::solving::{load, solve_host, solve_kinds};
 
 /// The failure "not built yet" for `kind`, as the host answers it.
 pub fn not_built_yet(kind: UnbuiltSolve) -> HostAnswer {
@@ -81,10 +71,10 @@ const POSE_ONLY: &str = "structure def Beam { param len : Length = 1mm }\nstruct
 
 #[test]
 fn scenario_h2_solve() {
-    let kinds = solve_crate_kinds();
+    let kinds = solve_kinds();
     let structure = UnbuiltSolve::StructureControlledBySameSolve;
     assert_in_both_orders_on(
-        solve_crate_host,
+        solve_host,
         STRUCTURE,
         "Asm",
         &kinds,
@@ -95,18 +85,18 @@ fn scenario_h2_solve() {
                 planning(&[&["Asm.x", "Asm/auto[b.len]"], &["Asm.y"]]),
             ),
             ("Asm.x", not_built_yet(structure)),
-            ("Asm.y", not_built_yet(UnbuiltSolve::Solve)),
+            ("Asm.y", not_built_yet(UnbuiltSolve::RealSearch)),
             ("Asm/constraint[2]", satisfied()),
         ],
     );
     assert_eq!(structure.task(), 11864, "the decision task builds it");
     assert_eq!(
-        UnbuiltSolve::Solve.task(),
-        11840,
-        "leaf ε₂ builds the solve"
+        UnbuiltSolve::RealSearch.task(),
+        11848,
+        "`y` is listed no candidates: leaf λ builds the real search that would derive them"
     );
     for asked in [&["Asm/summary"][..], &["Asm.x", "Asm/summary"][..]] {
-        let answered = answers_on(solve_crate_host(), STRUCTURE, "Asm", &kinds, None, asked);
+        let answered = answers_on(solve_host(), STRUCTURE, "Asm", &kinds, None, asked);
         // Failed, 7: the members `x`, `y` and `b`, and two cells that are
         // no member, `b`'s guard and `auto[b.len]`, each blocked by `x`;
         // the constraints on `x` and `y`, blocked. `w`'s holds.
@@ -123,7 +113,7 @@ fn scenario_h2_solve() {
 
     let pose = UnbuiltSolve::PoseUnknowns;
     assert_in_both_orders_on(
-        solve_crate_host,
+        solve_host,
         POSE_ONLY,
         "X",
         &kinds,
@@ -134,14 +124,7 @@ fn scenario_h2_solve() {
         ],
     );
     assert_eq!(pose.task(), 11860, "leaf φ builds it");
-    let answered = answers_on(
-        solve_crate_host(),
-        POSE_ONLY,
-        "X",
-        &kinds,
-        None,
-        &["X/summary"],
-    );
+    let answered = answers_on(solve_host(), POSE_ONLY, "X", &kinds, None, &["X/summary"]);
     // Failed: the placement's unknown, and the placement cell reading it.
     assert_eq!(
         summary_totals(&answered[0]),
@@ -194,10 +177,10 @@ fn the_summary_counts_the_planning_node_of_an_instance_writing_an_objective() {
     );
 
     let solved = answers_on(
-        solve_crate_host(),
+        solve_host(),
         OBJECTIVE_ONLY,
         "X",
-        &solve_crate_kinds(),
+        &solve_kinds(),
         None,
         &["X/solves", "X/summary"],
     );
@@ -290,12 +273,12 @@ fn hundred_subs(subs: usize, tuned: bool) -> String {
 /// The body runs of each of the solve crate's kinds, after asking the
 /// root's summary and each sub's on a fresh solve-crate host.
 fn solve_runs(source: &str, subs: usize, tuned: bool) -> [u64; 4] {
-    let mut host = solve_crate_host();
+    let mut host = solve_host();
     let definitions = compiled(source);
     let loaded = load(
         &mut host,
         &definitions,
-        &solve_crate_kinds(),
+        &solve_kinds(),
         &[in_entry("Root")],
         &Settings::default(),
         None,

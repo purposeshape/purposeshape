@@ -927,6 +927,15 @@ entries:
     manifested_phase: implement
     note: The agent waited in the foreground with an until/pgrep/sleep loop for a background cargo test to finish. The command was killed (exit 137) before it completed, so the wait was lost and the harness says it will not be rerun.
     evidence_quote: until ! pgrep -f "cargo test -p reify-compiler --test harness_diagnostics_robustness" >/dev/null; do sleep 5; done; cat /tmp/claude-1000/-home-leo-src-warm-lanes-worktrees--lane-56/df1e... -> [exit 137] Exit code 137
+  - date: '2026-12-20'
+    project: reify
+    session: 52d4a30b-5532-4a18-8daa-51e69e25f537
+    origin_phase: unknown
+    manifested_phase: verify
+    note: A bounded foreground poll loop waited on a completion marker (S6C rc=) under a hard 1500s timeout. It exited with rc=124 before the marker appeared, and the wait result was not carried forward. The digest does not state whether the call was foreground, so the match is partial.
+    evidence_quote: 'timeout 1500 bash -c ''until grep -qE "S6C rc=" /tmp/claude-1000/-home-leo-src-warm-lanes-worktrees--lane-3/52d4a30b-5532-4a18-8daa-51e69e25f537/tasks/bdtbmz0jr.output; do sleep 20; done... -> [exit 2] Exit code 2
+
+      wait rc=124'
   last_seen_runs:
   - census-reify-20261106
   - census-reify-20261112
@@ -11553,6 +11562,13 @@ entries:
     manifested_phase: unknown
     note: 'The agent called a Grep tool that is not in this session''s toolset, and the harness rejected it as ''No such tool available''. This is the same mechanism as the entry''s title: invoking a tool name the harness does not provide instead of its actual search tool.'
     evidence_quote: '<tool_use_error>Error: No such tool available: Grep. Grep is not available in this session — search file contents with `grep` via the Bash tool instead.</tool_use_error>'
+  - date: '2026-12-20'
+    project: reify
+    session: 0f94520b-2cef-49f5-85f8-a6907fe7f5fb
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The agent called a tool name ('Python') that is not in its toolset, the same hallucinated-tool-name mechanism this entry names. The digest does not show the phase.
+    evidence_quote: 'Python({"command": "placeholder"}) -> <tool_use_error>Error: No such tool available: Python</tool_use_error>'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261030
@@ -15737,6 +15753,13 @@ entries:
     manifested_phase: unknown
     note: A task premise named a field as existing substrate, but it does not exist in the code.
     evidence_quote: false dependency_capability premise. `engine.cache_stats().realization_entries` does NOT exist (CacheStats at reify-eval/src/lib.rs:786 has only cache_hits/cache_misses/early_cutoffs)
+  - date: '2026-12-20'
+    project: reify
+    session: a814c156-a63b-48b4-b85c-015104be1632
+    origin_phase: unknown
+    manifested_phase: verify
+    note: The digest shows the task spec's suggested substrate (a TKernel Standard_Version query) does not exist for the copy reify links, which matches the title's mechanism of spec prose naming a nonexistent item as existing substrate. Origin and manifested phases are not directly supported by the digest, so they are left as unknown or inferred only from the test-failure context.
+    evidence_quote: So the task\'s suggested "loaded TKernel\'s Standard_Version query" does not exist for the copy reify links.
   filed_tickets:
   - ticket: tkt_0RXT5X8MT788MF1QJW1JTBWRNG
     project_root: /home/leo/src/reify

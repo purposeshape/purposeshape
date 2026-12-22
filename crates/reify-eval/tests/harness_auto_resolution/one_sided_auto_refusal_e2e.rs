@@ -11,7 +11,7 @@ use reify_constraints::SolverRegistry;
 use reify_core::{Diagnostic, DiagnosticCode, ValueCellId};
 use reify_eval::{Engine, EvalResult};
 use reify_ir::Value;
-use reify_test_support::{MockConstraintChecker, compile_source_with_stdlib};
+use reify_test_support::{MockConstraintChecker, bootstrap_compile_source_with_stdlib};
 
 const ONE_SIDED: &str =
     include_str!("../../../../tests/prd-gate/fixtures/driver_parity_one_sided_auto.ri");
@@ -48,7 +48,7 @@ fn cell(result: &EvalResult, entity: &str, name: &str) -> Option<Value> {
 #[test]
 fn b4_one_sided_strict_auto_never_resolves_to_the_default_edge() {
     const CLAUSE: &str = "no constraint bounds `OneSided.rod.length` above";
-    let compiled = compile_source_with_stdlib(ONE_SIDED);
+    let compiled = bootstrap_compile_source_with_stdlib(ONE_SIDED);
 
     let compile_refusals = non_unique(&compiled.diagnostics);
     assert!(
@@ -77,7 +77,7 @@ fn b4_one_sided_strict_auto_never_resolves_to_the_default_edge() {
 /// either layer.
 #[test]
 fn b5_two_sided_strict_auto_resolves_to_the_centre() {
-    let compiled = compile_source_with_stdlib(TWO_SIDED);
+    let compiled = bootstrap_compile_source_with_stdlib(TWO_SIDED);
     let result = eval_with_production_registry(&compiled);
     assert!(
         non_unique(&compiled.diagnostics).is_empty() && non_unique(&result.diagnostics).is_empty(),
@@ -96,7 +96,7 @@ fn b5_two_sided_strict_auto_resolves_to_the_centre() {
 /// #6709, so only finiteness is pinned here, plus the existing free warning.
 #[test]
 fn f2_one_sided_auto_free_is_not_refused() {
-    let compiled = compile_source_with_stdlib(ONE_SIDED_FREE);
+    let compiled = bootstrap_compile_source_with_stdlib(ONE_SIDED_FREE);
     let result = eval_with_production_registry(&compiled);
     assert!(
         non_unique(&compiled.diagnostics).is_empty() && non_unique(&result.diagnostics).is_empty(),
@@ -137,7 +137,7 @@ const OPAQUE_TWO_SIDED: &str = "pub structure OpaqueTwo {
 #[test]
 fn runtime_arm_refuses_a_one_sided_auto_the_static_arm_abstains_on() {
     const CLAUSE: &str = "no constraint bounds `OpaqueOne.x` above";
-    let compiled = compile_source_with_stdlib(OPAQUE_ONE_SIDED);
+    let compiled = bootstrap_compile_source_with_stdlib(OPAQUE_ONE_SIDED);
     assert!(
         non_unique(&compiled.diagnostics).is_empty(),
         "the static arm must abstain on the opaque conjunct; got {:#?}",
@@ -163,7 +163,7 @@ fn runtime_arm_refuses_a_one_sided_auto_the_static_arm_abstains_on() {
 /// both sides resolves to the centre with no refusal at either layer.
 #[test]
 fn runtime_arm_resolves_the_two_sided_twin_to_the_centre() {
-    let compiled = compile_source_with_stdlib(OPAQUE_TWO_SIDED);
+    let compiled = bootstrap_compile_source_with_stdlib(OPAQUE_TWO_SIDED);
     let result = eval_with_production_registry(&compiled);
     assert!(
         non_unique(&compiled.diagnostics).is_empty() && non_unique(&result.diagnostics).is_empty(),

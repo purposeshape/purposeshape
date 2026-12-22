@@ -2,7 +2,7 @@
 
 use reify_compiler::CompiledModule;
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 fn with_code(module: &CompiledModule, code: DiagnosticCode) -> Vec<&Diagnostic> {
     module
@@ -53,7 +53,7 @@ structure Plate {
     constraint a > 5.0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let unannotated = with_code(&module, DiagnosticCode::FnReturnTypeUnannotated);
     assert_eq!(
@@ -73,7 +73,7 @@ structure Plate {
 
 #[test]
 fn unannotated_fn_with_bool_body_warns() {
-    let module = compile_source("fn is_long(x: Length) { x > 5mm }\n");
+    let module = bootstrap_compile_source("fn is_long(x: Length) { x > 5mm }\n");
 
     let unannotated = with_code(&module, DiagnosticCode::FnReturnTypeUnannotated);
     assert_eq!(
@@ -88,7 +88,7 @@ fn unannotated_fn_with_bool_body_warns() {
 /// namespaced name `Defaults::default_len`.
 #[test]
 fn unannotated_trait_static_fn_with_dimensioned_body_warns() {
-    let module = compile_source("trait Defaults { fn default_len() { 10mm } }\n");
+    let module = bootstrap_compile_source("trait Defaults { fn default_len() { 10mm } }\n");
 
     let unannotated = with_code(&module, DiagnosticCode::FnReturnTypeUnannotated);
     assert_eq!(
@@ -106,7 +106,7 @@ fn unannotated_trait_static_fn_with_dimensioned_body_warns() {
 /// asserted; assert a clean compile once it does.
 #[test]
 fn unannotated_generic_trait_static_fn_whose_body_passes_its_type_param_through_warns() {
-    let module = compile_source("trait Passes { fn id<T>(x: T) { x } }\n");
+    let module = bootstrap_compile_source("trait Passes { fn id<T>(x: T) { x } }\n");
 
     let unannotated = with_code(&module, DiagnosticCode::FnReturnTypeUnannotated);
     assert_eq!(
@@ -128,7 +128,7 @@ fn unannotated_generic_trait_static_fn_whose_body_passes_its_type_param_through_
 #[test]
 fn unannotated_fn_whose_body_agrees_with_real_is_silent() {
     for source in ["fn half(x: Real) { x / 2.0 }\n", "fn three() { 3 }\n"] {
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
         assert!(
             with_code(&module, DiagnosticCode::FnReturnTypeUnannotated).is_empty(),
             "expected no FnReturnTypeUnannotated for {source:?}, got: {:?}",
@@ -155,7 +155,7 @@ fn unannotated_generic_fn_whose_body_passes_its_type_param_through_warns() {
         "fn pick<T>(c: Bool, a: T, b: T) { if c then a else b }\n",
         "enum Side { L, R }\nfn choose<T>(s: Side, a: T, b: T) { match s { L => a, R => b } }\n",
     ] {
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
 
         let unannotated = with_code(&module, DiagnosticCode::FnReturnTypeUnannotated);
         assert_eq!(
@@ -179,7 +179,7 @@ fn unannotated_generic_fn_whose_body_passes_its_type_param_through_warns() {
 #[test]
 fn unannotated_generic_fn_report_names_the_type_param_and_anchors_on_the_body() {
     let source = "fn id<T>(x: T) { x }\n";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let unannotated = with_code(&module, DiagnosticCode::FnReturnTypeUnannotated);
     assert_eq!(
@@ -200,7 +200,7 @@ fn unannotated_generic_fn_report_names_the_type_param_and_anchors_on_the_body() 
         unannotated[0].message
     );
 
-    let module = compile_source("fn id_q<Q: Dimension>(x: Scalar<Q>) { x }\n");
+    let module = bootstrap_compile_source("fn id_q<Q: Dimension>(x: Scalar<Q>) { x }\n");
 
     let unannotated = with_code(&module, DiagnosticCode::FnReturnTypeUnannotated);
     assert_eq!(
@@ -228,7 +228,7 @@ fn unannotated_generic_fn_whose_body_type_is_an_arithmetic_placeholder_is_silent
         "fn either<T>(c: Bool, a: T) { if c then a else a * 2 }\n",
         "fn shadow<T>(x: T) { let x = x * x; x }\n",
     ] {
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
         assert!(
             with_code(&module, DiagnosticCode::FnReturnTypeUnannotated).is_empty(),
             "expected no FnReturnTypeUnannotated for {source:?}, got: {:?}",
@@ -253,7 +253,7 @@ fn unannotated_generic_fn_whose_body_only_sometimes_hands_back_an_input_is_silen
         "fn differ<T>(c: Bool, a: T, n: Int) { if c then a else n }\n",
         "enum Slot<A> { Full { a: A }, Vacant }\nfn payload_or<T, U>(v: T, s: Slot<U>) { match s { Full { a: v } => v, Vacant => v } }\n",
     ] {
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
         assert!(
             with_code(&module, DiagnosticCode::FnReturnTypeUnannotated).is_empty(),
             "expected no FnReturnTypeUnannotated for {source:?}, got: {:?}",
@@ -269,7 +269,7 @@ fn unannotated_generic_fn_whose_body_only_sometimes_hands_back_an_input_is_silen
 
 #[test]
 fn unannotated_fn_with_erroring_body_reports_only_the_root_cause() {
-    let module = compile_source("fn broken() { no_such_name }\n");
+    let module = bootstrap_compile_source("fn broken() { no_such_name }\n");
 
     assert!(
         module
@@ -293,7 +293,7 @@ fn unannotated_fn_with_erroring_body_reports_only_the_root_cause() {
 #[test]
 fn annotated_scalar_return_contradicted_by_body_warns() {
     let source = "fn sq(x: Length) -> Length { x * x }\n";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let mismatches = with_code(&module, DiagnosticCode::FnReturnTypeMismatch);
     assert_eq!(
@@ -327,7 +327,7 @@ fn annotated_scalar_return_contradicted_by_body_warns() {
 /// a `Real` to a `Length`-typed call site: no numeric-literal exemption.
 #[test]
 fn annotated_dimensioned_return_with_bare_literal_body_warns() {
-    let module = compile_source("fn unit_len() -> Length { 1.0 }\n");
+    let module = bootstrap_compile_source("fn unit_len() -> Length { 1.0 }\n");
 
     assert_eq!(
         with_code(&module, DiagnosticCode::FnReturnTypeMismatch).len(),
@@ -339,7 +339,7 @@ fn annotated_dimensioned_return_with_bare_literal_body_warns() {
 
 #[test]
 fn annotated_int_return_with_real_body_warns() {
-    let module = compile_source("fn trunc(x: Real) -> Int { x }\n");
+    let module = bootstrap_compile_source("fn trunc(x: Real) -> Int { x }\n");
 
     assert_eq!(
         with_code(&module, DiagnosticCode::FnReturnTypeMismatch).len(),
@@ -363,7 +363,7 @@ fn annotated_return_contradicted_by_generic_passthrough_body_warns() {
         "fn f<T>(c: Bool, a: T, b: T) -> Real { if c then a else b }\n",
         "enum Side { L, R }\nfn f<T>(s: Side, a: T, b: T) -> Real { match s { L => a, R => b } }\n",
     ] {
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
 
         let mismatches = with_code(&module, DiagnosticCode::FnReturnTypeMismatch);
         assert_eq!(
@@ -393,7 +393,7 @@ fn annotated_return_with_generic_arithmetic_placeholder_body_is_silent() {
         "fn ratio<T>(a: T, b: T) -> Real { a / b }\n",
         "fn ratio_q<Q: Dimension>(a: Scalar<Q>, b: Scalar<Q>) -> Real { a / b }\n",
     ] {
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
 
         assert_no_errors(&module);
         assert!(
@@ -415,7 +415,7 @@ fn annotated_return_agreeing_with_body_is_silent() {
         "fn id<T>(x: T) -> T { x }\n",
         "fn scale_q<Q: Dimension>(x: Scalar<Q>, k: Real) -> Scalar<Q> { x * k }\n",
     ] {
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
         assert!(
             with_code(&module, DiagnosticCode::FnReturnTypeMismatch).is_empty(),
             "expected no FnReturnTypeMismatch for {source:?}, got: {:?}",
@@ -426,7 +426,7 @@ fn annotated_return_agreeing_with_body_is_silent() {
 
 #[test]
 fn annotated_fn_with_erroring_body_reports_only_the_root_cause() {
-    let module = compile_source("fn broken() -> Length { no_such_name }\n");
+    let module = bootstrap_compile_source("fn broken() -> Length { no_such_name }\n");
 
     assert!(
         module
@@ -445,7 +445,7 @@ fn annotated_fn_with_erroring_body_reports_only_the_root_cause() {
 
 #[test]
 fn unresolved_return_annotation_reports_only_the_root_cause() {
-    let module = compile_source("fn f(x: Length) -> Bogus { x }\n");
+    let module = bootstrap_compile_source("fn f(x: Length) -> Bogus { x }\n");
 
     assert!(
         !with_code(&module, DiagnosticCode::UnresolvedType).is_empty(),
@@ -465,7 +465,7 @@ fn unresolved_return_annotation_reports_only_the_root_cause() {
 /// reads the receiver is reconciled like a free fn.
 #[test]
 fn conformer_default_fn_with_unannotated_receiver_free_body_warns() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 trait Tagged {
     param d : Length
@@ -491,7 +491,7 @@ structure def Rod : Tagged { param d : Length = 5mm }
 /// the reconciliation report is asserted; assert a clean compile once it does.
 #[test]
 fn conformer_default_generic_fn_whose_body_passes_its_type_param_through_warns() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 trait Passes {
     param d : Length
@@ -522,7 +522,7 @@ structure def Rod : Passes { param d : Length = 5mm }
 /// reported once.
 #[test]
 fn conformer_default_body_is_reported_once_per_body() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 trait Tagged {
     param d : Length
@@ -553,7 +553,7 @@ structure def Pin : Tagged {
 /// is deliberately not reconciled.
 #[test]
 fn conformer_default_without_conformers_is_not_reconciled() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 trait Tagged {
     param d : Length
@@ -571,7 +571,7 @@ trait Tagged {
 
 #[test]
 fn conformer_override_contradicting_its_annotation_warns() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 trait Sized {
     param d : Length
@@ -603,7 +603,7 @@ structure def Rod : Sized {
 /// one's member-read fallback type contradicts its signature.
 #[test]
 fn conformer_body_reading_self_members_is_not_reconciled() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         r#"
 trait Cylindrical {
     param diameter : Length
@@ -637,7 +637,7 @@ structure def Pin : Cylindrical {
 #[test]
 fn bodyless_required_fn_without_return_annotation_warns() {
     let source = "trait Measured { fn measure(self) }\n";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let unannotated = with_code(&module, DiagnosticCode::FnReturnTypeUnannotated);
     assert_eq!(
@@ -658,7 +658,7 @@ fn bodyless_required_fn_without_return_annotation_warns() {
 
 #[test]
 fn bodyless_required_fn_with_return_annotation_is_silent() {
-    let module = compile_source("trait Measured { fn measure(self) -> Length }\n");
+    let module = bootstrap_compile_source("trait Measured { fn measure(self) -> Length }\n");
 
     assert!(
         with_code(&module, DiagnosticCode::FnReturnTypeUnannotated).is_empty(),

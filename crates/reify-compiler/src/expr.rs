@@ -59,9 +59,10 @@ use crate::member_access::{
 };
 use crate::operator_typing::{
     MulDivRefusal, add_sub_dimensioned_complex_reject, flatten_comparison_chain,
-    format_dimension_mismatch_diagnostic, infer_binop_type, infer_mul_div_result, is_comparison_op,
-    is_equatable_kind, is_gradual_operand, is_orderable_scalar, is_syntactic_zero_literal,
-    modulo_operands_are_int, mul_div_result_or_placeholder, resolve_binop, resolve_unop,
+    format_dimension_mismatch_diagnostic, infer_binop_type, infer_mul_div_result,
+    integer_literal_exponent, is_comparison_op, is_equatable_kind, is_gradual_operand,
+    is_orderable_scalar, is_syntactic_zero_literal, modulo_operands_are_int,
+    mul_div_result_or_placeholder, resolve_binop, resolve_unop, scalar_param_pow_result,
 };
 use crate::orientation_signatures::{
     is_orientation_decomposer_fn, is_orientation_typed_fn, orientation_decomposer_result_type,
@@ -73,8 +74,8 @@ use crate::overload_resolution::{
 };
 use crate::poison::{
     keyed_computed_index_poison, keyed_missing_key_poison, make_poison_literal, make_poison_type,
-    poison_arith_operand_kind, poison_builtin_dimension_overflow, poison_dimension_overflow,
-    propagate_poison,
+    poison_arith_operand_kind, poison_builtin_dimension_overflow, poison_dim_param_compound,
+    poison_dim_param_compound_pow, poison_dimension_overflow, propagate_poison,
 };
 use crate::relation_signatures;
 use crate::reserved_names::{
@@ -115,22 +116,24 @@ pub(crate) fn is_declared_param(cell: &ValueCellDecl) -> bool {
 /// sibling's compiled type:
 /// - a concrete `Type::Scalar{D}` with non-dimensionless D gives the
 ///   dimensioned literal `Scalar{0.0, D}`;
-/// - a `Type::TypeParam` (a generic purpose subject's member such as
-///   `subject.width`, or a generic param), whose kind is known only at run
-///   time, gives `sibling * zero` (task 10398): whatever zero `eval_mul`
-///   produces for the sibling's runtime value.  For a Scalar, Int or Real that
-///   is a zero of the sibling's own kind and dimension.  For an aggregate
-///   (Vector, Point, Tensor, Direction, Complex) it is a zero aggregate, so
-///   `v + 0` on a Vector is `v`, and `p - 0` on a Point is `p - origin`, a
-///   Vector; a comparison against one still has no verdict.  For any other
+/// - a sibling whose type or dimension is known only at run time gives
+///   `sibling * zero` (task 10398): whatever zero `eval_mul` produces for the
+///   sibling's runtime value.  That is a `Type::TypeParam` (a generic purpose
+///   subject's member such as `subject.width`, or a generic param), or a
+///   `Type::ScalarParam`, a dimension-generic fn's `x : Scalar<Q>`, whose Q is
+///   bound per call site and erased before evaluation (spec §3.9.1), so its
+///   zero is `Scalar<D>(0)` in the argument's dimension D.  For a Scalar, Int
+///   or Real the product is a zero of the sibling's own kind and dimension.
+///   For an aggregate (Vector, Point, Tensor, Direction, Complex) it is a
+///   zero aggregate, so `v + 0` on a Vector is `v`, and `p - 0` on a Point is
+///   `p - origin`, a Vector; a comparison against one still has no verdict.  For any other
 ///   value (a String, Bool, Enum or structure instance, say) it is Undef, so
 ///   the refusal is attributed to the `*`.  The sibling subtree is evaluated
 ///   twice (evaluation is pure);
 /// - any other type leaves the zero unchanged.
 ///
 /// A dimensionless zero is never itself an adoptable sibling, so at most one
-/// operand is rewritten.  `Type::ScalarParam` siblings are deliberately not
-/// covered (owned by #7837).  The value layer is untouched: both forms are
+/// operand is rewritten.  The value layer is untouched: both forms are
 /// compile-time rewrites.
 ///
 /// Placed here (not `operator_typing`) because it constructs `CompiledExpr` /
@@ -175,7 +178,7 @@ fn zero_adopting_sibling(zero: CompiledExpr, sibling: &CompiledExpr) -> Compiled
             },
             Type::Scalar { dimension },
         ),
-        Type::TypeParam(_) => CompiledExpr::binop(
+        Type::TypeParam(_) | Type::ScalarParam(_) => CompiledExpr::binop(
             reify_ir::BinOp::Mul,
             sibling.clone(),
             zero,
@@ -1269,24 +1272,7 @@ fn compile_expr_guarded_with_expected_inner(
                         && !dimension.is_dimensionless()
                     {
                             // Extract a signed integer literal from the right AST node.
-                            let int_exp: Option<i32> = match &right.kind {
-                                reify_ast::ExprKind::NumberLiteral {
-                                    value,
-                                    is_real: false,
-                                } => Some(*value as i32),
-                                reify_ast::ExprKind::UnOp { op: unary_op, operand }
-                                    if unary_op.as_str() == "-" =>
-                                {
-                                    match &operand.kind {
-                                        reify_ast::ExprKind::NumberLiteral {
-                                            value,
-                                            is_real: false,
-                                        } => Some(-(*value as i32)),
-                                        _ => None,
-                                    }
-                                }
-                                _ => None,
-                            };
+                            let int_exp: Option<i32> = integer_literal_exponent(right);
                             if let Some(n) = int_exp {
                                 // Guard: exponent must fit in i8 for DimensionVector::pow(i8).
                                 // Mirrors units.rs:680-681 (`i8::try_from` pattern).
@@ -1345,6 +1331,24 @@ fn compile_expr_guarded_with_expected_inner(
                                     )),
                                 );
                             }
+                    }
+
+                    // `Scalar<Q> ^ n`: rule in `operator_typing::scalar_param_pow_result`.
+                    if bin_op == BinOp::Pow
+                        && let Type::ScalarParam(param) = &compiled_left.result_type
+                        && !compiled_right.result_type.is_error()
+                    {
+                        let exponent = integer_literal_exponent(right);
+                        result_type = match scalar_param_pow_result(param, exponent) {
+                            Some(ty) => ty,
+                            None => poison_dim_param_compound_pow(
+                                diagnostics,
+                                &compiled_left.result_type,
+                                exponent,
+                                &compiled_right.result_type,
+                                expr.span,
+                            ),
+                        };
                     }
 
                     // Int-only guard for modulo (task-3916 / spec §5.1 / E_MODULO_REQUIRES_INT).
@@ -1563,25 +1567,41 @@ fn compile_expr_guarded_with_expected_inner(
                     // (`Err(DimensionOverflow)`) is poisoned with its own code,
                     // `E_DIMENSION_EXPONENT_OVERFLOW`; no operand of that pairing is a
                     // gradualism skip, since only concrete dimensions can overflow.
-                    if let Some(Err(MulDivRefusal::OperandKinds)) = &mul_div_inferred
-                        && !is_gradual_operand(&compiled_left.result_type)
-                        && !is_gradual_operand(&compiled_right.result_type)
-                    {
-                        result_type = poison_arith_operand_kind(
-                            diagnostics,
-                            op,
-                            &compiled_left.result_type,
-                            &compiled_right.result_type,
-                            expr.span,
-                        );
-                    } else if let Some(Err(MulDivRefusal::DimensionOverflow)) = &mul_div_inferred {
-                        result_type = poison_dimension_overflow(
-                            diagnostics,
-                            op,
-                            &compiled_left.result_type,
-                            &compiled_right.result_type,
-                            expr.span,
-                        );
+                    //
+                    // Compound refusal: see `infer_mul_div_result`; not gradual-skipped.
+                    let (left_ty, right_ty) =
+                        (&compiled_left.result_type, &compiled_right.result_type);
+                    match &mul_div_inferred {
+                        Some(Err(MulDivRefusal::OperandKinds))
+                            if !is_gradual_operand(left_ty) && !is_gradual_operand(right_ty) =>
+                        {
+                            result_type = poison_arith_operand_kind(
+                                diagnostics,
+                                op,
+                                left_ty,
+                                right_ty,
+                                expr.span,
+                            );
+                        }
+                        Some(Err(MulDivRefusal::DimensionOverflow)) => {
+                            result_type = poison_dimension_overflow(
+                                diagnostics,
+                                op,
+                                left_ty,
+                                right_ty,
+                                expr.span,
+                            );
+                        }
+                        Some(Err(MulDivRefusal::CompoundDimensionParam)) => {
+                            result_type = poison_dim_param_compound(
+                                diagnostics,
+                                op,
+                                left_ty,
+                                right_ty,
+                                expr.span,
+                            );
+                        }
+                        Some(Err(MulDivRefusal::OperandKinds) | Ok(_)) | None => {}
                     }
 
                     CompiledExpr::binop(bin_op, compiled_left, compiled_right, result_type)

@@ -5,7 +5,7 @@
 //! PRD: docs/prds/v0_6/trait-associated-functions.md §4.5, §5.3a, §7.3
 
 use reify_core::{DiagnosticCode, Type};
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::{bootstrap_compile_source, errors_only};
 
 // ─── Step-1 RED: structure-own binding ────────────────────────────────────────
 
@@ -25,7 +25,7 @@ structure def Beam : HasMaterial {
     param mass : Material
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(errors.is_empty(), "expected no errors; got: {:?}", errors);
 
@@ -67,7 +67,7 @@ structure def Bar : HasMaterial {
     param mass : Material
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -113,7 +113,7 @@ structure def Beam : HasMaterial {
     param mass : Material
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let not_bound: Vec<_> = errors
@@ -157,7 +157,7 @@ structure def Beam : HasMaterial {
     param mass : Material
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -203,7 +203,7 @@ structure def Beam : HasMaterial {
     param mass : Material
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let unresolved: Vec<_> = errors

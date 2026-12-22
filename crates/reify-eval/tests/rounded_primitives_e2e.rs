@@ -45,7 +45,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::Severity;
 use reify_eval::{BuildScheduler, Engine};
 use reify_ir::{ExportFormat, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, Value};
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::{bootstrap_compile_source, errors_only};
 
 use kernel_recording::{Recorded, recording_kernel, volume};
 
@@ -108,7 +108,7 @@ struct RootSignal {
 /// final op, so the last entry in the recording IS that build's target
 /// geometry — no cross-realization disambiguation is needed.
 fn build_and_capture_root(source: &str) -> RootSignal {
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "fixture should compile with no error-severity diagnostics, got:\n{:#?}",

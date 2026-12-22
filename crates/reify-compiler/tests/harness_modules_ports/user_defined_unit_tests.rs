@@ -10,7 +10,7 @@ use std::fs;
 
 use reify_core::DiagnosticCode;
 use reify_test_support::{
-    TempDir, compile_source, compile_source_named, compile_source_with_prelude, errors_only,
+    TempDir, bootstrap_compile_source, bootstrap_compile_source_named, bootstrap_compile_source_with_prelude, errors_only,
 };
 
 // ─── helpers ───────────────────────────────────────────────────────────────────
@@ -61,7 +61,7 @@ fn user_unit_in_let_binding() {
     // resolves to the correct user-defined SI value (5 * 0.0000254 = 0.000127),
     // not merely that an expression exists. A hardcoded-fallback regression
     // would yield a different si_value (e.g. ≈0.005 for mm) rather than 0.000127.
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "unit thou : Length = 0.0000254\n\
          structure S {\n\
              param w : Length = 10thou\n\
@@ -116,7 +116,7 @@ fn user_unit_overrides_hardcoded_fallback() {
     // Redeclare `mm` with factor 0.005 (intentionally different from the
     // hardcoded 0.001). The registry-first lookup in expr.rs should pick up
     // the user's value, NOT the hardcoded fallback.
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "unit mm : Length = 0.005\n\
          structure S { param w : Length = 10mm }",
     );
@@ -147,7 +147,7 @@ fn user_unit_overrides_hardcoded_fallback() {
 #[test]
 fn cross_module_pub_unit_visible_via_compile_with_prelude() {
     // Compile a "library" module that exports `pub unit mil`.
-    let prelude_module = compile_source_named("pub unit mil : Length = 0.0000254", "units_lib");
+    let prelude_module = bootstrap_compile_source_named("pub unit mil : Length = 0.0000254", "units_lib");
     assert!(
         errors_only(&prelude_module).is_empty(),
         "prelude errors: {:?}",
@@ -156,7 +156,7 @@ fn cross_module_pub_unit_visible_via_compile_with_prelude() {
 
     // User module references `mil` — should resolve from the seeded prelude.
     let module =
-        compile_source_with_prelude("structure S { param w : Length = 5mil }", &[prelude_module]);
+        bootstrap_compile_source_with_prelude("structure S { param w : Length = 5mil }", &[prelude_module]);
     let errors = errors_only(&module);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
 
@@ -186,7 +186,7 @@ fn cross_module_pub_unit_visible_via_compile_with_prelude() {
 #[test]
 fn cross_module_private_unit_not_visible_via_compile_with_prelude() {
     // Compile a module with a PRIVATE unit (no `pub`).
-    let prelude_module = compile_source_named("unit privmil : Length = 0.0000254", "units_lib");
+    let prelude_module = bootstrap_compile_source_named("unit privmil : Length = 0.0000254", "units_lib");
     assert!(
         errors_only(&prelude_module).is_empty(),
         "prelude errors: {:?}",
@@ -194,7 +194,7 @@ fn cross_module_private_unit_not_visible_via_compile_with_prelude() {
     );
 
     // User source tries to reference `privmil` — should fail with unknown unit.
-    let module = compile_source_with_prelude(
+    let module = bootstrap_compile_source_with_prelude(
         "structure S { param w : Length = 5privmil }",
         &[prelude_module],
     );
@@ -363,7 +363,7 @@ fn compile_project_entry_does_not_see_imported_private_unit() {
 fn local_unit_duplicating_imported_pub_unit_produces_error() {
     // Prelude module exports pub unit `mil`.
     // Use a distinctive module name so we can assert the diagnostic references it.
-    let prelude_module = compile_source_named("pub unit mil : Length = 0.0000254", "imported_mod");
+    let prelude_module = bootstrap_compile_source_named("pub unit mil : Length = 0.0000254", "imported_mod");
     assert!(
         errors_only(&prelude_module).is_empty(),
         "prelude errors: {:?}",
@@ -372,7 +372,7 @@ fn local_unit_duplicating_imported_pub_unit_produces_error() {
 
     // User module tries to re-declare `mil` — the prelude-seeded entry
     // occupies the registry, so register() returns Err (duplicate).
-    let module = compile_source_with_prelude("unit mil : Length = 0.001", &[prelude_module]);
+    let module = bootstrap_compile_source_with_prelude("unit mil : Length = 0.001", &[prelude_module]);
     let errors = errors_only(&module);
     assert!(
         !errors.is_empty(),
@@ -418,7 +418,7 @@ fn transitive_pub_unit_not_visible_via_compile_with_prelude() {
     // C is compiled with prelude=[B] and tries to use `5mil`.
     // Since B.units is empty (no locally-declared units), the prelude-seeding loop
     // for C finds nothing in B.units, so `mil` is invisible to C.
-    let module_a = compile_source_named("pub unit mil : Length = 0.0000254", "a");
+    let module_a = bootstrap_compile_source_named("pub unit mil : Length = 0.0000254", "a");
     assert!(
         errors_only(&module_a).is_empty(),
         "module_a errors: {:?}",
@@ -431,7 +431,7 @@ fn transitive_pub_unit_not_visible_via_compile_with_prelude() {
     // Positive one-hop assertion: B's source actively resolves `mil` from its
     // prelude, confirming the one-hop seeding works end-to-end.
     let module_b =
-        compile_source_with_prelude("structure T { param x : Length = 1mil }", &[module_a]);
+        bootstrap_compile_source_with_prelude("structure T { param x : Length = 1mil }", &[module_a]);
     assert!(
         errors_only(&module_b).is_empty(),
         "module_b errors: {:?}",
@@ -445,7 +445,7 @@ fn transitive_pub_unit_not_visible_via_compile_with_prelude() {
     // Module C: compiled with B as prelude, tries to use `mil`.
     // The prelude-seeding loop iterates B.units (empty), so `mil` is not seeded into C.
     let module_c =
-        compile_source_with_prelude("structure S { param w : Length = 5mil }", &[module_b]);
+        bootstrap_compile_source_with_prelude("structure S { param w : Length = 5mil }", &[module_b]);
     let errors = errors_only(&module_c);
     assert_unknown_unit_mil(&errors);
 }

@@ -205,8 +205,9 @@ fn assembly_resource_failure(what: &str, e: faer::sparse::FaerError) -> String {
 /// - **`K − σB` is singular at this σ** — σ sits on, or within the pencil's own
 ///   resolution floor of, an eigenvalue. Names the offending σ and says to move
 ///   it. This message deliberately shares NO wording with the one above.
-/// - **A `Generic` resource failure** from the `K − σB` assembly or from either
-///   factorization (`OutOfMemory` / `IndexOverflow`). Raised inside
+/// - **A `Generic` resource failure** (`OutOfMemory` / `IndexOverflow`) from
+///   assembling a shifted pencil or from any factorization — of `K`, `K − σB`,
+///   or `K − tB` at C5's reflected bound. Raised inside
 ///   [`try_solve_eigen_shift_invert`] and names the resource failure, so it is
 ///   never mistaken for either domain fault.
 /// - See also [`check_options_and_shapes`] for the option/shape guards.
@@ -287,12 +288,16 @@ pub fn solve_eigen_shift_invert(
 /// what `reify-eval`'s `solve_generalized_eigen` does — it pre-screens the whole
 /// dense regime before ever reaching here.
 ///
-/// The factorization is performed exactly ONCE: on `Ok` the very same factor
-/// feeds [`SparseStiffnessOp`], so the healthy path pays no extra cost relative
-/// to calling [`solve_eigen_shift_invert`] directly. (This is why the shape
-/// here is `try_` + delegate rather than "probe with a throwaway Cholesky,
-/// then call the panicking entry point", which would factor K twice on every
-/// well-posed solve.)
+/// Each matrix is factored exactly ONCE: on `Ok` the very factor whose success
+/// was tested feeds the Lanczos operator, so the healthy path pays no extra
+/// cost relative to calling [`solve_eigen_shift_invert`] directly. (This is why
+/// the shape here is `try_` + delegate rather than "probe with a throwaway
+/// Cholesky, then call the panicking entry point", which would factor K twice
+/// on every well-posed solve.) On the σ≠0 Cholesky arm a SECOND, different
+/// matrix may be factored as well — `K − tB` at C5's reflected bound, which is
+/// evidence for [`EigenSolverResult::shift_skipped_modes`] and feeds no
+/// operator (PRD §6 C5 amendment, #7508).  The crate Cholesky driver's probe
+/// pins both counts in `tests/eigensolve_try_shift_invert.rs`.
 ///
 /// # Singular shifts (C6), detected in TWO parts because either alone is unsound
 ///
@@ -321,9 +326,10 @@ pub fn solve_eigen_shift_invert(
 /// # Panics
 ///
 /// - See [`check_options_and_shapes`].
-/// - Either factorization fails with a `Generic` error (`OutOfMemory` /
-///   `IndexOverflow`), as does the `K − σB` assembly — resource/index failures,
-///   not properties of the model or the shift.
+/// - Any factorization fails with a `Generic` error (`OutOfMemory` /
+///   `IndexOverflow`) — of `K`, of `K − σB`, or of `K − tB` at C5's reflected
+///   bound — as does the assembly of either shifted pencil: resource/index
+///   failures, not properties of the model or the shift.
 ///
 /// Neither a non-SPD `K` nor a singular shift panics here; both are `Err`.
 pub fn try_solve_eigen_shift_invert(
@@ -515,26 +521,27 @@ fn solve_with_operator<O: PencilOperator>(
     //
     // The Cholesky attempt is not merely an optimization and must NOT be
     // collapsed into an unconditional LU: by Sylvester's law of inertia its
-    // SUCCESS proves `K − σB` is positive definite, which is exactly the
-    // statement that no eigenvalue of the pencil lies between zero and σ.  That
-    // one bit is the C5 discriminator `with_provenance` reads off this dispatch.
+    // SUCCESS proves `K − σB` is positive definite, which for `K` SPD is
+    // exactly the statement that no eigenvalue of the pencil lies between zero
+    // and σ.  That bit is NECESSARY for C5's `false`, not sufficient: under
+    // C3's |λ| order the first mode can lie on the far side of zero from σ,
+    // which `far_side_of_zero_is_covered` checks below, and that pair of
+    // factorizations needs no `K` SPD (PRD §6 C5 amendment, #7508).
     //
     // PRD §5.3 PART A — the one singular-shift case faer reports directly —
     // lives in `lu_of_indefinite_shifted_pencil`.
-    let (result, cholesky_succeeded) = match SplitCholesky::try_new_col_major(shifted.as_ref()) {
+    let (result, cholesky_succeeded) = match spd_factor_or_not_positive_definite(
+        SplitCholesky::try_new_col_major(shifted.as_ref()),
+        "K − σB",
+        "a singular shift",
+    ) {
         Ok(factor) => (O::lanczos_on_spd_factor(&factor, &b_op, opts), true),
         // `K − σB` is indefinite — the expected case for a σ above some mode,
         // not an error. LU handles it.
-        Err(SparseLltError::Numeric(_)) => {
+        Err(NotPositiveDefinite) => {
             let lu = lu_of_indefinite_shifted_pencil(&shifted, sigma)?;
             (O::lanczos_on_indefinite_pencil(k, &lu, &b_op, opts)?, false)
         }
-        Err(e @ SparseLltError::Generic(_)) => panic!(
-            "eigensolve: sparse Cholesky of K − σB failed for a non-numeric reason \
-             ({e:?}) — this is a resource/index failure (allocation or index \
-             overflow), NOT a property of the pencil; do not report it as a \
-             singular shift"
-        ),
     };
 
     // PRD §5.3 PART B, on the WHOLE σ≠0 branch — including the arm where the
@@ -548,35 +555,134 @@ fn solve_with_operator<O: PencilOperator>(
         return Err(ShiftInvertFailure::ShiftAtEigenvalue { sigma });
     }
 
-    Ok(with_provenance(result, sigma, cholesky_succeeded))
+    // C5: Cholesky at σ is necessary; the far-side check completes it.  `&&`
+    // keeps the LU arm free of the extra factorization — that arm already
+    // reports `true`.
+    //
+    // `result.converged` is in the conjunction because the far-side evidence
+    // leans on C2 being COMPLETE for the returned set, which the old interval
+    // rule never needed: no factorization covers the gap between σ and a
+    // same-side min-|λ| mode, nor the far side in the shortcut case, so only
+    // "C2 would have returned anything nearer σ" does.  A non-converged result
+    // does not establish that, so it reports `true` — the over-report C5
+    // permits (PRD §6 C5 amendment, item 3).
+    let nothing_skipped = cholesky_succeeded
+        && result.converged
+        && far_side_of_zero_is_covered(k, b, sigma, &result.eigenvalues);
+    Ok(with_provenance(result, sigma, nothing_skipped))
+}
+
+/// Whether no eigenvalue on the far side of zero from σ has smaller `|λ|` than
+/// every returned one — the half of C5's `false` that a Cholesky of `K − σB`
+/// cannot see.  `eigenvalues` is the returned set in C3's `|λ|` order.
+///
+/// If the returned min-`|λ|` eigenvalue is zero or itself on the far side, C2
+/// (nearest σ) already returned everything nearer zero than it.  Otherwise
+/// factor `K − tB` at the reflected bound `t = −sign(σ)·min|λ|`: for a definite
+/// pencil, `K − σB` SPD and `K − tB` SPD ⇔ no eigenvalue lies between t and σ,
+/// with no need for K SPD.  Full argument: PRD §6 C5 amendment (#7508).
+///
+/// # Precondition: C2 is complete for `eigenvalues`
+///
+/// `true` is only as good as the returned set being the TRUE nearest-σ set.
+/// The factorizations cover the intervals they bracket; what lies between σ and
+/// a same-side min-`|λ|` mode, and the whole far side in the shortcut case, is
+/// covered only by C2 having returned anything nearer σ.  The dense path is
+/// exact, but a Lanczos result establishes C2 only when it reports
+/// `converged`, so the caller ([`solve_with_operator`]) asks this only of a
+/// converged result.
+///
+/// # Panics
+///
+/// On a non-numeric (resource/index) failure assembling or factoring
+/// `K − tB` — the policy of [`spd_factor_or_not_positive_definite`], shared
+/// with every other SPD factorization here.
+fn far_side_of_zero_is_covered(
+    k: &SparseRowMat<usize, f64>,
+    b: &SparseRowMat<usize, f64>,
+    sigma: f64,
+    eigenvalues: &[f64],
+) -> bool {
+    // No returned mode is no evidence: stay conservative.  (The C6 guard
+    // already refuses an empty σ≠0 spectrum before this point.)
+    let Some(&first) = eigenvalues.first() else {
+        return false;
+    };
+    // Load-bearing, not an optimization: without it t would be the returned
+    // eigenvalue itself, where `K − tB` is singular to rounding and Cholesky
+    // success is decided by noise rather than established.  Pinned by count,
+    // not outcome, in tests/eigensolve_try_shift_invert.rs
+    // (`a_far_side_min_abs_lambda_mode_needs_no_reflected_bound_factorisation`).
+    if first == 0.0 || first.signum() != sigma.signum() {
+        return true;
+    }
+    let t = -sigma.signum() * first.abs();
+    let reflected = shifted_pencil(k, b, t);
+    // `Err`: an eigenvalue lies between t and σ, on the far side of zero, with
+    // smaller |λ| than every returned one.
+    spd_factor_or_not_positive_definite(
+        SplitCholesky::try_new_col_major(reflected.as_ref()),
+        &format!("K − tB at the reflected bound t = {t}"),
+        "a skipped mode",
+    )
+    .is_ok()
+}
+
+/// A Cholesky whose matrix is NOT positive definite: faer's
+/// `LltError::Numeric`, a non-positive pivot.  The one failure each call site
+/// reads as a domain fact of its own — `Err(KNotSpd)` for `K`, the LU fallback
+/// for an indefinite `K − σB`, an uncovered far side for `K − tB`.
+struct NotPositiveDefinite;
+
+/// The one Cholesky-outcome policy for every SPD factorization this module
+/// attempts: `Ok` is the factor, a NUMERIC failure is [`NotPositiveDefinite`]
+/// for the caller to interpret, and anything else PANICS.
+///
+/// The error is MATCHED rather than `.ok()`'d because faer's sparse `LltError`
+/// also carries a `Generic` arm (`FaerError::OutOfMemory` / `IndexOverflow`).
+/// That is not a fact about the matrix, and letting it reach a caller's domain
+/// reading of a numeric failure would be a confidently wrong diagnosis of an
+/// allocation problem — a "singular" `K_free` reported as
+/// `W_ModalRigidBodyMode`, a fall-through to LU, a skipped mode — on exactly
+/// the large-mesh path `DENSE_FALLBACK_MAX_DIM` exists to serve.
+///
+/// ONE helper rather than one match per site (SPOT), so the policy cannot
+/// drift between sites and a resource-failure test of any one site exercises
+/// the panic every site shares.  `matrix` names what was factored and
+/// `misreading` the domain fault the failure must not be reported as; both go
+/// into the panic message.
+fn spd_factor_or_not_positive_definite(
+    factorization: Result<SplitCholesky, SparseLltError>,
+    matrix: &str,
+    misreading: &str,
+) -> Result<SplitCholesky, NotPositiveDefinite> {
+    match factorization {
+        Ok(factor) => Ok(factor),
+        Err(SparseLltError::Numeric(_)) => Err(NotPositiveDefinite),
+        Err(e @ SparseLltError::Generic(_)) => panic!(
+            "eigensolve: sparse Cholesky of {matrix} failed for a non-numeric reason \
+             ({e:?}) — this is a resource/index failure (allocation or index \
+             overflow), NOT a property of the model or the shift; do not report it \
+             as {misreading}"
+        ),
+    }
 }
 
 /// A Cholesky of `K` itself: a NUMERIC failure is the documented
-/// `Err(KNotSpd)`, and anything else panics.
-///
-/// The error is MATCHED rather than `.ok()?`'d so that `Err(KNotSpd)` really
-/// does mean only that. faer's sparse `LltError` also carries a `Generic` arm
-/// (`FaerError::OutOfMemory` / `IndexOverflow`), and mapping those into the
-/// failure channel would let a resource failure factorizing a large `K_free`
-/// surface to the user as `W_ModalRigidBodyMode: K_free is singular (the model
-/// is under-constrained)` — a confidently wrong diagnosis of an allocation
-/// problem, on the exact large-mesh path `DENSE_FALLBACK_MAX_DIM` exists to
-/// serve. A `Generic` failure is not a domain fact about the model, so it keeps
-/// the panicking contract.
+/// `Err(KNotSpd)`, and anything else panics
+/// ([`spd_factor_or_not_positive_definite`]), so `Err(KNotSpd)` really does
+/// mean only that — never an allocation failure factorizing a large `K_free`
+/// surfacing as `W_ModalRigidBodyMode: K_free is singular (the model is
+/// under-constrained)`.
 fn stiffness_factor_or_k_not_spd(
     factorization: Result<SplitCholesky, SparseLltError>,
 ) -> Result<SplitCholesky, ShiftInvertFailure> {
-    match factorization {
-        Ok(factor) => Ok(factor),
-        // K is not SPD (a non-positive pivot) — the documented `Err(KNotSpd)`.
-        Err(SparseLltError::Numeric(_)) => Err(ShiftInvertFailure::KNotSpd),
-        Err(e @ SparseLltError::Generic(_)) => panic!(
-            "eigensolve: sparse Cholesky of K failed for a non-numeric reason \
-             ({e:?}) — this is a resource/index failure (allocation or index \
-             overflow), NOT an under-constrained model; do not report it as a \
-             rigid-body mode"
-        ),
-    }
+    spd_factor_or_not_positive_definite(
+        factorization,
+        "K",
+        "an under-constrained model (a rigid-body mode)",
+    )
+    .map_err(|NotPositiveDefinite| ShiftInvertFailure::KNotSpd)
 }
 
 /// LU of a `K − σB` whose Cholesky found it indefinite — the expected case for a
@@ -745,7 +851,8 @@ fn routes_to_dense_fallback(n: usize, n_modes: usize) -> bool {
 }
 
 /// Replace the generic core's conservative C5 answer with the one this module's
-/// dispatch can ESTABLISH from which factorization succeeded.
+/// dispatch can ESTABLISH from which factorizations succeeded (Cholesky of
+/// `K − σB`, plus [`far_side_of_zero_is_covered`] on that arm).
 ///
 /// Rebuilt immutably rather than mutated after the fact: the core's result is a
 /// value, and a caller reading the intermediate would see a field this module
@@ -758,12 +865,12 @@ fn routes_to_dense_fallback(n: usize, n_modes: usize) -> bool {
 fn with_provenance(
     result: EigenSolverResult,
     sigma: f64,
-    cholesky_succeeded: bool,
+    nothing_skipped_established: bool,
 ) -> EigenSolverResult {
     EigenSolverResult {
         shift_skipped_modes: shift_provenance_from_factorization(
             sigma,
-            cholesky_succeeded,
+            nothing_skipped_established,
         ),
         ..result
     }

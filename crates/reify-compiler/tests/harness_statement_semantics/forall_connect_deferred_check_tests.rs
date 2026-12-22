@@ -6,7 +6,7 @@
 //! the deferred form reports each once per declaration and names the bound
 //! element (`vents[v]`) rather than any one element.
 
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::{bootstrap_compile_source, errors_only};
 use std::collections::BTreeSet;
 
 /// The count that leaves the collection deferred: `n` has no default.
@@ -35,7 +35,7 @@ structure def S {{
 }
 
 fn error_messages(source: &str) -> Vec<String> {
-    errors_only(&compile_source(source))
+    errors_only(&bootstrap_compile_source(source))
         .into_iter()
         .map(|d| d.message.clone())
         .collect()

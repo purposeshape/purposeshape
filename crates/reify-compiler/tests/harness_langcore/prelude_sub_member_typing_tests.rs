@@ -17,23 +17,11 @@
 //! through `reify_eval::DefEnv::resolve_template`).
 
 use reify_compiler::{TopologyTemplate, ValueCellKind};
-use reify_core::{DimensionVector, Type};
+use reify_core::Type;
 use reify_test_support::stdlib_prelude;
 
 use crate::realization_lookup::assert_no_realization_named;
-
-/// Fetch the named template from a compiled module.
-///
-/// Thin wrapper over the crate's own `reify_compiler::find_template` — kept only
-/// for the panic message, which lists every template actually compiled. Several
-/// of the fixtures below fail by producing no template at all, and the bare
-/// `.unwrap()` a caller would otherwise write says nothing about why.
-fn template<'a>(compiled: &'a reify_compiler::CompiledModule, name: &str) -> &'a TopologyTemplate {
-    reify_compiler::find_template(&compiled.templates, name).unwrap_or_else(|| {
-        let names: Vec<&str> = compiled.templates.iter().map(|t| t.name.as_str()).collect();
-        panic!("template {name} absent from compiled module; have: {names:?}")
-    })
-}
+use crate::sub_member_typing_support::{scalar_length, template};
 
 /// Return the `cell_type` of the `Let` value cell `<entity>.<member>`, panicking
 /// with the template's whole cell list when it is absent.
@@ -60,13 +48,6 @@ fn let_cell_type(tmpl: &TopologyTemplate, member: &str) -> Type {
         .clone()
 }
 
-/// The Length-dimensioned scalar type, spelled once.
-fn scalar_length() -> Type {
-    Type::Scalar {
-        dimension: DimensionVector::LENGTH,
-    }
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // (a) plain sub whose target is a prelude STRUCTURE
 // ─────────────────────────────────────────────────────────────────────────────
@@ -86,7 +67,7 @@ structure def Mid {
 /// `RealizationDecl { name: Some("relay") }`, with zero diagnostics.
 #[test]
 fn prelude_structure_sub_member_read_is_typed_not_geometry() {
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(SRC_PRELUDE_STRUCTURE_SUB);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(SRC_PRELUDE_STRUCTURE_SUB);
     let mid = template(&compiled, "Mid");
 
     assert_eq!(
@@ -122,7 +103,7 @@ structure def Ctl {
 /// alike — the defect is specifically an asymmetry between the two.
 #[test]
 fn user_module_sub_member_read_control_unchanged() {
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(SRC_USER_MODULE_SUB);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(SRC_USER_MODULE_SUB);
     let ctl = template(&compiled, "Ctl");
 
     assert_eq!(
@@ -161,7 +142,7 @@ structure def Styler {
 #[test]
 fn module_local_definition_shadows_same_named_prelude_template() {
     let compiled =
-        reify_test_support::compile_source_with_stdlib(SRC_LOCAL_SHADOWS_PRELUDE_BACKWARD);
+        reify_test_support::bootstrap_compile_source_with_stdlib(SRC_LOCAL_SHADOWS_PRELUDE_BACKWARD);
     let styler = template(&compiled, "Styler");
 
     assert_eq!(
@@ -204,7 +185,7 @@ structure def Color {
 #[test]
 fn forward_referenced_local_definition_does_not_bind_to_prelude() {
     let compiled =
-        reify_test_support::compile_source_with_stdlib(SRC_LOCAL_SHADOWS_PRELUDE_FORWARD);
+        reify_test_support::bootstrap_compile_source_with_stdlib(SRC_LOCAL_SHADOWS_PRELUDE_FORWARD);
 
     let errors = reify_test_support::errors_only(&compiled);
     assert!(
@@ -242,7 +223,7 @@ structure def Part {
 /// The legitimate `body` realization must survive untouched.
 #[test]
 fn prelude_occurrence_sub_member_read_is_typed() {
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(SRC_PRELUDE_OCCURRENCE_SUB);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(SRC_PRELUDE_OCCURRENCE_SUB);
     let part = template(&compiled, "Part");
 
     assert_eq!(
@@ -280,15 +261,15 @@ structure def Mid {
 /// accepted with ZERO diagnostics. Once the sub is properly typed from the
 /// prelude, `expr.rs`'s existing `make_poison_literal` path fires.
 ///
-/// Compiled through `compile_source_with_stdlib`, which panics on PARSE errors
-/// only — unlike `parse_and_compile_with_stdlib`, which also panics on any
+/// Compiled through `bootstrap_compile_source_with_stdlib`, which panics on PARSE errors
+/// only — unlike `bootstrap_parse_and_compile_with_stdlib`, which also panics on any
 /// compile-error diagnostic, and this test's whole point is to assert one.
 ///
 /// MEASURED RED: zero diagnostics. MEASURED GREEN:
 /// `unknown member 'no_such_member' on sub 'tol'`.
 #[test]
 fn unknown_member_on_prelude_typed_sub_is_diagnosed() {
-    let compiled = reify_test_support::compile_source_with_stdlib(SRC_PRELUDE_SUB_UNKNOWN_MEMBER);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(SRC_PRELUDE_SUB_UNKNOWN_MEMBER);
 
     let errors = reify_test_support::errors_only(&compiled);
     assert!(
@@ -337,7 +318,7 @@ structure def Styled {
 /// same failure mode as esc-5360-9.
 #[test]
 fn prelude_typed_match_arm_sub_member_read_is_typed() {
-    let compiled = reify_test_support::compile_source_with_stdlib(SRC_PRELUDE_MATCH_ARM_SUB);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(SRC_PRELUDE_MATCH_ARM_SUB);
     let styled = template(&compiled, "Styled");
 
     let op_type = let_cell_type(styled, "op");
@@ -417,7 +398,7 @@ fn two_distinct_prelude_arm_types_agree_on_common_member() {
          at the SAME type, else the intersection is not expected to agree",
     );
 
-    let compiled = reify_test_support::compile_source_with_stdlib(SRC_TWO_PRELUDE_ARM_TYPES_COMMON);
+    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(SRC_TWO_PRELUDE_ARM_TYPES_COMMON);
     let fid = template(&compiled, "Fid");
 
     let fid_type = let_cell_type(fid, "fid");
@@ -477,7 +458,7 @@ fn member_on_only_one_prelude_arm_type_is_still_diagnosed() {
     );
 
     let compiled =
-        reify_test_support::compile_source_with_stdlib(SRC_TWO_PRELUDE_ARM_TYPES_DISJOINT);
+        reify_test_support::bootstrap_compile_source_with_stdlib(SRC_TWO_PRELUDE_ARM_TYPES_DISJOINT);
 
     let errors = reify_test_support::errors_only(&compiled);
     assert!(

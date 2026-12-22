@@ -53,7 +53,7 @@ fn struct_field(val: &Value, key: &str) -> Option<Value> {
 /// GREEN after step-8 adds the warning push.
 #[test]
 fn auto_on_too_thick_body_warns_and_falls_back_to_tet() {
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(auto_source());
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(auto_source());
     let mut engine = shell_engine();
     let eval_result = engine.eval(&compiled);
 

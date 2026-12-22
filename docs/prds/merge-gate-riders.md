@@ -40,27 +40,28 @@ The survey's supportable-swap figure (~22s/failed gate) prices the **reify-side 
 
 ### 4.1 The soundness inversion (why the existing map is not reused for skipping)
 
-`scripts/verify-pipeline-infra-tests.txt` maps artifact → test-glob for **selective inclusion** at task tier (over-running is safe, so per-test artifact sets may be incomplete). Skipping inverts the soundness direction: a skip is sound only if the declared artifact set is **complete** for that member. Therefore skip eligibility comes from a **new, explicitly complete closure manifest**, not the inclusion map:
+`scripts/verify-pipeline-infra-tests.txt` maps artifact → test-glob for **selective inclusion** at task tier (over-running is safe, so per-test artifact sets may be incomplete). Skipping inverts the soundness direction: a skip is sound only if the member's closure is **complete**. Therefore skip eligibility comes from its own manifest, not the inclusion map, and the closure is computed (task 12224):
 
-- **`tests/infra/run-all-skip-closures.manifest`** — one row per skip-eligible member: `<test_basename> <path-or-glob> [<path-or-glob>…]` declaring the member's complete tracked-file dependency closure. Implicit members of every closure (by construction, not per-row): the member's own file, `tests/infra/test_helpers.sh`, `tests/infra/run_all.sh`, `tests/infra/run-all-classification-lib.sh`, `tests/infra/load_tolerance_lib.sh`, and the classification/ambient-vars manifests. A member with **no row never skips** (fail-open). Initial rows are conservative (broad globs like `scripts/*.sh tests/infra/*` are legal; a row equivalent to "everything" is equivalent to no skip on any real delta and still correct).
-- **Under-declaration drift guard** (same diff): a check that every literal repo-relative path referenced in a manifested member's source text is covered by its declared closure; failure is a red gate member, not a silent narrow.
+- **`tests/infra/run-all-skip-closures.manifest`** — one row per skip-eligible member: `<test_basename> [<path>…]`, the member's opt-in plus the extras its trace found beyond its computed closure. A member with **no row never skips** (fail-open).
+- **The computed closure.** `tests/infra/skip_closures_guard.py` computes each rowed member's closure from its source: its direct path tokens, the code it reaches, the paths that code names, present or deleted, the runner's own closure (`IMPLICIT` and the code it reaches) and the member's own file, plus the row's extras. run_all.sh reads it through `--print-closures`. The module docstring is the rule. A dependency the computation follows (a path token, a script-dir reference such as `$SCRIPT_DIR/<f>` or any variable the file binds to its `BASH_SOURCE` dir, or one of the Python import forms the docstring lists) is covered by construction, which replaces the earlier under-declaration guard's UNCOVERED rule; the guard still lints the manifests (globs in rows, literal exemptions, exclusion records).
+- **Trace-audited extras.** What the computation cannot see (reads through variables, git objects, binaries, directory sweeps in walked code, imports through a `sys.path` entry added at run time) is found by `tests/infra/skip_closure_trace.py`, which runs a member under strace and prints each tracked read its closure misses. Adding or narrowing a row needs that evidence.
 
 ### 4.2 Skip decision (content-hash, not mtime)
 
 Git is the content-addressed store. A member skips iff **all** hold:
 
 1. The skip flag is present (see activation) and `DF_VERIFY_ROLE=merge`.
-2. A state ledger entry exists giving the member's **last-executed-green main sha**.
+2. A state ledger entry exists giving the member's **green sha**: the HEAD sha of its last execution (a merge candidate, which may never land on main), which passed (a failed execution drops the entry). The compare in (3) is a tree compare, so a green sha that never landed is still sound; one that no longer resolves (its commit pruned) makes the diff fail, which is a `RUN (delta)`, never a skip.
 3. `git diff --quiet <green-sha> HEAD -- <closure paths>` (tree content byte-identical) **and** the working tree is clean for those paths.
 4. The member has a closure row (fail-open otherwise).
 5. The backstop is not due: the member has executed within the last `REIFY_RUN_ALL_SKIP_MAX_AGE_HOURS` (default 24) **and** within the last `REIFY_RUN_ALL_SKIP_MAX_MERGES` (default 25) merge-tier runs.
 
 Every decision is logged per member, no silent caps:
-`SKIP (content-clean): <member> green=<sha> closure_ok` / `RUN (backstop-due): <member>` / `RUN (delta): <member> touched=<path>` / `RUN (unmapped): <member>`. A corrupt/absent state file ⇒ one loud line + full run (fail-open storm escape).
+`SKIP (content-clean): <member> green=<sha> closure_ok` / `RUN (backstop-due): <member>` / `RUN (delta): <member> touched=<path>` / `RUN (unmapped): <member>`. A corrupt/absent state file, or a failing closure computer, ⇒ one loud line + full run (fail-open storm escape).
 
 ### 4.3 State ledger + two-key activation (the flaky-ledger amnesia lesson)
 
-State (per-member `{member, green_sha, last_executed_at, merges_since}`) lives at the path in `REIFY_RUN_ALL_SKIP_STATE` — a **main-checkout durable path** wired in `dark-factory-orchestrator.yaml` `verify_env` (precedent: `REIFY_RUN_ALL_FLAKY_LEDGER` at yaml `:171`; the in-lane default dies on reseed, survey §FLAKY ledger). Updated only after a run where every executed member passed (executed members get the new sha; skipped members keep their entries).
+State (per-member `{member, green_sha, last_executed_at, merges_since}`) lives at the path in `REIFY_RUN_ALL_SKIP_STATE` — a **main-checkout durable path** wired in `dark-factory-orchestrator.yaml` `verify_env` (precedent: `REIFY_RUN_ALL_FLAKY_LEDGER` at yaml `:171`; the in-lane default dies on reseed, survey §FLAKY ledger). Written after every active merge-tier run, pass or fail (task 12224): executed members that passed get the new sha, executed members that failed are dropped (so they run next time as no-baseline), skipped and undiscovered members keep their entries, and the merge counter counts active runs. The earlier all-pass-only write froze every member's green on a host where one member stayed red.
 
 The **opt-in flag** `REIFY_RUN_ALL_CONTENT_SKIP=1` is set **narrowly on verify.sh's merge-tier run_all plan line** (the `REIFY_AUDIT_NO_COLD_BUILD=1` idiom at `verify.sh:~1575-1605`), **never** ambient `verify_env` — so nested/fixture run_all invocations (`test_run_all.sh`, `test_run_all_ambient_isolation.sh` hostile loop) can never inherit skipping. Both new env vars get rows in `tests/infra/run-all-ambient-vars.manifest` (set-equality guard, task 5152) in the same diff.
 

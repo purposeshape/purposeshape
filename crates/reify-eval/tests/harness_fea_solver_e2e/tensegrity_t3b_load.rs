@@ -235,7 +235,7 @@ fn tensegrity_load_result_written_equals_declared() {
         ComputeOutcome::Completed { result, .. } => result,
         other => panic!("expected ComputeOutcome::Completed, got {other:?}"),
     };
-    let engine = reify_test_support::make_engine();
+    let engine = reify_test_support::bootstrap_make_engine();
     assert_eq!(
         key_set_parity(engine.structure_registry(), &result, &[]),
         Ok(())

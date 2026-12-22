@@ -163,7 +163,6 @@ NOT_A_LIVE_READ: dict[tuple[str, str], str] = {
     **_entries(MAP_ROW, ("scripts/verify-pipeline-infra-tests.txt", "*")),
     **_entries(
         SKIP_METADATA,
-        ("tests/infra/run-all-skip-closures.manifest", "*"),
         ("tests/infra/run-all-skip-literals.manifest", "*"),
     ),
     **_entries(NOT_A_GATE, ("scripts/review-readme.sh", "*")),
@@ -192,6 +191,7 @@ NOT_A_LIVE_READ: dict[tuple[str, str], str] = {
         ("crates/reify-kernel-gmsh/tests/mesh_to_volume_tests.rs", "docs/notes/adaptive-e2e-seed-mesh-drift-measurement.md"),
         ("crates/reify-kernel-gmsh/tests/volume_fill_fraction.rs", "docs/prds/v0_6/meshing-service.md"),
         ("crates/reify-kernel-manifold/tests/kernel_attribute_hook_integration.rs", "docs/prds/v0_2/persistent-naming-v2.md"),
+        ("crates/reify-kernel-occt/src/runtime_version.rs", "docs/notes/occt-dual-load.md"),
         ("crates/reify-kernel-occt/tests/harness_occt/step_document_integration.rs", "docs/prds/v0_6/step-assembly-import.md"),
         ("crates/reify-lsp/src/lib.rs", "docs/prds/v0_6/tooling-front-end.md"),
         ("crates/reify-spec-conformance/tests/fixture_tree.rs", "docs/prds/v0_6/spec-conformance-suite.md"),
@@ -209,6 +209,7 @@ NOT_A_LIVE_READ: dict[tuple[str, str], str] = {
         ("scripts/check-infra-classification-manifest.sh", "docs/prds/run-all-host-infra-partition.md"),
         ("scripts/check-jcodemunch-fixtures.sh", "README.md"),
         ("scripts/check-manifold-deps.sh", "CLAUDE.md"),
+        ("scripts/check-manifold-deps.sh", "docs/notes/occt-dual-load.md"),
         ("scripts/git-rerere-guard.sh", "docs/notes/git-rerere-shared-worktree-hazard.md"),
         ("scripts/harness_layout.py", "docs/contributor/harness-layout-contract.md"),
         ("scripts/jobserver-acceptance.py", "docs/prds/jobserver-merge-priority-balancer.md"),

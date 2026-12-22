@@ -67,8 +67,6 @@ mod summary;
 mod summary_result;
 mod table_site;
 mod term_cells;
-#[cfg(any(test, feature = "test-solver"))]
-mod test_solver;
 #[cfg(test)]
 mod test_support;
 pub mod trial_walk;
@@ -97,11 +95,9 @@ pub use host::{
 };
 pub use measured::{Comparison, MeasureTree, Measured};
 pub use member_kinds::MemberKinds;
-pub use problem::{PlacementAuto, PlacementParameter};
+pub use problem::{PlacementAuto, PlacementParameter, UnknownSort};
 pub use solve_failure::{SolveFailure, UnbuiltSolve};
 pub use solve_reason::{Edge, InnerReason, Reason, Side, StoppedBy};
 pub use solve_results::{Group, LoopReport, Planning, SolveReport, SolveResult};
 pub use structure_value::DECIDED_VALUES_FIELD;
-#[cfg(any(test, feature = "test-solver"))]
-pub use test_solver::{CandidatesRefusal, TestCandidates};
 pub use trial_walk::Trial;

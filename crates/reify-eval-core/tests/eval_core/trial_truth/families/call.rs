@@ -181,6 +181,7 @@ pub fn a_call_declaring_a_child() -> Family {
                     held: 6,
                 },
                 outcomes: vec![Part::Int(0), Part::Int(1), Part::Int(2)],
+                gate_leaves_out: Vec::new(),
             },
             Slot {
                 name: "f",
@@ -190,6 +191,7 @@ pub fn a_call_declaring_a_child() -> Family {
                     held: 9,
                 },
                 outcomes: vec![Part::Flag(true), Part::Flag(false), Part::Int(13)],
+                gate_leaves_out: Vec::new(),
             },
             Slot {
                 name: "m/<1>",
@@ -198,6 +200,7 @@ pub fn a_call_declaring_a_child() -> Family {
                     at: child(&[1], None),
                 },
                 outcomes: vec![Part::Int(70), Part::Int(-80)],
+                gate_leaves_out: Vec::new(),
             },
         ],
         i_holds: 5,

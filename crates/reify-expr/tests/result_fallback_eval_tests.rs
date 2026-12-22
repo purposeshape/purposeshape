@@ -221,7 +221,7 @@ fn fallback_option_subject_regression_guard() {
 /// placeholder returns.
 #[test]
 fn e2e_result_fallback_ok_with_stdlib() {
-    let module = reify_test_support::compile_source_with_stdlib(
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(
         "structure S { let v = fallback(Ok { value: 5mm }, 0mm) }",
     );
     let expr = reify_test_support::get_let_expr(&module, "v");

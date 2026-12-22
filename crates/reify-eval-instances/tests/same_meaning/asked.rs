@@ -11,8 +11,9 @@ use crate::program::Compiled;
 /// What asking one path gave.
 pub type Asked = Result<HostAnswer, DemandError>;
 
-/// The id text of the test solver's solve kind.
-pub const SOLVE_KIND: &str = "instances.test.solve";
+/// The id text of the solve crate's solve kind, whose body runs are the
+/// reference's solves.
+pub const SOLVE_KIND: &str = reify_eval_solve::kind_ids::SOLVE.0;
 
 /// What one fresh host answered at each path it was asked.
 pub struct Run {

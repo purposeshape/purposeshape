@@ -18,7 +18,7 @@
 use reify_compiler::{CompiledModule, stdlib_loader};
 use reify_core::{DimensionVector, Type, ty::SelectorKind};
 use reify_ir::CompiledFunction;
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -166,7 +166,7 @@ structure DisplacementAtLengthConsumerProbe {
 /// `List<Length>`.
 #[test]
 fn displacement_at_result_feeds_dimensioned_list_length_consumer() {
-    let module = compile_source_with_stdlib(LIST_LENGTH_CONSUMER_PROBE);
+    let module = bootstrap_compile_source_with_stdlib(LIST_LENGTH_CONSUMER_PROBE);
 
     let errs = errors_only(&module);
     assert!(

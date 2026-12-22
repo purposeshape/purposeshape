@@ -33,7 +33,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DiagnosticCode, Severity};
 use reify_eval::{ConstraintCheckEntry, Engine};
 use reify_ir::{ExportFormat, Satisfaction};
-use reify_test_support::{errors_only, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 fn std_process_dfm_path() -> std::path::PathBuf {
     reify_test_support::examples_corpus::examples_dir().join("process/std_process_dfm.ri")
@@ -53,7 +53,7 @@ fn read_dfm_example() -> String {
 #[test]
 fn std_process_dfm_compiles_error_clean() {
     let source = read_dfm_example();
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "examples/process/std_process_dfm.ri should compile with no Error-severity \
@@ -78,7 +78,7 @@ fn std_process_dfm_compiles_error_clean() {
 #[test]
 fn std_process_dfm_scalar_constraints_satisfied_violated() {
     let source = read_dfm_example();
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     // Belt-and-suspenders compile guard (canonical check is `std_process_dfm_compiles_error_clean`).
     assert!(
         errors_only(&compiled).is_empty(),
@@ -242,7 +242,7 @@ fn find_fvb_entry(
 #[test]
 fn std_process_dfm_build_volume_constraints_declared() {
     let source = read_dfm_example();
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "compile check failed:\n{:#?}",
@@ -309,7 +309,7 @@ fn std_process_dfm_build_volume_constraints_declared() {
 #[test]
 fn std_process_dfm_build_volume_flip_and_severity_diagnostics() {
     let source = read_dfm_example();
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "compile check failed:\n{:#?}",
@@ -457,7 +457,7 @@ fn std_process_dfm_build_volume_flip_and_severity_diagnostics() {
 #[test]
 fn std_process_dfm_build_volume_constraint_routing_w_dfm() {
     let source = read_dfm_example();
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     assert!(
         errors_only(&compiled).is_empty(),
         "compile check failed:\n{:#?}",

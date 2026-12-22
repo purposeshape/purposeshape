@@ -52,6 +52,7 @@ pub mod reflective_query;
 pub mod resolution_profile;
 pub mod ri_literal;
 pub mod sampled;
+pub mod solve_failure;
 pub mod solve_termination;
 pub mod structure_registry;
 pub mod structure_type_id;
@@ -91,6 +92,10 @@ pub use constraint::{
     TermContribution, dimension_of, objective_terms_coherent,
 };
 pub use resolution_profile::{IterationBudget, ResolutionProfile, StalenessPolicy};
+pub use solve_failure::{
+    AbstentionPoint, CellIdList, MixedLeafUndecided, MixedNoProgress, NoProgressReason,
+    ObjectiveAbstention, SolveFailure, SolveSpaceNoProgress,
+};
 pub use solve_termination::{
     BudgetExhaustion, InfeasibilityCertificate, NonFiniteEntry, NonFiniteEvaluation,
     ResidualSource, RowBlame, SolveFailureCause, SolveStall,

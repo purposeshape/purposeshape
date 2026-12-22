@@ -14,7 +14,7 @@
 use reify_compiler::{EntityKind, stdlib_loader};
 use reify_core::{DimensionVector, Severity, Type};
 use reify_ir::CompiledExprKind;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 // ─── step-3: canonical Material struct is present in the stdlib ─────────────
 
@@ -132,7 +132,7 @@ fn param_material_resolves_to_struct_ref() {
     let source = r#"
         structure def Part { param material : Material }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -182,7 +182,7 @@ fn material_struct_call_is_valid_param_default() {
             param material : Material = Material(name: "steel", density: 7850kg/m^3, youngs_modulus: 200GPa)
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -364,7 +364,7 @@ fn boltflange_compiles_with_material_default() {
     // example file. If the example evolves, this test fails — humans no
     // longer need to diff manually.
     let source = BOLTFLANGE_MIRROR_SOURCE;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -454,7 +454,7 @@ fn material_spec_trait_still_usable_as_trait_object() {
             param m : MaterialSpec = SomeSteel()
         }
     "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics

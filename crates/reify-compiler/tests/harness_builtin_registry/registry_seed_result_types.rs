@@ -118,7 +118,7 @@ fn pressure_tensor() -> Type {
 
 // ── (a) end-to-end: the task's named user-observable signal ──────────────────
 
-/// The explicitly required α signal: `compile_source`'s result type for
+/// The explicitly required α signal: `bootstrap_compile_source`'s result type for
 /// `parse_length(...)` is `Option<Length>` — reached via the registry path
 /// after the swap, via `parse_fn_result_type` before it, and identical either
 /// way.

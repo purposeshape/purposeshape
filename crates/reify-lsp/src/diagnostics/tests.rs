@@ -1,10 +1,10 @@
-use crate::analysis::{Analysis, CompiledDocument, DocumentInput, EngineMode, analyse};
-use super::fea_hint::{FEA_NOT_EVALUATED_CODE, FEA_NOT_EVALUATED_HINT};
+use crate::analysis::{Analysis, DocumentInput, EngineMode, analyse};
+use super::fea_hint::FEA_NOT_EVALUATED_HINT;
 use super::{
     DiagnosticsResult, EvalState, compute_diagnostics_with_state, constraint_violated_message,
-    freshness_diagnostics,
 };
 use crate::convert;
+use crate::lsp_diagnostic::LspDiagnosticCode;
 use crate::test_fixtures::{FEA_BEARING_SRC, FEA_WITH_AUTO_PARAM_SRC, test_uri};
 use reify_compiler::cfg::CfgSet;
 use reify_constraints::SimpleConstraintChecker;
@@ -496,9 +496,7 @@ fn assert_contained_and_reported(shape: &str, src: &str, uri: &lsp_types::Url, c
          errors: {errors:#?}"
     );
 
-    let skip_code = Some(lsp_types::NumberOrString::String(
-        "EvalSkippedUnrepresentableCell".to_string(),
-    ));
+    let skip_code = Some(LspDiagnosticCode::EvalSkippedUnrepresentableCell.into());
     let reported: Vec<_> = diags.iter().filter(|d| d.code == skip_code).collect();
     assert_eq!(
         reported.len(),
@@ -916,9 +914,7 @@ fn check_result_is_none_when_the_eval_guard_skips() {
         DECLARED_ONLY_GENERIC_TYPEPARAM_SRC,
         &test_uri(),
     );
-    let skip_code = Some(lsp_types::NumberOrString::String(
-        "EvalSkippedUnrepresentableCell".to_string(),
-    ));
+    let skip_code = Some(LspDiagnosticCode::EvalSkippedUnrepresentableCell.into());
     assert!(
         result.diagnostics.iter().any(|d| d.code == skip_code),
         "anti-vacuity: the eval guard must still skip this fixture; got: {:#?}",
@@ -1096,21 +1092,79 @@ fn skipped_version_does_not_disturb_neighbouring_versions() {
     }
 }
 
+/// A pass the parser or the eval guard stops before evaluation leaves
+/// `EvalState` as the last evaluated pass left it.
+///
+/// The lock is the `last_content_hash()` and `is_engine_initialized()`
+/// assertions after each stopped pass. The closing re-diagnosis only shows the
+/// state is still usable: it passes on a warm or a cold re-eval alike, and
+/// `skipped_version_does_not_disturb_neighbouring_versions` already pins it
+/// across a guard skip.
+#[test]
+fn a_pass_stopped_before_eval_leaves_eval_state_unadvanced() {
+    let uri = test_uri();
+    let parse_error_src = "structure {";
+    let mut state = EvalState::new();
+
+    let stopped = compute_diagnostics_with_state(&mut state, parse_error_src, &uri);
+    assert!(
+        stopped.check_result.is_none(),
+        "anti-vacuity: a parse error must stop the pass before evaluation"
+    );
+    assert_eq!(state.last_content_hash(), None);
+    assert!(!state.is_engine_initialized());
+
+    let first_result = compute_diagnostics_with_state(&mut state, CIRCULAR_LET_SRC, &uri);
+    let key = state.last_content_hash();
+    assert!(
+        key.is_some(),
+        "an evaluated pass records its eval-cache key"
+    );
+    let first = circular_let_errors(&first_result);
+    assert!(
+        !first.is_empty(),
+        "the evaluated pass must report its circular let-binding ERROR; got: {:#?}",
+        first_result.diagnostics
+    );
+
+    compute_diagnostics_with_state(&mut state, parse_error_src, &uri);
+    assert_eq!(
+        state.last_content_hash(),
+        key,
+        "a pass stopped by a parse error must not advance the eval-cache key"
+    );
+    assert!(state.is_engine_initialized());
+
+    assert_compile_clean_typeparam_fixtures_carry_no_error();
+    let skipped =
+        compute_diagnostics_with_state(&mut state, DECLARED_ONLY_GENERIC_TYPEPARAM_SRC, &uri);
+    let skip_code = Some(LspDiagnosticCode::EvalSkippedUnrepresentableCell.into());
+    assert!(
+        skipped.diagnostics.iter().any(|d| d.code == skip_code),
+        "anti-vacuity: the eval guard must still skip this fixture; got: {:#?}",
+        skipped.diagnostics
+    );
+    assert!(skipped.check_result.is_none());
+    assert_eq!(
+        state.last_content_hash(),
+        key,
+        "a pass stopped by the eval guard must not advance the eval-cache key"
+    );
+    assert!(state.is_engine_initialized());
+
+    let again = compute_diagnostics_with_state(&mut state, CIRCULAR_LET_SRC, &uri);
+    assert_eq!(
+        circular_let_errors(&again),
+        first,
+        "the content last evaluated must be re-diagnosed with the same eval diagnostics"
+    );
+    assert!(again.check_result.is_some());
+}
+
 /// Eval-time diagnostics are reported on the first call on a fresh state
 /// and again on an unchanged repeat: both calls report the circular
 /// let-binding ERROR and a CheckResult, report the same set of those
 /// ERRORs, and return no log line.
-///
-/// Replaces two pins that wrote a matching eval-cache key into a
-/// fresh `EvalState` to force the engine-init guard's precondition (key
-/// matches, engine uninitialized), then asserted that the cold-start
-/// branch ran and that the guard's warning came back in `log_messages`.
-/// Recorded limitation: that precondition is not constructible through
-/// the public API. It arises only from a panic inside eval after the
-/// cold-start engine replacement, followed by the server's Mutex poison
-/// recovery. So the guard's `&& is_engine_initialized()` conjunct and its
-/// log line are pinned here on their reachable arms only: on every
-/// publicly reachable call sequence the guard stays quiet.
 #[test]
 fn eval_diagnostics_reported_on_first_and_repeat_calls() {
     let uri = test_uri();
@@ -1352,12 +1406,7 @@ fn forall_per_element_constraint_violation_surfaces_element_index() {
     let computation_failed_diags: Vec<_> = result
         .diagnostics
         .iter()
-        .filter(|d| {
-            d.code
-                == Some(lsp_types::NumberOrString::String(
-                    "computation-failed".to_string(),
-                ))
-        })
+        .filter(|d| d.code == Some(LspDiagnosticCode::ComputationFailed.into()))
         .collect();
     assert!(
         computation_failed_diags.is_empty(),
@@ -1727,7 +1776,9 @@ fn eval_diag_format_solver_infeasible() {
 /// that the injected solver was actually dispatched.
 #[test]
 fn eval_diag_format_solver_no_progress() {
-    let solver = MockConstraintSolver::new_no_progress("iteration limit reached");
+    let solver = MockConstraintSolver::new_no_progress(reify_ir::NoProgressReason::ExecutorError(
+        "iteration limit reached".into(),
+    ));
     let (counter, diags) = run_solver_on_constrained_auto_param(solver);
 
     assert!(
@@ -1745,233 +1796,6 @@ fn eval_diag_format_solver_no_progress() {
         diags
     );
     assert_no_violation_format(&diags, "solver_no_progress");
-}
-
-// --- task #2337 step-17: freshness diagnostic tests ---
-
-/// Helper: compile `source` the way production does and evaluate it on a
-/// trampoline-free engine twice:
-///   1. Cold eval (all cells → Final).
-///   2. Eval with a forced panic on `cell_id` (cell → Failed; cells that
-///      depend on it → Pending via §9.2 propagation).
-///
-/// A Failed or Pending cell is unreachable through the public pipeline
-/// (`EvalState::new` registers no trampoline that could fail), so the
-/// freshness tests drive [`freshness_diagnostics`] on this engine
-/// directly.
-///
-/// `test-instrumentation` feature is enabled in dev-deps (Cargo.toml line 29).
-#[cfg(any(test, feature = "test-support"))]
-fn build_engine_with_failed_cell(
-    source: &str,
-    cell_id: ValueCellId,
-) -> (reify_eval::Engine, CompiledDocument) {
-    let analysis = analyse_like_production(source);
-
-    let checker = SimpleConstraintChecker;
-    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
-    let document = analysis.document().loaded_into(&mut engine);
-
-    // Pass 1: cold eval — initialises the cache (all cells → Final).
-    let _ = engine.eval(document.module());
-
-    // Inject forced panic and run a second full eval.
-    engine.set_panic_on_eval(cell_id);
-    let _ = engine.eval(document.module());
-    // After pass 2: `cell_id` is Failed; its dependents are Pending.
-
-    (engine, document)
-}
-
-/// Helper: [`freshness_diagnostics`] over `engine`'s evaluated state, with the
-/// guard valuation taken from the engine's snapshot values.
-#[cfg(any(test, feature = "test-support"))]
-fn freshness_diagnostics_after_eval(
-    engine: &reify_eval::Engine,
-    document: &CompiledDocument,
-    source: &str,
-) -> Vec<lsp_types::Diagnostic> {
-    let guard_values = engine
-        .check_snapshot(document.module())
-        .expect("snapshot after eval")
-        .values;
-    freshness_diagnostics(engine, document, &guard_values, source)
-}
-
-/// (a) [`freshness_diagnostics`] must emit an ERROR diagnostic with
-/// `code == "computation-failed"` for a cell whose freshness is Failed
-/// (forced-panic via test-instrumentation).
-#[cfg(any(test, feature = "test-support"))]
-#[test]
-fn freshness_diagnostics_emits_failed_diagnostic_for_failed_cell() {
-    // Force `Bracket.volume` (the only `let` in bracket_source) to fail.
-    let volume_id = ValueCellId::new("Bracket", "volume");
-    let source = reify_test_support::bracket_source();
-    let (engine, document) = build_engine_with_failed_cell(source, volume_id.clone());
-
-    let diagnostics = freshness_diagnostics_after_eval(&engine, &document, source);
-
-    let failed_diags: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| {
-            d.code
-                == Some(lsp_types::NumberOrString::String(
-                    "computation-failed".to_string(),
-                ))
-        })
-        .collect();
-
-    assert!(
-        !failed_diags.is_empty(),
-        "expected at least one 'computation-failed' ERROR diagnostic (got 0); \
-         all diagnostics: {:#?}",
-        diagnostics
-    );
-
-    // Pin that Bracket.volume's source span is among the failed diagnostics,
-    // read off the compiled module rather than hardcoded (a line number
-    // would drift if bracket_source changes, and stdlib templates may add
-    // extra let cells in the future).
-    let volume_span = document
-        .module()
-        .templates
-        .iter()
-        .flat_map(|t| t.value_cells.iter())
-        .find(|vc| vc.id == volume_id)
-        .map(|vc| vc.span)
-        .expect("Bracket.volume cell must be present in compiled bracket_source");
-    let volume_range = convert::span_to_range(source, volume_span);
-
-    let covers_volume = failed_diags.iter().any(|d| d.range == volume_range);
-    assert!(
-        covers_volume,
-        "expected a 'computation-failed' diagnostic anchored at Bracket.volume's range \
-         ({:?}); failed diagnostics: {:#?}",
-        volume_range, failed_diags
-    );
-    assert_eq!(
-        failed_diags
-            .iter()
-            .find(|d| d.range == volume_range)
-            .unwrap()
-            .severity,
-        Some(DiagnosticSeverity::ERROR),
-        "computation-failed diagnostic for Bracket.volume must have ERROR severity"
-    );
-}
-
-/// (b) [`freshness_diagnostics`] must emit at least one WARNING diagnostic
-/// with `code == "computation-pending"` for a cell that is Pending because its
-/// upstream dependency failed (Failed leaf → Pending consumer, arch §9.2).
-///
-/// Setup: use a custom let-chain source (`S.base` → `S.derived`) so that
-/// `set_panic_on_eval(S.base)` (a let cell) causes `S.base` to fail and
-/// `S.derived` to become Pending.
-///
-/// Note: `set_panic_on_eval` only affects `let` cells (evaluated in the
-/// let-binding evaluation loop) — not `param` cells.  Hence we use a
-/// dedicated let-chain source rather than bracket_source (where `width` is
-/// a param and would not be affected by `set_panic_on_eval`).
-#[cfg(any(test, feature = "test-support"))]
-#[test]
-fn freshness_diagnostics_emits_pending_diagnostic_for_pending_cell() {
-    // Source with a let-chain: S.derived depends on S.base.
-    // Forcing S.base (a let) to fail makes S.derived Pending (arch §9.2).
-    let source = "structure S {\n    let base = 1.0\n    let derived = base + 1.0\n}";
-    let base_id = ValueCellId::new("S", "base");
-    let (engine, document) = build_engine_with_failed_cell(source, base_id);
-
-    let diagnostics = freshness_diagnostics_after_eval(&engine, &document, source);
-
-    let pending_diags: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| {
-            d.code
-                == Some(lsp_types::NumberOrString::String(
-                    "computation-pending".to_string(),
-                ))
-        })
-        .collect();
-
-    assert!(
-        !pending_diags.is_empty(),
-        "expected at least one 'computation-pending' WARNING diagnostic \
-         (S.derived is Pending because S.base failed), \
-         got zero; all diagnostics: {:#?}",
-        diagnostics
-    );
-    for d in &pending_diags {
-        assert_eq!(
-            d.severity,
-            Some(DiagnosticSeverity::WARNING),
-            "computation-pending diagnostic must have WARNING severity, got {:?}",
-            d.severity
-        );
-    }
-}
-
-/// (b2) The `computation-pending` diagnostic message must embed the upstream
-/// cell name (e.g. `"S.base"`) so the user sees which dependency failed.
-///
-/// Setup is identical to the sibling test above: `S.base` → `S.derived`
-/// let-chain; force `S.base` Failed; `S.derived` becomes Pending.
-///
-/// Asserts:
-///   (i)   at least one `computation-pending` diagnostic exists.
-///   (ii)  its `message` starts with the static prefix
-///         `"computation pending: upstream dependency failed"` (backward-
-///         compatible prefix that editor integrations may match on).
-///   (iii) its `message` contains the parenthesized suffix
-///         `"(because S.base failed)"` — pinning the exact user-visible
-///         wording the enrichment introduces.
-#[cfg(any(test, feature = "test-support"))]
-#[test]
-fn pending_diagnostic_message_includes_upstream_cell_name() {
-    // Same let-chain source and setup as the sibling pending-diagnostic test.
-    let source = "structure S {\n    let base = 1.0\n    let derived = base + 1.0\n}";
-    let base_id = ValueCellId::new("S", "base");
-    let (engine, document) = build_engine_with_failed_cell(source, base_id);
-
-    let diagnostics = freshness_diagnostics_after_eval(&engine, &document, source);
-
-    let pending_diags: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| {
-            d.code
-                == Some(lsp_types::NumberOrString::String(
-                    "computation-pending".to_string(),
-                ))
-        })
-        .collect();
-
-    // (i) At least one pending diagnostic must exist.
-    assert!(
-        !pending_diags.is_empty(),
-        "expected at least one 'computation-pending' diagnostic \
-         (S.derived is Pending because S.base failed); \
-         got zero; all diagnostics: {:#?}",
-        diagnostics
-    );
-
-    for d in &pending_diags {
-        // (ii) Prefix must be preserved for backward compatibility.
-        assert!(
-            d.message
-                .starts_with("computation pending: upstream dependency failed"),
-            "computation-pending message must start with the static prefix; \
-             got: {:?}",
-            d.message
-        );
-
-        // (iii) The parenthesized "(because S.base failed)" suffix must appear
-        //       in the message — pins the exact wording the enrichment introduces.
-        assert!(
-            d.message.contains("(because S.base failed)"),
-            "computation-pending message must contain \"(because S.base failed)\" \
-             (parenthesized upstream cell name); got: {:?}",
-            d.message
-        );
-    }
 }
 
 /// (c) A normal evaluation (all cells Final) must produce zero freshness-code
@@ -1993,10 +1817,8 @@ fn normal_eval_emits_no_freshness_diagnostics() {
         .diagnostics
         .iter()
         .filter(|d| {
-            matches!(&d.code,
-                Some(lsp_types::NumberOrString::String(s))
-                    if s == "computation-failed" || s == "computation-pending"
-            )
+            d.code == Some(LspDiagnosticCode::ComputationFailed.into())
+                || d.code == Some(LspDiagnosticCode::ComputationPending.into())
         })
         .collect();
 
@@ -2310,12 +2132,7 @@ fn constraint_violation_does_not_produce_computation_failed() {
     let computation_failed_diags: Vec<_> = result
         .diagnostics
         .iter()
-        .filter(|d| {
-            d.code
-                == Some(lsp_types::NumberOrString::String(
-                    "computation-failed".to_string(),
-                ))
-        })
+        .filter(|d| d.code == Some(LspDiagnosticCode::ComputationFailed.into()))
         .collect();
     assert!(
         computation_failed_diags.is_empty(),
@@ -2515,10 +2332,7 @@ fn fea_indeterminate_constraint_emits_info_hint() {
         .iter()
         .filter(|d| {
             d.severity == Some(DiagnosticSeverity::INFORMATION)
-                && d.code
-                    == Some(lsp_types::NumberOrString::String(
-                        FEA_NOT_EVALUATED_CODE.to_string(),
-                    ))
+                && d.code == Some(LspDiagnosticCode::FeaNotEvaluated.into())
         })
         .collect();
     for hint in &hints {
@@ -2528,8 +2342,7 @@ fn fea_indeterminate_constraint_emits_info_hint() {
             "FEA hint must carry source \"reify\"; got: {hint:#?}"
         );
         // The `hints` filter above identifies by `code` (a
-        // wording-independent handle — see `FEA_NOT_EVALUATED_CODE`'s
-        // doc comment), so it no longer pins the exact message text.
+        // wording-independent handle — see `LspDiagnosticCode::FeaNotEvaluated`), so it no longer pins the exact message text.
         // Assert it here instead, once each diagnostic is already known
         // to be the FEA hint, so the task's exact-wording requirement
         // stays locked by a real test.
@@ -2634,10 +2447,7 @@ fn fea_hint_excludes_auto_param_indeterminate_and_dedups_per_constraint() {
         .iter()
         .filter(|d| {
             d.severity == Some(DiagnosticSeverity::INFORMATION)
-                && d.code
-                    == Some(lsp_types::NumberOrString::String(
-                        FEA_NOT_EVALUATED_CODE.to_string(),
-                    ))
+                && d.code == Some(LspDiagnosticCode::FeaNotEvaluated.into())
         })
         .collect();
 
@@ -2699,7 +2509,7 @@ fn fea_hint_excludes_auto_param_indeterminate_and_dedups_per_constraint() {
 /// C2): the FEA "not evaluated in editor" Info hint must not double up
 /// with a freshness diagnostic (`computation-pending` /
 /// `computation-failed`, arch §7.1/§9.2, emitted by
-/// [`freshness_diagnostics`]) for the same underlying unevaluated FEA
+/// `freshness::freshness_diagnostics`) for the same underlying unevaluated FEA
 /// value cell over the [`FEA_BEARING_SRC`] fixture.
 ///
 /// Under the trampoline-free posture, an unregistered `@optimized`
@@ -2725,10 +2535,7 @@ fn fea_hint_does_not_duplicate_as_freshness_diagnostic() {
         .iter()
         .filter(|d| {
             d.severity == Some(DiagnosticSeverity::INFORMATION)
-                && d.code
-                    == Some(lsp_types::NumberOrString::String(
-                        FEA_NOT_EVALUATED_CODE.to_string(),
-                    ))
+                && d.code == Some(LspDiagnosticCode::FeaNotEvaluated.into())
         })
         .collect();
     assert!(
@@ -2737,9 +2544,9 @@ fn fea_hint_does_not_duplicate_as_freshness_diagnostic() {
         result.diagnostics
     );
 
-    let freshness_codes = [
-        lsp_types::NumberOrString::String("computation-pending".to_string()),
-        lsp_types::NumberOrString::String("computation-failed".to_string()),
+    let freshness_codes: [lsp_types::NumberOrString; 2] = [
+        LspDiagnosticCode::ComputationPending.into(),
+        LspDiagnosticCode::ComputationFailed.into(),
     ];
     let freshness_diags: Vec<_> = result
         .diagnostics
@@ -2808,10 +2615,7 @@ fn fea_hint_two_fea_constraints_each_get_distinct_span_hint() {
         .iter()
         .filter(|d| {
             d.severity == Some(DiagnosticSeverity::INFORMATION)
-                && d.code
-                    == Some(lsp_types::NumberOrString::String(
-                        FEA_NOT_EVALUATED_CODE.to_string(),
-                    ))
+                && d.code == Some(LspDiagnosticCode::FeaNotEvaluated.into())
         })
         .collect();
 

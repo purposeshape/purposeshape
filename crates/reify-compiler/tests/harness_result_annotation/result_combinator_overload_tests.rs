@@ -5,12 +5,12 @@
 //! Every source here declares a user-defined generic
 //! `unwrap_or<T,E>(r: Result<T,E>, ..)` alongside the stdlib
 //! `unwrap_or<T>(o: Option<T>, dflt: T) -> T` from `option_recovery.ri`
-//! (pulled in via `compile_source_with_stdlib`), so every call has TWO
+//! (pulled in via `bootstrap_compile_source_with_stdlib`), so every call has TWO
 //! wildcard-matching generic candidates and must be disambiguated by
 //! constructor head rather than exact-equality.
 
 use reify_core::{DiagnosticCode, Severity, Type};
-use reify_test_support::{compile_source_with_stdlib, get_let_expr};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, get_let_expr};
 
 // ── (a) Signal 2: Option vs Result overload disambiguation ──────────────────
 
@@ -37,7 +37,7 @@ structure S {
     let b = unwrap_or(some(5mm), 0mm)
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -92,7 +92,7 @@ structure S {
     let v = unwrap_or(r, "y")
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     assert!(
         module

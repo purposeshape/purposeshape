@@ -9,7 +9,7 @@
 
 use reify_core::{DiagnosticCode, Severity, ValueCellId};
 use reify_eval::Engine;
-use reify_test_support::{MockConstraintChecker, cnid, collect_errors, compile_source_with_stdlib};
+use reify_test_support::{MockConstraintChecker, cnid, collect_errors, bootstrap_compile_source_with_stdlib};
 
 use reify_test_support::workspace_root::workspace_root;
 
@@ -17,7 +17,7 @@ use reify_test_support::workspace_root::workspace_root;
 fn ssc_refuted_pair_is_refuted_naming_the_second_constraint() {
     let path = workspace_root().join("tests/prd-gate/fixtures/ssc_refuted_pair.ri");
     let src = std::fs::read_to_string(&path).expect("read ssc_refuted_pair.ri");
-    let compiled = compile_source_with_stdlib(&src);
+    let compiled = bootstrap_compile_source_with_stdlib(&src);
     assert!(
         collect_errors(&compiled.diagnostics).is_empty(),
         "the fixture must compile cleanly; got {:#?}",

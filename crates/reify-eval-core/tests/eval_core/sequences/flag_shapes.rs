@@ -44,6 +44,12 @@ fn trial_shapes(trial: &Trial) -> BTreeSet<Shape> {
     let seeds = trial.own_seeds();
     let own = depended(worked, &seeds);
     let mut reached = BTreeSet::new();
+    if trial.supposes_absent() {
+        reached.insert(Shape::ProbeTrialSupposedAbsent);
+    }
+    if trial.supposes_unassigned() {
+        reached.insert(Shape::ProbeTrialSupposedUnassigned);
+    }
     for place in trial.demand() {
         let answer = trial.answer(place);
         let declaration = declaration_depended(worked, &own, &seeds, place);

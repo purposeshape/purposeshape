@@ -20,7 +20,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::identity::{RealizationNodeId, ValueCellId};
 use reify_eval::Engine;
 use reify_ir::{ExportFormat, Value};
-use reify_test_support::{MockGeometryKernel, compile_source};
+use reify_test_support::{MockGeometryKernel, bootstrap_compile_source};
 
 /// Minimal fixture: one geometry param backed by a `box()` realization.
 ///
@@ -42,7 +42,7 @@ const WIDGET_SRC: &str = r#"structure def Widget {
 /// `Value::Undef` because reify-stdlib has no `RealizationNodeId` access.
 #[test]
 fn box_eval_yields_symbolic_geometry_handle() {
-    let compiled = compile_source(WIDGET_SRC);
+    let compiled = bootstrap_compile_source(WIDGET_SRC);
 
     let compile_errors: Vec<_> = compiled
         .diagnostics
@@ -109,7 +109,7 @@ fn box_eval_yields_symbolic_geometry_handle() {
 /// byte-identical output.
 #[test]
 fn eval_and_build_handles_are_content_hash_equal() {
-    let compiled = compile_source(WIDGET_SRC);
+    let compiled = bootstrap_compile_source(WIDGET_SRC);
     let cell_id = ValueCellId::new("Widget", "body");
 
     // Path A: pure eval (no kernel) — symbolic handle (kernel_handle = None).
@@ -202,7 +202,7 @@ fn eval_and_build_handles_are_content_hash_equal() {
 /// independent runs.  Becomes green after step-6 hardens the shared fn.
 #[test]
 fn eval_upstream_values_hash_is_cross_run_stable() {
-    let compiled = compile_source(WIDGET_SRC);
+    let compiled = bootstrap_compile_source(WIDGET_SRC);
     let cell_id = ValueCellId::new("Widget", "body");
 
     // Run 1 — fresh Engine.

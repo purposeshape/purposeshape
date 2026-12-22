@@ -108,6 +108,13 @@ shapes! {
     TrialChangedGuard,
     /// A collection path whose count differs between two trials of a solve.
     TrialChangedCount,
+    /// A trial of a solve whose own view supposes absent at a place: a
+    /// candidate leaving an unknown absent.
+    SolveTrialSupposedAbsent,
+    /// A trial of a solve whose own view supposes the failure
+    /// `toy::unassigned()` at a place: a candidate leaving an unknown
+    /// unassigned.
+    SolveTrialSupposedUnassigned,
     /// An edit after which a solve with the same reads before its view
     /// rested on a member whose content differs from the one it had in the
     /// snapshot edited from.
@@ -298,6 +305,13 @@ shapes! {
     /// A read through a probe's view of an opener its trial deferred to the
     /// state the probe runs in, answered with no failure.
     ViewReadDeferredOpener,
+    /// A trial of a probe whose own view supposes absent at a place: a
+    /// candidate leaving an unknown absent.
+    ProbeTrialSupposedAbsent,
+    /// A trial of a probe whose own view supposes the failure
+    /// `toy::unassigned()` at a place: a candidate leaving an unknown
+    /// unassigned.
+    ProbeTrialSupposedUnassigned,
     /// A read through the view of a probe that ran trials inside another
     /// probe's trial, which depended on the outer substitution and not on
     /// the inner probe's own.
@@ -320,9 +334,37 @@ shapes! {
     /// answers.
     EditedTrialSupposedOtherType,
     /// A read an edited snapshot spoke for that the probe flagged as not
-    /// depending on its view, which a fresh core on the unedited snapshot
+    /// depending on its own view, which a fresh core on the enclosing
+    /// chain's edited snapshot, the snapshot itself for a probe's trial,
     /// answered alike.
     EditedTrialReadDidNotDepend,
+    /// A read a chain of trials made three views deep or more that its
+    /// edited snapshot spoke for and a fresh core answered alike.
+    EditedTrialThreeViewsDeep,
+    /// A compared read of a chain of trials that reached a view-opener
+    /// which followed the trial.
+    EditedTrialReachedFollower,
+    /// A compared read of a trial nested in another that reached a
+    /// view-opener deferred to an enclosing trial's state, not the
+    /// snapshot's.
+    EditedTrialReachedDeferredFromTwoViews,
+    /// A compared read that reached a view-opener an opener of its chain
+    /// took in, held in the edited snapshot at its answer there (the answer
+    /// that stays).
+    EditedTrialAnswerStayed,
+    /// A read on a loop between two openers, each meeting the other's
+    /// unknown only through its own view, whose failure the comparison
+    /// accepted.
+    EditedTrialLoopAccepted,
+    /// A solve's first answer on a snapshot whose accepted trial the two
+    /// answer-only checks judged: its constraints hold on the snapshot, and
+    /// each place it read answers there what the trial saw.
+    AcceptedTrialChecked,
+    /// A solve's first answer on a snapshot whose accepted trial the two
+    /// answer-only checks left out: a warm-started solve whose trials met a
+    /// view-opener that opened a view of its own, its run filed nowhere
+    /// (`filed_nowhere`).
+    AcceptedTrialLeftOutFiledNowhere,
     /// A final or pending answer at a node other than a slow one, told to
     /// a request shown an intermediate answer there before: a reader shown
     /// what a slow node's partial gives it (contract 9).

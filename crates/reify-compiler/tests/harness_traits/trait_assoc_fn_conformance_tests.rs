@@ -1,6 +1,7 @@
 //! Integration tests for task 3939 δ (trait associated functions): the
 //! producer-end signal driven through the FULL compile pipeline via
-//! `reify_test_support::compile_source` (grammar + lowering landed by α/β/γ).
+//! `reify_test_support::check_faithful::check_source_as`, which compiles each
+//! source exactly as `reify check` does (grammar + lowering landed by α/β/γ).
 //!
 //! Unlike the in-crate `conformance/mod.rs` unit tests — which hand-build
 //! `CompiledTrait` / `StructureDef` fixtures and call `pub(crate)
@@ -13,7 +14,12 @@
 //! stores an empty `Vec` on every template).
 
 use reify_core::DiagnosticCode;
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::check_faithful::{FaithfulCheck, check_source_as};
+
+/// Check `source` as `reify check` would, as the file `trait_assoc_fn_conformance.ri`.
+fn faithful(source: &str) -> FaithfulCheck {
+    check_source_as("trait_assoc_fn_conformance", source)
+}
 
 /// (a) A trait with a bodyless required assoc fn `fn req(self) -> Real` plus a
 /// structure that declares conformance but cannot provide `req` must surface
@@ -28,8 +34,8 @@ trait Shape {
 structure def S : Shape {
 }
 "#;
-    let module = compile_source(source);
-    let errors = errors_only(&module);
+    let check = faithful(source);
+    let errors = check.errors();
 
     let fn_not_satisfied: Vec<_> = errors
         .iter()
@@ -40,7 +46,7 @@ structure def S : Shape {
         1,
         "expected exactly one TraitFnNotSatisfied error for the missing required \
          assoc fn 'req'; all diagnostics: {:?}",
-        module.diagnostics
+        check.diagnostics
     );
     let msg = &fn_not_satisfied[0].message;
     assert!(
@@ -72,20 +78,26 @@ trait Shape {
 structure def S : Shape {
 }
 "#;
-    let module = compile_source(source);
+    let check = faithful(source);
+    assert!(
+        check.errors().is_empty(),
+        "a default-providing assoc fn should compile with zero errors: {:?}",
+        check.diagnostics
+    );
 
     // A default-providing fn imposes no requirement, so conformance is clean:
     // no missing-fn or signature-mismatch diagnostics should fire.
     assert!(
-        !module.diagnostics.iter().any(|d| {
-            d.code == Some(DiagnosticCode::TraitFnNotSatisfied)
-                || d.code == Some(DiagnosticCode::TraitFnSignatureMismatch)
+        !check.diagnostics.iter().any(|d| {
+            d.diagnostic.code == Some(DiagnosticCode::TraitFnNotSatisfied)
+                || d.diagnostic.code == Some(DiagnosticCode::TraitFnSignatureMismatch)
         }),
         "a default-providing assoc fn should conform cleanly; got: {:?}",
-        module.diagnostics
+        check.diagnostics
     );
 
-    let template = module
+    let template = check
+        .entry()
         .templates
         .iter()
         .find(|t| t.name == "S")

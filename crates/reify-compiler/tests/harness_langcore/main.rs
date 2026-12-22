@@ -30,6 +30,7 @@ mod spec_param_override_compile_tests;
 mod specialization_scope_e2e_tests;
 mod specialization_scope_lowering_tests;
 mod specialization_scope_validation_tests;
+mod sub_member_typing_support;
 mod type_alias_compile_tests;
 mod type_error_propagation_tests;
 mod type_expr_kind_dispatch_tests;

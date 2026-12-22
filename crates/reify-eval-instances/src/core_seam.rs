@@ -6,9 +6,8 @@
 //!
 //! The claim of determinism (PRD 5.4, rule 8): no kind of this crate uses
 //! what was there last time, and none opens a view but a solve, which
-//! opens each as a `trial_walk::Trial` (the test solver of decision D8,
-//! compiled for tests only, and a solve of the solve crate), so every other
-//! result follows from its reads alone. A solve's follows from its reads and from
+//! opens each as a `trial_walk::Trial` (a solve of the solve crate), so
+//! every other result follows from its reads alone. A solve's follows from its reads and from
 //! its trials' reads, each through a view it opens once its own reads are
 //! done (O9) and drops before the next opens; the core (#10562) stores its
 //! result with what its trials rested on.
@@ -60,9 +59,9 @@
 //!   there is undetermined, described (first used by θ₁, #10647).
 //! - `ambiguous_declaration`: the body answers that two or more of its
 //!   name's declarations hold, described (first used by θ₂, #10648).
-//! - `child_value`, for the test solver: the value of a child the body
-//!   declares, none where it is absent; where it failed, the body answers
-//!   that failure;
+//! - `child_value`, in tests only: the value of a child the body declares,
+//!   none where it is absent; where it failed, the body answers that
+//!   failure;
 //! - `suppose`, for a solve's trial alone: the view the body opens
 //!   supposing each of a batch of cells to hold a result, and what a read
 //!   through it gave, read as `read_each` reads, with whether it depended
@@ -236,7 +235,7 @@ fn read_of<T>(outcome: Outcome<T>) -> Read<T> {
     }
 }
 
-#[cfg(any(test, feature = "test-solver"))]
+#[cfg(test)]
 pub(crate) async fn child_value<T: Value, Out: Value>(
     cx: &Cx,
     step: Step,
@@ -275,6 +274,20 @@ impl Supposition<'_> {
     pub(crate) async fn read<T: Value>(&self, at: &Ref) -> (Read<T>, bool) {
         let viewed = self.view.read::<T>(at).await;
         (read_of(viewed.outcome), viewed.depended)
+    }
+
+    /// As [`Supposition::read`], with the core's failure where the read
+    /// failed, so a walk can follow it to where it starts.
+    pub(crate) async fn read_failing<T: Value>(
+        &self,
+        at: &Ref,
+    ) -> (Read<T>, Option<Failure>, bool) {
+        let viewed = self.view.read::<T>(at).await;
+        let failure = match &viewed.outcome {
+            Outcome::Failure(failure) => Some(failure.clone()),
+            Outcome::Value(_) | Outcome::Absent => None,
+        };
+        (read_of(viewed.outcome), failure, viewed.depended)
     }
 }
 

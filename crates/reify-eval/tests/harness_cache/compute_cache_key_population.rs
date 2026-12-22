@@ -22,7 +22,7 @@ use reify_core::{ContentHash, ValueCellId};
 use reify_eval::compute_cache_key;
 use reify_ir::ExportFormat;
 use reify_test_support::{
-    make_engine_with_mock_kernel, make_simple_engine, parse_and_compile_with_stdlib,
+    make_engine_with_mock_kernel, make_simple_engine, bootstrap_parse_and_compile_with_stdlib,
 };
 
 // The cantilever smoke fixture — loaded at compile time so the test binary is
@@ -50,7 +50,7 @@ struct NodeFacts {
 /// — the lowering, the `value_inputs` walk and the cache-key composition — runs
 /// BEFORE the trampoline dispatches, so no real solve is needed.
 fn eval_and_extract_node_facts(source: &str) -> NodeFacts {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     let _result = engine.eval(&compiled);
@@ -429,7 +429,7 @@ structure FeaBody {{
 /// hydrated body. No real solve is needed: the key is stored before the
 /// trampoline runs.
 fn redispatched_body_solve_key(source: &str) -> ContentHash {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_engine_with_mock_kernel();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     engine.build(&compiled, ExportFormat::Step);

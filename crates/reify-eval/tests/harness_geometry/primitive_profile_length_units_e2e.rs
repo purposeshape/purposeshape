@@ -23,14 +23,14 @@
 //!
 //! NO LONGER SIMPLER THAN ITS MODEL (task 5750, units-length η). This file used
 //! to record that primitives and profiles had no compile-layer LENGTH slot, so
-//! the STRICT `parse_and_compile` worked for BARE sources here and no
+//! the STRICT `bootstrap_parse_and_compile` worked for BARE sources here and no
 //! `compile_bare_spacing` workaround was needed. Task η landed those slots, so
 //! that claim is now FALSE and the strict helper would PANIC on every bare
 //! fixture below before eval ever ran.
 //!
 //! What replaces it is NOT a loosening.
-//! `reify_test_support::compile_expecting_only_arg_type_mismatch` swaps in the
-//! lenient `compile_source` and then re-asserts both halves the strict helper
+//! `reify_test_support::bootstrap_compile_expecting_only_arg_type_mismatch` swaps in the
+//! lenient `bootstrap_compile_source` and then re-asserts both halves the strict helper
 //! used to give: that the compile-layer `ArgTypeMismatch` really IS emitted,
 //! and that it is the ONLY Error-severity compile diagnostic. The second half
 //! is what keeps every "no op reached the kernel" assertion below from passing
@@ -47,29 +47,29 @@
 use reify_core::{DiagnosticCode, Severity};
 use reify_ir::GeometryOp;
 use reify_test_support::{
-    build_against_mock_kernel, compile_expecting_only_arg_type_mismatch, parse_and_compile,
+    build_against_mock_kernel, bootstrap_compile_expecting_only_arg_type_mismatch, bootstrap_parse_and_compile,
 };
 
 /// Build `source` against a mock kernel, returning the build diagnostics and
 /// every `GeometryOp` that reached the kernel.
 #[track_caller]
 fn build_capturing_ops(source: &str) -> (Vec<reify_core::Diagnostic>, Vec<GeometryOp>) {
-    build_against_mock_kernel(parse_and_compile(source))
+    build_against_mock_kernel(bootstrap_parse_and_compile(source))
 }
 
 /// The BARE-source counterpart of [`build_capturing_ops`] (task 5750).
 ///
 /// Task η gave every primitive and profile dimension a compile-layer LENGTH
 /// slot, so the bare sources in this file no longer compile clean and the
-/// strict `parse_and_compile` — which hard-asserts zero Error diagnostics —
+/// strict `bootstrap_parse_and_compile` — which hard-asserts zero Error diagnostics —
 /// would panic before eval ever ran. Uses the shared
-/// `reify_test_support::compile_expecting_only_arg_type_mismatch`, which swaps
-/// in the lenient `compile_source` and re-asserts both halves of what the
+/// `reify_test_support::bootstrap_compile_expecting_only_arg_type_mismatch`, which swaps
+/// in the lenient `bootstrap_compile_source` and re-asserts both halves of what the
 /// strict helper used to guarantee — see the module doc for why that is a
 /// TIGHTENING rather than a loosening.
 #[track_caller]
 fn build_capturing_ops_bare(source: &str) -> (Vec<reify_core::Diagnostic>, Vec<GeometryOp>) {
-    build_against_mock_kernel(compile_expecting_only_arg_type_mismatch(
+    build_against_mock_kernel(bootstrap_compile_expecting_only_arg_type_mismatch(
         source,
         "primitive/profile dimension",
     ))
@@ -167,7 +167,7 @@ fn bare_box_dimensions_drop_the_op_with_a_coded_error() {
 }
 
 /// The control that keeps the row above from passing vacuously: the SAME box
-/// with DIMENSIONED literals compiles under the STRICT `parse_and_compile` and
+/// with DIMENSIONED literals compiles under the STRICT `bootstrap_parse_and_compile` and
 /// builds with ZERO Error diagnostics and exactly ONE `Box` op, whose SI
 /// dimensions are unchanged by the gate (0.02 / 0.02 / 0.01 metres).
 #[test]

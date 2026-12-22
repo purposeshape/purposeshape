@@ -6,6 +6,7 @@
 //! stays this crate's (decision D2), so the solve crate declares these
 //! children through these functions and never builds a step itself.
 
+use reify_core::PathStep;
 use reify_eval_core::Step;
 
 use crate::constraint_name::UnknownName;
@@ -26,6 +27,18 @@ pub fn decision_step(unknown: &UnknownName) -> Step {
         steps => panic!(
             "a group lists its instance's own unknowns, each one step below it, not {steps:?}"
         ),
+    }
+}
+
+/// The step below its instance of the unknown a path's last step names: a
+/// member for a named unknown, `/auto[site]` for one with no name of its
+/// own; none for a step that names no unknown.
+// G-allow: reify-eval-solve's ReferenceCandidates keeps each list at it
+pub fn unknown_step(last: &PathStep) -> Option<Step> {
+    match last {
+        PathStep::Member(name) => Some(step_map::member(name)),
+        PathStep::Auto(site) => Some(step_map::auto(site)),
+        _ => None,
     }
 }
 

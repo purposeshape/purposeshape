@@ -45,7 +45,7 @@ use reify_eval::{
     CancellationHandle, ComputeFn, ComputeOutcome, DispatchError, RealizationReadHandle,
 };
 use reify_ir::{DeterminacyState, Freshness, OpaqueState, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Test A — EVAL-PATH CANCELLED→PENDING
@@ -73,7 +73,7 @@ fn always_cancelled_fn(
 #[test]
 fn eval_path_cancelled_leaves_output_vc_pending_not_failed() {
     let source = include_str!("fixtures/compute_identity.ri");
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     engine.register_compute_fn("test::identity", always_cancelled_fn as ComputeFn);

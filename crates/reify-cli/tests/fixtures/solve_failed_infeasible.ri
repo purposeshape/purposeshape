@@ -1,0 +1,13 @@
+// solve_failed_infeasible.ri — CLI eval fixture for task 9298: pins the
+// rendered undef cause of an infeasible auto solve byte for byte. The two
+// constraints on `x` contradict each other, so the solve is infeasible and
+// `reify eval` prints, on stderr:
+//   note: SolveFailedInfeasible.x is undef (because: solve failed: infeasible)
+
+module solve_failed_infeasible
+
+structure SolveFailedInfeasible {
+    param x: Length = auto
+    constraint x >= 8mm
+    constraint x <= 2mm
+}

@@ -14,7 +14,7 @@ use reify_eval_core::{
     Input, InputKey, Kind, KindId, Outcome, Path, Produced, Ref, SnapshotId,
 };
 
-use crate::probe::{self, Log, Probe, Saw};
+use crate::probe::{self, Log, Probe, Saw, Sight};
 use crate::toy::{self, Cell, Collection, Contented, Elements, Part, Problem, Solution};
 
 /// A test-local stand-in for a tolerant computation (catalogue, leaf ο):
@@ -525,6 +525,90 @@ fn a_false_determinism_claim_at_a_filled_key_is_reported_and_answers_the_result_
     assert!(
         failed.contains(&ClaimFailure::OtherContent),
         "a re-run is numbered on, so its content differs: {failed:?}"
+    );
+}
+
+thread_local! {
+    /// How many times `HeldContentPanics::content` panicked on this
+    /// thread.
+    static HELD_CONTENT_PANICS: Counted<u64> = const { Counted::new(0) };
+}
+
+/// `FalselyDeterministicSolve`'s body under an id of its own, whose
+/// `content` panics on a result numbered below the runs ended so far on
+/// this thread: on the result held at a key once a later run there has
+/// ended, never on the result a run has just produced. It breaks O15 and
+/// O17 on purpose.
+struct HeldContentPanics;
+
+impl Kind for HeldContentPanics {
+    type Out = Solution;
+    const ID: KindId = KindId("test.numbered_solve.held_content_panics");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Solution> {
+        <FalselyDeterministicSolve as Kind>::run(cx).await
+    }
+
+    fn content(out: &Solution) -> Option<Hash128> {
+        let ended = NUMBERED.with(Counted::get);
+        if matches!(out.0.last(), Some(Part::Int(run)) if *run < ended) {
+            HELD_CONTENT_PANICS.with(|panics| panics.set(panics.get() + 1));
+            panic!("toy content broke on the held result");
+        }
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// The model of the test above, with a kind whose `content` panics on the
+/// result held at the key once the second run there has ended: comparing
+/// the held result with the second run's meets the panic. As Leo ruled
+/// (2026-12-20, esc-12076-3, Q1 = B), a panic in a function beside the body
+/// on a result already stored is a failure at the path that needed it,
+/// given in the snapshot's index only: the second run's node answers the
+/// failure naming `content` in place of the held result, so slot/run, which
+/// reads it, is blocked under the second trial, and no claim is shown
+/// false. The host call returns.
+#[test]
+fn a_held_result_whose_content_panics_when_compared_with_a_later_run_gives_that_run_s_node_a_failure_naming_content()
+ {
+    let held = vec![Saw::int(1, true)];
+    let blocked = vec![Saw::of(
+        Sight::Failed(Failure::BlockedBy {
+            at: Ref::binding("solve"),
+        }),
+        true,
+    )];
+
+    NUMBERED.with(|runs| runs.set(0));
+    HELD_CONTENT_PANICS.with(|panics| panics.set(0));
+    let mut session = numbered_builder()
+        .kind::<HeldContentPanics>()
+        .expect("distinct kinds")
+        .build();
+    let Logged { log, events, .. } = logged(&mut session, HeldContentPanics::ID);
+    assert_eq!(
+        session.counters().body_runs(HeldContentPanics::ID),
+        2,
+        "the solve runs under each trial, the second time at a key where a result is filed"
+    );
+    assert_eq!(
+        log,
+        Log(vec![held, blocked]),
+        "under the second trial the solve's node answers the failure naming content, so slot/run is blocked by it"
+    );
+    assert_eq!(
+        claims_of_kind_failed(&events, HeldContentPanics::ID),
+        [],
+        "no claim is shown false where the held result's content panicked"
+    );
+    assert!(
+        HELD_CONTENT_PANICS.with(Counted::get) >= 1,
+        "comparing the held result with the second run's met the panic"
     );
 }
 

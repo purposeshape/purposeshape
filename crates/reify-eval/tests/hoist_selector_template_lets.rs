@@ -39,7 +39,7 @@
 
 use reify_core::ValueCellId;
 use reify_ir::{PersistentMap, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 const SOURCE: &str = r#"
 structure def FaceEcho {
@@ -62,7 +62,7 @@ fn field<'a>(m: &'a PersistentMap<String, Value>, k: &str) -> Option<&'a Value> 
 /// `Value::Selector` once the nested `face(b, "x_max")` ctor is hoisted.
 #[test]
 fn nested_named_leaf_selector_echoed_by_template_let_is_selector() {
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 

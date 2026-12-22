@@ -15,8 +15,8 @@ use argmin::core::{Executor, State, TerminationReason};
 use argmin::solver::neldermead::NelderMead;
 use reify_core::{ConstraintNodeId, DiagnosticCode, ValueCellId};
 use reify_ir::{
-    AutoParam, CompiledExpr, ObjectiveSet, ResolutionProblem, SolveResult, Value, ValueMap,
-    dimension_of,
+    AbstentionPoint, AutoParam, CompiledExpr, NoProgressReason, ObjectiveSet, ResolutionProblem,
+    SolveResult, Value, ValueMap, dimension_of,
 };
 
 use super::cost::{
@@ -795,7 +795,7 @@ pub(super) fn solve_core(
             tracing::warn!(error = %e, n_params, "solver executor failed");
             return (
                 SolveResult::NoProgress {
-                    reason: format!("solver error: {}", e),
+                    reason: NoProgressReason::ExecutorError(e.to_string()),
                 },
                 SolveMeta::default(),
             );
@@ -840,7 +840,7 @@ pub(super) fn solve_core(
             tracing::warn!(n_params, "solver returned no best parameter");
             return (
                 SolveResult::NoProgress {
-                    reason: "solver returned no solution".to_string(),
+                    reason: NoProgressReason::NoBestParam,
                 },
                 meta,
             );
@@ -887,7 +887,10 @@ pub(super) fn solve_core(
             {
                 return (
                     SolveResult::NoProgress {
-                        reason: format!("{} at fallback point", cause.reason()),
+                        reason: NoProgressReason::ObjectiveAbstained {
+                            cause,
+                            at: AbstentionPoint::FallbackPoint,
+                        },
                     },
                     meta,
                 );
@@ -942,7 +945,10 @@ pub(super) fn solve_core(
     {
         return (
             SolveResult::NoProgress {
-                reason: format!("{} at solution point", cause.reason()),
+                reason: NoProgressReason::ObjectiveAbstained {
+                    cause,
+                    at: AbstentionPoint::SolutionPoint,
+                },
             },
             meta,
         );
@@ -1313,9 +1319,11 @@ mod tests {
     /// this same outcome.
     #[test]
     fn non_finite_objective_fold_at_feasible_initial_returns_no_progress() {
-        use crate::solver::cost::ObjectiveAbstention;
         use reify_core::{ConstraintNodeId, DimensionVector, Type, ValueCellId};
-        use reify_ir::{AutoParam, BinOp, CompiledExpr, ObjectiveSense, ObjectiveSet, Value};
+        use reify_ir::{
+            AbstentionPoint, AutoParam, BinOp, CompiledExpr, NoProgressReason, ObjectiveAbstention,
+            ObjectiveSense, ObjectiveSet, Value,
+        };
 
         let x_id = ValueCellId::new("Part", "x");
 
@@ -1373,22 +1381,15 @@ mod tests {
         .0
         {
             SolveResult::NoProgress { reason } => {
-                // Whole-string, so the assertion covers BOTH halves the site
-                // composes: which cause fired, and where it was measured.
+                // Whole-value, so the assertion covers BOTH halves: which cause
+                // fired, and where it was measured.
                 assert_eq!(
                     reason,
-                    format!(
-                        "{} at solution point",
-                        ObjectiveAbstention::NonFiniteFold.reason()
-                    ),
-                    "the reason must name the FOLD specifically. Every term here \
-                     is well defined (so not `Undefined`) and every term VALUE \
-                     is finite (so not `NonFiniteTerm`) — only the weight makes \
-                     the accumulator non-finite, and each of the three causes \
-                     renders its own sentence. Comparing the whole string rather \
-                     than a substring is what makes that three-way, since \
-                     `NonFiniteTerm`'s sentence would satisfy a loose \
-                     \"non-finite\" match. Got: {reason}"
+                    NoProgressReason::ObjectiveAbstained {
+                        cause: ObjectiveAbstention::NonFiniteFold,
+                        at: AbstentionPoint::SolutionPoint,
+                    },
+                    "the reason must name the FOLD specifically: every term is well defined (not `Undefined`) and every term VALUE is finite (not `NonFiniteTerm`), so only the NaN weight makes the accumulator non-finite. Got: {reason:?}"
                 );
             }
             other => panic!(

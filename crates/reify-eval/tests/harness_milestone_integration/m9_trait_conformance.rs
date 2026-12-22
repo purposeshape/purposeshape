@@ -6,7 +6,7 @@
 
 use reify_core::{ModulePath, ValueCellId};
 use reify_ir::Satisfaction;
-use reify_test_support::{assert_no_eval_errors, make_simple_engine, parse_and_compile};
+use reify_test_support::{assert_no_eval_errors, make_simple_engine, bootstrap_parse_and_compile};
 
 /// Absolute path to the example file.
 fn example_path() -> std::path::PathBuf {
@@ -67,7 +67,7 @@ fn trait_conformance_compiles_and_evals() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/m9_trait_conformance.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     // Should have at least 1 template
     assert!(
@@ -102,7 +102,7 @@ fn basic_trait_values() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/m9_trait_conformance.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
@@ -124,7 +124,7 @@ fn default_injection_values() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/m9_trait_conformance.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
@@ -162,7 +162,7 @@ fn multi_trait_values() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/m9_trait_conformance.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
@@ -208,7 +208,7 @@ fn refinement_chain_values() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/m9_trait_conformance.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
@@ -282,7 +282,7 @@ fn diamond_merging_values() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/m9_trait_conformance.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
@@ -326,7 +326,7 @@ fn total_constraint_count() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/m9_trait_conformance.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);
@@ -358,7 +358,7 @@ fn qualified_access_disambiguation() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/m9_trait_conformance.ri should exist");
 
-    let compiled = parse_and_compile(&source);
+    let compiled = bootstrap_parse_and_compile(&source);
 
     let mut engine = make_simple_engine();
     let eval_result = engine.eval(&compiled);

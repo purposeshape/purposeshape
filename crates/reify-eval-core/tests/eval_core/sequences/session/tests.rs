@@ -5,10 +5,12 @@ use reify_eval_core::{
 use super::super::case::{Case, HostEvent, Then};
 use super::super::design::*;
 use super::super::expected::Invalid;
-use super::super::mismatch::Mismatch;
+use super::super::faulty_logs::{FaultyProbe, TrialsReversed, faulty_design};
+use super::super::mismatch::{Mismatch, MismatchKind};
 use super::super::reach::{Reach, Shape};
 use super::super::seen::Seen;
-use super::{check, toy_core};
+use super::super::under_probe::{p, three_views};
+use super::{check, core_with_probe, toy_core};
 use crate::toy;
 
 /// Root scope "r" with a cell "a" over "x" and a cell "b" adding "a"
@@ -322,6 +324,83 @@ fn a_solve_over_a_cell_a_guard_a_collection_and_a_call_is_checked_and_each_trial
         Shape::TrialReachedCall,
         Shape::TrialChangedGuard,
         Shape::TrialChangedCount,
+    ];
+    for shape in shapes {
+        assert!(reach.count(shape) > 0, "{shape:?}: {reach:?}");
+    }
+}
+
+/// Root scope "r" holding the probe p over the unknown u, a cell over
+/// "u0" = 2, trying u = 1, then u left absent, then unassigned, and
+/// reading u, a cell over u and "i0" = 7, and the element [0] of the
+/// collection col counting u; beside the toy solve s over the solved int
+/// part n, trying n left unassigned, then absent, then 2, whose
+/// constraint is the cell k over n. k is blocked under the failure and
+/// holds under absent, so s decides its second candidate.
+fn unassigned_parts_design() -> Inputs {
+    let held = members([
+        (step("u"), cell([input("u0")])),
+        (step("over_u_i"), cell([declarer([step("u")]), input("i0")])),
+        (step("col"), collection(declarer([step("u")]), input("el"))),
+        (
+            step("p"),
+            probe(
+                input("probe_problem"),
+                [declarer([step("u")])],
+                [
+                    declarer([step("u")]),
+                    declarer([step("over_u_i")]),
+                    declarer([step("col"), index(0)]),
+                ],
+            ),
+        ),
+        (
+            step("s"),
+            solve(
+                input("problem"),
+                [declarer([step("n")])],
+                [declarer([step("k")])],
+            ),
+        ),
+        (step("n"), solved_int(declarer([step("s")]), 0)),
+        (step("k"), cell([declarer([step("n")])])),
+    ]);
+    let probed = [
+        vec![Part::Int(1)],
+        vec![Part::Absent],
+        vec![Part::Unassigned],
+    ];
+    let solved = [
+        vec![Part::Unassigned],
+        vec![Part::Absent],
+        vec![Part::Int(2)],
+    ];
+    inputs([
+        (root("r"), declaration(scope("r.m"))),
+        (named("r.m"), held),
+        (named("el"), declaration(cell([input("i0")]))),
+        (named("u0"), int(2)),
+        (named("i0"), int(7)),
+        (named("probe_problem"), problem(probed, 3)),
+        (named("problem"), problem(solved, 1)),
+    ])
+}
+
+/// The check judges the flags against the reference's trace as it always
+/// does; this test asserts none of them by itself.
+#[test]
+fn a_probe_and_a_solve_supposing_absent_and_the_failure_are_checked_and_each_shape_counted() {
+    let paths = vec![r(&["p"]), r(&["s"]), r(&["n"])];
+    let case = Case {
+        inputs: unassigned_parts_design(),
+        events: vec![evaluate(paths, None)],
+    };
+    let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    let shapes = [
+        Shape::ProbeTrialSupposedAbsent,
+        Shape::ProbeTrialSupposedUnassigned,
+        Shape::SolveTrialSupposedAbsent,
+        Shape::SolveTrialSupposedUnassigned,
     ];
     for shape in shapes {
         assert!(reach.count(shape) > 0, "{shape:?}: {reach:?}");
@@ -1381,6 +1460,40 @@ fn a_probe_told_twice_on_one_snapshot_is_compared_once_and_on_two_snapshots_on_e
             2,
             "{shape:?}: compared on snapshot 0 and on its edit"
         );
+    }
+}
+
+#[test]
+fn a_probe_log_that_contradicts_the_edited_snapshot_is_reported_by_the_comparison_ahead_of_check_1()
+{
+    let case = Case {
+        inputs: faulty_design(),
+        events: vec![evaluate_on(0, vec![r(&["p"])], Then::End)],
+    };
+    let faulty = check(&case, &core_with_probe::<FaultyProbe<TrialsReversed>>);
+    let mismatch = faulty.expect_err("each trial's reads are logged under the other candidate");
+    assert_eq!(
+        mismatch.kind(),
+        MismatchKind::EditedSnapshot,
+        "the comparison, which shares no rule with the core, reports first: {mismatch}"
+    );
+}
+
+#[test]
+fn a_probe_s_nested_trials_are_compared_and_each_nesting_shape_counted() {
+    let case = Case {
+        inputs: three_views(true),
+        events: vec![evaluate_on(0, vec![p()], Then::End)],
+    };
+    let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    for shape in [
+        Shape::EditedTrialThreeViewsDeep,
+        Shape::EditedTrialReachedFollower,
+        Shape::EditedTrialReachedDeferredFromTwoViews,
+        Shape::EditedTrialAnswerStayed,
+        Shape::EditedTrialLoopAccepted,
+    ] {
+        assert!(reach.count(shape) > 0, "{shape:?}: {reach:?}");
     }
 }
 

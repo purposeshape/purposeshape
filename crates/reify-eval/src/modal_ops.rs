@@ -614,8 +614,8 @@ pub(crate) fn eigensolve_modal(
     }
 
     // Shift provenance (PRD contract clause C5): the returned set is a WINDOW
-    // around σ, not the bottom of the spectrum, because some eigenvalue lies
-    // between zero and σ and is absent from it. Advisory, not an error —
+    // around σ, not the bottom of the spectrum, because the first mode in |λ|
+    // order is absent from it (contract clause C5). Advisory, not an error —
     // inspecting a band around σ is a legitimate use.
     //
     // σ is named from `eig.shift` — the shift ACTUALLY used, per that field's
@@ -6572,7 +6572,7 @@ mod tests {
     ///
     /// The two dispatch arms compute `shift_skipped_modes` by structurally
     /// different predicates — the dense arm's
-    /// `any_eigenvalue_skipped_between_zero_and_shift` is ABSENCE-based and
+    /// `any_eigenvalue_nearer_zero_than_selection` is ABSENCE-based and
     /// exact, the Lanczos arm's `shift_provenance_from_factorization` is
     /// Cholesky/LU-based and conservative. Every other test here (and the
     /// committed `.ri` fixture pair, deliberately sized to n_free = 504) routes
@@ -6581,8 +6581,8 @@ mod tests {
     ///
     /// `n_free = 63 ≤ max(64, 2·n_modes)` takes the small-model dense arm before
     /// any factorization is attempted. σ between λ₃ and λ₄ with `n_modes = 2`
-    /// selects {λ₃, λ₄} and leaves λ₁, λ₂ inside `(0, σ)` and ABSENT — exactly
-    /// the condition that predicate tests.
+    /// selects {λ₃, λ₄} and leaves λ₁, λ₂ nearer zero than the window and
+    /// ABSENT — exactly the condition that predicate tests.
     #[test]
     fn shift_skipped_modes_warns_once_on_the_dense_path() {
         const N_NODES: usize = 23;

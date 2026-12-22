@@ -26,3 +26,21 @@ catalogue_answer = "failure \"not built yet\", task 11864, kind \"an unknown ins
 believed_answer = "blocked: `b`'s guard cell `x > 15mm` reads the failed `Asm.x` and is blocked by it, and a failed guard blocks what it guards; `Asm.x` answers the pinned failure"
 rests_on = "the instance plan's D13 item 17 (\"A guard that fails blocks the member it guards\", ruled 2026-11-26) and the contract's \"blocked by the failure at this ref\""
 escalation = "esc-11839-1"
+
+[[disputed]]
+entry = "braces/guard-of-argument-reading-receivers-solve-left-open"
+plan = "solve-on-the-core"
+path = "Asm.a.t"
+catalogue_answer = "failure \"cycle\", as at `Asm.wide` and `Asm.a.w`"
+believed_answer = "blocked: the solve reads, before its first trial, the guard of `t`'s argument (whether `t` is given or an unknown), not `t`'s cell, which reads `t`'s decision when the guard is false; so `Asm.a.t` only reads the ring, through that guard. `Asm.wide` and `Asm.a.w` answer cycle"
+rests_on = "the catalogue: the ruling of 2026-12-08, \"Everything a sub's solve is given, arguments and the writer's names alike, is read before its first trial\", by extension to a guard of an argument; the answer believed right: docs/prds/solve-on-the-core.md 5.8, \"a cell through which the loop closes answers \\\"cycle\\\", and one that only reads another ring answers \\\"blocked\\\"\""
+escalation = "esc-11840-1"
+
+[[disputed]]
+entry = "solve-counts/instance-made-behind-named-function"
+plan = "solve-on-the-core"
+path = "AsmN.d/made[0]/constraint[0]"
+catalogue_answer = "verdict \"violated\" at `AsmN.d/made[0]/constraint[0]`"
+believed_answer = "absent at `AsmN.d/made[0]`: the plate `mk(u)` makes is `AsmN.d/made[0,0]` (the call's site, then the constructor's), whose `constraint[0]` is violated; `AsmN.u` is decided 20 mm as pinned"
+rests_on = "the catalogue: \"`AsmN.d/made[0]/constraint[0]` is violated under either reading: `w` is 1 mm whatever `t` is\"; the answer believed right: docs/prds/solve-on-the-core.md 5.3, \"its made instance is named by the call's site and then the constructor's, `d/made[0,0]`\""
+escalation = "esc-11840-1"

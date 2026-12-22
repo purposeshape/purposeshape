@@ -21,7 +21,7 @@
 use std::ops::Range;
 
 use reify_core::Diagnostic;
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::{bootstrap_compile_source, errors_only};
 
 /// The declaration kinds an annotation can be attached to.
 #[derive(Debug, Clone, Copy)]
@@ -83,7 +83,7 @@ fn annotation_diagnostics(
     annotations: &[&str],
 ) -> (Vec<Diagnostic>, Vec<Range<u32>>) {
     let (source, ranges) = fixture(kind, annotations);
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     assert!(
         errors_only(&module).is_empty(),
         "[{label}] fixture must compile without errors:\n{source}\nerrors: {:?}",

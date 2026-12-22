@@ -7181,6 +7181,10 @@ pub(crate) fn surface_subtree(
                         entity_path,
                         mesh,
                         default_visible,
+                        // `t` is the owning template of this realization (the
+                        // same index `tessellation_budgets[t][r]` reads), so a
+                        // composed descendant names its declaring template.
+                        template: module.templates[t].name.clone(),
                     });
                 }
                 Err(e) => {

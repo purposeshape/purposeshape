@@ -443,6 +443,17 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   or narrow the walk; do not raise the ceiling. Per-test times and cases: "Run it" in
   `.claude/skills/eval-core-trial-truth/SKILL.md`.
 
+  The wider walk of the counts pass, `counts_pass`'s `wider::*` (the heavy filterset's twelfth atom,
+  task 11880), is a heavy member **measured far within the tier's 3x false-kill floor**. Its eight
+  tests are `#[ignore]`d, so of the offline lane's two heavy passes only the release one runs them.
+  Task 11880 ran each alone in release on the main host on 2026-12-21, the test binary run directly
+  (through `scripts/canon_run.py exec`, cargo not included), at loadavg1 141 before and 144 after.
+  Each took 0.8 to 2.4 CPU-seconds and at most 9.4s of wall time (`through_an_argument_down_to_a_member`),
+  11.5 CPU-seconds together, against 720s. A test's cost is one fresh host per combination of its
+  designs' values, so it grows with the families and with `Design::widened`; if one comes near the
+  floor, narrow `widened` or split the family, and do not raise the ceiling. Per-test times:
+  "Run it" in `.claude/skills/counts-pass-against-trials/SKILL.md`.
+
   **Knock-on for `O_bound`.** Tier 50 now runs the shards ahead of the unprioritised
   `harness_fea_solver_e2e` heavy atoms. Before task 11244 those atoms ran first, because nextest's
   default order puts package `reify-eval` before `reify-eval-core`. They are the latest-starting atoms

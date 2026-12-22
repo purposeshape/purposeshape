@@ -69,11 +69,15 @@ pub fn out_of(value: &Val) -> Out {
     }
 }
 
-/// A part of a candidate as the value a solved node reads it as.
-pub fn part_out(part: Part) -> Out {
+/// A part of a candidate as the outcome a trial supposes for it and a
+/// solved node reads it as: a value, absent, or the failure
+/// `toy::unassigned()`.
+pub fn part_expect(part: Part) -> Expect {
     match part {
-        Part::Int(value) => Out::Int(value),
-        Part::Flag(value) => Out::Bool(value),
+        Part::Int(value) => Expect::Value(Out::Int(value)),
+        Part::Flag(value) => Expect::Value(Out::Bool(value)),
+        Part::Absent => Expect::Absent,
+        Part::Unassigned => Expect::Failure(toy::unassigned()),
     }
 }
 

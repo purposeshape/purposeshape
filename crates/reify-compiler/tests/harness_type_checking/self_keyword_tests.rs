@@ -15,7 +15,7 @@
 //! is a cross-file artifact of the original task-153 plan.
 
 use reify_core::{Severity, ValueCellId};
-use reify_test_support::{compile_source, parse_and_compile};
+use reify_test_support::{bootstrap_compile_source, bootstrap_parse_and_compile};
 
 /// Returns `true` if any string in `messages` contains `word` as a whole token.
 ///
@@ -151,7 +151,7 @@ fn self_dot_param_resolves_to_value_ref() {
     param x : Length = 5mm
     let y = self.x
 }"#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let template = &compiled.templates[0];
 
     // `y` should be a value cell
@@ -193,7 +193,7 @@ structure S {
     sub bolt = Bolt()
     let val = self.bolt.d
 }"#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
 
     // Find the S template
     let template = compiled
@@ -238,7 +238,7 @@ fn self_in_let_binding_compiles() {
     param a : Length = 3mm
     let b = self.a + 1mm
 }"#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let template = &compiled.templates[0];
 
     // Both value cells should exist
@@ -261,7 +261,7 @@ fn self_in_constraint_compiles() {
     param x : Length = 5mm
     constraint self.x > 2mm
 }"#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let template = &compiled.templates[0];
 
     // Should have at least one constraint
@@ -294,7 +294,7 @@ fn bare_self_as_entity_reference() {
     param x : Length = 5mm
     let me = self
 }"#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let s_template = compiled
         .templates
         .iter()
@@ -335,7 +335,7 @@ fn self_in_guarded_block() {
         let child_width = self.width / 2
     }
 }"#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let template = &compiled.templates[0];
 
     // Should have a guarded group
@@ -479,7 +479,7 @@ structure S {
     sub items : List<Bolt>
     let x = self.items
 }"#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let s_template = compiled
         .templates
         .iter()
@@ -529,7 +529,7 @@ structure S {
     sub items : List<Bolt>
     let d = self.items.diameter
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -564,7 +564,7 @@ structure S {
     sub bolt = Bolt()
     let b = self.bolt
 }"#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let s_template = compiled
         .templates
         .iter()
@@ -594,7 +594,7 @@ fn self_param_equivalence_with_bare_param() {
     let via_self = self.x
     let via_bare = x
 }"#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let template = &compiled.templates[0];
 
     let via_self_cell = template
@@ -646,7 +646,7 @@ fn self_dot_param_inside_lambda_captures_entity_param() {
     param x : Length = 5mm
     let f = |y: Length| y + self.x
 }"#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let s_template = compiled
         .templates
         .iter()
@@ -696,7 +696,7 @@ fn bare_self_inside_lambda_captures_entity_ref() {
     param x : Length = 5mm
     let f = |_unused| self
 }"#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let s_template = compiled
         .templates
         .iter()
@@ -802,7 +802,7 @@ structure S {
     let via_self = self.bolts
     let via_bare = bolts
 }"#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let s_template = compiled
         .templates
         .iter()
@@ -888,7 +888,7 @@ structure S {
     let via_self = self.bolts
     let via_bare = bolts
 }"#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let s_template = compiled
         .templates
         .iter()
@@ -964,7 +964,7 @@ structure S {
     sub parts : List<Empty>
     let x = self.parts
 }"#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let s_template = compiled
         .templates
         .iter()
@@ -1035,7 +1035,7 @@ fn collection_sub_fallback_unknown_target_uses_type_name() {
     sub bolts : List<Blot>
     let x = self.bolts
 }"#;
-    let (refs, ty) = s_x_lowering(&compile_source(source));
+    let (refs, ty) = s_x_lowering(&bootstrap_compile_source(source));
 
     // (a) cell ID : S.__list_bolts  (coarse fallback — no Blot template)
     let expected_id = ValueCellId::new("S", "__list_bolts");
@@ -1051,12 +1051,16 @@ fn collection_sub_fallback_unknown_target_uses_type_name() {
 fn collection_sub_forward_ref_lowers_like_backward_ref() {
     // S is declared BEFORE Bolt. Since task 6960 the unified pass compiles
     // Bolt first, so `self.bolts` must lower exactly as it does with Bolt
-    // declared first: same referenced cells, same type.
+    // declared first: same referenced cells, same type. The declared-first
+    // lowering is pinned too, so a regression that mistypes both orders the
+    // same way cannot pass on the equality alone.
     const S: &str = "structure S {\n    sub bolts : List<Bolt>\n    let x = self.bolts\n}\n";
     const BOLT: &str = "structure Bolt {\n    param diameter : Length = 10mm\n}\n";
 
-    let (forward_refs, forward_ty) = s_x_lowering(&parse_and_compile(&format!("{S}{BOLT}")));
-    let (backward_refs, backward_ty) = s_x_lowering(&parse_and_compile(&format!("{BOLT}{S}")));
+    let (forward_refs, forward_ty) =
+        s_x_lowering(&bootstrap_parse_and_compile(&format!("{S}{BOLT}")));
+    let (backward_refs, backward_ty) =
+        s_x_lowering(&bootstrap_parse_and_compile(&format!("{BOLT}{S}")));
 
     assert_eq!(
         forward_ty, backward_ty,
@@ -1065,6 +1069,19 @@ fn collection_sub_forward_ref_lowers_like_backward_ref() {
     assert_eq!(
         forward_refs, backward_refs,
         "self.bolts must reference the same cells in both declaration orders"
+    );
+
+    let expected_ty = reify_core::Type::List(Box::new(reify_core::Type::Scalar {
+        dimension: reify_core::DimensionVector::LENGTH,
+    }));
+    assert_eq!(
+        backward_ty, expected_ty,
+        "with Bolt declared first, self.bolts must lower to List(Scalar[Length]), got: {backward_ty:?}"
+    );
+    let expected_id = ValueCellId::new("S", "__list_bolts__diameter");
+    assert!(
+        backward_refs.contains(&expected_id),
+        "with Bolt declared first, self.bolts must reference S.__list_bolts__diameter, got: {backward_refs:?}"
     );
 }
 
@@ -1085,7 +1102,7 @@ structure S {
     let via_self = self.parts
     let via_bare = parts
 }"#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let s_template = compiled
         .templates
         .iter()
@@ -1158,7 +1175,7 @@ structure S {
     sub items : List<Bolt>
     let d = self.items.diameter
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -1205,7 +1222,7 @@ structure S {
     sub items : List<Bolt>
     let c = self.items.count
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -1250,7 +1267,7 @@ structure S {
     let d = self.items.diameter
     constraint d > 5mm
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -1280,7 +1297,7 @@ structure S {
     sub items : List<Bolt>
     let s = self.items.sum
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -1323,7 +1340,7 @@ structure S {
     let c = self.items.count
     constraint c > 0
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -1352,7 +1369,7 @@ structure S {
     sub items : List<Bolt>
     let x = self.items.nonexistent
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -1397,7 +1414,7 @@ structure S {
     let via_self = self.bolt
     let via_bare = bolt
 }"#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let s_template = compiled
         .templates
         .iter()
@@ -1490,7 +1507,7 @@ structure S {
     sub bolt = Bolt()
     let d = bolt.diameter
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let unresolved_name_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -1515,7 +1532,7 @@ fn bare_undeclared_name_still_unresolved() {
     let source = r#"structure S {
     let x = nonexistent_thing
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let unresolved_name_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -1553,7 +1570,7 @@ structure S {
     param bolt : Length = 99mm
     let via_bare = bolt
 }"#;
-    let compiled = parse_and_compile(source);
+    let compiled = bootstrap_parse_and_compile(source);
     let s_template = compiled
         .templates
         .iter()

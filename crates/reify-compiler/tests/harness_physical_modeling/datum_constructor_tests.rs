@@ -15,7 +15,7 @@
 //! arity-gates `offset`.
 
 use reify_core::{DiagnosticCode, Severity, Type};
-use reify_test_support::{compile_source_with_stdlib, get_let_expr};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, get_let_expr};
 
 /// Wrap `members` in a minimal `structure S { … }` and compile with the full
 /// stdlib prelude (so dimensioned literals like `5mm` resolve). The
@@ -23,7 +23,7 @@ use reify_test_support::{compile_source_with_stdlib, get_let_expr};
 /// arm), not stdlib `.ri` definitions.
 fn compile_structure(members: &str) -> reify_compiler::CompiledModule {
     let source = format!("structure S {{\n{members}\n}}");
-    compile_source_with_stdlib(&source)
+    bootstrap_compile_source_with_stdlib(&source)
 }
 
 // ── Construction-datum constructors type to their datum codomain ─────────────

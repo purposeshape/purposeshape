@@ -7,7 +7,7 @@ use reify_compiler::module_dag::{ModuleDag, ModuleResolver};
 use reify_compiler::{CompiledConstraintDef, CompiledConstraintParam};
 use reify_core::*;
 use reify_ir::*;
-use reify_test_support::{compile_source, compile_source_with_stdlib, compile_template};
+use reify_test_support::{bootstrap_compile_source, bootstrap_compile_source_with_stdlib, bootstrap_compile_template};
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -97,7 +97,7 @@ structure S {
     constraint MinWall(wall: t)
 }
 "#;
-    let (tmpl, diags) = compile_template(source, "S");
+    let (tmpl, diags) = bootstrap_compile_template(source, "S");
 
     let errors = error_diags(&diags);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
@@ -139,7 +139,7 @@ structure S {
     constraint Triple(a: x, b: y, c: z)
 }
 "#;
-    let (tmpl, diags) = compile_template(source, "S");
+    let (tmpl, diags) = bootstrap_compile_template(source, "S");
 
     let errors = error_diags(&diags);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
@@ -202,7 +202,7 @@ structure S {
     constraint Trio(x: v)
 }
 "#;
-    let (tmpl, diags) = compile_template(source, "S");
+    let (tmpl, diags) = bootstrap_compile_template(source, "S");
 
     let errors = error_diags(&diags);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
@@ -233,7 +233,7 @@ structure S {
     constraint Bounded(hi: 100mm, lo: 5mm, x: d)
 }
 "#;
-    let (tmpl, diags) = compile_template(source, "S");
+    let (tmpl, diags) = bootstrap_compile_template(source, "S");
 
     let errors = error_diags(&diags);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
@@ -308,7 +308,7 @@ structure S {
     constraint MinB(b: y)
 }
 "#;
-    let (tmpl, diags) = compile_template(source, "S");
+    let (tmpl, diags) = bootstrap_compile_template(source, "S");
 
     let errors = error_diags(&diags);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
@@ -351,7 +351,7 @@ structure S {
     constraint MinWall(wall: t2)
 }
 "#;
-    let (tmpl, diags) = compile_template(source, "S");
+    let (tmpl, diags) = bootstrap_compile_template(source, "S");
 
     let errors = error_diags(&diags);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
@@ -420,7 +420,7 @@ structure S {
     constraint TwoParam(a: x, b: y, c: z)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = error_diags(&module.diagnostics);
     assert!(
         !errors.is_empty(),
@@ -459,7 +459,7 @@ structure S {
 }
 "#;
     // 'y' is unknown + 'x' is missing → should produce at least two errors
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = error_diags(&module.diagnostics);
     assert!(
         errors.len() >= 2,
@@ -501,7 +501,7 @@ structure S {
     constraint TwoRequired(a: x)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = error_diags(&module.diagnostics);
     assert!(
         !errors.is_empty(),
@@ -539,7 +539,7 @@ structure S {
     constraint MinWall(wall: t)
 }
 "#;
-    let (tmpl, diags) = compile_template(source, "S");
+    let (tmpl, diags) = bootstrap_compile_template(source, "S");
     let errors = error_diags(&diags);
     assert!(
         errors.is_empty(),
@@ -691,7 +691,7 @@ structure S {
     constraint MinWall(w: true)
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = error_diags(&module.diagnostics);
     assert!(
         !errors.is_empty(),
@@ -731,7 +731,7 @@ constraint def PrivDef {
     x > y
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = error_diags(&module.diagnostics);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
 
@@ -1039,7 +1039,7 @@ constraint def Aligned<T> {
     w > 0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = error_diags(&module.diagnostics);
 
     // No error must mention "unknown type" for the declared type parameter T.
@@ -1099,7 +1099,7 @@ constraint def FitsWall {
     w.thickness > 0mm
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = error_diags(&module.diagnostics);
 
     // No "unknown type" error must be emitted for the structure param type.
@@ -1329,7 +1329,7 @@ constraint def Foo {
     x > 0
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = error_diags(&module.diagnostics);
 
     // (i) The error must still be emitted and name the bogus type.
@@ -1387,7 +1387,7 @@ occurrence def MyOccurrence {
     param y: Real
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // (i) No error diagnostics — the compiler must not crash or emit errors
     //     when there are zero constraint defs.
@@ -1431,7 +1431,7 @@ constraint def K {
     true
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors = error_diags(&module.diagnostics);
     assert!(
@@ -1463,7 +1463,7 @@ constraint def K {
     true
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors = error_diags(&module.diagnostics);
     assert!(
@@ -1509,7 +1509,7 @@ constraint def K {
     true
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors = error_diags(&module.diagnostics);
     assert!(
@@ -1558,7 +1558,7 @@ constraint def K {
     true
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors = error_diags(&module.diagnostics);
     assert!(
@@ -1596,7 +1596,7 @@ constraint def K {
     true
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors = error_diags(&module.diagnostics);
     assert!(
@@ -1641,7 +1641,7 @@ constraint def K {
     true
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let unknown = unknown_type_diags(&module.diagnostics);
     assert!(
@@ -1691,7 +1691,7 @@ constraint def K {
     true
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let unknown = unknown_type_diags(&module.diagnostics);
     assert!(

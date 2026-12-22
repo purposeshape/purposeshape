@@ -186,6 +186,7 @@ fn value_size(value: &Val) -> u64 {
             let part_size = |part: &Part| match part {
                 Part::Int(value) => 1 + value.unsigned_abs(),
                 Part::Flag(value) => 1 + u64::from(*value),
+                Part::Absent | Part::Unassigned => 1,
             };
             let candidates: u64 = problem
                 .candidates
@@ -571,21 +572,39 @@ mod tests {
         }
     }
 
-    /// One test per listed shard of the gate's seeds, so the shards run
-    /// side by side: shard i holds the seeds congruent to i modulo the
-    /// number of shards listed. As many shards are listed as the gate has
-    /// seeds, one seed each, so each shard stays well inside its nextest
-    /// ceiling on a loaded verify host (docs/prds/offline-deep-test-lane.md,
-    /// DA6: add arms here rather than raise the ceiling).
+    /// One test per listed arm of the gate's candidates, so the arms run
+    /// side by side. The arms are listed in parts of as many arms as the
+    /// gate has seeds: arm i judges the gate case of the seeds congruent to
+    /// i modulo that count, and of its candidates those whose index is
+    /// congruent to the part i is in modulo the number of parts. Three
+    /// parts are listed, so each seed's candidates are split over three
+    /// arms and each arm stays well inside its nextest ceiling on a loaded
+    /// verify host (docs/prds/offline-deep-test-lane.md, DA6: add arms here
+    /// rather than raise the ceiling). The listed arms must be 0 up to their
+    /// count, each once: a repeated arm in place of a skipped one keeps the
+    /// count, and would leave the skipped arm's candidates unjudged with
+    /// every arm green, so the build stops on it instead.
     macro_rules! gate_shards {
         ($($shard:literal => $test:ident),+ $(,)?) => {
             const SHARDS: u64 = [$($shard),+].len() as u64;
+            const _: () = {
+                let listed: [u64; SHARDS as usize] = [$($shard),+];
+                let mut seen = [false; SHARDS as usize];
+                let mut at = 0;
+                while at < listed.len() {
+                    let shard = listed[at] as usize;
+                    assert!(
+                        shard < listed.len() && !seen[shard],
+                        "gate_shards! lists each arm from 0 up to its count once"
+                    );
+                    seen[shard] = true;
+                    at += 1;
+                }
+            };
             $(
                 #[test]
                 fn $test() {
-                    every_candidate_is_smaller_and_well_formed(
-                        GATE_SEEDS.filter(|seed| seed % SHARDS == $shard),
-                    );
+                    every_candidate_is_smaller_and_well_formed($shard, SHARDS);
                 }
             )+
         };
@@ -656,17 +675,153 @@ mod tests {
         61 => every_candidate_of_gate_shard_61_is_smaller_and_well_formed,
         62 => every_candidate_of_gate_shard_62_is_smaller_and_well_formed,
         63 => every_candidate_of_gate_shard_63_is_smaller_and_well_formed,
+        64 => every_candidate_of_gate_shard_64_is_smaller_and_well_formed,
+        65 => every_candidate_of_gate_shard_65_is_smaller_and_well_formed,
+        66 => every_candidate_of_gate_shard_66_is_smaller_and_well_formed,
+        67 => every_candidate_of_gate_shard_67_is_smaller_and_well_formed,
+        68 => every_candidate_of_gate_shard_68_is_smaller_and_well_formed,
+        69 => every_candidate_of_gate_shard_69_is_smaller_and_well_formed,
+        70 => every_candidate_of_gate_shard_70_is_smaller_and_well_formed,
+        71 => every_candidate_of_gate_shard_71_is_smaller_and_well_formed,
+        72 => every_candidate_of_gate_shard_72_is_smaller_and_well_formed,
+        73 => every_candidate_of_gate_shard_73_is_smaller_and_well_formed,
+        74 => every_candidate_of_gate_shard_74_is_smaller_and_well_formed,
+        75 => every_candidate_of_gate_shard_75_is_smaller_and_well_formed,
+        76 => every_candidate_of_gate_shard_76_is_smaller_and_well_formed,
+        77 => every_candidate_of_gate_shard_77_is_smaller_and_well_formed,
+        78 => every_candidate_of_gate_shard_78_is_smaller_and_well_formed,
+        79 => every_candidate_of_gate_shard_79_is_smaller_and_well_formed,
+        80 => every_candidate_of_gate_shard_80_is_smaller_and_well_formed,
+        81 => every_candidate_of_gate_shard_81_is_smaller_and_well_formed,
+        82 => every_candidate_of_gate_shard_82_is_smaller_and_well_formed,
+        83 => every_candidate_of_gate_shard_83_is_smaller_and_well_formed,
+        84 => every_candidate_of_gate_shard_84_is_smaller_and_well_formed,
+        85 => every_candidate_of_gate_shard_85_is_smaller_and_well_formed,
+        86 => every_candidate_of_gate_shard_86_is_smaller_and_well_formed,
+        87 => every_candidate_of_gate_shard_87_is_smaller_and_well_formed,
+        88 => every_candidate_of_gate_shard_88_is_smaller_and_well_formed,
+        89 => every_candidate_of_gate_shard_89_is_smaller_and_well_formed,
+        90 => every_candidate_of_gate_shard_90_is_smaller_and_well_formed,
+        91 => every_candidate_of_gate_shard_91_is_smaller_and_well_formed,
+        92 => every_candidate_of_gate_shard_92_is_smaller_and_well_formed,
+        93 => every_candidate_of_gate_shard_93_is_smaller_and_well_formed,
+        94 => every_candidate_of_gate_shard_94_is_smaller_and_well_formed,
+        95 => every_candidate_of_gate_shard_95_is_smaller_and_well_formed,
+        96 => every_candidate_of_gate_shard_96_is_smaller_and_well_formed,
+        97 => every_candidate_of_gate_shard_97_is_smaller_and_well_formed,
+        98 => every_candidate_of_gate_shard_98_is_smaller_and_well_formed,
+        99 => every_candidate_of_gate_shard_99_is_smaller_and_well_formed,
+        100 => every_candidate_of_gate_shard_100_is_smaller_and_well_formed,
+        101 => every_candidate_of_gate_shard_101_is_smaller_and_well_formed,
+        102 => every_candidate_of_gate_shard_102_is_smaller_and_well_formed,
+        103 => every_candidate_of_gate_shard_103_is_smaller_and_well_formed,
+        104 => every_candidate_of_gate_shard_104_is_smaller_and_well_formed,
+        105 => every_candidate_of_gate_shard_105_is_smaller_and_well_formed,
+        106 => every_candidate_of_gate_shard_106_is_smaller_and_well_formed,
+        107 => every_candidate_of_gate_shard_107_is_smaller_and_well_formed,
+        108 => every_candidate_of_gate_shard_108_is_smaller_and_well_formed,
+        109 => every_candidate_of_gate_shard_109_is_smaller_and_well_formed,
+        110 => every_candidate_of_gate_shard_110_is_smaller_and_well_formed,
+        111 => every_candidate_of_gate_shard_111_is_smaller_and_well_formed,
+        112 => every_candidate_of_gate_shard_112_is_smaller_and_well_formed,
+        113 => every_candidate_of_gate_shard_113_is_smaller_and_well_formed,
+        114 => every_candidate_of_gate_shard_114_is_smaller_and_well_formed,
+        115 => every_candidate_of_gate_shard_115_is_smaller_and_well_formed,
+        116 => every_candidate_of_gate_shard_116_is_smaller_and_well_formed,
+        117 => every_candidate_of_gate_shard_117_is_smaller_and_well_formed,
+        118 => every_candidate_of_gate_shard_118_is_smaller_and_well_formed,
+        119 => every_candidate_of_gate_shard_119_is_smaller_and_well_formed,
+        120 => every_candidate_of_gate_shard_120_is_smaller_and_well_formed,
+        121 => every_candidate_of_gate_shard_121_is_smaller_and_well_formed,
+        122 => every_candidate_of_gate_shard_122_is_smaller_and_well_formed,
+        123 => every_candidate_of_gate_shard_123_is_smaller_and_well_formed,
+        124 => every_candidate_of_gate_shard_124_is_smaller_and_well_formed,
+        125 => every_candidate_of_gate_shard_125_is_smaller_and_well_formed,
+        126 => every_candidate_of_gate_shard_126_is_smaller_and_well_formed,
+        127 => every_candidate_of_gate_shard_127_is_smaller_and_well_formed,
+        128 => every_candidate_of_gate_shard_128_is_smaller_and_well_formed,
+        129 => every_candidate_of_gate_shard_129_is_smaller_and_well_formed,
+        130 => every_candidate_of_gate_shard_130_is_smaller_and_well_formed,
+        131 => every_candidate_of_gate_shard_131_is_smaller_and_well_formed,
+        132 => every_candidate_of_gate_shard_132_is_smaller_and_well_formed,
+        133 => every_candidate_of_gate_shard_133_is_smaller_and_well_formed,
+        134 => every_candidate_of_gate_shard_134_is_smaller_and_well_formed,
+        135 => every_candidate_of_gate_shard_135_is_smaller_and_well_formed,
+        136 => every_candidate_of_gate_shard_136_is_smaller_and_well_formed,
+        137 => every_candidate_of_gate_shard_137_is_smaller_and_well_formed,
+        138 => every_candidate_of_gate_shard_138_is_smaller_and_well_formed,
+        139 => every_candidate_of_gate_shard_139_is_smaller_and_well_formed,
+        140 => every_candidate_of_gate_shard_140_is_smaller_and_well_formed,
+        141 => every_candidate_of_gate_shard_141_is_smaller_and_well_formed,
+        142 => every_candidate_of_gate_shard_142_is_smaller_and_well_formed,
+        143 => every_candidate_of_gate_shard_143_is_smaller_and_well_formed,
+        144 => every_candidate_of_gate_shard_144_is_smaller_and_well_formed,
+        145 => every_candidate_of_gate_shard_145_is_smaller_and_well_formed,
+        146 => every_candidate_of_gate_shard_146_is_smaller_and_well_formed,
+        147 => every_candidate_of_gate_shard_147_is_smaller_and_well_formed,
+        148 => every_candidate_of_gate_shard_148_is_smaller_and_well_formed,
+        149 => every_candidate_of_gate_shard_149_is_smaller_and_well_formed,
+        150 => every_candidate_of_gate_shard_150_is_smaller_and_well_formed,
+        151 => every_candidate_of_gate_shard_151_is_smaller_and_well_formed,
+        152 => every_candidate_of_gate_shard_152_is_smaller_and_well_formed,
+        153 => every_candidate_of_gate_shard_153_is_smaller_and_well_formed,
+        154 => every_candidate_of_gate_shard_154_is_smaller_and_well_formed,
+        155 => every_candidate_of_gate_shard_155_is_smaller_and_well_formed,
+        156 => every_candidate_of_gate_shard_156_is_smaller_and_well_formed,
+        157 => every_candidate_of_gate_shard_157_is_smaller_and_well_formed,
+        158 => every_candidate_of_gate_shard_158_is_smaller_and_well_formed,
+        159 => every_candidate_of_gate_shard_159_is_smaller_and_well_formed,
+        160 => every_candidate_of_gate_shard_160_is_smaller_and_well_formed,
+        161 => every_candidate_of_gate_shard_161_is_smaller_and_well_formed,
+        162 => every_candidate_of_gate_shard_162_is_smaller_and_well_formed,
+        163 => every_candidate_of_gate_shard_163_is_smaller_and_well_formed,
+        164 => every_candidate_of_gate_shard_164_is_smaller_and_well_formed,
+        165 => every_candidate_of_gate_shard_165_is_smaller_and_well_formed,
+        166 => every_candidate_of_gate_shard_166_is_smaller_and_well_formed,
+        167 => every_candidate_of_gate_shard_167_is_smaller_and_well_formed,
+        168 => every_candidate_of_gate_shard_168_is_smaller_and_well_formed,
+        169 => every_candidate_of_gate_shard_169_is_smaller_and_well_formed,
+        170 => every_candidate_of_gate_shard_170_is_smaller_and_well_formed,
+        171 => every_candidate_of_gate_shard_171_is_smaller_and_well_formed,
+        172 => every_candidate_of_gate_shard_172_is_smaller_and_well_formed,
+        173 => every_candidate_of_gate_shard_173_is_smaller_and_well_formed,
+        174 => every_candidate_of_gate_shard_174_is_smaller_and_well_formed,
+        175 => every_candidate_of_gate_shard_175_is_smaller_and_well_formed,
+        176 => every_candidate_of_gate_shard_176_is_smaller_and_well_formed,
+        177 => every_candidate_of_gate_shard_177_is_smaller_and_well_formed,
+        178 => every_candidate_of_gate_shard_178_is_smaller_and_well_formed,
+        179 => every_candidate_of_gate_shard_179_is_smaller_and_well_formed,
+        180 => every_candidate_of_gate_shard_180_is_smaller_and_well_formed,
+        181 => every_candidate_of_gate_shard_181_is_smaller_and_well_formed,
+        182 => every_candidate_of_gate_shard_182_is_smaller_and_well_formed,
+        183 => every_candidate_of_gate_shard_183_is_smaller_and_well_formed,
+        184 => every_candidate_of_gate_shard_184_is_smaller_and_well_formed,
+        185 => every_candidate_of_gate_shard_185_is_smaller_and_well_formed,
+        186 => every_candidate_of_gate_shard_186_is_smaller_and_well_formed,
+        187 => every_candidate_of_gate_shard_187_is_smaller_and_well_formed,
+        188 => every_candidate_of_gate_shard_188_is_smaller_and_well_formed,
+        189 => every_candidate_of_gate_shard_189_is_smaller_and_well_formed,
+        190 => every_candidate_of_gate_shard_190_is_smaller_and_well_formed,
+        191 => every_candidate_of_gate_shard_191_is_smaller_and_well_formed,
     }
 
-    /// Every candidate the gate case of each of `seeds` shrinks to is
-    /// smaller than the case, names only snapshots it makes and requests
-    /// it opens, and is valid.
-    fn every_candidate_is_smaller_and_well_formed(seeds: impl Iterator<Item = u64>) {
-        for seed in seeds {
+    /// Every candidate in arm `shard` of `shards` that the gate case of its
+    /// seeds shrinks to is smaller than the case, names only snapshots it
+    /// makes and requests it opens, and is valid. `shards` is a whole
+    /// number of parts of as many arms as the gate has seeds.
+    fn every_candidate_is_smaller_and_well_formed(shard: u64, shards: u64) {
+        let seeds = GATE_SEEDS.count() as u64;
+        assert_eq!(shards % seeds, 0, "{shards} arms over {seeds} seeds");
+        let parts = shards / seeds;
+        let part = shard / seeds;
+        for seed in GATE_SEEDS.filter(|seed| seed % seeds == shard % seeds) {
             let case = gate_case(seed);
             let smaller = candidates(&case);
             assert!(!smaller.is_empty(), "seed {seed} has no candidate");
-            for candidate in smaller {
+            for (index, candidate) in (0..).zip(smaller) {
+                if index % parts != part {
+                    continue;
+                }
                 assert!(size(&candidate) < size(&case), "seed {seed}: {candidate:?}");
                 assert!(
                     candidate.names_made_snapshots(),

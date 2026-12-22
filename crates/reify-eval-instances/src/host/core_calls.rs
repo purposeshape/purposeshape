@@ -27,9 +27,6 @@
 //!   core's debug mode with every claim of determinism re-run (contract 4.4,
 //!   5.6), set through the one builder step `Registered::debugging` (φ,
 //!   #10665; the re-run #10667); `new` stays in plain mode;
-//! - `debugging_with_test_solver`, under the `test-solver` feature: a core
-//!   built `debugging_with` the test solver's three kinds (decision D8), so
-//!   `body_runs` and `stored_results` count them (first used by μ₁, #10655);
 //! - `snapshot`: the snapshot of the inputs given;
 //! - `edit`: the snapshot made from `previous` by `changes` (contract 2.4),
 //!   each `Some` set and each `None` removed; it is of `previous`'s core,
@@ -292,17 +289,6 @@ impl OnCore {
         Self::built(registered.expect("a test's kind id is distinct from this crate's"))
     }
 
-    #[cfg(any(test, feature = "test-solver"))]
-    pub(crate) fn debugging_with_test_solver() -> Self {
-        use crate::test_solver::{CandidatesKind, DecisionKind, TestSolveKind};
-        Self::debugging_with(
-            Registration::new()
-                .kind::<CandidatesKind>()
-                .kind::<DecisionKind>()
-                .kind::<TestSolveKind>(),
-        )
-    }
-
     fn built(registered: Registered) -> Self {
         Self {
             core: registered.builder.build(),
@@ -509,7 +495,8 @@ fn answer_failure(failure: Failure) -> AnswerFailure {
         | Failure::OfKind { .. }
         | Failure::ConflictingChild { .. }
         | Failure::NotSupposable { .. }
-        | Failure::ReadOutsideView => AnswerFailure::Fault(format!("{failure:?}")),
+        | Failure::ReadOutsideView
+        | Failure::FunctionPanicked { .. } => AnswerFailure::Fault(format!("{failure:?}")),
     }
 }
 
@@ -520,7 +507,7 @@ mod tests {
 
     use reify_core::{DimensionVector, InstancePath};
     use reify_eval_core::{
-        ClaimFailure, Cx, Description, Failure, Hash128, Kind, KindId, Produced,
+        BesideBody, ClaimFailure, Cx, Description, Failure, Hash128, Kind, KindId, Produced,
     };
     use reify_eval_source::MemberKind;
     use reify_ir::Value;
@@ -616,7 +603,7 @@ mod tests {
     /// crate's own still as the instance's.
     #[test]
     fn a_solve_s_described_failure_is_answered_as_the_solve_s() {
-        let kind = KindId("instances.test.solve");
+        let kind = KindId("instances.probe.solve");
         let solve = SolveFailure::NotBuiltYet {
             kind: UnbuiltSolve::Solve,
         };
@@ -633,6 +620,27 @@ mod tests {
             description: Description::of(instance.clone(), instance.content()),
         };
         assert_eq!(answer_failure(described), AnswerFailure::Instance(instance));
+    }
+
+    /// A panic in a function a kind supplies beside its body, on a result
+    /// already stored, is a failure the core gives in the snapshot's index
+    /// only (contract 9; Leo's ruling of 2026-12-20, esc-12076-3): a bug in
+    /// the kind, so the host answers it as a fault, naming the function and
+    /// carrying the panic's message.
+    #[test]
+    fn a_kind_s_panic_beside_its_body_on_a_stored_result_is_answered_as_a_fault_naming_the_function()
+     {
+        let panicked = Failure::FunctionPanicked {
+            function: BesideBody::Declares,
+            message: "toy declares broke".into(),
+        };
+        match answer_failure(panicked) {
+            AnswerFailure::Fault(text) => {
+                assert!(text.contains("Declares"), "{text}");
+                assert!(text.contains("toy declares broke"), "{text}");
+            }
+            other => panic!("expected a fault, got {other:?}"),
+        }
     }
 
     /// A kind registered from outside that this crate already registers is

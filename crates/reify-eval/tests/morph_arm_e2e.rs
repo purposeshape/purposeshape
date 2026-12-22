@@ -214,7 +214,7 @@ fn e2e_non_structural_tick_morphs_and_preserves_connectivity() {
     let _diag_guard = lock_and_reset_morph_diagnostics();
 
     let compiled =
-        reify_test_support::parse_and_compile_with_stdlib(include_str!("fixtures/morph_box.ri"));
+        reify_test_support::bootstrap_parse_and_compile_with_stdlib(include_str!("fixtures/morph_box.ri"));
 
     let mut engine = make_occt_engine();
     engine.register_compute_fn(
@@ -420,7 +420,7 @@ fn e2e_no_producer_engine_remeshes_volume_mesh() {
     let _diag_guard = lock_and_reset_morph_diagnostics();
 
     let compiled =
-        reify_test_support::parse_and_compile_with_stdlib(include_str!("fixtures/morph_box.ri"));
+        reify_test_support::bootstrap_parse_and_compile_with_stdlib(include_str!("fixtures/morph_box.ri"));
 
     let mut engine = make_occt_engine();
     engine.register_compute_fn(
@@ -462,7 +462,7 @@ fn e2e_no_producer_engine_remeshes_volume_mesh() {
 /// as the structural lever: at the default `cut_z` the cutter sits far above the
 /// box (removes nothing → box topology); a tick to `5mm` centres it in the box
 /// (a through-hole → face/edge/vertex counts change → `morph_eligible` returns
-/// Ineligible). `parse_and_compile_with_stdlib` runs at TEST RUNTIME, so this
+/// Ineligible). `bootstrap_parse_and_compile_with_stdlib` runs at TEST RUNTIME, so this
 /// inline fixture imposes no compile-time cost on the test binary and keeps the
 /// shared `morph_box.ri` a clean plain box for the sibling test above.
 ///
@@ -517,7 +517,7 @@ structure StructuralMorphBox {
     let probe = vm_probe(body)
 }
 "#;
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(STRUCTURAL_FIXTURE);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(STRUCTURAL_FIXTURE);
 
     let mut engine = make_occt_engine();
     engine.register_compute_fn(
@@ -676,7 +676,7 @@ fn dimensional_tick(
     leaf: reify_core::ValueCellId,
     new_value: reify_ir::Value,
 ) -> DimensionalTick {
-    let compiled = reify_test_support::parse_and_compile_with_stdlib(src);
+    let compiled = reify_test_support::bootstrap_parse_and_compile_with_stdlib(src);
     let mut engine = reify_eval::Engine::new(
         reify_eval::SolverPosture::SolverFree,
         Box::new(reify_test_support::mocks::MockConstraintChecker::new()),

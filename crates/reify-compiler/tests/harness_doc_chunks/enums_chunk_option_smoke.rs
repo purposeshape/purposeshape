@@ -16,7 +16,7 @@
 //!
 //! Lives in `reify-compiler` (not `reify-mcp`, where `enums.md` itself lives)
 //! because `reify-mcp` does not depend on `reify-compiler` and so cannot
-//! invoke `compile_source_with_stdlib` — the same cross-crate placement #5347
+//! invoke `bootstrap_compile_source_with_stdlib` — the same cross-crate placement #5347
 //! and #5364 arrived at independently. The chunk is read by path through
 //! `chunk_io`, like every corpus gate in this harness.
 //!
@@ -45,9 +45,9 @@ use reify_core::ModulePath;
 use reify_core::dimension::DimensionVector;
 use reify_ir::Value;
 use reify_test_support::{
-    cell_value, collect_errors, compile_source_with_stdlib,
-    compile_source_with_stdlib_allow_parse_errors, errors_only, make_engine,
-    parse_and_compile_with_stdlib,
+    cell_value, collect_errors, bootstrap_compile_source_with_stdlib,
+    bootstrap_compile_source_with_stdlib_allow_parse_errors, errors_only, bootstrap_make_engine,
+    bootstrap_parse_and_compile_with_stdlib,
 };
 
 use crate::chunk_io::{ENUMS_CHUNK_PATH, read_chunk};
@@ -132,8 +132,8 @@ fn option_section_fences_compile_clean() {
 
 /// Compile `source` WITH the stdlib prelude and evaluate it.
 ///
-/// Deliberately not `reify_test_support::eval_source`: that helper routes
-/// through `parse_and_compile` → `compile_source`, i.e. `reify_compiler::compile`
+/// Deliberately not `reify_test_support::bootstrap_eval_source`: that helper routes
+/// through `bootstrap_parse_and_compile` → `bootstrap_compile_source`, i.e. `reify_compiler::compile`
 /// WITHOUT the stdlib, so the prelude recovery combinators would not resolve.
 /// They would not error either — `expr.rs`'s permissive unresolved-function
 /// fallback types an `>= 1`-arg call from its first argument's `result_type` and
@@ -141,8 +141,8 @@ fn option_section_fences_compile_clean() {
 /// the stdlib-aware pipeline `crates/reify-eval/tests/fallback_recovery_e2e.rs`
 /// uses for these same combinators.
 fn eval_module(source: &str) -> reify_eval::EvalResult {
-    let compiled = parse_and_compile_with_stdlib(source);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
+    let mut engine = bootstrap_make_engine();
     let result = engine.eval(&compiled);
     let eval_errors = collect_errors(&result.diagnostics);
     assert!(eval_errors.is_empty(), "eval-phase errors: {eval_errors:?}");
@@ -523,7 +523,7 @@ fn undef_subject_propagates_through_every_documented_combinator() {
 /// depending on generic-message wording.
 ///
 /// The final assertion uses the non-panicking `_allow_parse_errors` variant
-/// deliberately: the plain `compile_source_with_stdlib` panics on parse errors,
+/// deliberately: the plain `bootstrap_compile_source_with_stdlib` panics on parse errors,
 /// so a negative test must observe the diagnostics rather than die on them.
 #[test]
 fn option_payload_binding_pattern_still_fails_to_parse() {
@@ -572,7 +572,7 @@ fn option_payload_binding_pattern_still_fails_to_parse() {
 
     // And that rejection must survive into the compiled module's diagnostics as
     // a Severity::Error, i.e. a reader who runs this source actually sees it.
-    let compiled = compile_source_with_stdlib_allow_parse_errors(source);
+    let compiled = bootstrap_compile_source_with_stdlib_allow_parse_errors(source);
     assert!(
         !errors_only(&compiled).is_empty(),
         "the parse error must reach the caller as a Severity::Error diagnostic; \
@@ -596,7 +596,7 @@ fn option_payload_binding_pattern_still_fails_to_parse() {
 /// mislead.
 ///
 /// The compile/eval pipeline is spelled out inline rather than routed through
-/// `eval_module` (or `parse_and_compile_with_stdlib`), both of which abort on
+/// `eval_module` (or `bootstrap_parse_and_compile_with_stdlib`), both of which abort on
 /// ANY diagnostic with a generic `compile errors: {..}` / `eval-phase errors:
 /// {..}` panic. The most likely first step toward closing this gap is exactly
 /// that the compiler or evaluator starts *diagnosing* a binder-less arm over an
@@ -615,9 +615,9 @@ fn binderless_option_match_still_evaluates_to_undef() {
              }}"
         );
 
-        // `compile_source_with_stdlib` panics only on PARSE errors, which is the
+        // `bootstrap_compile_source_with_stdlib` panics only on PARSE errors, which is the
         // right precondition here: this form is documented as one that *parses*.
-        let compiled = compile_source_with_stdlib(&source);
+        let compiled = bootstrap_compile_source_with_stdlib(&source);
         let compile_errors = errors_only(&compiled);
         assert!(
             compile_errors.is_empty(),
@@ -629,7 +629,7 @@ fn binderless_option_match_still_evaluates_to_undef() {
              diff to stop claiming the form is accepted without complaint."
         );
 
-        let mut engine = make_engine();
+        let mut engine = bootstrap_make_engine();
         let result = engine.eval(&compiled);
 
         assert_eq!(

@@ -9,7 +9,7 @@
 # H8 shipped this lib INERT (not wired into any tests/infra/run_all.sh path
 # at landing time). H9 (docs/prds/run-all-host-infra-partition.md) has since
 # wired it in: the `--scope host-infra` run mode sources and acquires it
-# directly. See tests/infra/test_run_all.sh (T15-T17) for behavioral
+# directly. See tests/infra/test_run_all_host_infra.sh (T15-T17) for behavioral
 # coverage of both the host-infra acquire path and the default-hot-path-
 # never-touches-the-flock property.
 #
@@ -63,7 +63,7 @@ assert "sourceable: defines lane_x_flock_acquire, lane_x_flock_release" \
 # meta-test: it passes as long as the token appears ANYWHERE in run_all.sh
 # (code, a variable name, or even a comment), so it would stay green even
 # if the actual sourcing/acquire call were deleted. The real safety
-# properties are covered behaviorally in tests/infra/test_run_all.sh: T15/T16
+# properties are covered behaviorally in tests/infra/test_run_all_host_infra.sh: T15/T16
 # prove `--scope host-infra` actually acquires and uses the Lane-X flock,
 # and T17c proves the DEFAULT hot path (no --scope) never touches it.
 # Numbering keeps the gap here rather than renumbering Tests 6-20, whose

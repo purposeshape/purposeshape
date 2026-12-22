@@ -18,7 +18,8 @@ use std::fmt;
 use std::iter;
 
 use reify_core::{DefinitionName, Diagnostic, InstancePath};
-use reify_eval_instances::{BodyRuns, CoreReport, Settings, TestCandidates};
+use reify_eval_instances::{BodyRuns, CoreReport, Settings};
+use reify_eval_solve::ReferenceCandidates;
 use reify_eval_source::DefinitionList;
 
 use crate::compile_step::{compile_problems_at, compiled, entry_file, no_entry_file};
@@ -27,12 +28,12 @@ use crate::debug_mode::report_problems;
 use crate::declared_roots::{declared_roots, roots_row_problems};
 use crate::entry::Edit;
 use crate::evaluate_step::{
-    Answers, Beside, BesidePaths, answer_problems, ask, asked_fresh_on, demanded, orders_differ,
+    Answers, Beside, BesidePaths, answer_problems, ask, asked_fresh, demanded, orders_differ,
     rows_at, settings, summary_of,
 };
 use crate::ready::{ReadyEntry, ready_entries};
 use crate::seeded::seeded;
-use crate::solving::{Solver, entry_candidates, load};
+use crate::solving::{entry_candidates, host_and_kinds, load};
 use crate::written_units::WrittenModule;
 
 /// What an entry's edits were asked, and how each step answered.
@@ -121,11 +122,10 @@ pub fn edit_sequence(entry: &LoadedEntry) -> Result<EditSequence, Problem> {
         .collect::<Result<Vec<_>, _>>()?;
     let paths = asked_paths(&row_paths, &programs);
     let settings = settings(entry);
-    let solver = Solver::of(entry);
-    let candidates = entry_candidates(entry, solver)?;
+    let candidates = entry_candidates(entry)?;
     let solving = candidates.as_ref();
     let [(in_rows_order, rows_reports), (in_reverse, reverse_reports)] =
-        ORDERS.map(|order| session(&programs, &paths, &settings, solver, solving, order));
+        ORDERS.map(|order| session(&programs, &paths, &settings, solving, order));
     let mut reports = [rows_reports, reverse_reports].concat();
     let steps = programs
         .into_iter()
@@ -134,7 +134,7 @@ pub fn edit_sequence(entry: &LoadedEntry) -> Result<EditSequence, Problem> {
         .zip(1..)
         .map(|((program, (rows_order, reverse)), edit)| {
             let [(rows_fresh, rows_found), (reverse_fresh, reverse_found)] =
-                ORDERS.map(|order| fresh(&program, &paths, &settings, solver, solving, order));
+                ORDERS.map(|order| fresh(&program, &paths, &settings, solving, order));
             reports.extend(rows_found.into_iter().chain(reverse_found));
             EditedStep {
                 edit,
@@ -257,14 +257,13 @@ fn session(
     programs: &[Program],
     paths: &[InstancePath],
     settings: &Settings,
-    solver: Solver,
-    candidates: Option<&TestCandidates>,
+    candidates: Option<&ReferenceCandidates>,
     order: Order,
 ) -> (Vec<SessionEdit>, Vec<CoreReport>) {
     let (first, edited) = programs
         .split_first()
         .expect("a sequence starts from the source as written");
-    let (mut host, kinds) = solver.host_and_kinds();
+    let (mut host, kinds) = host_and_kinds();
     let mut loaded = load(
         &mut host,
         &first.definitions,
@@ -295,15 +294,13 @@ fn fresh(
     program: &Program,
     paths: &[InstancePath],
     settings: &Settings,
-    solver: Solver,
-    candidates: Option<&TestCandidates>,
+    candidates: Option<&ReferenceCandidates>,
     order: Order,
 ) -> (Answers, Vec<CoreReport>) {
-    let (answers, _, reports) = asked_fresh_on(
+    let (answers, _, reports) = asked_fresh(
         &program.definitions,
         &program.roots,
         settings,
-        solver,
         candidates,
         order.arranged(paths).into_iter(),
         &BesidePaths::default(),

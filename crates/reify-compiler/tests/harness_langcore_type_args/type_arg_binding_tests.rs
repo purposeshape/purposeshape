@@ -8,7 +8,7 @@
 
 use reify_compiler::CompiledModule;
 use reify_core::{Diagnostic, Severity, Type, diagnostics::DiagnosticCode};
-use reify_test_support::{compile_source, compile_source_with_stdlib};
+use reify_test_support::{bootstrap_compile_source, bootstrap_compile_source_with_stdlib};
 
 const DEFAULT_PADDING: &str =
     include_str!("../../../../tests/prd-gate/fixtures/gicb_alpha_default_padding.ri");
@@ -81,7 +81,7 @@ fn assert_sole_arity_error(module: &CompiledModule, message: &str) {
 // checks clean and pads the omitted trailing default.
 #[test]
 fn defaulted_type_param_is_padded_in_annotation_position() {
-    let module = compile_source(DEFAULT_PADDING);
+    let module = bootstrap_compile_source(DEFAULT_PADDING);
     let errs = errors(&module);
     assert!(
         errs.is_empty(),
@@ -97,7 +97,7 @@ fn defaulted_type_param_is_padded_in_annotation_position() {
 fn padded_annotation_equals_the_written_in_full_annotation() {
     let source =
         format!("{DEFAULT_PADDING}\nstructure def UseFull {{ param h : Holder<Bolt, Steel> }}\n");
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     let errs = errors(&module);
     assert!(errs.is_empty(), "{:?}", messages(&errs));
     let padded = cell_type(&module, "UseParam", "h");
@@ -114,7 +114,7 @@ fn too_few_structure_args_is_one_coded_arity_error() {
         structure def Bolt : Rigid {}\n\
         structure def Pair<A: Rigid, B: Rigid> {}\n\
         structure def UsePair { param p : Pair<Bolt> }\n";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_sole_arity_error(
         &module,
         "E_TYPE_ARG_ARITY: structure 'Pair' expects 2 type argument(s), got 1",
@@ -128,7 +128,7 @@ fn too_many_structure_args_is_one_coded_range_arity_error() {
     let source = format!(
         "{DEFAULT_PADDING}\nstructure def UseThree {{ param h : Holder<Bolt, Steel, Steel> }}\n"
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     assert_sole_arity_error(
         &module,
         "E_TYPE_ARG_ARITY: structure 'Holder' expects 1 to 2 type argument(s), got 3",
@@ -139,7 +139,7 @@ fn too_many_structure_args_is_one_coded_range_arity_error() {
 #[test]
 fn fn_param_structure_arity_is_one_coded_error() {
     let source = format!("{DEFAULT_PADDING}\nfn f(h: Holder<Bolt, Steel, Steel>) -> Real = 1.0\n");
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     assert_sole_arity_error(
         &module,
         "E_TYPE_ARG_ARITY: structure 'Holder' expects 1 to 2 type argument(s), got 3",
@@ -155,7 +155,7 @@ fn default_naming_an_earlier_param_is_resolved_on_demand() {
          structure def Box2<T: Rigid = Steel, L = List<T>> {{}}\n\
          structure def UseBox {{ param b : Box2<Bolt> }}\n"
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     let errs = errors(&module);
     assert!(errs.is_empty(), "{:?}", messages(&errs));
     assert_eq!(
@@ -174,7 +174,7 @@ fn self_referential_default_terminates() {
     let source = "\
         structure def A<T, U = A<T>> {}\n\
         structure def UseA { param a : A<Int> }\n";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     match cell_type(&module, "UseA", "a") {
         Type::Applied { name, args } => {
             assert_eq!(name, "A");
@@ -200,7 +200,7 @@ fn first_label_text<'a>(source: &'a str, diagnostic: &Diagnostic) -> Option<&'a 
 // and the counts, once, at the use.
 #[test]
 fn nested_alias_arity_is_one_coded_error_at_the_use() {
-    let module = compile_source(NESTED_ALIAS_ARITY);
+    let module = bootstrap_compile_source(NESTED_ALIAS_ARITY);
     assert_sole_arity_error(
         &module,
         "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 2",
@@ -216,7 +216,7 @@ fn direct_alias_arity_is_one_coded_error() {
     let source = "\
         type P<T> = List<T>\n\
         structure def S { param q : P<Int, Int> }\n";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_sole_arity_error(
         &module,
         "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 2",
@@ -231,7 +231,7 @@ fn non_parametric_alias_body_arity_is_reported_at_the_definition() {
     let source = "\
         type P<T> = List<T>\n\
         type Bad = P<Int, Int>\n";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_sole_arity_error(
         &module,
         "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 2",
@@ -253,7 +253,7 @@ const DEFERRED_NESTED_ALIAS_ARITY: &str = "\
 #[test]
 fn parametric_alias_body_arity_is_reported_at_a_param_use() {
     let source = format!("{DEFERRED_NESTED_ALIAS_ARITY}structure def S {{ param w : W<Real> }}\n");
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     assert_sole_arity_error(
         &module,
         "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 2",
@@ -263,7 +263,7 @@ fn parametric_alias_body_arity_is_reported_at_a_param_use() {
 #[test]
 fn parametric_alias_body_arity_is_reported_at_a_fn_param_use() {
     let source = format!("{DEFERRED_NESTED_ALIAS_ARITY}fn f(x: W<Real>) -> Real = 1.0\n");
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     assert_sole_arity_error(
         &module,
         "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 2",
@@ -280,7 +280,7 @@ fn parametric_alias_body_arity_is_reported_when_the_inner_body_resolves_whole() 
         type P<T> = List<Length>\n\
         type W<U> = P<Int, Int>\n\
         structure def S { param w : W<Real> }\n";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_sole_arity_error(
         &module,
         "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 2",
@@ -296,7 +296,7 @@ const PHANTOM_PARAMETRIC_ALIAS: &str = "type P<T> = List<Length>\n";
 #[test]
 fn phantom_parametric_alias_given_too_many_args_is_an_arity_error() {
     let source = format!("{PHANTOM_PARAMETRIC_ALIAS}structure def S {{ param a : P<Int, Int> }}\n");
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     assert_sole_arity_error(
         &module,
         "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 2",
@@ -308,7 +308,7 @@ fn phantom_parametric_alias_given_too_many_args_is_an_arity_error() {
 fn phantom_parametric_alias_nested_in_a_builtin_is_an_arity_error() {
     let source =
         format!("{PHANTOM_PARAMETRIC_ALIAS}structure def S {{ param a : Option<P<Int, Int>> }}\n");
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     assert_sole_arity_error(
         &module,
         "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 2",
@@ -323,7 +323,7 @@ fn phantom_parametric_alias_nested_in_a_builtin_is_an_arity_error() {
 #[test]
 fn bare_phantom_parametric_alias_is_an_arity_error() {
     let source = format!("{PHANTOM_PARAMETRIC_ALIAS}structure def S {{ param a : P }}\n");
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     assert_sole_arity_error(
         &module,
         "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 0",
@@ -337,7 +337,7 @@ fn bare_phantom_parametric_alias_is_an_arity_error() {
 #[test]
 fn type_param_named_like_a_phantom_parametric_alias_still_resolves_as_the_param() {
     let source = format!("{PHANTOM_PARAMETRIC_ALIAS}structure def D<P> {{ param a : P }}\n");
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     let errs = errors(&module);
     assert!(errs.is_empty(), "{:?}", messages(&errs));
     assert_eq!(cell_type(&module, "D", "a"), &Type::TypeParam("P".into()));
@@ -348,7 +348,7 @@ fn structure_named_like_a_phantom_parametric_alias_still_resolves_as_the_structu
     let source = format!(
         "{PHANTOM_PARAMETRIC_ALIAS}structure def P {{}}\nstructure def S {{ param a : P }}\n"
     );
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     let errs = errors(&module);
     assert!(errs.is_empty(), "{:?}", messages(&errs));
     assert_eq!(cell_type(&module, "S", "a"), &sref("P"));
@@ -360,7 +360,7 @@ fn structure_named_like_a_phantom_parametric_alias_still_resolves_as_the_structu
 #[test]
 fn bare_phantom_parametric_alias_in_a_non_parametric_alias_body_is_an_arity_error() {
     let source = format!("{PHANTOM_PARAMETRIC_ALIAS}type W = Option<P>\n");
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     assert_sole_arity_error(
         &module,
         "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 0",
@@ -378,7 +378,7 @@ fn phantom_parametric_alias_nested_in_a_parametric_alias_body_matches_its_contro
              type W<U> = Option<P<Int, Int>>\n\
              structure def S {{ param w : W<Real> }}\n"
         );
-        let module = compile_source(&source);
+        let module = bootstrap_compile_source(&source);
         assert!(
             !module
                 .diagnostics
@@ -420,7 +420,7 @@ const NONGENERIC_BUILTIN_ARGS: &str =
 /// Exactly one Error, the coded arity error `message`, with no
 /// `UnresolvedType` diagnostic; with the stdlib.
 fn assert_sole_arity_error_with_stdlib(source: &str, message: &str) -> CompiledModule {
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     assert_sole_arity_error(&module, message);
     module
 }
@@ -429,7 +429,7 @@ fn assert_sole_arity_error_with_stdlib(source: &str, message: &str) -> CompiledM
 // errors, every cell poisoned.
 #[test]
 fn nongeneric_builtin_given_args_is_a_coded_arity_error_each() {
-    let module = compile_source_with_stdlib(NONGENERIC_BUILTIN_ARGS);
+    let module = bootstrap_compile_source_with_stdlib(NONGENERIC_BUILTIN_ARGS);
     let errs = errors(&module);
     let mut got: Vec<String> = messages(&errs);
     got.sort();
@@ -468,7 +468,7 @@ fn frame_transform_orientation_given_args_are_arity_errors() {
 // (c) A type parameter given args.
 #[test]
 fn type_parameter_given_args_is_an_arity_error() {
-    let module = compile_source("structure def D<T> { param a : T<Int> }\n");
+    let module = bootstrap_compile_source("structure def D<T> { param a : T<Int> }\n");
     assert_sole_arity_error(
         &module,
         "E_TYPE_ARG_ARITY: type parameter 'T' expects 0 type argument(s), got 1",
@@ -478,13 +478,13 @@ fn type_parameter_given_args_is_an_arity_error() {
 // (d) A non-parametric alias given args, resolved and entity-bodied.
 #[test]
 fn non_parametric_alias_given_args_is_an_arity_error() {
-    let resolved = compile_source("type L = Length\nstructure def S { param b : L<Bool> }\n");
+    let resolved = bootstrap_compile_source("type L = Length\nstructure def S { param b : L<Bool> }\n");
     assert_sole_arity_error(
         &resolved,
         "E_TYPE_ARG_ARITY: type alias 'L' expects 0 type argument(s), got 1",
     );
     let entity_bodied =
-        compile_source("enum Zq { A, B }\ntype AL = Zq\nstructure def S { param z : AL<Int> }\n");
+        bootstrap_compile_source("enum Zq { A, B }\ntype AL = Zq\nstructure def S { param z : AL<Int> }\n");
     assert_sole_arity_error(
         &entity_bodied,
         "E_TYPE_ARG_ARITY: type alias 'AL' expects 0 type argument(s), got 1",
@@ -498,7 +498,7 @@ fn non_parametric_alias_given_args_is_an_arity_error() {
 #[test]
 fn parametric_alias_with_a_parameter_free_body_is_not_a_builtin() {
     let module =
-        compile_source("type Gq<T> = List<Length>\nstructure def S { param g : Gq<Int> }\n");
+        bootstrap_compile_source("type Gq<T> = List<Length>\nstructure def S { param g : Gq<Int> }\n");
     let errs = errors(&module);
     assert!(errs.is_empty(), "{:?}", messages(&errs));
     assert_eq!(
@@ -530,7 +530,7 @@ fn unknown_name_given_args_is_unresolved_not_an_arity_error() {
         ),
     ];
     for (source, message, poisons_cell) in cases {
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
         let errs = errors(&module);
         assert_eq!(
             errs.len(),
@@ -565,7 +565,7 @@ fn unknown_name_given_args_is_unresolved_not_an_arity_error() {
 // (e) D5: a parameterized builtin given the wrong count.
 #[test]
 fn parameterized_builtin_wrong_count_is_an_arity_error() {
-    let module = compile_source("structure def S { param l : List<Int, Int> }\n");
+    let module = bootstrap_compile_source("structure def S { param l : List<Int, Int> }\n");
     assert_sole_arity_error(
         &module,
         "E_TYPE_ARG_ARITY: builtin type 'List' expects 1 type argument(s), got 2",
@@ -575,7 +575,7 @@ fn parameterized_builtin_wrong_count_is_an_arity_error() {
 // (f) A trait given args keeps its own code, in the one arity shape.
 #[test]
 fn trait_given_args_is_type_arg_on_trait_in_the_arity_shape() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "trait SpecLike {}\nstructure def Foo : SpecLike {}\nstructure def S { param s : SpecLike<Foo> }\n",
     );
     let on_trait: Vec<&Diagnostic> = module
@@ -611,7 +611,7 @@ fn ge_real() -> Type {
 #[test]
 fn applied_generic_enum_resolves_at_any_depth_and_through_an_alias() {
     let source = format!("{NESTED_GENERIC_ENUM}\nstructure def Sib {{ param p : Ge<Real> }}\n");
-    let module = compile_source_with_stdlib(&source);
+    let module = bootstrap_compile_source_with_stdlib(&source);
     let errs = errors(&module);
     assert!(
         errs.is_empty(),
@@ -715,7 +715,7 @@ fn applied_generic_enum_resolves_in_every_annotation_position() {
     for position in enum_positions() {
         for (written, want) in &spellings {
             let source = format!("{GE_DECL}{}\n", (position.decl)(written));
-            let module = compile_source_with_stdlib(&source);
+            let module = bootstrap_compile_source_with_stdlib(&source);
             let errs = messages(&errors(&module));
             let got = (position.read)(&module);
             if !errs.is_empty() || got.as_ref() != Some(want) {
@@ -736,16 +736,16 @@ fn non_generic_enum_given_args_is_one_coded_arity_error() {
     const ZQ: &str = "enum Zq { Close, Medium }\n";
     const MESSAGE: &str = "E_TYPE_ARG_ARITY: enum 'Zq' expects 0 type argument(s), got 1";
 
-    let top = compile_source(&format!("{ZQ}structure def S {{ param z : Zq<Int> }}\n"));
+    let top = bootstrap_compile_source(&format!("{ZQ}structure def S {{ param z : Zq<Int> }}\n"));
     assert_sole_arity_error(&top, MESSAGE);
     assert_eq!(cell_type(&top, "S", "z"), &Type::Error);
 
-    let nested = compile_source(&format!(
+    let nested = bootstrap_compile_source(&format!(
         "{ZQ}structure def S {{ param z : Option<Zq<Int>> }}\n"
     ));
     assert_sole_arity_error(&nested, MESSAGE);
 
-    let aliased = compile_source(&format!(
+    let aliased = bootstrap_compile_source(&format!(
         "{ZQ}type AZ = Zq<Int>\nstructure def S {{ param z : AZ }}\n"
     ));
     assert_sole_arity_error(&aliased, MESSAGE);
@@ -754,7 +754,7 @@ fn non_generic_enum_given_args_is_one_coded_arity_error() {
 // (d) A generic enum given the wrong count.
 #[test]
 fn generic_enum_wrong_count_is_one_coded_arity_error() {
-    let module = compile_source(&format!(
+    let module = bootstrap_compile_source(&format!(
         "{GE_DECL}structure def S {{ param g : Ge<Real, Real> }}\n"
     ));
     assert_sole_arity_error(
@@ -795,7 +795,7 @@ fn payload_field_type(
 // arity rule like every other annotation position.
 #[test]
 fn bare_generic_enum_payload_field_is_an_arity_error() {
-    let module = compile_source_with_stdlib("enum Holder { H { inner: Result } }\n");
+    let module = bootstrap_compile_source_with_stdlib("enum Holder { H { inner: Result } }\n");
     assert_sole_arity_error(
         &module,
         "E_TYPE_ARG_ARITY: enum 'Result' expects 2 type argument(s), got 0",
@@ -807,7 +807,7 @@ fn bare_generic_enum_payload_field_is_an_arity_error() {
 #[test]
 fn bare_defaulted_generic_enum_payload_field_fills_its_defaults() {
     let module =
-        compile_source("enum Dflt<T = Int> { V { x: T } }\nenum Outer { O { w: Dflt } }\n");
+        bootstrap_compile_source("enum Dflt<T = Int> { V { x: T } }\nenum Outer { O { w: Dflt } }\n");
     let errs = errors(&module);
     assert!(errs.is_empty(), "{:?}", messages(&errs));
     assert_eq!(

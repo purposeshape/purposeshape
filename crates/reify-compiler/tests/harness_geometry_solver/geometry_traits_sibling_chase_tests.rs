@@ -7,7 +7,7 @@ use reify_compiler::{
     BooleanOp, CompiledGeometryOp, GeomRef, PatternKind, PrimitiveKind, SweepKind, TransformKind,
 };
 use reify_core::DiagnosticCode;
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 use std::panic;
 use std::sync::mpsc;
 use std::thread;
@@ -177,7 +177,7 @@ fn infer_traits_for_op_without_env_still_defaults_sub_ref_to_all() {
 /// Count the `GeometryUnbounded` diagnostics a source produces, returning the
 /// full error list alongside so a failure message can show what DID fire.
 fn geometry_unbounded_count(source: &str) -> (usize, Vec<String>) {
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let all_diags = errors_only(&compiled);
     let count = all_diags
         .iter()

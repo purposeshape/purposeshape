@@ -1,6 +1,6 @@
 // Integration tests for JOINT-DRIVE δ cluster formation (Gap C, task #5334).
 //
-// The fixture is compiled from REAL `.ri` source (`parse_and_compile_with_stdlib`,
+// The fixture is compiled from REAL `.ri` source (`bootstrap_parse_and_compile_with_stdlib`,
 // the idiom in tests/cost_subtree_aggregate_eval.rs) and driven through the
 // literal `reify check` entry point (`engine.check()` on a no-solver engine),
 // asserting on `DiagnosticCode` rather than message substrings.
@@ -40,7 +40,7 @@
 
 use reify_core::DiagnosticCode;
 use reify_eval::Engine;
-use reify_test_support::{MockConstraintChecker, parse_and_compile_with_stdlib};
+use reify_test_support::{MockConstraintChecker, bootstrap_parse_and_compile_with_stdlib};
 
 /// Auto cells on the Costed child. Comfortably over the ~12 cap, so the δ-formed
 /// {Rig, Bolt} cluster lands in `ApproximatedFallback` (the Rig itself owns no
@@ -129,7 +129,7 @@ structure Rig {{
 /// so `check()` emits no diagnostic.
 #[test]
 fn derived_cost_coupling_forms_cluster_on_cold_path() {
-    let compiled = parse_and_compile_with_stdlib(&over_cap_costed_source());
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&over_cap_costed_source());
 
     let mut engine = no_solver_engine();
     let result = engine.check(&compiled);

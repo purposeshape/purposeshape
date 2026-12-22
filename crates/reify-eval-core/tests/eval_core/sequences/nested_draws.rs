@@ -33,8 +33,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use reify_eval_core::Step;
 
 use super::design::{
-    Bind, Decl, Inputs, Key, ModelPath, Part, Val, cell, collection, declaration, declarer, index,
-    input, int, members, named, passed, problem, scope, solve, solved_int, started_solve, step,
+    Bind, Decl, Inputs, Key, ModelPath, Part, Start, Val, cell, collection, declaration, declarer,
+    index, input, int, members, named, passed, problem, scope, solve, solved_int, started_solve,
+    step,
 };
 use super::rng::XorShift64Star;
 use super::solve_draws::group_step;
@@ -44,7 +45,7 @@ use super::warm_solve_draws::Starts;
 /// the solve group's and the sibling instances' streams.
 const NESTED_STREAM: u64 = 0x4E57_ED5E_ED4E_57ED;
 
-/// What every input the nested feature makes is named from.
+/// What every input lambda's group makes is named from.
 const PREFIX: &str = "nest.";
 
 /// The candidates a problem of the group draws.
@@ -56,12 +57,22 @@ enum Candidates {
     Inner,
 }
 
-/// The draws of the nested feature for one case. It draws nothing until
+/// A group as its builder made it, wherever it sits: the scope over its
+/// members input, and whether it holds the pair.
+pub struct Group {
+    pub decl: Decl,
+    pub pair: bool,
+}
+
+/// The draws of one nested group for one case: lambda's, or another
+/// feature's with a stream and a naming of its own. It draws nothing until
 /// its group is drawn.
 pub struct NestedDraws {
     rng: XorShift64Star,
     /// Whether the group may hold a pair of mutually dependent solves.
     cycles: bool,
+    /// What every input these draws make is named from.
+    prefix: &'static str,
     named: usize,
     /// The inputs it made, which the generator's other edits leave.
     inputs: BTreeSet<String>,
@@ -77,9 +88,17 @@ impl NestedDraws {
     /// The nested feature's draws for the case `seed` gives, with a
     /// mutually dependent pair at times if `cycles`.
     pub fn new(seed: u64, cycles: bool) -> Self {
+        Self::drawing(seed, cycles, NESTED_STREAM, PREFIX)
+    }
+
+    /// The draws of a group for the case `seed` gives, from the stream that
+    /// seed mixed with `stream` gives, naming every input it makes from
+    /// `prefix`.
+    pub fn drawing(seed: u64, cycles: bool, stream: u64, prefix: &'static str) -> Self {
         Self {
-            rng: XorShift64Star::new(seed ^ NESTED_STREAM),
+            rng: XorShift64Star::new(seed ^ stream),
             cycles,
+            prefix,
             named: 0,
             inputs: BTreeSet::new(),
             problems: Vec::new(),
@@ -109,6 +128,40 @@ impl NestedDraws {
         needed: &mut Vec<(Key, Val)>,
         starts: &mut Starts,
     ) -> (Step, Decl) {
+        let at_group = group_step("nest");
+        let here = at.child(at_group.clone());
+        let group = self.members_of_group(needed, Some((&here, starts)));
+        let (outer, n, elems, d) = (step("solve"), step("n"), step("elems"), step("d"));
+        let mut demandable = vec![
+            here.child(outer),
+            here.child(n),
+            here.child(elems).child(index(0)).child(step("m")),
+            here.child(d).child(step("k")),
+        ];
+        if group.pair {
+            let in_pair = here.child(step("pair"));
+            let sides = ["a", "b", "au", "bu"].map(|name| in_pair.child(step(name)));
+            demandable.extend(sides);
+        }
+        self.demandable = demandable;
+        (at_group, group.decl)
+    }
+
+    /// A group, wherever it sits: a scope over a members input holding the
+    /// outer solve "solve" of n, a solved part; "elems", a collection
+    /// counting n whose elements follow the outer solve's trials; "d", a
+    /// scope whose solve reads nothing of n; the cells "follow" and
+    /// "defer", the outer solve's constraints; and with cycles on, at times
+    /// "pair". Given `starts` and the path the group sits at, its outer
+    /// solve starts as `starts` draws, the offsets its trials read the
+    /// inputs a revert may move; given none, it starts cold, and so do the
+    /// solves met inside its trials and the pair. Pushes the inputs it needs
+    /// to `needed`.
+    pub fn members_of_group(
+        &mut self,
+        needed: &mut Vec<(Key, Val)>,
+        starts: Option<(&ModelPath, &mut Starts)>,
+    ) -> Group {
         let (outer, n, elems, d) = (step("solve"), step("n"), step("elems"), step("d"));
         let (follow, defer) = (step("follow"), step("defer"));
         let mut group = BTreeMap::new();
@@ -128,28 +181,24 @@ impl NestedDraws {
         }
         let problem = self.problem(Candidates::Count, needed);
         let unknowns = [read(&[&n])];
-        let at_group = group_step("nest");
-        let here = at.child(at_group.clone());
-        let start = starts.draw([here.child(outer.clone())], [follow_offset, defer_offset]);
+        let start = match starts {
+            Some((here, starts)) => {
+                starts.draw([here.child(outer.clone())], [follow_offset, defer_offset])
+            }
+            None => Start::Cold,
+        };
         let drawn = started_solve(start, input(&problem), unknowns, constraints);
         group.insert(outer.clone(), drawn);
-        group.insert(n.clone(), solved_int(read(&[&outer]), 0));
-        let mut demandable = vec![
-            here.child(outer),
-            here.child(n),
-            here.child(elems).child(index(0)).child(step("m")),
-            here.child(d).child(step("k")),
-        ];
-        if self.cycles && self.rng.chance(1, 2) {
-            let pair = step("pair");
-            group.insert(pair.clone(), self.pair(needed));
-            let in_pair = here.child(pair);
-            let sides = ["a", "b", "au", "bu"].map(|name| in_pair.child(step(name)));
-            demandable.extend(sides);
+        group.insert(n, solved_int(read(&[&outer]), 0));
+        let pair = self.cycles && self.rng.chance(1, 2);
+        if pair {
+            group.insert(step("pair"), self.pair(needed));
         }
         let group_input = self.input("members", members(group), needed);
-        self.demandable = demandable;
-        (at_group, scope(&group_input))
+        Group {
+            decl: scope(&group_input),
+            pair,
+        }
     }
 
     /// Once the group is drawn, at times a path to add to a demand: the
@@ -284,10 +333,10 @@ impl NestedDraws {
         name
     }
 
-    /// A new input of the nested feature's own naming, set to `value`.
+    /// A new input of these draws' own naming, set to `value`.
     fn input(&mut self, prefix: &str, value: Val, needed: &mut Vec<(Key, Val)>) -> String {
         self.named += 1;
-        let name = format!("{PREFIX}{prefix}{}", self.named);
+        let name = format!("{}{prefix}{}", self.prefix, self.named);
         needed.push((named(&name), value));
         self.inputs.insert(name.clone());
         name

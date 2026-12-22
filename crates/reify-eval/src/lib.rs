@@ -1546,6 +1546,8 @@ pub struct MeshSurface {
     /// Whether the GUI should show this surface by default. `false` for aux
     /// bodies and any descendant of an aux sub (the mesh is still shipped).
     pub default_visible: bool,
+    /// The name of the evaluation-module template that declares this realization.
+    pub template: String,
 }
 
 /// Result of tessellating all realizations in a module for GUI mesh rendering.

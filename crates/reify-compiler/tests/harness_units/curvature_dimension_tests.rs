@@ -5,7 +5,7 @@
 
 use crate::common::stdlib_param_si_value;
 use reify_core::{DiagnosticCode, DimensionVector, Severity, Type};
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 /// The committed prd-gate fixture is α's user-observable signal: it must check
 /// clean, with both the param-default and the ctor-conformance mismatch on
@@ -17,7 +17,7 @@ fn prd_gate_fixture_curvature_rad_literal_compiles_clean() {
     let src = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read fixture {}: {}", path.display(), e));
 
-    let module = compile_source_with_stdlib(&src);
+    let module = bootstrap_compile_source_with_stdlib(&src);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -81,7 +81,7 @@ fn assert_param_default_mismatch(
     declared: DimensionVector,
     initializer: DimensionVector,
 ) {
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let mismatch = module
         .diagnostics
         .iter()

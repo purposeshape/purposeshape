@@ -26,7 +26,7 @@ use reify_core::{Diagnostic, DiagnosticCode, Severity, ValueCellId};
 use reify_eval::cache::NodeId;
 use reify_eval::compute_targets::register_compute_fns;
 use reify_ir::{Freshness, Value};
-use reify_test_support::{errors_only, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// The code of the density guard's Error.
 const NO_MASS_CODE: DiagnosticCode = DiagnosticCode::ModalNoMassMatrix;
@@ -97,7 +97,7 @@ struct CellEval {
 /// Compile `source`, asserting it compiles clean, evaluate it, and return what
 /// it left in `NoMassProbe.<cell>`.
 fn eval_cell(source: &str, cell: &str) -> CellEval {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     assert!(
         errors_only(&compiled).is_empty(),
         "the probe source must COMPILE with no error-severity diagnostics — the \

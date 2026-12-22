@@ -17,7 +17,7 @@
 
 use reify_compiler::CompiledModule;
 use reify_core::{DiagnosticCode, Severity, Type};
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 /// The `default_expr.result_type` of the value cell named `member` — i.e. the
 /// computed type of the projection initializer expression.
@@ -57,7 +57,7 @@ fn has_error_code(m: &CompiledModule, code: DiagnosticCode) -> bool {
 // ── (a) Axis.dir → Direction ──────────────────────────────────────────────
 #[test]
 fn axis_dir_projects_to_direction() {
-    let m = compile_source("structure S { param a : Axis  let d : Direction = a.dir }");
+    let m = bootstrap_compile_source("structure S { param a : Axis  let d : Direction = a.dir }");
     assert_no_errors(&m, "axis.dir");
     assert_eq!(
         projection_type(&m, "d"),
@@ -69,7 +69,7 @@ fn axis_dir_projects_to_direction() {
 // ── (b) Axis.origin → Point3<Length> ──────────────────────────────────────
 #[test]
 fn axis_origin_projects_to_point3_length() {
-    let m = compile_source("structure S { param a : Axis  let o = a.origin }");
+    let m = bootstrap_compile_source("structure S { param a : Axis  let o = a.origin }");
     assert_no_errors(&m, "axis.origin");
     assert_eq!(
         projection_type(&m, "o"),
@@ -81,7 +81,7 @@ fn axis_origin_projects_to_point3_length() {
 // ── (c) Frame.xy_plane → Plane; Frame.z → Direction ───────────────────────
 #[test]
 fn frame_projections_resolve() {
-    let m = compile_source(
+    let m = bootstrap_compile_source(
         "structure S { param f : Frame  let pl = f.xy_plane  let fz : Direction = f.z }",
     );
     assert_no_errors(&m, "frame.xy_plane / frame.z");
@@ -100,7 +100,7 @@ fn frame_projections_resolve() {
 // ── (d) Point.dir → Unavailable ───────────────────────────────────────────
 #[test]
 fn point_dir_is_unavailable() {
-    let m = compile_source("structure S { param p : Point3<Length>  let bad = p.dir }");
+    let m = bootstrap_compile_source("structure S { param p : Point3<Length>  let bad = p.dir }");
     assert!(
         has_error_code(&m, DiagnosticCode::DatumProjectionUnavailable),
         "point.dir should be rejected with DatumProjectionUnavailable; got {:#?}",
@@ -111,7 +111,7 @@ fn point_dir_is_unavailable() {
 // ── (d2) Plane.dir → Unavailable, redirects to .normal ────────────────────
 #[test]
 fn plane_dir_is_unavailable_and_redirects_to_normal() {
-    let m = compile_source("structure S { param pl : Plane  let bad = pl.dir }");
+    let m = bootstrap_compile_source("structure S { param pl : Plane  let bad = pl.dir }");
     assert!(
         has_error_code(&m, DiagnosticCode::DatumProjectionUnavailable),
         "plane.dir should be rejected with DatumProjectionUnavailable; got {:#?}",
@@ -132,7 +132,7 @@ fn plane_dir_is_unavailable_and_redirects_to_normal() {
 // ── (e) Frame.dir → Ambiguous (suggest .x/.y/.z) ──────────────────────────
 #[test]
 fn frame_dir_is_ambiguous() {
-    let m = compile_source("structure S { param f : Frame  let amb = f.dir }");
+    let m = bootstrap_compile_source("structure S { param f : Frame  let amb = f.dir }");
     assert!(
         has_error_code(&m, DiagnosticCode::DatumProjectionAmbiguous),
         "frame.dir should be rejected with DatumProjectionAmbiguous; got {:#?}",
@@ -172,7 +172,7 @@ fn frame_dir_is_ambiguous() {
 // ── (f) Geometry.axis → Axis ──────────────────────────────────────────────
 #[test]
 fn geometry_axis_projects_to_axis() {
-    let m = compile_source("structure S { param g : Geometry  let ax : Axis = g.axis }");
+    let m = bootstrap_compile_source("structure S { param g : Geometry  let ax : Axis = g.axis }");
     assert_no_errors(&m, "geometry.axis");
     assert_eq!(
         projection_type(&m, "ax"),
@@ -184,7 +184,7 @@ fn geometry_axis_projects_to_axis() {
 // ── (g) Geometry.plane → Plane ────────────────────────────────────────────
 #[test]
 fn geometry_plane_projects_to_plane() {
-    let m = compile_source("structure S { param g : Geometry  let pl : Plane = g.plane }");
+    let m = bootstrap_compile_source("structure S { param g : Geometry  let pl : Plane = g.plane }");
     assert_no_errors(&m, "geometry.plane");
     assert_eq!(
         projection_type(&m, "pl"),
@@ -196,7 +196,7 @@ fn geometry_plane_projects_to_plane() {
 // ── (h) Geometry.point → Point3<Length> ───────────────────────────────────
 #[test]
 fn geometry_point_projects_to_point3_length() {
-    let m = compile_source("structure S { param g : Geometry  let pt = g.point }");
+    let m = bootstrap_compile_source("structure S { param g : Geometry  let pt = g.point }");
     assert_no_errors(&m, "geometry.point");
     assert_eq!(
         projection_type(&m, "pt"),
@@ -208,7 +208,7 @@ fn geometry_point_projects_to_point3_length() {
 // ── (i) Geometry.dir → Direction ──────────────────────────────────────────
 #[test]
 fn geometry_dir_projects_to_direction() {
-    let m = compile_source("structure S { param g : Geometry  let d : Direction = g.dir }");
+    let m = bootstrap_compile_source("structure S { param g : Geometry  let d : Direction = g.dir }");
     assert_no_errors(&m, "geometry.dir");
     assert_eq!(
         projection_type(&m, "d"),
@@ -220,7 +220,7 @@ fn geometry_dir_projects_to_direction() {
 // ── (j) FaceSelector.axis → Axis (Selector receiver) ──────────────────────
 #[test]
 fn selector_axis_projects_to_axis() {
-    let m = compile_source("structure S { param s : FaceSelector  let ax : Axis = s.axis }");
+    let m = bootstrap_compile_source("structure S { param s : FaceSelector  let ax : Axis = s.axis }");
     assert_no_errors(&m, "selector.axis");
     assert_eq!(
         projection_type(&m, "ax"),
@@ -232,7 +232,7 @@ fn selector_axis_projects_to_axis() {
 // ── (k) Geometry.foo → Unavailable ────────────────────────────────────────
 #[test]
 fn geometry_unknown_member_is_unavailable() {
-    let m = compile_source("structure S { param g : Geometry  let bad = g.foo }");
+    let m = bootstrap_compile_source("structure S { param g : Geometry  let bad = g.foo }");
     assert!(
         has_error_code(&m, DiagnosticCode::DatumProjectionUnavailable),
         "geometry.foo should be rejected with DatumProjectionUnavailable; got {:#?}",

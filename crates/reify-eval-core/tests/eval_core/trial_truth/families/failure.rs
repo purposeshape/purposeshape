@@ -41,6 +41,7 @@ pub fn a_failure_by_value() -> Family {
         of_type: PartType::Int,
         seat: Seat::Member { of: Scope::R, held },
         outcomes: outcomes.map(Part::Int).to_vec(),
+        gate_leaves_out: Vec::new(),
     };
     Family {
         name: "a failure by value",

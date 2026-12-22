@@ -5,16 +5,16 @@
 //! that carries `SpecializationForbiddenDecl` Error diagnostics.
 //!
 //! Tests drive real `.ri` source through the full
-//! `compile_source_with_stdlib → make_simple_engine → engine.eval` pipeline.
+//! `bootstrap_compile_source_with_stdlib → make_simple_engine → engine.eval` pipeline.
 //! Diagnostics are filtered by `DiagnosticCode::SpecializationForbiddenDecl` to
 //! isolate the relevant signal from unrelated noise (mirrors the dep-test convention).
 //!
-//! `parse_and_compile_with_stdlib` is intentionally NOT used here because it asserts
+//! `bootstrap_parse_and_compile_with_stdlib` is intentionally NOT used here because it asserts
 //! `errors.is_empty()` — the forbidden fixture produces `Severity::Error` diagnostics
-//! by design. `compile_source_with_stdlib` is used instead to compile without that assertion.
+//! by design. `bootstrap_compile_source_with_stdlib` is used instead to compile without that assertion.
 
 use reify_core::{DiagnosticCode, Severity};
-use reify_test_support::{compile_source_with_stdlib, make_simple_engine};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, make_simple_engine};
 
 /// PRD AC-7: The forbidden specialization-scope fixture must:
 /// 1. Surface at least one `SpecializationForbiddenDecl` Error diagnostic through
@@ -29,7 +29,7 @@ fn forbidden_spec_scope_evaluates_without_panic_and_surfaces_diagnostic() {
 
     // Compile (without the `errors.is_empty()` assertion — the forbidden fixture
     // produces Error-severity diagnostics intentionally).
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // --- AC-7 pre-condition: validator surfaced SpecializationForbiddenDecl ---
     let forbidden: Vec<_> = compiled

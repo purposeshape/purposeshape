@@ -6,7 +6,7 @@
 //! `Severity::Error` carrying `DimensionedArgRejected`, and the op is dropped,
 //! so `scale(g, 2mm)` no longer scales by 0.002.
 //!
-//! The strict `parse_and_compile` is the right compile helper here: neither
+//! The strict `bootstrap_parse_and_compile` is the right compile helper here: neither
 //! slot has a compile-layer type, so every source below compiles clean and an
 //! absent op can only mean the eval gate dropped it. Each rejection row is
 //! paired with a bare-and-ratio control so that "no op reached the kernel"
@@ -15,13 +15,13 @@
 use reify_compiler::{CompiledGeometryOp, GeomRef, TransformKind};
 use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, Severity, Type};
 use reify_ir::{CompiledExpr, GeometryHandleId, GeometryOp, Value};
-use reify_test_support::{build_against_mock_kernel, parse_and_compile};
+use reify_test_support::{build_against_mock_kernel, bootstrap_parse_and_compile};
 
 /// Build `source` against a mock kernel, returning the build diagnostics and
 /// every `GeometryOp` that reached the kernel.
 #[track_caller]
 fn build_capturing_ops(source: &str) -> (Vec<Diagnostic>, Vec<GeometryOp>) {
-    build_against_mock_kernel(parse_and_compile(source))
+    build_against_mock_kernel(bootstrap_parse_and_compile(source))
 }
 
 fn coded_rejections(diagnostics: &[Diagnostic]) -> Vec<&Diagnostic> {

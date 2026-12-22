@@ -12,7 +12,7 @@
 
 use reify_compiler::CompiledModule;
 use reify_core::{Diagnostic, DiagnosticCode};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 /// The user-visible fix hint, hard-coded on purpose: this file is a DRIFT
 /// PIN, so reading `DIRECTION_MIGRATION_HINT` here would make it a tautology.
@@ -45,7 +45,7 @@ const DIRECTION_SLOT_CTORS: &[(&str, &str)] = &[
 
 /// Compile one structure holding a face selector and `let probe = {expr}`.
 fn compile_probe(expr: &str) -> CompiledModule {
-    compile_source_with_stdlib(&format!(
+    bootstrap_compile_source_with_stdlib(&format!(
         r#"
 structure ModalDirectionProbe {{
     let b = box(10mm, 10mm, 10mm)
@@ -105,7 +105,7 @@ const DISPLACEMENT_AT_LOCATIONS: [&str; 2] = ["\"tip\"", "face_sel"];
 /// The `DisplacementTimeHistory` and `StepForce` a `displacement_at` call
 /// reads, then `let tip = displacement_at(response, {location}, {direction})`.
 fn compile_displacement_at(location: &str, direction: &str) -> CompiledModule {
-    compile_source_with_stdlib(&format!(
+    bootstrap_compile_source_with_stdlib(&format!(
         r#"
 structure DisplacementAtDirectionProbe {{
     let b = box(10mm, 10mm, 10mm)

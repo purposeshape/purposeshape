@@ -10,7 +10,7 @@ use reify_core::ty::SelectorKind;
 use reify_eval::Engine;
 use reify_ir::value::{EdgeConvexity, LeafQuery};
 use reify_ir::{Value, ValueMap};
-use reify_test_support::{assert_selector_leaf_targeting, compile_source_with_stdlib, errors_only};
+use reify_test_support::{assert_selector_leaf_targeting, bootstrap_compile_source_with_stdlib, errors_only};
 
 const WIDGET_SRC: &str = r#"structure def Widget {
     param width  : Length = 10mm
@@ -38,7 +38,7 @@ const UP: [f64; 3] = [0.0, 0.0, 1.0];
 const DOWN: [f64; 3] = [0.0, 0.0, -1.0];
 
 fn eval_widget() -> ValueMap {
-    let compiled = compile_source_with_stdlib(WIDGET_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(WIDGET_SRC);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),

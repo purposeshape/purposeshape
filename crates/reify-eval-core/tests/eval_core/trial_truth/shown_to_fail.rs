@@ -1,28 +1,24 @@
 //! The check shown able to fail: a wrong kind in a right kind's place in
 //! the core under test only, and which check and grade each fails.
 
-use reify_eval_core::{
-    Builder, Core, Cx, Hash128, Input, Kind, KindId, Outcome, Produced, Ref, View,
-};
+use reify_eval_core::{Builder, Core, Cx, Hash128, Kind, KindId, Outcome, Produced, Ref, View};
 
 use super::extents::one_filling;
 use super::families::cells::cells_over_the_unknowns;
 use super::families::opener_met::an_opener_met_under_the_trial;
 use super::fixed::ring::{self, a_ring_at_the_opener};
-use super::fixed::unassigned;
 use super::fixed::unsupposable::{self, what_cannot_be_supposed};
 use super::mismatch::{Check, Failures, Grade};
 use super::openers::{
-    Opener, ProbeWalking, ReadingKinds, ReadingSolve, ReadingSolved, Rule, Supposed, Supposing,
-    SupposingAny, probe_core,
+    Opener, ProbeWalking, ReadingKinds, ReadingSolve, ReadingSolved, Rule, probe_core,
 };
 use super::problem::{Problems, SetsOnTrial};
 use super::reached::Reached;
 use super::reading::{OneViewAtATime, Reading, Views, WalkOfReads, read_through_each};
-use super::template::{Family, Fillings, KindOfFamily};
+use super::template::{Family, Fillings, KindOfFamily, Outcomes};
 use super::walk::{Deciding, Extent, Line, OfTheFillings, Play, walk};
 use crate::probe::{Log, Probe, Saw, Sight};
-use crate::toy::{self, Contented, Problem, Solution, SolvedPart};
+use crate::toy::{self, Contented, Part, Problem, Solution, SolvedPart};
 
 /// The checks `walked`, a walk on a core with a wrong kind, failed, each
 /// with what a failure of it is.
@@ -238,6 +234,7 @@ fn a_part_one_more_than_its_part_of_the_decision_fails_k8_and_k9() {
 fn views_held_together_but_read_through_each_other_s_candidates_fail_the_edited_snapshot_check() {
     let extent = Extent {
         fillings: Fillings::TheFirst(1),
+        outcomes: Outcomes::Every,
         lines: vec![Line {
             opener: Opener::Probe,
             fillings: OfTheFillings::Every,
@@ -386,22 +383,38 @@ fn a_probe_misreporting_an_opener_its_trial_met_fails_k2() {
     );
 }
 
-/// Supposes absent where the plan supposes a failure.
-struct FailureAsAbsent;
+/// Each candidate's view opened first, supposing absent where the
+/// candidate leaves an unknown unassigned, so a failure is supposed as
+/// absent; then the first constraint read through each view in turn, then
+/// the second through each.
+struct FailureSupposedAbsent;
 
-impl Supposing for FailureAsAbsent {
-    fn outcome(supposed: &Supposed) -> Outcome<Input> {
-        match supposed {
-            Supposed::Unassigned => Outcome::Absent,
-            other => other.outcome(),
-        }
+impl WalkOfReads for FailureSupposedAbsent {
+    async fn logged(cx: &Cx, problem: &Problem) -> Log {
+        let as_absent = |part: &Part| match part {
+            Part::Unassigned => Part::Absent,
+            other => *other,
+        };
+        let views: Vec<View> = problem
+            .candidates
+            .iter()
+            .map(|candidate| {
+                let supposed: Vec<Part> = candidate.iter().map(as_absent).collect();
+                cx.suppose(toy::supposing(&supposed))
+            })
+            .collect();
+        read_through_each(&views, problem.constraints).await
     }
 }
 
+/// The cells family's first filling tries a left unassigned, whose trial
+/// the wrong kind supposes absent: x = cell[a] then reads 0, where a fresh
+/// core on the snapshot edited to hold the failure answers x blocked.
 #[test]
-fn an_opener_supposing_absent_for_a_failure_fails_the_edited_snapshot_check() {
+fn a_probe_supposing_absent_where_its_candidate_leaves_an_unknown_unassigned_fails_the_edited_snapshot_check()
+ {
     assert_eq!(
-        checks_of(unassigned::walk(&SupposingAny::<FailureAsAbsent>::core)),
+        probe_checks_failed(&|_, _| probe_core::<ProbeWalking<FailureSupposedAbsent>>()),
         [(Check::K1, Grade::NotItsOwnRule)]
     );
 }

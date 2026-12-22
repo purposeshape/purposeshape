@@ -13,7 +13,7 @@ use crate::common::assert_trait_constraint_binop;
 use reify_compiler::*;
 use reify_core::*;
 use reify_ir::Satisfaction;
-use reify_test_support::{check_source_with_stdlib, compile_source_with_stdlib};
+use reify_test_support::{bootstrap_check_source_with_stdlib, bootstrap_compile_source_with_stdlib};
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -246,7 +246,7 @@ structure def CeramicLiner : Refractory {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -330,7 +330,7 @@ structure RefractorySatisfied : Refractory {
 }
 "#;
 
-    let check_result = check_source_with_stdlib(source);
+    let check_result = bootstrap_check_source_with_stdlib(source);
 
     // No Error-severity check diagnostics.
     let errors: Vec<_> = check_result
@@ -391,7 +391,7 @@ structure RefractoryViolated : Refractory {
 }
 "#;
 
-    let check_result = check_source_with_stdlib(source);
+    let check_result = bootstrap_check_source_with_stdlib(source);
 
     // Note: the engine emits an Error-severity diagnostic for each Violated
     // constraint, so we do NOT assert zero errors here — the violation IS the

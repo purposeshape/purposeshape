@@ -87,14 +87,20 @@ fn cell_over(name: &'static str, terms: &[Term], other: &'static str) -> Member 
 
 /// x = cell[Tx] and y = cell[Ty], each hole a list of one or two of a, b,
 /// i and the other cell, order counting; the slots a and b, each supposed
-/// its own int, another int, a negative int or a flag. It is for
-/// dependence through values at one and two removes; a read that never
-/// depended; two nodes declared alike, the second found in the store
-/// within one trial; a ring between x and y under the view; a supposed
-/// value of another type; a read that depended and gives the surrounding
-/// state's answer; three trials or more in one run.
+/// its own int, another int, a negative int or a flag, and a also left
+/// absent or unassigned, as a solver leaves an unknown it did not assign
+/// (contract 8). It is for dependence through values at one and two
+/// removes; a read that never depended; two nodes declared alike, the
+/// second found in the store within one trial; a ring between x and y
+/// under the view; a supposed value of another type; a read that depended
+/// and gives the surrounding state's answer; three trials or more in one
+/// run; a cell stopping at an absent term, so never reading the terms
+/// after it, and a cell blocked by a failed one.
 ///
-/// The gate plays a pair of a, b and i in one order only, and of two
+/// The gate plays b's 3 and -500 only, leaving out its other int and its
+/// flag, which a's outcomes stand for (`Outcomes::TheGates`); a wider walk
+/// plays every outcome. The gate plays a pair of a, b and i in one order
+/// only, and of two
 /// fillings the same up to the swap, one: a filling is the same as
 /// another up to the swap where it is that filling with a and b exchanged
 /// in the terms of x and of y, a pair of a, b and i taken in either order.
@@ -145,7 +151,15 @@ pub fn cells_over_the_unknowns() -> Family {
                     of: Scope::R,
                     held: 2,
                 },
-                outcomes: vec![Part::Int(2), Part::Int(7), Part::Int(-40), Part::Flag(true)],
+                outcomes: vec![
+                    Part::Int(2),
+                    Part::Int(7),
+                    Part::Int(-40),
+                    Part::Absent,
+                    Part::Unassigned,
+                    Part::Flag(true),
+                ],
+                gate_leaves_out: Vec::new(),
             },
             Slot {
                 name: "b",
@@ -160,6 +174,7 @@ pub fn cells_over_the_unknowns() -> Family {
                     Part::Int(-500),
                     Part::Flag(false),
                 ],
+                gate_leaves_out: vec![Part::Int(11), Part::Flag(false)],
             },
         ],
         i_holds: 1000,

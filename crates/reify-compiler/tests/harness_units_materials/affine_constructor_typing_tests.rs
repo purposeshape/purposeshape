@@ -9,7 +9,7 @@
 //! `affine_identity()` falls to the zero-arg fallback (typed `Real` + warning).
 
 use reify_core::Type;
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 #[test]
 fn affine_constructors_type_as_affine_map_3() {
@@ -19,7 +19,7 @@ fn affine_constructors_type_as_affine_map_3() {
             let i = affine_identity()
         }
     "#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let host = compiled
         .templates

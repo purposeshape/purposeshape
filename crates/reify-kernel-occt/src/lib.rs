@@ -41,8 +41,11 @@ mod step_transfer_status_ffi_tests;
 mod export_step_empty_input_ffi_tests;
 #[cfg(test)]
 mod occt_messages_tests;
+#[cfg(test)]
+mod runtime_version_tests;
 mod ffi_fault;
 mod occt_messages;
+mod runtime_version;
 pub use ffi::ffi::TopologyCacheBuildCounts;
 
 /// Zero the calling thread's boolean-op-pass count (task 5213).
@@ -116,6 +119,8 @@ mod topological_weld;
 #[doc(hidden)]
 pub use step_document::xstep_cascade_unit_for_test;
 pub use step_document::{StepBodyError, StepDocument, StepReadError};
+// The error `StepReadError::OcctRuntime` carries, and the version type it names.
+pub use runtime_version::{OcctRuntimeVersionError, OcctVersion};
 // Re-export the result type so callers using the test-fixture wrapper below
 // can name it without reaching into the private bridge module.
 pub use ffi::ffi::RevolveSynthesisPostSortResult;
@@ -216,6 +221,9 @@ impl OcctKernel {
         // Keep OCCT's messenger off stdout before this kernel's first op; a
         // no-op after the first call in the process.
         occt_messages::route_occt_messages_to_tracing();
+        // Panics, naming expected and found, if the wrapper's OCCT calls bind
+        // into an OCCT of another major.minor; checked once per process.
+        runtime_version::require_compiled_occt();
         Self {
             store: ShapeStore::new(),
         }

@@ -23,7 +23,7 @@
 use reify_core::{Severity, ValueCellId};
 use reify_eval::{Engine, EvalResult};
 use reify_test_support::{
-    MockConstraintChecker, collect_errors, compile_source_with_stdlib, panic_message_of,
+    MockConstraintChecker, collect_errors, bootstrap_compile_source_with_stdlib, panic_message_of,
 };
 
 /// Workspace root — where the modules that read a PRD fixture from disk resolve
@@ -47,7 +47,7 @@ pub use reify_test_support::workspace_root::workspace_root;
 /// solve surfaces as a `constraints could not be satisfied` error, and a
 /// caller's value assertions must not be able to pass while the solve failed.
 pub fn eval_through_production_registry(src: &str, what: &str) -> EvalResult {
-    let compiled = compile_source_with_stdlib(src);
+    let compiled = bootstrap_compile_source_with_stdlib(src);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),
@@ -142,7 +142,7 @@ pub fn underdetermined(result: &EvalResult) -> Vec<&reify_core::Diagnostic> {
 /// defect from an auto the solver never pinned.
 #[test]
 fn scalar_si_panics_name_the_cell_and_separate_absent_from_unresolved() {
-    let result = reify_test_support::eval_source(
+    let result = reify_test_support::bootstrap_eval_source(
         r#"
 structure Probe {
     param bore : Length = 10mm

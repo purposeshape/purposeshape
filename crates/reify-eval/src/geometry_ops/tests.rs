@@ -22937,9 +22937,9 @@
     fn vertices_ctor_e2e_pipeline_builds_vertex_all_selector() {
         use reify_ir::value::{LeafQuery, SelectorNode};
         use reify_ir::{ExportFormat, Value};
-        use reify_test_support::{MockConstraintChecker, parse_and_compile_with_stdlib};
+        use reify_test_support::{MockConstraintChecker, bootstrap_parse_and_compile_with_stdlib};
 
-        let compiled = parse_and_compile_with_stdlib(
+        let compiled = bootstrap_parse_and_compile_with_stdlib(
             "structure def T {\n    \
              let b = box(10mm, 10mm, 10mm)\n    \
              let vs = vertices(b)\n}",
@@ -22990,9 +22990,9 @@
     fn vertex_named_ctor_e2e_pipeline_builds_vertex_named_selector() {
         use reify_ir::value::{LeafQuery, SelectorNode};
         use reify_ir::{ExportFormat, Value};
-        use reify_test_support::{MockConstraintChecker, parse_and_compile_with_stdlib};
+        use reify_test_support::{MockConstraintChecker, bootstrap_parse_and_compile_with_stdlib};
 
-        let compiled = parse_and_compile_with_stdlib(
+        let compiled = bootstrap_parse_and_compile_with_stdlib(
             "structure def T {\n    \
              let b = box(10mm, 10mm, 10mm)\n    \
              let v = vertex(b, \"tip\")\n}",
