@@ -37,8 +37,13 @@
 //! the declarer's table and no body of the sub it is given to; and one held
 //! in a member whose value is a list, a set, a keyed value or an option
 //! (`let parts = [box(w, w, w)]`), since only a member whose value is a
-//! shape is a candidate. PRD 5.5 names neither; whether the display list
-//! and the export set draw them is for leaf ι (#12303) to settle.
+//! shape is a candidate. Leaf ι (#12303) settled it: neither set draws
+//! them. A shape written as an argument for a sub is no body of any
+//! instance (Q22), and reaches the sets through the body that consumes it
+//! (`difference(block, mate)`). A list or an option has no one description
+//! to draw or export, and its shapes reach the sets through the body that
+//! consumes them (`union_all(parts)`). The two sets are
+//! [`crate::display_list`] and [`crate::export_set`].
 
 use reify_core::PathName;
 use reify_eval_core::{
