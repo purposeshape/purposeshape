@@ -365,6 +365,19 @@ shapes! {
     /// view-opener that opened a view of its own, its run filed nowhere
     /// (`filed_nowhere`).
     AcceptedTrialLeftOutFiledNowhere,
+    /// An answer check 2 left out: one worked out from an answer no store
+    /// can carry, a warm-started solve whose run is filed nowhere or an
+    /// answer that depended on one
+    /// (`filed_nowhere::worked_out_from_an_answer_in_no_store`), which a
+    /// fresh core works out itself (contract 6, "When nothing is filed").
+    FreshCheckLeftOutFiledNowhere,
+    /// As `FreshCheckLeftOutFiledNowhere`, an answer the order check left
+    /// out.
+    OrderCheckLeftOutFiledNowhere,
+    /// An answer at a warm-started solve whose run is filed, for which
+    /// `filed_nowhere::warm_solve_filed_nowhere` does not hold, compared by
+    /// check 2 and by the order check: a store carries it.
+    FiledWarmSolveComparedByBothChecks,
     /// A final or pending answer at a node other than a slow one, told to
     /// a request shown an intermediate answer there before: a reader shown
     /// what a slow node's partial gives it (contract 9).
@@ -421,6 +434,10 @@ pub struct Reach {
     shapes: BTreeMap<Shape, u64>,
     /// Distinct paths of a snapshot answered.
     answered: u64,
+    /// Answers compared by no check: check 1 skipped them, and check 2
+    /// left them out. Outside `Shape::ALL`, since the gate holds it at
+    /// zero.
+    compared_by_no_check: u64,
 }
 
 impl Reach {
@@ -454,6 +471,16 @@ impl Reach {
         self.answered
     }
 
+    /// Counts `times` answers compared by no check.
+    pub fn compared_by_no_check_times(&mut self, times: u64) {
+        self.compared_by_no_check += times;
+    }
+
+    /// How many answers no check compared.
+    pub fn compared_by_no_check(&self) -> u64 {
+        self.compared_by_no_check
+    }
+
     /// How many answers the order check compared.
     pub fn order_compared(&self) -> u64 {
         self.count(Shape::OrderComparison)
@@ -468,6 +495,7 @@ impl Reach {
             *self.shapes.entry(*shape).or_default() += count;
         }
         self.answered += other.answered;
+        self.compared_by_no_check += other.compared_by_no_check;
     }
 
     /// The shapes never reached, in the order of `Shape::ALL`.

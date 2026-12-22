@@ -1,7 +1,6 @@
 //! The wider walk of the store-validity check (`store_validity`): each
-//! family walked over every session of up to three asks, the store walk at
-//! every setting of how many alternative records the store keeps. It costs
-//! too much for the task and merge gates, so it runs in the offline
+//! family walked over every session of up to three asks. It costs too
+//! much for the task and merge gates, so it runs in the offline
 //! deep-test lane, whose heavy filterset names this module
 //! (scripts/heavy-test-filter-lib.sh), and by hand with `--ignored`. It is
 //! a module of its own at the top of the binary so that one test-scoped

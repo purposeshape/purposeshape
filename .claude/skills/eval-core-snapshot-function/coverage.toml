@@ -5,7 +5,7 @@
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = 'de38a370ec379193242de0ae3ed646f71923f044'
+blob = '237a8cf6ceed227e9f70441d8a0f61c074ccec00'
 what = '''
 `Core::snapshot`, `evaluate`, `replace_demand`, `end`, `take_events`, `turn`,
 `wait`, `run`, `drain`, `trim`: the calls the moves make; `Core::reads` and
@@ -27,7 +27,7 @@ off ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'ed6b50c1a43f3152972876f773324bd2ffa83825'
+blob = '7c284610f9096a91ed4a61acd019988a89050762'
 what = '''
 `evaluate`, `inheriting`, `end`, `replace_demand`, `release`, `prune` (a
 snapshot's index kept while it is held, while a live request is on it, or while
@@ -128,7 +128,7 @@ merging is off ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '88d58c9129b6d4aa11426fa81be18c7049856645'
+blob = '058c5259e593052339f310f34708f217df764660'
 what = '''
 since #10574: `finish::failed_outside` (the requests told pending, each owed
 the final from then on, none told pending there twice) and `finish::released`
@@ -180,7 +180,7 @@ content'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '09879c43ce35aab6a2ec82c43a736de9caa27ab3'
+blob = '02d179f6faf3c5c3f270c2cf201e81754b723429'
 what = '''
 since #10573: `Store::reached`, `results`, `remove_results`, `size` (the
 running total `charge.rs` keeps, in bytes, which P10 recounts), and the reach

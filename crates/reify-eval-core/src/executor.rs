@@ -122,9 +122,6 @@ pub(crate) struct Executor {
     /// The nonces of the results this core files that were not claimed
     /// deterministic.
     nonces: Nonces,
-    /// How many records of what a view-opener's trials rested on the store
-    /// keeps for the same earlier reads; unset, every one.
-    rested_on_alternatives: Option<usize>,
     /// Whether each final answer told is re-derived (`Builder::debug_mode`).
     debug_mode: bool,
     /// The runs sampled to check a claim of determinism, and their re-runs
@@ -172,7 +169,6 @@ impl Executor {
     pub fn new(
         kinds: Kinds,
         mut store: Store,
-        rested_on_alternatives: Option<usize>,
         debug_mode: bool,
         rerun_claims: Option<NonZeroU64>,
     ) -> Self {
@@ -186,7 +182,6 @@ impl Executor {
             indexes: Indexes::default(),
             store,
             nonces: Nonces::of(core),
-            rested_on_alternatives,
             debug_mode,
             reruns: Reruns::new(rerun_claims),
             lookups: BTreeMap::new(),
@@ -417,7 +412,6 @@ impl Executor {
             indexes,
             store,
             nonces: _,
-            rested_on_alternatives: _,
             debug_mode,
             reruns,
             lookups,
@@ -2144,7 +2138,6 @@ impl Executor {
             paths: &self.paths,
             limits: self.indexes.of(key.state).limits(),
             outside_views: key.state.view.is_none(),
-            alternatives: self.rested_on_alternatives,
         };
         let finished = task.finish();
         let claim = finish::stood_by(claim, finished.used_previous);

@@ -13,7 +13,7 @@ released'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'ed6b50c1a43f3152972876f773324bd2ffa83825'
+blob = '7c284610f9096a91ed4a61acd019988a89050762'
 what = '''
 `look_up`, `step_lookup`, `follow` (a filed request, then one a run in flight
 made, then a standing run), `join_or_miss`, `miss`, `start` (where bodies are
@@ -24,7 +24,7 @@ counted), `found`, `step_check`, `reply_to_body`, `release_joined`,
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '88d58c9129b6d4aa11426fa81be18c7049856645'
+blob = '058c5259e593052339f310f34708f217df764660'
 what = '''
 `finish::filed` (what a finished body files, and where; since #10576 it keeps
 a view-opener's members beside its outside set, which files nothing more; since
@@ -35,7 +35,7 @@ nothing more or less: the run's own result is dropped as before)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '09879c43ce35aab6a2ec82c43a736de9caa27ab3'
+blob = '02d179f6faf3c5c3f270c2cf201e81754b723429'
 what = '''
 `Store::file`, `file_rested_on`, `probe`, `selected`'''
 
@@ -101,7 +101,7 @@ since #10574), `sections`, `results_trimmed`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = 'de38a370ec379193242de0ae3ed646f71923f044'
+blob = '237a8cf6ceed227e9f70441d8a0f61c074ccec00'
 what = '''
 `Core::selected_store`, `Core::trim` (a cause, since #10573); `Core::reads` and
 `readers` (since #10576), host queries that only read a snapshot's index, so

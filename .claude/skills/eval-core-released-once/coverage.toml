@@ -48,7 +48,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'ed6b50c1a43f3152972876f773324bd2ffa83825'
+blob = '7c284610f9096a91ed4a61acd019988a89050762'
 what = '''
 `drain`, `wait`, `deliver_one`, `hand_over` (a product goes to a waiting
 re-run, then only to a task that waits on that section), `take_in` and
@@ -82,7 +82,7 @@ an absent result while an entry of an open index was answered from its key,
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '09879c43ce35aab6a2ec82c43a736de9caa27ab3'
+blob = '02d179f6faf3c5c3f270c2cf201e81754b723429'
 what = '''
 `Store::remove_results`, `selected`, `clear`'''
 
@@ -179,7 +179,7 @@ cores, built and dropped in that world before the session goes on'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/session.rs'
-blob = 'da980805a75880a0b35a7d998bcb6564c5826354'
+blob = '5131ec126fbc33dfe9de270f1162705d4707b054'
 what = '''
 `Session::released_once` and `trimmed_bare`: where the random-sequence test
 judges the rules of T10 after each host event, and its closing sequence;
