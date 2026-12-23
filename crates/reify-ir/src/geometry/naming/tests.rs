@@ -371,7 +371,6 @@ fn topology_attribute_full_construction_pattern_match() {
         feature_id: FeatureId::realization("Boss", 0),
         role: Role::Cap(CapKind::Top),
         local_index: 4,
-        user_label: Some("top_face".to_string()),
         mod_history: vec![ModEntry {
             splitting_feature_id: FeatureId::realization("Slot", 0),
             split_index: 1,
@@ -381,26 +380,22 @@ fn topology_attribute_full_construction_pattern_match() {
         feature_id,
         role,
         local_index,
-        user_label,
         mod_history,
     } = &attr;
     assert_eq!(*feature_id, FeatureId::realization("Boss", 0));
     assert_eq!(*role, Role::Cap(CapKind::Top));
     assert_eq!(*local_index, 4);
-    assert_eq!(user_label.as_deref(), Some("top_face"));
     assert_eq!(mod_history.len(), 1);
 }
 
 #[test]
-fn topology_attribute_default_no_label_no_history() {
+fn topology_attribute_default_no_history() {
     let attr = TopologyAttribute {
         feature_id: FeatureId::realization("Boss", 0),
         role: Role::Side,
         local_index: 0,
-        user_label: None,
         mod_history: Vec::new(),
     };
-    assert!(attr.user_label.is_none());
     assert!(attr.mod_history.is_empty());
 }
 
@@ -410,7 +405,6 @@ fn topology_attribute_equality_field_by_field() {
         feature_id: FeatureId::realization("X", 0),
         role: Role::Side,
         local_index: 1,
-        user_label: None,
         mod_history: Vec::new(),
     };
     let same = baseline.clone();
@@ -428,10 +422,6 @@ fn topology_attribute_equality_field_by_field() {
     diff_idx.local_index = 2;
     assert_ne!(baseline, diff_idx);
 
-    let mut diff_label = baseline.clone();
-    diff_label.user_label = Some("foo".into());
-    assert_ne!(baseline, diff_label);
-
     let mut diff_history = baseline.clone();
     diff_history.mod_history = vec![ModEntry {
         splitting_feature_id: FeatureId::realization("S", 0),
@@ -441,12 +431,11 @@ fn topology_attribute_equality_field_by_field() {
 }
 
 #[test]
-fn topology_attribute_clone_preserves_label_and_history() {
+fn topology_attribute_clone_preserves_history() {
     let attr = TopologyAttribute {
         feature_id: FeatureId::realization("Boss", 0),
         role: Role::Cap(CapKind::Bottom),
         local_index: 2,
-        user_label: Some("bottom".to_string()),
         mod_history: vec![
             ModEntry {
                 splitting_feature_id: FeatureId::realization("S1", 0),
@@ -460,26 +449,23 @@ fn topology_attribute_clone_preserves_label_and_history() {
     };
     let cloned = attr.clone();
     assert_eq!(attr, cloned);
-    assert_eq!(cloned.user_label.as_deref(), Some("bottom"));
     assert_eq!(cloned.mod_history.len(), 2);
 }
 
 #[test]
 fn same_parent_as_returns_true_iff_parent_key_fields_match_excluding_mod_history() {
-    // Baseline: two attributes sharing identical (feature_id, role, local_index,
-    // user_label) but with DIFFERENT mod_history. The split-children signature.
+    // Baseline: two attributes sharing identical (feature_id, role, local_index)
+    // but with DIFFERENT mod_history. The split-children signature.
     let a = TopologyAttribute {
         feature_id: FeatureId::realization("Boss", 0),
         role: Role::Side,
         local_index: 7,
-        user_label: Some("seam".to_string()),
         mod_history: Vec::new(),
     };
     let b = TopologyAttribute {
         feature_id: FeatureId::realization("Boss", 0),
         role: Role::Side,
         local_index: 7,
-        user_label: Some("seam".to_string()),
         mod_history: vec![ModEntry {
             splitting_feature_id: FeatureId::realization("Fuse", 0),
             split_index: 0,
@@ -502,15 +488,6 @@ fn same_parent_as_returns_true_iff_parent_key_fields_match_excluding_mod_history
     let mut diff_idx = b.clone();
     diff_idx.local_index = 8;
     assert!(!a.same_parent_as(&diff_idx));
-
-    let mut diff_label = b.clone();
-    diff_label.user_label = Some("rim".to_string());
-    assert!(!a.same_parent_as(&diff_label));
-
-    // None vs Some on user_label is also a parent-key difference.
-    let mut diff_label_none = b.clone();
-    diff_label_none.user_label = None;
-    assert!(!a.same_parent_as(&diff_label_none));
 }
 
 fn make_attr(feature: &str, idx: u32) -> TopologyAttribute {
@@ -518,7 +495,6 @@ fn make_attr(feature: &str, idx: u32) -> TopologyAttribute {
         feature_id: FeatureId::realization(feature, 0),
         role: Role::Side,
         local_index: idx,
-        user_label: None,
         mod_history: Vec::new(),
     }
 }
@@ -797,7 +773,6 @@ fn make_topology_attribute() -> TopologyAttribute {
         feature_id: FeatureId::realization("test_entity", 0),
         role: Role::Side,
         local_index: 0,
-        user_label: None,
         mod_history: Vec::new(),
     }
 }
@@ -838,7 +813,6 @@ fn make_topology_attribute_b() -> TopologyAttribute {
         feature_id: FeatureId::realization("test_entity_b", 1),
         role: Role::NewEdge,
         local_index: 1,
-        user_label: None,
         mod_history: Vec::new(),
     }
 }

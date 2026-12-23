@@ -331,7 +331,6 @@ struct TopologyAttributeOnDisk {
     /// discriminants on read are rejected with `InvalidData`.
     role: u8,
     local_index: u32,
-    user_label: Option<String>,
     mod_history: Vec<ModEntryOnDisk>,
 }
 
@@ -508,7 +507,6 @@ fn topology_attribute_to_disk(t: &TopologyAttribute) -> TopologyAttributeOnDisk 
         feature_id: t.feature_id.to_string(),
         role: role_to_u8(t.role),
         local_index: t.local_index,
-        user_label: t.user_label.clone(),
         mod_history: t
             .mod_history
             .iter()
@@ -556,7 +554,6 @@ fn topology_attribute_from_disk(t: &TopologyAttributeOnDisk) -> io::Result<Topol
         feature_id,
         role: role_from_u8(t.role)?,
         local_index: t.local_index,
-        user_label: t.user_label.clone(),
         mod_history,
     })
 }
@@ -832,14 +829,16 @@ const _: fn() = || {
 };
 
 impl reify_core::persistent_cache::PersistentlyCacheable for ShellExtractionResult {
-    // v1 — the on-disk byte shape is unchanged from initial serialisation:
+    // v2 — removed the `user_label` slot from `TopologyAttributeOnDisk` when
+    // `TopologyAttribute.user_label` was dropped, a genuine wire-byte
+    // change; v1 cache entries miss and are recomputed.
     // `feature_id` is still stored as a plain bincode `String` inside
     // `TopologyAttributeOnDisk` (see `topology_attribute_to_disk`).  The
     // fallible `FeatureId::from_str` parser added in task 4806 / P1 α is a
     // decode-only strictness change; it does not alter any field's byte
     // representation.  FORMAT_VERSION must only be bumped when the wire bytes
     // genuinely change (e.g. a field is added/removed, or its codec changes).
-    const FORMAT_VERSION: u32 = 1;
+    const FORMAT_VERSION: u32 = 2;
 
     /// Encoding pipeline mirrors
     /// `reify_compute_contract::ElasticResult::serialize_to_writer`:
@@ -1236,20 +1235,20 @@ mod tests {
     }
 
     #[test]
-    fn shell_extraction_result_format_version_is_one() {
+    fn shell_extraction_result_format_version_is_two() {
         // Read the FORMAT_VERSION associated const directly — no instance
         // needed, demonstrating the cache-layer use case where `(TypeId,
         // FORMAT_VERSION)` can be looked up before any value materialises.
-        // Pins FORMAT_VERSION at 1: the wire byte shape (bincode
-        // `TopologyAttributeOnDisk` with `feature_id` as a plain `String`) is
-        // unchanged from initial serialisation.  The stricter decoder added by
-        // task 4806 / P1 α (fallible `FeatureId::from_str`) is a decode-only
-        // change and does not require a version bump.  Mirrors
+        // Pins FORMAT_VERSION at 2: v2 dropped the `user_label` slot from
+        // `TopologyAttributeOnDisk`, a genuine wire-byte change, so v1 cache
+        // entries miss and are recomputed.  The stricter decoder added by
+        // task 4806 / P1 α (fallible `FeatureId::from_str`) was a decode-only
+        // change and did not require a bump.  Mirrors
         // `elastic_result_format_version_pinned` in reify-compute-contract's
         // `elastic_result.rs` tests.
         assert_eq!(
             <ShellExtractionResult as PersistentlyCacheable>::FORMAT_VERSION,
-            1
+            2
         );
     }
 
@@ -1276,7 +1275,6 @@ mod tests {
             feature_id: "@@bad@@".to_string(),
             role: ROLE_TAG_SIDE,
             local_index: 0,
-            user_label: None,
             mod_history: vec![],
         };
         assert_eq!(
@@ -1295,7 +1293,6 @@ mod tests {
             feature_id: valid_feature_id,
             role: ROLE_TAG_SIDE,
             local_index: 0,
-            user_label: None,
             mod_history: vec![ModEntryOnDisk {
                 splitting_feature_id: "@@bad@@".to_string(),
                 split_index: 0,
@@ -1443,9 +1440,9 @@ mod tests {
     /// Build a non-trivial `ShellExtractionResult` exercising every wire-format
     /// path: special-value f64 components (NaN / ±Inf / -0.0), non-empty u32
     /// label slabs, per-region voxel slabs, region metric f64::INFINITY, a
-    /// `TopologyAttribute` with `Cap(Top)` role + `user_label = Some(...)` +
-    /// non-empty `mod_history`, a `MidSurfaceEdgeRecord` with `MidSurfaceEdge`
-    /// role + `user_label = Some(...)`, and a `Diagnostic` carrying a
+    /// `TopologyAttribute` with `Cap(Top)` role + non-empty `mod_history`, a
+    /// `MidSurfaceEdgeRecord` with `MidSurfaceEdge` role, and a `Diagnostic`
+    /// carrying a
     /// `DiagnosticLabel` + non-empty `candidates`.
     fn make_round_trip_fixture() -> ShellExtractionResult {
         let mid_surface = MidSurfaceMesh {
@@ -1484,7 +1481,6 @@ mod tests {
             feature_id: derived.clone(),
             role: Role::Cap(CapKind::Top),
             local_index: 7,
-            user_label: Some("user-face".to_string()),
             mod_history: vec![ModEntry {
                 splitting_feature_id: parent.clone(),
                 split_index: 3,
@@ -1494,7 +1490,6 @@ mod tests {
             feature_id: derived,
             role: Role::MidSurfaceEdge,
             local_index: 0,
-            user_label: Some("user-edge".to_string()),
             mod_history: vec![],
         };
         let edge_record = MidSurfaceEdgeRecord {
@@ -1549,7 +1544,6 @@ mod tests {
             feature_id: FeatureId::realization("Bracket", 2),
             role: Role::Cap(CapKind::Bottom),
             local_index: 4,
-            user_label: Some("realization-face".to_string()),
             mod_history: vec![ModEntry {
                 splitting_feature_id: FeatureId::realization("Splitter", 1),
                 split_index: 9,
@@ -1571,7 +1565,6 @@ mod tests {
             feature_id: derived.clone(),
             role: Role::MidSurfaceFace,
             local_index: 0,
-            user_label: None,
             mod_history: vec![ModEntry {
                 splitting_feature_id: derived.clone(),
                 split_index: 0,
@@ -2484,17 +2477,16 @@ mod tests {
         // or shrink per-field limits).
         //
         // Fixture sizing rationale (fixint LE encoding, ~bytes per entry):
-        //   face_records: 2 000 entries × ~260 bytes
+        //   face_records: 2 000 entries × ~220 bytes
         //       (8+64 feature_id + 1 role + 4 local_index
-        //        + 1+8+32 user_label(Some)
-        //        + 8+3×(8+32+4) mod_history) ≈ 520 KB
-        //   edges: 2 000 entries × ~268 bytes (same + 2×u32 region pair)
-        //       ≈ 536 KB
+        //        + 8+3×(8+32+4) mod_history) ≈ 440 KB
+        //   edges: 2 000 entries × ~228 bytes (same + 2×u32 region pair)
+        //       ≈ 456 KB
         //   regions: 500 entries × 37 bytes ≈ 18 KB
         //   diagnostics: 50 entries × (1+8+256+8+5×(4+4+8+64)+8)
         //       ≈ 50 × 657 ≈ 33 KB
         //   fixed u64 fields + length prefixes: < 1 KB
-        //   Total ≈ 1.1 MiB — comfortably under the 4 MiB cap, validating
+        //   Total ≈ 0.95 MiB — comfortably under the 4 MiB cap, validating
         //   the ~4× headroom claim in the MAX_HEADER_BYTES doc-comment.
         use bincode::Options;
 
@@ -2503,7 +2495,6 @@ mod tests {
                 feature_id: feature_id.to_string(),
                 role: ROLE_TAG_SIDE,
                 local_index: 0,
-                user_label: Some("user_lbl_xxxxxxxxxxxxxxxxxxxxxxxx".to_string()),
                 mod_history: (0..3)
                     .map(|_| ModEntryOnDisk {
                         splitting_feature_id: "split_feat_xxxxxxxxxxxxxxxxxxxxxx"

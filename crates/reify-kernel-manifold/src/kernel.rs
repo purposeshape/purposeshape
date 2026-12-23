@@ -1329,7 +1329,6 @@ mod tests {
             feature_id: FeatureId::realization(name, 0),
             role: reify_ir::Role::Side,
             local_index: 0,
-            user_label: None,
             mod_history: vec![],
         }
     }

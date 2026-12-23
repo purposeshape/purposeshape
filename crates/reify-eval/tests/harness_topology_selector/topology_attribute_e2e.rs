@@ -81,7 +81,6 @@ fn seed_face_attributes(
             feature_id: feature_id.clone(),
             role: Role::Side,
             local_index: idx as u32,
-            user_label: None,
             mod_history: Vec::new(),
         };
         table.record(KernelHandle { kernel: KernelId::Occt, id: face_id }, attr);
@@ -98,8 +97,7 @@ fn seed_face_attributes(
 /// (2) Extract each box's faces; seed a `TopologyAttributeTable` with
 ///     one `TopologyAttribute` per parent face (left → "Left#realization[0]",
 ///     right → "Right#realization[0]", role = `Role::Side`,
-///     local_index = the TopExp 0-based index, user_label = None,
-///     mod_history empty).
+///     local_index = the TopExp 0-based index, mod_history empty).
 /// (3) Call `kernel.boolean_fuse_with_history(left, right)` →
 ///     `(result_handle, history)`.
 /// (4) Pre-condition: assert every seeded attribute round-trips via
@@ -114,8 +112,8 @@ fn seed_face_attributes(
 ///         for the originating parent (last-write-wins via the table's
 ///         overwrite semantics — see the unit test for the same
 ///         iteration-order rationale).
-///     (d) `mod_history` is still empty and `user_label` is still None
-///         on propagated entries (task-1 invariant).
+///     (d) `mod_history` is still empty on propagated entries (task-1
+///         invariant).
 ///     (e) For at least one Deleted face record, the parent face
 ///         handle still resolves in the table (the parent entry isn't
 ///         removed) AND no entry exists in the table for any result-face
@@ -222,7 +220,6 @@ fn attribute_data_model_and_brepalgoapi_propagation_end_to_end() {
         assert_eq!(attr.feature_id, left_feature_id);
         assert_eq!(attr.role, Role::Side);
         assert_eq!(attr.local_index, idx as u32);
-        assert_eq!(attr.user_label, None);
         assert!(attr.mod_history.is_empty());
     }
     for (idx, &face_id) in right_face_handles.iter().enumerate() {
@@ -232,7 +229,6 @@ fn attribute_data_model_and_brepalgoapi_propagation_end_to_end() {
         assert_eq!(attr.feature_id, right_feature_id);
         assert_eq!(attr.role, Role::Side);
         assert_eq!(attr.local_index, idx as u32);
-        assert_eq!(attr.user_label, None);
         assert!(attr.mod_history.is_empty());
     }
 
@@ -383,10 +379,6 @@ fn attribute_data_model_and_brepalgoapi_propagation_end_to_end() {
                 propagated.mod_history
             );
         }
-        assert_eq!(
-            propagated.user_label, None,
-            "propagation preserves user_label = None from the seeded parents"
-        );
     }
 
     // (e) For at least one Deleted face record, the parent face handle
@@ -448,8 +440,8 @@ fn attribute_data_model_and_brepalgoapi_propagation_end_to_end() {
 ///       entry is `ModEntry { splitting_feature_id == fuse_feature_id,
 ///       split_index = i }` for i = 0..count, in records-encounter order
 ///       (Modified records first, then Generated). The child's
-///       parent-key fields (feature_id, role, local_index, user_label)
-///       inherit verbatim from the parent.
+///       parent-key fields (feature_id, role, local_index) inherit
+///       verbatim from the parent.
 ///   (b) For each parent with count == 1: the single child's
 ///       `mod_history.is_empty()` (pure pass-through, no ModEntry).
 ///   (c) Pick the FIRST parent with count > 1. Build an `AttributeQuery`
@@ -749,15 +741,15 @@ fn mod_history_threading_with_orthogonal_slabs() {
 ///       face_generated`: each child's tail `mod_history` entry equals
 ///       `ModEntry { splitting_feature_id == fuse_feature_id, split_index = i }`
 ///       in records-encounter order (Modified records first, then
-///       Generated). Parent-key fields (feature_id, role, local_index,
-///       user_label) inherit verbatim. The mod_history prefix preserves
+///       Generated). Parent-key fields (feature_id, role, local_index)
+///       inherit verbatim. The mod_history prefix preserves
 ///       the parent's prior history.
 ///   (b) For each parent with count == 1: the single child's
 ///       mod_history equals the parent's prior history verbatim
 ///       (pure pass-through; no new ModEntry).
 ///   (c) The first split parent with ≥ 2 authoritative children: build
-///       an `AttributeQuery` from its (feature_id, role, local_index,
-///       user_label) and assert `resolve_unique_by_attribute` returns
+///       an `AttributeQuery` from its (feature_id, role, local_index) and
+///       assert `resolve_unique_by_attribute` returns
 ///       `AttributeResolution::AmbiguousAfterSplit { children }` whose
 ///       set equals the propagated child set, plus exactly one
 ///       `TopologyAttributeAmbiguousAfterSplit` diagnostic.
@@ -820,7 +812,6 @@ fn assert_mod_history_propagation_and_clustering(
         let parent_feature_id = parent_attr.feature_id.clone();
         let parent_role = parent_attr.role;
         let parent_local_index = parent_attr.local_index;
-        let parent_user_label = parent_attr.user_label.clone();
         let parent_prior_history = parent_attr.mod_history.clone();
         if count > 1 {
             // (a) Split parent: each child carries a fresh ModEntry whose
@@ -857,10 +848,6 @@ fn assert_mod_history_propagation_and_clustering(
                 assert_eq!(
                     child_attr.local_index, parent_local_index,
                     "split child inherits parent local_index verbatim"
-                );
-                assert_eq!(
-                    child_attr.user_label, parent_user_label,
-                    "split child inherits parent user_label verbatim"
                 );
                 let expected_tail = ModEntry {
                     splitting_feature_id: fuse_feature_id.clone(),
@@ -933,7 +920,6 @@ fn assert_mod_history_propagation_and_clustering(
         .lookup(KernelHandle { kernel: KernelId::Occt, id: split_parent_handle })
         .expect("split-parent attribute must round-trip");
     let query = AttributeQuery {
-        user_label: split_parent_attr.user_label.clone(),
         role_and_index: Some((split_parent_attr.role, split_parent_attr.local_index)),
         feature_id: Some(split_parent_attr.feature_id.clone()),
     };
@@ -942,7 +928,7 @@ fn assert_mod_history_propagation_and_clustering(
         table,
         result_face_handles,
         &query,
-        SourceSpan::empty(0),
+        Some(SourceSpan::empty(0)),
         KernelId::Occt,
         &mut diagnostics,
     );
@@ -1037,14 +1023,12 @@ fn local_index_reassignment_diagnostic_fires_for_geometrically_tied_faces() {
         feature_id: feature_id.clone(),
         role: Role::Side,
         local_index: 0,
-        user_label: None,
         mod_history: Vec::new(),
     };
     let attr1 = TopologyAttribute {
         feature_id: feature_id.clone(),
         role: Role::Side,
         local_index: 1,
-        user_label: None,
         mod_history: Vec::new(),
     };
     let h0 = GeometryHandleId(1);
@@ -1233,28 +1217,24 @@ fn local_index_reassignment_groups_independently_per_feature_id() {
         feature_id: f0.clone(),
         role: Role::Side,
         local_index: 0,
-        user_label: None,
         mod_history: Vec::new(),
     };
     let attr_f0_b = TopologyAttribute {
         feature_id: f0.clone(),
         role: Role::Side,
         local_index: 1,
-        user_label: None,
         mod_history: Vec::new(),
     };
     let attr_f1_a = TopologyAttribute {
         feature_id: f1.clone(),
         role: Role::Side,
         local_index: 0,
-        user_label: None,
         mod_history: Vec::new(),
     };
     let attr_f1_b = TopologyAttribute {
         feature_id: f1.clone(),
         role: Role::Side,
         local_index: 1,
-        user_label: None,
         mod_history: Vec::new(),
     };
 

@@ -30,15 +30,17 @@ use reify_shell_extract::{
     ShellExtractionResult,
 };
 
-/// B8: `ShellExtractionResult::FORMAT_VERSION == 1` (NOT 2). Per the ratified
-/// esc-4810-62 correction, β's `FeatureId::from_str` decode-strictness change
-/// is decode-only and does not alter the wire bytes, so no version bump is
-/// warranted. Mirrors the in-crate `shell_extraction_result_format_version_is_one`.
+/// B8: β's `FeatureId::from_str` decode-strictness change did not bump
+/// `ShellExtractionResult::FORMAT_VERSION`. Per the ratified esc-4810-62
+/// correction it is decode-only and does not alter the wire bytes. The
+/// version is therefore the one set by the last genuine wire change: 2, when
+/// the `user_label` slot left `TopologyAttributeOnDisk`. Mirrors the in-crate
+/// `shell_extraction_result_format_version_is_two`.
 #[test]
-fn b8_format_version_stays_one() {
+fn b8_format_version_is_two() {
     assert_eq!(
         <ShellExtractionResult as PersistentlyCacheable>::FORMAT_VERSION,
-        1
+        2
     );
 }
 
@@ -82,7 +84,6 @@ fn b6_codec_round_trips_structured_feature_id() {
                 feature_id: realization_id.clone(),
                 role: Role::MidSurfaceFace,
                 local_index: 0,
-                user_label: Some("realization-face".to_string()),
                 mod_history: vec![ModEntry {
                     splitting_feature_id: FeatureId::realization("Splitter", 1),
                     split_index: 9,
@@ -92,7 +93,6 @@ fn b6_codec_round_trips_structured_feature_id() {
                 feature_id: derived_id.clone(),
                 role: Role::MidSurfaceFace,
                 local_index: 1,
-                user_label: None,
                 mod_history: vec![],
             },
         ],
@@ -101,7 +101,6 @@ fn b6_codec_round_trips_structured_feature_id() {
                 feature_id: derived_id.clone(),
                 role: Role::MidSurfaceEdge,
                 local_index: 0,
-                user_label: None,
                 mod_history: vec![ModEntry {
                     splitting_feature_id: derived_id.clone(),
                     split_index: 0,

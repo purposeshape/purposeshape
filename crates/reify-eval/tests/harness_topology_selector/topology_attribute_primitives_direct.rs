@@ -187,10 +187,6 @@ fn seed_primitive_attributes_box_records_six_side_faces() {
             "box face #{idx} local_index {} must be in 0..6",
             attr.local_index
         );
-        assert_eq!(
-            attr.user_label, None,
-            "box face #{idx} user_label should be None per task-1 invariant"
-        );
         assert!(
             attr.mod_history.is_empty(),
             "box face #{idx} mod_history should be empty per task-1 invariant"
@@ -283,10 +279,6 @@ fn seed_primitive_attributes_cylinder_classifies_cap_top_cap_bottom_and_side() {
         assert_eq!(
             attr.local_index, 0,
             "cylinder face #{idx}: each role has exactly one occurrence, so local_index must be 0"
-        );
-        assert_eq!(
-            attr.user_label, None,
-            "cylinder face #{idx} user_label should be None per task-1 invariant"
         );
         assert!(
             attr.mod_history.is_empty(),
@@ -390,10 +382,6 @@ fn seed_primitive_attributes_sphere_records_role_side_for_each_face() {
         assert_eq!(
             attr.local_index, idx as u32,
             "sphere face #{idx} local_index should be the consecutive 0..n value {idx}"
-        );
-        assert_eq!(
-            attr.user_label, None,
-            "sphere face #{idx} user_label should be None per task-1 invariant"
         );
         assert!(
             attr.mod_history.is_empty(),
@@ -578,10 +566,6 @@ fn seed_primitive_attributes_records_new_edge_for_every_extracted_edge() {
                 attr.local_index, idx as u32,
                 "box edge #{idx} local_index should be the consecutive 0..n value {idx}"
             );
-            assert_eq!(
-                attr.user_label, None,
-                "box edge #{idx} user_label should be None per task-1 invariant"
-            );
             assert!(
                 attr.mod_history.is_empty(),
                 "box edge #{idx} mod_history should be empty per task-1 invariant"
@@ -669,10 +653,6 @@ fn seed_primitive_attributes_records_new_edge_for_every_extracted_edge() {
                 attr.local_index, idx as u32,
                 "cylinder edge #{idx} local_index should be the consecutive 0..n value {idx}"
             );
-            assert_eq!(
-                attr.user_label, None,
-                "cylinder edge #{idx} user_label should be None per task-1 invariant"
-            );
             assert!(
                 attr.mod_history.is_empty(),
                 "cylinder edge #{idx} mod_history should be empty per task-1 invariant"
@@ -750,10 +730,6 @@ fn seed_primitive_attributes_records_new_edge_for_every_extracted_edge() {
                     attr.local_index, idx as u32,
                     "sphere edge #{idx} local_index should be the consecutive 0..n value {idx}"
                 );
-                assert_eq!(
-                    attr.user_label, None,
-                    "sphere edge #{idx} user_label should be None per task-1 invariant"
-                );
                 assert!(
                     attr.mod_history.is_empty(),
                     "sphere edge #{idx} mod_history should be empty per task-1 invariant"
@@ -825,10 +801,6 @@ fn seed_primitive_attributes_box_records_eight_corner_vertex_entries_with_distin
         assert_eq!(
             attr.feature_id, feature_id,
             "box vertex #{idx} feature_id should equal Body#realization[0]"
-        );
-        assert_eq!(
-            attr.user_label, None,
-            "box vertex #{idx} user_label should be None per task-1 invariant"
         );
         assert!(
             attr.mod_history.is_empty(),
@@ -1030,10 +1002,6 @@ fn seed_primitive_attributes_for_handle_box_extracts_and_seeds_vertices_too() {
         assert_eq!(
             attr.feature_id, feature_id,
             "box vertex #{idx} feature_id must equal Body#realization[0]"
-        );
-        assert_eq!(
-            attr.user_label, None,
-            "box vertex #{idx} user_label must be None"
         );
         assert!(
             attr.mod_history.is_empty(),
@@ -1357,10 +1325,6 @@ fn seed_primitive_attributes_tube_classifies_annuli_and_orders_walls_by_radius()
             attr.feature_id, feature_id,
             "tube face #{idx} feature_id should equal Body#realization[0]"
         );
-        assert_eq!(
-            attr.user_label, None,
-            "tube face #{idx} user_label should be None per task-1 invariant"
-        );
         assert!(
             attr.mod_history.is_empty(),
             "tube face #{idx} mod_history should be empty per task-1 invariant"
@@ -1453,10 +1417,6 @@ fn seed_primitive_attributes_tube_classifies_annuli_and_orders_walls_by_radius()
         assert_eq!(
             attr.feature_id, feature_id,
             "tube edge #{idx} feature_id should equal Body#realization[0]"
-        );
-        assert_eq!(
-            attr.user_label, None,
-            "tube edge #{idx} user_label should be None per task-1 invariant"
         );
         assert!(
             attr.mod_history.is_empty(),

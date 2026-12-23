@@ -497,7 +497,6 @@ mod tests {
             feature_id: feat(),
             role,
             local_index,
-            user_label: None,
             mod_history: Vec::new(),
         }
     }

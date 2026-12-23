@@ -52,10 +52,6 @@ const PINS: &[(&str, &str)] = &[
         "drain_and_record_warm_pool_events",
     ),
     (
-        "crates/reify-eval/src/geometry_ops.rs",
-        "cap_kind_translation",
-    ),
-    (
         "crates/reify-eval/src/persistent_cache/sweep.rs",
         "sweep_stale_tempfiles",
     ),
