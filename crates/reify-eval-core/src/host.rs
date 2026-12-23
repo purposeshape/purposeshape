@@ -25,6 +25,9 @@ impl Core {
         Self { executor }
     }
 
+    /// A snapshot of `inputs`, made by this core (contract 2.4, 3.1). It
+    /// was edited from nothing, so its first request inherits nothing
+    /// (contract 4.4); `Snapshot::edit` makes one that may.
     pub fn snapshot(&mut self, inputs: impl IntoIterator<Item = (InputKey, Input)>) -> Snapshot {
         self.executor.snapshot(inputs)
     }
@@ -73,8 +76,8 @@ impl Core {
     /// path no longer demanded is told nothing more and leaves what the
     /// request keeps, so a snapshot edited afterwards does not inherit it
     /// through this request (contract 4.4); the work no live request still
-    /// waits on is dropped, as `end` drops it. Replacing the demand of a
-    /// request the core has already ended does nothing.
+    /// waits on is dropped, as `end` drops it (contract 4.1). Replacing the
+    /// demand of a request the core has already ended does nothing.
     ///
     /// # Panics
     ///
@@ -84,8 +87,9 @@ impl Core {
     }
 
     /// Ends `request`, dropping every node in progress that no live request
-    /// still waits on, directly or through what it reads; a running section
-    /// such a body started is told through `cancelled`. Its demand, as last
+    /// still waits on, directly or through what it reads (contract 10); a
+    /// running section such a body started is told through `cancelled`, and
+    /// what it makes is released when it is delivered. Its demand, as last
     /// replaced, is released: what only it kept is no longer inherited by a
     /// later snapshot. A snapshot that already inherited from its snapshot
     /// keeps what it took, so ending the request afterwards drops only the
@@ -186,6 +190,8 @@ impl Core {
         self.executor.trim();
     }
 
+    /// What the core has counted (contract 2.4), for tests to assert on in
+    /// place of time.
     pub fn counters(&self) -> &Counters {
         self.executor.counters()
     }
@@ -258,10 +264,14 @@ impl Core {
 
     /// A fingerprint of the core's state, equal for two histories that
     /// reach the same state, for a test that walks a host's moves and
-    /// skips a state it has seen. Only a core built in the debug mode
-    /// (`Builder::debug_mode`) answers; none otherwise, and none in a state
-    /// the fingerprint does not describe, which such a test never takes for
-    /// another.
+    /// skips a state it has seen (contract 2.4). Only a core built in the
+    /// debug mode (`Builder::debug_mode`) answers; none otherwise, and none
+    /// in a state the fingerprint does not describe, such as while events
+    /// are untaken, which such a test never takes for another. It need not
+    /// describe the core's id, kinds and settings, which are fixed when it
+    /// is built; a fresh nonce, which equals nothing held, the marks one
+    /// caused being described with each stored result; or the counters,
+    /// which only measure.
     pub fn state_fingerprint(&self) -> Option<Fingerprint> {
         self.executor.state_fingerprint()
     }
