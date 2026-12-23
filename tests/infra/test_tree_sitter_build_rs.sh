@@ -598,6 +598,36 @@ SH
         ts_text_has $'\n'"$(cat "$log")" $'\n@@REIFY_INFRA_UNAVAILABLE@@ kind=cargo_timeout rc=124 '
 }
 
+test_fixture_build_ignores_an_inherited_compiler_wrapper() {
+    # A CANON verify under host cache policy `incremental` inherits
+    # RUSTC_WRAPPER=sccache, whose host-global server cannot cd into
+    # /opt/reify-canon/ws/crates/reify-exec-lookup (the fixture's path
+    # dependency). A stub `sccache` that always fails stands in for that server;
+    # it is named `sccache` so cc-rs's rustc_wrapper_fallback routes the fixture's
+    # C compiles through it too, as the real wrapper does. This member tests
+    # build.rs, not caching, so the fixture must build without any wrapper.
+    require_tree_sitter_cli || return 0
+
+    local stub va fix cargo_out
+    stub=$(mktemp -d) || return 1
+    CLEANUP_ACTIONS+=("rm -rf '$stub'")
+    cat > "$stub/sccache" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >> "$(dirname "$0")/calls.log"
+echo "stub sccache: stands in for an sccache server that cannot see this checkout" >&2
+exit 1
+SH
+    chmod +x "$stub/sccache" || return 1
+    va=$(mktemp); CLEANUP_ACTIONS+=("rm -f '$va'")
+    ts_write_grammar_variant "$va" a
+    fix=$(mktemp -d); CLEANUP_ACTIONS+=("rm -rf '$fix'")
+    mk_ts_build_fixture "$fix" "$va" || return 1
+    cargo_out=$(mktemp); CLEANUP_ACTIONS+=("rm -f '$cargo_out'")
+    RUSTC_WRAPPER="$stub/sccache" CARGO_BUILD_RUSTC_WRAPPER="$stub/sccache" \
+        ts_cargo_build_fixture "inherited wrapper: the fixture builds" "$fix" "$cargo_out" || return $?
+    assert "inherited wrapper: the stub wrapper ran no compile" test ! -s "$stub/calls.log"
+}
+
 test_build_rs_generates_into_out_dir_and_leaves_src_untouched() {
     # build.rs generates into $OUT_DIR/src and compiles from there (#9896), so
     # the package's src/ holds only tracked files and the acquire's git clean
@@ -921,6 +951,7 @@ ts_run_cases \
     test_build_rs_stamps_a_real_manifest_on_a_shasum_only_host \
     test_fixture_build_fails_on_a_cold_registry \
     test_a_fixture_build_timeout_ends_the_suite_with_infrastructure \
+    test_fixture_build_ignores_an_inherited_compiler_wrapper \
     test_build_rs_generates_into_out_dir_and_leaves_src_untouched \
     test_build_rs_never_reruns_for_or_compiles_src_generated_files \
     test_build_rs_reruns_cleanly_when_src_scanner_c_is_read_only \
