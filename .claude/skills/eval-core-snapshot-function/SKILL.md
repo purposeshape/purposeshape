@@ -215,7 +215,7 @@ Follow the eight steps of "RE-CONFIRMING A RECORD" in the docstring of `tests/in
 - **Step 3, the check.** Run the command under "Run it" and see every walk pass with each count it requires above zero; a gate walk fails itself on a zero count. A drifted entry whose `what` names an `impl Fingerprinted`, or `fingerprint.rs`, is also judged by `cargo test -p reify-eval-core --test eval_core fingerprint:: -- --nocapture`.
 - **Step 5, the variants.** Re-apply each changed rule's row from "Shown to fail". "When a change is intended" says the rest of a change's duties, among them: a change to `kept::inherits`, `Executor::inheriting` or `Executor::prune` mirrored in `Driver::open` and `Driver::prune`; a new host call reached by a move or an observation; and the store-validity skill's rows for the functions both tables name brought into line.
 - **Step 8, the evidence.** The check's `test result` line and per-walk lines, and the `test result` line of the `fingerprint::` run where step 3 ran it.
-- **The cost the gate leaves to the task.** A rebuild and about 200 s and 360 to 400 CPU-seconds of check (see "Run it"). Since #11516 the "Run it" filter has also included merging's soundness test, at about 150 to 170 CPU-seconds more.
+- **The cost the gate leaves to the task.** A rebuild and the "Run it" filter, merging's soundness test included: since #11516, under the dev table with merging on and every walk one move longer, about 110 s and 500 to 535 CPU-seconds at a load average of 27 to 79 (2026-12-23, "Run it"). Before #11516, about 200 s and 360 to 400 CPU-seconds, and the soundness test 150 to 170 more.
 
 ## Shown to fail
 

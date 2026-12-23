@@ -164,7 +164,8 @@ run no body and move no counter; the walks call them at each step (P9 of
 `eval-core-snapshot-function`) and judge the runs around them;
 `Core::last_final` (since #10574), a host query that reads only;
 `Core::state_fingerprint` (since #11516), a host query that reads only, which
-no gate walk calls while merging is off and which
+every walk that merges (every gate and wider walk but the trim walk) calls
+through `Session::state` to key a session, and which
 `eval-core-snapshot-function`'s soundness test calls once per session it
 groups'''
 
