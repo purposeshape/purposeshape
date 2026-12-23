@@ -1008,6 +1008,7 @@ impl<'d> AffectClosures<'d> {
             .then(|| made_value(unit))
             .flatten()
             .and_then(|made| Some((self.made_target(&made.definition)?, made)));
+        let autos = AutosAt::member(name, &member.constructor_autos);
         let Some((target, made)) = made else {
             if !unit.may_make_instances() {
                 return Vec::new();
@@ -1016,7 +1017,7 @@ impl<'d> AffectClosures<'d> {
             whole.extend(self.unit_sources(
                 frame,
                 unit_id(member),
-                None,
+                Some(&autos),
                 &mut HashSet::new(),
                 None,
             ));
@@ -1028,7 +1029,6 @@ impl<'d> AffectClosures<'d> {
                 braces: Vec::new(),
             }];
         };
-        let autos = AutosAt::member(name, &member.constructor_autos);
         let reach = self.reach_of(target);
         let inputs = made
             .arguments
