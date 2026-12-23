@@ -16,13 +16,23 @@ use common::task_store::open;
 use reify_audit::kind::{Kind, PspecKind, PtodoKind};
 use reify_audit::task_rows::DbUse;
 use reify_audit::test_support::RepoFixture;
-use reify_audit::{Finding, Pattern, Severity, pspec, ptodo};
+use reify_audit::{AuditContext, Finding, Pattern, Severity, TrackedFiles, pspec, ptodo};
 
 const SPEC: &str = "docs/reify-language-spec.md";
 const TOMBSTONES: &str = "docs/reify-language-spec.tombstones";
 const WAIVERS: &str = "crates/reify-spec-conformance/coverage-waivers.txt";
 const BASELINE: &str = "crates/reify-spec-conformance/divergence-baseline.txt";
 const FIXTURES: &str = "crates/reify-spec-conformance/fixtures";
+
+/// `pspec::check` composed as the CLI dispatcher composes it: PTODO's
+/// liveness verdicts over the baseline handed in as the owner verdicts.
+fn pspec_check(ctx: &AuditContext, tracked: &TrackedFiles) -> (Vec<Finding>, DbUse) {
+    pspec::check(
+        ctx,
+        tracked,
+        ptodo::ledger_liveness(ctx, tracked, pspec::OWNER_LEDGER),
+    )
+}
 
 /// Lines: sc-000001 at 5 (attached to 9.2), sc-000002 at 8, sc-000003 at 11,
 /// sc-000004 at 14; 9.3 and 10 hold no anchor.
@@ -82,7 +92,7 @@ fn repo_with_baseline<'a>(root: &'a std::path::Path, baseline: &str) -> RepoFixt
 
 /// PSPEC over the fixture's default context (no status source).
 fn findings_of(repo: &RepoFixture<'_>) -> Vec<Finding> {
-    let (findings, db) = repo.run(pspec::check);
+    let (findings, db) = repo.run(pspec_check);
     assert_eq!(db, DbUse::NotRead, "no status source, so no status read");
     findings
 }
@@ -314,7 +324,7 @@ fn a_baseline_row_owned_by_a_done_task_restates_ptodos_verdict() {
     let repo = repo_with_baseline(tmp.path(), BASELINE_WITH_ROW);
     let ctx = repo.context().with_status_source(open(&[("4444", "done")]));
     let tracked = repo.listing();
-    let (findings, db) = pspec::check(&ctx, &tracked);
+    let (findings, db) = pspec_check(&ctx, &tracked);
     assert_eq!(db, DbUse::Read);
     let dead = of_kind(&findings, PspecKind::BaselineOwnerNotLive);
     assert_eq!(dead.len(), 1, "{findings:#?}");
@@ -350,7 +360,7 @@ fn a_baseline_row_owned_by_a_live_task_is_silent() {
     let ctx = repo
         .context()
         .with_status_source(open(&[("4444", "pending")]));
-    let (findings, _) = pspec::check(&ctx, &repo.listing());
+    let (findings, _) = pspec_check(&ctx, &repo.listing());
     assert!(
         of_kind(&findings, PspecKind::BaselineOwnerNotLive).is_empty(),
         "{findings:#?}"
@@ -365,7 +375,7 @@ fn the_baseline_lane_still_runs_when_the_spec_is_unreadable() {
         .write(WAIVERS, WAIVERS_TEXT)
         .write(BASELINE, BASELINE_WITH_ROW);
     let ctx = repo.context().with_status_source(open(&[("4444", "done")]));
-    let (findings, db) = pspec::check(&ctx, &repo.listing());
+    let (findings, db) = pspec_check(&ctx, &repo.listing());
     assert_eq!(
         db,
         DbUse::Read,

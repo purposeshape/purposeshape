@@ -778,7 +778,7 @@ fn ledger_cited(ctx: &AuditContext, path: &str) -> Option<Vec<CitedEntry>> {
 ///
 /// When `ledger` is not registered: PTODO runs no liveness over such a file,
 /// so there is no verdict of PTODO's to restate.
-pub(crate) fn ledger_liveness(
+pub fn ledger_liveness(
     ctx: &AuditContext,
     tracked: &TrackedFiles,
     ledger: &str,

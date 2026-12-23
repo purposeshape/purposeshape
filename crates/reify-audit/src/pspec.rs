@@ -27,9 +27,10 @@
 //!    row's line) restates PTODO's liveness verdict on a divergence-baseline
 //!    row: the finding keeps PTODO's severity and evidence, and its detail
 //!    names PTODO's kind (`orphaned`, `parked-on-anchor`, `unknown-id`). The
-//!    determination is PTODO's, reached through `ptodo::ledger_liveness`;
-//!    this module owns no liveness rule. A run without a status census
-//!    reports nothing here.
+//!    determination is PTODO's: the dispatcher computes
+//!    `ptodo::ledger_liveness` over [`OWNER_LEDGER`] and hands the verdicts
+//!    to [`check`], so this module neither owns a liveness rule nor imports
+//!    its peer detector. A run without a status census reports nothing here.
 //!
 //! `spec-unreadable:` (High, the unreadable file): the spec or its tombstone
 //! sidecar is absent, unreadable or malformed. The cite and coverage lanes,
@@ -69,14 +70,28 @@ use crate::kind::{Kind, PspecKind};
 use crate::task_rows::DbUse;
 use crate::{AuditContext, Finding, Severity, TrackedFiles};
 
+/// The cite ledger whose owner cites the baseline-owner lane restates: the
+/// divergence baseline, which PTODO registers as a cite ledger.
+pub const OWNER_LEDGER: &str = BASELINE_PATH;
+
 /// The cite and coverage findings (or the spec fault in their place) and the
 /// baseline-owner findings, sorted; plus whether the status census was read.
-pub fn check(ctx: &AuditContext, tracked: &TrackedFiles) -> (Vec<Finding>, DbUse) {
+///
+/// `owner_verdicts` is PTODO's liveness determination over the divergence
+/// baseline, `ptodo::ledger_liveness(ctx, tracked, OWNER_LEDGER)`, which the
+/// caller computes (`None` when the run has no status census). It is passed
+/// in, not reached for, so a detector never imports a peer detector (the
+/// `reify-audit-peer-detector-import` adoption-ratchet row).
+pub fn check(
+    ctx: &AuditContext,
+    tracked: &TrackedFiles,
+    owner_verdicts: Option<Vec<Finding>>,
+) -> (Vec<Finding>, DbUse) {
     let mut findings = match load_spec(ctx) {
         Ok((index, outline)) => spec_lanes(ctx, tracked, &index, &outline),
         Err(fault) => vec![fault],
     };
-    let tasks_db = match crate::ptodo::ledger_liveness(ctx, tracked, BASELINE_PATH) {
+    let tasks_db = match owner_verdicts {
         Some(verdicts) => {
             findings.extend(verdicts.iter().filter_map(restate_owner_verdict));
             DbUse::Read

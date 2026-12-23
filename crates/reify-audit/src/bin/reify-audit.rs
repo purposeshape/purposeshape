@@ -1008,7 +1008,7 @@ const DETECTORS: &[Detector] = &[
     Detector { token: pattern_flag::PPRDSTATUS,  in_default_sweep: false, refuses_empty_task_corpus: true,  reads_tasks_db: false, reads_runs_db: false, check: Check::Tree(Pattern::PPrdStatus, |ctx, tracked| pprdstatus::check(ctx, tracked).into()), jcodemunch: JcodemunchUse::Never },
     Detector { token: pattern_flag::PLINECITE,   in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: false, check: Check::Tree(Pattern::PLineCite, |ctx, tracked| plinecite::check(ctx, tracked).into()),   jcodemunch: JcodemunchUse::Never },
     Detector { token: pattern_flag::POLDCORE,    in_default_sweep: false, refuses_empty_task_corpus: true,  reads_tasks_db: false, reads_runs_db: false, check: Check::Corpus(|ctx| poldcore::check(ctx).into()),                                   jcodemunch: JcodemunchUse::Never },
-    Detector { token: pattern_flag::PSPEC,       in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: true,  reads_runs_db: false, check: Check::Tree(Pattern::PSpec, |ctx, tracked| DetectorOutput::reading_task_statuses(pspec::check(ctx, tracked))), jcodemunch: JcodemunchUse::Never },
+    Detector { token: pattern_flag::PSPEC,       in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: true,  reads_runs_db: false, check: Check::Tree(Pattern::PSpec, |ctx, tracked| DetectorOutput::reading_task_statuses(pspec::check(ctx, tracked, ptodo::ledger_liveness(ctx, tracked, pspec::OWNER_LEDGER)))), jcodemunch: JcodemunchUse::Never },
 ];
 
 /// The [`DETECTORS`] rows a run dispatches, resolved from `--pattern` once, in
