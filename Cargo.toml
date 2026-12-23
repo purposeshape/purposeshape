@@ -12,6 +12,7 @@ members = [
     "crates/reify-gcode",
     "crates/reify-mesh-morph",
     "crates/reify-meshing",
+    "crates/reify-mesh-worker",
     "crates/reify-constraints",
     "crates/reify-doc",
     "crates/reify-doc-build",
@@ -250,6 +251,42 @@ overflow-checks = false
 [profile.dev.package.reify-solver-elastic]
 opt-level = 2
 overflow-checks = false
+
+# ---------------------------------------------------------------------------
+# Debug-profile optimisation for the evaluation core's walks (task 11516)
+#
+# The merge gate runs the exhaustive walks of reify-eval-core's eval_core
+# test binary (snapshot-function, store-validity and trial-truth) and
+# merging's soundness test in this crate's dev build, which "*" above does
+# not reach: it matches dependencies only. Leo's ruling of 2026-12-15
+# (esc-11516-3) puts the crate's own table here. One key only:
+# debug-assertions and overflow-checks stay at their dev default (on), so
+# the walks still judge a core with its debug_assert!s and overflow checks.
+#
+# Measured 2026-12-20 on task 11516's base (0346f5a69b), the four filter
+# runs side by side at a load average of 160 to 210; compile CPU is
+# reify-eval-core, reify-eval-kind-checks and the eval_core test, sccache
+# bypassed, CARGO_INCREMENTAL=0, at a load average of 140 to 235:
+#   opt-level   `snapshot_function::` filter CPU   compile CPU   sum
+#   0 (none)    866 s                              121 s         986 s
+#   1           200 s                              556 s         756 s
+#   2           157 s                              610 s         767 s
+#   3           151 s                              666 s         817 s
+# Kept: the least sum.
+#
+# The compile column covers those three targets alone. The table also
+# builds the crate's other targets at this level, and no row measures them:
+# its lib's unit tests, its resources_waiting_past_their_core test, and the
+# crate again inside the trybuild project of eval_core's must_not_compile
+# test, which builds the must_not_compile and loopholes programs (trybuild
+# copies the workspace's [profile] tables into that project). So the table's
+# whole compile cost at each level is above its row's figure.
+#
+# A debug-perf regression of those walks most likely means this table was
+# removed or its opt-level reset to 0.
+# ---------------------------------------------------------------------------
+[profile.dev.package.reify-eval-core]
+opt-level = 1
 
 # Host units (build scripts, proc-macros and their dependencies) get an explicit debuginfo
 # level, so their profile, and with it every build script's metadata hash, cannot depend on

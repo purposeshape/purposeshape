@@ -1,0 +1,22 @@
+tests = "an instance whose last body is written `aux` exports nothing of its own, not the body before it; its subs still add their sets, placed by their `at`."
+rule = "docs/prds/geometry-on-the-core.md 5.8 (the final body is \"the last body in declaration order among all its bodies, `aux` ones included; then dropped if it is `aux`. Each non-`aux` sub contributes its own export set, placed by its `at`\")."
+provenance = "geometry-on-the-core leaf ι (#12303), the final body written aux."
+needs = ["instance", "geometry-value", "display"]
+answer_basis = '''
+traced from PRD 5.8. In both definitions `a` and `b` are bodies, `let`s of geometry calls (5.5), and the final body is picked among all of them, aux ones included: it is `b`, which is written `aux`, so it is dropped, and the instance adds nothing of its own; `a` is not picked in its place. `Bare` has no sub, so its set is empty. `Scaffold`'s one sub, `peg`, is not aux, and adds its own set, its body `box(w, w, w)` with `w` 10 mm, printed `box(0.01 m, 0.01 m, 0.01 m)`, placed by `peg`'s `at`, the move by (30, 0, 0) mm printed `transform([1, 0, 0, 0]q, vec(0.03 m, 0 m, 0 m))`, as the placed node `placed(<at>, <body>)` (5.5). `Scaffold`'s display list still draws both bodies, `b` hidden, then the sub with its transform.'''
+
+[[expect]]
+path = "Scaffold/export-set"
+export_set = ["placed(transform([1, 0, 0, 0]q, vec(0.03 m, 0 m, 0 m)), box(0.01 m, 0.01 m, 0.01 m))"]
+
+[[expect]]
+path = "Scaffold/display"
+display = [
+    { body = "a" },
+    { body = "b", hidden = true },
+    { sub = "peg", at = "transform([1, 0, 0, 0]q, vec(0.03 m, 0 m, 0 m))" },
+]
+
+[[expect]]
+path = "Bare/export-set"
+export_set = []

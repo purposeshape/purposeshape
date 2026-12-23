@@ -7,9 +7,12 @@
 //! order on a fresh host must answer alike, which is the order check
 //! offered to every crate that writes kinds
 //! (`reify_eval_kind_checks::order_check`). An entry's `[settings]` bound
-//! the snapshot it is loaded into, and its `[candidates]` are what the
+//! the snapshot it is loaded into, its solve settings given to the solve
+//! as the settings table's inputs, and its `[candidates]` are what the
 //! solve crate's reference tries (solving.rs) in the reference run; the run
-//! with the searches is loaded with none.
+//! with the searches is loaded with none. The rows are asked in groups of
+//! one row-level `settings` each, each group on fresh hosts under the
+//! entry's solve settings with its own over them (settings_run.rs).
 //! A decision row is asked at its unknown's decision node ([`asked_at`]).
 //!
 //! Each row is compared as row_placement.rs::comparison says: exactly,
@@ -18,9 +21,10 @@
 //! a root whose candidate list is marked `by_halving`. Such a row is
 //! compared within that tolerance by the leaf that builds `real-search`,
 //! respectively `objective`: until it writes the comparison, the row is a
-//! problem naming it. A solve setting
-//! an entry or a row sets is a problem naming the leaf that builds
-//! `settings` until the host reads one, so it is never ignored.
+//! problem naming it. A solve setting an entry or a row gives a run's load
+//! that no solver of the run reads is a problem naming the word of the
+//! search that reads it and its owner, so it is never ignored
+//! (settings_run.rs).
 //!
 //! Each path is a request of its own, so the order of asking is real. A
 //! row after an edit is checked by edit_sequence.rs; a `roots` row is
@@ -38,11 +42,11 @@ use std::convert::Infallible;
 
 use reify_core::{DefinitionName, InstancePath, PathStep};
 use reify_eval_instances::{
-    CoreReport, DemandError, GapAnswer, Host, HostAnswer, Loaded, MeasureAnswer, Settings,
+    CoreReport, DemandError, GapAnswer, Host, HostAnswer, Loaded, MeasureAnswer, MemberKinds,
+    Settings,
 };
 use reify_eval_kind_checks::{Answered, FreshMismatch, order_check};
-use reify_eval_solve::ReferenceCandidates;
-use reify_eval_source::DefinitionList;
+use reify_eval_source::{DefinitionList, MemberKind};
 
 use crate::answer_check;
 use crate::bookkeeping::Built;
@@ -50,7 +54,8 @@ use crate::compile_step::{compiled, entry_file, no_entry_file};
 use crate::corpus_tree::{LoadedEntry, Problem};
 use crate::debug_mode::report_problems;
 use crate::declared_roots::{declared_roots, has_roots_row, roots_row_problems};
-use crate::expectation::Form;
+use crate::entry::GeometryMemberRow;
+use crate::expectation::{Expectation, Form};
 use crate::gap_check;
 use crate::measure_check;
 use crate::needs::Need;
@@ -59,7 +64,8 @@ use crate::relation_check;
 use crate::row_placement::{BuiltGates, Comparison, ReadyRun, Run, comparison, runs_for};
 use crate::runs::runs_of;
 use crate::seeded::seeded;
-use crate::solving::{entry_candidates, host_and_kinds, load};
+use crate::settings_run::{RowUnder, by_settings, unread_settings};
+use crate::solving::{Solving, load, solve_host, solve_kinds};
 
 /// What asking one path gave.
 pub type Asked = Result<HostAnswer, DemandError>;
@@ -86,13 +92,16 @@ pub struct BesidePaths<'r> {
 }
 
 /// Every way `entry`'s answers differ from what its path rows expect, or
-/// differ between two orders of asking, each naming the entry.
+/// differ between two orders of asking, each naming the entry. The rows
+/// are asked in groups of one row-level `settings` each, in the order the
+/// groups first appear, each group on fresh hosts under the entry's
+/// settings with its own over them.
 pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
     let as_run = run_entry(entry, run);
     let entry = &as_run;
     let problem = |what: String| Problem::new(&entry.id, what);
-    let (rows, mut problems) = path_rows(entry);
-    problems.extend(unread_settings(entry).into_iter().map(problem));
+    let (rows, mut problems) = rows_under_at(entry, None);
+    problems.extend(unread_settings(entry, run.run).into_iter().map(problem));
     if rows.is_empty() && !has_roots_row(entry) {
         return problems;
     }
@@ -107,8 +116,8 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
             return problems;
         }
     };
-    let candidates = match entry_candidates(entry) {
-        Ok(candidates) => candidates,
+    let solving = match Solving::of_entry(entry) {
+        Ok(solving) => solving,
         Err(refused) => {
             problems.push(refused);
             return problems;
@@ -118,22 +127,52 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
     if rows.is_empty() {
         return problems;
     }
-    let demanded_paths = demanded(&rows);
+    let settings = settings(entry);
+    let kinds = entry_kinds(entry);
+    for (row_settings, rows) in by_settings(&rows) {
+        let solving = row_settings.map_or_else(|| solving.clone(), |row| solving.under(row));
+        problems.extend(group_problems(
+            entry,
+            run,
+            &definitions,
+            &rows,
+            &settings,
+            &kinds,
+            &solving,
+        ));
+    }
+    problems
+}
+
+/// Every way the answers to `rows`, asked on fresh hosts given `solving`,
+/// differ from what they expect, or differ between two orders of asking,
+/// each naming `entry`; each declared root's summary is asked with them.
+fn group_problems(
+    entry: &LoadedEntry,
+    run: ReadyRun,
+    definitions: &DefinitionList,
+    rows: &[(&InstancePath, &Form)],
+    settings: &Settings,
+    kinds: &MemberKinds,
+    solving: &Solving,
+) -> Vec<Problem> {
+    let problem = |what: String| Problem::new(&entry.id, what);
+    let mut problems = Vec::new();
+    let demanded_paths = demanded(rows);
     let rows_paths: Vec<&InstancePath> = demanded_paths.iter().collect();
-    let roots = declared_roots(entry, &definitions, &rows_paths);
+    let roots = declared_roots(entry, definitions, &rows_paths);
     let summaries: Vec<InstancePath> = roots
         .iter()
         .map(summary_of)
         .filter(|summary| !rows_paths.contains(&summary))
         .collect();
     let paths: Vec<&InstancePath> = rows_paths.into_iter().chain(&summaries).collect();
-    let settings = settings(entry);
-    let solving = candidates.as_ref();
-    let beside_rows = beside_paths(&rows);
+    let beside_rows = beside_paths(rows);
     let (forward, beside, forward_reports) = asked_fresh(
-        &definitions,
+        definitions,
         &roots,
-        &settings,
+        settings,
+        kinds,
         solving,
         paths.iter().copied(),
         &beside_rows,
@@ -145,7 +184,7 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
             seen: forward[*path].clone(),
         })
         .collect();
-    let (mut reverse, loaded) = fresh_host(&definitions, &roots, &settings, solving);
+    let (mut reverse, loaded) = fresh_host(definitions, &roots, settings, kinds, solving);
     let in_reverse = order_check(&answered, |path| {
         Ok::<_, Infallible>(reverse.answer(&loaded, path))
     });
@@ -193,34 +232,6 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
         problems.extend(report_problems(&entry.id, reports));
     }
     problems
-}
-
-/// A problem for each solve setting `entry` or one of its rows sets: the
-/// host reads none until the leaf that builds `settings` builds the
-/// settings table.
-fn unread_settings(entry: &LoadedEntry) -> Vec<String> {
-    let settings = Need::Settings;
-    let owner = settings.owner();
-    let in_table = entry
-        .record
-        .settings
-        .iter()
-        .flat_map(|settings| settings.solve.keys());
-    let in_rows = entry
-        .record
-        .expect
-        .iter()
-        .filter_map(|row| row.settings.as_ref())
-        .flat_map(|settings| settings.keys());
-    in_table
-        .chain(in_rows)
-        .map(|key| {
-            format!(
-                "the solve setting `{key}` is set, but the host reads no solve setting until \
-                 the leaf that builds `{settings}` ({owner}) builds the settings table"
-            )
-        })
-        .collect()
 }
 
 /// Each way the answers to `paths`, asked in row order, and what was asked
@@ -284,6 +295,19 @@ pub fn rows_at(
     entry: &LoadedEntry,
     after_edit: Option<u32>,
 ) -> (Vec<(&InstancePath, &Form)>, Vec<Problem>) {
+    let (rows, problems) = rows_under_at(entry, after_edit);
+    let rows = rows
+        .into_iter()
+        .map(|(path, form, _)| (path, form))
+        .collect();
+    (rows, problems)
+}
+
+/// As [`rows_at`], each row with the solve settings it sets of its own.
+fn rows_under_at(
+    entry: &LoadedEntry,
+    after_edit: Option<u32>,
+) -> (Vec<RowUnder<'_>>, Vec<Problem>) {
     let mut rows = Vec::new();
     let mut problems = Vec::new();
     let at_step = entry
@@ -292,18 +316,11 @@ pub fn rows_at(
         .iter()
         .filter(|row| row.after_edit == after_edit);
     for row in at_step {
-        match (&row.form, &row.path) {
-            (
-                Form::Roots(_)
-                | Form::Compile
-                | Form::CompileError { .. }
-                | Form::CompileWarning { .. }
-                | Form::CompileClean { .. }
-                | Form::NotParsed(_),
-                _,
-            ) => {}
-            (form, Some(path)) => rows.push((path, form)),
-            (form, None) => {
+        match path_row(row) {
+            Some((path, form)) => rows.push((path, form, row.settings.as_ref())),
+            None if checked_apart(&row.form) => {}
+            None => {
+                let form = &row.form;
                 problems.push(Problem::new(
                     &entry.id,
                     format!("a {form:?} row names no path"),
@@ -312,6 +329,29 @@ pub fn rows_at(
         }
     }
     (rows, problems)
+}
+
+/// Whether a row of `form` is checked apart from the path rows: a compile
+/// row is the compile step's, and a roots row is declared_roots.rs's.
+fn checked_apart(form: &Form) -> bool {
+    matches!(
+        form,
+        Form::Roots(_)
+            | Form::Compile
+            | Form::CompileError { .. }
+            | Form::CompileWarning { .. }
+            | Form::CompileClean { .. }
+            | Form::NotParsed(_)
+    )
+}
+
+/// The path and form of `row`, where it is a path row: one not checked
+/// apart, which names a path.
+fn path_row(row: &Expectation) -> Option<(&InstancePath, &Form)> {
+    if checked_apart(&row.form) {
+        return None;
+    }
+    row.path.as_ref().map(|path| (path, &row.form))
 }
 
 /// Where each row is asked ([`asked_at`]), then its `same_as` path, or for
@@ -388,8 +428,25 @@ pub fn settings(entry: &LoadedEntry) -> Settings {
     }
 }
 
+/// The table of member kinds every run of `entry` loads: the runner's one
+/// table ([`solve_kinds`]), with the geometry member row emptied where the
+/// entry's `[settings]` empties it (docs/prds/geometry-on-the-core.md 5.1,
+/// D26).
+pub fn entry_kinds(entry: &LoadedEntry) -> MemberKinds {
+    let kinds = solve_kinds();
+    let row = entry
+        .record
+        .settings
+        .as_ref()
+        .and_then(|settings| settings.geometry_member_row);
+    match row {
+        Some(GeometryMemberRow::Empty) => kinds.without_row(MemberKind::GeometryMember),
+        None => kinds,
+    }
+}
+
 /// Each of `paths` asked in the order given, on a fresh host of the solve
-/// crate's kinds loaded under `settings` with `candidates`, then what is
+/// crate's kinds loaded with `kinds` under `settings` given `solving`, then what is
 /// asked `beside` them: where the gap of the verdict at each of its gap
 /// paths starts, and the measure of the constraint at each of its measure
 /// paths; and what the host's core reported of itself meanwhile.
@@ -397,11 +454,12 @@ pub fn asked_fresh<'p>(
     definitions: &DefinitionList,
     roots: &[DefinitionName],
     settings: &Settings,
-    candidates: Option<&ReferenceCandidates>,
+    kinds: &MemberKinds,
+    solving: &Solving,
     paths: impl Iterator<Item = &'p InstancePath>,
     beside: &BesidePaths<'_>,
 ) -> (Answers, Beside, Vec<CoreReport>) {
-    let (mut host, loaded) = fresh_host(definitions, roots, settings, candidates);
+    let (mut host, loaded) = fresh_host(definitions, roots, settings, kinds, solving);
     let answers = ask(&mut host, &loaded, paths);
     let gaps = beside
         .gaps
@@ -417,15 +475,16 @@ pub fn asked_fresh<'p>(
 }
 
 /// A fresh host of the solve crate's kinds, and `definitions` loaded on it
-/// with `roots` under `settings` with `candidates`.
+/// with `kinds` and `roots` under `settings` given `solving`.
 fn fresh_host(
     definitions: &DefinitionList,
     roots: &[DefinitionName],
     settings: &Settings,
-    candidates: Option<&ReferenceCandidates>,
+    kinds: &MemberKinds,
+    solving: &Solving,
 ) -> (Host, Loaded) {
-    let (mut host, kinds) = host_and_kinds();
-    let loaded = load(&mut host, definitions, &kinds, roots, settings, candidates);
+    let mut host = solve_host();
+    let loaded = load(&mut host, definitions, kinds, roots, settings, solving);
     (host, loaded)
 }
 
@@ -998,7 +1057,7 @@ values = ["3 mm", "4 mm"]
 }
 
 /// The ready runs of `entry` once `words` are built.
-fn ready_runs_under(entry: &LoadedEntry, words: &str) -> Vec<ReadyRun> {
+pub fn ready_runs_under(entry: &LoadedEntry, words: &str) -> Vec<ReadyRun> {
     let (built, found) = Built::parse(&format!("built = [{words}]\n"));
     assert!(found.is_empty(), "the seeded built.toml parses: {found:?}");
     runs_of(
@@ -1160,7 +1219,7 @@ fn the_search_run_ignores_the_candidates_and_leaves_a_value_to_leaf_lambda() {
 }
 
 /// An integer, a bool and a length, none of them an unknown.
-const NUMBER_BOOL_AND_LENGTH: &str =
+pub const NUMBER_BOOL_AND_LENGTH: &str =
     "structure def A { param k : Int = 3  param on : Bool = true  param t : Length = 2mm }\n";
 
 /// An entry about `A` needing `needs`, with no candidates, so that its one
@@ -1314,54 +1373,4 @@ presence = "present"
         "the number names the word `objective` and its owner #11842: {}",
         problems[0]
     );
-}
-
-#[test]
-fn each_solve_setting_set_is_a_problem_naming_the_leaf_that_builds_settings() {
-    let expectations = r#"tests = "seeded"
-rule = "seeded"
-provenance = "PRD 12.1 rule 10"
-needs = ["instance", "settings"]
-answer_basis = "seeded"
-
-[settings]
-discrete_combinations = 100
-
-[[expect]]
-path = "A.k"
-value = "3"
-settings = { real_search_steps = 10 }
-"#;
-    let entry = seeded(
-        "seeded-solve-settings-set",
-        expectations,
-        NUMBER_BOOL_AND_LENGTH,
-    );
-    let runs = ready_runs_under(&entry, r#""instance", "settings""#);
-    assert_eq!(
-        runs.iter().map(|ready| ready.run).collect::<Vec<_>>(),
-        [Run::Single]
-    );
-    let problems: Vec<String> = evaluate_problems(&entry, runs[0])
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    assert_eq!(
-        problems.len(),
-        2,
-        "one problem per solve setting set, and none for the row answered as expected: \
-         {problems:#?}"
-    );
-    for (problem, key) in problems
-        .iter()
-        .zip(["discrete_combinations", "real_search_steps"])
-    {
-        assert!(
-            problem.contains(&format!("`{key}`"))
-                && problem.contains("`settings`")
-                && problem.contains("#11845"),
-            "the setting `{key}` is a problem naming the word `settings` and its owner \
-             #11845: {problem}"
-        );
-    }
 }

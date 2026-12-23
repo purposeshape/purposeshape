@@ -12,6 +12,10 @@
 //! call written with such an `auto` is made at the chain its site names, or
 //! the static numbering has drifted from the walk's, and the make panics
 //! rather than read another call's unknown.
+//! A placed read ([`crate::placed_read`]), missing, is recorded missing
+//! with each placement of a sub on its way that the rounds have no answer
+//! for, once each, so its member and its placements are asked in one
+//! round; the rounds answer it the member's description placed.
 //! A node read's core ref is the subject's holder, then
 //! `/constrained[name]`. A read no kind builds yet is not here yet, and the
 //! first one asked is recorded.
@@ -32,6 +36,14 @@
 //! (`Unbuilt::UnnumberedOpen`): the rounds end unsupplied. Each field the value holds undefined is of the
 //! class the arguments of a make of the unit that answered an equal value
 //! were made with, taken together, else other (D10(h)).
+//!
+//! A built-in call given a shape, which a child kind answers, is read as a
+//! make is, by its chain: answered where the rounds have the call child's
+//! answer there, else recorded missing once a chain ([`super::call`]); which
+//! kind, if any, answers it is the kernel slot's to say, read once the
+//! rounds ask a call. Through an evaluation no call site numbers it is not
+//! here yet, and is recorded as a call no kind builds, never missing
+//! (`Unbuilt::UnnumberedCall`): the rounds end unsupplied.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -42,12 +54,15 @@ use reify_eval_source::{
     ConstructorAuto, Reference, ReferenceRead, ReferenceRoot, ReferenceTable, Unit,
 };
 use reify_expr::{
-    ArgumentOrigin, CellRead, MadeAt, MakeRequest, OpenRequest, PendingReader, UncalledFunction,
+    ArgumentOrigin, CallRequest, CellRead, MadeAt, MakeRequest, OpenRequest, PendingReader,
+    UncalledFunction,
 };
 use reify_ir::Value;
 
+use super::call::Call;
 use super::make::{Made, Make};
 use super::open::Open;
+use super::rounds::Placement;
 use super::state_tests::{StandIn, StateTests};
 use super::unbuilt::names_a_member_of_an_instance;
 use crate::auto_sites::AutosAt;
@@ -61,6 +76,8 @@ pub(super) struct Reader<'r> {
     references: &'r ReferenceTable,
     tests: &'r StateTests,
     autos: &'r Autos,
+    /// The placements each placed read asks, outermost first.
+    placed: &'r HashMap<ValueCellId, Vec<Ref>>,
     answers: Answers<'r>,
     asked: RefCell<Asked>,
 }
@@ -144,15 +161,20 @@ pub(super) struct Answers<'r> {
     pub(super) made: &'r Made,
     /// The value of each member read of an opened value, by its chain.
     pub(super) opened: &'r HashMap<CallChain, Value>,
+    /// The value of each call a child kind answered, by its chain.
+    pub(super) called: &'r HashMap<CallChain, Value>,
+    /// Each placement of a sub a placed read passes through, answered.
+    pub(super) placements: &'r HashMap<Ref, Placement>,
     /// The class of each reference answered undefined.
     pub(super) classes: &'r HashMap<ValueCellId, Class>,
 }
 
-/// What asks for an instance at a chain.
+/// What asks for a child at a chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Asking {
     Make,
     Open,
+    Call,
 }
 
 /// What a round asked and found no answer to.
@@ -169,6 +191,11 @@ pub(super) struct Asked {
     pub(super) answered_makes: Vec<CallChain>,
     /// Each open missing, in first-asked order, once a chain.
     pub(super) opens: Vec<Open>,
+    /// Each call missing, in first-asked order, once a chain.
+    pub(super) calls: Vec<Call>,
+    /// Each placement a missing placed read asks and the rounds have no
+    /// answer for, in first-asked order, once each.
+    pub(super) placements: Vec<Ref>,
 }
 
 impl Asked {
@@ -179,6 +206,7 @@ impl Asked {
             (MadeAt::Chain(chain), _) => return Some(chain),
             (MadeAt::Unnumbered, Asking::Make) => Unbuilt::UnnumberedMake,
             (MadeAt::Unnumbered, Asking::Open) => Unbuilt::UnnumberedOpen,
+            (MadeAt::Unnumbered, Asking::Call) => Unbuilt::UnnumberedCall,
         };
         self.unbuilt.get_or_insert(unbuilt);
         None
@@ -190,12 +218,14 @@ impl<'r> Reader<'r> {
         references: &'r ReferenceTable,
         tests: &'r StateTests,
         autos: &'r Autos,
+        placed: &'r HashMap<ValueCellId, Vec<Ref>>,
         answers: Answers<'r>,
     ) -> Self {
         Self {
             references,
             tests,
             autos,
+            placed,
             answers,
             asked: RefCell::default(),
         }
@@ -219,6 +249,13 @@ impl<'r> Reader<'r> {
                 Ok(at) => {
                     if !asked.missing.iter().any(|(missing, _)| missing == id) {
                         asked.missing.push((id.clone(), at));
+                    }
+                    for placement in self.placed.get(id).into_iter().flatten() {
+                        if !self.answers.placements.contains_key(placement)
+                            && !asked.placements.contains(placement)
+                        {
+                            asked.placements.push(placement.clone());
+                        }
                     }
                 }
                 Err(unbuilt) => {
@@ -309,6 +346,23 @@ impl PendingReader for Reader<'_> {
         self.asked.borrow_mut().unbuilt.get_or_insert(unbuilt);
         CellRead::NotHereYet
     }
+
+    /// A built-in call given a shape: the call child's answer at its chain,
+    /// where the rounds have it; else not here yet, recorded missing once a
+    /// chain.
+    fn call(&self, request: &CallRequest) -> CellRead {
+        let mut asked = self.asked.borrow_mut();
+        let Some(chain) = asked.chain(request.at, Asking::Call) else {
+            return CellRead::NotHereYet;
+        };
+        if let Some(value) = self.answers.called.get(chain) {
+            return CellRead::Here(value.clone());
+        }
+        if !asked.calls.iter().any(|call| call.chain == *chain) {
+            asked.calls.push(Call::of_request(chain, request));
+        }
+        CellRead::NotHereYet
+    }
 }
 
 /// The core ref `reference` reads: its root's binding, then one core step
@@ -361,7 +415,7 @@ fn node_ref(subject: &Reference) -> Ref {
 
 /// The core ref `steps` reach from `root`'s binding, one core step per path
 /// step, a `let` written in a sub's braces being `/braces` and its name.
-fn walked(root: &ReferenceRoot, steps: &[PathStep]) -> Ref {
+pub(crate) fn walked(root: &ReferenceRoot, steps: &[PathStep]) -> Ref {
     let mut at = match root {
         ReferenceRoot::Instance => Ref::binding(INSTANCE),
         ReferenceRoot::Writer => Ref::binding(WRITER),
@@ -403,7 +457,14 @@ fn walked(root: &ReferenceRoot, steps: &[PathStep]) -> Ref {
             | PathStep::MadeList
             | PathStep::Made(_)
             | PathStep::Problem
-            | PathStep::Solves => panic!(
+            | PathStep::Solves
+            | PathStep::Brep
+            | PathStep::Mesh
+            | PathStep::Call(_)
+            | PathStep::Tolerance
+            | PathStep::Bodies
+            | PathStep::Display
+            | PathStep::ExportSet => panic!(
                 "a unit's reference holds only member, element, count, open, braces and \
                  as-value steps, not {step:?}"
             ),

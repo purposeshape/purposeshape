@@ -305,7 +305,7 @@ fn ad_hoc_face_selector_resolves_against_manifold_scoped_attribute() {
     // `@face("side")` — "side" is the label `seed_primitive_attributes`
     // implicitly assigns every sphere face (Role::Side, local_index 0 for
     // the lone staged face), and "side" round-trips through
-    // `cap_kind_translation` to `(Role::Side, 0)`.
+    // `role_keyword` to `(Role::Side, 0)`.
     let expr = CompiledExpr::ad_hoc_selector(
         CompiledExpr::literal(Value::String("body".to_string()), Type::String),
         SelectorKind::Face,

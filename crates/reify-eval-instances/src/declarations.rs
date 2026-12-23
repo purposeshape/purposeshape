@@ -106,25 +106,46 @@
 //! everything the constraint reads through, passed on, and its own place
 //! ([`measure`]), so own, braces and element constraints share one rule.
 //!
-//! A member of a kind supplied from outside this crate, a geometry
-//! member's, that has a unit is bound exactly what a cell of that unit is
-//! bound, its own unit, instance and writer, as the place it is written in
-//! says ([`supplied`]).
+//! A geometry member is bound exactly what a cell from the same source is
+//! bound, and, as a constant, the kinds of its kernel children the kernel
+//! slot names ([`geometry_member`]); each kernel child its description
+//! declares is of the kind the slot names, bound the description as a
+//! constant ([`kernel_child`]). A call a unit asks a child kind to answer
+//! is declared below the asking node, of the kind the slot names for it,
+//! bound the call's name and its arguments as constants ([`call_child`]).
+//! A member of a kind supplied from outside
+//! this crate, a geometry member whose row names one, that has a unit is
+//! bound exactly what a cell of that unit is bound, its own unit, instance
+//! and writer, as the place it is written in says ([`supplied`]).
+//!
+//! Every instance is bound the tolerance class it takes where its
+//! definition writes none ([`TOLERANCE`]): a root its module's, a constant;
+//! a sub, a collection, a connector and a purpose instance its declarer's
+//! `/tolerance`; an element its collection's, a made or opened instance its
+//! maker's, passed on. Its `/tolerance` binds that and its definition's own
+//! class, a snapshot input ([`tolerance_class`]). Every node that runs a
+//! unit or holds a value, and a geometry member, binds the class of the
+//! instance it belongs to as a place, never a value ([`UnitPlace`]), and a
+//! member's `mesh` is passed it ([`mesh_child`]), so only the kinds that
+//! read the class are keyed by it.
 
 use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::{Binding, Declaration, Hash128, Input, InputKey, KindId, Ref, Step};
 use reify_eval_source::MeasureShape;
+use reify_ir::GeometryDescription;
 
 use crate::auto_sites::AutosAt;
 use crate::cell_result::CellResult;
 use crate::content::content_of;
 use crate::failure::{InstanceFailure, Unbuilt};
 use crate::guards::GuardTest;
+use crate::kernel_slot::{CALL_NAME, DESCRIPTION, KernelChildren, call_argument};
 use crate::kind_ids;
 use crate::made_arguments::{MadeArgument, MadeArguments};
 use crate::member_lists::MemberValues;
 use crate::step_map;
 use crate::subject_bindings::{self, SubjectNames};
+use crate::tolerance_class::{OWN_TOLERANCE, TOLERANCE, ToleranceClass};
 use crate::written_arguments::WrittenArguments;
 use crate::written_braces::WrittenBraces;
 use crate::written_port::WrittenPort;
@@ -151,6 +172,14 @@ pub(crate) const WRITER: &str = "writer";
 pub(crate) const ELEMENT: &str = "element";
 /// The unit of source a cell or a constraint evaluates.
 pub(crate) const UNIT: &str = "unit";
+/// The kinds of a geometry member's kernel children, a constant.
+pub(crate) const KERNEL: &str = "kernel";
+/// A sub's own name, a constant bound only by a sub written with `at` and
+/// given an argument for a geometry parameter, and passed on by each of its
+/// geometry members its writer gives an argument: what such a member reads
+/// the sub's placement cell through, `/at[name]` below the writer, to
+/// re-express the shape it is handed ([`crate::handed_down`]).
+pub(crate) const PLACED_SUB: &str = "placed_sub";
 /// The unit of a constraint's measure, the list of its comparisons' sides;
 /// bound only on a constraint the second output gave a measure.
 pub(crate) const MEASURE_UNIT: &str = "measure_unit";
@@ -247,6 +276,15 @@ pub(crate) fn member_table_key(definition: &DefinitionName) -> InputKey {
     ))
 }
 
+/// The key of the class `definition`'s own body writes
+/// ([`crate::tolerance_class::OwnClass`]).
+pub(crate) fn own_tolerance_key(definition: &DefinitionName) -> InputKey {
+    InputKey::named(format!(
+        "instances.own-tolerance[{}]",
+        step_map::definition_text(definition)
+    ))
+}
+
 /// The value of the root marker input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct AtRoot;
@@ -304,13 +342,33 @@ pub(crate) fn unknown(place: &UnitPlace<'_>, written_under: Option<&[Step]>) -> 
 }
 
 /// The instance at the root of `definition`: its table, the table of
-/// member kinds and the root marker, each a snapshot input.
-pub(crate) fn root_instance(definition: &DefinitionName) -> Declaration {
+/// member kinds and the root marker, each a snapshot input, and `class`,
+/// its module's tolerance class or the default, as a constant.
+pub(crate) fn root_instance(definition: &DefinitionName, class: ToleranceClass) -> Declaration {
     Declaration::new(kind_ids::INSTANCE)
         .bind(TABLE, Binding::Input(member_table_key(definition)))
         .bind(MEMBER_KINDS, Binding::Input(member_kinds_key()))
         .bind(AT_ROOT, Binding::Input(at_root_key()))
         .bind(DEFINITION, definition_constant(definition))
+        .bind(
+            TOLERANCE,
+            Binding::Constant(Input::of(class, class.content())),
+        )
+}
+
+/// The tolerance class of its declarer, an instance of `definition`: its
+/// definition's own, a snapshot input, else the class the instance is
+/// given, passed on.
+pub(crate) fn tolerance_class(definition: &DefinitionName) -> Declaration {
+    Declaration::new(kind_ids::TOLERANCE_CLASS)
+        .bind(OWN_TOLERANCE, Binding::Input(own_tolerance_key(definition)))
+        .bind(TOLERANCE, Binding::Passed(Ref::binding(TOLERANCE)))
+}
+
+/// The class of the instance that declares a node: the place of its
+/// `/tolerance`.
+fn declarers_class() -> Binding {
+    Binding::Declarer(vec![step_map::tolerance()])
 }
 
 /// The definition an instance is of, as a constant its declaration holds.
@@ -405,22 +463,36 @@ pub(crate) enum GuardedDefault {
 }
 
 /// Where a node that runs a unit is: whether the instance that declares it
-/// is a root, its step below its declarer, and the subjects its unit may
-/// read, those of the purpose instance it is declared in, if any.
+/// is a root, its step below its declarer, the subjects its unit may read,
+/// those of the purpose instance it is declared in, if any, and whether its
+/// declarer is an instance, whose `/tolerance` is the node's class, or a
+/// node that passes its own class on.
 pub(crate) struct UnitPlace<'s> {
     pub(crate) at_root: bool,
     pub(crate) step: &'s Step,
     pub(crate) subjects: &'s SubjectNames,
+    pub(crate) by_an_instance: bool,
 }
 
 impl<'s> UnitPlace<'s> {
     /// The place of a node declared by a node that is no instance, which
-    /// passes on what it was bound, `subjects` among it.
+    /// passes on what it was bound, `subjects` and its class among it.
     pub(crate) fn below_a_node(step: &'s Step, subjects: &'s SubjectNames) -> UnitPlace<'s> {
         UnitPlace {
             at_root: false,
             step,
             subjects,
+            by_an_instance: false,
+        }
+    }
+
+    /// The node's tolerance class: its declaring instance's `/tolerance`,
+    /// or its declaring node's class passed on.
+    fn class(&self) -> Binding {
+        if self.by_an_instance {
+            declarers_class()
+        } else {
+            Binding::Passed(Ref::binding(TOLERANCE))
         }
     }
 }
@@ -436,12 +508,13 @@ pub(crate) fn running_a_unit(declaration: Declaration, place: &UnitPlace<'_>) ->
 }
 
 /// `declaration`, of a node at `place` that may open a structure value it
-/// holds: bound the definition table and the table of member kinds, which
-/// the instance it opens is passed.
+/// holds: bound the definition table, the table of member kinds and its
+/// tolerance class, which the instance it opens is passed.
 fn holding_a_value(declaration: Declaration, place: &UnitPlace<'_>) -> Declaration {
     declaration
         .bind(DEFS, definition_table_binding(place.at_root))
         .bind(MEMBER_KINDS, Binding::Passed(Ref::binding(MEMBER_KINDS)))
+        .bind(TOLERANCE, place.class())
 }
 
 /// The definition table as a node declared by an instance that is a root
@@ -455,12 +528,13 @@ fn definition_table_binding(at_root: bool) -> Binding {
 }
 
 /// The instance a unit made at `step` below its maker: of `definition`,
-/// made with `arguments`.
+/// made with `arguments`, and given its maker's tolerance class, passed on.
 pub(crate) fn made_instance(definition: &DefinitionName, arguments: &MadeArguments) -> Declaration {
     let passed = |name: &str| Binding::Passed(Ref::binding(name));
     Declaration::new(kind_ids::INSTANCE)
         .bind(DEFS, passed(DEFS))
         .bind(MEMBER_KINDS, passed(MEMBER_KINDS))
+        .bind(TOLERANCE, passed(TOLERANCE))
         .bind(
             TABLE,
             Binding::Passed(Ref::binding(DEFS).step(step_map::definition(definition))),
@@ -506,6 +580,90 @@ pub(crate) fn made_list(made: &MadeList) -> Declaration {
 /// A cell, declared at `place` by its instance, as `source` says.
 pub(crate) fn cell(source: &CellSource, place: &UnitPlace<'_>) -> Declaration {
     bound_like_a_cell(Declaration::new(kind_ids::CELL), source, place)
+}
+
+/// A geometry member, declared at `place` by its instance, bound as a cell
+/// from `source` is, and the kinds of its kernel children, `kernel`. One
+/// evaluated from the argument its writer gave it, under a braces guard or
+/// not, is also passed its instance's [`PLACED_SUB`], and its writer, so it
+/// reads the sub's placement in the writer; a parameter of a made or an
+/// opened instance is not, and is never re-expressed.
+pub(crate) fn geometry_member(
+    source: &CellSource,
+    kernel: KernelChildren,
+    place: &UnitPlace<'_>,
+) -> Declaration {
+    let declaration = bound_like_a_cell(Declaration::new(kind_ids::GEOMETRY_MEMBER), source, place)
+        .bind(
+            KERNEL,
+            Binding::Constant(Input::of(kernel, kernel.content())),
+        )
+        .bind(TOLERANCE, place.class());
+    match source {
+        CellSource::Call { .. } | CellSource::Braces { .. } | CellSource::GuardedBraces { .. } => {
+            declaration
+                .bind(WRITER, Binding::Passed(Ref::binding(WRITER)))
+                .bind(PLACED_SUB, Binding::Passed(Ref::binding(PLACED_SUB)))
+        }
+        CellSource::Own(_)
+        | CellSource::WritersUnknown { .. }
+        | CellSource::OwnUnknown { .. }
+        | CellSource::InPort { .. }
+        | CellSource::Made(_) => declaration,
+    }
+}
+
+/// `declaration`, of the sub `sub` written with `at` and given an argument
+/// for a geometry parameter, bound its name as [`PLACED_SUB`]. A sub with
+/// no `at`, or given no such argument, binds none, so its declaration is
+/// the same whatever it is named.
+pub(crate) fn placed_sub(declaration: Declaration, sub: &PathName) -> Declaration {
+    declaration.bind(
+        PLACED_SUB,
+        Binding::Constant(Input::of(sub.clone(), content_of(sub))),
+    )
+}
+
+/// A kernel child of a geometry member, of the kind `kind` the kernel slot
+/// names, bound the member's `description` as a constant.
+pub(crate) fn kernel_child(kind: KindId, description: &GeometryDescription) -> Declaration {
+    Declaration::new(kind).bind(
+        DESCRIPTION,
+        Binding::Constant(Input::of(
+            description.clone(),
+            content_of(&description.content()),
+        )),
+    )
+}
+
+/// A geometry member's `mesh`, of the kind `kind` the kernel slot names:
+/// bound as [`kernel_child`] binds, and passed the member's tolerance
+/// class, which it tessellates at and the member never reads.
+pub(crate) fn mesh_child(kind: KindId, description: &GeometryDescription) -> Declaration {
+    kernel_child(kind, description).bind(TOLERANCE, Binding::Passed(Ref::binding(TOLERANCE)))
+}
+
+/// A call child of the kind `kind` the kernel slot names for the built-in
+/// `name`, bound the name and each of `arguments`, in order, as constants
+/// ([`crate::kernel_slot::call_argument`]): what the call is given alone,
+/// so equal calls at two places are declared alike.
+pub(crate) fn call_child(kind: KindId, name: &str, arguments: &[reify_ir::Value]) -> Declaration {
+    let named = Declaration::new(kind).bind(
+        CALL_NAME,
+        Binding::Constant(Input::of(name.to_string(), content_of(&name))),
+    );
+    arguments
+        .iter()
+        .enumerate()
+        .fold(named, |declaration, (index, argument)| {
+            declaration.bind(
+                call_argument(index),
+                Binding::Constant(Input::of(
+                    argument.clone(),
+                    content_of(&argument.content_hash()),
+                )),
+            )
+        })
 }
 
 /// A member of `kind`, a kind supplied from outside this crate, declared at
@@ -729,6 +887,7 @@ pub(crate) fn measure(subjects: &SubjectNames) -> Declaration {
         .bind(ELEMENT, passed(ELEMENT))
         .bind(DEFS, passed(DEFS))
         .bind(MEMBER_KINDS, passed(MEMBER_KINDS))
+        .bind(TOLERANCE, passed(TOLERANCE))
         .bind(PLACE, Binding::Declarer(vec![step_map::measure()]));
     subject_bindings::pass_on(declaration, subjects)
 }
@@ -934,7 +1093,8 @@ pub(crate) fn element(definition: &DefinitionName, entry: Option<&WrittenEntry>)
         .bind(MEMBER_KINDS, passed(MEMBER_KINDS))
         .bind(TABLE, passed(TABLE))
         .bind(DEFINITION, definition_constant(definition))
-        .bind(WRITER, passed(WRITER));
+        .bind(WRITER, passed(WRITER))
+        .bind(TOLERANCE, passed(TOLERANCE));
     let declaration = given_solves(declaration, passed(DECLARER_SOLVES));
     match entry {
         Some(entry) => written(
@@ -1149,7 +1309,9 @@ pub(crate) fn member(kind: KindId, subs: &[Instantiation], at_root: bool) -> Dec
     if subs.is_empty() {
         return declaration;
     }
-    let declaration = declaration.bind(WRITER, Binding::Declarer(Vec::new()));
+    let declaration = declaration
+        .bind(WRITER, Binding::Declarer(Vec::new()))
+        .bind(TOLERANCE, declarers_class());
     let declaration = given_solves(declaration, Binding::Declarer(vec![step_map::solves()]));
     subs.iter()
         .zip(Position::each(subs.len()))
@@ -1210,6 +1372,7 @@ pub(crate) fn purpose_instance(purpose: &PurposeInstantiation, at_root: bool) ->
         .bind(TABLE, table_binding(definition, at_root))
         .bind(DEFINITION, definition_constant(definition))
         .bind(WRITER, Binding::Declarer(Vec::new()))
+        .bind(TOLERANCE, declarers_class())
         .bind(
             ARGUMENTS,
             Binding::Constant(Input::of(arguments.clone(), arguments.content())),

@@ -39,13 +39,44 @@ pub struct EntryRecord {
     pub expect: Vec<Expectation>,
 }
 
-/// The limits that change answers: the instance layer's path depth, and
-/// the solve settings of docs/prds/solve-on-the-core.md section 5.10.
+/// The limits that change answers: the instance layer's path depth, the
+/// solve settings of docs/prds/solve-on-the-core.md section 5.10, and
+/// whether the geometry member row is emptied
+/// (docs/prds/geometry-on-the-core.md 5.1, D26).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "toml::Table")]
 pub struct Settings {
     pub path_depth: Option<u32>,
+    pub geometry_member_row: Option<GeometryMemberRow>,
     pub solve: SolveSettings,
+}
+
+/// The key of `[settings]` that empties the table of member kinds'
+/// geometry member row for every run of the entry.
+pub const GEOMETRY_MEMBER_ROW: &str = "geometry_member_row";
+
+/// What an entry may set the geometry member row to: only `"empty"`, for
+/// an entry that tests a member whose row is empty (the row is always
+/// filled otherwise).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GeometryMemberRow {
+    Empty,
+}
+
+impl TryFrom<toml::Value> for GeometryMemberRow {
+    type Error = String;
+
+    fn try_from(written: toml::Value) -> Result<Self, String> {
+        match written.as_str() {
+            Some("empty") => Ok(GeometryMemberRow::Empty),
+            Some(other) => Err(format!(
+                "`{GEOMETRY_MEMBER_ROW}`: unknown value `{other}`, expected `empty`"
+            )),
+            None => Err(format!(
+                "`{GEOMETRY_MEMBER_ROW}`: expected the text `empty`, got `{written}`"
+            )),
+        }
+    }
 }
 
 impl TryFrom<toml::Table> for Settings {
@@ -60,8 +91,16 @@ impl TryFrom<toml::Table> for Settings {
                     .map_err(|error| format!("`{PATH_DEPTH}`: {error}"))
             })
             .transpose()?;
-        let solve = SolveSettings::read_beside(table, &[PATH_DEPTH])?;
-        Ok(Settings { path_depth, solve })
+        let geometry_member_row = table
+            .remove(GEOMETRY_MEMBER_ROW)
+            .map(GeometryMemberRow::try_from)
+            .transpose()?;
+        let solve = SolveSettings::read_beside(table, &[PATH_DEPTH, GEOMETRY_MEMBER_ROW])?;
+        Ok(Settings {
+            path_depth,
+            geometry_member_row,
+            solve,
+        })
     }
 }
 
@@ -271,7 +310,12 @@ impl EntryRecord {
             .settings
             .iter()
             .flat_map(|settings| settings.solve.keys())
-            .map(|key| Requirement::word(&format!("the `[settings]` key `{key}`"), Need::Settings));
+            .map(|key| {
+                Requirement::word(
+                    &format!("the `[settings]` key `{}`", key.key()),
+                    Need::Settings,
+                )
+            });
         let rows = self.expect.iter().flat_map(Expectation::required_words);
         let halving_lists = self.halving_lists().map(|list| {
             Requirement::word(
@@ -339,4 +383,55 @@ roots = ["Asm"]
         Ok(_) => panic!("an entry listing `roots` twice in `needs` must be refused"),
         Err(error) => assert_eq!(error.to_string(), "`needs` lists `roots` more than once"),
     }
+}
+
+/// The head of a one-row entry whose `[settings]` empties the geometry
+/// member row with `value`, followed by its row.
+fn emptied_row_entry(value: &str) -> String {
+    format!(
+        r#"tests = "t"
+rule = "r"
+provenance = "p"
+needs = ["instance"]
+answer_basis = "stated"
+
+[settings]
+geometry_member_row = {value}
+
+[[expect]]
+path = "Block.w"
+presence = "present"
+"#
+    )
+}
+
+#[test]
+fn an_entry_may_empty_the_geometry_member_row_and_no_other_value_is_read() {
+    let loaded = crate::seeded::seeded(
+        "geometry-member-row-emptied",
+        &emptied_row_entry(r#""empty""#),
+        "structure def Block { param w : Length = 1mm }\n",
+    );
+    let row = loaded
+        .record
+        .settings
+        .as_ref()
+        .and_then(|settings| settings.geometry_member_row);
+    assert_eq!(row, Some(GeometryMemberRow::Empty));
+
+    for refused in [r#""full""#, "1"] {
+        match EntryRecord::from_toml(&emptied_row_entry(refused)) {
+            Ok(_) => panic!("`geometry_member_row = {refused}` must be refused"),
+            Err(error) => assert!(
+                error.to_string().contains("geometry_member_row"),
+                "the refusal must name the setting, got: {error}"
+            ),
+        }
+    }
+    let unknown = EntryRecord::from_toml(&emptied_row_entry(r#""full""#))
+        .expect_err("an unknown value is refused");
+    assert!(
+        unknown.to_string().contains("`full`"),
+        "the refusal must name the value, got: {unknown}"
+    );
 }

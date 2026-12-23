@@ -29,7 +29,6 @@ use crate::content::content_of;
 use crate::core_seam;
 use crate::declaration_choice;
 use crate::declarations::{self, SummaryReads, VALUES};
-use crate::failure::InstanceFailure;
 use crate::kind_ids;
 use crate::presence::PresenceUndetermined;
 use crate::step_map;
@@ -237,9 +236,7 @@ impl Kind for ForallValuesKind {
                 ),
             },
             Ended::Blocked(at) => core_seam::blocked_by(at),
-            Ended::Unsupplied(unbuilt) => {
-                core_seam::failed(Self::ID, &InstanceFailure::NotBuilt(unbuilt))
-            }
+            Ended::Unsupplied(failure) => core_seam::failed(Self::ID, &failure),
         }
     }
 

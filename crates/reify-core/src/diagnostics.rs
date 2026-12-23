@@ -778,13 +778,29 @@ pub enum DiagnosticCode {
     /// (see `docs/prds/geometry-traits.md` §"Scope" point 5).
     TraitUserAsserted,
     /// Emitted as a `Warning` by the `LeafQuery::Named` arm in
-    /// `crates/reify-eval/src/topology_selectors.rs`: persistent-naming-v2
-    /// name→handle resolution is not yet wired up, so a named topology
-    /// selector resolves to the empty selection rather than panicking.
+    /// `crates/reify-eval/src/selector_resolve.rs` when a named topology
+    /// selector resolves to the empty selection: its label is not a role
+    /// keyword, since string names do not select regions; or it is a role
+    /// keyword on an edge, vertex or body selector, since role keywords name
+    /// faces only; or it is a role keyword on a body that records no
+    /// construction history. The role keywords are the rows of the table behind
+    /// `reify_eval::topology_attribute_resolver::role_keyword`; this doc does
+    /// not restate them.
     ///
-    /// Canonical message form:
-    /// `"named topology selectors are not yet resolvable (persistent naming
-    /// v2); selector resolved to empty"`.
+    /// Canonical message forms (`<label>` is the quoted label, `<keywords>`
+    /// the comma-separated role keywords, in that table's order):
+    ///
+    /// ```text
+    /// named selector <label> is not a role keyword (<keywords>); string names
+    /// do not select regions — bind a selector with `let` instead; selector
+    /// resolved to empty
+    ///
+    /// named selector <label>: role keywords name faces only, and no edge,
+    /// vertex or body records a construction role; selector resolved to empty
+    ///
+    /// named selector <label>: the body records no construction history for this
+    /// role keyword; selector resolved to empty
+    /// ```
     ///
     /// The PRD-prose mnemonic for this code is `W_TOPOLOGY_TAG_STALE`
     /// (see `docs/prds/topology-selectors.md` task 6).
@@ -1053,7 +1069,7 @@ pub enum DiagnosticCode {
     ///
     /// Emitted as a `Warning` when the v0.2 attribute resolver encounters a
     /// multi-match where ALL matched candidates share the same parent-key
-    /// (`feature_id`, `role`, `local_index`, `user_label`) and differ only in
+    /// (`feature_id`, `role`, `local_index`) and differ only in
     /// `mod_history` — the signature of a post-split cluster. Resolution outcome:
     /// `AttributeResolution::AmbiguousAfterSplit { children }`.
     ///
@@ -7787,7 +7803,7 @@ mod tests {
 
     // --- TopologyTagStale tests (task 2332 — W_TOPOLOGY_TAG_STALE) ---
     // Pairs with the `LeafQuery::Named` arm in
-    // `crates/reify-eval/src/topology_selectors.rs`.
+    // `crates/reify-eval/src/selector_resolve.rs`.
     // Variant-agnostic Copy/Clone/PartialEq/Eq/Hash/Debug derives are already
     // covered by `diagnostic_code_derives` above; only the variant-specific
     // round-trip and serde wire-format tests are added here.

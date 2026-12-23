@@ -1,0 +1,18 @@
+tests = "a geometry member is a body of its instance when its description's root operation is made there: a `let` of a geometry call and a parameter whose default, taken, is one; never a parameter given by argument, a bare read of another member or of a sub's body, a parameter defaulted to such a read, an element of a list handed down, a conditional between reads, or a selector."
+rule = "docs/prds/geometry-on-the-core.md 5.5 (\"Which members are bodies\") and 7.2 (\"A body is drawn and exported where it is made\", told to Leo, 2026-12-16); Leo's ruling Q22 of 2026-12-16, esc-10611-1 (a shape is a body of the instance that makes it, and of no instance it is handed to)."
+provenance = "geometry-on-the-core leaf γ (#12296), which members are bodies."
+needs = ["instance", "braces", "geometry-value"]
+answer_basis = '''
+traced from PRD 5.5. In `Given.p`, `geometry` takes its default, `difference(box(..), box(..))`, a geometry call made in `Part`: a body ("A parameter whose default is a geometry call is a body of its instance"). `a` and `r` are `let`s of geometry calls: bodies. `given` is "a parameter given by argument": a bare read, made where `Given` writes it, not a body. `b` is "a parameter defaulted to one" (`param b : Solid = a`), `alias` is a read "of another member (`let b = a`)", and `g` is a read "of another instance's body (`let g = self.a.body`)": none is a body. `f` is a selector, not a shape. `s` is a sub, no geometry member; its `body` is a body of `Given.p.s`, where it is made. The list is in declaration order. `first = parts[0]` is an element of `parts`, a list given by argument: its shape is made where `Given` writes the list, and Q22 makes it "a body of the instance that makes it, and of no instance it is handed to", so `first` is not a body. `c = if flag then given else a` is either a read of `given` or a read of `a`, whichever arm is taken: a read either way, so not a body (`a` is listed once, for itself). In `Both.p`, `geometry` is given an argument as well, so it is no body, and the list is `a`, `r`.'''
+
+[[expect]]
+path = "Given.p/bodies"
+bodies = ["geometry", "a", "r"]
+
+[[expect]]
+path = "Both.p/bodies"
+bodies = ["a", "r"]
+
+[[expect]]
+path = "Given.p.s/bodies"
+bodies = ["body"]

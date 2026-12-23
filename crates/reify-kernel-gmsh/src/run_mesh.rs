@@ -112,7 +112,6 @@ impl std::error::Error for GmshMeshError {}
 /// [`MeshIdentity::validate`] against `body` and the returned mesh, whose
 /// `boundary` is `None` (the identity is the ordinal record; the engine
 /// builds the handle-keyed association from it).
-// G-allow: the meshing worker's one gmsh entry point; its caller, the worker, lands in δ₂ #12319
 pub fn run_mesh_topological(
     body: &TessellatedBody,
     size: SizeSpec,

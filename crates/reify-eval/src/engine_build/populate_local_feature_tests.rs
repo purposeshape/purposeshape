@@ -16,7 +16,6 @@
             feature_id: fid.clone(),
             role,
             local_index,
-            user_label: None,
             mod_history: vec![],
         }
     }

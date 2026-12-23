@@ -20,11 +20,11 @@ use crate::compile_step::{compiled, entry_file};
 use crate::corpus_tree::{self, LoadedEntry};
 use crate::debug_mode::assert_quiet;
 use crate::declared_roots::declared_roots;
-use crate::evaluate_step::{decision_node, settings, summary_of};
+use crate::evaluate_step::{decision_node, entry_kinds, settings, summary_of};
 use crate::ordered_answers::{answers_on, candidates, mm};
 use crate::scenario_builders::{self, in_entry, path};
 use crate::scenario_corpus::scenario_corpus;
-use crate::solving::{SOLVE_KIND, entry_candidates, host_and_kinds, load, solve_host, solve_kinds};
+use crate::solving::{SOLVE_KIND, Solving, host_and_kinds, load, solve_host, solve_kinds};
 
 /// The text a trial builder's refusal starts with (reify-eval-solve's
 /// trials.rs), which the core answers as the body's panic.
@@ -54,8 +54,10 @@ fn source_of(entry: &LoadedEntry) -> &str {
 
 /// The candidates `entry` lists, as the reference takes them.
 fn candidates_of(entry: &LoadedEntry) -> ReferenceCandidates {
-    entry_candidates(entry)
+    Solving::of_entry(entry)
         .unwrap_or_else(|problem| panic!("{problem}"))
+        .candidates()
+        .cloned()
         .unwrap_or_else(|| panic!("{} lists candidates", entry.id))
 }
 
@@ -338,7 +340,7 @@ fn scenario_k1() {
         {
             continue;
         }
-        let Ok(candidates) = entry_candidates(entry) else {
+        let Ok(solving) = Solving::of_entry(entry) else {
             continue;
         };
         let unknowns: Vec<InstancePath> = entry
@@ -360,14 +362,14 @@ fn scenario_k1() {
             .filter_map(decision_node)
             .chain(roots.iter().map(summary_of))
             .collect();
-        let (mut host, kinds) = host_and_kinds();
+        let (mut host, kinds) = (solve_host(), entry_kinds(entry));
         let loaded = load(
             &mut host,
             &output.definitions,
             &kinds,
             &roots,
             &settings(entry),
-            candidates.as_ref(),
+            &solving,
         );
         for at in &asked {
             let answer = format!("{:?}", host.answer(&loaded, at));
@@ -462,7 +464,7 @@ fn scenario_k4() {
             &kinds,
             &roots,
             &settings,
-            Some(&listed),
+            &Solving::listing(listed),
         );
         let asked = [path(unknown), path(&node(unknown))];
         let first: Vec<_> = asked.iter().map(|at| host.answer(&loaded, at)).collect();
@@ -567,7 +569,7 @@ fn scenario_k7() {
             &kinds,
             &[in_entry(root)],
             &Settings::default(),
-            Some(&candidates),
+            &Solving::listing(candidates.clone()),
         );
         let start = host.body_runs();
         for unknown in &unknowns {

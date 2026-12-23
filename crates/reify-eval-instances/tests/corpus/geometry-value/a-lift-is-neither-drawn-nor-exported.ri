@@ -1,0 +1,7 @@
+structure def Leaf {
+    pub let body = box(10mm, 10mm, 10mm)
+}
+structure def Holder {
+    sub leaf : Leaf at transform3(orient_identity(), vec3(0mm, 30mm, 0mm))
+    let lifted = self.leaf.body
+}

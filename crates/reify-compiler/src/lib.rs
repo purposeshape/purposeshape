@@ -123,6 +123,7 @@ pub use annotations::materialize::{
 };
 pub use compile_builder::pre_pass::check_module_path_decl;
 pub use module_dag::module_path_for_entry;
+pub use module_pragmas::parse_precision_pragma;
 pub use compile_builder::units_phase::seed_prelude_units;
 #[doc(hidden)]
 // G-allow: reify-eval-source's purpose-body constraint units desugar with this, reached in production from the session layer (#10551); the corpus runner exercises it until then

@@ -283,6 +283,22 @@ pub enum PathStep {
     Problem,
     /// The solve design's nodes.
     Solves,
+    /// A geometry member's realized shape.
+    Brep,
+    /// A geometry member's tessellation.
+    Mesh,
+    /// A call a child kind answers, by its chain from the member's expression.
+    Call(CallChain),
+    /// The instance's tolerance class.
+    Tolerance,
+    /// The list of the instance's members that are bodies.
+    Bodies,
+    /// The instance's display list: its bodies and its single subs, each
+    /// with its mark, a sub with its placement.
+    Display,
+    /// The instance's export set: the bodies to export below it, placed in
+    /// its frame.
+    ExportSet,
 }
 
 /// A root definition and the steps from it.

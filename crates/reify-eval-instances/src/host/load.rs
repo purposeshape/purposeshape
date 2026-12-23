@@ -13,14 +13,16 @@ use crate::content::{content_of, member_table_content};
 use crate::declarations::{self, AtRoot};
 use crate::definition_table::DefinitionNames;
 use crate::member_kinds::MemberKinds;
+use crate::tolerance_class::{OwnClass, ToleranceClass};
 use crate::{step_map, unit_key};
 
 /// A program's snapshot inputs, by key.
 pub(crate) type Inputs = BTreeMap<InputKey, Input>;
 
 /// The table of member kinds, the root marker, the definition names, one
-/// member table and one input per unit of source for each definition, one
-/// root declaration for each of `roots` in the list, and the core's depth
+/// member table, the tolerance class its own body writes, if any, and one
+/// input per unit of source for each definition, one root declaration for
+/// each of `roots` in the list, given its module's tolerance class, and the core's depth
 /// and children-per-node settings where `settings` bound them. A root not
 /// in the list gets no input, so it answers absent. Panics if two inputs
 /// built from the list share a key.
@@ -52,6 +54,12 @@ pub(crate) fn inputs(
             declarations::member_table_key(&definition.name),
             Input::of(definition.members.clone(), content),
         );
+        let own = OwnClass(ToleranceClass::own(definition));
+        insert_once(
+            &mut inputs,
+            declarations::own_tolerance_key(&definition.name),
+            Input::of(own, own.content()),
+        );
         for (id, unit) in definition.units.iter() {
             insert_once(
                 &mut inputs,
@@ -63,9 +71,10 @@ pub(crate) fn inputs(
     inputs.extend(
         roots
             .iter()
-            .filter(|root| definitions.get(root).is_some())
-            .map(|root| {
-                let declaration = declarations::root_instance(root);
+            .filter_map(|root| Some((root, definitions.get(root)?)))
+            .map(|(root, definition)| {
+                let declaration =
+                    declarations::root_instance(root, ToleranceClass::of_module(definition));
                 let content = declaration.content();
                 (
                     InputKey::Root(step_map::root(root)),

@@ -91,8 +91,6 @@ pub enum AttributeHistory {
 ///   - `role` — what part of the feature this entity is.
 ///   - `local_index` — 0-based index within `(feature_id, role)`. Tasks 5-8
 ///     populate this from per-op routing.
-///   - `user_label` — optional user-supplied name (absorbs v0.1 `name = "..."`
-///     syntax, PRD line 50). `None` is the common default.
 ///   - `mod_history` — lineage postfix populated on splits by task 3 (#2571).
 ///
 /// Note: deliberately not `Hash` — `Vec<ModEntry>` would force a Hash bound
@@ -103,13 +101,12 @@ pub struct TopologyAttribute {
     pub feature_id: FeatureId,
     pub role: Role,
     pub local_index: u32,
-    pub user_label: Option<String>,
     pub mod_history: Vec<ModEntry>,
 }
 
 impl TopologyAttribute {
     /// Returns `true` iff the parent-key fields (`feature_id`, `role`,
-    /// `local_index`, `user_label`) match.
+    /// `local_index`) match.
     ///
     /// The `mod_history` field is intentionally excluded — split children
     /// of the same parent share the parent-key but differ in `mod_history`;
@@ -126,7 +123,6 @@ impl TopologyAttribute {
         self.feature_id == other.feature_id
             && self.role == other.role
             && self.local_index == other.local_index
-            && self.user_label == other.user_label
     }
 }
 

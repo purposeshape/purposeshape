@@ -1,0 +1,14 @@
+tests = "a selector by a label over a body is a value: a selector description over the body's description, answered with no kernel, since a selector holds no kernel number."
+rule = "docs/prds/geometry-on-the-core.md 5.7 (\"Selectors are values: a description node over its operand. Leaf forms: a label ...\"; \"A selector holds no kernel number\") and 5.4 (the description's printed form)."
+provenance = "geometry-on-the-core leaf γ (#12296), selector descriptions (β's selector leaf, evaluated in the instance layer)."
+needs = ["instance", "geometry-value"]
+answer_basis = '''
+traced from PRD 5.7 and 5.4. `b` is `box(10mm, 10mm, 10mm)`, printed `box(0.01 m, 0.01 m, 0.01 m)`. `face(b, "root")` and `vertex(b, "tip")` are selectors with a label leaf over `b`: "a description node over its operand", printed as the leaf's call, its operand by its own tree and the label by `Value`'s Display of a string, in quotes. Neither is made by a kernel ("A selector holds no kernel number"), so the runner's host, whose kernel slot names no kind, answers both. What a label selects on a real body is θ's (#12302), not this entry's.'''
+
+[[expect]]
+path = "Plate.clamp"
+description = "face(box(0.01 m, 0.01 m, 0.01 m), \"root\")"
+
+[[expect]]
+path = "Plate.tip"
+description = "vertex(box(0.01 m, 0.01 m, 0.01 m), \"tip\")"

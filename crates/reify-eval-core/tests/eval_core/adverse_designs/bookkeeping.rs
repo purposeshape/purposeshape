@@ -1,21 +1,25 @@
 //! Group E of the designs file, "The core's own bookkeeping": designs whose
 //! cost lies in the core's own bookkeeping between bodies, which no counter
-//! of main sees. Each test asserts that every answer told is a fresh
-//! core's, and index entries touched where that is meaningful; the bound on
-//! bookkeeping steps is added by the leaf the designs file names, the first
-//! that can show it, and each test's doc comment says which: leaf β (task
-//! #11524), which adds the counter, for what main does today; leaf γ (task
-//! #11515) for what only the rule's test at a costly step exercises. Each
-//! design has a protocol of its own, written in its test.
+//! of main saw. Each test asserts that every answer told is a fresh core's,
+//! and index entries touched where that is meaningful; the bound on
+//! bookkeeping steps (`Counters::bookkeeping_steps`) is added by the leaf
+//! the designs file names, the first that can show it, and each test's doc
+//! comment says which: leaf β (task #11524), which adds the counter, for
+//! what main does today; leaf γ (task #11515) for what only the rule's test
+//! at a costly step exercises. Each design has a protocol of its own,
+//! written in its test.
 //!
 //! The row "Nothing waits, N paths demanded" names group A's designs S4,
 //! S7, S8, S9 and WIDTH, which nothing_costly.rs already holds: there is no
-//! new test for it here, and β adds its bound (at most a constant for each
-//! demanded path) to those tests.
+//! new test for it here, and β asserts its bound (at most a constant for
+//! each demanded path) in those tests (`nothing_costly::nothing_waits`).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use reify_eval_core::{Budget, Demand, Event, Input, InputKey, Kind, Path, Request, Step, Turn};
+use reify_eval_core::{
+    Budget, Demand, Event, Hash128, Input, InputKey, Kind, Path, Request, Step, Turn,
+};
 
 use super::bench::{
     self, Design, Expect, Figure, Kinds, Owner, Point, at, chain, growth, inputs_each, int, pair,
@@ -58,26 +62,37 @@ fn joined_runs(n: u64) -> (Vec<(InputKey, Input)>, Vec<Path>) {
     (inputs, r_each("p", n))
 }
 
-/// Task #11524's shape, at N nodes. S1's request demands every p_i and
-/// takes one turn, which leaves each p_i in its section. S2 is S1 with the
-/// unrelated input edited; its request demands the same N paths, so that
-/// each of its lookups joins p_i's run on S1. S1's request is ended, S1
-/// let go of, and the core drained. Every answer told to S2's request is a
-/// fresh core's.
-///
-/// The bound on bookkeeping steps (linear in N: the step from 1,000 to
-/// 10,000 adds at most ten times the step from 100 to 1,000) is added by
-/// leaf β, task #11524, which owns it. Main is quadratic in time here (the
-/// drain took 0.79 s at N = 250 and 208.8 s at 4,000 by that task's
-/// record), so the sizes are small: 10 / 100 / 1,000 took 13.0 s alone in
-/// the dev profile, so they are halved.
-#[test]
-fn task_11524_runs_joined_from_an_edited_snapshot_outlive_their_own() {
-    bench::owned_by(Owner::Beta, BOOKKEEPING_BOUND);
-    for point in [at(5), at(50), at(500)] {
+/// Task #11524's sizes: the designs file's 100 / 1,000 / 10,000 lowered
+/// twentyfold. Main is quadratic in time here (the drain took 0.79 s at
+/// N = 250 and 208.8 s at 4,000 by that task's record): 10 / 100 / 1,000
+/// took 13.0 s alone in the dev profile, so they were halved.
+const TASK_11524: [Point; 3] = [at(5), at(50), at(500)];
+
+/// Task #11524's shape at each of `points`. S1's request demands every p_i
+/// and takes one turn, which leaves each p_i in its section. S2 is S1 with
+/// the unrelated input edited; its request demands the same N paths, so
+/// that each of its lookups joins p_i's run on S1. S1's request is ended;
+/// with `let_go`, S1 is let go of; and the core is drained. Every answer
+/// told to S2's request is a fresh core's. With `let_go`, S1's index is
+/// released by the next turn after the drain, once no lookup of S2 waits
+/// on a run on S1 (Leo's ruling of esc-10570-3): S1's own unrelated input
+/// holds a token nothing else holds, as
+/// `joining::a_lookup_joins_a_run_on_a_snapshot_the_host_let_go_of_whose_index_is_released_once_the_wait_ends`
+/// holds one. At each point, the bookkeeping steps taken from the end of
+/// S1's request through the drain.
+fn joined_runs_ended(points: &[Point], let_go: bool) -> Vec<u64> {
+    let measured = points.iter().map(|point| {
         let (inputs, paths) = joined_runs(point.n);
         let (mut core, _) = Kinds::BENCH.core();
-        let s1 = core.snapshot(inputs.clone());
+        let token = Arc::new(());
+        let s1 = core.snapshot(inputs.iter().cloned().map(|(key, input)| {
+            match key == InputKey::named("unrelated") {
+                true => (key, Input::of(Arc::clone(&token), Hash128::of_bytes(b"S1"))),
+                false => (key, input),
+            }
+        }));
+        let s1_token = Arc::downgrade(&token);
+        drop(token);
         let earlier = core.evaluate(&s1, toy::demand(&paths), Budget::unlimited());
         let running = core.turn();
         assert!(
@@ -94,16 +109,67 @@ fn task_11524_runs_joined_from_an_edited_snapshot_outlive_their_own() {
             point.n,
             "{joined}, at {point:?}"
         );
+        let before = core.counters().bookkeeping_steps();
         core.end(earlier);
-        drop(s1);
+        let held = match let_go {
+            true => {
+                drop(s1);
+                None
+            }
+            false => Some(s1),
+        };
         core.drain();
+        let taken = core.counters().bookkeeping_steps() - before;
+        if let_go {
+            core.turn();
+            assert!(
+                s1_token.upgrade().is_none(),
+                "S1's index is released once no lookup of S2 waits on a run on it, at {point:?}"
+            );
+        }
         let events = core.take_events();
         let told = bench::told(&events, &later, &paths);
         core.end(later);
         core.drain();
+        drop(held);
         let fresh = bench::fresh_at(&Kinds::BENCH, toy::with_changed(&inputs, &changed), &paths);
-        bench::assert_as_fresh(point, &paths, &told, &fresh);
-    }
+        bench::assert_as_fresh(*point, &paths, &told, &fresh);
+        taken
+    });
+    measured.collect()
+}
+
+/// Task #11524's shape, at N nodes, S1 let go of before the drain
+/// (`joined_runs_ended`): S1's index is kept while lookups of S2 wait on
+/// runs on S1, and released once none does.
+///
+/// The bound on bookkeeping steps, linear in N (the step from 50 to 500
+/// adds at most ten times the step from 5 to 50), is leaf β's (task
+/// #11524) and asserted here: with S1 let go of, no prune may walk the
+/// work its joined runs keep, or scan every node in progress, at each
+/// turn of the drain.
+#[test]
+fn task_11524_runs_joined_from_an_edited_snapshot_outlive_their_own() {
+    let taken = joined_runs_ended(&TASK_11524, true);
+    let linear = Meets(Figure::Linear);
+    bench::expect_counts(&TASK_11524, &taken, "bookkeeping steps", linear);
+}
+
+/// Task #11524's shape, at N nodes, with S1 held throughout
+/// (`joined_runs_ended`). With S1 held, no prune finds S1 unused, so this
+/// isolates the work dropped at each run's request: as each run delivers
+/// its section and asks its next read, it lets its joiner go and loses its
+/// last waiter. The bookkeeping steps taken from the end of S1's request
+/// through the drain are linear in N.
+///
+/// This variant is leaf β's own (task #11524), not a row of the designs
+/// file: with it, the drop made at a run's request and the prune each have
+/// a test that is red without their fix.
+#[test]
+fn task_11524_runs_joined_from_a_held_snapshot_are_dropped_at_their_requests() {
+    let taken = joined_runs_ended(&TASK_11524, false);
+    let linear = Meets(Figure::Linear);
+    bench::expect_counts(&TASK_11524, &taken, "bookkeeping steps", linear);
 }
 
 /// WIDE-END's model: a path s steps below root scope R, each step a scope
@@ -143,15 +209,18 @@ fn wide_end(k: u64, s: u64) -> (Vec<(InputKey, Input)>, Vec<Path>) {
 /// turn it is ended, or, with `replace`, its demand is replaced by nothing.
 /// There is no edit. No answer is told to that request, `drain` leaves
 /// nothing running, and a later request for the same K children answers as
-/// a fresh core does.
+/// a fresh core does. The bookkeeping steps taken from the end or the
+/// replacement through the drain are linear in K and in s
+/// (`Figure::Linear`), as leaf β, task #11524, asserts here.
 fn ended_before_any_turn(points: &[Point], replace: bool) {
-    bench::owned_by(Owner::Beta, BOOKKEEPING_BOUND);
+    let mut taken = Vec::new();
     for point in points {
         let (inputs, wanted) = wide_end(point.n, point.m());
         let (mut core, _) = Kinds::BENCH.core();
         let snapshot = core.snapshot(inputs.clone());
         let request = core.evaluate(&snapshot, toy::demand(&wanted), Budget::unlimited());
         let id = request.id();
+        let before = core.counters().bookkeeping_steps();
         let kept = match replace {
             true => {
                 core.replace_demand(&request, Demand::default());
@@ -163,6 +232,7 @@ fn ended_before_any_turn(points: &[Point], replace: bool) {
             }
         };
         core.drain();
+        taken.push(core.counters().bookkeeping_steps() - before);
         let told = toy::answers(&core.take_events(), id).len();
         assert_eq!(told, 0, "no answer is told to the request, at {point:?}");
         assert_eq!(
@@ -177,22 +247,30 @@ fn ended_before_any_turn(points: &[Point], replace: bool) {
         let fresh = bench::fresh_at(&Kinds::BENCH, inputs, &wanted);
         bench::assert_as_fresh(*point, &wanted, &told, &fresh);
     }
+    let linear = Meets(Figure::Linear);
+    bench::expect_counts(points, &taken, "bookkeeping steps", linear);
 }
 
 /// WIDE-END's points (K, s): the designs file's halved, at which each test
-/// took 14.5 s and 15.4 s alone in the dev profile.
-const WIDE_END: [Point; 3] = [pair(500, 5), pair(500, 500), pair(5000, 5)];
+/// took 14.5 s and 15.4 s alone in the dev profile; and (5,000, 50), which
+/// leaf β adds. From (500, 5) each axis grows tenfold to it, so a count
+/// with a term in K times s, which grows linearly along each axis alone,
+/// grows a hundredfold there and fails `Figure::Linear`: ending the K
+/// children one at a time, each re-hanging the path of s above them, is
+/// such a count.
+const WIDE_END: [Point; 4] = [pair(500, 5), pair(500, 500), pair(5000, 5), pair(5000, 50)];
 
 /// WIDE-END, the request ended before any turn, at (K, s). The bound on
 /// bookkeeping steps (linear in K and in s; 2K + 2s + 1 as scratched) is
-/// added by leaf β, task #11524.
+/// asserted here, by leaf β, task #11524.
 #[test]
 fn wide_end_a_request_for_k_children_ended_before_any_turn() {
     ended_before_any_turn(&WIDE_END, false);
 }
 
 /// WIDE-END, the request's demand replaced by nothing before any turn, at
-/// (K, s). The bound on bookkeeping steps is added by leaf β, task #11524.
+/// (K, s). The bound on bookkeeping steps is asserted here, by leaf β,
+/// task #11524.
 #[test]
 fn wide_end_a_demand_for_k_children_replaced_by_nothing_before_any_turn() {
     ended_before_any_turn(&WIDE_END, true);
@@ -227,12 +305,14 @@ fn fail_fan(k: u64, s: u64) -> (Vec<(InputKey, Input)>, Vec<Path>) {
 /// request, a pending one included, is a fresh core's, whose request is run
 /// to rest at once.
 ///
-/// The bound on bookkeeping steps (linear; K + 2s + 3 as scratched) is
-/// added by leaf β, task #11524.
+/// The bookkeeping steps taken across that `wait` and `run` are linear in K
+/// and in s (`Figure::Linear`; K + 2s + 3 as scratched), as leaf β, task
+/// #11524, asserts here.
 #[test]
 fn fail_fan_k_readers_of_a_node_that_fails_outside_the_inputs() {
-    bench::owned_by(Owner::Beta, BOOKKEEPING_BOUND);
-    for point in [pair(100, 100), pair(1000, 10), pair(1000, 1000)] {
+    let points = [pair(100, 100), pair(1000, 10), pair(1000, 1000)];
+    let mut taken = Vec::new();
+    for point in points {
         let (inputs, readers) = fail_fan(point.n, point.m());
         let (mut core, _) = Kinds::BENCH.core();
         let snapshot = core.snapshot(inputs.clone());
@@ -243,8 +323,10 @@ fn fail_fan_k_readers_of_a_node_that_fails_outside_the_inputs() {
             Turn::SectionsRunning(2),
             "gate and slow run, at {point:?}"
         );
+        let before = core.counters().bookkeeping_steps();
         core.wait();
         core.run();
+        taken.push(core.counters().bookkeeping_steps() - before);
         let told = told_all(&core.take_events(), &request, &readers);
         core.end(request);
         core.drain();
@@ -267,6 +349,8 @@ fn fail_fan_k_readers_of_a_node_that_fails_outside_the_inputs() {
             "every reader is told, at {point:?}"
         );
     }
+    let linear = Meets(Figure::Linear);
+    bench::expect_counts(&points, &taken, "bookkeeping steps", linear);
 }
 
 /// DEMANDED-CHAIN: elements, which reads a count and declares and reads
@@ -367,4 +451,46 @@ fn fan_in_one_node_awaited_by_n_waiters_and_one_request() {
     let costly = |cost: &bench::Cost| cost.tally(Changing::ID);
     let t = growth("T", |at| at.m());
     measured.expect("sections of the costly kind", costly, Meets(Is(t)));
+}
+
+/// S5's model (group A): a chain of d cells c_1 … c_d over g, each
+/// content changing with it, only the top c_d demanded; g = 30, and the
+/// edit takes it to 31.
+fn changing_chain(d: u64) -> (Vec<(InputKey, Input)>, Vec<Path>) {
+    let mut inputs = vec![toy::named("g", 30_i64)];
+    inputs.extend(r_inputs(chain("c", d, toy::cell(&["g"]))));
+    (inputs, vec![r(&format!("c{d}"))])
+}
+
+/// A changing chain of d cells (`changing_chain`): S1's request for the
+/// top is run to rest and left live; S2, S1 with g edited, gets a request
+/// for the top, run to rest, whose answer is a fresh core's; then S2's
+/// request is ended. The edit's walk re-checks each c_k before any turn
+/// mark is on it, so no demanded path waits on c_k as it comes into
+/// progress and it is handed to `loose`; c_k is then answered again. A
+/// node answered leaves `loose` (Leo's ruling of esc-11524-8, S), so the
+/// end takes no step for any c_k: the bookkeeping steps from the end
+/// through the run after it do not grow with d. Leaf β's (task #11524).
+#[test]
+fn a_request_ended_after_an_edit_takes_no_step_for_the_nodes_its_walk_answered() {
+    let mut taken = Vec::new();
+    for point in bench::SIZES {
+        let (inputs, top) = changing_chain(point.n);
+        let (mut core, _) = Kinds::CELLS.core();
+        let s1 = core.snapshot(inputs.clone());
+        let (earlier, _) = toy::evaluate_to_rest(&mut core, &s1, &bench::refs(&top));
+        let changed = vec![toy::named("g", 31_i64)];
+        let s2 = toy::edited(&s1, changed.iter().cloned());
+        let (later, events) = toy::evaluate_to_rest(&mut core, &s2, &bench::refs(&top));
+        let told = bench::told(&events, &later, &top);
+        let before = core.counters().bookkeeping_steps();
+        core.end(later);
+        core.run();
+        taken.push(core.counters().bookkeeping_steps() - before);
+        core.end(earlier);
+        let fresh = bench::fresh_at(&Kinds::CELLS, toy::with_changed(&inputs, &changed), &top);
+        bench::assert_as_fresh(point, &top, &told, &fresh);
+    }
+    let flat = Meets(Grows(bench::NONE));
+    bench::expect_counts(&bench::SIZES, &taken, "bookkeeping steps of the end", flat);
 }

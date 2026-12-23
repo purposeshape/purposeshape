@@ -164,6 +164,16 @@
 #   Tightening escape hatch, on the same 32t workstation:
 #     REIFY_NEXTEST_TEST_THREADS_HARD_CAP=8 -> min(8,32)=8.
 #   Neither nproc nor getconf resolves: ${_nproc:-32} last resort -> 32.
+#
+# The mesh worker (task 12319): every test runs under a nextest wrapper
+# script, `env REIFY_MESH_WORKER=<worker>`, with the cargo target runner
+# inside it, and the file opens with `experimental = ["wrapper-scripts"]`.
+# <worker> is the caller's REIFY_MESH_WORKER when set and not empty, else
+# $REPO_ROOT/target/debug/reify-mesh-worker. One that is not absolute, or that
+# a TOML basic string cannot hold verbatim, is refused with exit 64 and
+# nothing on stdout. Why each of these: docs/notes/verify-pipeline-design.md,
+# "The tests' mesh worker is pre-built with its faults and named to every
+# test". Guard: tests/infra/test_verify_plan_model.py TestNextestConfigPath.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -368,6 +378,21 @@ case "${REIFY_NEXTEST_CLI_TEST_THREADS:-}" in
         ;;
 esac
 
+# The mesh worker every test is told about (header: "The mesh worker").
+# Resolved and checked before the temp file exists, so a refusal leaves none.
+_mesh_worker="${REIFY_MESH_WORKER:-$REPO_ROOT/target/debug/reify-mesh-worker}"
+case "$_mesh_worker" in
+    (*[\"\\]*|*[[:cntrl:]]*)
+        echo "gen-nextest-config.sh: ERROR — REIFY_MESH_WORKER holds a double quote, a backslash or a control character, which the generated config's TOML string cannot hold verbatim. Refusing to generate a config that would name another worker." >&2
+        exit 64
+        ;;
+    (/*) ;;
+    (*)
+        echo "gen-nextest-config.sh: ERROR — REIFY_MESH_WORKER=$_mesh_worker is not an absolute path. nextest runs each test in its package's directory, where a relative path names another file. Refusing to generate a config that would name another worker." >&2
+        exit 64
+        ;;
+esac
+
 # Create a fresh temp file.  Template ends in X's (do NOT combine --suffix with
 # a .toml-terminated template — that form errors on some systems; empirically
 # confirmed during planning that the plain X-terminated template works).
@@ -414,9 +439,10 @@ tmp=$(mktemp "${TMPDIR:-/tmp}/reify-nextest-occt.XXXXXX")
 # runtime, Assertion I in tests/infra/test_nextest_slow_priority.sh rewrites
 # BOTH anchors in ONE generate and checks both landed, converting the silent
 # no-op into a loud CI failure.
+printf 'experimental = ["wrapper-scripts"]\n\n' > "$tmp"
 sed -e "s/^occt = { max-threads = [0-9][0-9]* }$/occt = { max-threads = ${cap} }/" \
     -e "s/^test-threads = \(\"num-cpus\"\|[0-9][0-9]*\)$/test-threads = ${tt}/" \
-    "$REPO_ROOT/.config/nextest.toml" > "$tmp"
+    "$REPO_ROOT/.config/nextest.toml" >> "$tmp"
 
 # JUnit capture, UNCONDITIONAL (task 7423/α, PRD verify-confirm-failed-self-
 # discovery §4.1.1).  nextest 0.9.136 has no --junit CLI flag: JUnit output is
@@ -446,6 +472,11 @@ sed -e "s/^occt = { max-threads = [0-9][0-9]* }$/occt = { max-threads = ${cap} }
 # fused inline into each nextest pass's own PLAN command: each pass must
 # extract its failures before the next pass overwrites the report.
 printf '\n[profile.default.junit]\npath = "reify-confirm.xml"\n' >> "$tmp"
+
+# The mesh-worker wrapper, applied to every test (header: "The mesh worker").
+printf '\n[scripts.wrapper.reify-mesh-worker]\ncommand = ["env", "REIFY_MESH_WORKER=%s"]\ntarget-runner = "within-wrapper"\n' \
+    "$_mesh_worker" >> "$tmp"
+printf '\n[[profile.default.scripts]]\nfilter = "all()"\nrun-wrapper = "reify-mesh-worker"\n' >> "$tmp"
 
 # Stdout contract: ONLY the path.
 printf '%s\n' "$tmp"

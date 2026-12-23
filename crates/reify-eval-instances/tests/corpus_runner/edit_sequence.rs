@@ -18,8 +18,7 @@ use std::fmt;
 use std::iter;
 
 use reify_core::{DefinitionName, Diagnostic, InstancePath};
-use reify_eval_instances::{BodyRuns, CoreReport, Settings};
-use reify_eval_solve::ReferenceCandidates;
+use reify_eval_instances::{BodyRuns, CoreReport, MemberKinds, Settings};
 use reify_eval_source::DefinitionList;
 
 use crate::compile_step::{compile_problems_at, compiled, entry_file, no_entry_file};
@@ -28,12 +27,12 @@ use crate::debug_mode::report_problems;
 use crate::declared_roots::{declared_roots, roots_row_problems};
 use crate::entry::Edit;
 use crate::evaluate_step::{
-    Answers, Beside, BesidePaths, answer_problems, ask, asked_fresh, demanded, orders_differ,
-    rows_at, settings, summary_of,
+    Answers, Beside, BesidePaths, answer_problems, ask, asked_fresh, demanded, entry_kinds,
+    orders_differ, rows_at, settings, summary_of,
 };
 use crate::ready::{ReadyEntry, ready_entries};
 use crate::seeded::seeded;
-use crate::solving::{entry_candidates, host_and_kinds, load};
+use crate::solving::{Solving, load, solve_host};
 use crate::written_units::WrittenModule;
 
 /// What an entry's edits were asked, and how each step answered.
@@ -122,10 +121,10 @@ pub fn edit_sequence(entry: &LoadedEntry) -> Result<EditSequence, Problem> {
         .collect::<Result<Vec<_>, _>>()?;
     let paths = asked_paths(&row_paths, &programs);
     let settings = settings(entry);
-    let candidates = entry_candidates(entry)?;
-    let solving = candidates.as_ref();
+    let kinds = entry_kinds(entry);
+    let solving = &Solving::of_entry(entry)?;
     let [(in_rows_order, rows_reports), (in_reverse, reverse_reports)] =
-        ORDERS.map(|order| session(&programs, &paths, &settings, solving, order));
+        ORDERS.map(|order| session(&programs, &paths, &settings, &kinds, solving, order));
     let mut reports = [rows_reports, reverse_reports].concat();
     let steps = programs
         .into_iter()
@@ -134,7 +133,7 @@ pub fn edit_sequence(entry: &LoadedEntry) -> Result<EditSequence, Problem> {
         .zip(1..)
         .map(|((program, (rows_order, reverse)), edit)| {
             let [(rows_fresh, rows_found), (reverse_fresh, reverse_found)] =
-                ORDERS.map(|order| fresh(&program, &paths, &settings, solving, order));
+                ORDERS.map(|order| fresh(&program, &paths, &settings, &kinds, solving, order));
             reports.extend(rows_found.into_iter().chain(reverse_found));
             EditedStep {
                 edit,
@@ -250,34 +249,35 @@ fn asked_paths(row_paths: &[&InstancePath], programs: &[Program]) -> Vec<Instanc
 }
 
 /// What one session asked in `order` answered after each edit, and what its
-/// core reported of itself. It loads the first program with `candidates` and
+/// core reported of itself. It loads the first program given `solving` and
 /// asks every path, then loads each next program as an edit of the snapshot
-/// before it, which keeps them, and asks every path again.
+/// before it, which keeps its inputs, and asks every path again.
 fn session(
     programs: &[Program],
     paths: &[InstancePath],
     settings: &Settings,
-    candidates: Option<&ReferenceCandidates>,
+    kinds: &MemberKinds,
+    solving: &Solving,
     order: Order,
 ) -> (Vec<SessionEdit>, Vec<CoreReport>) {
     let (first, edited) = programs
         .split_first()
         .expect("a sequence starts from the source as written");
-    let (mut host, kinds) = host_and_kinds();
+    let mut host = solve_host();
     let mut loaded = load(
         &mut host,
         &first.definitions,
-        &kinds,
+        kinds,
         &first.roots,
         settings,
-        candidates,
+        solving,
     );
     ask(&mut host, &loaded, order.arranged(paths).into_iter());
     let edits = edited
         .iter()
         .map(|program| {
             let before = host.body_runs();
-            loaded = loaded.edit(&program.definitions, &kinds, &program.roots, settings);
+            loaded = loaded.edit(&program.definitions, kinds, &program.roots, settings);
             let answers = ask(&mut host, &loaded, order.arranged(paths).into_iter());
             SessionEdit {
                 answers,
@@ -288,20 +288,22 @@ fn session(
     (edits, host.take_reports())
 }
 
-/// What a fresh evaluation of `program` with `candidates` asked in `order`
+/// What a fresh evaluation of `program` given `solving` asked in `order`
 /// answers, and what its core reported of itself.
 fn fresh(
     program: &Program,
     paths: &[InstancePath],
     settings: &Settings,
-    candidates: Option<&ReferenceCandidates>,
+    kinds: &MemberKinds,
+    solving: &Solving,
     order: Order,
 ) -> (Answers, Vec<CoreReport>) {
     let (answers, _, reports) = asked_fresh(
         &program.definitions,
         &program.roots,
         settings,
-        candidates,
+        kinds,
+        solving,
         order.arranged(paths).into_iter(),
         &BesidePaths::default(),
     );

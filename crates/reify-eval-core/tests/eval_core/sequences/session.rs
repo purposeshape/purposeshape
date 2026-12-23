@@ -41,10 +41,11 @@ use super::accepted_trial::{self, Checked};
 use super::answer_reads;
 use super::case::{Case, HostEvent, Then};
 use super::charge::charged;
-use super::design::{Claim, Inputs, Key, ModelPath, ModelRef, ToyKind, Val, to_core};
+use super::design::{Claim, Inputs, Key, ModelPath, ModelRef, Start, ToyKind, Val, to_core};
 use super::dropped_shapes;
 use super::edited_trials;
 use super::expected::{Expect, Expected, Out};
+use super::filed_nowhere::{unstored_solves_worked_out_into, worked_out_from_answers_in_no_store};
 use super::flag_shapes;
 use super::inherited_shapes::{self, Side, changed_keys, places_reached};
 use super::kernel_census;
@@ -239,14 +240,43 @@ pub fn core_with_probe<P: Kind<Out = Log>>(
 /// transient faults.
 pub type MakeCore = dyn Fn(Store, &toy::World, &toy::Faults) -> Core;
 
-/// Which check asked a fresh core.
+/// Which check asked a fresh core. Each is asked for the session's
+/// answers a store can carry (`Carried`).
 #[derive(Clone, Copy)]
 enum FreshCheck {
-    /// Check 2: on the session core's selection, in the session's order.
+    /// Check 2: handed the session core's results not claimed
+    /// deterministic, asked in the session's order.
     Selection,
-    /// The order check: on the session core's results of the warm kinds,
-    /// latest first.
+    /// The order check: handed the session core's results of the warm
+    /// kinds, whatever they claim, asked latest first.
     Order,
+}
+
+impl FreshCheck {
+    /// The shape counting an answer this check left out.
+    fn left_out(self) -> Shape {
+        match self {
+            FreshCheck::Selection => Shape::FreshCheckLeftOutFiledNowhere,
+            FreshCheck::Order => Shape::OrderCheckLeftOutFiledNowhere,
+        }
+    }
+}
+
+/// The session's first answers, split by what a store can carry. An answer
+/// worked out from an answer no store holds
+/// (`filed_nowhere::worked_out_from_an_answer_in_no_store`) is carried to
+/// no other core, so a fresh core works it out itself (contract 6, "When
+/// nothing is filed"; contract 11, as Leo's ruling of 2026-12-17 on
+/// esc-11997-3 states it): check 2 and the order check leave it out,
+/// whatever it claims.
+struct Carried {
+    /// The answers a fresh core is asked for, in the session's order.
+    compared: Vec<Answered<At, Seen>>,
+    /// The answers left out.
+    left_out: Vec<At>,
+    /// How many of `compared` are at a warm-started solve: its run is
+    /// filed.
+    warm_solves: u64,
 }
 
 /// Runs `case` on a core `make_core` builds on an empty store in a world
@@ -267,8 +297,18 @@ pub fn check(case: &Case, make_core: &MakeCore) -> Result<Reach, Mismatch> {
     }
     session.finish(case.events.len())?;
     let kernel = released::kernel(&world.record());
-    session.fresh_check(FreshCheck::Selection, make_core, &world)?;
-    session.fresh_check(FreshCheck::Order, make_core, &toy::World::default())?;
+    let carried = session.carried();
+    session.fresh_check(FreshCheck::Selection, &carried, make_core, &world)?;
+    session.fresh_check(
+        FreshCheck::Order,
+        &carried,
+        make_core,
+        &toy::World::default(),
+    )?;
+    session.reach.reached_times(
+        Shape::FiledWarmSolveComparedByBothChecks,
+        carried.warm_solves,
+    );
     session.trimmed_bare(case.events.len(), &kernel)?;
     Ok(session.reach)
 }
@@ -388,6 +428,11 @@ struct Session<'m> {
     opened_on: BTreeMap<SnapshotId, u64>,
     /// The first final answer at each path of each snapshot, in order.
     first: Vec<Answered<At, Seen>>,
+    /// Each snapshot and path at which check 1 compared a final answer
+    /// with the reference's. It skips one whose reads reach a warm node or
+    /// a warm-started solve with nothing handed in its snapshot
+    /// (`warm_told`).
+    compared_by_check_1: BTreeSet<(usize, Path)>,
     answered: BTreeSet<(usize, Path)>,
     /// Every solve answer checked, in order.
     told_solves: Vec<ToldSolve>,
@@ -440,6 +485,7 @@ impl<'m> Session<'m> {
             demanded: BTreeMap::new(),
             opened_on: BTreeMap::new(),
             first: Vec::new(),
+            compared_by_check_1: BTreeSet::new(),
             answered: BTreeSet::new(),
             told_solves: Vec::new(),
             warm_told: WarmTold::default(),
@@ -584,7 +630,16 @@ impl<'m> Session<'m> {
     /// if it is still live, and runs the core until it is idle; counts a
     /// path the request gained and was then told.
     fn replace(&mut self, at: usize, of: usize, paths: &[ModelPath]) -> Result<(), Mismatch> {
-        let demanded = self.demand_of(paths);
+        let on = self
+            .requests
+            .values()
+            .find(|opened| opened.event == of)
+            .map(|opened| opened.snapshot);
+        let paths = match on {
+            Some(on) => self.demanding_unstored_solves(on, paths),
+            None => paths.to_vec(),
+        };
+        let demanded = self.demand_of(&paths);
         let opened = self
             .requests
             .iter_mut()
@@ -607,6 +662,19 @@ impl<'m> Session<'m> {
             self.reach.reached(Shape::ReplacedDemandGainedPath);
         }
         Ok(())
+    }
+
+    /// `paths`, demanded on snapshot `on`, and after them each
+    /// warm-started solve filed nowhere that one of them is worked out from
+    /// (`filed_nowhere::unstored_solves_worked_out_into`, the rule check 2
+    /// and the order check leave out by). Those checks leave out what is
+    /// worked out from it, so the core is asked for it too: it tells it,
+    /// the session hands it to the reference (`warm_told`), and check 1
+    /// compares what reads it.
+    fn demanding_unstored_solves(&mut self, on: usize, paths: &[ModelPath]) -> Vec<ModelPath> {
+        let reference = self.reference(on);
+        let added = unstored_solves_worked_out_into(reference, paths);
+        paths.iter().cloned().chain(added).collect()
     }
 
     /// `paths`, each by the path the core knows it as, noted as demanded.
@@ -666,23 +734,31 @@ impl<'m> Session<'m> {
         Ok(())
     }
 
-    /// A fresh core asked for every answered path gives the same answers.
-    /// Check 2 builds it on the session core's selection of the results
-    /// not claimed deterministic (PRD 5.5 check 2) and asks in the
-    /// session's order, so its answers are those of an evaluation handed
-    /// the results the session's run gave. The order check asks latest
-    /// first, on a core handed only the session's results of the kinds that
-    /// start from what was there last time, warm nodes' and warm-started
-    /// solves', claimed deterministic or not: such a result depends on what
-    /// was there before it, so a core asked in another order would make
-    /// others by design (contract 5.7), even where the session's run was
-    /// given nothing and ran cold, the first at its path, which a core
-    /// asked latest first would start from a later answer. It is handed no
-    /// other result, and no shape, which would hold a box in a kernel world
-    /// its own never issued.
+    /// A fresh core asked for every answered path a store can carry
+    /// (`carried`, the one split both checks are given) gives the same
+    /// answers. Check 2 builds it on the session core's selection of the
+    /// results not claimed deterministic (PRD 5.5 check 2) and asks in the
+    /// session's order, so its answers are those of an evaluation handed the
+    /// results the session's run gave. The order check asks latest first, on
+    /// a core handed only the session's results of the kinds that start from
+    /// what was there last time, warm nodes' and warm-started solves',
+    /// claimed deterministic or not: such a result depends on what was there
+    /// before it, so a core asked in another order would make others by
+    /// design (contract 5.7), even where the session's run was given nothing
+    /// and ran cold, the first at its path, which a core asked latest first
+    /// would start from a later answer. It is handed no other result, and no
+    /// shape, which would hold a box in a kernel world its own never issued.
+    /// Both leave out, and count, each answer worked out from an answer no
+    /// store holds, whatever it claims: a warm-started solve's first answer,
+    /// made with nothing there last time, claims determinism, yet a core
+    /// asked latest first, holding no record of it, starts it from a later
+    /// answer. Check 2 also counts each answer it leaves out at which check
+    /// 1 compared nothing (`Reach::compared_by_no_check`), which the gate
+    /// holds at zero.
     fn fresh_check(
         &mut self,
         check: FreshCheck,
+        carried: &Carried,
         make_core: &MakeCore,
         world: &toy::World,
     ) -> Result<(), Mismatch> {
@@ -708,8 +784,8 @@ impl<'m> Session<'m> {
         let mut fresh = OnePerRequest::new(core, self.models.iter().map(to_core));
         let ask = |at: &At| fresh.ask(at).map(Seen::of_answer);
         let found = match check {
-            FreshCheck::Selection => fresh_check(&self.first, Order::AsAnswered, ask),
-            FreshCheck::Order => order_check(&self.first, ask),
+            FreshCheck::Selection => fresh_check(&carried.compared, Order::AsAnswered, ask),
+            FreshCheck::Order => order_check(&carried.compared, ask),
         };
         let compared = found.map_err(|mismatches| {
             let first = mismatches.into_iter().next();
@@ -717,13 +793,21 @@ impl<'m> Session<'m> {
         })?;
         fresh.finish();
         let compared = u64::try_from(compared).expect("a count fits u64");
+        let left_out = u64::try_from(carried.left_out.len()).expect("a count fits u64");
+        self.reach.reached_times(check.left_out(), left_out);
         match check {
-            FreshCheck::Order => {
-                self.reach.reached_times(Shape::OrderComparison, compared);
-            }
+            FreshCheck::Order => self.reach.reached_times(Shape::OrderComparison, compared),
             FreshCheck::Selection => {
+                let compared_by_check_1 = &self.compared_by_check_1;
+                let uncompared = carried
+                    .left_out
+                    .iter()
+                    .filter(|at| !compared_by_check_1.contains(&(at.snapshot, at.path.clone())))
+                    .count();
+                let uncompared = u64::try_from(uncompared).expect("a count fits u64");
+                self.reach.compared_by_no_check_times(uncompared);
                 if seeded_shapes > 0 {
-                    let downstream = self.downstream_of_nondeterministic_shapes();
+                    let downstream = self.downstream_of_nondeterministic_shapes(&carried.compared);
                     self.reach
                         .reached_times(Shape::SeededNondeterministicShapeRead, downstream);
                 }
@@ -739,12 +823,52 @@ impl<'m> Session<'m> {
         Ok(())
     }
 
-    /// How many of the paths the session answered read, directly or
+    /// The session's first answers, split by what a store can carry, each
+    /// snapshot's decided at once. `check` works it out once, after the
+    /// session's last event, and hands it to both checks.
+    fn carried(&mut self) -> Carried {
+        let mut on: BTreeMap<usize, Vec<ModelPath>> = BTreeMap::new();
+        for first in &self.first {
+            let path = self.model_path(&first.at.path);
+            on.entry(first.at.snapshot).or_default().push(path);
+        }
+        let worked_out: BTreeMap<usize, BTreeSet<ModelPath>> = on
+            .into_iter()
+            .map(|(snapshot, paths)| {
+                let reference = self.reference(snapshot);
+                (
+                    snapshot,
+                    worked_out_from_answers_in_no_store(reference, &paths),
+                )
+            })
+            .collect();
+        let mut carried = Carried {
+            compared: Vec::new(),
+            left_out: Vec::new(),
+            warm_solves: 0,
+        };
+        for index in 0..self.first.len() {
+            let at = self.first[index].at.clone();
+            let path = self.model_path(&at.path);
+            if worked_out[&at.snapshot].contains(&path) {
+                carried.left_out.push(at);
+                continue;
+            }
+            let reference = self.reference(at.snapshot);
+            let warm_solve = reference
+                .declared(&path)
+                .is_some_and(|decl| decl.kind == ToyKind::Solve(Start::Warm));
+            carried.warm_solves += u64::from(warm_solve);
+            carried.compared.push(self.first[index].clone());
+        }
+        carried
+    }
+
+    /// How many of `answered`, paths check 2 compared, read, directly or
     /// through what they read, a value of a shape in its non-deterministic
     /// mode, as the reference decides it.
-    fn downstream_of_nondeterministic_shapes(&mut self) -> u64 {
-        let answered: Vec<(usize, ModelPath)> = self
-            .first
+    fn downstream_of_nondeterministic_shapes(&mut self, answered: &[Answered<At, Seen>]) -> u64 {
+        let answered: Vec<(usize, ModelPath)> = answered
             .iter()
             .map(|first| (first.at.snapshot, self.model_path(&first.at.path)))
             .collect();
@@ -840,6 +964,7 @@ impl<'m> Session<'m> {
         left_live: bool,
         budget: Option<u64>,
     ) -> RequestId {
+        let paths = &self.demanding_unstored_solves(on, paths);
         let demanded = self.demand_of(paths);
         let snapshot = self.snapshot(at, on).clone();
         let solve_runs = self.solve_runs();
@@ -1394,6 +1519,7 @@ impl<'m> Session<'m> {
                 });
             }
             self.reach.answer_checked(snapshot);
+            self.compared_by_check_1.insert((snapshot, path.clone()));
             if warm.handed {
                 self.reach.reached(Shape::HandedWarmRead);
             }

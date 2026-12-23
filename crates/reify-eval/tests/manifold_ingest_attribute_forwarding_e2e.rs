@@ -186,7 +186,6 @@ fn table_with_only_face_scoped_entry_yields_discarded_link2_root_cause() {
             feature_id: feature_id.clone(),
             role: Role::Side,
             local_index: 0,
-            user_label: None,
             mod_history: Vec::new(),
         },
     );
@@ -719,13 +718,11 @@ fn propagated_result_faces_are_readable_by_resolve_unique_by_attribute() {
             feature_id: attr.feature_id.clone(),
             role: Role::NewEdge,
             local_index: attr.local_index,
-            user_label: None,
             mod_history: Vec::new(),
         },
     );
 
     let query = AttributeQuery {
-        user_label: None,
         role_and_index: Some((attr.role, attr.local_index)),
         feature_id: Some(attr.feature_id.clone()),
     };
@@ -734,7 +731,7 @@ fn propagated_result_faces_are_readable_by_resolve_unique_by_attribute() {
         &table,
         &[distractor_face_id, synthetic_face_id],
         &query,
-        SourceSpan::empty(0),
+        Some(SourceSpan::empty(0)),
         KernelId::Manifold,
         &mut diagnostics,
     );

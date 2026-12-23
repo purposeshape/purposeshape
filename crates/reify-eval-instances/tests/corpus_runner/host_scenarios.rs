@@ -116,13 +116,12 @@ fn no_kind_supplied(member: MemberKind, under_guard: bool) -> HostAnswer {
 fn scenario_c6_no_kind_supplied() {
     let definitions = compiled(&format!("{PLATE}{BLOCK}"));
     let roots = [in_entry("Block")];
+    // The geometry member row is emptied in this test's own setup
+    // (geometry-on-the-core 5.1, D26): `body` stands for a member no kind
+    // evaluates.
+    let kinds = MemberKinds::built().without_row(MemberKind::GeometryMember);
     let mut host = Host::debugging();
-    let loaded = host.load(
-        &definitions,
-        &MemberKinds::built(),
-        &roots,
-        &Settings::default(),
-    );
+    let loaded = host.load(&definitions, &kinds, &roots, &Settings::default());
     let mut answer = |at: &str| {
         host.answer(&loaded, &path(at))
             .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
@@ -149,12 +148,7 @@ fn scenario_c6_no_kind_supplied() {
         host.answer(&emptied, &path("Block.p")),
         Ok(no_kind_supplied(MemberKind::Sub, false))
     );
-    let refilled = host.load(
-        &definitions,
-        &MemberKinds::built(),
-        &roots,
-        &Settings::default(),
-    );
+    let refilled = host.load(&definitions, &kinds, &roots, &Settings::default());
     assert_eq!(
         host.answer(&refilled, &path("Block.p")),
         Ok(HostAnswer::Present)
@@ -311,10 +305,13 @@ fn scenario_g1() {
         "`vol` reads the geometry as a cell"
     );
 
+    // The geometry member row is emptied in this test's own setup
+    // (geometry-on-the-core 5.1, D26), so G1 is the instance plan's G1
+    // unchanged.
     let answered = answers(
         SOURCE,
         "Block",
-        &MemberKinds::built(),
+        &MemberKinds::built().without_row(MemberKind::GeometryMember),
         &["Block.body", "Block.vol", "Block.w", "Block.half", "Block"],
     );
     assert_eq!(

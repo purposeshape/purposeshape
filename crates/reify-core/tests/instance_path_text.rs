@@ -421,6 +421,129 @@ fn a_set_member_is_an_element_written_at_and_its_key_s_32_lowercase_hex_digits()
     }
 }
 
+/// The fixed children a geometry member, a call and an instance declare
+/// (docs/prds/geometry-on-the-core.md open question 6): `/brep` and `/mesh`
+/// after a member, `/call[chain]` after a member in the chain spelling
+/// `/made` and `/open` use, and `/tolerance` and `/bodies` after an
+/// instance. Each prints and parses back, and a member named like one is a
+/// member.
+#[test]
+fn the_geometry_children_print_and_parse_back() {
+    let asm = || entry("Asm");
+    let one = ChainLink::Element(ElementKey::new(1));
+    let rows: Vec<(&str, InstancePath)> = vec![
+        (
+            "Asm.body/brep",
+            path(asm(), vec![member("body"), PathStep::Brep]),
+        ),
+        (
+            "Asm.body/mesh",
+            path(asm(), vec![member("body"), PathStep::Mesh]),
+        ),
+        (
+            "Asm.v/call[0]",
+            path(asm(), vec![member("v"), PathStep::Call(chain(&[0]))]),
+        ),
+        (
+            "Asm.v/call[1,0]",
+            path(asm(), vec![member("v"), PathStep::Call(chain(&[1, 0]))]),
+        ),
+        (
+            "Asm.v/call[0,@00000000000000000000000000000001]",
+            path(
+                asm(),
+                vec![
+                    member("v"),
+                    PathStep::Call(
+                        CallChain::of_links(vec![ChainLink::Number(0), one])
+                            .expect("a non-empty chain"),
+                    ),
+                ],
+            ),
+        ),
+        ("Asm/tolerance", path(asm(), vec![PathStep::Tolerance])),
+        (
+            "Asm.a/tolerance",
+            path(asm(), vec![member("a"), PathStep::Tolerance]),
+        ),
+        (
+            "Asm.a/bodies",
+            path(asm(), vec![member("a"), PathStep::Bodies]),
+        ),
+        ("Asm/display", path(asm(), vec![PathStep::Display])),
+        (
+            "Asm.a/display",
+            path(asm(), vec![member("a"), PathStep::Display]),
+        ),
+        (
+            "Asm.a/export-set",
+            path(asm(), vec![member("a"), PathStep::ExportSet]),
+        ),
+        (
+            "Asm.display.export",
+            path(asm(), vec![member("display"), member("export")]),
+        ),
+        (
+            "Asm.brep.mesh",
+            path(asm(), vec![member("brep"), member("mesh")]),
+        ),
+        ("Asm.call[0]", path(asm(), vec![member("call"), index(0)])),
+    ];
+    for (text, built) in rows {
+        assert_eq!(text.parse::<InstancePath>().as_ref(), Ok(&built), "{text}");
+        assert_eq!(built.to_string(), text);
+    }
+    assert_ne!(
+        "Asm/call[0]".parse::<InstancePath>(),
+        "Asm.call[0]".parse::<InstancePath>()
+    );
+}
+
+/// Steps are a free sequence (rule F): the geometry words add no refusal of
+/// their own, so any step may follow them and they may follow any step, and
+/// the one rule `then` checks, no element after a bare `/made` or `/open`,
+/// still holds below a call child.
+#[test]
+fn the_geometry_words_add_no_refusal_and_the_one_rule_still_holds() {
+    let words = [
+        PathStep::Brep,
+        PathStep::Mesh,
+        PathStep::Call(chain(&[0])),
+        PathStep::Tolerance,
+        PathStep::Bodies,
+        PathStep::Display,
+        PathStep::ExportSet,
+    ];
+    for word in &words {
+        for before in [
+            PathStep::Member(n("v")),
+            PathStep::MadeList,
+            PathStep::Open(None),
+            PathStep::Made(chain(&[1])),
+        ] {
+            let after_before = InstancePath::new(entry("Asm"))
+                .then(before.clone())
+                .and_then(|p| p.then(word.clone()))
+                .unwrap_or_else(|e| panic!("{word:?} after {before:?}: {e}"));
+            after_before
+                .then(index(0))
+                .unwrap_or_else(|e| panic!("an element after {word:?}: {e}"));
+        }
+    }
+    let below_call = InstancePath::new(entry("Asm"))
+        .then(member("v"))
+        .and_then(|p| p.then(PathStep::Call(chain(&[0]))))
+        .and_then(|p| p.then(PathStep::MadeList))
+        .expect("a made list below a call child");
+    assert_eq!(
+        below_call.then(index(0)),
+        Err(InstancePathError::ElementAfterBareStep {
+            previous: PathStep::MadeList,
+            element: PathElement::Index(0),
+        })
+    );
+}
+
 /// An element prints on its own as the bracketed text a path prints for it.
 #[test]
 fn an_element_prints_as_the_bracketed_text_its_path_prints() {
@@ -492,6 +615,11 @@ const FIXED_WORDS: &[&str] = &[
     "guard",
     "count",
     "purpose",
+    "brep",
+    "mesh",
+    "call",
+    "tolerance",
+    "bodies",
 ];
 
 /// Fragments a key is joined from: every character the text gives a meaning
@@ -564,6 +692,13 @@ choices!(STEPS, step_kind, PathStep {
     PathStep::Open(Some(_)) => |rng| Some(PathStep::Open(Some(draw_chain(rng)))),
     PathStep::Problem => |_| Some(PathStep::Problem),
     PathStep::Solves => |_| Some(PathStep::Solves),
+    PathStep::Brep => |_| Some(PathStep::Brep),
+    PathStep::Mesh => |_| Some(PathStep::Mesh),
+    PathStep::Call(_) => |rng| Some(PathStep::Call(draw_chain(rng))),
+    PathStep::Tolerance => |_| Some(PathStep::Tolerance),
+    PathStep::Bodies => |_| Some(PathStep::Bodies),
+    PathStep::Display => |_| Some(PathStep::Display),
+    PathStep::ExportSet => |_| Some(PathStep::ExportSet),
 });
 
 choices!(ELEMENTS, element_kind, PathElement {
@@ -620,7 +755,9 @@ impl Coverage {
             match step {
                 PathStep::Defs(definition) => self.record_definition(definition),
                 PathStep::Element(element) => self.elements[element_kind(element)] += 1,
-                PathStep::Made(chain) | PathStep::Open(Some(chain)) => self.record_chain(chain),
+                PathStep::Made(chain) | PathStep::Open(Some(chain)) | PathStep::Call(chain) => {
+                    self.record_chain(chain)
+                }
                 PathStep::Auto(site) => {
                     self.anchors[anchor_kind(site.anchor())] += 1;
                     for segment in site.segments() {
@@ -835,6 +972,9 @@ fn text_that_is_not_canonical_is_refused_where_it_goes_wrong() {
         ("Asm/defs[a.b]", 10),
         ("Asm/connect", 11),
         ("Asm/connect[]", 12),
+        ("Asm/call", 8),
+        ("Asm/call[]", 9),
+        ("Asm.v/brep[", 11),
         ("Asm/constraint[0][x]", 18),
         ("Asm/constraint[0][@1]", 18),
         ("Asm/constraint[0][@]", 18),
@@ -903,5 +1043,10 @@ fn a_refusal_says_what_went_wrong() {
     assert_eq!(
         refusal("Asm/constraint[0][x]").problem(),
         &PathTextProblem::ExpectedIndexOrKey
+    );
+    assert_eq!(
+        refusal("Asm.v/call").problem(),
+        &PathTextProblem::Expected("["),
+        "a call child is always named by its chain"
     );
 }

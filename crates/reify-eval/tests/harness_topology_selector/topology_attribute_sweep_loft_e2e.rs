@@ -366,7 +366,6 @@ fn engine_build_sweep_with_mock_history_populates_table_with_cap_and_swept_face_
             .expect("Cap(Start) entry at result_faces[2] missing");
         assert_eq!(start.role, Role::Cap(CapKind::Start));
         assert_eq!(start.local_index, 0);
-        assert!(start.user_label.is_none());
         assert!(start.mod_history.is_empty());
 
         // Cap (End) — end_cap_face_indices[0] = 3.
@@ -405,7 +404,7 @@ fn engine_build_sweep_with_mock_history_populates_table_with_cap_and_swept_face_
         snapshots.push(collect_attrs_at(&engine, &result_faces, &[2, 3, 4, 5]));
     }
 
-    // Stability invariant: same (role, local_index, feature_id, user_label,
+    // Stability invariant: same (role, local_index, feature_id,
     // mod_history) tuples on every build.
     assert_eq!(
         snapshots[0], snapshots[1],

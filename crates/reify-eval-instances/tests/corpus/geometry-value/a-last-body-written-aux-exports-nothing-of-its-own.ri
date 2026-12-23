@@ -1,0 +1,13 @@
+structure def Peg {
+    param w : Length = 10mm
+    pub let body = box(w, w, w)
+}
+structure def Scaffold {
+    sub peg : Peg at transform3(orient_identity(), vec3(30mm, 0mm, 0mm))
+    let a = box(10mm, 10mm, 10mm)
+    aux let b = union(a, box(20mm, 20mm, 20mm))
+}
+structure def Bare {
+    let a = box(10mm, 10mm, 10mm)
+    aux let b = union(a, box(20mm, 20mm, 20mm))
+}

@@ -87,6 +87,12 @@ fn placed(written: &Declarations<'_>, site: TableSite<'_>) -> Option<DeclaredAt>
     })
 }
 
+/// Whether the sub `sub` is written with `at` among `ats`, so has a
+/// placement cell.
+pub(crate) fn places(ats: &[DeclaredAt], sub: &PathName) -> bool {
+    ats.iter().any(|at| at.sub == *sub)
+}
+
 /// The step of each of `ats`, in order.
 pub(crate) fn steps(ats: &[DeclaredAt]) -> impl Iterator<Item = Step> + '_ {
     ats.iter().map(|at| step_map::at(&at.sub))

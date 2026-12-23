@@ -8573,14 +8573,12 @@ structure Assembly {
             feature_id: feature_id.clone(),
             role: Role::Side,
             local_index: 0,
-            user_label: None,
             mod_history: Vec::new(),
         };
         let attr1 = TopologyAttribute {
             feature_id: feature_id.clone(),
             role: Role::Side,
             local_index: 1,
-            user_label: None,
             mod_history: Vec::new(),
         };
         let h0 = GeometryHandleId(101);
@@ -8655,14 +8653,12 @@ structure Assembly {
             feature_id: feature_id.clone(),
             role: Role::Side,
             local_index: 0,
-            user_label: None,
             mod_history: Vec::new(),
         };
         let attr1 = TopologyAttribute {
             feature_id: feature_id.clone(),
             role: Role::Side,
             local_index: 1,
-            user_label: None,
             mod_history: Vec::new(),
         };
         let h0 = GeometryHandleId(101);
@@ -8742,7 +8738,6 @@ structure Assembly {
             feature_id: feature_id.clone(),
             role: Role::Side,
             local_index,
-            user_label: None,
             mod_history: Vec::new(),
         };
         let attr0 = make_attr(0); // handle 201 — no kernel fixture → query Err
@@ -9078,7 +9073,6 @@ structure Assembly {
                     feature_id: FeatureId::from(&realization_id),
                     role: Role::Side,
                     local_index: 0,
-                    user_label: None,
                     mod_history: Vec::new(),
                 },
             );
@@ -9636,7 +9630,6 @@ structure Assembly {
                     feature_id: FeatureId::from(realization_id),
                     role: Role::Side,
                     local_index: 0,
-                    user_label: None,
                     mod_history: Vec::new(),
                 },
             );
@@ -9692,7 +9685,6 @@ structure Assembly {
                         feature_id: FeatureId::from(realization_id),
                         role: Role::Side,
                         local_index: 0,
-                        user_label: None,
                         mod_history: Vec::new(),
                     },
                 );

@@ -9,8 +9,8 @@
 //!
 //! Per PRD line 281 and the escalation esc-3596-14:
 //! - `.ri` body.mid_surface().face("region_0") is NOT wired in scope (tasks
-//!   2691/2699 own selector vocab). Records carry user_label=None and
-//!   dot-method selectors fall to Value::Undef.
+//!   2691/2699 own selector vocab). Dot-method selectors fall to
+//!   Value::Undef.
 //! - Persistent-cache disk rehydration is task ι scope (ι depends on ζ).
 //!   Round-trip is verified via re-derivation on two fresh engines (step-7).
 

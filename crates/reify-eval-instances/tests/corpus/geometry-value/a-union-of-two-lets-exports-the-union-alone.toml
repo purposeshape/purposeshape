@@ -1,0 +1,18 @@
+tests = "every body of an instance is drawn, while its export set holds its final body alone: a union of two lets exports the union, not the union and its operands."
+rule = "docs/prds/geometry-on-the-core.md 5.8 (\"The display list of an instance lists every body by step\"; \"The export set of an instance holds its final body, picked as the old engine picks it (`geometry_ops.rs::non_final_realization_indices`, the fix for esc-3905-277, a STEP with three overlapping solids): the last body in declaration order among all its bodies\")."
+provenance = "geometry-on-the-core leaf ι (#12303), the final body (esc-3905-277)."
+needs = ["instance", "geometry-value", "display"]
+answer_basis = '''
+traced from PRD 5.5 and 5.8. `a`, `b` and `r` are `let`s of geometry calls, so all three are bodies of `Two` (5.5), and the display list lists every body, in declaration order, none aux. The export set holds the final body alone, the last in declaration order, `r`: exporting all three is the STEP with three overlapping solids that esc-3905-277 fixed. `r` is `union(a, b)`, each operand printing its own tree: `a` 10 mm a side, printed `box(0.01 m, 0.01 m, 0.01 m)`, and `b` 20 mm, printed `box(0.02 m, 0.02 m, 0.02 m)`, in the order written, unnormalised.'''
+
+[[expect]]
+path = "Two/bodies"
+bodies = ["a", "b", "r"]
+
+[[expect]]
+path = "Two/display"
+display = [{ body = "a" }, { body = "b" }, { body = "r" }]
+
+[[expect]]
+path = "Two/export-set"
+export_set = ["union(box(0.01 m, 0.01 m, 0.01 m), box(0.02 m, 0.02 m, 0.02 m))"]

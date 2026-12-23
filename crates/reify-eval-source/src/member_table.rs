@@ -124,6 +124,10 @@ pub struct Member {
     /// or braces. Always `false` for a structure or occurrence definition's
     /// own or inherited member.
     pub rejected: bool,
+    /// Whether the member is written `aux`, a `let` or a sub
+    /// (geometry-on-the-core 5.8): its instance's display list lists it
+    /// hidden and its export set leaves it out. `false` for every other form.
+    pub aux: bool,
 }
 
 impl Member {
@@ -579,6 +583,7 @@ fn value_parameter(name: &PathName, ty: &Type) -> Member {
         branch_conditions: Vec::new(),
         braces: None,
         rejected: false,
+        aux: false,
     }
 }
 
@@ -1037,6 +1042,8 @@ impl<'l> Lowering<'l> {
             branch_conditions: form.branch_conditions,
             braces,
             rejected,
+            aux: matches!(decl, MemberDecl::Let(binding) if binding.is_aux)
+                || matches!(decl, MemberDecl::Sub(sub) if sub.is_aux),
         }
     }
 

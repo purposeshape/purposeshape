@@ -412,7 +412,7 @@ fn assert_recounted(core: &Core) {
 
 #[test]
 fn a_core_built_on_a_store_reports_the_size_the_store_had() {
-    let mut core = with_charged().rested_on_alternatives(1).build();
+    let mut core = with_charged().build();
     let passed = passed_along();
     let [k, b, z] = ["k", "b", "z"].map(|member| toy::below("r", &[member]));
     let snapshot = core.snapshot(passed.clone());
@@ -442,20 +442,31 @@ fn a_core_built_on_a_store_reports_the_size_the_store_had() {
 
     let t = toy::below("r", &["t"]);
     let runs = core.counters().body_runs(Solve::ID);
-    for offset in [-7, -5] {
+    let [first, second] = [-7, -5].map(|offset| {
         let solving = core.snapshot(solve_over_cells(offset));
         assert_eq!(
             toy::value_of::<i64>(toy::answer_alone_and_end(&mut core, &solving, &t)),
             -offset
         );
-    }
+        solving
+    });
     assert_eq!(core.counters().body_runs(Solve::ID) - runs, 2);
     assert_eq!(
         trim_kinds::stored(&core, &[Solve::ID]),
-        1,
-        "the second solve's record displaced the first, with its result"
+        2,
+        "each solve's record is kept, with its result"
     );
     assert_recounted(&core);
+    drop(first);
+    core.trim();
+    assert_eq!(
+        trim_kinds::stored(&core, &[Solve::ID]),
+        1,
+        "once the first solving snapshot is let go, the trim removes its solve's result, and \
+         the record with it"
+    );
+    assert_recounted(&core);
+    drop(second);
 
     let size = core.store_size();
     let rebuilt = with_charged().on_store(core.into_store()).build();

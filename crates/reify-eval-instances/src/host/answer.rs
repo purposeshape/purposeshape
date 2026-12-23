@@ -9,15 +9,19 @@ use reify_eval_source::{Argument, MemberTable, Sense};
 use reify_expr::kleene::KBool;
 
 use crate::affect::ProblemRelation;
+use crate::bodies::Bodies;
 use crate::cause::Class;
 use crate::cell_result::CellResult;
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::decision::{Decision, Note};
+use crate::display_list::{DisplayList, Drawn, Placement};
 use crate::elements::Elements;
+use crate::export_set::{ExportSet, Exported};
 use crate::failure::InstanceFailure;
 use crate::forall_block::BlockElements;
 use crate::forall_values::BlockValues;
 use crate::instance::PresentInstance;
+use crate::kernel_slot::CallAnswer;
 use crate::measured::Measured;
 use crate::port::PortGroup;
 use crate::problem::{
@@ -29,6 +33,7 @@ use crate::solve_reason::{Reason, StoppedBy};
 use crate::solve_results::{Planning, SolveReport, SolveResult};
 use crate::step_map;
 use crate::summary_result::{Group, SummaryResult};
+use crate::tolerance_class::ToleranceClass;
 use crate::verdict::{Verdict, VerdictState};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,11 +57,59 @@ pub enum HostAnswer {
     Solve(SolveAnswer),
     /// A report node's report.
     Report(ReportAnswer),
+    /// The names of an instance's members that are bodies, in declaration
+    /// order (docs/prds/geometry-on-the-core.md 5.5).
+    Bodies(Vec<String>),
+    /// An instance's display list: its bodies, then its single subs, each
+    /// in declaration order (docs/prds/geometry-on-the-core.md 5.8).
+    DisplayList(Vec<DrawnAnswer>),
+    /// An instance's export set: its final body unless it is aux, then
+    /// each non-aux single sub's set placed by its `at`, in declaration
+    /// order (docs/prds/geometry-on-the-core.md 5.8).
+    ExportSet(Vec<ExportedAnswer>),
     Failed(AnswerFailure),
     /// No answer follows from the inputs: a failure outside them, as text.
     Pending(String),
     /// A value of a type no answer classifies yet, by its type's name.
     Internal(&'static str),
+}
+
+/// One item of an instance's display list (geometry-on-the-core 5.8): a
+/// body of the instance, or a single sub with its placement, each with
+/// whether it is written `aux`. A drawer hides everything below a hidden
+/// sub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DrawnAnswer {
+    Body {
+        name: String,
+        hidden: bool,
+    },
+    Sub {
+        name: String,
+        hidden: bool,
+        at: PlacementAnswer,
+    },
+}
+
+/// Where a sub of a display list is placed in its declarer's frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlacementAnswer {
+    /// Written with no `at`.
+    Unplaced,
+    /// The value of its placement cell.
+    At(reify_ir::Value),
+    /// Its placement is undefined, or whether it is there undetermined, of
+    /// this class.
+    Undefined(Class),
+}
+
+/// One entry of an instance's export set (geometry-on-the-core 5.8): a
+/// shape in the instance's frame, or a body whose shape is undefined, or
+/// whose presence is undetermined, of this class.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExportedAnswer {
+    Shape(reify_ir::GeometryDescription),
+    Undefined(Class),
 }
 
 /// Where the gap of an undetermined verdict starts, its cause followed
@@ -359,6 +412,30 @@ pub(crate) fn of_value(value: &Erased) -> HostAnswer {
         HostAnswer::Present
     } else if let Some(cell) = any.downcast_ref::<CellResult>() {
         HostAnswer::Value(cell.value.clone())
+    } else if let Some(call) = any.downcast_ref::<CallAnswer>() {
+        HostAnswer::Value(call.value().clone())
+    } else if let Some(class) = any.downcast_ref::<ToleranceClass>() {
+        HostAnswer::Value(class.value())
+    } else if let Some(bodies) = any.downcast_ref::<Bodies>() {
+        HostAnswer::Bodies(
+            bodies
+                .names()
+                .iter()
+                .map(|name| name.as_str().to_string())
+                .collect(),
+        )
+    } else if let Some(list) = any.downcast_ref::<DisplayList>() {
+        HostAnswer::DisplayList(list.items().iter().map(drawn_answer).collect())
+    } else if let Some(set) = any.downcast_ref::<ExportSet>() {
+        HostAnswer::ExportSet(
+            set.entries()
+                .iter()
+                .map(|entry| match entry {
+                    Exported::Shape(shape) => ExportedAnswer::Shape(shape.clone()),
+                    Exported::Undefined(class) => ExportedAnswer::Undefined(*class),
+                })
+                .collect(),
+        )
     } else if let Some(verdict) = any.downcast_ref::<Verdict>() {
         HostAnswer::Verdict(verdict_answer(verdict))
     } else if let Some(summary) = any.downcast_ref::<SummaryResult>() {
@@ -395,6 +472,25 @@ pub(crate) fn of_value(value: &Erased) -> HostAnswer {
         })
     } else {
         HostAnswer::Internal(<Erased as Value>::type_name(value))
+    }
+}
+
+/// The answer one item of a display list gives.
+fn drawn_answer(drawn: &Drawn) -> DrawnAnswer {
+    match drawn {
+        Drawn::Body { name, hidden } => DrawnAnswer::Body {
+            name: name.as_str().to_string(),
+            hidden: *hidden,
+        },
+        Drawn::Sub { name, hidden, at } => DrawnAnswer::Sub {
+            name: name.as_str().to_string(),
+            hidden: *hidden,
+            at: match at {
+                Placement::Unplaced => PlacementAnswer::Unplaced,
+                Placement::At(at) => PlacementAnswer::At(at.clone()),
+                Placement::Undefined(class) => PlacementAnswer::Undefined(*class),
+            },
+        },
     }
 }
 

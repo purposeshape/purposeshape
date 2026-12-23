@@ -9,6 +9,7 @@ mod argument_origin;
 mod branch_signature;
 mod calculus;
 mod call_sites;
+mod calling;
 mod complex;
 mod ctor_member_order;
 mod datum_projection;
@@ -31,6 +32,7 @@ pub mod sampled;
 mod sampled_fd;
 mod sanitize;
 mod scope_chain;
+pub mod transform_inverse;
 mod upstream_values_hash;
 
 // Task #6672 (solver-unification ε): the forward-mode AD surface.  The AD
@@ -52,10 +54,27 @@ pub use dual_eval::{eval_dual, eval_dual_with_env, jacobian_row, jacobian_row_wi
 pub use dual_seeds::Seeds;
 pub use non_differentiable::NonDifferentiable;
 pub use reader::{
-    CellRead, MadeArgument, MakeRequest, OpenRequest, PendingReader, UncalledFunction,
+    CallRequest, CellRead, MadeArgument, MakeRequest, OpenRequest, PendingReader, UncalledFunction,
 };
 pub use realized::{RealizedAnswer, RealizedQueries};
 pub use upstream_values_hash::realization_upstream_values_hash;
+
+/// Whether `name` is a selector composition (`union`, `intersect`,
+/// `difference`): the one selector call the evaluator describes when its
+/// operands are selections. A census refusing what the evaluator does not
+/// describe asks this, so the two agree on one name list.
+pub fn is_selector_composition(name: &str) -> bool {
+    reify_builtins::geometry_names::SelectorComposition::named(name).is_some()
+}
+
+/// Whether `ty` is a selector's type: of one kind (`Selector(kind)`) or of
+/// any (`AnySelector`, a bare `Selector` annotation). The one definition
+/// both the new engine's call request and the census refusing what the
+/// evaluator does not describe ask, so the two agree on what a
+/// selector-typed node is.
+pub fn is_selector_type(ty: &Type) -> bool {
+    matches!(ty, Type::Selector(_) | Type::AnySelector)
+}
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -408,6 +427,11 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
 
         CompiledExprKind::ValueRef(id) => ctx.read(id),
 
+        // Under the round reader (geometry-on-the-core 5.5) a sub's geometry
+        // member is read through the scope as any cell is: the instance layer
+        // answers it, placed. Only the old engine routes it to the drop site.
+        CompiledExprKind::CrossSubGeometryRef(id) if ctx.reads_every_operand() => ctx.read(id),
+
         CompiledExprKind::CrossSubGeometryRef(_id) => {
             // This variant must be consumed by the bare-let drop site in
             // entity.rs (task-3508) before eval_expr is ever invoked. Reaching
@@ -486,6 +510,10 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             }
             if let Some(element) = probe_single_of_selector(&function.name, &evaluated_args, ctx) {
                 return element;
+            }
+            if let Some(answered) = calling::call_child(expr, &function.name, &evaluated_args, ctx)
+            {
+                return answered;
             }
             // Field operations: sample, gradient, divergence, curl
             // These need access to the eval context for lambda application,
