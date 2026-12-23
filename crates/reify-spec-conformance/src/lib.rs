@@ -134,6 +134,7 @@ pub mod coverage;
 pub mod error;
 pub mod fixture;
 pub mod gate;
+pub mod generated;
 pub mod layout;
 pub mod manifest;
 pub mod observe;
