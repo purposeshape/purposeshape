@@ -114,8 +114,9 @@ what = '''
 `dropped`, `recheck`, `step`; `impl Fingerprinted for Confirming`: what it
 describes of itself and what it leaves out by name, judged by the soundness
 test and `tests/eval_core/fingerprint.rs`, and by the walks, which
-merge ("The fingerprint"), though since #11516's step-21 no test fails with
-the confirmations left out of the fingerprint ("Shown by no test to matter")'''
+merge ("The fingerprint"); with the confirmations left out of the
+fingerprint, `fingerprint::a_confirmation_under_way_from_another_source_is_in_the_fingerprint`
+fails ("Shown to fail")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
