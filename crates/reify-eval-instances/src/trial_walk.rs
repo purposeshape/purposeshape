@@ -55,8 +55,12 @@
 //! ([`VerdictSeen::measure`]); with terms, at each instance it enters,
 //! after its constraints, the cell of each objective term the part uses
 //! there ([`PartReach::uses`]), kept in [`Walked::terms`] and not as
-//! readings, since no stop rule judges a term. Asked nothing, it makes
-//! exactly the reads it made before; [`walk`] never asks.
+//! readings, since no stop rule judges a term. Each term names its
+//! objective's line, and the part's unknowns that read that objective
+//! directly; an undefined one's cause is followed to where its gap starts,
+//! by reads that, like a verdict's, are not readings (leaf ζ #11842).
+//! Asked nothing, it makes exactly the reads it made before; [`walk`]
+//! never asks.
 //!
 //! INVARIANT: a walk stops at the first read its `stop_at` answers true
 //! for, and makes no read after it: [`Walked::readings`] are every read it
@@ -92,7 +96,7 @@ use crate::forall_values::{BlockValues, ForallValuesKind};
 use crate::measured::{MeasureTree, Measured};
 use crate::objective_line::{ObjectiveLine, Writer};
 use crate::affect::Place as RelationPlace;
-use crate::part_reach::{self, Affects, PartReach};
+use crate::part_reach::{self, Affects, DirectBelow, DirectReach, PartReach};
 use crate::problem::{ChildInstances, ConstraintShape, Problem, ProblemObjective, UnknownAt};
 use crate::solve_failure::{SolveFailure, SolvesOwn};
 use crate::step_map;
@@ -191,7 +195,8 @@ pub struct VerdictSeen {
 /// Where an undetermined verdict's gap starts, its cause followed through
 /// the trial (PRD solve-on-the-core 5.3, leaf γ₂ #11837): its first hop,
 /// what the verdict itself read that was undefined, and the places its gap
-/// starts at, each once.
+/// starts at, each once. An undefined term's gap is followed the same way
+/// from the term's cell, and has no first hop ([`TermSeen::gap`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gap {
     first_hop: Vec<PlaceName>,
@@ -339,6 +344,15 @@ pub struct TermSeen {
     pub value: TermValue,
     /// Whether the read depended on what the trial supposes.
     pub depended: bool,
+    /// Where its gap starts, for a term undefined through the trial, its
+    /// cause followed as an undetermined verdict's is (`cause_follow`);
+    /// none for any other term (leaf ζ #11842).
+    pub gap: Option<Gap>,
+    /// The part's unknowns that read the term's objective directly, in the
+    /// part's order, each composed down to the term's instance as the
+    /// part's reach is, by the routes that read it directly
+    /// ([`part_reach::DirectReach`]; specification 1, "Reads directly").
+    pub read_directly_by: Vec<UnknownName>,
 }
 
 /// A read that finds what to read next, and what it gave.
@@ -725,10 +739,12 @@ struct Walk<'t, 'cx, F> {
 
 /// What a walk of a part keeps as it goes: what the part reaches at each
 /// instance found, and what it reaches one level below each instance
-/// entered.
+/// entered; the same for what each of its unknowns reaches directly.
 struct Part {
     reach: HashMap<Vec<Step>, PartReach>,
     below: HashMap<Vec<Step>, Vec<(Vec<PathStep>, PartReach)>>,
+    direct: HashMap<Vec<Step>, DirectReach>,
+    direct_below: HashMap<Vec<Step>, DirectBelow>,
 }
 
 impl Part {
@@ -737,6 +753,17 @@ impl Part {
         Self {
             reach: HashMap::from([(Vec::new(), PartReach::of_part(names))]),
             below: HashMap::new(),
+            direct: HashMap::from([(Vec::new(), DirectReach::of_part(names))]),
+            direct_below: HashMap::new(),
+        }
+    }
+
+    /// What each unknown of the part reaches directly of the instance at
+    /// `at`, found from the entered instance at `from`.
+    fn direct_of(&self, from: &[Step], at: &[Step]) -> DirectReach {
+        match (self.direct_below.get(from), at.get(from.len()..)) {
+            (Some(below), Some(steps)) => below.at(&typed(steps)),
+            _ => DirectReach::default(),
         }
     }
 
@@ -807,6 +834,10 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
                     continue;
                 };
                 part.reach.entry(at.clone()).or_insert(reach);
+                if !part.direct.contains_key(&at) {
+                    let direct = part.direct_of(from, &at);
+                    part.direct.insert(at.clone(), direct);
+                }
             }
             if self.found.insert(at.clone()) {
                 self.found_from.insert(at.clone(), from.to_vec());
@@ -823,6 +854,11 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
         let reach = self.part.as_mut().map(|part| {
             let reach = part.reach.get(&at).cloned().unwrap_or(PartReach::Whole);
             part.below.insert(at.clone(), reach.below(relation));
+            let direct = match part.direct.get(&at) {
+                Some(direct) => direct.clone(),
+                None => part.direct.get(&Vec::new()).cloned().unwrap_or_default().whole(),
+            };
+            part.direct_below.insert(at.clone(), direct.below(relation));
             reach
         });
         self.entered.push(Entered {
@@ -913,20 +949,41 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
 
     /// The cell of each objective term of the instance at `at`, whose
     /// problem is `problem`, that the part uses there, reaching it as
-    /// `reach`, read through the trial and kept.
+    /// `reach`, read through the trial and kept, with the part's unknowns
+    /// that read its objective directly; an undefined one's cause followed
+    /// to where its gap starts.
     async fn terms_used(&mut self, at: &[Step], problem: &Problem, reach: &PartReach) {
+        let direct = self
+            .part
+            .as_ref()
+            .and_then(|part| part.direct.get(at))
+            .cloned()
+            .unwrap_or_default();
         for (objective, term) in reach.uses(&problem.relation) {
             let line = self.objective_line(at, objective_of(problem, objective));
+            let read_directly_by = direct.read_directly_by(&problem.relation.objectives[objective]);
             let name = TermName::new(at.to_vec(), objective, term);
+            let steps = name.steps();
             let (read, depended) = self
                 .trial
-                .read::<CellResult>(&before_trial::below_instance(&name.steps()))
+                .read::<CellResult>(&before_trial::below_instance(&steps))
                 .await;
+            let gap = match &read {
+                Read::Value(cell) => match &cell.undefined {
+                    Some(undefined) => {
+                        Some(followed(self.trial, Following::of_cell(steps, undefined)).await)
+                    }
+                    None => None,
+                },
+                _ => None,
+            };
             self.terms.push(TermSeen {
                 term: name,
                 objective: line,
                 value: term_value(read),
                 depended,
+                gap,
+                read_directly_by,
             });
         }
     }

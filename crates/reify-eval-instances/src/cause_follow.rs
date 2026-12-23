@@ -10,10 +10,12 @@
 //! A cause's refs are relative to the bindings of the node that read them
 //! (`crate::cause`), and the core resolves no other node's bindings, so the
 //! follower places each binding below the owner from what the instance
-//! layer declares (`crate::declarations`). A constraint's `instance` is its
-//! own instance, and so is a cell's, except a parameter given a call-form
-//! argument, whose unit's names are read at the writer, as its instance's
-//! problem lists. An instance's `writer` is its declarer (a collection's
+//! layer declares (`crate::declarations`). An objective term's cell is
+//! followed from its own cause as a cell is (`Following::of_cell`; leaf ζ
+//! #11842). A constraint's `instance` is its own instance, and so is a
+//! cell's, except a parameter given a call-form argument, whose unit's
+//! names are read at the writer, as its instance's problem lists. An
+//! instance's `writer` is its declarer (a collection's
 //! element's, the collection's); the owner's is outside it; a made or an
 //! opened instance has none. A forall block's constraint's `element` is its
 //! element of the collection the block ranges over, which the problem
@@ -125,8 +127,10 @@ pub(crate) struct Followed {
     pub(crate) starts: Vec<PlaceName>,
 }
 
-/// The following of one undetermined verdict.
+/// The following of one undetermined verdict, or of one undefined cell.
 pub(crate) struct Following {
+    /// The verdict or cell followed: where the gap starts where nothing
+    /// else is found.
     verdict: Vec<Step>,
     ready: VecDeque<Task>,
     asked: Vec<(Wanted, Waiting)>,
@@ -217,6 +221,26 @@ impl Following {
         let VerdictState::Undetermined(undefined) = &verdict.state else {
             return None;
         };
+        Some(Self::from_node(
+            at,
+            Node::Verdict,
+            undefined,
+            verdict.about.clone(),
+        ))
+    }
+
+    /// The following of the cell at `at` below the owner, read undefined
+    /// for `undefined`: an objective term's cell (leaf ζ #11842), whose
+    /// bindings place as a cell's do, followed as an undetermined
+    /// verdict's cause is. What a cell reads is no first hop, so the gap
+    /// has none; where nothing else is found, it starts at the cell.
+    pub(crate) fn of_cell(at: Vec<Step>, undefined: &Undefined) -> Self {
+        Self::from_node(at, Node::Cell, undefined, Vec::new())
+    }
+
+    /// The following of the node at `at`, of the kind `node`, undefined
+    /// for `undefined`; `about` is a verdict's.
+    fn from_node(at: Vec<Step>, node: Node, undefined: &Undefined, about: Vec<Ref>) -> Self {
         let mut following = Self {
             verdict: at.clone(),
             ready: VecDeque::new(),
@@ -228,11 +252,11 @@ impl Following {
         };
         following.ready.push_back(Task::Explain {
             at,
-            node: Node::Verdict,
+            node,
             undefined: undefined.clone(),
-            about: verdict.about.clone(),
+            about,
         });
-        Some(following)
+        following
     }
 
     /// The following of the guard cell at `guard`, read undefined, of the
