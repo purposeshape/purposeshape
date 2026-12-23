@@ -545,6 +545,44 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
+    // ── DefRef (PRD cross-module-lexical-scoping C-I1, C-I2, C-I6) ─────────
+
+    fn def(module: &str, name: &str) -> DefRef {
+        DefRef::new(ModulePath::from_dotted(module).unwrap(), name)
+    }
+
+    #[test]
+    fn def_ref_equality_and_hash_are_by_module_and_name() {
+        let a = def("a.b", "Name");
+        let b = def("a.b", "Name");
+        assert_eq!(a, b);
+        let set: std::collections::HashSet<DefRef> = [a.clone(), b].into_iter().collect();
+        assert_eq!(set.len(), 1);
+        assert_ne!(a, def("a.c", "Name"));
+    }
+
+    #[test]
+    fn def_ref_display_is_the_bare_name() {
+        assert_eq!(format!("{}", def("a.b", "Name")), "Name");
+    }
+
+    #[test]
+    fn def_ref_qualified_is_dotted_module_then_name() {
+        assert_eq!(def("a.b", "Name").qualified(), "a.b::Name");
+        assert_eq!(
+            DefRef::new(ModulePath::single("main"), "Name").qualified(),
+            "main::Name"
+        );
+    }
+
+    #[test]
+    fn def_ref_content_hash_folds_module_and_name() {
+        let ab = def("a.b", "Name");
+        assert_ne!(ab.content_hash(), def("a.c", "Name").content_hash());
+        assert_ne!(ab.content_hash(), def("a.b", "Other").content_hash());
+        assert_eq!(ab.content_hash(), def("a.b", "Name").content_hash());
+    }
+
     #[test]
     fn version_id_construction_and_equality() {
         let v1 = VersionId(0);
