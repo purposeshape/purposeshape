@@ -444,6 +444,19 @@ fn unresolved_trait_fn_default_overridden_by_conformer() {
     );
 }
 
+/// The injected form: a trait assoc fn with a body whose param annotation
+/// does not resolve, not overridden. The conformer reads the signature the
+/// trait stored (PRD cross-module-lexical-scoping C-E8), so it does not report
+/// the annotation a second time.
+#[test]
+fn unresolved_trait_fn_default_injected() {
+    assert_trait_side_unresolved_annotation_reported_once(
+        "trait T { fn f(self, c: NotAType) -> Int { 1 } }\n\
+         structure def S : T { }\n",
+        "NotAType",
+    );
+}
+
 // ── Severity-robustness regression test ──────────────────────────────────────
 
 /// Robustness test: check (b) must catch a "type mismatch for trait" cascade

@@ -30,6 +30,7 @@ mod trait_bounds_tests;
 mod trait_conformance_tests;
 mod trait_conformance_type_error_tests;
 mod trait_default_collision_tests;
+mod trait_default_fn_signature_tests;
 mod trait_merge_tests;
 mod trait_type_arg_rejection_tests;
 mod trait_typed_param_tests;
