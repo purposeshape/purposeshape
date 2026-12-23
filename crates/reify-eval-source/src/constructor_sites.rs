@@ -6,8 +6,10 @@
 //! a make request wherever the node's value flows. Whether a unit may make
 //! an instance at all is rule B's test, `Unit::may_make_instances`.
 
+use std::ops::ControlFlow;
+
 use reify_compiler::InstanceRequest;
-use reify_core::{CallChain, DefinitionName, InstancePath, ValueCellId};
+use reify_core::{CallChain, DefinitionName, InstancePath, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind};
 
 /// The constructor calls of one unit's tree, in pre-order.
@@ -37,6 +39,10 @@ pub struct SiteArgument {
     pub parameter: String,
     /// The unknown an argument written `auto` reads.
     pub unknown: Option<ValueCellId>,
+    /// The declared type of the parameter it fills, as the compile typed an
+    /// `auto` written there: what that `auto` is solved as. Some only for
+    /// an argument written `auto` whose parameter's type is no error.
+    pub parameter_type: Option<Type>,
 }
 
 impl ConstructorSites {
@@ -73,6 +79,9 @@ impl ConstructorSites {
                         .map(|argument| SiteArgument {
                             parameter: argument.parameter.clone(),
                             unknown: argument.unknown.clone(),
+                            parameter_type: argument.unknown.as_ref().and_then(|_| {
+                                parameter_type(tree, &request.place, &argument.parameter)
+                            }),
                         })
                         .collect(),
                 })
@@ -117,6 +126,53 @@ pub(crate) fn definition_text(definition: &DefinitionName) -> String {
     InstancePath::new(definition.clone()).to_string()
 }
 
+/// The type the compile gave the argument for `parameter` of the
+/// constructor node at `place` in `tree`: for an `auto`, the parameter's
+/// declared type. None where the type is an error, as the member table
+/// filters a sub's argument's parameter type. The compile builds each
+/// request from the constructor node at its place and that node's
+/// arguments, so a place where no constructor node stands, or a node that
+/// passes no argument for `parameter`, breaks that and panics, naming both.
+fn parameter_type(tree: &CompiledExpr, place: &[usize], parameter: &str) -> Option<Type> {
+    let node = node_at(tree, place)
+        .unwrap_or_else(|| panic!("a constructor request's place {place:?} is a node of its tree"));
+    let CompiledExprKind::StructureInstanceCtor {
+        type_name,
+        ordered_args,
+        ..
+    } = &node.kind
+    else {
+        panic!("the node at a constructor request's place {place:?} is a constructor call");
+    };
+    let (_, argument) = ordered_args
+        .iter()
+        .find(|(name, _)| name == parameter)
+        .unwrap_or_else(|| {
+            panic!(
+                "the constructor call of `{type_name}` at {place:?} passes the argument \
+                 `{parameter}` its request lists"
+            )
+        });
+    Some(argument.result_type.clone()).filter(|ty| *ty != Type::Error)
+}
+
+/// The node at `place` in `tree`, by child indices in
+/// `CompiledExpr::for_each_child` order, as `name_by_place` numbers them;
+/// none where no node stands there.
+fn node_at<'t>(tree: &'t CompiledExpr, place: &[usize]) -> Option<&'t CompiledExpr> {
+    place.iter().try_fold(tree, |node, &index| {
+        let mut position = 0;
+        node.try_for_each_child(&mut |child| {
+            if position == index {
+                return ControlFlow::Break(child);
+            }
+            position += 1;
+            ControlFlow::Continue(())
+        })
+        .break_value()
+    })
+}
+
 fn name_by_place(node: &mut CompiledExpr, place: &mut Vec<usize>, sites: &ConstructorSites) {
     if let CompiledExprKind::StructureInstanceCtor { type_name, .. } = &mut node.kind {
         let site = sites.at(place).unwrap_or_else(|| {
@@ -147,3 +203,6 @@ pub(crate) fn name_by_binding(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod parameter_type_tests;

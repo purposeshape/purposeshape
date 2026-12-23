@@ -50,7 +50,7 @@ use crate::cell_result::CellResult;
 use crate::constraint_name::{Located, PlaceName};
 use crate::core_seam::Read;
 use crate::declarations::{self, CollectionAt, MadeList};
-use crate::problem::{ConstraintShape, Problem};
+use crate::problem::{ChildInstances, ConstraintShape, Problem};
 use crate::step_map;
 use crate::verdict::{Verdict, VerdictState};
 
@@ -576,6 +576,61 @@ pub(crate) fn placed(at: &[Step], verdict: bool, problem: Option<&Problem>, read
     }
 }
 
+/// Where `read`, a ref the node a structure read read at `node` reported
+/// in its failure or its undetermined presence, is below the owner. The
+/// read was made from the entered instance at `from`, whose problem is
+/// `problem`; such a ref is relative to an ancestor of the node, not to the
+/// node, so [`placed`] cannot place it. A guarded member's node, and every
+/// node below it, reports the member's presence by its guard cells, of its
+/// declarer `from`: `declarer/guard[k]` is `from` then the guard's steps. A
+/// list collection's node reports its count cell, `count`, the counted
+/// child's count cell in `from`. Any other binding cannot be placed.
+pub(crate) fn placed_from_reader(
+    from: &[Step],
+    problem: Option<&Problem>,
+    node: &[Step],
+    read: &Ref,
+) -> Placed {
+    match read.binding_name() {
+        declarations::DECLARER => Placed::Below(joined(from, read.steps())),
+        declarations::COUNT if read.steps().is_empty() => {
+            let child = node.get(from.len());
+            let count = problem
+                .into_iter()
+                .flat_map(|problem| &problem.children)
+                .find(|listed| Some(&listed.at) == child)
+                .and_then(|listed| match &listed.instances {
+                    ChildInstances::Counted { count } => Some(count),
+                    ChildInstances::One { .. } | ChildInstances::Keyed(_) => None,
+                });
+            match count {
+                Some(count) => Placed::Below(joined(from, [count])),
+                None => Placed::Unplaced,
+            }
+        }
+        _ => Placed::Unplaced,
+    }
+}
+
+/// The place a structure read at `node` is of: an instance's problem is
+/// of the instance, a node's made list of the node, any other read of its
+/// own node. It is where a structure read that gives no further hop starts,
+/// named as a relation names a place.
+pub(crate) fn read_place(node: &[Step]) -> &[Step] {
+    match node.split_last() {
+        Some((last, held)) if *last == step_map::problem() || *last == step_map::made_list() => {
+            held
+        }
+        _ => node,
+    }
+}
+
+/// The instance of the cell at `at`, whose bindings it reads through: one
+/// step up ([`instance_of`]).
+pub(crate) fn cell_instance(at: &[Step]) -> Vec<Step> {
+    instance_of(at, Node::Cell)
+}
+
 /// The instance whose bindings the node at `at` reads through: a forall
 /// block's constraint's is the block's instance, two steps up; every other
 /// node's is one step up.
@@ -701,3 +756,6 @@ fn joined<'a>(at: &'a [Step], then: impl IntoIterator<Item = &'a Step>) -> Vec<S
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod structure_read_tests;

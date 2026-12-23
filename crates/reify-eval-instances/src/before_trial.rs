@@ -594,6 +594,23 @@ mod tests {
         );
     }
 
+    /// A constructor call's `auto` is sorted by the declared type of the
+    /// parameter it fills, as a sub's argument `auto` is: `t : Length`
+    /// real, `n : Int` discrete.
+    #[test]
+    fn a_constructor_auto_s_sort_is_the_type_of_the_parameter_it_fills() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length   param n : Int }\n\
+             structure def S { let d = Plate(t: auto, n: auto) }\n",
+        );
+        let s = in_entry("S");
+        let table = &definitions.get(&s).expect("S is defined").members;
+        let problem = problem_of(&s, table, None, None).expect("S lists its problem");
+        let own = OwnProblem(Arc::new(problem));
+        let sorts: Vec<UnknownSort> = own.unknowns().map(|unknown| unknown.sort()).collect();
+        assert_eq!(sorts, [UnknownSort::Real, UnknownSort::Discrete]);
+    }
+
     fn name(text: &str) -> PathName {
         PathName::new(text).expect("an identifier")
     }

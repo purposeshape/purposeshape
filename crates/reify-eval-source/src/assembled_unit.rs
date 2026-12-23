@@ -275,6 +275,7 @@ impl<'d> Pieces<'d> {
                         .map(|argument| SiteArgument {
                             parameter: argument.parameter.clone(),
                             unknown: argument.unknown.clone().map(|id| piece.rename(id)),
+                            parameter_type: argument.parameter_type.clone(),
                         })
                         .collect(),
                 });
