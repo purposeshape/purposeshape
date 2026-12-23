@@ -40,7 +40,7 @@ use reify_eval_instances::{ConstraintName, Decision, Group, PartRanks, SolveResu
 use reify_ir::Value;
 
 use crate::acceptance::{self, Judgement, Terms};
-use crate::answers::{self, Answered, DefaultAsk, Fitting, PartAnswer, PartOutcome};
+use crate::answers::{self, Answered, Compared, DefaultAsk, Fitting, PartAnswer, PartOutcome};
 use crate::before_first_trial::Before;
 use crate::reference_candidates::{self, ReferenceCandidates};
 use crate::search::Search;
@@ -150,8 +150,8 @@ async fn solved<S: Search>(cx: &Cx) -> Result<SolveResult, Produced<SolveResult>
             ranks: part_ranks,
         } = answers::answer(outcome);
         answered.push(match answer {
-            PartAnswer::Default(ask) => defaulted(cx, &problem, &present, part, ask).await?,
-            answer => answer,
+            Compared::Default(ask) => defaulted(cx, &problem, &present, part, ask).await?,
+            Compared::Answer(answer) => answer,
         });
         ranks.push(part_ranks);
     }
@@ -160,7 +160,6 @@ async fn solved<S: Search>(cx: &Cx) -> Result<SolveResult, Produced<SolveResult>
         match answer {
             PartAnswer::Decisions(decisions) => decided.extend(decisions),
             PartAnswer::Failure(failure) => return Err(core_seam::solve_failure(id, failure)),
-            PartAnswer::Default(_) => unreachable!("every default is driven above"),
         }
     }
     decided.extend(

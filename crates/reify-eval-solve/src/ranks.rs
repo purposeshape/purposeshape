@@ -106,26 +106,12 @@ pub(crate) fn rank<U>(best: &[Candidate<U>]) -> Ranked {
         .map(|at| one_value(best, &left, at).then_some(SettledBy::Pinned))
         .collect();
     let used = used_terms(best);
-    let levels = levels(&used);
-    let mut rank_numbers: Vec<usize> = levels.clone();
-    rank_numbers.sort_unstable();
-    rank_numbers.dedup();
+    let of_ranks = of_ranks(&used);
 
-    let mut ranks = Vec::with_capacity(rank_numbers.len());
+    let mut ranks = Vec::with_capacity(of_ranks.len());
     let mut stop = None;
-    for (rank, level) in rank_numbers.into_iter().enumerate() {
-        let of_rank: Vec<&UsedTerm> = used
-            .iter()
-            .zip(&levels)
-            .filter(|(_, at)| **at == level)
-            .map(|(term, _)| term)
-            .collect();
-        let mut lines: Vec<ObjectiveLine> = Vec::new();
-        for term in &of_rank {
-            if !lines.contains(&term.objective) {
-                lines.push(term.objective.clone());
-            }
-        }
+    for (rank, of_rank) in of_ranks.into_iter().enumerate() {
+        let lines = lines(&of_rank);
         let did = if stop.is_some() || left.len() <= 1 {
             RankDid::NotReached
         } else if let Some(reason) = undetermined(best, &left, &of_rank, rank) {
@@ -159,6 +145,50 @@ pub(crate) fn rank<U>(best: &[Candidate<U>]) -> Ranked {
         settled,
         stop,
     }
+}
+
+/// The ranks the terms `best` read show, each with its lines, every one
+/// not reached: the record of a part answered before its candidates were
+/// compared (C4, a setting's stop), none where no candidate read a term.
+pub(crate) fn not_reached<U>(best: &[Candidate<U>]) -> Vec<RankRecord> {
+    let used = used_terms(best);
+    of_ranks(&used)
+        .iter()
+        .map(|of_rank| RankRecord {
+            terms: lines(of_rank),
+            did: RankDid::NotReached,
+        })
+        .collect()
+}
+
+/// The terms of each rank of `used`, ranks in order, each rank's terms in
+/// `used`'s order.
+fn of_ranks(used: &[UsedTerm]) -> Vec<Vec<&UsedTerm>> {
+    let levels = levels(used);
+    let mut rank_levels: Vec<usize> = levels.clone();
+    rank_levels.sort_unstable();
+    rank_levels.dedup();
+    rank_levels
+        .into_iter()
+        .map(|level| {
+            used.iter()
+                .zip(&levels)
+                .filter(|(_, at)| **at == level)
+                .map(|(term, _)| term)
+                .collect()
+        })
+        .collect()
+}
+
+/// The lines of the terms `of_rank`, each once, in their order.
+fn lines(of_rank: &[&UsedTerm]) -> Vec<ObjectiveLine> {
+    let mut lines: Vec<ObjectiveLine> = Vec::new();
+    for term in of_rank {
+        if !lines.contains(&term.objective) {
+            lines.push(term.objective.clone());
+        }
+    }
+    lines
 }
 
 /// Whether the unknown at `at` has one value among the candidates `left`.
