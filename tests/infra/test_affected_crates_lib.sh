@@ -95,6 +95,11 @@
 #      directory that names no workspace package is exactly ALL, its stderr
 #      naming the unresolvable seed and not a cargo failure; reify-doc is the
 #      positive control that still narrows
+#  26. (task 6909) SPEC-COUPLED: with real cargo, the language spec
+#      (docs/reify-language-spec.md) prints reify-spec-conformance's closure
+#      plus tree-sitter-reify (unioned, never seeded) and its tombstones print
+#      that closure alone, while a prose doc elsewhere under docs/ still
+#      prints nothing
 
 set -euo pipefail
 
@@ -756,7 +761,9 @@ _once_probe_once() {
     local dir
     local -a docs cli
     dir="$(mktemp -d "${TMPDIR:-/tmp}/reify-once.XXXXXX")" || return 1
-    mapfile -t docs < <(git -C "$REPO_ROOT" ls-files 'docs/*.md')
+    # Minus the language spec, the one docs/*.md that seeds a crate (task 6909;
+    # SPEC-COUPLED below), so this list still seeds nothing.
+    mapfile -t docs < <(git -C "$REPO_ROOT" ls-files -- 'docs/*.md' ':!docs/reify-language-spec.md')
     mapfile -t cli < <(git -C "$REPO_ROOT" ls-files -- crates/reify-cli)
     _ONCE_DOCS_N="${#docs[@]}"
     _ONCE_CLI_N="${#cli[@]}"
@@ -960,6 +967,63 @@ _check_unresolvable_manifest_is_exactly_ALL() {
 }
 assert "C5 integrity: a manifest whose crate resolves to no workspace package -> exactly ALL (never empty, never unioned with the DAG-gate crate)" \
     _check_unresolvable_manifest_is_exactly_ALL
+
+# ---------------------------------------------------------------------------
+# SPEC-COUPLED (task 6909): the language spec and its tombstones are inputs of
+# compiled tests, so they seed a crate although both are inert prose.
+#
+# Both seed reify-spec-conformance, whose anchor index, coverage and corpus
+# tests read them. The spec also unions tree-sitter-reify into the closure's
+# result, since that crate's spec_purpose_example_grammar test include_str!s
+# it. Unioned, not seeded: tree-sitter-reify is a C4 global, and its reverse
+# closure is most of the workspace. Rule: docs/prds/verify-scope-contract.md
+# §3, "File→crate mapping precedence".
+#
+# Compared as sets against affected_crates_closure's own answer for the seed,
+# so the expectation follows the graph. Real cargo, so the block sits before
+# the stub sections at the end of this file.
+# ---------------------------------------------------------------------------
+echo ""
+echo "--- SPEC-COUPLED (task 6909): the spec and its tombstones seed the conformance crate ---"
+
+_SPEC_SEED="reify-spec-conformance"
+_SPEC_UNIONED="tree-sitter-reify"
+
+# _check_spec_path_is_seed_closure_plus <path> [unioned crate] — affected_crates
+# <path> is the seed's closure, plus the unioned crate when one is named.
+_check_spec_path_is_seed_closure_plus() {
+    local got want
+    got="$(affected_crates "$1")"
+    want="$({ affected_crates_closure "$_SPEC_SEED"; [ -z "${2:-}" ] || printf '%s\n' "$2"; } | sort -u)"
+    echo "$1: got=[${got//$'\n'/ }] want=[${want//$'\n'/ }]"
+    [ -n "$got" ] && [ "$got" != ALL ] && [ "$got" = "$want" ]
+}
+assert "docs/reify-language-spec.md -> reify-spec-conformance's closure plus tree-sitter-reify (seeds outrank inert)" \
+    _check_spec_path_is_seed_closure_plus docs/reify-language-spec.md "$_SPEC_UNIONED"
+assert "docs/reify-language-spec.tombstones -> reify-spec-conformance's closure alone" \
+    _check_spec_path_is_seed_closure_plus docs/reify-language-spec.tombstones
+
+# Premise of the two equalities: the seed's closure is real, holds reify-audit
+# (PSPEC's host) and lacks tree-sitter-reify, so the spec's union is visible.
+_check_spec_seed_closure_premise() {
+    local closure
+    closure="$(affected_crates_closure "$_SPEC_SEED")"
+    echo "closure of $_SPEC_SEED: [${closure//$'\n'/ }]"
+    [ -n "$closure" ] && [ "$closure" != ALL ] \
+        && grep -qx reify-audit <<<"$closure" \
+        && ! grep -qx "$_SPEC_UNIONED" <<<"$closure"
+}
+assert "premise: reify-spec-conformance's closure holds reify-audit and not tree-sitter-reify, so the union discriminates" \
+    _check_spec_seed_closure_premise
+
+_check_prose_doc_prints_nothing() {
+    local out
+    out="$(affected_crates "$1")"
+    echo "$1: [${out//$'\n'/ }]"
+    [ -z "$out" ]
+}
+assert "a prose doc elsewhere under docs/ (docs/notes/x.md) still prints nothing: the coupling is two paths, not docs/" \
+    _check_prose_doc_prints_nothing docs/notes/x.md
 
 # ---------------------------------------------------------------------------
 # #7766 (folded into task 9319): a source file under a crate directory that
@@ -1284,6 +1348,8 @@ _PATH_FACTS_EXPECTED=(
     $'0\t0\texamples\t-\t-\texamples/foo.gcode'
     $'0\t0\texamples\treify-cli,reify-compiler,reify-eval,reify-eval-fea-tests,reify-gui,reify-syntax,reify-test-support\t-\texamples/bracket.ri'
     $'0\t1\tother\t-\t-\tdocs/x.md'
+    $'0\t1\tother\treify-spec-conformance\ttree-sitter-reify\tdocs/reify-language-spec.md'
+    $'0\t1\tother\treify-spec-conformance\t-\tdocs/reify-language-spec.tombstones'
     $'0\t0\tother\t-\t-\t'
     $'1\t0\tother\t-\t-\tCargo.lock'
     $'0\t0\tcrates\treify-expr\treify-build-utils\tcrates/reify-expr/Cargo.toml'
