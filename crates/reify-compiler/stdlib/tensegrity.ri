@@ -17,6 +17,8 @@
 //   - `TensegritySurface`  — emitted facet record: kind + indices + corner coords (α / T4)
 //   - `FormFindResult`     — form-finding output container (T1a/T1b)
 //   - `TensegrityLoadResult` — `tensegrity_load` output container (T3b)
+//   - `StabilityResult`    — `prestress_stability` output container (T2)
+//   - `prestress_stability` — self-stress / mechanism / stability verdict (T2)
 //
 // Open typed-element-groups seam (Design Decision 2 — LANDED in task-α):
 //   `struts`, `cables`, and `surfaces` are explicit named fields on `Tensegrity`.
@@ -418,6 +420,50 @@ pub fn form_find(
     surface_stresses : List<Real> = []
 ) -> FormFindResult {
     FormFindResult()
+}
+
+// ── StabilityResult ───────────────────────────────────────────────────────────
+//
+// Output container of `prestress_stability` (PRD §5 / T2). Built only by the
+// trampoline, so no defaults.
+//   self_stress_states — independent self-stress states s = m − rank(A); a
+//                        valid tensegrity needs s ≥ 1
+//   mechanisms         — internal infinitesimal mechanisms, rigid-body modes
+//                        excluded
+//   maxwell            — Maxwell number m − 3N (members minus 3 × nodes)
+//   stable             — prestress-stable: s ≥ 1 and the prestress stiffens
+//                        every internal mechanism
+//   super_stable       — Connelly super-stability, on its algebraic conditions
+//                        only (stress matrix PSD with rank N − 4)
+structure def StabilityResult {
+    param self_stress_states : Int
+    param mechanisms         : Int
+    param maxwell            : Int
+    param stable             : Bool
+    param super_stable       : Bool
+}
+
+// ── prestress_stability ───────────────────────────────────────────────────────
+//
+// Self-stress, mechanism and prestress-stability analysis of a free-standing
+// tensegrity (PRD docs/prds/v0_6/tensegrity-structures.md §5, leaf T2).
+// Dispatches to the `solver::prestress_stability` trampoline, whose module doc
+// (crates/reify-eval/src/compute_targets/prestress_stability.rs) states the
+// input contract. The body is the never-run inline fallback, as for
+// `tensegrity_load`.
+//
+// Geometry is read from `structure.nodes`, so pass the form-found net
+// (`Tensegrity(nodes: form.nodes, …)`) and the form's `force_densities`, one
+// per member in struts-then-cables order. The network is analysed as
+// free-standing (no supports), and line members only: a structure with
+// surfaces fails. Both arguments MUST be bare let-bound names so the
+// @optimized shallow-walk capture records them as value_inputs.
+@optimized("solver::prestress_stability")
+pub fn prestress_stability(
+    structure       : Tensegrity,
+    force_densities : List<Real>
+) -> StabilityResult {
+    StabilityResult()
 }
 
 // ── MembraneLoadResult ────────────────────────────────────────────────────────
