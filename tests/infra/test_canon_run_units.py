@@ -770,6 +770,39 @@ class UntouchedCargoUnderACanonSupervisor(CliCase):
         self.assertEqual((env["CARGO_HOME"], env["CARGO_INCREMENTAL"]), (self.env["CARGO_HOME"], "0"))
         self.assertEqual(env["REIFY_CANON_ACTIVE"], self.env["REIFY_CANON_ACTIVE"])
 
+    def plain_dir(self):
+        """A directory in no tree, as a scratch crate under TMPDIR is."""
+        plain = os.path.join(self.tmp, "plain")
+        os.mkdir(plain)
+        return plain
+
+    def test_trampoline_outside_any_tree_under_incremental_gets_no_wrapper_and_no_sccache_variable(self):
+        self.nest_under(canon_cache.Policy.INCREMENTAL)
+        plain = self.plain_dir()
+        env = self.one_call_env(self.cargo("build", "--offline", cwd=plain), ["build", "--offline"], cwd=plain)
+        self.assertEqual(env, self.serverless(self.env))
+
+    def test_trampoline_outside_any_tree_under_shared_reaches_only_the_supervisors_server(self):
+        server = self.nest_under(canon_cache.Policy.SHARED)
+        plain = self.plain_dir()
+        env = self.one_call_env(self.cargo("build", "--offline", cwd=plain), ["build", "--offline"], cwd=plain)
+        self.assertEqual(env["SCCACHE_SERVER_UDS"], server.socket)
+        self.assertNotIn("SCCACHE_SERVER_PORT", env)
+        self.assertEqual(env["RUSTC_WRAPPER"], "sccache")
+        self.assertEqual(env["CARGO_HOME"], self.env["CARGO_HOME"])
+
+    def test_trampoline_outside_any_tree_with_a_record_naming_no_tree_runs_real_cargo_untouched(self):
+        not_a_tree = os.path.join(self.tmp, "not-a-tree")
+        os.mkdir(not_a_tree)
+        info = os.stat(not_a_tree)
+        tree = canon_run.Tree(Path(not_a_tree), Path(not_a_tree), info.st_dev, info.st_ino)
+        cache = canon_cache.CacheEnvironment(canon_cache.Policy.INCREMENTAL, None)
+        supervisor = canon_run.Supervisor(canon_run.Mode.CANON, cache)
+        self.env["REIFY_CANON_ACTIVE"] = canon_run.format_active(tree, self.env["REIFY_CANON_ROOT"], supervisor)
+        plain = self.plain_dir()
+        result = self.cargo("build", "--offline", cwd=plain)
+        self.assert_one_untouched_call(result, ["build", "--offline"], cwd=plain)
+
 
 class BoundRoute(CliCase):
     """C4-C6 on the BOUND route, with CANON the tree itself (fx.BOUND_RUNNER) and a fake sccache."""
