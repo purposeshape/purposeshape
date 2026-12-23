@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use reify_core::{
     ConstraintNodeId, Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type, ValueCellId,
@@ -21,7 +21,8 @@ use crate::type_resolution::{ResolutionCtx, convert_type_params, resolve_type_ex
 use crate::types::{
     CompiledAssocFnSig, CompiledConstraint, CompiledPurpose, CompiledPurposeLet,
     CompiledPurposeParam, CompiledTrait, DefaultKind, RequirementKind, ResolvedSchemaQuery,
-    TopologyTemplate, TraitDefault, TraitRequirement, reflective_query_admits,
+    TopologyTemplate, TraitDefault, TraitRequirement, default_fn_type_param_names,
+    reflective_query_admits,
 };
 use crate::units::UnitRegistry;
 
@@ -234,9 +235,34 @@ pub(crate) fn compile_trait(
                         span: fn_def.span,
                     });
                 } else {
+                    // The stored signature (C-E8) is resolved with the fn's and
+                    // the trait's type parameters in scope, so a generic
+                    // default keeps its `Type::TypeParam`s for dispatch. The
+                    // reporting resolution above keeps its scope, which has no
+                    // type parameters (#7866); this one reports nothing.
+                    let names = default_fn_type_param_names(
+                        fn_def,
+                        trait_decl.type_params.iter().map(|tp| tp.name.as_str()),
+                    );
+                    let dims: HashSet<String> = fn_def
+                        .type_params
+                        .iter()
+                        .chain(&trait_decl.type_params)
+                        .filter(|tp| tp.bounds.iter().any(|b| b == "Dimension"))
+                        .map(|tp| tp.name.clone())
+                        .collect();
+                    let stored = assoc_fn_sig(
+                        fn_def,
+                        trait_decl,
+                        &rctx.with_type_params(&names, &dims),
+                        &mut Vec::new(),
+                    );
                     defaults.push(TraitDefault {
                         name: Some(fn_def.name.clone()),
-                        kind: DefaultKind::Fn(fn_def.clone()),
+                        kind: DefaultKind::Fn {
+                            fn_def: fn_def.clone(),
+                            sig: stored,
+                        },
                         span: fn_def.span,
                     });
                 }
@@ -1158,8 +1184,7 @@ mod tests {
             Some(named_type("Widget")),
             Some(ident_body("w")),
         ))]);
-        let (compiled, _diags) =
-            run_with_structures(&decl, HashSet::from(["Widget".to_string()]));
+        let (compiled, _diags) = run_with_structures(&decl, HashSet::from(["Widget".to_string()]));
 
         let (_, sig) = default_fn(&compiled, "g");
         assert!(sig.has_self);

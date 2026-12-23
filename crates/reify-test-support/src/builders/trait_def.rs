@@ -105,7 +105,7 @@ impl TraitDefBuilder {
                     DefaultKind::Param { .. } => "Param",
                     DefaultKind::Let { .. } => "Let",
                     DefaultKind::Constraint(_) => "Constraint",
-                    DefaultKind::Fn(_) => "Fn",
+                    DefaultKind::Fn { .. } => "Fn",
                     DefaultKind::AssocType(_) => "AssocType",
                 };
                 ContentHash::of_str(&format!("{}:{}", d.name.as_deref().unwrap_or(""), kind_tag))
@@ -245,7 +245,7 @@ impl CompiledTraitBuilder {
                     DefaultKind::Param { .. } => "Param",
                     DefaultKind::Let { .. } => "Let",
                     DefaultKind::Constraint(_) => "Constraint",
-                    DefaultKind::Fn(_) => "Fn",
+                    DefaultKind::Fn { .. } => "Fn",
                     DefaultKind::AssocType(_) => "AssocType",
                 };
                 ContentHash::of_str(&format!("{}:{}", d.name.as_deref().unwrap_or(""), kind_tag))

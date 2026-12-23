@@ -44,7 +44,7 @@ impl AvailableDefaultKind {
         match kind {
             DefaultKind::Param { .. } => Some(Self::Param),
             DefaultKind::Let { .. } => Some(Self::Let),
-            DefaultKind::Constraint(_) | DefaultKind::Fn(_) | DefaultKind::AssocType(_) => None,
+            DefaultKind::Constraint(_) | DefaultKind::Fn { .. } | DefaultKind::AssocType(_) => None,
         }
     }
 }
@@ -55,7 +55,7 @@ fn declared_value_type(kind: &DefaultKind) -> Option<&Type> {
     match kind {
         DefaultKind::Param { cell_type, .. } => Some(cell_type),
         DefaultKind::Let { cell_type, .. } => cell_type.as_ref(),
-        DefaultKind::Constraint(_) | DefaultKind::Fn(_) | DefaultKind::AssocType(_) => None,
+        DefaultKind::Constraint(_) | DefaultKind::Fn { .. } | DefaultKind::AssocType(_) => None,
     }
 }
 
@@ -933,7 +933,11 @@ pub(super) fn check_phase_resolve_assoc_fns(
     // unique per (trait_name, fn_name, content_hash) by the merge-level
     // `seen_fn_default_keys`, so iterating them all is safe.
     for (idx, default) in ctx.defaults.iter().enumerate() {
-        let DefaultKind::Fn(default_fn_def) = &default.kind else {
+        let DefaultKind::Fn {
+            fn_def: default_fn_def,
+            ..
+        } = &default.kind
+        else {
             continue;
         };
         let Some(fn_name) = default.name.as_deref() else {
@@ -1366,7 +1370,7 @@ pub(super) fn check_phase_check_members_against_requirements(
                         // is unsatisfied.
                         let provided_by_default = ctx.defaults.iter().any(|d| {
                             d.name.as_deref() == Some(req.name.as_str())
-                                && matches!(d.kind, DefaultKind::Fn(_))
+                                && matches!(d.kind, DefaultKind::Fn { .. })
                         });
                         if !provided_by_default {
                             diagnostics.push(
@@ -1824,7 +1828,7 @@ pub(super) fn check_phase_inject_defaults(
             // Assoc-fn defaults are not injected as value-cells or constraints;
             // they are resolved into the assoc-fn table by the dedicated
             // assoc-fn phase (task 3939 δ, step-8).
-            DefaultKind::Fn(_) => {}
+            DefaultKind::Fn { .. } => {}
             // Assoc-type defaults are not injected as value-cells or constraints;
             // they are resolved into the assoc-type table by the dedicated
             // assoc-type phase (step-10).

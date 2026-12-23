@@ -214,13 +214,41 @@ pub enum DefaultKind {
     /// Injected into the compiled conformer's assoc-fn table when the
     /// conforming structure does not override it. Added by task 3939 δ (PRD
     /// `docs/prds/v0_6/trait-associated-functions.md` §4.3 / §5.4).
-    Fn(reify_ast::FnDef),
+    Fn {
+        /// The default as written; its body compiles at each conformer.
+        fn_def: reify_ast::FnDef,
+        /// The default's signature, resolved once in the trait's compile, in
+        /// the trait's module, with the fn's and the trait's type parameters
+        /// (see [`default_fn_type_param_names`]) in scope. Conformers and
+        /// `obj.(Trait::f)(…)` dispatch read it rather than resolving the
+        /// written types again in their own module (PRD
+        /// cross-module-lexical-scoping C-E8).
+        sig: CompiledAssocFnSig,
+    },
     /// A default-providing associated type: `type Material = Steel` in a trait body.
     ///
     /// Injected into the resolved assoc-type table when the conforming structure
     /// does not override it with its own `type Material = …` binding. Added by
     /// task 3972 ιβ (trait-assoc-type iota-β).
     AssocType(Type),
+}
+
+/// The type-parameter names a trait default fn's stored signature
+/// ([`DefaultKind::Fn`]'s `sig`) is resolved with: the fn's own, then its
+/// trait's. Both the trait's compile, which resolves the signature, and the
+/// dispatch site, whose candidate is generic exactly when this set is
+/// non-empty, read the scope from here.
+pub(crate) fn default_fn_type_param_names<'a>(
+    fn_def: &'a reify_ast::FnDef,
+    trait_type_params: impl IntoIterator<Item = &'a str>,
+) -> HashSet<String> {
+    fn_def
+        .type_params
+        .iter()
+        .map(|tp| tp.name.as_str())
+        .chain(trait_type_params)
+        .map(str::to_string)
+        .collect()
 }
 
 /// The compiled source of a field.

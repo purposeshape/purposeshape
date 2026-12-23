@@ -185,7 +185,7 @@ fn assoc_fn_overloads(
         }
     }
     for default in &compiled_trait.defaults {
-        if let DefaultKind::Fn(fn_def) = &default.kind
+        if let DefaultKind::Fn { fn_def, .. } = &default.kind
             && fn_def.params.iter().any(|p| p.is_self)
         {
             // Thread BOTH the fn's own type-params AND the trait's own
