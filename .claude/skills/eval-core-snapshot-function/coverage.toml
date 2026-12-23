@@ -488,8 +488,9 @@ what = '''
 `impl Fingerprinted for InFlight`: what it describes of itself and what it
 leaves out by name, judged by the soundness test and
 `tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
-fingerprint"), though since #11516's step-21 no test fails with its whole
-description left out ("Shown by no test to matter")'''
+fingerprint"); with its whole description left out,
+`fingerprint::a_section_in_flight_whose_body_was_dropped_is_in_the_fingerprint`
+fails ("Shown to fail")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
