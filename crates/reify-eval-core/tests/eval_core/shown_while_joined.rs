@@ -91,8 +91,40 @@ impl Kind for EmitsThenReads {
     }
 }
 
-/// The toy kinds of root scopes, slow, the pair, `Paused` and
-/// `EmitsThenReads`.
+/// Reads the i64 at "n" and answers it from a section on the toy kernel,
+/// held at its gate where it has one. It publishes nothing.
+struct Quiet;
+
+impl Kind for Quiet {
+    type Out = i64;
+    const ID: KindId = KindId("shown_while_joined.quiet");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let n = match toy::read_int(cx, "n").await {
+            Ok(Some(n)) => n,
+            other => return toy::produced_int(other),
+        };
+        let n = cx
+            .exclusive(move |kernel: &mut ToyKernel, _section| {
+                kernel.pass_gate();
+                n
+            })
+            .await;
+        Produced::Deterministic(Outcome::of(n))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// The toy kinds of root scopes, slow, the pair, `Paused`,
+/// `EmitsThenReads` and `Quiet`.
 fn builder() -> Builder {
     slow::with_slow(toy::with_scope())
         .kind::<Pair>()
@@ -101,6 +133,8 @@ fn builder() -> Builder {
         .expect("paused's id is its own")
         .kind::<EmitsThenReads>()
         .expect("emits-then-reads' id is its own")
+        .kind::<Quiet>()
+        .expect("quiet's id is its own")
 }
 
 /// The path of R's member `name`.
@@ -125,6 +159,29 @@ fn paused_model(unrelated: i64) -> Vec<(InputKey, Input)> {
         toy::members([
             ("x", paused),
             ("s", slow::slow(toy::input("m"))),
+            ("rx", toy::cell_over([toy::sibling(&["x"])])),
+        ]),
+    ));
+    inputs
+}
+
+/// As `paused_model`, with `s` quiet over "m" in place of slow: a node
+/// whose run publishes nothing.
+fn paused_over_a_quiet_node(unrelated: i64) -> Vec<(InputKey, Input)> {
+    let paused = Declaration::new(Paused::ID)
+        .bind("n", toy::input("n"))
+        .bind("then", toy::sibling(&["s"]));
+    let quiet = Declaration::new(Quiet::ID).bind("n", toy::input("m"));
+    let mut inputs = vec![
+        toy::named("n", 42_i64),
+        toy::named("m", 7_i64),
+        toy::named("unrelated", unrelated),
+    ];
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([
+            ("x", paused),
+            ("s", quiet),
             ("rx", toy::cell_over([toy::sibling(&["x"])])),
         ]),
     ));
@@ -183,6 +240,44 @@ fn a_lookup_shows_a_run_s_partial_only_while_it_is_joined() {
     let [x, rx] = ["x", "rx"].map(of_r);
     let (mut core, keeper) = toy::gated(builder(), &Watch::default());
     let s0 = core.snapshot(paused_model(1));
+    let a = core.evaluate(&s0, toy::demand([&x]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    keeper.let_one_through();
+    core.wait();
+    let partial = Answer::Intermediate(Outcome::of(420));
+    assert_eq!(told(&core.take_events(), &a), vec![(x.clone(), partial)]);
+
+    let s1 = toy::edited(&s0, [toy::named("unrelated", 2_i64)]);
+    let b = joined_through_a_reader(&mut core, &s1, &x, &rx);
+
+    keeper.let_one_through();
+    assert_eq!(core.wait(), Turn::SectionsRunning(1), "s's section is held");
+    core.take_events();
+    let c = told_at_once(&mut core, &s1, &[&x, &rx]);
+    assert_eq!(
+        told(&core.take_events(), &c),
+        vec![],
+        "X' left X's run at its request: nothing of its partial is shown"
+    );
+    drop(keeper);
+    core.run();
+    for request in [a, b, c] {
+        core.end(request);
+    }
+}
+
+/// As `a_lookup_shows_a_run_s_partial_only_while_it_is_joined`, but the
+/// read X makes after its second section, at which X' is released, is of
+/// s quiet, whose run publishes nothing. X' follows that read to s', which
+/// joins s's run, held in its section: no partial of s is shown, so no
+/// run of X''s body for display takes place, and nothing but X''s release
+/// stops it showing X's partial. A new request on S1 demanding X' and rx'
+/// is told nothing at once.
+#[test]
+fn a_lookup_released_at_its_run_s_request_shows_nothing_while_it_waits_on_that_read() {
+    let [x, rx] = ["x", "rx"].map(of_r);
+    let (mut core, keeper) = toy::gated(builder(), &Watch::default());
+    let s0 = core.snapshot(paused_over_a_quiet_node(1));
     let a = core.evaluate(&s0, toy::demand([&x]), Budget::unlimited());
     assert_eq!(core.turn(), Turn::SectionsRunning(1));
     keeper.let_one_through();
