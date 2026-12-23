@@ -121,8 +121,8 @@ fn miss(comparison: &Comparison) -> Option<f64> {
     let apart = (left - right).abs();
     let fraction = apart / (upper - right);
     let larger = left.abs().max(right.abs());
-    let rounded = fraction < ROUNDING_RESOLUTION
-        || apart <= ROUNDING_ULPS * (larger.next_up() - larger);
+    let rounded =
+        fraction < ROUNDING_RESOLUTION || apart <= ROUNDING_ULPS * (larger.next_up() - larger);
     Some(if rounded { 0.0 } else { fraction })
 }
 
@@ -261,10 +261,7 @@ mod tests {
         assert_eq!(rounded.misses(), &[0.0]);
         let rounded = of(&[eq(kg(ulps_above(2.0, 8)), kg(2.0))]);
         assert_eq!(rounded.misses(), &[0.0]);
-        for (left, right) in [
-            (real(1.0 + 1e-12), real(1.0)),
-            (kg(2.0 + 2e-12), kg(2.0)),
-        ] {
+        for (left, right) in [(real(1.0 + 1e-12), real(1.0)), (kg(2.0 + 2e-12), kg(2.0))] {
             let missed = of(&[eq(left, right)]);
             assert!(missed.misses()[0] > 0.0, "{:?}", missed.misses());
         }

@@ -315,7 +315,9 @@ fn compared<U: Clone + PartialEq>(
             unknowns
                 .iter()
                 .enumerate()
-                .map(|(at, (unknown, _))| (unknown.clone(), settled_at(at).unwrap_or_else(|| open(at))))
+                .map(|(at, (unknown, _))| {
+                    (unknown.clone(), settled_at(at).unwrap_or_else(|| open(at)))
+                })
                 .collect(),
         ))
     };

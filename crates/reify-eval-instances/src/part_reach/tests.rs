@@ -301,7 +301,11 @@ fn an_unknown_whose_answer_no_input_the_part_moves_can_affect_uses_no_term() {
         unknowns: Vec::new(),
         inputs: vec![Input::Parameter(name("w"))],
     };
-    assert_eq!(through_w.uses(&beam_w), [(0, 0)], "a part moving `w` uses it");
+    assert_eq!(
+        through_w.uses(&beam_w),
+        [(0, 0)],
+        "a part moving `w` uses it"
+    );
 }
 
 /// An unknown a term names that an instance below holds (`b.k`, as a
@@ -312,8 +316,10 @@ fn an_unknown_whose_answer_no_input_the_part_moves_can_affect_uses_no_term() {
 /// Over-using a term is the safe side of "where it cannot tell, it counts".
 #[test]
 fn an_unknown_held_deeper_counts_for_where_it_cannot_tell_it_counts() {
-    let held_by_b =
-        UnknownName::below_owner(vec![step_map::member(&name("b")), step_map::member(&name("k"))]);
+    let held_by_b = UnknownName::below_owner(vec![
+        step_map::member(&name("b")),
+        step_map::member(&name("k")),
+    ]);
     let names = |unknowns: Vec<UnknownName>| Affectors {
         unknowns,
         inputs: Vec::new(),
