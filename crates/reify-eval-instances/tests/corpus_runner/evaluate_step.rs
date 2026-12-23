@@ -290,14 +290,20 @@ fn unread_settings(entry: &LoadedEntry, run: Run) -> Vec<String> {
         .collect()
 }
 
+/// Rows asked under one row-level `settings` (none for rows setting none),
+/// each row's path and form.
+type SettingsGroup<'e> = (Option<&'e SolveSettings>, Vec<(&'e InstancePath, &'e Form)>);
+
 /// The rows about a path of the source as written, in groups of one
-/// row-level `settings` each (none for rows setting none), the groups in
-/// the order they first appear and each group's rows in row order.
-fn path_rows_by_settings(
-    entry: &LoadedEntry,
-) -> Vec<(Option<&SolveSettings>, Vec<(&InstancePath, &Form)>)> {
-    let mut groups: Vec<(Option<&SolveSettings>, Vec<(&InstancePath, &Form)>)> = Vec::new();
-    let at_source = entry.record.expect.iter().filter(|row| row.after_edit.is_none());
+/// row-level `settings` each, the groups in the order they first appear
+/// and each group's rows in row order.
+fn path_rows_by_settings(entry: &LoadedEntry) -> Vec<SettingsGroup<'_>> {
+    let mut groups: Vec<SettingsGroup<'_>> = Vec::new();
+    let at_source = entry
+        .record
+        .expect
+        .iter()
+        .filter(|row| row.after_edit.is_none());
     for row in at_source {
         let Some(at) = path_row(row) else {
             continue;

@@ -203,7 +203,9 @@ fn bound(name: &str, end: &str, written: &ExpectedValue, kind: Kind) -> Result<f
         None => (*magnitude, DimensionVector::DIMENSIONLESS),
         Some(unit) => {
             let (factor, dimension) = in_si(unit).ok_or_else(|| {
-                refused(format!("names the unit `{unit}`, which the unit table lacks"))
+                refused(format!(
+                    "names the unit `{unit}`, which the unit table lacks"
+                ))
             })?;
             (magnitude * factor, dimension)
         }

@@ -193,7 +193,11 @@ impl ReadSettings {
     }
 
     fn value(&self, setting: Setting) -> SettingValue {
-        let Some(at) = self.declared.iter().position(|declared| *declared == setting) else {
+        let Some(at) = self
+            .declared
+            .iter()
+            .position(|declared| *declared == setting)
+        else {
             panic!(
                 "the search reads the setting `{}`, which it does not declare; it declares {}",
                 setting.key(),
