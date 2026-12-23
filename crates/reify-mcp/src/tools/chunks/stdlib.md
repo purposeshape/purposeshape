@@ -76,11 +76,13 @@ rather than an error. Those, the posed and multi-body form, and a worked example
 
 **Find the self-stressed shape of a free-standing tensegrity (e.g. a T-prism):** `form_find_free(structure, group_ids, seed_ratios, reference_group) -> FormFindResult`, or `form_find_free(structure, group_ids, seed_ratios, reference_group, surface_stresses) -> FormFindResult`. Read `.nodes`, `.member_forces` and `.converged` from the result.
 
+**Check that a free-standing tensegrity is prestress-stable:** `prestress_stability(structure, force_densities) -> StabilityResult`. Pass the form-found net (rebuild it with `nodes: form.nodes`) and the form-find result's `.force_densities`. The result has `.self_stress_states`, `.mechanisms` (internal mechanisms, rigid-body modes excluded), `.maxwell` (members minus 3 × nodes), `.stable` and `.super_stable`; write `constraint stability.stable`. The net is analysed as free-standing, and only line members are modelled: a net with surfaces fails with `E_PrestressStabilityInfeasible`.
+
 **Load a strut/cable tensegrity:** `tensegrity_load(structure, prestress, youngs_modulus, area, loads, supports) -> TensegrityLoadResult`. Pass one prestress `Force` per member (a form-find result's `.member_forces` fits), one `Vector3<Force>` load per node, and `supports` as the indices of the pinned nodes. The result has `.displacements` (one per node), `.member_forces` (the total axial force per member, prestress plus the load's delta; 0 for a slack cable), `.member_force_deltas` (one per member), `.slack` (one flag per member, true for a cable that went slack) and `.converged`. To load the form-found geometry, rebuild the net with `nodes: form.nodes`.
 
 **Load a pavilion with membranes:** `membrane_load(structure, prestress, youngs_modulus, area, loads, supports, surface_prestress, membrane_thickness, membrane_youngs, membrane_poisson) -> MembraneLoadResult`, which adds per-patch stress deltas, principal stresses and slack flags.
 
-Worked examples: `examples/tensegrity_t_prism.ri` (free-standing form-finding), `examples/tensegrity_pavilion.ri` (form-finding, then a membrane load) and `tests/prd-gate/fixtures/s5_tensegrity_load_eval.ri` (form-finding, then `tensegrity_load`).
+Worked examples: `examples/tensegrity_t_prism.ri` (free-standing form-finding, then `prestress_stability`), `examples/tensegrity_pavilion.ri` (form-finding, then a membrane load), `tests/prd-gate/fixtures/s5_tensegrity_load_eval.ri` (form-finding, then `tensegrity_load`) and `tests/prd-gate/fixtures/tensegrity_t2_floppy_square.ri` (a floppy net reported not stable).
 
 ## Exporting a part
 
