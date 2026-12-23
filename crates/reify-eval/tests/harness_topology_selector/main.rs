@@ -10,6 +10,7 @@ mod shell_channels_mapping;
 mod shell_channels_surfacing_e2e;
 mod shell_extract_compute_integration;
 mod shell_extract_gui_accessor;
+mod shell_extract_mid_surface_region_round_trip;
 mod shell_extract_persistent_cache_round_trip;
 mod shell_mixed_region_validation;
 mod shell_too_thick_at_auto_falls_back;
