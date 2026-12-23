@@ -670,4 +670,197 @@ mod tests {
             root.display()
         );
     }
+    // ─── tracked_ri_paths / tracked_ri_files contract ─────────────────────
+
+    /// Run `git <args>` in `repo` through the sanitized constructor, feeding
+    /// `stdin`, and return its stdout; panics naming the command on failure.
+    fn git_in(repo: &std::path::Path, args: &[&str], stdin: &str) -> String {
+        use std::io::Write;
+        use std::process::Stdio;
+
+        let mut child = reify_git_env::command(repo)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|e| panic!("cannot run `git {}`: {e}", args.join(" ")));
+        child
+            .stdin
+            .take()
+            .expect("stdin is piped")
+            .write_all(stdin.as_bytes())
+            .unwrap_or_else(|e| panic!("cannot write stdin of `git {}`: {e}", args.join(" ")));
+        let output = child
+            .wait_with_output()
+            .unwrap_or_else(|e| panic!("cannot wait for `git {}`: {e}", args.join(" ")));
+        assert!(
+            output.status.success(),
+            "`git {}` failed in {} ({}): {}",
+            args.join(" "),
+            repo.display(),
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("git output is UTF-8")
+    }
+
+    /// Write `contents` to `dir.join(rel)` WITHOUT staging it.
+    fn write_untracked(dir: &std::path::Path, rel: &str, contents: &str) {
+        let path = dir.join(rel);
+        std::fs::write(&path, contents)
+            .unwrap_or_else(|e| panic!("cannot write {}: {e}", path.display()));
+    }
+
+    /// The fixture shape (a) and (b) share: a `corpus/` root whose index
+    /// tracks three `.ri` files at differing depths, a non-`.ri` sibling and a
+    /// `.ri`-named DIRECTORY holding a `.ri` file, beside a tracked `.ri`
+    /// OUTSIDE the root. Then, in the working tree only: an untracked
+    /// `scratch.ri` and a `.gitignore`d `ignored.ri`.
+    fn corpus_fixture_with_untracked_and_ignored_ri() -> crate::temp_dirs::TempDir {
+        // Listed in an order that differs from the sorted order.
+        let repo = super::tracked_fixture_repo(&[
+            ("corpus/zebra.ri", ""),
+            ("corpus/sub/deep/nested.ri", ""),
+            ("corpus/alpha.ri", ""),
+            ("corpus/notes.md", ""),
+            ("corpus/looks_like_a_file.ri/inner.ri", ""),
+            ("outside.ri", ""),
+        ]);
+        let corpus = repo.path().join("corpus");
+        write_untracked(&corpus, "scratch.ri", "");
+        write_untracked(&corpus, ".gitignore", "ignored.ri\n");
+        write_untracked(&corpus, "ignored.ri", "");
+        repo
+    }
+
+    /// tracked_ri_files: exactly the INDEXED `.ri` files under the root come
+    /// back, sorted, and nothing the working tree holds beyond them.
+    ///
+    /// `scratch.ri` is the untracked-design case (a `clamp.ri` an agent is
+    /// mid-way through authoring), `ignored.ri` the gitignored one; neither is
+    /// corpus. `notes.md` is filtered by the pathspec, `outside.ri` by the root,
+    /// and the `.ri`-named DIRECTORY contributes only the file inside it. The
+    /// comparison is made WITHOUT re-sorting, and the two views must be
+    /// index-aligned.
+    #[test]
+    fn tracked_ri_files_lists_the_indexed_ri_files_under_the_root_and_nothing_untracked_or_ignored()
+    {
+        let repo = corpus_fixture_with_untracked_and_ignored_ri();
+        let dir = repo.path().join("corpus");
+
+        let files = super::tracked_ri_files(&dir);
+        assert_eq!(
+            files,
+            vec![
+                dir.join("alpha.ri"),
+                dir.join("looks_like_a_file.ri/inner.ri"),
+                dir.join("sub/deep/nested.ri"),
+                dir.join("zebra.ri"),
+            ],
+            "expected exactly the four indexed `.ri` files under the root, sorted and compared \
+             without re-sorting: the untracked scratch.ri, the ignored ignored.ri, notes.md and \
+             the out-of-root outside.ri must all be absent; got {files:?}"
+        );
+
+        let paths = super::tracked_ri_paths(&dir);
+        assert_eq!(
+            paths,
+            [
+                "alpha.ri",
+                "looks_like_a_file.ri/inner.ri",
+                "sub/deep/nested.ri",
+                "zebra.ri",
+            ],
+            "expected forward-slash keys relative to the root, not to the repository top level"
+        );
+        assert_eq!(files.len(), paths.len(), "the two views have one length");
+        for (file, path) in files.iter().zip(&paths) {
+            assert_eq!(
+                *file,
+                dir.join(path),
+                "tracked_ri_files must be tracked_ri_paths joined onto the root, index-aligned"
+            );
+        }
+    }
+
+    /// Staging is what admits a file: the same untracked `scratch.ri` joins
+    /// the listing once `git add` puts it in the index, with no commit.
+    #[test]
+    fn staging_an_untracked_ri_file_admits_it() {
+        let repo = corpus_fixture_with_untracked_and_ignored_ri();
+        let dir = repo.path().join("corpus");
+
+        let before = super::tracked_ri_paths(&dir);
+        assert!(
+            !before.iter().any(|p| p == "scratch.ri"),
+            "an untracked scratch.ri must not be listed before it is staged; got {before:?}"
+        );
+
+        git_in(repo.path(), &["add", "--", "corpus/scratch.ri"], "");
+
+        let after = super::tracked_ri_paths(&dir);
+        assert!(
+            after.iter().any(|p| p == "scratch.ri"),
+            "a staged (uncommitted) scratch.ri must be listed; got {after:?}"
+        );
+    }
+
+    /// An unmerged path sits in the index at stages 1, 2 and 3, and plain
+    /// `git ls-files` prints it once per stage. The listing names it once.
+    #[test]
+    fn an_unmerged_path_is_listed_once() {
+        let repo = super::tracked_fixture_repo(&[("corpus/kept.ri", "")]);
+        let blob = git_in(repo.path(), &["hash-object", "-w", "--stdin"], "");
+        let blob = blob.trim();
+        let index_info: String = (1..=3)
+            .map(|stage| format!("100644 {blob} {stage}\tcorpus/conflicted.ri\n"))
+            .collect();
+        git_in(repo.path(), &["update-index", "--index-info"], &index_info);
+
+        let paths = super::tracked_ri_paths(&repo.path().join("corpus"));
+        assert_eq!(
+            paths,
+            ["conflicted.ri", "kept.ri"],
+            "an unmerged path must be listed exactly once, not once per stage"
+        );
+    }
+
+    /// A root whose index holds no `.ri` yields an empty `Vec` rather than
+    /// panicking, so a gate whose corpus is momentarily empty fails on its own
+    /// countable discovery floor, not on the listing.
+    #[test]
+    fn a_root_with_no_indexed_ri_yields_an_empty_vec() {
+        let repo = super::tracked_fixture_repo(&[("corpus/notes.md", "")]);
+        let dir = repo.path().join("corpus");
+        write_untracked(&dir, "scratch.ri", "");
+
+        let files = super::tracked_ri_files(&dir);
+        assert!(
+            files.is_empty(),
+            "expected a root holding only an untracked .ri to list nothing; got {files:?}"
+        );
+    }
+
+    /// A root git cannot list fails LOUDLY, naming the root and git's own
+    /// stderr, rather than degrading to an empty listing (which would make
+    /// every gate built on it vacuous) or to a filesystem walk.
+    ///
+    /// A never-created path rather than a non-repository temp dir, because
+    /// `TMPDIR` may itself sit inside some git checkout.
+    #[test]
+    fn a_root_git_cannot_list_panics_naming_the_root_and_gits_stderr() {
+        let guard = crate::temp_dirs::prefixed_tempdir("reify-tracked-ri-missing-root-");
+        let missing = guard.path().join("never-created");
+
+        let message = crate::panic_capture::panic_message_of(|| super::tracked_ri_files(&missing));
+        assert!(
+            message.contains(&missing.display().to_string()),
+            "the panic must name the root it could not list; got {message:?}"
+        );
+        assert!(
+            message.contains("cannot change to"),
+            "the panic must carry git's own stderr; got {message:?}"
+        );
+    }
 }
