@@ -972,12 +972,17 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
     /// that read its objective directly; an undefined one's cause followed
     /// to where its gap starts.
     async fn terms_used(&mut self, at: &[Step], problem: &Problem, reach: &PartReach) {
+        // `enter` keeps a direct reach for every instance a part's walk
+        // enters, and only a part's walk reaches here with a reach. A
+        // missing one is a defect: an empty reach would say no unknown reads
+        // any term directly, and let the default choose one an objective
+        // reads, the opposite of where it cannot tell, it counts.
         let direct = self
             .part
             .as_ref()
             .and_then(|part| part.direct.get(at))
             .cloned()
-            .unwrap_or_default();
+            .expect("an instance a part's walk entered has a direct reach");
         for (objective, term) in reach.uses(&problem.relation) {
             let line = self.objective_line(at, objective_of(problem, objective));
             let read_directly_by = direct.read_directly_by(&problem.relation.objectives[objective]);
