@@ -437,15 +437,28 @@ mod tests {
     }
 
     /// A body's read that failed blocks the set whatever the body's mark:
-    /// a failure is never hidden by the aux drop (rule 6). With the
-    /// geometry member row emptied every geometry member fails, while the
-    /// static `/bodies` still lists both.
+    /// a failure is never hidden by the aux drop (rule 6). With the cell
+    /// row emptied the parameter `w` fails, and so does `b`, which reads
+    /// it, while `/bodies`, which reads no value, still lists both. (The
+    /// geometry member row cannot be the one emptied: a geometry member
+    /// with no kind has no units, so `/bodies` would list nothing.)
     #[test]
     fn a_hidden_last_body_whose_read_failed_blocks_the_set() {
-        let source = "structure def F { let a = box(1mm, 1mm, 1mm)  \
-                      aux let b = box(2mm, 2mm, 2mm) }\n";
-        let emptied = MemberKinds::built().without_row(MemberKind::GeometryMember);
-        let [set] = answers_with(&emptied, source, "F", ["F/export-set"]);
+        let source = "structure def F { param w : Length = 2mm  \
+                      let a = box(1mm, 1mm, 1mm)  aux let b = box(w, w, w) }\n";
+        let emptied = MemberKinds::built().without_row(MemberKind::Cell);
+        let [bodies, b, set] =
+            answers_with(&emptied, source, "F", ["F/bodies", "F.b", "F/export-set"]);
+        assert_eq!(
+            bodies,
+            HostAnswer::Bodies(vec!["a".to_string(), "b".to_string()]),
+            "`/bodies` reads no value, so lists both"
+        );
+        assert_eq!(
+            b,
+            HostAnswer::Failed(AnswerFailure::Blocked),
+            "`b` reads `w`, a cell with no kind"
+        );
         assert_eq!(set, HostAnswer::Failed(AnswerFailure::Blocked));
     }
 
