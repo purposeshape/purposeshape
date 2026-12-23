@@ -286,6 +286,50 @@ structure def Plain {
 }
 
 #[cfg(test)]
+mod needs_realization_gate_tests {
+    use reify_compiler::cfg::CfgSet;
+    use tempfile::TempDir;
+
+    use super::module_needs_realization;
+
+    fn needs_realization_at(path: &str) -> bool {
+        let program = crate::parse_and_prepare_program(path, &CfgSet::default())
+            .unwrap_or_else(|code| panic!("{path} must compile, got exit {code:?}"));
+        module_needs_realization(program.evaluated())
+    }
+
+    fn fixture(name: &str) -> String {
+        format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))
+    }
+
+    /// A module needs realization when it has geometry OR declares relations:
+    /// both carry cells only the realizing path resolves. A plain module
+    /// needs neither.
+    #[test]
+    fn module_needs_realization_covers_geometry_and_relations() {
+        assert!(
+            needs_realization_at(&fixture("relate_static_violated_datum_only.ri")),
+            "relate_static_violated_datum_only.ri has no geometry but declares relations, \
+             which only the realizing path solves"
+        );
+        assert!(
+            needs_realization_at(&fixture("geometry_query_violated.ri")),
+            "geometry_query_violated.ri carries geometry, whose query cells only the \
+             realizing path resolves"
+        );
+
+        let dir = TempDir::new().expect("a temp dir must be creatable");
+        let plain = dir.path().join("plain.ri");
+        std::fs::write(&plain, "structure def Plain { param x : Real = 1.0 }\n")
+            .expect("the temp source must be writable");
+        assert!(
+            !needs_realization_at(plain.to_str().expect("temp paths are UTF-8")),
+            "a plain module with neither geometry nor relations must not need realization"
+        );
+    }
+}
+
+#[cfg(test)]
 mod representation_within_gate_tests {
     use super::module_has_representation_within;
 

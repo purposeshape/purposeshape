@@ -89,12 +89,13 @@ mod tests {
     use std::path::Path;
 
     use reify_compiler::cfg::CfgSet;
-    use reify_core::ValueCellId;
+    use reify_core::{Diagnostic, ValueCellId};
     use reify_eval::{Engine, LoadedProgram, SolverPosture};
     use reify_ir::Value;
     use tempfile::TempDir;
 
     use super::{FrontEnd, geometry_routed_front_end};
+    use crate::check_verdict::has_error_diagnostic;
 
     const GEOMETRY_FIXTURE: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -191,6 +192,36 @@ structure def Plain {
                  geometry-query cell `OverweightBlock.mass` resolves; got {mass}"
             );
         }
+    }
+
+    #[test]
+    fn datum_only_relate_module_is_realized_so_its_relations_are_solved() {
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/relate_static_violated_datum_only.ri"
+        );
+        let front_end = geometry_routed_front_end(program_at(Path::new(fixture)), solver_free);
+
+        assert!(
+            front_end.realized,
+            "relate_static_violated_datum_only.ri has no geometry but declares relations, \
+             so the front end must realize it: only that path solves relations"
+        );
+        let violations: Vec<Diagnostic> = front_end
+            .diagnostics
+            .iter()
+            .filter(|d| {
+                d.message
+                    .contains("not satisfied by the subs' fixed placements")
+            })
+            .cloned()
+            .collect();
+        assert!(
+            has_error_diagnostic(&violations),
+            "the realized front end must report relate_static_violated_datum_only.ri's \
+             violated relation as an error; got {:?}",
+            front_end.diagnostics
+        );
     }
 
     #[test]

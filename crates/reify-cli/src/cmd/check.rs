@@ -349,10 +349,11 @@ mod routing_precondition_tests {
 
     /// The datum-only fixtures `cli_check_driver_parity` drives through
     /// `reify check`.
-    const DATUM_ONLY_RELATE_FIXTURES: [&str; 3] = [
+    const DATUM_ONLY_RELATE_FIXTURES: [&str; 4] = [
         "relate_conflict_datum_only.ri",
         "relate_static_violated_datum_only.ri",
         "relate_static_ok_datum_only.ri",
+        "relate_static_violated_datum_only_purpose.ri",
     ];
 
     /// Those CLI tests discriminate `has_relations` only while no other

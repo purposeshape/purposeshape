@@ -16,6 +16,7 @@
 //!   datums, which carry no geometry and so need their own routing.
 //!   Their geometry-bearing twins (`relate_*_engine.ri`) are pinned in
 //!   `cli_check_relate_family_exit.rs`.
+//!   `reify eval` and `reify check --purpose` are covered too.
 
 use std::process::ExitStatus;
 
@@ -27,6 +28,8 @@ const DERIVED_EQUALITY: &str = "auto_derived_equality.ri";
 const INFEASIBLE_PAIR: &str = "infeasible_equality_pair.ri";
 const RELATE_CONFLICT_DATUM_ONLY: &str = "relate_conflict_datum_only.ri";
 const RELATE_STATIC_VIOLATED_DATUM_ONLY: &str = "relate_static_violated_datum_only.ri";
+const RELATE_STATIC_VIOLATED_DATUM_ONLY_PURPOSE: &str =
+    "relate_static_violated_datum_only_purpose.ri";
 const RELATE_STATIC_OK_DATUM_ONLY: &str = "relate_static_ok_datum_only.ri";
 
 const DATUM_ONLY_CONFLICT: &str = "conflicting relations on `pin`";
@@ -265,6 +268,38 @@ fn check_strict_fails_a_datum_only_static_relate_violation() {
         &[
             "--strict",
             &common::fixture_path(RELATE_STATIC_VIOLATED_DATUM_ONLY),
+        ],
+        DATUM_ONLY_STATIC_VIOLATION,
+    );
+}
+
+#[test]
+fn eval_fails_a_datum_only_static_relate_violation() {
+    let fixture = common::fixture_path(RELATE_STATIC_VIOLATED_DATUM_ONLY);
+    let args = ["eval", fixture.as_str()];
+    let (status, stdout, stderr) = common::run_with_args(&args);
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "B7: `reify {args:?}` must exit 1 on a violated relate block.\n\
+         stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.contains("error:") && line.contains(DATUM_ONLY_STATIC_VIOLATION)),
+        "B7: `reify {args:?}` must report an `error:` line containing \
+         {DATUM_ONLY_STATIC_VIOLATION:?}.\nstdout: {stdout}\nstderr: {stderr}"
+    );
+}
+
+#[test]
+fn check_purpose_fails_a_datum_only_static_relate_violation() {
+    assert_check_rejects_relate(
+        &[
+            "--purpose",
+            "assembled=PinBesideBore",
+            &common::fixture_path(RELATE_STATIC_VIOLATED_DATUM_ONLY_PURPOSE),
         ],
         DATUM_ONLY_STATIC_VIOLATION,
     );
