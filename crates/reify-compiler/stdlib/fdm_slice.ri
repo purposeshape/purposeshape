@@ -110,9 +110,9 @@ structure def Toolpath {
 // ── FDMSliceOptions ─────────────────────────────────────────────────────────
 //
 // Consumer-side options record for `fdm_slice`, mirroring `AsPrintedOptions`
-// (std.fdm.as_printed). `target_fidelity` is a reserved fidelity-rung selector
-// placeholder (the η slice runs one full-reslice tier); reserved so a future
-// slice can raise the cap without changing the surface.
+// (std.fdm.as_printed). `target_fidelity` names the highest fidelity rung the
+// toolpath feeds: 0 = R-fast, 1 = R0; any other value is a coded error. Every
+// rung up to R0 consumes the same full slice, so the default 0 still slices.
 structure def FDMSliceOptions {
     param target_fidelity : Int = 0
 }

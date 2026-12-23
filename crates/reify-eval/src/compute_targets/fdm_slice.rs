@@ -29,7 +29,9 @@ use reify_fdm::{
 use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration};
 use reify_ir::{OpaqueState, Value};
 
-use super::stdlib_inputs::{DecodeStdlibInput, FdmProcess, InputDecodeError, positional};
+use super::stdlib_inputs::{
+    DecodeStdlibInput, FdmProcess, FdmSliceOptions, InputDecodeError, positional,
+};
 use super::structure;
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 
@@ -311,8 +313,8 @@ pub(crate) fn fdm_slice_dispatch(
     prior_warm_state: Option<&OpaqueState>,
     cancellation: &CancellationHandle,
 ) -> ComputeOutcome {
-    // A faulty FDMProcess fails the node whether or not a slicer is installed,
-    // and an unresolved one fails quietly.
+    // A faulty FDMProcess or FDMSliceOptions fails the node whether or not a
+    // slicer is installed, and an unresolved one fails quietly.
     let settings = match read_slice_settings(value_inputs) {
         Ok(settings) => settings,
         Err(err) => return err.into_failed("fdm_slice"),
@@ -415,8 +417,13 @@ const SLICE_CANCEL_GRACE: Duration = Duration::from_millis(500);
 /// `value_inputs[1]` (the stdlib `fdm_slice(body, process, options)` arg
 /// order), decoded once through [`FdmProcess`]: no field falls back to a
 /// default.
+///
+/// The `FDMSliceOptions` at `value_inputs[2]` is decoded too, for validation
+/// only: its `target_fidelity` rung does not change the slice, because every
+/// rung up to R0 consumes the same full slice.
 fn read_slice_settings(value_inputs: &[Value]) -> Result<SliceSettings, InputDecodeError> {
     let process = FdmProcess::decode(positional(value_inputs, 1, "process")?)?;
+    FdmSliceOptions::decode(positional(value_inputs, 2, "options")?)?;
     Ok(SliceSettings {
         // `SliceSettings.layer_height` is in mm, passed verbatim to PrusaSlicer
         // `--layer-height`: the outbound m -> mm boundary.
@@ -450,11 +457,11 @@ fn settings_hash(s: &SliceSettings) -> u64 {
 ///
 /// NOTE: `value_inputs[2]` (`FDMSliceOptions`, currently just `target_fidelity`)
 /// is deliberately EXCLUDED from the key — and is safe to exclude — ONLY because
-/// `target_fidelity` is presently an inert no-op placeholder that does not reach
-/// the slicer. The moment any options field actually influences slicer output, it
-/// MUST be folded into `settings_hash` (or otherwise into this key); otherwise a
-/// HIT keyed only on `(body, process)` would silently return a Toolpath sliced at
-/// the wrong fidelity.
+/// `target_fidelity` is validated ([`read_slice_settings`]) but does not reach
+/// the slicer: every rung up to R0 consumes the same full slice. Any options
+/// field that changes slicer output MUST be folded into `settings_hash` (or
+/// otherwise into this key); otherwise a HIT keyed only on `(body, process)`
+/// would silently return a Toolpath sliced with the wrong settings.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct FdmSliceCacheKey {
     body_hash: u128,
