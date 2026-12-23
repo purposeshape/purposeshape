@@ -33,7 +33,7 @@ use crate::ordered_answers::{
     answers, answers_on, assert_in_both_orders_on, satisfied, summary_totals,
 };
 use crate::scenario_builders::{compiled, failed, in_entry, path};
-use crate::solving::{load, solve_host, solve_kinds};
+use crate::solving::{Solving, load, solve_host, solve_kinds};
 
 /// The failure "not built yet" for `kind`, as the host answers it.
 pub fn not_built_yet(kind: UnbuiltSolve) -> HostAnswer {
@@ -281,7 +281,7 @@ fn solve_runs(source: &str, subs: usize, tuned: bool) -> [u64; 4] {
         &solve_kinds(),
         &[in_entry("Root")],
         &Settings::default(),
-        None,
+        &Solving::default(),
     );
     let mut asked: Vec<String> = vec!["Root/summary".to_owned()];
     asked.extend((0..subs).map(|k| format!("Root.s{k}/summary")));

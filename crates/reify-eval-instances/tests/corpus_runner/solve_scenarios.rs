@@ -17,7 +17,7 @@ use crate::ordered_answers::{
     answers, assert_in_both_orders, candidates, mm, satisfied, summary_totals,
 };
 use crate::scenario_builders::{compiled, failed, in_entry, path};
-use crate::solving::{SOLVE_KIND, host_and_kinds, load, solve_kinds};
+use crate::solving::{SOLVE_KIND, Solving, host_and_kinds, load, solve_kinds};
 
 /// A fresh host whose core evaluates the solve crate's kinds, loaded with
 /// `source` at `roots` and the candidates `solving` for the reference.
@@ -31,7 +31,7 @@ fn solving_host(source: &str, roots: &[&str], solving: &ReferenceCandidates) -> 
         &kinds,
         &roots,
         &Settings::default(),
-        Some(solving),
+        &Solving::listing(solving.clone()),
     );
     (host, loaded)
 }

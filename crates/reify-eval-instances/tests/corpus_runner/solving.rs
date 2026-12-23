@@ -4,7 +4,11 @@
 //! table of member kinds naming the solve crate's solve at `solves`
 //! ([`host_and_kinds`]). The reference (leaf ε₂, #11840) tries the entry's
 //! `[candidates]`, given as a snapshot input (`ReferenceCandidates`), and
-//! an entry with no list loads with none. Nothing is loaded on another
+//! an entry with no list loads with none. Its `[settings]` solve settings,
+//! with a row's own over them where the row sets some, are given as the
+//! settings table's inputs (`SettingInputs`, leaf ι #11845). What an entry
+//! gives the solve is one value, [`Solving`], so every flow loading an
+//! entry gives it the same, through [`load`]. Nothing is loaded on another
 //! solver: leaf ε₃ (#11841) deleted the test solver of decision D8, on
 //! which an entry needing no word of the solve plan used to load.
 //!
@@ -16,7 +20,7 @@
 //! problem.
 
 use reify_core::DefinitionName;
-use reify_eval_instances::{Host, Loaded, MemberKinds, Registration, Settings};
+use reify_eval_instances::{Host, Loaded, MemberKinds, Registration, Settings, SnapshotInputs};
 use reify_eval_solve::{ReferenceCandidates, SettingInputs};
 use reify_eval_source::DefinitionList;
 use reify_ir::Value;
@@ -24,6 +28,7 @@ use reify_ir::Value;
 use crate::corpus_tree::{LoadedEntry, Problem};
 use crate::expected_value::ExpectedValue;
 use crate::geometry_host::with_kernel;
+use crate::solve_settings::SolveSettings;
 use crate::value_match::in_si;
 
 /// The id text of the solve crate's solve kind, whose body runs are a
@@ -59,31 +64,97 @@ pub fn host_and_kinds() -> (Host, MemberKinds) {
     (solve_host(), solve_kinds())
 }
 
-/// The program of `definitions` loaded on `host`, with `candidates` for
-/// the reference to try, as a snapshot input, where there are any.
+/// The program of `definitions` loaded on `host`, given what `solving`
+/// gives the solve: the reference's candidates, where there are any, and
+/// the settings, each a snapshot input.
 pub fn load(
     host: &mut Host,
     definitions: &DefinitionList,
     member_kinds: &MemberKinds,
     roots: &[DefinitionName],
     settings: &Settings,
-    candidates: Option<&ReferenceCandidates>,
+    solving: &Solving,
 ) -> Loaded {
-    match candidates {
-        None => host.load(definitions, member_kinds, roots, settings),
-        Some(candidates) => host.load_with_inputs(
-            definitions,
-            member_kinds,
-            roots,
+    let beside = solving
+        .candidates
+        .as_ref()
+        .map_or_else(SnapshotInputs::new, ReferenceCandidates::snapshot_inputs);
+    host.load_with_inputs(
+        definitions,
+        member_kinds,
+        roots,
+        settings,
+        &solving.settings.snapshot_inputs(beside),
+    )
+}
+
+/// What an entry gives the solve: the candidates the reference tries, and
+/// the settings, as written and as the table's inputs. A runner scenario
+/// that builds its own lists gives them alone ([`Solving::listing`]).
+#[derive(Debug, Clone, Default)]
+pub struct Solving {
+    candidates: Option<ReferenceCandidates>,
+    written: SolveSettings,
+    settings: SettingInputs,
+}
+
+impl Solving {
+    /// What `entry` gives the solve, from its `[candidates]` and its
+    /// `[settings]`; or the problem, naming the entry, that keeps it from
+    /// being given.
+    pub fn of_entry(entry: &LoadedEntry) -> Result<Solving, Problem> {
+        let written = entry
+            .record
+            .settings
+            .as_ref()
+            .map(|settings| settings.solve.clone())
+            .unwrap_or_default();
+        let settings = written
+            .inputs()
+            .map_err(|refused| Problem::new(&entry.id, refused))?;
+        Ok(Solving {
+            candidates: entry_candidates(entry)?,
+            written,
             settings,
-            &candidates.snapshot_inputs(),
-        ),
+        })
+    }
+
+    /// The candidates the reference tries, none where there are none.
+    pub fn candidates(&self) -> Option<&ReferenceCandidates> {
+        self.candidates.as_ref()
+    }
+
+    /// The candidates `candidates`, and no setting.
+    pub fn listing(candidates: ReferenceCandidates) -> Solving {
+        Solving {
+            candidates: Some(candidates),
+            ..Solving::default()
+        }
+    }
+
+    /// The candidates `candidates`, where there are any, and no setting.
+    pub fn listing_any(candidates: Option<&ReferenceCandidates>) -> Solving {
+        candidates
+            .cloned()
+            .map_or_else(Solving::default, Solving::listing)
+    }
+
+    /// These candidates, under these settings with each of `row`'s in
+    /// place of its own; or why `row`'s cannot be given.
+    pub fn under(&self, row: &SolveSettings) -> Result<Solving, String> {
+        let written = self.written.overlaid(row);
+        let settings = written.inputs()?;
+        Ok(Solving {
+            candidates: self.candidates.clone(),
+            written,
+            settings,
+        })
     }
 }
 
 /// The candidates `entry` gives the reference, none where it gives none;
 /// or the problem, naming the entry, that keeps them from being tried.
-pub fn entry_candidates(entry: &LoadedEntry) -> Result<Option<ReferenceCandidates>, Problem> {
+fn entry_candidates(entry: &LoadedEntry) -> Result<Option<ReferenceCandidates>, Problem> {
     let Some(given) = &entry.record.candidates else {
         return Ok(None);
     };
@@ -111,23 +182,6 @@ pub fn entry_candidates(entry: &LoadedEntry) -> Result<Option<ReferenceCandidate
                 format!("the reference refuses the candidates: {refused:?}"),
             )
         })
-}
-
-/// What an entry gives the solve: the candidates the reference tries, and
-/// the settings.
-#[derive(Debug, Clone, Default)]
-pub struct Solving {
-    candidates: Option<ReferenceCandidates>,
-    settings: SettingInputs,
-}
-
-impl Solving {
-    /// What `entry` gives the solve, from its `[candidates]` and its
-    /// `[settings]`; or the problem, naming the entry, that keeps it from
-    /// being given.
-    pub fn of_entry(entry: &LoadedEntry) -> Result<Solving, Problem> {
-        todo!("{}: step-10 of #11845", entry.id)
-    }
 }
 
 /// The value the reference tries for `candidate`, or why it cannot be

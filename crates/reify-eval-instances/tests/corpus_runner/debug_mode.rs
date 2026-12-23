@@ -9,7 +9,7 @@ use reify_eval_instances::{CoreReport, Host, HostAnswer, MemberKinds, Settings};
 
 use crate::corpus_tree::{EntryId, Problem};
 use crate::scenario_builders::{compiled, in_entry, path};
-use crate::solving::{host_and_kinds, load};
+use crate::solving::{Solving, host_and_kinds, load};
 
 /// One problem per report of the core, each naming `entry`, the path and
 /// what the core found.
@@ -71,7 +71,7 @@ fn asks_a_value(host: &mut Host, kinds: &MemberKinds, built_by: &str) {
         kinds,
         &[in_entry("A")],
         &Settings::default(),
-        None,
+        &Solving::default(),
     );
     let answer = host
         .answer(&loaded, &path("A.u"))
