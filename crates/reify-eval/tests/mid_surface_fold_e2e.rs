@@ -5,9 +5,13 @@
 //! See `docs/prds/v0_4/shell-extract-engine-bridge.md` §9 and
 //! `crates/reify-eval/src/shell_extract_compute.rs` for the implementation.
 //!
-//! # Degraded observable signal
+//! # Where the full ζ signal is pinned
 //!
-//! Per the PRD's §9 Phase 5 task ζ Prereqs clause and the escalation esc-3596-14:
+//! This file asserts the fold half of the ζ signal, the degraded form the
+//! PRD's §9 Phase 5 task ζ Prereqs clause and the escalation esc-3596-14
+//! allowed: a shell-extract dispatch populates the engine's topology attribute
+//! table with deterministic `MidSurfaceFace` / `MidSurfaceEdge` entries. The
+//! full signal is pinned elsewhere:
 //! - Clause 1 (the `.ri` region selector) is pinned in its converged form,
 //!   `let mid = mid_surface(body)` indexed `mid[0]`, by
 //!   `harness_topology_selector/shell_extract_mid_surface_region_round_trip.rs`.
@@ -297,9 +301,9 @@ fn run_compute_dispatch_folds_mid_surface_attributes_into_engine_table() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Two independent fresh Engines running the same shell-extract dispatch must
-/// produce byte-identical topology_attribute_table entries — the achievable
-/// form of "round-trip across engine restart" given that the table is
-/// rebuild-derived (persistent-cache disk rehydration is task ι scope).
+/// produce byte-identical topology_attribute_table entries — "round-trip
+/// across engine restart" by re-derivation alone. Disk rehydration is pinned
+/// by `harness_topology_selector/shell_extract_persistent_cache_round_trip.rs`.
 ///
 /// Also verifies:
 /// - VC is in Freshness::Final after both dispatches.
