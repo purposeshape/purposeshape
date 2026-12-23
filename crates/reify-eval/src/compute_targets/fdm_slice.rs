@@ -582,14 +582,15 @@ mod tests {
     use reify_core::DimensionVector;
 
     use super::super::stdlib_inputs::test_support::{
-        assert_one_coded_error, assert_quiet_failure, fdm_process, with_field, without_field,
+        assert_one_coded_error, assert_quiet_failure, fdm_process, fdm_slice_options, with_field,
+        without_field,
     };
 
     /// The `[body, FDMProcess, FDMSliceOptions]` value inputs: a complete
-    /// FDMProcess, which `read_slice_settings` decodes; the body and options
-    /// are not read from `value_inputs`.
+    /// FDMProcess and FDMSliceOptions, which `read_slice_settings` decodes;
+    /// the body is not read from `value_inputs`.
     fn slice_inputs() -> [Value; 3] {
-        [Value::Undef, fdm_process(), Value::Undef]
+        [Value::Undef, fdm_process(), fdm_slice_options()]
     }
 
     /// A hand-built 2-bead / 2-layer Toolpath with one in-layer and one
@@ -1626,7 +1627,7 @@ mod tests {
     #[test]
     fn read_slice_settings_rejects_a_bare_layer_height() {
         let process = with_field(fdm_process(), "layer_height", Value::Real(0.2));
-        let Err(err) = read_slice_settings(&[Value::Undef, process, Value::Undef]) else {
+        let Err(err) = read_slice_settings(&[Value::Undef, process, fdm_slice_options()]) else {
             unreachable!("a bare layer_height must be rejected");
         };
         assert_one_coded_error(
@@ -1641,7 +1642,7 @@ mod tests {
     /// `FdmSlicerUnavailable` Info, and an unresolved one fails quietly.
     fn dispatch_without_a_slicer(process: Value) -> ComputeOutcome {
         fdm_slice_dispatch(
-            &[Value::Undef, process, Value::Undef],
+            &[Value::Undef, process, fdm_slice_options()],
             &[],
             None,
             None,
@@ -1671,6 +1672,43 @@ mod tests {
     #[test]
     fn an_unresolved_process_fails_quietly() {
         assert_quiet_failure(&dispatch_without_a_slicer(Value::Undef));
+    }
+
+    /// `fdm::slice` decodes its FDMSliceOptions before the slicer check, so an
+    /// off-ladder `target_fidelity` fails with one coded Error whether or not a
+    /// slicer is installed. A missing binary proves the refusal precedes any
+    /// spawn: spawning it would fail with the uncoded `fdm_slice: ...` error.
+    #[test]
+    fn an_off_ladder_slice_target_fidelity_fails_naming_it_before_any_spawn() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("no-such-slicer");
+        for fidelity in [5, -1] {
+            let options = with_field(fdm_slice_options(), "target_fidelity", Value::Int(fidelity));
+            for slicer_bin in [None, Some(missing.as_path())] {
+                assert_one_coded_error(
+                    &fdm_slice_dispatch(
+                        &[Value::Undef, fdm_process(), options.clone()],
+                        &[],
+                        slicer_bin,
+                        None,
+                        &CancellationHandle::new(),
+                    ),
+                    DiagnosticCode::ComputeInputMalformed,
+                    "FDMSliceOptions.target_fidelity",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unresolved_slice_options_fail_quietly() {
+        assert_quiet_failure(&fdm_slice_dispatch(
+            &[Value::Undef, fdm_process(), Value::Undef],
+            &[],
+            None,
+            None,
+            &CancellationHandle::new(),
+        ));
     }
 
     /// REVIEW-FIX (blocking issue 2/2, robustness_unit_mismatch): the STL
