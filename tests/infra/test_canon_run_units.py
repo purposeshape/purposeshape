@@ -683,6 +683,94 @@ class RealPathSupervision(CliCase):
         self.assert_no_record()
 
 
+def without(env, *names, prefixes=()):
+    """env minus names and every variable starting with one of prefixes."""
+    return {
+        name: value
+        for name, value in env.items()
+        if name not in names and not name.startswith(tuple(prefixes))
+    }
+
+
+class UntouchedCargoUnderACanonSupervisor(CliCase):
+    """A cargo the primitive leaves untouched under a CANON supervisor reaches only its server, or none.
+
+    The inherited environment is the one verify.sh leaves: the sccache wrapper and the host
+    server's port, which runs outside CANON's mount namespace.
+    """
+
+    def setUp(self):
+        super().setUp()
+        caller_home = os.path.join(self.tmp, "caller-cargo-home")
+        os.mkdir(caller_home)
+        self.env.update(
+            RUSTC_WRAPPER="sccache",
+            CARGO_BUILD_RUSTC_WRAPPER="sccache",
+            SCCACHE_SERVER_PORT="4226",
+            CARGO_INCREMENTAL="0",
+            CARGO_HOME=caller_home,
+        )
+        self.outside = os.path.join(self.tmp, "elsewhere")
+
+    def nest_under(self, policy):
+        """REIFY_CANON_ACTIVE naming this tree and a CANON supervisor with policy's cache; returns its server."""
+        server = None
+        if canon_cache.uses_guard(policy):
+            server = canon_cache.ServerAddress(
+                socket=os.path.join(self.tmp, ".reify-sccache.1.sock"),
+                sccache=os.path.join(self.tmp, "real-bin", "sccache"),
+                uncached_log=os.path.join(self.tmp, ".reify-canon-uncached.1.log"),
+                fallback_dir=os.path.join(self.tmp, "fallback"),
+                fallback_cap="10G",
+            )
+        supervisor = canon_run.Supervisor(canon_run.Mode.CANON, canon_cache.CacheEnvironment(policy, server))
+        tree = canon_run.find_tree(self.tree, {})
+        self.env["REIFY_CANON_ACTIVE"] = canon_run.format_active(tree, self.env["REIFY_CANON_ROOT"], supervisor)
+        return server
+
+    def serverless(self, env):
+        """env as a no-server policy leaves it: no compiler wrapper and no sccache variable."""
+        return without(env, "RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER", prefixes=("SCCACHE_",))
+
+    def one_call_env(self, result, args, *, cwd=None):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = fx.read_calls(self.fake)
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(calls[0]["argv"], [self.fake_cargo, *args])
+        self.assertEqual(calls[0]["cwd"], cwd or self.sub)
+        return calls[0]["env"]
+
+    def test_incremental_build_dir_outside_the_tree_gets_no_wrapper_and_no_sccache_variable(self):
+        self.nest_under(canon_cache.Policy.INCREMENTAL)
+        self.env["CARGO_TARGET_DIR"] = self.outside
+        env = self.one_call_env(self.cargo("build"), ["build"])
+        self.assertEqual(env, self.serverless(self.env))
+
+    def test_incremental_pass_through_subcommand_gets_no_wrapper_and_no_sccache_variable(self):
+        self.nest_under(canon_cache.Policy.INCREMENTAL)
+        env = self.one_call_env(self.cargo("metadata"), ["metadata"])
+        self.assertEqual(env, self.serverless(self.env))
+
+    def test_incremental_supervised_real_path_cargo_gets_no_wrapper_and_no_sccache_variable(self):
+        fx.write_host_config(self.env["REIFY_CANON_HOST_CONFIG"], enabled=True)
+        Path(self.target, "debug", ".fingerprint").mkdir(parents=True)
+        self.nest_under(canon_cache.Policy.INCREMENTAL)
+        env = self.one_call_env(self.cargo("build"), ["build"])
+        active = canon_run.parse_active(env.pop("REIFY_CANON_ACTIVE", None))
+        self.assertEqual(active.supervisor, canon_run.Supervisor(canon_run.Mode.REAL_PATH, None))
+        self.assertEqual(env, without(self.serverless(self.env), "REIFY_CANON_ACTIVE"))
+
+    def test_shared_build_dir_outside_the_tree_reaches_only_the_supervisors_server(self):
+        server = self.nest_under(canon_cache.Policy.SHARED)
+        self.env["CARGO_TARGET_DIR"] = self.outside
+        env = self.one_call_env(self.cargo("build"), ["build"])
+        self.assertEqual(env["SCCACHE_SERVER_UDS"], server.socket)
+        self.assertNotIn("SCCACHE_SERVER_PORT", env)
+        self.assertEqual((env["RUSTC_WRAPPER"], env["CARGO_BUILD_RUSTC_WRAPPER"]), ("sccache", "sccache"))
+        self.assertEqual((env["CARGO_HOME"], env["CARGO_INCREMENTAL"]), (self.env["CARGO_HOME"], "0"))
+        self.assertEqual(env["REIFY_CANON_ACTIVE"], self.env["REIFY_CANON_ACTIVE"])
+
+
 class BoundRoute(CliCase):
     """C4-C6 on the BOUND route, with CANON the tree itself (fx.BOUND_RUNNER) and a fake sccache."""
 
