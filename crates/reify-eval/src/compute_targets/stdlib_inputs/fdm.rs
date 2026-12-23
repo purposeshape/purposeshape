@@ -1,11 +1,13 @@
-//! The FDM structure family's decoders: `FDMProcess`, `AsPrintedOptions`
-//! and `FDMCouponOverride`.
+//! The FDM structure family's decoders: `FDMProcess`, `AsPrintedOptions`,
+//! `FDMSliceOptions` and `FDMCouponOverride`.
 //!
 //! Undef policy (ruling R5 B1; PRD `dimension-checked-readers.md` decision 2
 //! / row B6): every position is `Unresolved` on `Undef`, so a trampoline fails
 //! quietly through `into_failed`.
 
-use reify_fdm::{BaseElastic, CouponOverride, InfillPattern};
+use std::sync::LazyLock;
+
+use reify_fdm::{BaseElastic, CouponOverride, InfillPattern, Rung};
 use reify_ir::{StructureInstanceData, UnitVec3};
 use reify_solver_elastic::IsotropicElastic;
 
@@ -107,13 +109,42 @@ fn base_material(material: &StructureInstanceData) -> Result<BaseElastic, InputD
     })
 }
 
+/// The `target_fidelity` Int of `data`, part of `input`, as the fidelity
+/// [`Rung`] it names. A non-Int, `Undef`, absent or negative value gets
+/// [`required_count`]'s failure; an Int naming no rung in [`Rung::ALL`] is a
+/// `WrongShape` listing the valid fidelities — never capped to the top rung.
+fn required_rung(
+    data: &StructureInstanceData,
+    input: &'static str,
+) -> Result<Rung, InputDecodeError> {
+    const KEY: &str = "target_fidelity";
+    let n: i64 = required_count(data, input, KEY)?;
+    Rung::from_fidelity(n).ok_or_else(|| {
+        InputDecodeError::wrong_shape(input, Some(KEY), FIDELITY_RUNGS.as_str(), n.to_string())
+    })
+}
+
+/// The `WrongShape` expectation of [`required_rung`], derived from
+/// [`Rung::ALL`] (e.g. "a fidelity rung: 0 (RFast) or 1 (R0)").
+static FIDELITY_RUNGS: LazyLock<String> = LazyLock::new(|| {
+    let valid = Rung::ALL
+        .iter()
+        .map(|r| format!("{} ({r:?})", r.fidelity()))
+        .collect::<Vec<_>>()
+        .join(" or ");
+    format!("a fidelity rung: {valid}")
+});
+
 /// The `AsPrintedOptions` params the as-printed trampolines read, in SI.
-/// `target_fidelity` is not decoded (#7087).
+///
+/// `target_fidelity` is the rung the `fdm::as_printed_material` ladder
+/// computes; each rung producer IS one rung and ignores it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct AsPrintedOptions {
     pub(crate) line_width: f64,
     pub(crate) coupon: CouponOverride,
     pub(crate) orthotropic: bool,
+    pub(crate) target_fidelity: Rung,
 }
 
 impl DecodeStdlibInput for AsPrintedOptions {
@@ -128,6 +159,25 @@ impl DecodeStdlibInput for AsPrintedOptions {
                 "coupon",
             )?)?,
             orthotropic: required_bool(data, Self::STRUCTURE, "orthotropic")?,
+            target_fidelity: required_rung(data, Self::STRUCTURE)?,
+        })
+    }
+}
+
+/// The `FDMSliceOptions` params `fdm_slice` reads. `target_fidelity` is
+/// validated but does not change the slice: every rung up to R0 consumes the
+/// same full slice.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FdmSliceOptions {
+    pub(crate) target_fidelity: Rung,
+}
+
+impl DecodeStdlibInput for FdmSliceOptions {
+    const STRUCTURE: &'static str = "FDMSliceOptions";
+
+    fn decode_fields(data: &StructureInstanceData) -> Result<Self, InputDecodeError> {
+        Ok(FdmSliceOptions {
+            target_fidelity: required_rung(data, Self::STRUCTURE)?,
         })
     }
 }
