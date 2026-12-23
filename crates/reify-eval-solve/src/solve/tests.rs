@@ -522,6 +522,27 @@ fn an_inner_solve_s_own_failure_under_one_trial_is_the_outer_answer_though_anoth
     assert_eq!(answered, vec![not_built_yet(UnbuiltSolve::RealSearch)]);
 }
 
+// Reproduces followup:11840:esc-11840-2-deferred-suggestions (spec Part 3 C4, D10).
+/// C4 with an inner block: under each outer trial, the inner solve of `k`
+/// is blocked by `a.blank`, which fails for a cause no unknown can affect.
+/// The outer solve, re-answering that failure under C4, names it below
+/// `Asm`, as `a.blank`, never as `blank`, a member `Asm` does not have.
+#[test]
+fn an_inner_solve_s_blocked_failure_is_named_below_the_outer_solve_s_instance() {
+    // `blank` fails: the geometry member row is emptied in this test's own
+    // setup (geometry-on-the-core 5.1, D26).
+    let answered = answers_geometry_row_emptied(
+        "structure def Beam { param len : Length   let blank = box(10mm, 10mm, 10mm)   \
+         pub let k : Length = auto   constraint k * len * 1mm <= volume(blank) }\n\
+         structure def Asm { let u : Length = auto   constraint u >= 10mm   \
+         sub a : Beam { len = u }   constraint self.a.k <= 95mm }\n",
+        "Asm",
+        &[("Asm.u", mms(&[10.0, 20.0])), ("Asm.a.k", mms(&[90.0]))],
+        &["Asm/solves.u"],
+    );
+    assert_eq!(answered, vec![blocked_by(vec![member("a"), member("blank")])]);
+}
+
 /// With the inner `k` listed too, each outer trial runs the inner solve,
 /// and the last trial agrees with the accepting one.
 #[test]
