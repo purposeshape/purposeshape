@@ -17,7 +17,7 @@
 
 use reify_core::DefinitionName;
 use reify_eval_instances::{Host, Loaded, MemberKinds, Registration, Settings};
-use reify_eval_solve::ReferenceCandidates;
+use reify_eval_solve::{ReferenceCandidates, SettingInputs};
 use reify_eval_source::DefinitionList;
 use reify_ir::Value;
 
@@ -113,6 +113,23 @@ pub fn entry_candidates(entry: &LoadedEntry) -> Result<Option<ReferenceCandidate
         })
 }
 
+/// What an entry gives the solve: the candidates the reference tries, and
+/// the settings.
+#[derive(Debug, Clone, Default)]
+pub struct Solving {
+    candidates: Option<ReferenceCandidates>,
+    settings: SettingInputs,
+}
+
+impl Solving {
+    /// What `entry` gives the solve, from its `[candidates]` and its
+    /// `[settings]`; or the problem, naming the entry, that keeps it from
+    /// being given.
+    pub fn of_entry(entry: &LoadedEntry) -> Result<Solving, Problem> {
+        todo!("{}: step-10 of #11845", entry.id)
+    }
+}
+
 /// The value the reference tries for `candidate`, or why it cannot be
 /// tried.
 fn tried_value(candidate: &ExpectedValue) -> Result<Value, String> {
@@ -149,25 +166,29 @@ mod tests {
     use reify_core::DimensionVector;
     use reify_ir::Value;
 
-    use reify_eval_solve::ReferenceCandidates;
+    use reify_eval_solve::{ReferenceCandidates, Setting, SettingValue};
 
-    use super::{entry_candidates, tried_value};
+    use super::{Solving, tried_value};
     use crate::expected_value::parse;
     use crate::ordered_answers::mm;
     use crate::scenario_builders::path;
     use crate::seeded::seeded;
 
     /// An entry gives its candidates to the reference (leaf ε₂, #11840), as
-    /// `ReferenceCandidates` built from the same lists.
+    /// `ReferenceCandidates` built from the same lists, and its settings to
+    /// the solve as the table's inputs (leaf ι, #11845).
     #[test]
-    fn the_solve_crate_takes_candidates_for_the_reference() {
+    fn an_entry_gives_the_solve_its_candidates_and_its_settings() {
         let entry = seeded(
             "seeded-listed-for-the-reference",
             r#"tests = "seeded"
 rule = "seeded"
 provenance = "PRD 12.1 rule 10"
-needs = ["unknown", "reference"]
+needs = ["unknown", "reference", "settings"]
 answer_basis = "seeded"
+
+[settings]
+discrete_combinations = 5
 
 [[candidates.unknown]]
 path = "Asm.x"
@@ -190,9 +211,14 @@ decision = { word = "decided" }
         let reference =
             ReferenceCandidates::new(lists.iter().map(|(at, values)| (path(at), values.clone())))
                 .unwrap_or_else(|refused| panic!("the lists are taken: {refused:?}"));
-        let given = entry_candidates(&entry)
-            .unwrap_or_else(|problem| panic!("the reference takes the candidates: {problem}"));
-        assert_eq!(given, Some(reference));
+        let given = Solving::of_entry(&entry)
+            .unwrap_or_else(|problem| panic!("the solve takes the entry's inputs: {problem}"));
+        assert_eq!(given.candidates, Some(reference));
+        assert_eq!(
+            given.settings.value(Setting::DiscreteCombinations),
+            Some(SettingValue::Count(5))
+        );
+        assert_eq!(given.settings.value(Setting::IntegerDomainValues), None);
     }
 
     fn tried(text: &str) -> Result<Value, String> {
