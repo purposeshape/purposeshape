@@ -825,6 +825,7 @@ A path is a root, then a flat sequence of steps, and any step may follow any oth
 | A call in a member's expression that a child kind answers (`volume(body)`), by its chain, which may hold an element's link as `/made`'s does | `/call[i,j,...]` | `Asm.v/call[0]`, `Asm.v/call[1,0]` |
 | The instance's tolerance class | `/tolerance` | `Asm/tolerance`, `Asm.a/tolerance` |
 | The list of the instance's members that are bodies | `/bodies` | `Asm.a/bodies` |
+| The instance's display list, and its export set | `/display`, `/export-set` | `Asm/display`, `Asm.a/export-set` |
 
 An unknown's site is an anchor, then at least one segment:
 
@@ -843,6 +844,7 @@ An unknown's site is an anchor, then at least one segment:
 - The steps are a free sequence, not a grammar of which step may follow which, because `Bracket/purpose[0]/constraint[0]/made[0]/constraint[0]` names a constraint of an instance made under a constraint (`purposes/instance-made-in-purpose-constraint-does-not-bear`).
 - Decided by building: the round trip over generated paths and `scenario_h1` in `crates/reify-core/tests/instance_path_text.rs`, and every path of the corpus parsed at load. The entries that decided it: `paths/path-text-round-trips-one-to-one` (a key holding a dot, a slash and `]`; a sub named `summary`), `paths/unnamed-steps-name-their-nodes`, `paths/keyed-entry-autos-have-distinct-paths`, `paths/mid-expression-opens-numbered-by-member-read`, `paths/made-open-as-value-paths`, `paths/constraint-braces-purpose-paths-by-position`, `paths/braces-guard-and-definition-guard-distinct-paths` and `purposes/instance-made-in-purpose-constraint-does-not-bear`. π (#10660) added a specialisation's type arguments, decided by the same round trip over generated paths that draw them.
 - Geometry leaf γ (#12296, docs/prds/geometry-on-the-core.md open question 6) added `/brep`, `/mesh`, `/call[...]`, `/tolerance` and `/bodies`, decided by the same round trip over generated paths that draw them. A call child is always named by its chain: there is no bare `/call`.
+- Geometry leaf ι (#12303) added `/display` and `/export-set`, decided by the same round trip over generated paths that draw them.
 - The type is `crates/reify-core/src/instance_path.rs`; its text, both ways, is `crates/reify-core/src/instance_path_text.rs`.
 
 **G. The parameter row's control.** Settled by Leo on 2026-11-26 and moved to Part 9. What remains to settle by building: the refusals at the edges (an element of a list, which has no arguments of its own until task 5482; an imported definition; a unit that cannot be written back exactly; an argument assigned under a guard in the braces) and the positions the parser must keep to add an argument.

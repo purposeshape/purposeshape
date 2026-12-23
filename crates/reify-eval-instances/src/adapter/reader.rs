@@ -462,7 +462,9 @@ pub(crate) fn walked(root: &ReferenceRoot, steps: &[PathStep]) -> Ref {
             | PathStep::Mesh
             | PathStep::Call(_)
             | PathStep::Tolerance
-            | PathStep::Bodies => panic!(
+            | PathStep::Bodies
+            | PathStep::Display
+            | PathStep::ExportSet => panic!(
                 "a unit's reference holds only member, element, count, open, braces and \
                  as-value steps, not {step:?}"
             ),

@@ -13,6 +13,7 @@ mod counts_relation;
 mod debug_mode;
 mod decision_form;
 mod declared_roots;
+mod display_forms;
 mod edit_sequence;
 mod entry;
 mod evaluate_step;

@@ -28,7 +28,10 @@ mod decision;
 mod declaration_choice;
 mod declarations;
 mod definition_table;
+mod display_list;
+mod drawn_members;
 mod elements;
+mod export_set;
 mod failure;
 mod forall_block;
 mod forall_values;
@@ -94,11 +97,12 @@ pub use decision::{Decided, Decision, Note, Supposed};
 pub use failure::{CountFailure, InstanceFailure, KernelKind, Unbuilt};
 pub use host::{
     AnswerFailure, BodyRuns, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, CoreCounts,
-    CoreReport, DecisionAnswer, DemandError, GapAnswer, GroupAnswer, GroupCounts, Host, HostAnswer,
-    ImpliedState, InnerReasonAnswer, KeyedChildAnswer, Loaded, LoopReportAnswer, MeasureAnswer,
-    ObjectiveAnswer, OutsideReadsAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, Registration,
-    ReportAnswer, Settings, SnapshotInputs, SolveAnswer, StoredResults, SummaryAnswer, TermAnswer,
-    Totals, UnknownAnswer, VerdictAnswer,
+    CoreReport, DecisionAnswer, DemandError, DrawnAnswer, ExportedAnswer, GapAnswer, GroupAnswer,
+    GroupCounts, Host, HostAnswer, ImpliedState, InnerReasonAnswer, KeyedChildAnswer, Loaded,
+    LoopReportAnswer, MeasureAnswer, ObjectiveAnswer, OutsideReadsAnswer, PlacementAnswer,
+    PlanningAnswer, ProblemAnswer, ReasonAnswer, Registration, ReportAnswer, Settings,
+    SnapshotInputs, SolveAnswer, StoredResults, SummaryAnswer, TermAnswer, Totals, UnknownAnswer,
+    VerdictAnswer,
 };
 pub use kernel_slot::{CALL_NAME, CallAnswer, KernelSlot, call_argument};
 pub use measured::{Comparison, MeasureTree, Measured};

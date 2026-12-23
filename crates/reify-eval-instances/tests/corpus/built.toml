@@ -5,6 +5,7 @@ built = [
     "connect",
     "constraint",
     "counts",
+    "display",
     "edits",
     "eval-reads",
     "gap-origins",

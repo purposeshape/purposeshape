@@ -78,6 +78,8 @@ words! {
     Call = "call",
     Tolerance = "tolerance",
     Bodies = "bodies",
+    Display = "display",
+    ExportSet = "export-set",
 }
 
 fn is_word_char(c: char) -> bool {
@@ -154,6 +156,8 @@ fn write_step(f: &mut fmt::Formatter<'_>, step: &PathStep) -> fmt::Result {
         PathStep::Call(chain) => write_chained(f, Word::Call, chain),
         PathStep::Tolerance => write_word(f, Word::Tolerance),
         PathStep::Bodies => write_word(f, Word::Bodies),
+        PathStep::Display => write_word(f, Word::Display),
+        PathStep::ExportSet => write_word(f, Word::ExportSet),
     }
 }
 
@@ -544,6 +548,8 @@ impl<'t> Parser<'t> {
             Word::Call => PathStep::Call(self.bracketed(Self::chain)?),
             Word::Tolerance => PathStep::Tolerance,
             Word::Bodies => PathStep::Bodies,
+            Word::Display => PathStep::Display,
+            Word::ExportSet => PathStep::ExportSet,
         })
     }
 

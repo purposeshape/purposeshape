@@ -241,6 +241,7 @@ vocabulary! {
     DecidedBelow = "decided-below", solve 12089, at_or_after_reference, warns;
     TrackedSources = "tracked-sources", solve 12088;
     GeometryValue = "geometry-value", geometry 12296;
+    Display = "display", geometry 12303;
     Geometry = "geometry", task 10611;
     Session = "session", task 10551;
     IndexedSubs = "indexed-subs", task 5482;
@@ -484,20 +485,25 @@ fn the_words_whose_leaves_raise_compile_warnings_are_path_argument_and_decided_b
 }
 
 #[test]
-fn geometry_value_is_the_one_word_of_the_geometry_plan_and_its_leaf_gamma_builds_it() {
-    let need = Need::try_from("geometry-value".to_string())
-        .unwrap_or_else(|error| panic!("`geometry-value` must be a word: {error}"));
-    assert_eq!(
-        need.owner(),
-        Owner(12296),
-        "γ #12296 builds `geometry-value`"
-    );
-    assert_eq!(need.owning_plan(), Some(Plan::Geometry));
-    assert!(!need.owned_by_instance_plan());
+fn the_words_of_the_geometry_plan_are_geometry_value_and_display_each_owned_by_its_leaf() {
+    for (word, owner, leaf) in [("geometry-value", 12296, "γ"), ("display", 12303, "ι")] {
+        let need = Need::try_from(word.to_string())
+            .unwrap_or_else(|error| panic!("`{word}` must be a word: {error}"));
+        assert_eq!(
+            need.owner(),
+            Owner(owner),
+            "{leaf} #{owner} builds `{word}`"
+        );
+        assert_eq!(need.owning_plan(), Some(Plan::Geometry), "`{word}`'s plan");
+        assert!(
+            !need.owned_by_instance_plan(),
+            "`{word}` is not a word of the instance plan"
+        );
+    }
     let geometry_words: Vec<&str> = Need::ALL
         .iter()
         .filter(|need| need.owning_plan() == Some(Plan::Geometry))
         .map(|need| need.word())
         .collect();
-    assert_eq!(geometry_words, ["geometry-value"]);
+    assert_eq!(geometry_words, ["geometry-value", "display"]);
 }

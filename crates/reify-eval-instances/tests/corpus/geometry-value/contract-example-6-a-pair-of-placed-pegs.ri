@@ -1,0 +1,9 @@
+structure def Peg {
+    param w : Length = 10mm
+    pub let body = box(w, w, 20mm)
+}
+structure def Pair {
+    sub a : Peg { w = 10mm } at transform3(orient_identity(), vec3(0mm, 0mm, 0mm))
+    sub b : Peg { w = 20mm } at transform3(orient_identity(), vec3(50mm, 0mm, 0mm))
+    let total_vol = volume(self.a.body) + volume(self.b.body)
+}

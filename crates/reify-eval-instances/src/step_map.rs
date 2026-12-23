@@ -56,7 +56,8 @@
 //! list of bodies, `/tolerance` and `/bodies`, are the instance's; a call a
 //! node's unit asks a kernel-slot kind to answer, `/call[chain]`, is in
 //! space `call`, keyed by its chain as a made instance is (geometry leaf γ,
-//! #12296).
+//! #12296). An instance's display list and export set, `/display` and
+//! `/export-set`, are its fixed children too (geometry leaf ι, #12303).
 //! A constraint's measure, `/measure`, is its fixed child (leaf ε₁ #11838).
 //! An objective term's cell, `/term[o,j]`, is in space `term`, keyed by two
 //! site links: the objective's position `o` in the problem's order and the
@@ -134,6 +135,10 @@ const MESH_WORD: &str = "mesh";
 const TOLERANCE_WORD: &str = "tolerance";
 /// The fixed child holding the list of an instance's bodies.
 const BODIES_WORD: &str = "bodies";
+/// The fixed child holding an instance's display list.
+const DISPLAY_WORD: &str = "display";
+/// The fixed child holding an instance's export set.
+const EXPORT_SET_WORD: &str = "export-set";
 /// The structural query listing each sub's and collection's value.
 const CHILDREN_WORD: &str = "children";
 /// The structural query splicing a collection's elements in.
@@ -279,6 +284,18 @@ pub(crate) fn tolerance() -> Step {
 /// The list of an instance's members that are bodies.
 pub(crate) fn bodies() -> Step {
     Step::new(FIXED, StepKey::Name(BODIES_WORD.into()))
+}
+
+/// An instance's display list: its bodies and its single subs, each with
+/// its mark, a sub with its placement.
+pub(crate) fn display() -> Step {
+    Step::new(FIXED, StepKey::Name(DISPLAY_WORD.into()))
+}
+
+/// An instance's export set: the bodies to export below it, placed in its
+/// frame.
+pub(crate) fn export_set() -> Step {
+    Step::new(FIXED, StepKey::Name(EXPORT_SET_WORD.into()))
 }
 
 /// The solve of an instance's unknowns, which each unknown reads its
@@ -719,7 +736,9 @@ pub(crate) fn braces_child(after: &PathStep) -> Option<Step> {
         | PathStep::Mesh
         | PathStep::Call(_)
         | PathStep::Tolerance
-        | PathStep::Bodies => None,
+        | PathStep::Bodies
+        | PathStep::Display
+        | PathStep::ExportSet => None,
     }
 }
 
@@ -747,6 +766,8 @@ fn step_steps(step: &PathStep) -> Option<Vec<Step>> {
         PathStep::Call(chain) => Some(vec![call(chain)]),
         PathStep::Tolerance => Some(vec![tolerance()]),
         PathStep::Bodies => Some(vec![bodies()]),
+        PathStep::Display => Some(vec![display()]),
+        PathStep::ExportSet => Some(vec![export_set()]),
         PathStep::Auto(site) => Some(vec![auto(site)]),
         PathStep::Purpose(k) => Some(vec![purpose(*k)]),
         PathStep::At(sub) => Some(vec![at(sub)]),

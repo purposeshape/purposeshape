@@ -95,6 +95,9 @@ pub(crate) struct DeclaredMember {
     /// Whether every declaration of its name declares a shape
     /// ([`is_a_shape`]).
     shape: bool,
+    /// Whether every declaration of its name is written `aux`
+    /// ([`DeclaredMember::is_aux`]).
+    aux: bool,
 }
 
 impl DeclaredMember {
@@ -116,6 +119,14 @@ impl DeclaredMember {
     /// instance kind of a definition, a collection of instances, or a port.
     pub(crate) fn declares_a_summary(&self) -> bool {
         self.evaluated_by.declares_a_summary()
+    }
+
+    /// Whether the member is written `aux` (geometry-on-the-core 5.8): where
+    /// every declaration of its name is, so a name written `aux` under one
+    /// guard and not under another is not, since drawing or exporting an
+    /// aux member is visible and leaving out a real one is not.
+    pub(crate) fn is_aux(&self) -> bool {
+        self.aux
     }
 
     /// The unit of its own definition a geometry member whose value is a
@@ -272,12 +283,14 @@ pub(crate) fn declared_members(
                 .declarations
                 .iter()
                 .all(|(member, _)| is_a_shape(&member.declared_type));
+            let aux = written.declarations.iter().all(|(member, _)| member.aux);
             DeclaredMember {
                 name: written.name,
                 evaluated_by,
                 guards,
                 role,
                 shape,
+                aux,
             }
         })
         .collect()

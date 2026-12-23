@@ -470,6 +470,19 @@ fn the_geometry_children_print_and_parse_back() {
             "Asm.a/bodies",
             path(asm(), vec![member("a"), PathStep::Bodies]),
         ),
+        ("Asm/display", path(asm(), vec![PathStep::Display])),
+        (
+            "Asm.a/display",
+            path(asm(), vec![member("a"), PathStep::Display]),
+        ),
+        (
+            "Asm.a/export-set",
+            path(asm(), vec![member("a"), PathStep::ExportSet]),
+        ),
+        (
+            "Asm.display.export",
+            path(asm(), vec![member("display"), member("export")]),
+        ),
         (
             "Asm.brep.mesh",
             path(asm(), vec![member("brep"), member("mesh")]),
@@ -498,6 +511,8 @@ fn the_geometry_words_add_no_refusal_and_the_one_rule_still_holds() {
         PathStep::Call(chain(&[0])),
         PathStep::Tolerance,
         PathStep::Bodies,
+        PathStep::Display,
+        PathStep::ExportSet,
     ];
     for word in &words {
         for before in [
@@ -682,6 +697,8 @@ choices!(STEPS, step_kind, PathStep {
     PathStep::Call(_) => |rng| Some(PathStep::Call(draw_chain(rng))),
     PathStep::Tolerance => |_| Some(PathStep::Tolerance),
     PathStep::Bodies => |_| Some(PathStep::Bodies),
+    PathStep::Display => |_| Some(PathStep::Display),
+    PathStep::ExportSet => |_| Some(PathStep::ExportSet),
 });
 
 choices!(ELEMENTS, element_kind, PathElement {

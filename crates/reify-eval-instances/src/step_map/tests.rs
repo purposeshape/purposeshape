@@ -11,10 +11,10 @@ use super::{
     braces_connect_index, braces_constraint, braces_constraint_index, braces_guard,
     braces_guard_index, braces_member, braces_member_name, brep, call, connect, connect_index,
     constrained, constrained_name, constraint, constraint_index, core_steps, count, count_name,
-    definition, definition_name, defs, element, element_of, guard, guard_index, is_made_or_opened,
-    made, made_by, made_list, member, member_name, mesh, open, open_chain, problem, purpose,
-    purpose_index, root, solves, structural_query, structural_query_of, structural_query_steps,
-    summary, tolerance, typed,
+    definition, definition_name, defs, display, element, element_of, export_set, guard,
+    guard_index, is_made_or_opened, made, made_by, made_list, member, member_name, mesh, open,
+    open_chain, problem, purpose, purpose_index, root, solves, structural_query,
+    structural_query_of, structural_query_steps, summary, tolerance, typed,
 };
 
 fn name(text: &str) -> PathName {
@@ -751,8 +751,17 @@ fn the_geometry_children_are_fixed_children_and_a_call_is_keyed_by_its_chain() {
     assert_eq!(core_steps(&[PathStep::Mesh]), Ok(vec![mesh()]));
     assert_eq!(core_steps(&[PathStep::Tolerance]), Ok(vec![tolerance()]));
     assert_eq!(core_steps(&[PathStep::Bodies]), Ok(vec![bodies()]));
+    assert_eq!(core_steps(&[PathStep::Display]), Ok(vec![display()]));
+    assert_eq!(core_steps(&[PathStep::ExportSet]), Ok(vec![export_set()]));
     assert_eq!(core_steps(&[PathStep::Call(c.clone())]), Ok(vec![call(&c)]));
-    let fixed = [brep(), mesh(), tolerance(), bodies()];
+    let fixed = [
+        brep(),
+        mesh(),
+        tolerance(),
+        bodies(),
+        display(),
+        export_set(),
+    ];
     for (position, step) in fixed.iter().enumerate() {
         assert_eq!(member_name(step), None, "{step:?}");
         for other in [
@@ -774,6 +783,8 @@ fn the_geometry_children_are_fixed_children_and_a_call_is_keyed_by_its_chain() {
         ("mesh", mesh()),
         ("tolerance", tolerance()),
         ("bodies", bodies()),
+        ("display", display()),
+        ("export_set", export_set()),
         ("call", call(&c)),
     ] {
         assert_ne!(member(&name(word)), step, "{word}");
