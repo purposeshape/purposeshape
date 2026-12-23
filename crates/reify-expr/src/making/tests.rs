@@ -957,3 +957,98 @@ fn a_place_holding_no_site_has_no_static_chain() {
         "the root is a sum, and no node stands at [9, 9, 9]"
     );
 }
+
+// ── a call whose callee the table does not hold ─────────────────────────────
+
+/// A call of `module::name(x: Length)` given `1mm`: a callee the compiler
+/// names exactly (PRD cross-module-lexical-scoping C-I7), which `SOURCE`'s
+/// table may not hold.
+fn call_of(module: &str, name: &str) -> CompiledExpr {
+    let callee = reify_ir::FnRef::new(
+        reify_core::DefRef::new(reify_core::ModulePath::single(module), name),
+        vec![reify_core::Type::length()],
+    );
+    CompiledExpr::user_function_call(
+        callee,
+        vec![CompiledExpr::literal(mm(1.0), reify_core::Type::length())],
+        reify_core::Type::length(),
+    )
+}
+
+/// The old engine's reader: the call has no value, and the cause sink holds
+/// exactly one `OpContractFailed { UnboundCallee }` (C-I8, INV-SF-1) — both
+/// for a name no function has and for `dbl` of a module other than the one
+/// that declares the table's `dbl`, which evaluation no longer re-resolves.
+#[test]
+fn under_the_old_engines_reader_an_unbound_callee_is_undef_with_its_cause() {
+    let compiled = compiled();
+    for call in [call_of("making", "absent"), call_of("elsewhere", "dbl")] {
+        let empty = ValueMap::new();
+        let sink: RefCell<Vec<UndefCause>> = RefCell::new(Vec::new());
+        let ctx = EvalContext::new(&empty, &compiled.functions).with_undef_cause_sink(&sink);
+        assert_eq!(eval_expr(&call, &ctx), Value::Undef, "{call:?}");
+        let causes = sink.into_inner();
+        assert!(
+            matches!(
+                causes.as_slice(),
+                [UndefCause::OpContractFailed {
+                    code: reify_core::DiagnosticCode::UnboundCallee,
+                    ..
+                }]
+            ),
+            "exactly one UnboundCallee cause for {call:?}; got {causes:?}"
+        );
+    }
+}
+
+/// A store that records each call it is told the walk cannot enter, and
+/// refuses it (not here yet).
+#[derive(Default)]
+struct UncalledReader {
+    uncalled: RefCell<Vec<(String, UncalledFunction)>>,
+}
+
+impl PendingReader for UncalledReader {
+    fn read(&self, _id: &ValueCellId) -> CellRead {
+        CellRead::Here(Value::Undef)
+    }
+
+    fn make(&self, request: &MakeRequest) -> CellRead {
+        panic!("the call constructs nothing: {request:?}")
+    }
+
+    fn open(&self, request: &OpenRequest) -> CellRead {
+        panic!("the call opens nothing: {request:?}")
+    }
+
+    fn function_not_called(&self, function: &str, why: UncalledFunction) -> CellRead {
+        self.uncalled.borrow_mut().push((function.to_string(), why));
+        CellRead::NotHereYet
+    }
+
+    fn call(&self, request: &CallRequest) -> CellRead {
+        panic!("the call asks no built-in: {request:?}")
+    }
+}
+
+/// The new engine's round reader: a callee whose bare name no function has
+/// is still refused by that bare name as `NotInTable`, and records no
+/// old-reader cause.
+#[test]
+fn under_the_new_engines_reader_an_unbound_callee_is_refused_by_its_bare_name() {
+    let compiled = compiled();
+    let reader = UncalledReader::default();
+    let empty = ValueMap::new();
+    let sink: RefCell<Vec<UndefCause>> = RefCell::new(Vec::new());
+    let ctx = EvalContext::new(&empty, &compiled.functions).with_undef_cause_sink(&sink);
+    assert_eq!(
+        eval_expr_or_pending(&call_of("nowhere", "absent"), &ctx, &reader),
+        Evaluated::Pending
+    );
+    let causes = sink.into_inner();
+    assert!(causes.is_empty(), "the round reader records no old-reader cause; got {causes:?}");
+    assert_eq!(
+        reader.uncalled.into_inner(),
+        vec![("absent".to_string(), UncalledFunction::NotInTable)]
+    );
+}
