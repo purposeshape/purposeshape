@@ -13,9 +13,10 @@ use reify_compiler::CompiledModule;
 use reify_compiler::cfg::CfgSet;
 use reify_compiler::module_dag::ModuleResolver;
 use reify_compiler::program::{CompiledProgram, compile_program};
-use reify_core::{DiagnosticCode, Severity, Type};
-use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Satisfaction};
+use reify_core::{DiagnosticCode, Type};
+use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, FnRef, Satisfaction};
 use reify_test_support::mocks::MockConstraintChecker;
+use reify_test_support::{errors_only, get_let_expr_in};
 
 /// Write each `(file name, source)` into a fresh directory and compile the
 /// program whose entry is `main.ri` (which must be among them).
@@ -40,12 +41,7 @@ fn compile_files(files: &[(&str, &str)]) -> CompiledProgram {
 
 /// Panics listing every Error-severity diagnostic the entry module carries.
 fn assert_no_errors(program: &CompiledProgram) {
-    let errors: Vec<_> = program
-        .entry()
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .collect();
+    let errors = errors_only(program.entry());
     assert!(errors.is_empty(), "expected no errors, got: {errors:#?}");
 }
 
@@ -88,20 +84,27 @@ fn non_self_param_types(function: &CompiledFunction) -> Vec<Type> {
         .collect()
 }
 
-/// The value expression of `template`'s let `member`.
-fn let_expr<'m>(module: &'m CompiledModule, template: &str, member: &str) -> &'m CompiledExpr {
+/// The callee of `expr`, which must be a `UserFunctionCall`.
+fn callee_of(expr: &CompiledExpr) -> &FnRef {
+    match &expr.kind {
+        CompiledExprKind::UserFunctionCall { callee, .. } => callee,
+        other => panic!("expected a UserFunctionCall, got: {other:?}"),
+    }
+}
+
+/// The function `module` registers under `symbol` (e.g. a conformer's
+/// instance method `LengthBox::Boxed::put`).
+fn registered<'m>(module: &'m CompiledModule, symbol: &str) -> &'m CompiledFunction {
     module
-        .templates
+        .functions
         .iter()
-        .find(|t| t.name == template)
-        .unwrap_or_else(|| panic!("no template {template}"))
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("no cell {template}.{member}"))
-        .default_expr
-        .as_ref()
-        .expect("let has an expr")
+        .find(|f| f.name == symbol)
+        .unwrap_or_else(|| {
+            panic!(
+                "no registered {symbol}; functions: {:?}",
+                module.functions.iter().map(|f| &f.name).collect::<Vec<_>>()
+            )
+        })
 }
 
 const SCORED_LIB: &str = "module lib\n\
@@ -116,13 +119,8 @@ fn assert_scored_g_reads_lib_s_score(program: &CompiledProgram) {
     assert_eq!(non_self_param_types(g), vec![Type::length()]);
     assert_eq!(g.return_type, Type::length());
 
-    let fg = let_expr(entry, "Entry", "fg");
-    let CompiledExprKind::UserFunctionCall { callee, .. } = &fg.kind else {
-        panic!(
-            "expected Entry.fg to be a UserFunctionCall, got {:?}",
-            fg.kind
-        );
-    };
+    let fg = get_let_expr_in(entry, "Entry", "fg");
+    let callee = callee_of(fg);
     assert_eq!(fg.result_type, Type::length());
     assert_eq!(
         callee.params.get(1..),
@@ -196,7 +194,97 @@ fn a_default_fn_signature_naming_an_enum_two_imports_away_is_the_traits() {
     let f = assoc_fn(program.entry(), "Pad", "Graded", "f");
     let params = non_self_param_types(f);
     assert_eq!(params.len(), 1, "f's non-self params: {params:?}");
-    // Compared by its Display spelling, which names the enum without
-    // depending on how a `Type::Enum` identifies it.
-    assert_eq!(params[0].to_string(), "Enum(Grade)");
+    let Type::Enum(name) = &params[0] else {
+        panic!(
+            "expected f's param to resolve to p's enum, got {:?}",
+            params[0]
+        );
+    };
+    assert_eq!(name, "Grade");
+}
+
+// ── A trait-level type parameter in a default fn's signature ────────────────
+
+/// `trait Boxed<T>` with a default fn typed by the trait's `T`, a conformer
+/// binding `T` to `Length`, and an instance call of the default.
+const BOXED: &str = "module main\n\
+     trait Boxed<T> {\n    fn put(self, x: T) -> T { x }\n}\n\
+     structure def LengthBox : Boxed<Length> { }\n\
+     structure def Entry {\n    sub bx : LengthBox\n    let got = bx.(Boxed::put)(4mm)\n}\n";
+
+/// The trait reports its default's `T`, once per annotation (the param's and
+/// the return type's), because its reporting resolution has no type parameter
+/// in scope (#7866). The conformer adds no report of its own: it compiles the
+/// default against the stored signature, where `T` is a type parameter,
+/// instead of resolving `T` in its own scope.
+#[test]
+fn a_trait_level_type_param_in_a_default_fn_is_reported_by_the_trait_only() {
+    let program = compile_files(&[("main.ri", BOXED)]);
+    let unresolved: Vec<&str> = program
+        .entry()
+        .diagnostics
+        .iter()
+        .filter(|d| {
+            d.code == Some(DiagnosticCode::UnresolvedType) || d.message.contains("unresolved")
+        })
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(
+        unresolved,
+        vec!["unresolved type in trait 'Boxed': T"; 2],
+        "the only unresolved-type reports are the trait's, one per annotation; \
+         all diagnostics: {:#?}",
+        program.entry().diagnostics
+    );
+}
+
+/// The conformer's registered `put` takes the stored signature's
+/// `TypeParam("T")` after its receiver, the same type the dispatch candidate
+/// carries, so the instance call's key is that registered function.
+#[test]
+fn a_trait_level_generic_default_s_instance_call_key_is_the_registered_fn() {
+    let program = compile_files(&[("main.ri", BOXED)]);
+    let entry = program.entry();
+    let put = registered(entry, "LengthBox::Boxed::put");
+    assert_eq!(
+        put.params
+            .iter()
+            .map(|(_, ty)| ty.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            Type::StructureRef("LengthBox".to_string()),
+            Type::TypeParam("T".to_string()),
+        ],
+        "the registered fn takes the receiver, then the stored signature's T"
+    );
+    assert_eq!(
+        callee_of(get_let_expr_in(entry, "Entry", "got")),
+        &put.fn_ref()
+    );
+}
+
+/// The override sig-lock compares a conformer's concrete override with the
+/// default's declared signature, which keeps the trait's `T`: the trait-level
+/// `T` is not bound to the conformer's `Length` there (#7866), so the override
+/// draws a signature mismatch.
+#[test]
+fn a_concrete_override_of_a_trait_level_generic_default_is_a_signature_mismatch() {
+    let program = compile_files(&[(
+        "main.ri",
+        "module main\n\
+         trait Boxed<T> {\n    fn put(self, x: T) -> T { x }\n}\n\
+         structure def LengthBox : Boxed<Length> {\n    fn put(self, x: Length) -> Length { x }\n}\n",
+    )]);
+    let mismatches: Vec<_> = program
+        .entry()
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::TraitFnSignatureMismatch))
+        .collect();
+    assert_eq!(
+        mismatches.len(),
+        1,
+        "expected one TraitFnSignatureMismatch; all diagnostics: {:#?}",
+        program.entry().diagnostics
+    );
 }

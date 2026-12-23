@@ -853,10 +853,12 @@ fn render_assoc_fn_sig(sig: &CompiledAssocFnSig) -> String {
 /// True when a derived [`CompiledAssocFnSig`] carries a `Type::Error` in its
 /// (receiver-excluded) params or its return type — i.e. an annotation that
 /// failed to resolve. `collect_structure_assoc_fn_sigs` records `Type::Error`
-/// (via a throwaway diagnostic sink) for unresolvable annotations, while
-/// `compile_assoc_function` reports the real `UnresolvedType`; this predicate
-/// lets the phase-5 Fn arm skip the spurious `TraitFnSignatureMismatch` so one
-/// root cause yields one diagnostic. (task 3939 δ, reviewer amendment)
+/// (via a throwaway diagnostic sink) for unresolvable annotations, while the
+/// real `UnresolvedType` is reported elsewhere: for a conformer's own fn (an
+/// override) by [`resolve_written_assoc_fn_sig`], and for a trait default by
+/// compile_trait's `unresolved type in trait`. This predicate lets the phase-5
+/// Fn arm skip the spurious `TraitFnSignatureMismatch` so one root cause yields
+/// one diagnostic. (task 3939 δ, reviewer amendment)
 ///
 /// Both sites that report a `TraitFnSignatureMismatch` (the phase-5 Fn arm and
 /// the default-override sig-lock in `check_phase_resolve_assoc_fns`) apply it

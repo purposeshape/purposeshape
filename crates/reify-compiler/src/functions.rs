@@ -827,8 +827,11 @@ pub(crate) fn compile_assoc_function(
     let receiver_type = Type::StructureRef(conformer_name.to_string());
 
     // The leading `is_self` receiver is the conformer StructureRef; every other
-    // param takes its type from `sig`, in declaration order.
-    debug_assert_eq!(
+    // param takes its type from `sig`, in declaration order. A `sig` that does
+    // not type each non-self param exactly once is a caller bug: it panics here,
+    // in every build, rather than quietly typing a param `Type::Error` (which
+    // would suppress the diagnostics downstream of it).
+    assert_eq!(
         fn_def.params.iter().filter(|p| !p.is_self).count(),
         sig.params.len(),
         "compile_assoc_function: the signature given for '{}' must type each of its \
@@ -843,7 +846,13 @@ pub(crate) fn compile_assoc_function(
             let ty = if p.is_self {
                 receiver_type.clone()
             } else {
-                sig_params.next().cloned().unwrap_or(Type::Error)
+                sig_params.next().cloned().unwrap_or_else(|| {
+                    panic!(
+                        "compile_assoc_function: the signature given for '{}' has no type \
+                         for its non-self param '{}' (the count was checked above)",
+                        fn_def.name, p.name,
+                    )
+                })
             };
             (p.name.clone(), ty)
         })

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use reify_core::{
     ConstraintNodeId, Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type, ValueCellId,
@@ -21,7 +21,7 @@ use crate::type_resolution::{ResolutionCtx, convert_type_params, resolve_type_ex
 use crate::types::{
     CompiledAssocFnSig, CompiledConstraint, CompiledPurpose, CompiledPurposeLet,
     CompiledPurposeParam, CompiledTrait, DefaultKind, RequirementKind, ResolvedSchemaQuery,
-    TopologyTemplate, TraitDefault, TraitRequirement, default_fn_type_param_names,
+    TopologyTemplate, TraitDefault, TraitRequirement, default_fn_type_param_scope,
     reflective_query_admits,
 };
 use crate::units::UnitRegistry;
@@ -239,24 +239,22 @@ pub(crate) fn compile_trait(
                     // the trait's type parameters in scope, so a generic
                     // default keeps its `Type::TypeParam`s for dispatch. The
                     // reporting resolution above keeps its scope, which has no
-                    // type parameters (#7866); this one reports nothing.
-                    let names = default_fn_type_param_names(
-                        fn_def,
-                        trait_decl.type_params.iter().map(|tp| tp.name.as_str()),
-                    );
-                    let dims: HashSet<String> = fn_def
-                        .type_params
-                        .iter()
-                        .chain(&trait_decl.type_params)
-                        .filter(|tp| tp.bounds.iter().any(|b| b == "Dimension"))
-                        .map(|tp| tp.name.clone())
-                        .collect();
-                    let stored = assoc_fn_sig(
-                        fn_def,
-                        trait_decl,
-                        &rctx.with_type_params(&names, &dims),
-                        &mut Vec::new(),
-                    );
+                    // type parameters (#7866); this one reports nothing. With
+                    // no type parameter to bring into scope the two scopes are
+                    // the same, so a non-generic default stores the reporting
+                    // resolution's result rather than resolving it again.
+                    let (names, dims) =
+                        default_fn_type_param_scope(fn_def, &trait_decl.type_params);
+                    let stored = if names.is_empty() {
+                        sig
+                    } else {
+                        assoc_fn_sig(
+                            fn_def,
+                            trait_decl,
+                            &rctx.with_type_params(&names, &dims),
+                            &mut Vec::new(),
+                        )
+                    };
                     defaults.push(TraitDefault {
                         name: Some(fn_def.name.clone()),
                         kind: DefaultKind::Fn {
