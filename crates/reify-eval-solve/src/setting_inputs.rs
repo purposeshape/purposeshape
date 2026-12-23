@@ -10,11 +10,13 @@
 //! in a body's key only where the body reads it (contract 7.6), so a
 //! setting is in the key of exactly the solves it bounds. [`ReadSettings`]
 //! panics where a search asks a row it did not declare, which would read a
-//! value outside its key.
+//! value outside its key, and where a set input is not of its row's shape,
+//! which [`SettingInputs::with`] never sets; each panic names the setting,
+//! and the host answers the solve pending with it.
 
 use std::fmt;
 
-use reify_eval_core::{Binding, Cx, Input, InputKey, Produced, Ref};
+use reify_eval_core::{Binding, Cx, Input, InputKey, Produced};
 use reify_eval_instances::{SnapshotInputs, SolveResult};
 
 use crate::core_seam;
@@ -88,6 +90,25 @@ impl SettingInputs {
             .map(|(_, value)| *value)
     }
 
+    /// The rows set, in the order set.
+    // G-allow: the one recipe for loading settings on a host; the corpus runner loads through it
+    pub fn rows(&self) -> impl Iterator<Item = Setting> + '_ {
+        self.set.iter().map(|(setting, _)| *setting)
+    }
+
+    /// These settings, with each row `over` sets at its value there in
+    /// place of this one's: a row's own settings over an entry's.
+    // G-allow: the one recipe for loading settings on a host; the corpus runner loads through it
+    pub fn overlaid(&self, over: &SettingInputs) -> SettingInputs {
+        let kept = self
+            .set
+            .iter()
+            .filter(|(setting, _)| over.value(*setting).is_none());
+        SettingInputs {
+            set: kept.chain(&over.set).copied().collect(),
+        }
+    }
+
     /// The snapshot inputs a host loads a program with: `beside`, and one
     /// input for each set setting.
     // G-allow: the one recipe for loading settings on a host; the corpus runner loads through it
@@ -126,22 +147,19 @@ pub(crate) fn bindings() -> impl Iterator<Item = (String, Binding)> {
 }
 
 /// What the rows `declared` read, each through its binding: its set value,
-/// or its default where nothing sets it. Where a set value is not of its
-/// row's shape, which [`SettingInputs::with`] never sets, the solve answers
-/// blocked by that binding.
+/// or its default where nothing sets it. The solve answers blocked by a
+/// binding whose input is no setting's value; it panics, naming the
+/// setting, where a set value is not of its row's shape
+/// ([`ReadSettings::of`]).
 pub(crate) async fn read(
     cx: &Cx,
     declared: &'static [Setting],
 ) -> Result<ReadSettings, Produced<SolveResult>> {
     let mut read = Vec::with_capacity(declared.len());
     for setting in declared {
-        let name = binding(*setting);
-        match core_seam::optional::<SettingValue, SolveResult>(cx, &name).await? {
-            Some(value) if !setting.accepts(&value) => {
-                return Err(core_seam::blocked_by(Ref::binding(name)));
-            }
-            value => read.push(value.map(|value| *value)),
-        }
+        let value =
+            core_seam::optional::<SettingValue, SolveResult>(cx, &binding(*setting)).await?;
+        read.push(value.map(|value| *value));
     }
     Ok(ReadSettings::of(declared, read))
 }
@@ -159,7 +177,10 @@ impl ReadSettings {
     ///
     /// # Panics
     ///
-    /// Where `read` does not give one for each row of `declared`.
+    /// Where `read` does not give one for each row of `declared`; and where
+    /// a value read is not of its row's shape, which no load through
+    /// [`SettingInputs::with`] sets, naming the setting, its row's shape and
+    /// the value.
     pub(crate) fn of(
         declared: &'static [Setting],
         read: impl IntoIterator<Item = Option<SettingValue>>,
@@ -174,7 +195,17 @@ impl ReadSettings {
         let values = declared
             .iter()
             .zip(read)
-            .map(|(setting, value)| value.unwrap_or_else(|| setting.default_value()))
+            .map(|(setting, value)| match value {
+                None => setting.default_value(),
+                Some(value) if setting.accepts(&value) => value,
+                Some(value) => panic!(
+                    "the setting `{}` is set to {value:?}, which is not of its row's shape, \
+                     that of its default {:?}: a load sets it through `SettingInputs::with`, \
+                     which refuses such a value",
+                    setting.key(),
+                    setting.default_value(),
+                ),
+            })
             .collect();
         Self { declared, values }
     }
@@ -298,5 +329,65 @@ mod tests {
     fn asking_a_setting_the_search_did_not_declare_panics_naming_it() {
         const DECLARED: &[Setting] = &[Setting::DiscreteCombinations];
         ReadSettings::of(DECLARED, [None]).count(Setting::IntegerDomainValues);
+    }
+
+    /// A value no load through `SettingInputs::with` sets is a broken
+    /// invariant, not an answer: the read panics naming the setting and its
+    /// row's shape.
+    #[test]
+    #[should_panic(expected = "the setting `discrete_combinations` is set to Steps")]
+    fn a_read_value_not_of_its_row_s_shape_panics_naming_the_setting() {
+        const DECLARED: &[Setting] = &[Setting::DiscreteCombinations];
+        ReadSettings::of(
+            DECLARED,
+            [Some(SettingValue::Steps {
+                per_unknown: 1,
+                at_most: 1,
+            })],
+        );
+    }
+
+    /// A row's own settings go over an entry's: each row `over` sets takes
+    /// its value there, and every other row keeps its own.
+    #[test]
+    fn settings_overlaid_take_each_row_set_over_them() {
+        let counts = |rows: &[(Setting, u64)]| {
+            rows.iter()
+                .try_fold(SettingInputs::new(), |set, (setting, count)| {
+                    set.with(*setting, SettingValue::Count(*count))
+                })
+                .expect("counts are the shape of these rows")
+        };
+        let entry = counts(&[
+            (Setting::DiscreteCombinations, 5),
+            (Setting::IntegerDomainValues, 10),
+        ]);
+        let row = counts(&[
+            (Setting::IntegerDomainValues, 20),
+            (Setting::MixedDiscreteCombinations, 3),
+        ]);
+        let overlaid = entry.overlaid(&row);
+        assert_eq!(
+            overlaid.rows().collect::<Vec<_>>(),
+            vec![
+                Setting::DiscreteCombinations,
+                Setting::IntegerDomainValues,
+                Setting::MixedDiscreteCombinations,
+            ]
+        );
+        assert_eq!(
+            overlaid.value(Setting::DiscreteCombinations),
+            Some(SettingValue::Count(5))
+        );
+        assert_eq!(
+            overlaid.value(Setting::IntegerDomainValues),
+            Some(SettingValue::Count(20))
+        );
+        assert_eq!(
+            overlaid.value(Setting::MixedDiscreteCombinations),
+            Some(SettingValue::Count(3))
+        );
+        assert_eq!(SettingInputs::new().overlaid(&row), row);
+        assert_eq!(entry.overlaid(&SettingInputs::new()), entry);
     }
 }

@@ -48,7 +48,7 @@ pub(crate) fn answers_registered(
     asked_both_ways(
         registration,
         &crate::with_solves(MemberKinds::built()),
-        &Settings::default(),
+        Under::default_settings(&SnapshotInputs::new()),
         source,
         root,
         candidates,
@@ -68,7 +68,7 @@ pub(crate) fn answers_geometry_row_emptied(
     asked_both_ways(
         || crate::kinds(Registration::new()),
         &crate::with_solves(MemberKinds::built().without_row(MemberKind::GeometryMember)),
-        &Settings::default(),
+        Under::default_settings(&SnapshotInputs::new()),
         source,
         root,
         candidates,
@@ -87,7 +87,10 @@ pub(crate) fn answers_with_settings(
     asked_both_ways(
         || crate::kinds(Registration::new()),
         &crate::with_solves(MemberKinds::built()),
-        &settings,
+        Under {
+            settings,
+            beside: &SnapshotInputs::new(),
+        },
         source,
         root,
         candidates,
@@ -95,13 +98,53 @@ pub(crate) fn answers_with_settings(
     )
 }
 
+/// As [`answers`], the program loaded with the snapshot inputs `beside` as
+/// well as the candidates: for a test of what a body does with an input no
+/// load through this crate's recipes sets.
+pub(crate) fn answers_beside(
+    beside: &SnapshotInputs,
+    source: &str,
+    root: &str,
+    candidates: &[(&str, Vec<Value>)],
+    paths: &[&str],
+) -> Vec<HostAnswer> {
+    asked_both_ways(
+        || crate::kinds(Registration::new()),
+        &crate::with_solves(MemberKinds::built()),
+        Under::default_settings(beside),
+        source,
+        root,
+        candidates,
+        paths,
+    )
+}
+
+/// What a program is loaded under beside its kinds and its candidates:
+/// the limits `settings`, and the snapshot inputs `beside`.
+#[derive(Clone, Copy)]
+struct Under<'b> {
+    settings: Settings,
+    beside: &'b SnapshotInputs,
+}
+
+impl<'b> Under<'b> {
+    /// No limit, and the snapshot inputs `beside`.
+    fn default_settings(beside: &'b SnapshotInputs) -> Self {
+        Under {
+            settings: Settings::default(),
+            beside,
+        }
+    }
+}
+
 /// Each of `paths`' answers on fresh hosts with the kinds `registration`
-/// gives, its members evaluated by `member_kinds`, under `settings`, asked
-/// in order and in reverse, which must agree.
+/// gives, its members evaluated by `member_kinds`, loaded `under` its
+/// limits and with its snapshot inputs as well as the candidates, asked in
+/// order and in reverse, which must agree.
 fn asked_both_ways(
     registration: impl Fn() -> Registration,
     member_kinds: &MemberKinds,
-    settings: &Settings,
+    under: Under<'_>,
     source: &str,
     root: &str,
     candidates: &[(&str, Vec<Value>)],
@@ -111,7 +154,7 @@ fn asked_both_ways(
     let forward = asked(
         registration(),
         member_kinds,
-        settings,
+        under,
         source,
         root,
         candidates,
@@ -120,7 +163,7 @@ fn asked_both_ways(
     let mut backward = asked(
         registration(),
         member_kinds,
-        settings,
+        under,
         source,
         root,
         candidates,
@@ -134,11 +177,12 @@ fn asked_both_ways(
 }
 
 /// What a fresh host answers at each of `paths`, asked in that order, the
-/// program loaded with `member_kinds` under `settings`.
+/// program loaded with `member_kinds` `under` its limits and with its
+/// snapshot inputs as well as the candidates.
 fn asked(
     registration: Registration,
     member_kinds: &MemberKinds,
-    settings: &Settings,
+    under: Under<'_>,
     source: &str,
     root: &str,
     candidates: &[(&str, Vec<Value>)],
@@ -167,8 +211,8 @@ fn asked(
             None,
             PathName::new(root).expect("a root is an identifier"),
         )],
-        settings,
-        &SnapshotInputs::new().with(key, input),
+        &under.settings,
+        &under.beside.clone().with(key, input),
     );
     let answers = paths
         .iter()

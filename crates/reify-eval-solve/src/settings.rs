@@ -7,15 +7,34 @@
 //! A setting is a snapshot input (`setting_inputs`), so a solve whose
 //! search reads it is stored under it. Leaf μ (#11849) adds three rows, the
 //! default's scan steps, its scan steps per factor of ten and the changes it
-//! locates in one scan; every match below is exhaustive, so a new row is
-//! not complete until it has a key, a default and a shape.
+//! locates in one scan. A row is declared once, in the list
+//! `settings_table!` makes both [`Setting`] and [`Setting::ALL`] of, so a
+//! declared row is in `ALL` and so named, bound and read; and every match
+//! below is exhaustive, so a new row is not complete until it has a key, a
+//! default and a shape.
 
 use crate::setting_value::{RealRange, SettingValue};
 
-/// A solver setting: a count that ends a search, or a hidden range that
-/// changes an answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Setting {
+/// Declares [`Setting`], one variant for each row written, and
+/// [`Setting::ALL`], every row in the order written: one list, so that no
+/// row is declared and left out of the table's order.
+macro_rules! settings_table {
+    ($($(#[$row_doc:meta])* $row:ident,)*) => {
+        /// A solver setting: a count that ends a search, or a hidden range
+        /// that changes an answer.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum Setting {
+            $($(#[$row_doc])* $row,)*
+        }
+
+        impl Setting {
+            /// Every row of the table, in its order.
+            pub const ALL: &'static [Setting] = &[$(Setting::$row,)*];
+        }
+    };
+}
+
+settings_table! {
     /// "Steps of a real search": 500 for each unknown plus one, and at
     /// most 5,000 (`solver/core.rs::FEASIBLE_OPT_ITERS_PER_DIM`,
     /// `solver/core.rs::MAX_ITERS`).
@@ -36,15 +55,6 @@ pub enum Setting {
 }
 
 impl Setting {
-    /// Every row of the table, in its order.
-    pub const ALL: &'static [Setting] = &[
-        Setting::RealSearchSteps,
-        Setting::DiscreteCombinations,
-        Setting::IntegerDomainValues,
-        Setting::MixedDiscreteCombinations,
-        Setting::RealRange,
-    ];
-
     /// The row's key, as the corpus writes it.
     pub fn key(self) -> &'static str {
         match self {
