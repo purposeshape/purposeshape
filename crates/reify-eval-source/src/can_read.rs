@@ -665,8 +665,6 @@ impl<'d> Pass<'d> {
             making: Box::new(self.making(definition)),
             inside,
             unlisted: unlisted_in_units(frame, &definition.members, anchored, true),
-            affects: Box::default(),
-            search: Box::default(),
         };
         let braces = braces_tables(&definition.members)
             .into_iter()

@@ -799,12 +799,7 @@ fn declared_constraints(
         &mut |member, placement| {
             if member.kind.gives_verdict() {
                 constraints.push(DeclaredConstraint {
-                    evaluated_by: constraint_evaluation(
-                        member,
-                        member_kinds,
-                        site,
-                        &table.reads().search,
-                    ),
+                    evaluated_by: constraint_evaluation(member, member_kinds, site, table.search()),
                     guards: placement.under(site, member.guard),
                 });
             }

@@ -9,8 +9,9 @@
 //! units the table's units are, the definition's own for its table and the
 //! writer's for braces, which is the definition walked; so no earlier pass
 //! sees a unit no member names, and the units a member names keep their
-//! ids. Each table records them in [`SearchReads`], keyed by the unit of
-//! the constraint or objective each is built from.
+//! ids. Each table records them in its own [`SearchReads`]
+//! ([`MemberTable::search`]), keyed by the unit of the constraint or
+//! objective each is built from.
 
 use std::collections::HashMap;
 
@@ -45,21 +46,15 @@ pub(crate) fn record(definitions: &mut [Definition], stdlib: &[Definition]) {
                 definition.name.name().as_str()
             );
         }
-        set_search(&mut definition.members, built.own);
+        definition.members.set_search(built.own);
         let mut braces = built.braces.into_iter();
         each_braces_mut(&mut definition.members, &mut |held| {
             let search = braces
                 .next()
                 .expect("one recorded search per braces table, in walk order");
-            set_search(held, search);
+            held.set_search(search);
         });
     }
-}
-
-fn set_search(table: &mut MemberTable, search: SearchReads) {
-    let mut reads = table.reads().clone();
-    reads.search = Box::new(search);
-    table.set_reads(reads);
 }
 
 /// What one definition's tables give a search: the units built, each with
@@ -119,7 +114,7 @@ fn table_search(
         id
     };
     let mut search = SearchReads::default();
-    let mut objectives = table.reads().affects.objectives.iter();
+    let mut objectives = table.affects().objectives.iter();
     walk(table, &mut Vec::new(), &mut |member, _| {
         if member.kind.gives_verdict()
             && let Some(unit) = member.unit

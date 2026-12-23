@@ -39,10 +39,12 @@ use crate::purpose_application::{self, Application, AppliedPurpose};
 use crate::purpose_body;
 use crate::recursion::SubEdge;
 use crate::repeated_names::{Context, Namespace, RepeatedNames};
+use crate::search_reads::SearchReads;
 use crate::specialisation::Substitution;
 use crate::sub_placement::{self, At};
 use crate::subject_path::InstanceOf;
 use crate::subject_reads::SubjectCheck;
+use crate::table_affects::TableAffects;
 use crate::table_collections::{TableCollections, element_written, list_or_keyed};
 use crate::table_reads::TableReads;
 use crate::type_arguments::{ResolvedSubs, UnresolvedTypeArgument};
@@ -280,11 +282,18 @@ pub struct PortBody {
     pub cells: MemberTable,
 }
 
-/// A definition's members, in order, and what its constraints can read.
+/// A definition's members, in order; what its constraints can read; what
+/// each of its sources can affect; and the units a search reads under a
+/// trial.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MemberTable {
     members: Vec<Member>,
     reads: TableReads,
+    /// Boxed, as `TableReads::making` is, so a member table held inline in
+    /// an enum's variant stays small.
+    affects: Box<TableAffects>,
+    /// Boxed, as `affects` is.
+    search: Box<SearchReads>,
 }
 
 impl MemberTable {
@@ -298,10 +307,35 @@ impl MemberTable {
         &self.reads
     }
 
-    /// Records what the table's constraints can read; only the passes of
-    /// [`crate::can_read`] and [`crate::can_affect`] call it.
+    /// Records what the table's constraints can read; only the pass of
+    /// [`crate::can_read`] calls it.
     pub(crate) fn set_reads(&mut self, reads: TableReads) {
         self.reads = reads;
+    }
+
+    /// What each source of the table can affect, which the pass of
+    /// [`crate::can_affect`] records after what the table can read.
+    pub fn affects(&self) -> &TableAffects {
+        &self.affects
+    }
+
+    /// Records what each source of the table can affect; only the pass of
+    /// [`crate::can_affect`] calls it.
+    pub(crate) fn set_affects(&mut self, affects: TableAffects) {
+        *self.affects = affects;
+    }
+
+    /// The units a search reads under a trial: a measure beside each
+    /// constraint that has one, and a unit per objective term, which the
+    /// pass of [`crate::search_units`] records last.
+    pub fn search(&self) -> &SearchReads {
+        &self.search
+    }
+
+    /// Records the units a search reads; only the pass of
+    /// [`crate::search_units`] calls it.
+    pub(crate) fn set_search(&mut self, search: SearchReads) {
+        *self.search = search;
     }
 
     /// Each member, for the pass to record its braces tables' reads.
@@ -843,6 +877,8 @@ impl<'l> Lowering<'l> {
         let members = MemberTable {
             members,
             reads: TableReads::default(),
+            affects: Box::default(),
+            search: Box::default(),
         };
         collection_counts::check(
             &members.count_rules(),
@@ -869,6 +905,8 @@ impl<'l> Lowering<'l> {
                 .map(|decl| self.member(decl, written))
                 .collect(),
             reads: TableReads::default(),
+            affects: Box::default(),
+            search: Box::default(),
         }
     }
 

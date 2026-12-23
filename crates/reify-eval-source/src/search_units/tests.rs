@@ -301,8 +301,7 @@ fn a_constructor_call_in_a_side_keeps_its_site_in_the_new_tree() {
     let unit = constraint.unit.expect("the constraint has a unit");
     let measure = made
         .members
-        .reads()
-        .search
+        .search()
         .measure_of(unit)
         .expect("the constraint has a measure");
     let built = made.units.get(measure.unit);
@@ -355,8 +354,7 @@ fn a_built_unit_never_replaces_a_written_one() {
     let written = objective.unit.expect("an objective has a unit");
     let terms = frame
         .members
-        .reads()
-        .search
+        .search()
         .terms_of(written)
         .expect("the objective's terms are recorded");
     assert!(
