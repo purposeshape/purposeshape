@@ -3,15 +3,20 @@
 //! answers asked in both orders on fresh debug hosts.
 
 use reify_core::PathStep;
+use reify_eval_core::{Hash128, Input};
 use reify_eval_instances::{
     AnswerFailure, Class, DecisionAnswer, HostAnswer, ReasonAnswer, Registration, Settings,
-    SolveFailure, UnbuiltSolve,
+    SnapshotInputs, SolveFailure, UnbuiltSolve,
 };
 use reify_ir::Value;
 
-use crate::search::Search;
+use crate::search::{Proposals, Search};
+use crate::setting_inputs::{ReadSettings, input_key};
+use crate::setting_value::SettingValue;
+use crate::settings::Setting;
 use crate::test_host::{
-    answers, answers_geometry_row_emptied, answers_registered, answers_with_settings, mm,
+    answers, answers_beside, answers_geometry_row_emptied, answers_registered,
+    answers_with_settings, mm,
 };
 
 fn decided(value: Value) -> HostAnswer {
@@ -525,6 +530,57 @@ fn a_candidate_whose_trial_runs_into_the_depth_limit_is_turned_down() {
     );
 }
 
+// A setting's input that no load through `SettingInputs::with` sets
+// (section 5.10).
+
+/// An unknown the reference decides at 3 under any setting that lets it try
+/// both values, and its decision asked at its decision node, beside a raw
+/// input `input` under the key of `discrete_combinations`.
+fn decided_beside_a_raw_combinations_input(input: Input) -> Vec<HostAnswer> {
+    answers_beside(
+        &SnapshotInputs::new().with(input_key(Setting::DiscreteCombinations), input),
+        "structure def A { let n : Int = auto   constraint n == 3 }",
+        "A",
+        &[("A.n", vec![Value::Int(2), Value::Int(3)])],
+        &["A/solves.n"],
+    )
+}
+
+/// A set input of the table's value type but not of its row's shape, which
+/// `SettingInputs::with` refuses, breaks the crate's invariant: the solve's
+/// body panics naming the setting and its row's shape, so the host answers
+/// the decision pending with that message, never decided under a value the
+/// search cannot read.
+#[test]
+fn a_setting_input_not_of_its_row_s_shape_is_pending_naming_the_setting_and_its_shape() {
+    let range = SettingValue::Range(crate::setting_value::RealRange {
+        length: (0.001, 1.0),
+        angle: (-1.0, 1.0),
+        other: (-10.0, 10.0),
+    });
+    let answered = decided_beside_a_raw_combinations_input(Input::of(range, range.content()));
+    let [HostAnswer::Pending(why)] = answered.as_slice() else {
+        panic!("the decision is pending with the body's panic, got {answered:?}");
+    };
+    assert!(
+        why.contains("BodyPanicked")
+            && why.contains("`discrete_combinations`")
+            && why.contains("Count(100000)"),
+        "the panic names the setting and its row's shape, the default's: {why}"
+    );
+}
+
+/// A set input that is no setting's value at all blocks the solve at the
+/// setting's binding; the host's answer names no ref, so it is `blocked`.
+#[test]
+fn a_setting_input_that_is_no_setting_s_value_blocks_the_solve() {
+    let answered = decided_beside_a_raw_combinations_input(Input::of(
+        5_u64,
+        Hash128::of_bytes(&5_u64.to_le_bytes()),
+    ));
+    assert_eq!(answered, vec![HostAnswer::Failed(AnswerFailure::Blocked)]);
+}
+
 // Scenario V1 (PRD section 10): a proposal a trial turns down is
 // not the answer.
 
@@ -536,8 +592,13 @@ const BOUNDED: &str =
 struct TwelveThenFive;
 
 impl Search for TwelveThenFive {
-    fn proposals(_lists: &[Vec<Value>]) -> Vec<Vec<Value>> {
-        vec![vec![mm(12.0)], vec![mm(5.0)]]
+    const SETTINGS: &'static [Setting] = &[];
+
+    fn proposals(_lists: &[Vec<Value>], _settings: &ReadSettings) -> Proposals {
+        Proposals {
+            candidates: vec![vec![mm(12.0)], vec![mm(5.0)]],
+            stopped: None,
+        }
     }
 }
 
@@ -545,8 +606,13 @@ impl Search for TwelveThenFive {
 struct TwelveAlone;
 
 impl Search for TwelveAlone {
-    fn proposals(_lists: &[Vec<Value>]) -> Vec<Vec<Value>> {
-        vec![vec![mm(12.0)]]
+    const SETTINGS: &'static [Setting] = &[];
+
+    fn proposals(_lists: &[Vec<Value>], _settings: &ReadSettings) -> Proposals {
+        Proposals {
+            candidates: vec![vec![mm(12.0)]],
+            stopped: None,
+        }
     }
 }
 

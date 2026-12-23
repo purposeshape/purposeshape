@@ -698,6 +698,14 @@ impl TryFrom<RawExpectation> for Expectation {
                 })
             })
             .collect();
+        if let (Some(edit), Some(_)) = (raw.after_edit, &raw.settings) {
+            // The edited session keeps the inputs it was loaded with
+            // (`Loaded::edit`), so the row could not be asked under its own.
+            return Err(format!(
+                "a row asked after an edit (`after_edit = {edit}`) cannot set `settings`: the \
+                 edited session keeps the settings it was loaded with"
+            ));
+        }
         if raw.code.is_some() && raw.compile_error.is_none() && raw.compile_warning.is_none() {
             return Err(
                 "`code` is allowed only beside `compile_error` or `compile_warning`".to_string(),

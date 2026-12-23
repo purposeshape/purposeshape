@@ -78,7 +78,7 @@ use crate::declared_roots::{declared_roots, named_roots};
 use crate::evaluate_step::{demanded, path_rows};
 use crate::expectation::Form;
 use crate::ready::{ReadyEntry, ready_entries};
-use crate::solving::{SOLVE_KIND, entry_candidates, host_and_kinds, load};
+use crate::solving::{SOLVE_KIND, Solving, host_and_kinds, load};
 
 /// The sub of each holder that is the second place of its root.
 const SECOND_PLACE: &str = "r";
@@ -165,8 +165,8 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
             ));
         }
     };
-    let candidates = match entry_candidates(entry) {
-        Ok(candidates) => candidates,
+    let solving = match Solving::of_entry(entry) {
+        Ok(solving) => solving,
         Err(refused) => return Some((Checked::default(), vec![refused])),
     };
 
@@ -181,7 +181,7 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
         &kinds,
         &loaded_roots,
         &Settings::default(),
-        candidates.as_ref(),
+        &solving,
     );
     let at_root: Vec<(&InstancePath, Asked)> = paths
         .iter()

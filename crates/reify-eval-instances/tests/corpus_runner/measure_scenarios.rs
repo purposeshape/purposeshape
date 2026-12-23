@@ -43,7 +43,7 @@ use crate::corpus_tree::LoadedEntry;
 use crate::declared_roots::declared_roots;
 use crate::evaluate_step::{entry_kinds, path_rows, settings};
 use crate::scenario_corpus::scenario_corpus;
-use crate::solving::{entry_candidates, load, solve_host};
+use crate::solving::{Solving, load, solve_host};
 
 /// How deep a chain of single subs, or of `let`s looked through, is
 /// followed: deeper than any corpus entry writes.
@@ -116,7 +116,7 @@ fn entry_met(entry: &LoadedEntry, met: &mut Met) {
         return;
     };
     let definitions = output.definitions;
-    let Ok(candidates) = entry_candidates(entry) else {
+    let Ok(solving) = Solving::of_entry(entry) else {
         return;
     };
     let (rows, _) = path_rows(entry);
@@ -132,7 +132,7 @@ fn entry_met(entry: &LoadedEntry, met: &mut Met) {
         &kinds,
         &roots,
         &settings(entry),
-        candidates.as_ref(),
+        &solving,
     );
     let id = entry.id.to_string();
     let mut asking = Asking {

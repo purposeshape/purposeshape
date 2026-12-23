@@ -310,7 +310,12 @@ impl EntryRecord {
             .settings
             .iter()
             .flat_map(|settings| settings.solve.keys())
-            .map(|key| Requirement::word(&format!("the `[settings]` key `{key}`"), Need::Settings));
+            .map(|key| {
+                Requirement::word(
+                    &format!("the `[settings]` key `{}`", key.key()),
+                    Need::Settings,
+                )
+            });
         let rows = self.expect.iter().flat_map(Expectation::required_words);
         let halving_lists = self.halving_lists().map(|list| {
             Requirement::word(

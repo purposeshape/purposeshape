@@ -427,7 +427,7 @@ mod tests {
             &roots,
             &Settings::default(),
             &crate::solving::solve_kinds(),
-            None,
+            &crate::solving::Solving::default(),
             paths.iter(),
             &BesidePaths::default(),
         )

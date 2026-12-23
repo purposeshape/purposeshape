@@ -1,15 +1,19 @@
 //! A group's solve (docs/prds/solve-on-the-core.md sections 5.4 and 5.5),
 //! declared by the planning node, bound its instance and writer, passed on,
-//! its group as a constant, and the reference's candidates, a snapshot
-//! input. One body, the same for every search, which orders the steps of
+//! its group as a constant, and the reference's candidates and every row
+//! of the settings table, snapshot inputs. One body, the same for every search, which orders the steps of
 //! 5.5 and judges nothing itself:
 //!
 //! 1. the kinds of problem its group is not solved for yet
 //!    ([`unbuilt_kinds::unbuilt`]), then what it reads before its first
 //!    trial ([`before_first_trial`]);
-//! 2. the group's present unknowns split into parts ([`parts`]), and the
-//!    kinds of part not solved for yet ([`unbuilt_kinds::unbuilt_part`]);
-//! 3. for each part, the search's proposals ([`Search`]);
+//! 2. the group's present unknowns split into parts ([`parts`]), the
+//!    kinds of part not solved for yet ([`unbuilt_kinds::unbuilt_part`]),
+//!    and, where there is a part, the settings its search reads
+//!    ([`setting_inputs::read`], section 5.10), so that a solve answering
+//!    "not built yet" reads none;
+//! 3. for each part, the search's proposals ([`Search`]), and what stopped
+//!    the search, where a setting ran out;
 //! 4. each proposal tried once, through the one trial builder ([`trials`]);
 //! 5. each trial judged by [`acceptance`] alone;
 //! 6. once every part's trials have run, each part's answer
@@ -36,6 +40,7 @@ use crate::answers::{self, Fitting, PartAnswer, PartOutcome};
 use crate::before_first_trial::Before;
 use crate::reference_candidates::{self, ReferenceCandidates};
 use crate::search::Search;
+use crate::setting_inputs::{self, ReadSettings};
 use crate::unbuilt_kinds::{self, GroupMember, PartMember};
 use crate::{before_first_trial, core_seam, kind_ids, last_trial, parts, trials};
 
@@ -47,7 +52,7 @@ const CANDIDATES: &str = "candidates";
 /// The solve of `group`, as the planning node declares it.
 pub(crate) fn declared(group: &Group) -> Declaration {
     let passed = |name: &str| Binding::Passed(Ref::binding(name));
-    Declaration::new(kind_ids::SOLVE)
+    let declaration = Declaration::new(kind_ids::SOLVE)
         .bind(INSTANCE, passed(INSTANCE))
         .bind(WRITER, passed(WRITER))
         .bind(
@@ -57,7 +62,10 @@ pub(crate) fn declared(group: &Group) -> Declaration {
         .bind(
             CANDIDATES,
             Binding::Input(reference_candidates::input_key()),
-        )
+        );
+    setting_inputs::bindings().fold(declaration, |declaration, (name, binding)| {
+        declaration.bind(name, binding)
+    })
 }
 
 /// The solve, its candidates proposed by the search `S`.
@@ -66,7 +74,7 @@ pub(crate) struct SolveKind<S>(PhantomData<fn() -> S>);
 impl<S: Search> Kind for SolveKind<S> {
     type Out = SolveResult;
     const ID: KindId = kind_ids::SOLVE;
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
 
     async fn run(cx: &Cx) -> Produced<SolveResult> {
         match solved::<S>(cx).await {
@@ -119,10 +127,14 @@ async fn solved<S: Search>(cx: &Cx) -> Result<SolveResult, Produced<SolveResult>
     // or a cycle in any part outranks the failures a part's answer gives
     // (an inner solve's own, C4, or a real tie, #11842), so the order the
     // parts come in, the order the unknowns are written in, never decides
-    // which the solve answers.
+    // which the solve answers. The search's settings are read only where
+    // there is a part to search, so a solve with none is stored under none.
     let mut outcomes = Vec::with_capacity(parts.len());
-    for (part, lists) in parts.iter().zip(lists) {
-        outcomes.push(tried::<S>(cx, &problem, &present, part, lists).await?);
+    if !parts.is_empty() {
+        let settings = setting_inputs::read(cx, S::SETTINGS).await?;
+        for (part, lists) in parts.iter().zip(lists) {
+            outcomes.push(tried::<S>(cx, &problem, &present, part, lists, &settings).await?);
+        }
     }
     let mut decided = Vec::new();
     for outcome in outcomes {
@@ -196,14 +208,16 @@ fn present_of(group: &Group, before: &Before) -> Vec<UnknownName> {
 
 /// What acceptance made of each candidate the search `S` proposes for
 /// `part`, whose unknowns have the listed values `lists`, one per unknown
-/// in its order, each tried once; or the solve's answer, where a trial
-/// blocks it (D10) or reads a cycle.
+/// in its order, under `settings`, each tried once, and what stopped the
+/// search; or the solve's answer, where a trial blocks it (D10) or reads a
+/// cycle.
 async fn tried<S: Search>(
     cx: &Cx,
     problem: &OwnProblem,
     present: &[UnknownName],
     part: &[UnknownName],
     lists: Vec<Option<Vec<Value>>>,
+    settings: &ReadSettings,
 ) -> Result<PartOutcome<UnknownName>, Produced<SolveResult>> {
     let lists: Vec<Vec<Value>> = lists
         .into_iter()
@@ -222,8 +236,11 @@ async fn tried<S: Search>(
         turned_down: Vec::new(),
         inner: None,
         shows_nothing: None,
+        stopped: None,
     };
-    for candidate in S::proposals(&lists) {
+    let proposals = S::proposals(&lists, settings);
+    outcome.stopped = proposals.stopped;
+    for candidate in proposals.candidates {
         let trial = trials::trial(cx, problem, present, part, &candidate);
         match acceptance::judge(&trial, problem, &own).await {
             Judgement::Fits(closeness) => outcome.fitting.push(Fitting {

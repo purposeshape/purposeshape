@@ -30,7 +30,7 @@ use serde::de::Error as _;
 
 use crate::expected_value::ExpectedValue;
 use crate::objective_forms::ObjectiveLine;
-use crate::solve_settings::{PATH_DEPTH, SettingKey};
+use crate::solve_settings::{self, PATH_DEPTH};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -320,7 +320,7 @@ pub enum MissingBound {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub enum StopSetting {
-    Solve(SettingKey),
+    Solve(reify_eval_solve::Setting),
     PathDepth,
 }
 
@@ -331,7 +331,7 @@ impl TryFrom<String> for StopSetting {
         if name == PATH_DEPTH {
             return Ok(StopSetting::PathDepth);
         }
-        SettingKey::named(&name, &[PATH_DEPTH]).map(StopSetting::Solve)
+        solve_settings::named(&name, &[PATH_DEPTH]).map(StopSetting::Solve)
     }
 }
 
