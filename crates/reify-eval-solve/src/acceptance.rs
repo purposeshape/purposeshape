@@ -131,7 +131,7 @@ pub(crate) async fn judge(
             },
             Reading::Structure(read) => {
                 if read.depended
-                    && matches!(read.fate, Fate::Failed | Fate::PresenceUndetermined(_))
+                    && matches!(read.fate, Fate::Failed(_) | Fate::PresenceUndetermined(_))
                 {
                     judged.turned_down_unnamed = true;
                 }
