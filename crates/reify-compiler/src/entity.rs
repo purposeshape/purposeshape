@@ -781,8 +781,8 @@ fn one_name_assignments(
 /// **Pass 3** emits the geometry realizations.
 ///
 /// A later same-named `CompilationScope::register` overwrites the earlier
-/// entry. The user-before-prelude shadowing of `functions` is applied upstream
-/// by `merge_prelude_functions` (`lib.rs`).
+/// entry. The user-before-prelude shadowing of `functions` is applied upstream,
+/// by `name_env` in `compile_builder::functions_phase::build_resolution_functions`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_entity(
     structure: &EntityDefRef<'_>,

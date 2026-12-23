@@ -64,7 +64,8 @@ impl EntityNameKind {
 pub(crate) struct CompilationCtx {
     /// The path of the module being compiled, which every `CompiledFunction`
     /// this compile builds records (PRD cross-module-lexical-scoping C-I4).
-    /// Set by `compile_module_body` from `parsed.path` before any phase runs.
+    /// Given at construction ([`CompilationCtx::for_module`]) and never
+    /// reassigned, so no phase can run before it holds the module's path.
     pub(crate) module: reify_core::ModulePath,
     /// `auto:` type-param resolution config (max_depth / max_cross_product_size).
     /// Defaults to [`reify_config::AutoTypeParamsConfig::default()`] (max_depth=6,
@@ -187,13 +188,15 @@ pub(crate) struct CompilationCtx {
 }
 
 impl CompilationCtx {
-    /// Construct an empty CompilationCtx with every field zero-initialized.
+    /// An empty context for a compile of the module at `module`: every function
+    /// the compile builds records `module` (C-I4), and every other field is
+    /// zero-initialized.
     ///
     /// The two registries (`unit_registry`, `alias_registry`) are empty; no
     /// prelude content is seeded here — seeding is each phase's responsibility.
-    pub(crate) fn new() -> Self {
+    pub(crate) fn for_module(module: reify_core::ModulePath) -> Self {
         CompilationCtx {
-            module: reify_core::ModulePath::new(Vec::new()),
+            module,
             auto_type_params: reify_config::AutoTypeParamsConfig::default(),
             diagnostics: Vec::new(),
             imports: Vec::new(),
@@ -223,6 +226,16 @@ impl CompilationCtx {
             resolution_ctors: TypeCtorTable::default(),
             declared_fn_names: HashSet::new(),
         }
+    }
+
+    /// An empty context whose module path is empty: only for a context that
+    /// builds no `CompiledFunction` (`WrittenTypes::of_module`, which reads the
+    /// resolution context's type tables) and for unit tests of single phases.
+    /// A context that runs the function phases of a real module is built with
+    /// [`Self::for_module`], or every function it compiles records the empty
+    /// path and an exact lookup of it misses.
+    pub(crate) fn new() -> Self {
+        Self::for_module(reify_core::ModulePath::new(Vec::new()))
     }
 
     /// Build a signature-stub `CompiledFunction` table from `fn_signatures`.

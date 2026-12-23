@@ -195,7 +195,6 @@ pub use units::{UnitEntry, UnitRegistry, UnitResolveError, resolve_unit_expr};
 /// the union of every builtin-name family.
 pub use unresolved_function::is_known_builtin;
 
-use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use reify_core::SourceSpan;
@@ -384,34 +383,6 @@ pub fn compile_with_prelude_checked(
     compile_with_prelude_refs_checked(parsed, &refs, checker, None)
 }
 
-/// Merge user functions with an already-ordered FLAT list of prelude functions:
-/// all user functions first, then each prelude function whose key — a
-/// [`name_env::FunctionSignature`], name plus param types — no user function and no
-/// earlier prelude function claims. First-match-wins dispatch over the result
-/// therefore reaches the same function the key binds.
-///
-/// No production path calls this. A flat list carries no module origins, so it
-/// cannot apply NS-P1 tiering. The compiler builds its function table from the
-/// prelude MODULES through [`name_env`], in
-/// `compile_builder::functions_phase::build_resolution_functions`. Its last
-/// caller, a reify-expr test of the evaluation-side overload tiers, was deleted
-/// with those tiers (PRD cross-module-lexical-scoping C-I8); it has none now.
-pub fn merge_prelude_functions(
-    user: &[CompiledFunction],
-    prelude: &[CompiledFunction],
-) -> Vec<CompiledFunction> {
-    let mut claimed: HashSet<name_env::FunctionSignature> =
-        user.iter().map(name_env::Definition::key).collect();
-    user.iter()
-        .chain(
-            prelude
-                .iter()
-                .filter(|f| claimed.insert(name_env::Definition::key(*f))),
-        )
-        .cloned()
-        .collect()
-}
-
 /// Merge is_pub prelude purposes into the user module's compiled_purposes.
 ///
 /// Appends each prelude pub purpose that wins its name under NS-P1
@@ -554,8 +525,7 @@ fn compile_module_body(
     auto_cfg: &reify_config::AutoTypeParamsConfig,
     module_dir: Option<&module_dir::ModuleDir>,
 ) -> CompiledModule {
-    let mut compile_ctx = compile_builder::ctx::CompilationCtx::new();
-    compile_ctx.module = parsed.path.clone();
+    let mut compile_ctx = compile_builder::ctx::CompilationCtx::for_module(parsed.path.clone());
     compile_ctx.auto_type_params = auto_cfg.clone();
 
     compile_builder::pre_pass::forward_parse_errors(&mut compile_ctx, parsed);
@@ -815,7 +785,7 @@ pub fn module_trait_contracts(
     compiled: &CompiledModule,
 ) -> TraitContracts {
     let resolution = compile_builder::resolution_context::resolution_context(
-        compile_builder::ctx::CompilationCtx::new(),
+        compile_builder::ctx::CompilationCtx::for_module(parsed.path.clone()),
         parsed,
         prelude,
     );

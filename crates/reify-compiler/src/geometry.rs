@@ -170,8 +170,8 @@ pub(crate) fn is_selector_expr(
 ///   exists in `functions`. The `functions` slice is queried via
 ///   `.iter().any(…)` and is therefore **order-independent** here. The
 ///   first-match-wins user-vs-prelude shadow rule that determines which entries
-///   appear in `functions` is applied upstream by `merge_prelude_functions`
-///   (`lib.rs`).
+///   appear in `functions` is applied upstream, by `name_env` in
+///   `compile_builder::functions_phase::build_resolution_functions`.
 ///
 /// - **`Ident`** — `true` when the identifier name is present in
 ///   `known_geometry_lets`. No `functions` shadow check is needed: an identifier

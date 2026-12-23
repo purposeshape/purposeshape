@@ -684,6 +684,17 @@ fn desugar_self_members(
     }
 }
 
+/// The conformer an instance associated function is compiled for
+/// ([`compile_assoc_function`]): its name, the member names the bare-member
+/// sugar rewrites against, and the module whose compile builds the function,
+/// which is the conformer's (PRD cross-module-lexical-scoping C-I4).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AssocFnConformer<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) members: &'a HashSet<String>,
+    pub(crate) module: &'a reify_core::ModulePath,
+}
+
 /// Compile a trait associated function bound to a specific conforming structure
 /// (the "conformer"). Sibling of [`compile_function`]; the sole difference is the
 /// leading `is_self` receiver parameter, whose type is the conformer
@@ -697,24 +708,13 @@ fn desugar_self_members(
 /// registered as `StructureRef(conformer)` in the body scope, so the rewritten
 /// `MemberAccess` lowers to the existing `IndexAccess`-on-self node that
 /// `eval_index_access` reads from the runtime `StructureInstance.fields` (PRD
-/// §4.4). `conformer_members` is the member-name set to rewrite against.
+/// §4.4). `conformer.members` is the member-name set to rewrite against.
 ///
 /// δ's table-population contract is unchanged: this still returns a
 /// distinguishable [`CompiledFunction`] per conformer (override vs injected
 /// default differ by body content hash), and `None` for a bodyless fn (a
 /// required, body = None member never reaches this path: the resolver compiles
 /// the structure override or the default body, both of which carry a body).
-/// The conformer an instance associated function is compiled for
-/// ([`compile_assoc_function`]): its name, the member names the bare-member
-/// sugar rewrites against, and the module whose compile builds the function,
-/// which is the conformer's (PRD cross-module-lexical-scoping C-I4).
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct AssocFnConformer<'a> {
-    pub(crate) name: &'a str,
-    pub(crate) members: &'a HashSet<String>,
-    pub(crate) module: &'a reify_core::ModulePath,
-}
-
 /// Added by task 3939 δ; bare-member desugar added by task 3941 ζ.
 pub(crate) fn compile_assoc_function(
     fn_def: &reify_ast::FnDef,

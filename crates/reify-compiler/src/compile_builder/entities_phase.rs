@@ -281,7 +281,7 @@ pub(crate) fn phase_entities(
                     &mut ctx.templates,
                     &mut rejected_param_defaults,
                     &prelude_registries,
-                    &parsed.path,
+                    &ctx.module,
                 );
                 continue;
             }
