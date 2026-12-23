@@ -1312,10 +1312,10 @@ impl CpSatSolver {
         // solution with the same objective value exists" (reify-ir
         // `RankedCandidate`'s doc on `unique`) — not about the model count.
         // Two models tying at the optimum makes the winner non-unique even
-        // though each is
-        // individually a perfectly good answer. This is why `solve_ranked` and
-        // `solve` can honestly disagree about `unique` on one problem once an
-        // objective governs it; `unique_means_something_different_once_an_objective_governs_the_solve`
+        // though each is individually a perfectly good answer. This is why
+        // `solve_ranked` and `solve` can honestly disagree about `unique` on
+        // one problem once an objective governs it;
+        // `unique_means_something_different_once_an_objective_governs_the_solve`
         // pins that divergence as intended.
         //
         // `complete` is a conjunct for the same reason it is in `solve`: a
@@ -1604,10 +1604,10 @@ impl ConstraintSolver for CpSatSolver {
     /// (the default `ConstraintSolver::solve_ranked`): `solve()`'s answer
     /// wrapped in one candidate with `objective_score: None` and
     /// `BestFound { Unreported }`. The lift is honest about knowing nothing,
-    /// but its practical effect is that a
-    /// `minimize` over a discrete model is SILENTLY IGNORED — `solve()` returns
-    /// the first feasible point in search order, so flipping the sense to
-    /// `maximize` returns the same point (PRD2 §2.3, spike rows n3/n3b).
+    /// but its practical effect is that a `minimize` over a discrete model is
+    /// SILENTLY IGNORED — `solve()` returns the first feasible point in search
+    /// order, so flipping the sense to `maximize` returns the same point (PRD2
+    /// §2.3, spike rows n3/n3b).
     ///
     /// # Why `ProvenOptimal` is honest here
     ///

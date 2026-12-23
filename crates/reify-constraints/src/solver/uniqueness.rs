@@ -534,8 +534,9 @@ fn verify_uniqueness(
             // `classify_uniqueness` finds the params differ — see this
             // function's doc for why that laziness matters. It carries NO γ
             // special case: the γ branch above returns for the
-            // `cost_robustness_tradeoff` marker before the re-solve, so no γ problem can reach this point and a
-            // second γ policy here would be dead code implying a live one.
+            // `cost_robustness_tradeoff` marker before the re-solve, so no γ
+            // problem can reach this point, and a second γ policy here would
+            // be dead code implying a live one.
             match classify_uniqueness(&problem.auto_params, solved_values, &perturbed_values, || {
                 score_solution(problem, solved_values, dispatch)
                     .zip(score_solution(problem, &perturbed_values, dispatch))
@@ -569,9 +570,10 @@ fn verify_uniqueness(
                     //       outside this task's scope;
                     //   (b) ADOPT the better perturbed point instead of
                     //       discarding it — changes resolved VALUES on those
-                    //       five fixtures and breaks the monotonicity property
-                    //       documented on `classify_uniqueness`, so it needs
-                    //       its own measurement pass.
+                    //       `warm_start_*` fixtures and breaks the
+                    //       monotonicity property documented on
+                    //       `classify_uniqueness`, so it needs its own
+                    //       measurement pass.
                     // #6901's constituent β ("honesty floor — stop asserting
                     // unproven uniqueness, typed cause") already owns this
                     // class and already retypes this function's

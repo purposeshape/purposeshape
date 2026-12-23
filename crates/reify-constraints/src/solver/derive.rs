@@ -874,7 +874,8 @@ pub(super) enum Determinedness {
 /// `docs/reify-implementation-architecture.md` §11.6 test (2) ("uniquely
 /// optimal under the applicable objective") for the γ `cost_robustness_tradeoff`
 /// path, where the perturbation machinery `verify_uniqueness` normally uses is
-/// structurally inapplicable (see that function's doc for the measured ruling).
+/// structurally inapplicable (see that function's doc, section "The γ
+/// `cost_robustness_tradeoff` path", for the ruling).
 /// Its second consumer, `centrality_corner_picks` (#6692), projects it onto
 /// the one-sided entries the solve landed on the default edge of.
 ///
@@ -921,9 +922,11 @@ pub(super) enum Determinedness {
 /// The two paths therefore give opposite verdicts on the same §11.6 question,
 /// and that divergence is ACCEPTED here rather than fixed:
 ///
-/// - the widening is MONOTONE: it can only turn a γ `ConstraintNonUnique`
-///   into `Solved`. No previously-`Solved` γ model changes verdict, and no
-///   non-γ verdict is touched at all;
+/// - this rule is MONOTONE against the pre-#5711 γ path, which decided by
+///   perturbation and reported every strict auto `ConstraintNonUnique`: it
+///   can only turn a γ `ConstraintNonUnique` into `Solved`. No
+///   previously-`Solved` γ model changes verdict, and no non-γ verdict is
+///   touched at all;
 /// - closing it means evaluating the blend, and the blend is exactly the
 ///   seed-dependent dispatch this branch exists to route AROUND. Sampling it at
 ///   the interval endpoints would re-introduce a weaker version of the
