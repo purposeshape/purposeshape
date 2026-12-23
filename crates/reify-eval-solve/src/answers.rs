@@ -1,15 +1,9 @@
 //! A part's answer (specification 2.3; docs/prds/solve-on-the-core.md
 //! section 5.5 step 6), from what acceptance made of each candidate tried:
-//! the fitting candidates with their closeness, the constraints that turned
-//! candidates down, the inner solve's reason where one was the cause, and
-//! whether a trial showed nothing. Pure.
-//!
-//! The **best** candidates are the fitting ones no fitting one is better
-//! than, by closeness alone (2.2, "First"); the objectives' ranks are leaf
-//! ζ's (#11842). An unknown with one value across the best is decided; a
-//! discrete one, or one of another sort, that differs is not unique, judged
-//! unknown by unknown; a real one that differs is the default's to choose
-//! (2.2, "Third"), which is not built yet.
+//! the fitting candidates with their closeness and the terms the part
+//! uses, the constraints that turned candidates down, the inner solve's
+//! reason where one was the cause, and whether a trial showed nothing.
+//! Pure.
 //!
 //! C4 is judged first: where any trial showed nothing, the part answers
 //! what the first such trial showed, "none found" or the inner solve's own
@@ -22,17 +16,35 @@
 //! candidate it has, a setting having run out (section 5.10), every unknown
 //! of the part answers "none found", naming what stopped it, whatever fits:
 //! a candidate not tried could have been the best, so the part claims none
-//! (5.5 step 3). The best point it reached is leaf η's (#11843) to report.
-//! Otherwise, with no fitting candidate, each unknown answers "no value
-//! fits", a value and never a failure (2.7).
+//! (5.5 step 3), and no rank or default runs. The best point it reached is
+//! leaf η's (#11843) to report. Otherwise, with no fitting candidate, each
+//! unknown answers "no value fits", a value and never a failure (2.7).
+//!
+//! Then the three comparisons of 2.2, in order (leaf ζ #11842): the
+//! fitting candidates no fitting one is closer than (the `==`s), then the
+//! written objectives rank by rank ([`ranks`]), which may stop with a
+//! reason for every unknown still open. An unknown with one value among
+//! the candidates left is decided, saying what settled it. For the others:
+//! - where one is discrete, or real and read directly by a used term, or
+//!   real and left separate values by the `==` comparison (a fitting
+//!   candidate agreeing with one left on every other unknown is less
+//!   close), each unknown still open is not unique, two values shown: the
+//!   default never ranks across such an unknown;
+//! - otherwise two or more real unknowns are the rooms search's, not built
+//!   yet (#12086), a failure that covers the solve;
+//! - and one is the default's ([`DefaultAsk`]): the solve drives the
+//!   stretch finder's trials, and [`DefaultAsk::answered`] gives the part
+//!   its decisions.
 
 use reify_eval_instances::{
-    ConstraintName, Decision, InnerReason, Reason, SettledBy, SolveFailure, StoppedBy,
-    UnbuiltSolve, UnknownSort,
+    ConstraintName, Decision, Edge, InnerReason, RankRecord, Reason, SettledBy, Side, SolveFailure,
+    StoppedBy, UnbuiltSolve, UnknownSort,
 };
 use reify_ir::Value;
 
 use crate::closeness::Closeness;
+use crate::ranks::{self, Candidate, TermReading};
+use crate::stretch::StretchAnswer;
 
 /// What acceptance made of a part's candidates.
 #[derive(Debug, Clone)]
@@ -40,8 +52,10 @@ pub(crate) struct PartOutcome<U> {
     /// The part's unknowns, in the order of each candidate's values, each
     /// with its sort.
     pub(crate) unknowns: Vec<(U, UnknownSort)>,
+    /// Each unknown's listed values, in the part's order.
+    pub(crate) listed: Vec<Vec<Value>>,
     /// Each candidate that fits, in the order tried.
-    pub(crate) fitting: Vec<Fitting>,
+    pub(crate) fitting: Vec<Fitting<U>>,
     /// The constraints that turned a candidate down, in first-read order,
     /// each once.
     pub(crate) turned_down: Vec<ConstraintName>,
@@ -55,12 +69,13 @@ pub(crate) struct PartOutcome<U> {
     pub(crate) stopped: Option<StoppedBy>,
 }
 
-/// A fitting candidate: its values in the part's order, and how close it
-/// meets its `==`s.
+/// A fitting candidate: its values in the part's order, how close it meets
+/// its `==`s, and each term the part uses as its trial read it.
 #[derive(Debug, Clone)]
-pub(crate) struct Fitting {
+pub(crate) struct Fitting<U> {
     pub(crate) values: Vec<Value>,
     pub(crate) closeness: Closeness,
+    pub(crate) terms: Vec<TermReading<U>>,
 }
 
 /// Why a trial showed nothing about its candidate (specification 2.1, C4).
@@ -75,24 +90,135 @@ pub(crate) enum ShowsNothing {
     Failure(SolveFailure),
 }
 
-/// A part's answer: a decision for each of its unknowns, in its order; or
-/// a failure that covers the solve.
+/// A part's answer: a decision for each of its unknowns, in its order; a
+/// failure that covers the solve; or the default's to choose.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PartAnswer<U> {
     Decisions(Vec<(U, Decision)>),
     Failure(SolveFailure),
+    Default(DefaultAsk<U>),
 }
 
-/// The answer `outcome` gives its part.
-pub(crate) fn answer<U: Clone>(outcome: PartOutcome<U>) -> PartAnswer<U> {
+/// A part's answer, with what each of its ranks did.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Answered<U> {
+    pub(crate) answer: PartAnswer<U>,
+    pub(crate) ranks: Vec<RankRecord>,
+}
+
+/// The one real unknown of a part left for the default (PRD 5.6 step 1),
+/// every other unknown decided.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DefaultAsk<U> {
+    /// The part's unknowns, in its order, each with its decision; none for
+    /// the default's.
+    decisions: Vec<(U, Option<Decision>)>,
+    /// The default's unknown's place in the part's order.
+    at: usize,
+    /// A candidate left: every other unknown holds its value.
+    held: Vec<Value>,
+    /// Each listed value of the default's unknown, with whether the
+    /// candidate holding every other unknown fits there.
+    pub(crate) listed: Vec<(Value, bool)>,
+    /// Its values among the candidates the comparisons before it left.
+    pub(crate) left: Vec<Value>,
+}
+
+impl<U: Clone> DefaultAsk<U> {
+    /// The candidate with the default's unknown at `value`, every other
+    /// held.
+    pub(crate) fn candidate(&self, value: Value) -> Vec<Value> {
+        let mut candidate = self.held.clone();
+        candidate[self.at] = value;
+        candidate
+    }
+
+    /// The part's answer where a trial the default asked for showed
+    /// `nothing` (C4).
+    pub(crate) fn shown_nothing(&self, nothing: ShowsNothing) -> PartAnswer<U> {
+        shown_nothing(self.decisions.iter().map(|(unknown, _)| unknown), nothing)
+    }
+
+    /// The part's decisions, the default having found `found`.
+    pub(crate) fn answered(self, found: StretchAnswer) -> Vec<(U, Decision)> {
+        let defaulted = match found {
+            StretchAnswer::Midpoint { value, stretch }
+            | StretchAnswer::MostRoom { value, stretch } => Decision::decided(
+                value,
+                SettledBy::Default {
+                    stretch: Box::new(stretch),
+                },
+            ),
+            StretchAnswer::NotUnique(shown) => Decision::NotDecided(Reason::NotUnique {
+                shown: Box::new(shown),
+            }),
+            StretchAnswer::NoneFound { missing_bound } => none_found(StoppedBy::RangeEdge {
+                edge: match missing_bound {
+                    Side::Below => Edge::Lower,
+                    Side::Above => Edge::Upper,
+                },
+                missing_bound,
+            }),
+            StretchAnswer::MidpointDoesNotFit { .. } => none_found(StoppedBy::MidpointDoesNotFit),
+        };
+        let mut defaulted = Some(defaulted);
+        self.decisions
+            .into_iter()
+            .map(|(unknown, decision)| {
+                let decision = decision
+                    .or_else(|| defaulted.take())
+                    .expect("one unknown is the default's");
+                (unknown, decision)
+            })
+            .collect()
+    }
+}
+
+fn none_found(stopped_by: StoppedBy) -> Decision {
+    Decision::NotDecided(Reason::NoneFound {
+        stopped_by,
+        tie: Vec::new(),
+    })
+}
+
+/// The answer of a part whose unknowns are `unknowns` where a trial showed
+/// `nothing` (C4): the inner solve's own failure, or "none found" for
+/// every unknown.
+fn shown_nothing<'u, U: Clone + 'u>(
+    unknowns: impl Iterator<Item = &'u U>,
+    nothing: ShowsNothing,
+) -> PartAnswer<U> {
+    match nothing {
+        ShowsNothing::Failure(failure) => PartAnswer::Failure(failure),
+        ShowsNothing::NoneFound { stopped_by, tie } => PartAnswer::Decisions(
+            unknowns
+                .map(|unknown| {
+                    let reason = Reason::NoneFound {
+                        stopped_by: stopped_by.clone(),
+                        tie: tie.clone(),
+                    };
+                    (unknown.clone(), Decision::NotDecided(reason))
+                })
+                .collect(),
+        ),
+    }
+}
+
+/// The answer `outcome` gives its part, and what each of its ranks did.
+pub(crate) fn answer<U: Clone + PartialEq>(outcome: PartOutcome<U>) -> Answered<U> {
     let PartOutcome {
         unknowns,
+        listed,
         fitting,
         turned_down,
         inner,
         shows_nothing,
         stopped,
     } = outcome;
+    let unranked = |answer| Answered {
+        answer,
+        ranks: Vec::new(),
+    };
     let every = |reason: Reason| {
         PartAnswer::Decisions(
             unknowns
@@ -101,48 +227,177 @@ pub(crate) fn answer<U: Clone>(outcome: PartOutcome<U>) -> PartAnswer<U> {
                 .collect(),
         )
     };
-    match shows_nothing {
-        Some(ShowsNothing::Failure(failure)) => return PartAnswer::Failure(failure),
-        Some(ShowsNothing::NoneFound { stopped_by, tie }) => {
-            return every(Reason::NoneFound { stopped_by, tie });
-        }
-        None => {}
+    if let Some(nothing) = shows_nothing {
+        return unranked(shown_nothing(
+            unknowns.iter().map(|(unknown, _)| unknown),
+            nothing,
+        ));
     }
     if let Some(stopped_by) = stopped {
-        return every(Reason::NoneFound {
+        return unranked(every(Reason::NoneFound {
             stopped_by,
             tie: Vec::new(),
-        });
+        }));
     }
     let Some(closest) = fitting.iter().map(|fit| &fit.closeness).min() else {
-        return every(Reason::NoValueFits { turned_down, inner });
+        return unranked(every(Reason::NoValueFits { turned_down, inner }));
     };
-    let best: Vec<&[Value]> = fitting
+    let best: Vec<Candidate<U>> = fitting
         .iter()
         .filter(|fit| fit.closeness == *closest)
-        .map(|fit| fit.values.as_slice())
+        .map(|fit| Candidate {
+            values: fit.values.clone(),
+            terms: fit.terms.clone(),
+        })
         .collect();
-    let mut decisions = Vec::with_capacity(unknowns.len());
-    for (at, (unknown, sort)) in unknowns.into_iter().enumerate() {
-        let first = &best[0][at];
-        let differing = best[1..]
+    let ranked = ranks::rank(&best);
+    let left: Vec<&Candidate<U>> = ranked.left.iter().map(|&at| &best[at]).collect();
+    let first = &left[0].values;
+    let decided =
+        |at: usize, settled: &SettledBy| Decision::decided(first[at].clone(), settled.clone());
+
+    if let Some(reason) = &ranked.stop {
+        let decisions = unknowns
             .iter()
-            .map(|values| &values[at])
-            .find(|value| value.content_hash() != first.content_hash());
-        let decision = match differing {
-            None => Decision::decided(first.clone(), SettledBy::Pinned),
-            Some(_) if sort == UnknownSort::Real => {
-                return PartAnswer::Failure(SolveFailure::NotBuiltYet {
-                    kind: UnbuiltSolve::WrittenObjectiveOrDefault,
-                });
-            }
-            Some(other) => Decision::NotDecided(Reason::NotUnique {
-                shown: Box::new([first.clone(), other.clone()]),
-            }),
+            .enumerate()
+            .map(|(at, (unknown, _))| {
+                let decision = match &ranked.settled[at] {
+                    Some(settled) => decided(at, settled),
+                    None => Decision::NotDecided(reason.clone()),
+                };
+                (unknown.clone(), decision)
+            })
+            .collect();
+        return Answered {
+            answer: PartAnswer::Decisions(decisions),
+            ranks: ranked.ranks,
         };
-        decisions.push((unknown, decision));
     }
-    PartAnswer::Decisions(decisions)
+
+    let open: Vec<usize> = (0..unknowns.len())
+        .filter(|&at| ranked.settled[at].is_none())
+        .collect();
+    let never_the_defaults = open.iter().any(|&at| {
+        let (unknown, sort) = &unknowns[at];
+        *sort != UnknownSort::Real
+            || read_directly(&left, unknown)
+            || equality_separates(&fitting, closest, &left, at)
+    });
+    let answer = if never_the_defaults || open.is_empty() {
+        PartAnswer::Decisions(
+            unknowns
+                .iter()
+                .enumerate()
+                .map(|(at, (unknown, _))| {
+                    let decision = match &ranked.settled[at] {
+                        Some(settled) => decided(at, settled),
+                        None => not_unique(&left, at),
+                    };
+                    (unknown.clone(), decision)
+                })
+                .collect(),
+        )
+    } else if let [at] = open[..] {
+        PartAnswer::Default(DefaultAsk {
+            decisions: unknowns
+                .iter()
+                .enumerate()
+                .map(|(place, (unknown, _))| {
+                    let decision = ranked.settled[place]
+                        .as_ref()
+                        .map(|settled| decided(place, settled));
+                    (unknown.clone(), decision)
+                })
+                .collect(),
+            at,
+            held: first.clone(),
+            listed: listed[at]
+                .iter()
+                .map(|value| {
+                    let mut candidate = first.clone();
+                    candidate[at] = value.clone();
+                    (
+                        value.clone(),
+                        fitting.iter().any(|fit| same(&fit.values, &candidate)),
+                    )
+                })
+                .collect(),
+            left: {
+                let mut values: Vec<Value> = Vec::new();
+                for candidate in &left {
+                    let value = &candidate.values[at];
+                    if !values
+                        .iter()
+                        .any(|seen| seen.content_hash() == value.content_hash())
+                    {
+                        values.push(value.clone());
+                    }
+                }
+                values
+            },
+        })
+    } else {
+        PartAnswer::Failure(SolveFailure::NotBuiltYet {
+            kind: UnbuiltSolve::SeveralTiedRealUnknowns,
+        })
+    };
+    Answered {
+        answer,
+        ranks: ranked.ranks,
+    }
+}
+
+/// Not unique, showing the first candidate of `left` and the first after
+/// it that differs at `at`.
+fn not_unique<U>(left: &[&Candidate<U>], at: usize) -> Decision {
+    let first = &left[0].values[at];
+    let other = left[1..]
+        .iter()
+        .map(|candidate| &candidate.values[at])
+        .find(|value| value.content_hash() != first.content_hash())
+        .expect("an open unknown has several values among the candidates left");
+    Decision::NotDecided(Reason::NotUnique {
+        shown: Box::new([first.clone(), other.clone()]),
+    })
+}
+
+/// Whether a term the part uses reads `unknown` directly, under any
+/// candidate left.
+fn read_directly<U: PartialEq>(left: &[&Candidate<U>], unknown: &U) -> bool {
+    left.iter()
+        .flat_map(|candidate| &candidate.terms)
+        .any(|reading| reading.read_directly_by.contains(unknown))
+}
+
+/// Whether the `==` comparison leaves the unknown at `at` separate values:
+/// some fitting candidate less close than `closest` agrees with a
+/// candidate left on every other unknown.
+fn equality_separates<U>(
+    fitting: &[Fitting<U>],
+    closest: &Closeness,
+    left: &[&Candidate<U>],
+    at: usize,
+) -> bool {
+    fitting
+        .iter()
+        .filter(|fit| fit.closeness != *closest)
+        .any(|fit| {
+            left.iter().any(|candidate| {
+                fit.values
+                    .iter()
+                    .zip(&candidate.values)
+                    .enumerate()
+                    .all(|(place, (a, b))| place == at || a.content_hash() == b.content_hash())
+            })
+        })
+}
+
+/// Whether two candidates hold the same values.
+fn same(a: &[Value], b: &[Value]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| a.content_hash() == b.content_hash())
 }
 
 #[cfg(test)]
@@ -152,8 +407,14 @@ mod tests {
     };
     use reify_ir::Value;
 
-    use super::{Fitting, PartAnswer, PartOutcome, ShowsNothing, answer};
+    use reify_core::{PathName, PathStep};
+    use reify_eval_instances::{Edge, ObjectiveLine, Side, Stretch, Writer};
+    use reify_eval_source::Sense;
+
+    use super::{Answered, Fitting, PartAnswer, PartOutcome, ShowsNothing, answer};
     use crate::closeness::Closeness;
+    use crate::ranks::{TermRead, TermReading, UsedTerm};
+    use crate::stretch::StretchAnswer;
 
     const D: UnknownSort = UnknownSort::Discrete;
     const R: UnknownSort = UnknownSort::Real;
@@ -166,6 +427,7 @@ mod tests {
     fn outcome(unknowns: &[(&'static str, UnknownSort)]) -> PartOutcome<&'static str> {
         PartOutcome {
             unknowns: unknowns.to_vec(),
+            listed: vec![Vec::new(); unknowns.len()],
             fitting: Vec::new(),
             turned_down: Vec::new(),
             inner: None,
@@ -174,10 +436,11 @@ mod tests {
         }
     }
 
-    fn fits(values: Vec<Value>, misses: &[f64]) -> Fitting {
+    fn fits(values: Vec<Value>, misses: &[f64]) -> Fitting<&'static str> {
         Fitting {
             values,
             closeness: Closeness::missing(misses),
+            terms: Vec::new(),
         }
     }
 
@@ -185,10 +448,17 @@ mod tests {
         values.iter().copied().map(Value::Int).collect()
     }
 
-    fn decisions(answer: PartAnswer<&'static str>) -> Vec<(&'static str, Decision)> {
-        match answer {
+    fn decisions(answered: Answered<&'static str>) -> Vec<(&'static str, Decision)> {
+        match answered.answer {
             PartAnswer::Decisions(decisions) => decisions,
-            PartAnswer::Failure(failure) => panic!("decisions, not the failure {failure:?}"),
+            other => panic!("decisions, not {other:?}"),
+        }
+    }
+
+    fn failure(answered: Answered<&'static str>) -> SolveFailure {
+        match answered.answer {
+            PartAnswer::Failure(failure) => failure,
+            other => panic!("a failure that covers the solve, not {other:?}"),
         }
     }
 
@@ -279,25 +549,246 @@ mod tests {
         );
     }
 
-    /// A real unknown that differs across the best is the default's to
-    /// choose (spec 2.2, "Third"), which leaf ζ (#11842) builds.
+    /// A real unknown that differs across the best, no objective reading
+    /// it and no `==` separating its values, is the default's to choose
+    /// (spec 2.2, "Third"): its listed values with whether the candidate
+    /// holding every other unknown fits there, and its values left.
     #[test]
-    fn a_real_unknown_differing_across_the_best_is_not_built_yet_for_the_default() {
+    fn a_real_unknown_differing_across_the_best_is_the_defaults() {
         let mut part = outcome(&[("n", D), ("x", R)]);
+        part.listed = vec![
+            ints(&[1, 2]),
+            [0.002, 0.004, 0.006, 0.008].map(Value::length).to_vec(),
+        ];
         part.fitting = vec![
             fits(vec![Value::Int(1), Value::length(0.004)], &[]),
             fits(vec![Value::Int(1), Value::length(0.006)], &[]),
+            fits(vec![Value::Int(2), Value::length(0.008)], &[0.5]),
         ];
-        let PartAnswer::Failure(failure) = answer(part) else {
-            panic!("a failure that covers the solve");
+        let PartAnswer::Default(ask) = answer(part).answer else {
+            panic!("the default's to choose");
         };
+        assert_eq!(
+            ask.listed,
+            vec![
+                (Value::length(0.002), false),
+                (Value::length(0.004), true),
+                (Value::length(0.006), true),
+                (Value::length(0.008), false),
+            ]
+        );
+        assert_eq!(ask.left, vec![Value::length(0.004), Value::length(0.006)]);
+        assert_eq!(
+            ask.candidate(Value::length(0.005)),
+            vec![Value::Int(1), Value::length(0.005)]
+        );
+
+        let stretch = Stretch {
+            low: Value::length(0.003),
+            high: Value::length(0.007),
+        };
+        let found = StretchAnswer::Midpoint {
+            value: Value::length(0.005),
+            stretch: stretch.clone(),
+        };
+        assert_eq!(
+            ask.clone().answered(found),
+            vec![
+                ("n", pinned(Value::Int(1))),
+                (
+                    "x",
+                    Decision::decided(
+                        Value::length(0.005),
+                        SettledBy::Default {
+                            stretch: Box::new(stretch)
+                        }
+                    )
+                ),
+            ]
+        );
+        let above = StretchAnswer::NoneFound {
+            missing_bound: Side::Above,
+        };
+        assert_eq!(
+            ask.clone().answered(above)[1].1,
+            Decision::NotDecided(Reason::NoneFound {
+                stopped_by: StoppedBy::RangeEdge {
+                    edge: Edge::Upper,
+                    missing_bound: Side::Above,
+                },
+                tie: Vec::new(),
+            })
+        );
+        let broken = StretchAnswer::MidpointDoesNotFit {
+            midpoint: Value::length(0.005),
+        };
+        assert_eq!(
+            ask.answered(broken)[1].1,
+            Decision::NotDecided(Reason::NoneFound {
+                stopped_by: StoppedBy::MidpointDoesNotFit,
+                tie: Vec::new(),
+            })
+        );
+    }
+
+    /// Two real unknowns left open are the rooms search's (#12086), a
+    /// failure that covers the solve.
+    #[test]
+    fn two_real_unknowns_left_open_are_not_built_yet() {
+        let mut part = outcome(&[("a", R), ("b", R)]);
+        part.fitting = vec![
+            fits(vec![Value::length(0.002), Value::length(0.002)], &[]),
+            fits(vec![Value::length(0.004), Value::length(0.002)], &[]),
+            fits(vec![Value::length(0.002), Value::length(0.004)], &[]),
+        ];
+        let failure = failure(answer(part));
         assert_eq!(
             failure,
             SolveFailure::NotBuiltYet {
-                kind: UnbuiltSolve::WrittenObjectiveOrDefault
+                kind: UnbuiltSolve::SeveralTiedRealUnknowns
             }
         );
-        assert_eq!(failure.task(), Some(11842));
+        assert_eq!(failure.task(), Some(12086));
+    }
+
+    /// A discrete unknown left open makes every unknown still open not
+    /// unique: the default never ranks candidates that differ in it.
+    #[test]
+    fn a_discrete_unknown_left_open_leaves_a_real_one_open_not_unique() {
+        let mut part = outcome(&[("n", D), ("x", R)]);
+        part.fitting = vec![
+            fits(vec![Value::Int(1), Value::length(0.004)], &[]),
+            fits(vec![Value::Int(2), Value::length(0.006)], &[]),
+        ];
+        assert_eq!(
+            decisions(answer(part)),
+            vec![
+                ("n", not_unique([Value::Int(1), Value::Int(2)])),
+                (
+                    "x",
+                    not_unique([Value::length(0.004), Value::length(0.006)])
+                ),
+            ]
+        );
+    }
+
+    fn objective(text: &str) -> ObjectiveLine {
+        ObjectiveLine {
+            writer: Writer::Below(vec![PathStep::Member(
+                PathName::new("a").expect("an identifier"),
+            )]),
+            line: text.into(),
+            sense: Sense::Minimize,
+            in_braces_of: None,
+        }
+    }
+
+    /// A term with the same value under every candidate, read directly by
+    /// `readers`.
+    fn flat_term(readers: &[&'static str]) -> TermReading<&'static str> {
+        TermReading {
+            used: UsedTerm {
+                objective: objective("minimize k"),
+                objective_at: 0,
+                term: 0,
+            },
+            read: TermRead::Value(Value::Real(1.0)),
+            read_directly_by: readers.to_vec(),
+        }
+    }
+
+    /// A real unknown a used term reads directly and leaves with several
+    /// values is not unique (2.2, "Third"); one it does not read directly is
+    /// the default's.
+    #[test]
+    fn a_real_unknown_an_objective_reads_directly_is_not_unique() {
+        let with_readers = |readers: &[&'static str]| {
+            let mut part = outcome(&[("x", R)]);
+            part.listed = vec![[0.002, 0.004, 0.006, 0.008].map(Value::length).to_vec()];
+            part.fitting = [0.004, 0.006]
+                .map(|x| Fitting {
+                    values: vec![Value::length(x)],
+                    closeness: Closeness::missing(&[]),
+                    terms: vec![flat_term(readers)],
+                })
+                .to_vec();
+            answer(part)
+        };
+        let answered = with_readers(&["x"]);
+        assert_eq!(
+            answered
+                .ranks
+                .iter()
+                .map(|rank| rank.did)
+                .collect::<Vec<_>>(),
+            vec![reify_eval_instances::RankDid::Flat]
+        );
+        assert_eq!(
+            decisions(answered),
+            vec![(
+                "x",
+                not_unique([Value::length(0.004), Value::length(0.006)])
+            )]
+        );
+        assert!(matches!(with_readers(&[]).answer, PartAnswer::Default(_)));
+    }
+
+    /// The `==` comparison leaves a real unknown separate values where a
+    /// fitting candidate agreeing on every other unknown is less close:
+    /// not unique, and the default does not choose.
+    #[test]
+    fn a_real_unknown_the_equality_leaves_separate_values_is_not_unique() {
+        let mut part = outcome(&[("side", R)]);
+        part.listed = vec![vec![
+            Value::Real(-1.0),
+            Value::Real(0.9999999999),
+            Value::Real(1.0),
+        ]];
+        part.fitting = vec![
+            fits(vec![Value::Real(-1.0)], &[]),
+            fits(vec![Value::Real(0.9999999999)], &[0.5]),
+            fits(vec![Value::Real(1.0)], &[]),
+        ];
+        assert_eq!(
+            decisions(answer(part)),
+            vec![("side", not_unique([Value::Real(-1.0), Value::Real(1.0)]))]
+        );
+    }
+
+    /// A rank that conflicts stops the comparison: what has one value among
+    /// the candidates left is decided, the rest have the reason.
+    #[test]
+    fn a_rank_that_conflicts_gives_every_unknown_still_open_its_reason() {
+        let mut part = outcome(&[("n", D), ("x", R)]);
+        let low = objective("minimize len");
+        let high = ObjectiveLine {
+            sense: Sense::Maximize,
+            ..objective("maximize h")
+        };
+        let reads = |line: &ObjectiveLine, value: f64| TermReading {
+            used: UsedTerm {
+                objective: line.clone(),
+                objective_at: 0,
+                term: 0,
+            },
+            read: TermRead::Value(Value::length(value)),
+            read_directly_by: Vec::new(),
+        };
+        part.fitting = [(0.004, 0.004), (0.006, 0.006)]
+            .map(|(len, h)| Fitting {
+                values: vec![Value::Int(1), Value::length(len)],
+                closeness: Closeness::missing(&[]),
+                terms: vec![reads(&low, len), reads(&high, h)],
+            })
+            .to_vec();
+        let conflict = Decision::NotDecided(Reason::ObjectivesConflict {
+            rank: 0,
+            objectives: vec![low, high],
+        });
+        assert_eq!(
+            decisions(answer(part)),
+            vec![("n", pinned(Value::Int(1))), ("x", conflict)]
+        );
     }
 
     /// A real unknown with one value across the best is decided though a
@@ -343,10 +834,7 @@ mod tests {
             kind: UnbuiltSolve::RealSearch,
         };
         part.shows_nothing = Some(ShowsNothing::Failure(inner.clone()));
-        let PartAnswer::Failure(failure) = answer(part) else {
-            panic!("the inner solve's own failure");
-        };
-        assert_eq!(failure, inner);
+        assert_eq!(failure(answer(part)), inner);
     }
 
     // Reproduces review:11840:54e61e4a719e (spec Part 3, C4).
@@ -362,10 +850,7 @@ mod tests {
             kind: UnbuiltSolve::RealSearch,
         };
         part.shows_nothing = Some(ShowsNothing::Failure(inner.clone()));
-        let PartAnswer::Failure(failure) = answer(part) else {
-            panic!("the inner solve's own failure, whatever fits");
-        };
-        assert_eq!(failure, inner);
+        assert_eq!(failure(answer(part)), inner);
     }
 
     // Reproduces review:11840:54e61e4a719e (spec Part 3, C4).
@@ -425,10 +910,7 @@ mod tests {
         part.fitting = vec![fits(ints(&[2]), &[])];
         part.shows_nothing = Some(ShowsNothing::Failure(inner.clone()));
         part.stopped = Some(stopped_at(4));
-        let PartAnswer::Failure(failure) = answer(part) else {
-            panic!("the inner solve's own failure, though the search stopped");
-        };
-        assert_eq!(failure, inner);
+        assert_eq!(failure(answer(part)), inner);
 
         let mut part = outcome(&[("n", D)]);
         part.shows_nothing = Some(ShowsNothing::NoneFound {

@@ -44,8 +44,6 @@ pub enum UnbuiltSolve {
     SeveralTiedRealUnknowns,
     /// The report for a loop, where a solve answered "cycle" (#11843).
     LoopReport,
-    /// A written objective, or the default, over real unknowns (#11842).
-    WrittenObjectiveOrDefault,
     /// The default over real numbers (#11849).
     DefaultOverRealNumbers,
     /// Discrete and real unknowns in one part (#11851).
@@ -131,7 +129,6 @@ impl UnbuiltSolve {
                 "several tied real unknowns that no objective reads"
             }
             UnbuiltSolve::LoopReport => "the report for a loop",
-            UnbuiltSolve::WrittenObjectiveOrDefault => "a written objective or the default",
             UnbuiltSolve::DefaultOverRealNumbers => "the default over real numbers",
             UnbuiltSolve::DiscreteAndRealInOnePart => "discrete and real unknowns in one part",
             UnbuiltSolve::DiscreteSearch => "the search over discrete unknowns",
@@ -149,7 +146,6 @@ impl UnbuiltSolve {
             UnbuiltSolve::PoseUnknowns => 11860,
             UnbuiltSolve::SeveralTiedRealUnknowns => 12086,
             UnbuiltSolve::LoopReport => 11843,
-            UnbuiltSolve::WrittenObjectiveOrDefault => 11842,
             UnbuiltSolve::DefaultOverRealNumbers => 11849,
             UnbuiltSolve::DiscreteAndRealInOnePart => 11851,
             UnbuiltSolve::DiscreteSearch => 11847,

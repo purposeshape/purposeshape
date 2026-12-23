@@ -881,6 +881,40 @@ fn opposite_lists(root: &str) -> [(String, Vec<Value>); 2] {
     ]
 }
 
+/// `lines` in the order of their text: a rank's lines are listed in the
+/// order the walk read them, which the corpus compares as a multiset.
+fn by_text(mut lines: Vec<ObjectiveLine>) -> Vec<ObjectiveLine> {
+    lines.sort_by(|a, b| a.line.cmp(&b.line));
+    lines
+}
+
+/// Each part's ranks of `answer`, each rank's lines [`by_text`].
+fn ranks_by_text(answer: &HostAnswer) -> Vec<Vec<RankRecord>> {
+    ranks_of(answer)
+        .into_iter()
+        .map(|ranks| {
+            ranks
+                .into_iter()
+                .map(|record| rank(by_text(record.terms), record.did))
+                .collect()
+        })
+        .collect()
+}
+
+/// `answer` with the lines of an objectives-conflict reason [`by_text`].
+fn conflict_by_text(answer: HostAnswer) -> HostAnswer {
+    match answer {
+        HostAnswer::Decision(DecisionAnswer::NotDecided(ReasonAnswer::ObjectivesConflict {
+            rank,
+            objectives,
+        })) => not_decided(ReasonAnswer::ObjectivesConflict {
+            rank,
+            objectives: by_text(objectives),
+        }),
+        other => other,
+    }
+}
+
 /// (c) `two-parts-of-opposite-sense-in-one-rank`: AsmBP's own line ranks
 /// first and settles h = 50 mm; both parts' lines share rank 1, which
 /// settles len = 50 mm. AsmBPBare has no line of its own, so both parts'
@@ -902,7 +936,7 @@ fn two_parts_lines_of_opposite_sense_share_a_rank_and_conflict_only_with_no_best
     );
     let solved = solves(OPPOSITE_SENSES, "AsmBP", &lists, &["AsmBP/auto[a.len]"]);
     assert_eq!(
-        ranks_of(&solved[0]),
+        ranks_by_text(&solved[0]),
         vec![vec![
             rank(
                 vec![line(&[], "maximize self.p.h", Sense::Maximize)],
@@ -910,8 +944,8 @@ fn two_parts_lines_of_opposite_sense_share_a_rank_and_conflict_only_with_no_best
             ),
             rank(
                 vec![
-                    line(&["a"], "minimize len", Sense::Minimize),
                     line(&["p"], "maximize h", Sense::Maximize),
+                    line(&["a"], "minimize len", Sense::Minimize),
                 ],
                 RankDid::Narrowed
             ),
@@ -926,14 +960,15 @@ fn two_parts_lines_of_opposite_sense_share_a_rank_and_conflict_only_with_no_best
     let len = decision_at("AsmBPBare/auto[a.len]");
     let h = decision_at("AsmBPBare/auto[p.h]");
     let both = vec![
-        line(&["a"], "minimize len", Sense::Minimize),
         line(&["p"], "maximize h", Sense::Maximize),
+        line(&["a"], "minimize len", Sense::Minimize),
     ];
     let conflict = not_decided(ReasonAnswer::ObjectivesConflict {
         rank: 0,
         objectives: both.clone(),
     });
     let answered = answers(OPPOSITE_SENSES, "AsmBPBare", &lists, &[&len, &h]);
+    let answered: Vec<HostAnswer> = answered.into_iter().map(conflict_by_text).collect();
     assert_eq!(answered, vec![conflict.clone(), conflict]);
     let solved = solves(
         OPPOSITE_SENSES,
@@ -942,7 +977,7 @@ fn two_parts_lines_of_opposite_sense_share_a_rank_and_conflict_only_with_no_best
         &["AsmBPBare/auto[a.len]"],
     );
     assert_eq!(
-        ranks_of(&solved[0]),
+        ranks_by_text(&solved[0]),
         vec![vec![rank(both, RankDid::Conflict)]]
     );
 }

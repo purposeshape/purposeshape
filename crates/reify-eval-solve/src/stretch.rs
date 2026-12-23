@@ -35,7 +35,7 @@ pub(crate) enum Next {
     /// A trial of this value, the unknown's others held; answer it with
     /// [`StretchFinder::tell`].
     Try(Value),
-    End(StretchAnswer),
+    End(Box<StretchAnswer>),
 }
 
 /// The default the finder found.
@@ -218,7 +218,7 @@ impl StretchFinder {
                     }
                     self.phase = Phase::Done(answer.clone());
                 }
-                Phase::Done(answer) => return Next::End(answer.clone()),
+                Phase::Done(answer) => return Next::End(Box::new(answer.clone())),
             }
         }
     }
@@ -237,7 +237,7 @@ impl StretchFinder {
             Phase::Halving(at) => {
                 let at = *at;
                 let found = &mut self.stretches[at / 2];
-                let bracket = if at % 2 == 0 {
+                let bracket = if at.is_multiple_of(2) {
                     &mut found.low
                 } else {
                     &mut found.high
@@ -263,7 +263,11 @@ impl StretchFinder {
     /// The bracket at `at`, two per stretch, low first.
     fn bracket(&self, at: usize) -> Option<Bracket> {
         let found = self.stretches.get(at / 2)?;
-        Some(if at % 2 == 0 { found.low } else { found.high })
+        Some(if at.is_multiple_of(2) {
+            found.low
+        } else {
+            found.high
+        })
     }
 
     /// What follows once every end is halved.
@@ -436,7 +440,7 @@ mod tests {
                     tried.push(at);
                     finder.tell(fits(at));
                 }
-                Next::End(answer) => return (answer, tried),
+                Next::End(answer) => return (*answer, tried),
             }
             assert!(
                 tried.len() < 1000,

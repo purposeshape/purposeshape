@@ -17,11 +17,14 @@
 //! 4. each proposal tried once, through the one trial builder ([`trials`]);
 //! 5. each trial judged by [`acceptance`] alone;
 //! 6. once every part's trials have run, each part's answer
-//!    ([`answers`]), then the last trial ([`last_trial`]), and the result,
-//!    every present unknown's decision in its group's order, and each
-//!    part's ranks in the order the parts were split. A trial that
-//!    blocks the solve or reads a cycle ends it at once, so it outranks
-//!    whatever any part's answer would give.
+//!    ([`answers`]); for a part whose one real unknown is the default's,
+//!    the reference's stretch finder (`stretch`), each trial it asks for
+//!    made by the same builder and judged by the same module, never a
+//!    proposal of the search, so no setting counts it; then the last trial
+//!    ([`last_trial`]), and the result, every present unknown's decision in
+//!    its group's order, and each part's ranks in the order the parts were
+//!    split. A trial that blocks the solve or reads a cycle ends it at
+//!    once, so it outranks whatever any part's answer would give.
 //!
 //! The body claims its result deterministic: every search proposes from
 //! what was read before the first trial, and the core withdraws the claim
@@ -37,11 +40,12 @@ use reify_eval_instances::{ConstraintName, Decision, Group, PartRanks, SolveResu
 use reify_ir::Value;
 
 use crate::acceptance::{self, Judgement};
-use crate::answers::{self, Fitting, PartAnswer, PartOutcome};
+use crate::answers::{self, Answered, DefaultAsk, Fitting, PartAnswer, PartOutcome};
 use crate::before_first_trial::Before;
 use crate::reference_candidates::{self, ReferenceCandidates};
 use crate::search::Search;
 use crate::setting_inputs::{self, ReadSettings};
+use crate::stretch::{Next, StretchFinder};
 use crate::unbuilt_kinds::{self, GroupMember, PartMember};
 use crate::{before_first_trial, core_seam, kind_ids, last_trial, parts, trials};
 
@@ -75,7 +79,7 @@ pub(crate) struct SolveKind<S>(PhantomData<fn() -> S>);
 impl<S: Search> Kind for SolveKind<S> {
     type Out = SolveResult;
     const ID: KindId = kind_ids::SOLVE;
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
 
     async fn run(cx: &Cx) -> Produced<SolveResult> {
         match solved::<S>(cx).await {
@@ -126,9 +130,10 @@ async fn solved<S: Search>(cx: &Cx) -> Result<SolveResult, Produced<SolveResult>
     let present = present_of(&group, &before);
     // Every part's trials run before any part is answered: a block (D10)
     // or a cycle in any part outranks the failures a part's answer gives
-    // (an inner solve's own, C4, or a real tie, #11842), so the order the
-    // parts come in, the order the unknowns are written in, never decides
-    // which the solve answers. The search's settings are read only where
+    // (an inner solve's own, C4, or several tied real unknowns, #12086), so
+    // the order the parts come in, the order the unknowns are written in,
+    // never decides which the solve answers. The default's trials run
+    // before any part's failure is answered, for the same reason. The search's settings are read only where
     // there is a part to search, so a solve with none is stored under none.
     let mut outcomes = Vec::with_capacity(parts.len());
     if !parts.is_empty() {
@@ -137,11 +142,25 @@ async fn solved<S: Search>(cx: &Cx) -> Result<SolveResult, Produced<SolveResult>
             outcomes.push(tried::<S>(cx, &problem, &present, part, lists, &settings).await?);
         }
     }
+    let mut answered = Vec::with_capacity(outcomes.len());
+    let mut ranks = Vec::with_capacity(outcomes.len());
+    for (part, outcome) in parts.iter().zip(outcomes) {
+        let Answered {
+            answer,
+            ranks: part_ranks,
+        } = answers::answer(outcome);
+        answered.push(match answer {
+            PartAnswer::Default(ask) => defaulted(cx, &problem, &present, part, ask).await?,
+            answer => answer,
+        });
+        ranks.push(part_ranks);
+    }
     let mut decided = Vec::new();
-    for outcome in outcomes {
-        match answers::answer(outcome) {
+    for answer in answered {
+        match answer {
             PartAnswer::Decisions(decisions) => decided.extend(decisions),
             PartAnswer::Failure(failure) => return Err(core_seam::solve_failure(id, failure)),
+            PartAnswer::Default(_) => unreachable!("every default is driven above"),
         }
     }
     decided.extend(
@@ -166,15 +185,10 @@ async fn solved<S: Search>(cx: &Cx) -> Result<SolveResult, Produced<SolveResult>
                     .expect("every present unknown is answered")
             })
             .collect(),
-        // A part a used objective's term can affect is not built yet
-        // (`unbuilt_kinds::unbuilt_part`), so every part answered here uses
-        // no objective, and has no rank.
         parts: parts
             .into_iter()
-            .map(|unknowns| PartRanks {
-                unknowns,
-                ranks: Vec::new(),
-            })
+            .zip(ranks)
+            .map(|(unknowns, ranks)| PartRanks { unknowns, ranks })
             .collect(),
     })
 }
@@ -243,6 +257,7 @@ async fn tried<S: Search>(
             .iter()
             .map(|unknown| (unknown.name(), unknown.sort()))
             .collect(),
+        listed: lists.clone(),
         fitting: Vec::new(),
         turned_down: Vec::new(),
         inner: None,
@@ -254,9 +269,10 @@ async fn tried<S: Search>(
     for candidate in proposals.candidates {
         let trial = trials::trial(cx, problem, present, part, &candidate);
         match acceptance::judge(&trial, problem, &own).await {
-            Judgement::Fits(closeness) => outcome.fitting.push(Fitting {
+            Judgement::Fits { closeness, terms } => outcome.fitting.push(Fitting {
                 values: candidate,
                 closeness,
+                terms,
             }),
             Judgement::TurnedDown { by, inner } => {
                 for constraint in by {
@@ -276,6 +292,43 @@ async fn tried<S: Search>(
         }
     }
     Ok(outcome)
+}
+
+/// The answer of `part`, whose one real unknown `ask` leaves to the
+/// default: the stretch finder driven through trials, each made by the one
+/// trial builder and judged by acceptance alone, as any proposal is, but
+/// never one of the search's, so no setting counts it. A trial that shows
+/// nothing gives the part what it showed (C4); one that blocks the solve or
+/// reads a cycle ends it.
+async fn defaulted(
+    cx: &Cx,
+    problem: &OwnProblem,
+    present: &[UnknownName],
+    part: &[UnknownName],
+    ask: DefaultAsk<UnknownName>,
+) -> Result<PartAnswer<UnknownName>, Produced<SolveResult>> {
+    let own: Vec<OwnUnknown<'_>> = part
+        .iter()
+        .map(|name| before_first_trial::own_unknown(problem, name))
+        .collect();
+    let mut finder = StretchFinder::new(ask.listed.clone(), &ask.left);
+    loop {
+        match finder.next() {
+            Next::Try(value) => {
+                let candidate = ask.candidate(value);
+                let trial = trials::trial(cx, problem, present, part, &candidate);
+                let fits = match acceptance::judge(&trial, problem, &own).await {
+                    Judgement::Fits { .. } => true,
+                    Judgement::TurnedDown { .. } => false,
+                    Judgement::ShowsNothing(nothing) => return Ok(ask.shown_nothing(nothing)),
+                    Judgement::Blocked(by) => return Err(blocked(by)),
+                    Judgement::Cycle => return Err(core_seam::cycle()),
+                };
+                finder.tell(fits);
+            }
+            Next::End(found) => return Ok(PartAnswer::Decisions(ask.answered(*found))),
+        }
+    }
 }
 
 /// The solve blocked by what failed, by its typed steps below the
@@ -340,26 +393,17 @@ fn links(problem: &OwnProblem, own: &[UnknownName]) -> Vec<(Link, Vec<UnknownNam
 }
 
 /// The facts that decide the kind of `part`, one per unknown: its sort,
-/// whether candidates are listed for it, and whether a term of an
-/// objective of the problem can affect it.
+/// and whether candidates are listed for it.
 fn part_members(
     problem: &OwnProblem,
     part: &[UnknownName],
     lists: &[Option<Vec<Value>>],
 ) -> Vec<PartMember> {
-    let objectives = &problem.relation().objectives;
     part.iter()
         .zip(lists)
         .map(|(name, list)| PartMember {
             sort: before_first_trial::own_unknown(problem, name).sort(),
             listed: list.is_some(),
-            objective: objectives.iter().any(|objective| {
-                objective.reads_directly.unknowns.contains(name)
-                    || objective
-                        .terms
-                        .iter()
-                        .any(|term| term.affected_by.unknowns.contains(name))
-            }),
         })
         .collect()
 }

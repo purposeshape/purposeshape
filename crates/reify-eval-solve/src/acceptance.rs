@@ -24,24 +24,38 @@
 //!
 //! A trial's judgement takes the first that applies, in this order: the
 //! solve blocked (or on a cycle), the candidate turned down, the trial
-//! showing nothing, the candidate fitting. Nothing here ranks candidates.
+//! showing nothing, the candidate fitting. Nothing here ranks candidates:
+//! a fitting candidate carries each term the part uses as the walk read
+//! it, digested for the ranks (leaf ζ #11842). A term undefined through
+//! the trial has a cause the part can affect where it can affect a start
+//! of its gap, as a verdict's is judged; one whose read failed or whose
+//! presence is undetermined has no cause to follow, so whether its read
+//! depended on the trial decides it.
 
 use reify_core::PathStep;
 use reify_eval_instances::before_trial::{OwnProblem, OwnUnknown};
 use reify_eval_instances::trial_walk::{
-    self, Asks, DecisionSeen, FailedSeen, Fate, InnerDecision, Measure, Reading, Seen, Walked,
+    self, Asks, DecisionSeen, FailedSeen, Fate, InnerDecision, Measure, Reading, Seen, TermSeen,
+    Walked,
 };
 use reify_eval_instances::{
-    ConstraintName, Decision, InnerReason, MeasureTree, PlaceName, Reason, Trial,
+    ConstraintName, Decision, InnerReason, MeasureTree, PlaceName, Reason, TermValue, Trial,
+    UnknownName,
 };
 
 use crate::answers::ShowsNothing;
 use crate::closeness::Closeness;
+use crate::ranks::{TermRead, TermReading, UsedTerm};
 
 /// What a trial shows of its candidate.
 #[derive(Debug, Clone)]
 pub(crate) enum Judgement {
-    Fits(Closeness),
+    /// It fits: how close it meets its `==`s, and each term the part uses
+    /// as the walk read it, in that order.
+    Fits {
+        closeness: Closeness,
+        terms: Vec<TermReading<UnknownName>>,
+    },
     TurnedDown {
         /// The constraints that turned it down, in the order read.
         by: Vec<ConstraintName>,
@@ -64,7 +78,7 @@ pub(crate) async fn judge(
 ) -> Judgement {
     let asks = Asks {
         measures: true,
-        terms: false,
+        terms: true,
     };
     let walked = trial_walk::walk_part(
         trial,
@@ -111,7 +125,51 @@ pub(crate) async fn judge(
             }
         }
     }
-    judged.judgement()
+    let terms = walked
+        .terms()
+        .iter()
+        .map(|term| digested(&walked, term))
+        .collect();
+    judged.judgement(terms)
+}
+
+/// `term` as the ranks need it, of the part `walked` walked.
+fn digested(walked: &Walked, term: &TermSeen) -> TermReading<UnknownName> {
+    let lacking = |cause: Vec<PlaceName>| {
+        if term.depended {
+            TermRead::Affectable
+        } else {
+            TermRead::Undetermined { cause }
+        }
+    };
+    let read = match &term.value {
+        TermValue::Value(value) => TermRead::Value(value.clone()),
+        TermValue::Absent => TermRead::Absent,
+        TermValue::Undefined { .. } => match &term.gap {
+            Some(gap)
+                if gap
+                    .starts()
+                    .iter()
+                    .any(|start| walked.part_can_affect(start)) =>
+            {
+                TermRead::Affectable
+            }
+            Some(gap) => TermRead::Undetermined {
+                cause: gap.starts().to_vec(),
+            },
+            None => lacking(Vec::new()),
+        },
+        TermValue::PresenceUndetermined(_) | TermValue::Failed => lacking(Vec::new()),
+    };
+    TermReading {
+        used: UsedTerm {
+            objective: term.objective.clone(),
+            objective_at: term.term.objective(),
+            term: term.term.term(),
+        },
+        read,
+        read_directly_by: term.read_directly_by.clone(),
+    }
 }
 
 /// The inner unknown a gap starts at, with its decision, where it starts
@@ -224,7 +282,7 @@ impl Judged {
         }
     }
 
-    fn judgement(self) -> Judgement {
+    fn judgement(self, terms: Vec<TermReading<UnknownName>>) -> Judgement {
         if let Some(by) = self.blocked {
             Judgement::Blocked(by)
         } else if self.cycle {
@@ -237,7 +295,10 @@ impl Judged {
         } else if let Some(nothing) = self.nothing {
             Judgement::ShowsNothing(nothing)
         } else {
-            Judgement::Fits(Closeness::of(self.satisfied.iter()))
+            Judgement::Fits {
+                closeness: Closeness::of(self.satisfied.iter()),
+                terms,
+            }
         }
     }
 }

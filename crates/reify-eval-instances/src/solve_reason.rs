@@ -79,6 +79,10 @@ pub enum StoppedBy {
     /// not agree with a part's accepting trial (PRD 5.5 step 6): a defect
     /// the solve answers loudly rather than a value it cannot stand by.
     LastTrialDisagrees,
+    /// The midpoint of the stretch the reference's default found did not
+    /// fit, so the stretch the listed values showed unbroken was not
+    /// (PRD 5.6 step 1, leaf ζ #11842): no value is claimed (C1).
+    MidpointDoesNotFit,
 }
 
 /// An edge of the range setting.

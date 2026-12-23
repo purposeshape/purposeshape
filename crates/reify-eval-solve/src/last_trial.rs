@@ -71,7 +71,7 @@ pub(crate) fn checked<U: PartialEq>(
     judged: &[(usize, Judgement)],
 ) {
     for (at, judgement) in judged {
-        if matches!(judgement, Judgement::Fits(_)) {
+        if matches!(judgement, Judgement::Fits { .. }) {
             continue;
         }
         for (unknown, decision) in decided.iter_mut() {
@@ -127,8 +127,20 @@ mod tests {
             &mut decisions,
             &[vec!["a"], vec!["b"]],
             &[
-                (0, Judgement::Fits(Closeness::missing(&[]))),
-                (1, Judgement::Fits(Closeness::missing(&[0.5]))),
+                (
+                    0,
+                    Judgement::Fits {
+                        closeness: Closeness::missing(&[]),
+                        terms: Vec::new(),
+                    },
+                ),
+                (
+                    1,
+                    Judgement::Fits {
+                        closeness: Closeness::missing(&[0.5]),
+                        terms: Vec::new(),
+                    },
+                ),
             ],
         );
         assert_eq!(decisions, vec![("a", decided(1)), ("b", decided(2))]);
@@ -156,7 +168,13 @@ mod tests {
                 &[vec!["a", "c"], vec!["b"]],
                 &[
                     (0, judgement.clone()),
-                    (1, Judgement::Fits(Closeness::missing(&[]))),
+                    (
+                        1,
+                        Judgement::Fits {
+                            closeness: Closeness::missing(&[]),
+                            terms: Vec::new(),
+                        },
+                    ),
                 ],
             );
             assert_eq!(
