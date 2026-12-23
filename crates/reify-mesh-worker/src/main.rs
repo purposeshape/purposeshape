@@ -403,6 +403,25 @@ mod tests {
         );
     }
 
+    /// The engine inherits the worker's stderr, so a person reads the exit
+    /// reason: it must say why gmsh is unavailable. `LibraryUnavailable` has
+    /// no `MeshError` counterpart, so the `Display` parity test does not
+    /// reach it; this names the cause without pinning the wording around it.
+    #[test]
+    fn the_unavailable_exit_reason_names_its_cause() {
+        let cause = "finalized";
+        let unavailable = GmshMeshError::LibraryUnavailable {
+            reason: cause.to_string(),
+        };
+        let exit = answer_for(unavailable)
+            .expect_err("gmsh becoming unavailable is an exit, not an answer");
+        assert!(
+            exit.reason.contains(cause),
+            "the exit reason {:?} should name its cause {cause:?}",
+            exit.reason
+        );
+    }
+
     /// The two enums' `Display` wording must stay in step, the worker naming
     /// gmsh as "the mesher".
     #[test]
