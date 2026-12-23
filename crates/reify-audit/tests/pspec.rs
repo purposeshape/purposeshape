@@ -61,11 +61,18 @@ fn fixture(anchors: &str) -> String {
 
 /// The clean mini repo: one fixture citing sc-000001 and sc-000002.
 fn clean_repo(root: &std::path::Path) -> RepoFixture<'_> {
+    repo_with_baseline(root, BASELINE_TEXT)
+}
+
+/// The clean mini repo with `baseline` as its divergence baseline. Written
+/// once: [`RepoFixture::write`] tracks a path again when it overwrites it, and
+/// PTODO reads every tracked listing entry.
+fn repo_with_baseline<'a>(root: &'a std::path::Path, baseline: &str) -> RepoFixture<'a> {
     let mut repo = RepoFixture::new(root);
     repo.write(SPEC, SPEC_TEXT)
         .write(TOMBSTONES, TOMBSTONES_TEXT)
         .write(WAIVERS, WAIVERS_TEXT)
-        .write(BASELINE, BASELINE_TEXT)
+        .write(BASELINE, baseline)
         .write(
             &format!("{FIXTURES}/9.2/clean.ri"),
             &fixture("sc-000001, sc-000002"),
@@ -119,7 +126,11 @@ fn seeded_fire_a_dangling_cite_is_one_high_at_the_anchors_line() {
     assert_eq!(f.severity(), Severity::High);
     assert_eq!(f.subject_key(), bad);
     assert_eq!(f.line(), Some(2), "the fixture's `//@ anchors:` line");
-    assert!(f.summary().starts_with("dangling-anchor-cite: "), "{}", f.summary());
+    assert!(
+        f.summary().starts_with("dangling-anchor-cite: "),
+        "{}",
+        f.summary()
+    );
     assert!(f.detail().contains("sc-999999"), "{}", f.detail());
     assert_eq!(highs(&findings).len(), 1, "{findings:#?}");
 }
@@ -186,7 +197,11 @@ fn unanchored_sections_are_one_low_finding_naming_them() {
     assert_eq!(f.severity(), Severity::Low);
     assert_eq!(f.subject_key(), SPEC);
     assert!(f.detail().contains("9.3, 10"), "{}", f.detail());
-    assert!(!f.detail().contains("9.2"), "9.2 holds anchors: {}", f.detail());
+    assert!(
+        !f.detail().contains("9.2"),
+        "9.2 holds anchors: {}",
+        f.detail()
+    );
 }
 
 #[test]
@@ -296,8 +311,7 @@ const BASELINE_WITH_ROW: &str = "# Divergence baseline.\n\
 #[test]
 fn a_baseline_row_owned_by_a_done_task_restates_ptodos_verdict() {
     let tmp = tempfile::tempdir().unwrap();
-    let mut repo = clean_repo(tmp.path());
-    repo.write(BASELINE, BASELINE_WITH_ROW);
+    let repo = repo_with_baseline(tmp.path(), BASELINE_WITH_ROW);
     let ctx = repo.context().with_status_source(open(&[("4444", "done")]));
     let tracked = repo.listing();
     let (findings, db) = pspec::check(&ctx, &tracked);
@@ -307,8 +321,16 @@ fn a_baseline_row_owned_by_a_done_task_restates_ptodos_verdict() {
     let f = dead[0];
     assert_eq!(f.subject_key(), BASELINE);
     assert_eq!(f.line(), Some(3));
-    assert!(f.detail().contains("orphaned"), "names PTODO's kind: {}", f.detail());
-    assert!(f.detail().contains("#4444") || f.detail().contains("4444"), "{}", f.detail());
+    assert!(
+        f.detail().contains("orphaned"),
+        "names PTODO's kind: {}",
+        f.detail()
+    );
+    assert!(
+        f.detail().contains("#4444") || f.detail().contains("4444"),
+        "{}",
+        f.detail()
+    );
 
     // The same determination PTODO makes, at the same severity.
     let ptodo = ptodo::check(&ctx, &tracked);
@@ -324,9 +346,10 @@ fn a_baseline_row_owned_by_a_done_task_restates_ptodos_verdict() {
 #[test]
 fn a_baseline_row_owned_by_a_live_task_is_silent() {
     let tmp = tempfile::tempdir().unwrap();
-    let mut repo = clean_repo(tmp.path());
-    repo.write(BASELINE, BASELINE_WITH_ROW);
-    let ctx = repo.context().with_status_source(open(&[("4444", "pending")]));
+    let repo = repo_with_baseline(tmp.path(), BASELINE_WITH_ROW);
+    let ctx = repo
+        .context()
+        .with_status_source(open(&[("4444", "pending")]));
     let (findings, _) = pspec::check(&ctx, &repo.listing());
     assert!(
         of_kind(&findings, PspecKind::BaselineOwnerNotLive).is_empty(),
@@ -335,10 +358,34 @@ fn a_baseline_row_owned_by_a_live_task_is_silent() {
 }
 
 #[test]
+fn the_baseline_lane_still_runs_when_the_spec_is_unreadable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut repo = RepoFixture::new(tmp.path());
+    repo.write(SPEC, SPEC_TEXT)
+        .write(WAIVERS, WAIVERS_TEXT)
+        .write(BASELINE, BASELINE_WITH_ROW);
+    let ctx = repo.context().with_status_source(open(&[("4444", "done")]));
+    let (findings, db) = pspec::check(&ctx, &repo.listing());
+    assert_eq!(
+        db,
+        DbUse::Read,
+        "a status-reading row reads them on every run"
+    );
+    let kinds: Vec<Kind> = findings.iter().map(Finding::kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            Kind::PSpec(PspecKind::BaselineOwnerNotLive),
+            Kind::PSpec(PspecKind::SpecUnreadable),
+        ],
+        "the spec fault replaces the spec lanes only: {findings:#?}"
+    );
+}
+
+#[test]
 fn without_a_status_source_the_baseline_lane_is_silent() {
     let tmp = tempfile::tempdir().unwrap();
-    let mut repo = clean_repo(tmp.path());
-    repo.write(BASELINE, BASELINE_WITH_ROW);
+    let repo = repo_with_baseline(tmp.path(), BASELINE_WITH_ROW);
     let findings = findings_of(&repo);
     assert!(
         of_kind(&findings, PspecKind::BaselineOwnerNotLive).is_empty(),

@@ -748,6 +748,36 @@ pub struct ScanStats {
     pub tasks_db: DbUse,
 }
 
+/// PTODO's liveness verdicts on ONE registered cite ledger
+/// (`cite_ledger::CITE_LEDGERS`): its data rows' owner cites, resolved by
+/// `liveness::resolve_liveness` at PTODO's [`severity`] — the exact pair
+/// [`check_with_stats`] runs over the ledger, so a consumer restating these
+/// verdicts (PSPEC's baseline-owner lane) never owns a second liveness rule.
+/// `None` when the run has no status census; an unreadable ledger cites
+/// nothing.
+pub(crate) fn ledger_liveness(ctx: &AuditContext, ledger: &str) -> Option<Vec<Finding>> {
+    let statuses = ctx.status_source().statuses()?;
+    debug_assert!(
+        cite_ledger::is_cite_ledger(ledger),
+        "{ledger} is not a registered cite ledger"
+    );
+    let cited: Vec<(String, usize, Vec<u32>, String)> = ctx
+        .read_relative(ledger)
+        .map(|content| {
+            cite_ledger::ledger_cites(&content)
+                .into_iter()
+                .map(|(line, ids, text)| (ledger.to_string(), line, ids, text))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(liveness::resolve_liveness(
+        statuses,
+        ctx.task_metadata(),
+        &cited,
+        severity,
+    ))
+}
+
 /// PTODO sweep (§5/§8) — see [`check_with_stats`], of which this is the
 /// findings projection (`check_with_stats(ctx, tracked).0`). Callers that need
 /// the §6.6 scan evidence alongside the findings use [`check_with_stats`]
