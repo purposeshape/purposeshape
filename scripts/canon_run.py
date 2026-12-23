@@ -799,12 +799,20 @@ def untouched_argv(command: list[str], *, cargo: bool, environ: Mapping[str, str
     return [real_cargo, *command]
 
 
+def untouched_environ(environ: Mapping[str, str], *, cargo: bool) -> Mapping[str, str]:
+    """environ for an untouched command; for cargo under a CANON supervisor, its untouched-cargo rule."""
+    active = parse_active(environ.get("REIFY_CANON_ACTIVE")) if cargo else None
+    if active is None or active.supervisor is None or active.supervisor.cache is None:
+        return environ
+    return active.supervisor.cache.for_untouched_cargo(environ)
+
+
 def exec_untouched(command: list[str], *, cargo: bool, environ: Mapping[str, str]) -> NoReturn:
-    """C2's real-path mode: the command with the caller's exact environment and cwd."""
+    """C2's real-path mode: the caller's environment and cwd, plus a CANON supervisor's untouched-cargo rule."""
     argv = untouched_argv(command, cargo=cargo, environ=environ)
     if not cargo:
         return execute(argv[0], argv, environ, search=True)
-    return execute(argv[0], ["cargo", *argv[1:]], environ, search=False)
+    return execute(argv[0], ["cargo", *argv[1:]], untouched_environ(environ, cargo=True), search=False)
 
 
 def ensure_stamp(build_dir: Path, canon: str) -> None:
@@ -1121,7 +1129,10 @@ def supervise_real_path(call: Call, host: HostConfig, reason: canon_cache.Reason
     """C6's real_path record: the untouched command, marked so nested invocations stay untouched."""
     argv = untouched_argv(list(call.command), cargo=call.cargo, environ=call.environ)
     supervisor = Supervisor(Mode.REAL_PATH, None)
-    env = dict(call.environ, REIFY_CANON_ACTIVE=format_active(call.tree, call.canon, supervisor))
+    env = dict(
+        untouched_environ(call.environ, cargo=call.cargo),
+        REIFY_CANON_ACTIVE=format_active(call.tree, call.canon, supervisor),
+    )
     with contextlib.suppress(OSError):
         os.makedirs(call.build_dir, exist_ok=True)
     return canon_cache.supervise(
