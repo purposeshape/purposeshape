@@ -32,6 +32,7 @@ pub mod kind_ids;
 mod last_trial;
 mod parts;
 mod planning;
+mod ranks;
 mod reference;
 mod reference_candidates;
 mod report;
