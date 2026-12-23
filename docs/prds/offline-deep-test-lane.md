@@ -460,8 +460,12 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   walk is removed. The whole file alone took 953.4 CPU-seconds at loadavg1 46 to 67, over B_wider. Run
   side by side with the file built from the task's tree before that rebase, at loadavg1 near 90, the tip
   took 1.057 times its CPU (1,056.7 against 999.4), and that tree's own run at loadavg1 25 to 38
-  (808.05 plus 10.90 for the twins, 2026-12-21 and 2026-12-22) scales to about 866. So the excess over
-  B_wider is the host's load, not the tests. The two release twins of the soundness test, added by the
+  (808.05 plus 10.90 for the twins, 2026-12-21 and 2026-12-22) scales to about 866. So the tree accounts
+  for about 6% of the growth (it plays 4.2% more sessions), which by that scaling leaves the file near
+  866, under B_wider; the rest of the excess is the host's load. No run of the final tip was made at a
+  low load: after the task's review amendments, which change no walk's length, alphabet or merging, the
+  file alone through `cargo test --release` took 1,085.2 CPU-seconds and 1,097 s of wall time at
+  loadavg1 69 rising to 141 (2026-12-23), every test passing. The two release twins of the soundness test, added by the
   same task, took 8.5 and 3.2 CPU-seconds alone. So the two slowest tests not split, which the next
   change that makes a wider test slower re-estimates by CPU as above, are now the solve-beside-a-cell
   chain (594s; its 54.8 CPU-seconds of 2026-12-23 stand in for the before run) and the edits-alone
