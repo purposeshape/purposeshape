@@ -41,7 +41,7 @@ Ring-2 parity failure and a Ring-1 conformance failure are distinguishable verdi
 | Lexical structure; grammar accept/reject; parse shape; precedence; keywords; newline/continuation rules | spec §2/§15/§16/§17 — but see RQ-3: four grammar statements exist and §15 EBNF is machine-unread | one normative grammar must be crowned |
 | Static semantics: types & dimensional analysis (§3), declarations/traits/generics (§4), modules (§7), scoping/visibility (§8), module-header rule (ruled: enforced everywhere) | spec | largest surface; operator tables + truth tables are generated-enumeration candidates |
 | The rejection surface: WHICH programs are rejected, at which phase (parse/check/eval), with which `DiagnosticCode` | spec + the typed code registry | decision 6; needs the `E_*`↔enum bridge and coding of `code: None` emissions |
-| Expression/statement dynamic semantics (§5/§6); undef/Kleene truth tables (§9.2); `auto` meta-properties (§9.3); Result/Option recovery; forall/keyed re-elaboration | spec | §9.2 is the best-specified area — the model |
+| Expression/statement dynamic semantics (§5/§6); undef/Kleene truth tables (§9.2); `auto` meta-properties (§9.3); Result/Option recovery; forall/keyed re-elaboration | spec | §9.2 is the best-specified area — the model. §9.2 is the first section with a landed conformance slice (`crates/reify-spec-conformance/fixtures/9.2/`); its graduated clauses are listed under the graduation backlog below |
 | Constraint-system semantics (§10): verdict meaning (Satisfied/Violated/Indeterminate), solve/propose contract via **residual satisfaction**, objectives/cost semantics | spec §10/§10.8 | solver *internals* → annex |
 | Stdlib contract: names, signatures, dimensional types, determinacy, behavioral semantics | stdlib-ref + builtin-signature registry (#6001–#6016) as machine truth for builtins | shipped/planned annotations respected (planned ≠ fail) |
 | Geometry denotation at **property level**: the realized geometry's volume/bbox/mass properties/topology counts/watertightness within declared tolerance; op-stream (IR) semantics for closed-form constructions | spec + stdlib-ref §3 | mesh bytes, tessellation → annex; shape-level (reference-construction) equality reserved for shape-critical clauses |
@@ -105,6 +105,27 @@ documented tree); solver numeric defaults; export behavioral semantics; GUI-only
 warm-edit machinery. Disposition: each graduates into Ring 1 via the decision-1 rule
 (conformance test lands → clause becomes spec-normative), tracked as a shrinking
 list in this document; none may be silently dropped.
+
+**Graduated by the §9.2 slice** (fixtures `crates/reify-spec-conformance/fixtures/9.2/`;
+a clause graduates when every non-deferred fixture citing it PASSes). §9.2 held no
+spec-silent zone, so the list above is unchanged; the slice made these anchored
+§9.2 clauses conformance-tested, adding the generated enumeration's confirmed rows
+to the §9.2.1 (`/`) and §9.2.2 (`<=`, `>`, `>=`, `!=`) tables and rewording sc-81a5d5
+without its PRD-decision references:
+
+- graduated: sc-f31e89 and sc-dc50ac (§9.2), sc-da4bd2 (§9.2.1), sc-f3d1cd (§9.2.2),
+  sc-4b453f and sc-b99f58 (§9.2.3), sc-7d950c, sc-29c0df, sc-8f38e3 and sc-b12fec
+  (§9.2.4), sc-2d7b07 and sc-81a5d5 (§9.2.5), sc-7fb580 and sc-17ef2f (§9.2.6),
+  sc-da611a (§9.2.8);
+- not graduated, a fixture is BASELINED (owner in
+  `crates/reify-spec-conformance/divergence-baseline.txt`): sc-e56c05 and sc-ed61c2
+  (§9.2.6), sc-677679 (§9.2.7), sc-e0bc61 (§9.2.8);
+- not graduated, no fast-tier runner observes them yet: sc-7879c0 (§9.2.2) and
+  sc-46bce6 (§9.2.7), deferred to the engine, and sc-aea083, sc-ce53a8 (§9.2.4) and
+  sc-1c448a (§9.2.5), kernel tier;
+- waived (`crates/reify-spec-conformance/coverage-waivers.txt`): rationale paragraphs
+  sc-a88f22 and sc-d40fab, tracer tooling sc-b6ef4d, sc-6f3e1d, sc-66993d and
+  sc-1a4c93 (§9.2.9).
 
 ## Consolidated ruling questions
 

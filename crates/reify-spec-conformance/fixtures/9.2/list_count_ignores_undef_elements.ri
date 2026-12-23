@@ -1,0 +1,17 @@
+//@ anchors: sc-e56c05, sc-ed61c2
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == true
+//
+// Spec 9.2.6: a collection's structure is independent of its element
+// values: a determined three-element list of undef elements has count 3.
+
+module list_count_ignores_undef_elements
+
+structure def CountOfUndefElements {
+    param a : Length
+    let xs : List<Length> = [a, a, a]
+    let r : Bool = xs.count == 3
+}

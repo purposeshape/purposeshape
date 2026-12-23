@@ -1,0 +1,18 @@
+//@ anchors: sc-b12fec
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == false
+//
+// Spec 9.2.4: the logical operators are not guards, but with `use_side`
+// false, `use_side and <anything>` is `false` whatever the other operand
+// (here an undef comparison) evaluates to.
+
+module logical_and_with_a_false_operand_is_false
+
+structure def AndIsNotAGuard {
+    param use_side : Bool = false
+    param z : Real
+    let r : Bool = use_side and z == 1
+}

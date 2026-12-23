@@ -884,20 +884,34 @@ scripts/setup-agent-cache-redirect.sh   tests/infra/test_host_global_unit_pinnin
 # tombstone, a hand-typed anchor, an anchor stranded before a blank line) is
 # exactly the diff that can break the substrate.
 #
-# SCOPE of what these rows buy TODAY: rules 1-4, 6 and 7 (format, uniqueness,
+# SCOPE of what these rows buy: rules 1-4, 6 and 7 (format, uniqueness,
 # live/tombstone disjointness, tombstone grammar + sortedness, placement, and
 # no swallowed anchors) in full, plus rule 5 (deletion => same-diff tombstone)
 # only for an UNCOMMITTED working-tree deletion. The lint's default base is
 # HEAD, and by the time a task/merge verify runs, the branch's commits are
 # already in HEAD -- so base == current and the deletion comparison is a file
-# against itself. Rule 5 becomes effective at branch scope when leaf theta
-# (#6766) wires the merge-gate invocation and passes `--base <merge-base>`
-# explicitly; that wiring is theta's deliverable, not a defect in these rows.
+# against itself. Rule 5 is effective at branch scope through the conformance
+# wrapper below, which runs the lint with an explicit `--base` (the merge base
+# with main, or HEAD under a MERGE_HEAD); that wiring was #6909's.
 docs/reify-language-spec.md          tests/infra/test_spec_anchor_lint.sh
 docs/reify-language-spec.tombstones  tests/infra/test_spec_anchor_lint.sh
 docs/notes/spec-anchor-contract.md   tests/infra/test_spec_anchor_lint.sh
 scripts/spec-anchor-lint.sh          tests/infra/test_spec_anchor_lint.sh
 tests/infra/test_spec_anchor_lint.sh tests/infra/test_spec_anchor_lint.sh
+
+# Task 6909 (spec-conformance leaf theta): the conformance wrapper, whose
+# .py runs the anchor lint with an explicit `--base`, `reify-audit --pattern
+# PSPEC` over the real tree, PSPEC seeded fire on mini repos, and probe (c)
+# over the heavy filter. The spec and its tombstones are row keys for the same
+# reason as above (rule 5 at branch scope is exactly a spec-only diff), and the
+# coverage waivers because PSPEC's coverage lane reads them. Same
+# one-artifact-multiple-rows pattern: the spec and the tombstones also key
+# test_spec_anchor_lint.sh above.
+docs/reify-language-spec.md                          tests/infra/test_spec_conformance_suite.sh
+docs/reify-language-spec.tombstones                  tests/infra/test_spec_conformance_suite.sh
+crates/reify-spec-conformance/coverage-waivers.txt   tests/infra/test_spec_conformance_suite.sh
+tests/infra/test_spec_conformance_suite.sh           tests/infra/test_spec_conformance_suite.sh
+tests/infra/test_spec_conformance_suite.py           tests/infra/test_spec_conformance_suite.sh
 
 # Task 6427: tests/infra/govtest_slice_reaper_lib.sh (the private per-run
 # systemd-slice lifecycle lib, task 6386) had NO row here, so a task-scope
@@ -1327,6 +1341,10 @@ scripts/reify_verify/selection.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/selection.py    tests/infra/test_verify_policy.sh
 gui/src/__tests__/reifyGrammarCorpus.expected-clean.json    tests/infra/test_verify_scope_record.sh
 scripts/occt-touching-crates.txt    tests/infra/test_verify_scope_record.sh
+# Task 6909: the spec-coupling scenarios stage this note as the prose doc that
+# stays docs-only beside the spec, so a docs-lane rename or delete of it must
+# still run the member (test_narrow_merge_gate_policy.py's docs-read check B).
+docs/notes/conformance-scope-boundary-draft.md    tests/infra/test_verify_scope_record.sh
 tests/infra/harness-layout-lib.sh    tests/infra/test_verify_narrowing_selection.sh
 scripts/verify-pipeline-infra-tests.txt    tests/infra/test_verify_narrowing_selection.sh
 

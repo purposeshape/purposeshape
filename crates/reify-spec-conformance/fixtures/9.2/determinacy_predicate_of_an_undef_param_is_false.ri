@@ -1,0 +1,17 @@
+//@ anchors: sc-46bce6
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == false
+//@ deferred: #6773 the determinacy predicates read the engine's determinacy snapshot, which the fast-tier value runner does not take; the engine is the shared engine constructor's (DCI alpha)
+//
+// Spec 9.2.7: the determinacy predicates read the determinacy state, not the
+// value: `determined(u)` of an unset param is `false`, not `undef`.
+
+module determinacy_predicate_of_an_undef_param_is_false
+
+structure def DeterminedOfUndef {
+    param u : Length
+    let r : Bool = determined(u)
+}

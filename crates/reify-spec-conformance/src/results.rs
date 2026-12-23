@@ -1,13 +1,18 @@
-//! `results.json`: the per-clause verdicts of one run.
+//! The run artifacts under `<target>/spec-conformance/`: `results.json`, the
+//! per-clause verdicts of one run, and `coverage.json`, the corpus's coverage
+//! of the spec's anchored paragraphs (rendered by [`coverage::render_json`]).
 //!
-//! One row per (fixture, cited anchor), so a consumer such as PSPEC (#6909)
-//! reads verdicts by clause. Written under the cargo target directory and
-//! never committed.
+//! `results.json` has one row per (fixture, cited anchor), so a consumer
+//! reads verdicts by clause. Both are written under the cargo target directory
+//! ([`results_dir`]), each through a temp file and a rename so a concurrent
+//! reader never sees a torn file, and neither is committed.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use crate::coverage::{self, CoverageReport};
 use crate::error::HarnessError;
 use crate::fixture::{Driver, Tier};
 use crate::run::CaseResult;
@@ -67,20 +72,46 @@ fn render_results(doc: &ResultsDoc) -> String {
 
 /// Write `<target_dir>/spec-conformance/results.json`, creating its parents.
 pub fn write_results(target_dir: &Path, doc: &ResultsDoc) -> Result<PathBuf, HarnessError> {
+    write_artifact(target_dir, "results.json", &render_results(doc))
+}
+
+/// Write `<target_dir>/spec-conformance/coverage.json`, beside
+/// `results.json`, creating its parents.
+// G-allow: test-facing pub fn (sole external caller: tests/real_corpus.rs, the one target that runs the fast tier and so writes the run artifacts); the bins register no fast-tier runner
+pub fn write_coverage(target_dir: &Path, report: &CoverageReport) -> Result<PathBuf, HarnessError> {
+    write_artifact(target_dir, "coverage.json", &coverage::render_json(report))
+}
+
+/// A process-wide sequence number for [`write_artifact`]'s temp names.
+static TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+/// Write `<target_dir>/spec-conformance/<name>` through a temp file in the same
+/// directory and a rename, so a reader sees the old file or the new one,
+/// never a torn one. The temp name carries the process id and a per-call
+/// sequence number, so two writers never share a temp file: not two
+/// processes, and not two threads of one process (`cargo test` runs a
+/// binary's tests as threads).
+fn write_artifact(target_dir: &Path, name: &str, text: &str) -> Result<PathBuf, HarnessError> {
     let dir = target_dir.join("spec-conformance");
-    let path = dir.join("results.json");
+    let path = dir.join(name);
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{name}.tmp-{}-{seq}", std::process::id()));
     let io = |e: std::io::Error| HarnessError::Io {
         path: path.display().to_string(),
         err: e.to_string(),
     };
     std::fs::create_dir_all(&dir).map_err(io)?;
-    std::fs::write(&path, render_results(doc)).map_err(io)?;
+    std::fs::write(&tmp, text).map_err(io)?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io(e));
+    }
     Ok(path)
 }
 
 /// The cargo target directory: `$CARGO_TARGET_DIR` read at run time, else
 /// `<repo_root>/target`.
-// G-allow: where #6909's §9.2 slice writes target/spec-conformance/results.json via write_results; no non-test caller until then
+// G-allow: test-facing pub fn (sole external caller: tests/real_corpus.rs, which writes the run artifacts under it); the bins take an explicit directory
 pub fn results_dir(repo_root: &Path) -> PathBuf {
     results_dir_from(repo_root, std::env::var("CARGO_TARGET_DIR").ok())
 }
@@ -202,6 +233,76 @@ mod tests {
         let back: ResultsDoc =
             serde_json::from_str(&std::fs::read_to_string(&written).unwrap()).unwrap();
         assert_eq!(back, doc);
+    }
+
+    #[test]
+    fn write_coverage_lands_beside_results_and_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = coverage::derive(
+            &coverage::SpecOutline::parse("## 9.2 Undef\n\n<!-- sc-anchor: sc-000001 -->\nPara.\n"),
+            &std::collections::BTreeSet::from(["sc-000001".to_string()]),
+            &coverage::Waivers::default(),
+        );
+        let results = write_results(dir.path(), &results_doc(&[case(Verdict::Pass)])).unwrap();
+        let written = write_coverage(dir.path(), &report).expect("write");
+        assert_eq!(written.parent(), results.parent());
+        assert_eq!(
+            std::fs::read_to_string(&written).unwrap(),
+            coverage::render_json(&report)
+        );
+        // Rewriting replaces the file in place.
+        write_coverage(dir.path(), &report).expect("rewrite");
+        let mut names: Vec<String> = std::fs::read_dir(written.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["coverage.json", "results.json"],
+            "no temp file is left"
+        );
+    }
+
+    /// Threads of one process writing one artifact into one directory: every
+    /// write succeeds, the file is one writer's whole text, and no temp file
+    /// is left. With a pid-only temp name the threads share the temp file, so
+    /// one renames it away from under another (whose rename then fails) or
+    /// renames a half-written text.
+    #[test]
+    fn concurrent_writers_in_one_process_never_share_a_temp_file() {
+        const WRITERS: usize = 8;
+        const ROUNDS: usize = 50;
+        let dir = tempfile::tempdir().unwrap();
+        let texts: Vec<String> = (0..WRITERS)
+            .map(|w| {
+                format!(
+                    "{{\"writer\": {w}, \"pad\": \"{}\"}}\n",
+                    "x".repeat(64 * 1024)
+                )
+            })
+            .collect();
+        std::thread::scope(|scope| {
+            for text in &texts {
+                let target = dir.path();
+                scope.spawn(move || {
+                    for _ in 0..ROUNDS {
+                        write_artifact(target, "results.json", text).expect("every write succeeds");
+                    }
+                });
+            }
+        });
+        let out = dir.path().join("spec-conformance");
+        let landed = std::fs::read_to_string(out.join("results.json")).unwrap();
+        assert!(
+            texts.contains(&landed),
+            "the file is one writer's whole text"
+        );
+        let names: Vec<String> = std::fs::read_dir(&out)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["results.json"], "no temp file is left");
     }
 
     #[test]

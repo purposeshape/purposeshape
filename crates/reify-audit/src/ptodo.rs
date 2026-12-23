@@ -748,6 +748,59 @@ pub struct ScanStats {
     pub tasks_db: DbUse,
 }
 
+/// One liveness entry: `(path, 1-based line, [owner], marker text)`, the
+/// shape `liveness::resolve_liveness` reads.
+type CitedEntry = (String, usize, Vec<u32>, String);
+
+/// A registered cite ledger's owner cites as liveness entries; `None` when it
+/// is unreadable. The one ledger reader of both [`check_with_stats`] and
+/// [`ledger_liveness`], so the two cannot read a ledger differently.
+fn ledger_cited(ctx: &AuditContext, path: &str) -> Option<Vec<CitedEntry>> {
+    let content = ctx.read_relative(path)?;
+    Some(
+        cite_ledger::ledger_cites(&content)
+            .into_iter()
+            .map(|(line, ids, text)| (path.to_string(), line, ids, text))
+            .collect(),
+    )
+}
+
+/// PTODO's liveness verdicts on ONE registered cite ledger
+/// (`cite_ledger::CITE_LEDGERS`), as [`check_with_stats`] reaches them: the
+/// ledger is read only as a path of the `tracked` listing, through
+/// [`ledger_cited`], and its owner cites are resolved by
+/// `liveness::resolve_liveness` at PTODO's [`severity`]. A consumer restating
+/// these verdicts (PSPEC's baseline-owner lane) therefore never owns a second
+/// reader or liveness rule. `None` when the run has no status census; an
+/// untracked or unreadable ledger cites nothing.
+///
+/// # Panics
+///
+/// When `ledger` is not registered: PTODO runs no liveness over such a file,
+/// so there is no verdict of PTODO's to restate.
+pub fn ledger_liveness(
+    ctx: &AuditContext,
+    tracked: &TrackedFiles,
+    ledger: &str,
+) -> Option<Vec<Finding>> {
+    assert!(
+        cite_ledger::is_cite_ledger(ledger),
+        "{ledger} is not a registered cite ledger"
+    );
+    let statuses = ctx.status_source().statuses()?;
+    let cited = if tracked.paths().iter().any(|p| p == ledger) {
+        ledger_cited(ctx, ledger).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    Some(liveness::resolve_liveness(
+        statuses,
+        ctx.task_metadata(),
+        &cited,
+        severity,
+    ))
+}
+
 /// PTODO sweep (§5/§8) — see [`check_with_stats`], of which this is the
 /// findings projection (`check_with_stats(ctx, tracked).0`). Callers that need
 /// the §6.6 scan evidence alongside the findings use [`check_with_stats`]
@@ -804,12 +857,10 @@ pub fn check_with_stats(ctx: &AuditContext, tracked: &TrackedFiles) -> (Vec<Find
         // A registered cite ledger feeds only the liveness lane: its rows'
         // owner cites join `cited`, and no structural lane runs on it.
         if cite_ledger::is_cite_ledger(path) {
-            if let Some(content) = ctx.read_relative(path) {
+            if let Some(rows) = ledger_cited(ctx, path) {
                 stats.files_scanned += 1;
-                for (line_no, ids, text) in cite_ledger::ledger_cites(&content) {
-                    stats.markers_examined += 1;
-                    cited.push((path.clone(), line_no, ids, text));
-                }
+                stats.markers_examined += rows.len();
+                cited.extend(rows);
             }
             continue;
         }

@@ -2,6 +2,23 @@
   "schema_version": 1,
   "cases": [
     {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/builtin_function_of_an_undef_argument_is_undef.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-677679"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
       "fixture": "crates/reify-spec-conformance/fixtures/9.2/comparison_with_undef_is_bool.ri",
       "section": "9.2",
       "anchors": [
@@ -13,6 +30,1806 @@
       "phase": null,
       "codes": [],
       "regime": null,
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/conditional_guards_a_failing_branch.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-8f38e3"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/determinacy_predicate_of_an_undef_param_is_false.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-46bce6"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": 6773,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/exists_all_false_is_false.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-7fb580"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/exists_any_true_is_true.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-7fb580"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/exists_no_true_some_undef_is_undef.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-7fb580"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/exists_over_an_empty_list_is_false.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-7fb580"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/exists_over_an_undef_list_is_undef.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-17ef2f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/forall_all_true_is_true.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-7fb580"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/forall_any_false_is_false.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-7fb580"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/forall_no_false_some_undef_is_undef.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-7fb580"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/forall_over_an_empty_list_is_true.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-7fb580"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/forall_over_an_undef_list_is_undef.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-17ef2f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_and_f_f.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_and_f_t.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_and_f_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f",
+        "sc-b99f58"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_and_t_f.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_and_t_t.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_and_t_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f",
+        "sc-b99f58"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_and_u_f.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f",
+        "sc-b99f58"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_and_u_t.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f",
+        "sc-b99f58"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_and_u_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_arith_add_lit_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-dc50ac",
+        "sc-da4bd2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_arith_add_u_lit.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-dc50ac",
+        "sc-da4bd2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_arith_add_u_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-dc50ac",
+        "sc-da4bd2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_arith_div_lit_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-dc50ac",
+        "sc-da4bd2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_arith_div_u_lit.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-dc50ac",
+        "sc-da4bd2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_arith_div_u_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-dc50ac",
+        "sc-da4bd2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_arith_mul_lit_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-dc50ac",
+        "sc-da4bd2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_arith_mul_u_lit.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-dc50ac",
+        "sc-da4bd2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_arith_mul_u_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-dc50ac",
+        "sc-da4bd2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_arith_neg_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-dc50ac",
+        "sc-da4bd2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_arith_pow_lit_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-dc50ac",
+        "sc-da4bd2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_arith_pow_u_lit.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-dc50ac",
+        "sc-da4bd2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_arith_pow_u_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-dc50ac",
+        "sc-da4bd2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_arith_rem_lit_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-dc50ac",
+        "sc-da4bd2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_arith_rem_u_lit.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-dc50ac",
+        "sc-da4bd2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_arith_rem_u_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-dc50ac",
+        "sc-da4bd2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_arith_sub_lit_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-dc50ac",
+        "sc-da4bd2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_arith_sub_u_lit.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-dc50ac",
+        "sc-da4bd2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_arith_sub_u_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-dc50ac",
+        "sc-da4bd2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cmp_chained.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-f3d1cd"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cmp_eq_lit_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-f3d1cd"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cmp_eq_u_lit.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-f3d1cd"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cmp_eq_u_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-f3d1cd"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cmp_ge_lit_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-f3d1cd"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cmp_ge_u_lit.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-f3d1cd"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cmp_ge_u_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-f3d1cd"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cmp_gt_lit_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-f3d1cd"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cmp_gt_u_lit.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-f3d1cd"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cmp_gt_u_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-f3d1cd"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cmp_le_lit_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-f3d1cd"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cmp_le_u_lit.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-f3d1cd"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cmp_le_u_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-f3d1cd"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cmp_lt_lit_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-f3d1cd"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cmp_lt_u_lit.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-f3d1cd"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cmp_lt_u_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-f3d1cd"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cmp_ne_lit_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-f3d1cd"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cmp_ne_u_lit.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-f3d1cd"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cmp_ne_u_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-f3d1cd"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cond_false.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-7d950c"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cond_true.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-7d950c"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cond_undef.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-7d950c"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_cond_undef_same_branches.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-7d950c",
+        "sc-29c0df"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_implies_f_f.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_implies_f_t.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_implies_f_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_implies_t_f.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_implies_t_t.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_implies_t_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_implies_u_f.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_implies_u_t.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_implies_u_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_not_f.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_not_t.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_not_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_or_f_f.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_or_f_t.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_or_f_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f",
+        "sc-b99f58"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_or_t_f.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_or_t_t.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_or_t_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f",
+        "sc-b99f58"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_or_u_f.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f",
+        "sc-b99f58"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_or_u_t.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f",
+        "sc-b99f58"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/gen_or_u_u.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-4b453f"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/list_count_ignores_undef_elements.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-e56c05",
+        "sc-ed61c2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/list_count_of_an_undef_list_is_undef.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-ed61c2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/list_index_of_an_undef_list_is_undef.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-ed61c2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/list_index_out_of_range_is_undef.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-ed61c2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/list_index_reads_a_determined_element.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-ed61c2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/list_index_reads_an_undef_element.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-ed61c2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/list_sum_with_an_undef_element_is_undef.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-ed61c2"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/logical_and_with_a_false_operand_is_false.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-b12fec"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/match_binds_an_undef_payload_that_propagates.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-81a5d5"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/match_on_an_undef_discriminant_is_undef.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-2d7b07"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/match_selects_the_arm_of_a_determined_tag.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-2d7b07",
+        "sc-81a5d5"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/none_is_absent.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-da611a"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/some_none_is_matched_by_nested_option_patterns.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-e0bc61"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/some_none_is_present.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-e0bc61"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/some_of_undef_is_present.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-da611a"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/undef_bool_constraint_is_indeterminate.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-7879c0"
+      ],
+      "tier": "fast",
+      "driver": "check",
+      "mode": "accept",
+      "phase": null,
+      "codes": [],
+      "regime": null,
+      "features": [],
+      "annex": [],
+      "deferred": 6773,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/undef_option_is_undecided.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-da611a"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/unselected_branch_makes_no_kernel_query.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-aea083",
+        "sc-ce53a8",
+        "sc-1c448a"
+      ],
+      "tier": "kernel",
+      "driver": "eval",
+      "mode": "accept",
+      "phase": null,
+      "codes": [],
+      "regime": null,
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/unset_params_are_a_legitimate_design.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-f31e89"
+      ],
+      "tier": "fast",
+      "driver": "check",
+      "mode": "accept",
+      "phase": null,
+      "codes": [],
+      "regime": null,
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    },
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/user_function_is_entered_with_an_undef_argument.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-677679"
+      ],
+      "tier": "fast",
+      "driver": "eval",
+      "mode": "value",
+      "phase": null,
+      "codes": [],
+      "regime": "closed-form",
       "features": [],
       "annex": [],
       "deferred": null,

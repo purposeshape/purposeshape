@@ -18,6 +18,9 @@ pub const FIXTURES_DIR: &str = "crates/reify-spec-conformance/fixtures";
 pub const MANIFEST_PATH: &str = "crates/reify-spec-conformance/manifest.json";
 /// The divergence baseline, repo-relative.
 pub const BASELINE_PATH: &str = "crates/reify-spec-conformance/divergence-baseline.txt";
+/// The coverage waivers (anchored paragraphs no fixture is expected to cite),
+/// repo-relative. Their one parser is [`crate::coverage::Waivers::parse`].
+pub const COVERAGE_WAIVERS_PATH: &str = "crates/reify-spec-conformance/coverage-waivers.txt";
 
 /// The suite's paths under one repository root.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,7 +1,9 @@
 //! What a runner observed, and the seam runners plug into.
 //!
 //! A [`Runner`] runs one fixture through the driver it stands for and reports
-//! typed diagnostics, or the reason it could not observe the fixture at all.
+//! typed diagnostics, plus the queried cell's [`ObservedValue`] when the
+//! fixture asserts a value, or the reason it could not observe the fixture at
+//! all.
 //! A [`RunnerSet`] maps each (tier, [`fixture::Driver`]) pair to a registered
 //! runner, or to the reason none exists. [`RunnerSet::in_tree`] — what the
 //! bins use — registers NO runner, so every tier is honestly unavailable to
@@ -53,10 +55,25 @@ impl ObservedDiagnostic {
     }
 }
 
+/// The value a runner observed for a value fixture's queried cell, typed so
+/// the judge compares values and never display text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ObservedValue {
+    Undef,
+    Bool(bool),
+    /// Any other value. The text is for humans only: the judge never reads
+    /// it, so an `Other` never equals any expectation.
+    Other(String),
+}
+
 /// Everything a runner observed running one fixture.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Observation {
     pub diagnostics: Vec<ObservedDiagnostic>,
+    /// The queried cell's value; `None` when the runner observed no value
+    /// (every non-value fixture, and a value fixture the runner could compile
+    /// but not evaluate).
+    pub value: Option<ObservedValue>,
 }
 
 /// Observes fixtures for one (tier, [`fixture::Driver`]) pair.

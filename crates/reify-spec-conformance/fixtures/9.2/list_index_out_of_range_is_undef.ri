@@ -1,0 +1,16 @@
+//@ anchors: sc-ed61c2
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == undef
+//
+// Spec 9.2.6 (and 3.4): `list[i]` with an index out of range of a determined
+// list is undef.
+
+module list_index_out_of_range_is_undef
+
+structure def IndexOutOfRange {
+    let xs : List<Length> = [1mm, 2mm]
+    let r : Bool = xs[5] == 1mm
+}

@@ -6,15 +6,18 @@
 //! rustc-exhaustive. In accept mode any observed Error fails. In reject mode
 //! at least one Error is required — none at all is a silent accept, a FAIL and
 //! never UNPROVABLE (B5) — and a declared `code` must be observed in the
-//! declared phase.
+//! declared phase. In value mode accept mode's Error rule and every `//~`
+//! annotation are judged, then the observed [`ObservedValue`] must equal the
+//! query's typed expectation (undef, true or false; `Other` never does); an
+//! unobserved value is UNPROVABLE only when nothing else failed.
 //!
 //! A [`Mismatch`]'s fingerprint is line-erased, so an unrelated edit above a
 //! divergence does not churn the divergence baseline (the PTODO model).
 
 use reify_core::{DiagnosticCode, Severity};
 
-use crate::fixture::{Fixture, Mode, Phase};
-use crate::observe::Observation;
+use crate::fixture::{ExpectedValue, Fixture, Mode, Phase};
+use crate::observe::{Observation, ObservedDiagnostic, ObservedValue};
 use crate::syntax::severity_word;
 
 /// The verdict algebra (PRD): PASS | FAIL | UNPROVABLE | BASELINED | WAIVED.
@@ -66,6 +69,9 @@ closed_enum! {
         // The library rung and the trusted binary disagree on a diagnostic
         // (`crate::parity`), never a judge-run mismatch.
         ParityDivergence => "parity-divergence",
+        // A value fixture's queried cell is not the expected value. The
+        // fingerprint carries neither value, so it names the case alone.
+        WrongValue => "wrong-value",
     }
 }
 
@@ -135,15 +141,20 @@ impl Mismatch {
     }
 }
 
+/// Whether `observed` is the value `expected` names.
+fn is_expected(expected: ExpectedValue, observed: &ObservedValue) -> bool {
+    matches!(
+        (expected, observed),
+        (ExpectedValue::Undef, ObservedValue::Undef)
+            | (ExpectedValue::True, ObservedValue::Bool(true))
+            | (ExpectedValue::False, ObservedValue::Bool(false))
+    )
+}
+
 /// Judge `obs` against `fixture`'s expectations.
 pub fn judge(fixture: &Fixture, obs: &Observation) -> Verdict {
+    let mut out: Vec<Mismatch> = Vec::new();
     match fixture.mode {
-        Mode::Value => {
-            return Verdict::Unprovable(
-                "value-mode assertions are not judged until the §9.2 slice wires the value driver (#6909)"
-                    .to_string(),
-            );
-        }
         Mode::Test => {
             return Verdict::Unprovable(
                 "test-mode fixtures need the heavy-tier @test runner (#6912)".to_string(),
@@ -154,74 +165,35 @@ pub fn judge(fixture: &Fixture, obs: &Observation) -> Verdict {
                 "artifact-mode fixtures need the heavy-tier artifact probes (#6912)".to_string(),
             );
         }
-        Mode::Accept | Mode::Reject => {}
+        Mode::Accept | Mode::Value => unexpected_errors(&mut out, obs),
+        Mode::Reject => rejection(&mut out, fixture, obs),
     }
+    unmatched_annotations(&mut out, fixture, obs);
 
-    let mut out: Vec<Mismatch> = Vec::new();
-    let mut push = |m: Mismatch| {
-        if !out.contains(&m) {
-            out.push(m);
-        }
-    };
-    let errors: Vec<_> = obs
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .collect();
-
-    if fixture.mode == Mode::Accept {
-        for d in &errors {
-            push(Mismatch {
-                kind: MismatchKind::UnexpectedDiagnostic,
-                diagnostic: Some((Severity::Error, d.code)),
-                phase: Some(d.phase),
-            });
-        }
-    } else {
-        let phase = fixture.phase;
-        if errors.is_empty() {
-            push(Mismatch {
-                kind: MismatchKind::SilentAccept,
-                diagnostic: None,
-                phase,
-            });
-        } else {
-            for code in &fixture.codes {
-                let in_phase = errors
-                    .iter()
-                    .any(|d| d.code == Some(*code) && Some(d.phase) == phase);
-                let anywhere = errors.iter().any(|d| d.code == Some(*code));
-                let kind = match (in_phase, anywhere) {
-                    (true, _) => continue,
-                    (false, true) => MismatchKind::WrongPhase,
-                    (false, false) => MismatchKind::MissingDiagnostic,
-                };
-                push(Mismatch {
-                    kind,
-                    diagnostic: Some((Severity::Error, Some(*code))),
-                    phase,
-                });
-            }
-            if fixture.codes.is_empty() && !errors.iter().any(|d| Some(d.phase) == phase) {
-                push(Mismatch {
-                    kind: MismatchKind::WrongPhase,
+    if fixture.mode == Mode::Value {
+        let Some(query) = &fixture.query else {
+            // Unreachable for a parsed fixture: `value-needs-query`.
+            return Verdict::Unprovable("the value fixture declares no `query`".to_string());
+        };
+        match &obs.value {
+            Some(v) if is_expected(query.expected, v) => {}
+            Some(_) => push(
+                &mut out,
+                Mismatch {
+                    kind: MismatchKind::WrongValue,
                     diagnostic: None,
-                    phase,
-                });
+                    phase: None,
+                },
+            ),
+            // A failed expectation is known whatever the value is, so an
+            // unobserved value is UNPROVABLE only when nothing else failed.
+            None if out.is_empty() => {
+                return Verdict::Unprovable(format!(
+                    "the runner observed no value for `{}`",
+                    query.name
+                ));
             }
-        }
-    }
-
-    for a in &fixture.annotations {
-        let hit = obs.diagnostics.iter().any(|d| {
-            d.severity == a.severity && d.code == Some(a.code) && d.line == Some(a.bound_line)
-        });
-        if !hit {
-            push(Mismatch {
-                kind: MismatchKind::MissingDiagnostic,
-                diagnostic: Some((a.severity, Some(a.code))),
-                phase: None,
-            });
+            None => {}
         }
     }
 
@@ -232,12 +204,107 @@ pub fn judge(fixture: &Fixture, obs: &Observation) -> Verdict {
     }
 }
 
+/// Add `m` to `out` unless an equal mismatch is already there.
+fn push(out: &mut Vec<Mismatch>, m: Mismatch) {
+    if !out.contains(&m) {
+        out.push(m);
+    }
+}
+
+/// The observed Errors.
+fn errors(obs: &Observation) -> impl Iterator<Item = &ObservedDiagnostic> {
+    obs.diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+}
+
+/// Accept mode's rule (value mode's too): any observed Error fails.
+fn unexpected_errors(out: &mut Vec<Mismatch>, obs: &Observation) {
+    for d in errors(obs) {
+        push(
+            out,
+            Mismatch {
+                kind: MismatchKind::UnexpectedDiagnostic,
+                diagnostic: Some((Severity::Error, d.code)),
+                phase: Some(d.phase),
+            },
+        );
+    }
+}
+
+/// Reject mode's rule: at least one Error, and each declared `code` observed
+/// in the declared phase.
+fn rejection(out: &mut Vec<Mismatch>, fixture: &Fixture, obs: &Observation) {
+    let errors: Vec<_> = errors(obs).collect();
+    let phase = fixture.phase;
+    if errors.is_empty() {
+        push(
+            out,
+            Mismatch {
+                kind: MismatchKind::SilentAccept,
+                diagnostic: None,
+                phase,
+            },
+        );
+        return;
+    }
+    for code in &fixture.codes {
+        let in_phase = errors
+            .iter()
+            .any(|d| d.code == Some(*code) && Some(d.phase) == phase);
+        let anywhere = errors.iter().any(|d| d.code == Some(*code));
+        let kind = match (in_phase, anywhere) {
+            (true, _) => continue,
+            (false, true) => MismatchKind::WrongPhase,
+            (false, false) => MismatchKind::MissingDiagnostic,
+        };
+        push(
+            out,
+            Mismatch {
+                kind,
+                diagnostic: Some((Severity::Error, Some(*code))),
+                phase,
+            },
+        );
+    }
+    if fixture.codes.is_empty() && !errors.iter().any(|d| Some(d.phase) == phase) {
+        push(
+            out,
+            Mismatch {
+                kind: MismatchKind::WrongPhase,
+                diagnostic: None,
+                phase,
+            },
+        );
+    }
+}
+
+/// Every judged mode's rule: each `//~` annotation is observed on (severity,
+/// code, bound line).
+fn unmatched_annotations(out: &mut Vec<Mismatch>, fixture: &Fixture, obs: &Observation) {
+    for a in &fixture.annotations {
+        let hit = obs.diagnostics.iter().any(|d| {
+            d.severity == a.severity && d.code == Some(a.code) && d.line == Some(a.bound_line)
+        });
+        if !hit {
+            push(
+                out,
+                Mismatch {
+                    kind: MismatchKind::MissingDiagnostic,
+                    diagnostic: Some((a.severity, Some(a.code))),
+                    phase: None,
+                },
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::anchors::AnchorIndex;
     use crate::fixture::{Fixture, Phase};
-    use crate::observe::{Observation, ObservedDiagnostic};
+    use crate::observe::{Observation, ObservedDiagnostic, ObservedValue};
     use reify_core::{DiagnosticCode, Severity};
 
     const FILE: &str = "crates/reify-spec-conformance/fixtures/9.2/probe.ri";
@@ -276,7 +343,45 @@ mod tests {
     }
 
     fn obs(diagnostics: Vec<ObservedDiagnostic>) -> Observation {
-        Observation { diagnostics }
+        Observation {
+            diagnostics,
+            ..Observation::default()
+        }
+    }
+
+    /// A closed-form value fixture asserting `r == <expected>`.
+    fn value_fixture(expected: &str) -> Fixture {
+        value_fixture_with(expected, "")
+    }
+
+    /// [`value_fixture`] with `extra_body` appended after its `let r` line.
+    fn value_fixture_with(expected: &str, extra_body: &str) -> Fixture {
+        let index = AnchorIndex::in_memory("<!-- sc-anchor: sc-f3d1cd -->\nA.\n", "").unwrap();
+        let text = format!(
+            "//@ anchors: sc-f3d1cd\n//@ tier: fast\n//@ driver: eval\n//@ mode: value\n//@ regime: closed-form\n//@ query: r == {expected}\nparam u : Bool\nlet r : Bool = true and u\n{extra_body}"
+        );
+        Fixture::from_source(FILE, &text, &index).expect("value test fixture is valid")
+    }
+
+    /// A value fixture whose `let r` line carries a `//~ WARN W_SHADOW`
+    /// annotation, with that annotation's bound line and code.
+    fn warned_value_fixture(expected: &str) -> (Fixture, usize, Option<DiagnosticCode>) {
+        let f = value_fixture_with(expected, "//~ WARN W_SHADOW\n");
+        assert_eq!(f.annotations.len(), 1, "{:?}", f.annotations);
+        let bound_line = f.annotations[0].bound_line;
+        // Six directive lines, `param u` on 7, `let r` on 8; the standalone
+        // annotation binds to the preceding source line.
+        assert_eq!(bound_line, 8);
+        let code = DiagnosticCode::from_mnemonic("W_SHADOW");
+        assert!(code.is_some(), "W_SHADOW is a known mnemonic");
+        (f, bound_line, code)
+    }
+
+    fn valued(value: ObservedValue) -> Observation {
+        Observation {
+            value: Some(value),
+            ..Observation::default()
+        }
     }
 
     fn kinds(v: &Verdict) -> Vec<MismatchKind> {
@@ -377,15 +482,129 @@ mod tests {
     }
 
     #[test]
-    fn unjudged_modes_are_unprovable_with_an_owner() {
-        for (header, owner) in [
-            (
-                "//@ mode: value\n//@ regime: closed-form\n//@ query: x == 1",
-                "#6909",
-            ),
-            ("//@ mode: test", "#6912"),
-            ("//@ mode: artifact", "#6912"),
+    fn a_value_equal_to_the_expectation_passes() {
+        for (expected, observed) in [
+            ("undef", ObservedValue::Undef),
+            ("true", ObservedValue::Bool(true)),
+            ("false", ObservedValue::Bool(false)),
         ] {
+            let v = judge(&value_fixture(expected), &valued(observed.clone()));
+            assert_eq!(v, Verdict::Pass, "{expected} vs {observed:?}");
+        }
+    }
+
+    #[test]
+    fn a_different_value_fails_with_a_value_erased_fingerprint() {
+        for (expected, observed) in [
+            ("undef", ObservedValue::Bool(false)),
+            ("undef", ObservedValue::Bool(true)),
+            ("true", ObservedValue::Undef),
+            ("true", ObservedValue::Bool(false)),
+            ("false", ObservedValue::Bool(true)),
+            ("false", ObservedValue::Undef),
+            // Other's text is for humans: never judged equal to anything,
+            // whatever it spells.
+            ("true", ObservedValue::Other("true".into())),
+            ("undef", ObservedValue::Other("Undef".into())),
+        ] {
+            let f = value_fixture(expected);
+            let v = judge(&f, &valued(observed.clone()));
+            let Verdict::Fail(ms) = &v else {
+                panic!("{expected} vs {observed:?}: expected FAIL, got {v:?}")
+            };
+            let fps: Vec<String> = ms.iter().map(|m| m.fingerprint(&f)).collect();
+            assert_eq!(
+                fps,
+                vec![format!("{FILE}@wrong-value")],
+                "{expected} vs {observed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_fixture_with_an_observed_error_fails_unexpected_diagnostic() {
+        let f = value_fixture("undef");
+        let mut o = valued(ObservedValue::Undef);
+        o.diagnostics = vec![diag(ERR, FALLBACK, Phase::Check, Some(8))];
+        let v = judge(&f, &o);
+        assert_eq!(kinds(&v), vec![MismatchKind::UnexpectedDiagnostic]);
+        // A warning is not an error: the value still rules.
+        let mut warned = valued(ObservedValue::Undef);
+        warned.diagnostics = vec![diag(WARN, None, Phase::Check, Some(8))];
+        assert_eq!(judge(&f, &warned), Verdict::Pass);
+    }
+
+    #[test]
+    fn a_value_fixture_observed_with_no_value_is_unprovable_with_a_reason() {
+        let v = judge(&value_fixture("undef"), &obs(vec![]));
+        match &v {
+            Verdict::Unprovable(reason) => {
+                assert!(reason.contains("no value"), "{reason}");
+                assert!(!reason.contains("#6909"), "{reason}");
+            }
+            other => panic!("expected UNPROVABLE, got {other:?}"),
+        }
+    }
+
+    /// Reproduces review:6909:42ad4a5a50f0: value mode judged no `//~` annotation.
+    #[test]
+    fn a_value_fixture_judges_its_warn_annotation() {
+        let (f, bound_line, code) = warned_value_fixture("true");
+        for (label, o) in [
+            ("no warning", valued(ObservedValue::Bool(true))),
+            ("a warning on a different line", {
+                let mut o = valued(ObservedValue::Bool(true));
+                o.diagnostics = vec![diag(WARN, code, Phase::Check, Some(bound_line + 1))];
+                o
+            }),
+        ] {
+            let v = judge(&f, &o);
+            let Verdict::Fail(ms) = &v else {
+                panic!("{label}: expected FAIL, got {v:?}")
+            };
+            assert_eq!(
+                ms.iter().map(|m| m.kind).collect::<Vec<_>>(),
+                vec![MismatchKind::MissingDiagnostic],
+                "{label}"
+            );
+            assert_eq!(
+                ms.iter().map(|m| m.fingerprint(&f)).collect::<Vec<_>>(),
+                vec![format!("{FILE}@missing-diagnostic:WARN:W_SHADOW")],
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_fixture_whose_annotation_is_observed_passes() {
+        let (f, bound_line, code) = warned_value_fixture("true");
+        let mut o = valued(ObservedValue::Bool(true));
+        o.diagnostics = vec![diag(WARN, code, Phase::Check, Some(bound_line))];
+        assert_eq!(judge(&f, &o), Verdict::Pass);
+    }
+
+    #[test]
+    fn a_value_fixture_reports_a_missed_annotation_and_a_wrong_value_together() {
+        let (f, _, _) = warned_value_fixture("true");
+        let v = judge(&f, &valued(ObservedValue::Bool(false)));
+        // Diagnostic expectations first, the value last: either alone would
+        // hide the other, and BASELINED needs every fingerprint baselined.
+        assert_eq!(
+            kinds(&v),
+            vec![MismatchKind::MissingDiagnostic, MismatchKind::WrongValue]
+        );
+    }
+
+    #[test]
+    fn a_missed_annotation_with_no_observed_value_fails_not_unprovable() {
+        let (f, _, _) = warned_value_fixture("true");
+        let v = judge(&f, &obs(vec![]));
+        assert_eq!(kinds(&v), vec![MismatchKind::MissingDiagnostic]);
+    }
+
+    #[test]
+    fn unjudged_modes_are_unprovable_with_an_owner() {
+        for (header, owner) in [("//@ mode: test", "#6912"), ("//@ mode: artifact", "#6912")] {
             let v = judge(&fixture(header, "let x = 1\n"), &obs(vec![]));
             match &v {
                 Verdict::Unprovable(reason) => {
@@ -452,11 +671,39 @@ mod tests {
             (MismatchKind::MissingDiagnostic, "missing-diagnostic"),
             (MismatchKind::WrongPhase, "wrong-phase"),
             (MismatchKind::ParityDivergence, "parity-divergence"),
+            (MismatchKind::WrongValue, "wrong-value"),
         ] {
             assert_eq!(kind.as_str(), text);
             assert_eq!(MismatchKind::parse(text), Some(kind));
         }
-        assert_eq!(MismatchKind::ALL.len(), 5);
+        assert_eq!(MismatchKind::ALL.len(), 6);
+    }
+
+    #[test]
+    fn a_wrong_value_fingerprint_reads_back_and_is_a_baseline_row_fingerprint() {
+        let m = Mismatch {
+            kind: MismatchKind::WrongValue,
+            diagnostic: None,
+            phase: None,
+        };
+        let fp = m.fingerprint_at("d/gen_and_t_u.ri");
+        assert_eq!(fp, "d/gen_and_t_u.ri@wrong-value");
+        assert_eq!(
+            FingerprintHead::parse(&fp),
+            FingerprintHead {
+                fixture: "d/gen_and_t_u.ri",
+                kind: Some(MismatchKind::WrongValue)
+            }
+        );
+        let text = format!("SEEDING_MARKER\n{fp} :: sc-f3d1cd :: #6773 :: and(T, U) is not U\n");
+        let file = crate::baseline::BaselineFile::parse(&text).expect("a wrong-value row parses");
+        assert_eq!(file.rows.len(), 1);
+        assert_eq!(file.rows[0].fingerprint, fp);
+        assert_eq!(
+            FingerprintHead::parse(&file.rows[0].fingerprint).kind,
+            Some(MismatchKind::WrongValue)
+        );
+        assert_eq!(file.render(), text);
     }
 
     #[test]

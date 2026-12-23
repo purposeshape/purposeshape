@@ -1,0 +1,25 @@
+//@ anchors: sc-e0bc61
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == true
+//
+// Spec 9.2.8: pattern matching on `Option<Option<T>>` distinguishes
+// `some(some(x))`, `some(none)` and `none`. Patterns are written as for
+// `enum Option<T> { Some { value: T }, None }`, and the nested case is a
+// nested `match` (the ruled pattern form, #6020): `some(none)` selects the
+// outer `Some` arm and the inner `None` arm.
+
+module some_none_is_matched_by_nested_option_patterns
+
+structure def SomeNoneMatched {
+    let oo : Option<Option<Length>> = some(none)
+    let r : Bool = match oo {
+        Some { value: inner } => match inner {
+            Some { value: x } => false,
+            None => true
+        },
+        None => false
+    }
+}

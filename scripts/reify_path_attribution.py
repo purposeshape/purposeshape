@@ -2,9 +2,9 @@
 
 ``attribute(path)`` returns a ``PathFacts``: whether the path is a C4
 workspace global, the crates it seeds, the crates it unions into a closure's
-result (a manifest's crate-DAG gate), whether it is inert (documentation,
-configuration, or a JSON record under plans/; the list is ``_INERT_GLOBS``),
-and which tree it lies in. The facts are independent; precedence between them belongs to each
+result (a manifest's crate-DAG gate, the language spec's readers), whether it
+is inert (documentation, configuration, or a JSON record under plans/; the
+list is ``_INERT_GLOBS``), and which tree it lies in. The facts are independent; precedence between them belongs to each
 consumer. ``compile_closure`` is the cargo-accurate compile closure over
 ``cargo metadata``. Rules and rationale:
 docs/prds/verify-scope-contract.md §3.
@@ -54,6 +54,25 @@ RI_CORPUS_CRATES: frozenset[str] = frozenset(
 )
 
 DAG_GATE_CRATE = "reify-build-utils"
+
+# The language spec and its tombstones are inert prose AND compiled-test
+# inputs. Both seed the conformance crate, whose anchor index, coverage and
+# corpus tests read them. The spec also unions the two crates whose own tests
+# read it: tree-sitter-reify include_str!s it, and reify-syntax's keyword test
+# reads its §2.10. Unioned, not seeded: tree-sitter-reify is a C4 global and
+# reify-syntax sits under most of the workspace, so seeding either would drag
+# in their whole reverse closures. tests/infra/test_affected_crates_lib.sh's
+# SPEC-READERS-DRIFT derives the readers from the Rust sources. Rule:
+# docs/prds/verify-scope-contract.md §3, "Spec-coupled paths".
+SPEC_CONFORMANCE_CRATE = "reify-spec-conformance"
+SPEC_PATH = "docs/reify-language-spec.md"
+SPEC_TOMBSTONES_PATH = "docs/reify-language-spec.tombstones"
+# The one list of spec-coupled paths: seeded here, and read by verify's policy
+# arm in scripts/reify_verify/scope.py's _classify.
+SPEC_COUPLED_PATHS = (SPEC_PATH, SPEC_TOMBSTONES_PATH)
+_SPEC_UNIONED_CRATES: dict[str, frozenset[str]] = {
+    SPEC_PATH: frozenset({"tree-sitter-reify", "reify-syntax"}),
+}
 
 
 class Tree(StrEnum):
@@ -130,14 +149,17 @@ def _seed_crates(path: str) -> frozenset[str]:
         return frozenset({_GUI_CRATE})
     if fnmatchcase(path, _RI_CORPUS_GLOB):
         return RI_CORPUS_CRATES
+    if path in SPEC_COUPLED_PATHS:
+        return frozenset({SPEC_CONFORMANCE_CRATE})
     return frozenset()
 
 
 def _unioned_crates(path: str) -> frozenset[str]:
-    """A per-crate manifest contributes the crate-DAG gate's host crate."""
+    """A per-crate manifest contributes the crate-DAG gate's host crate, and the
+    language spec the crates whose tests read it."""
     if _matches_any(path, _CRATE_MANIFEST_GLOBS):
         return frozenset({DAG_GATE_CRATE})
-    return frozenset()
+    return _SPEC_UNIONED_CRATES.get(path, frozenset())
 
 
 def _tree(path: str) -> Tree:

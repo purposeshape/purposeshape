@@ -1,0 +1,25 @@
+//@ anchors: sc-2d7b07, sc-81a5d5
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == true
+//
+// Spec 9.2.5: a discriminant whose tag is determined selects that arm even
+// when a payload field is `undef`: `Circle { radius: undef }` selects the
+// Circle arm, whose body here does not read the payload.
+
+module match_selects_the_arm_of_a_determined_tag
+
+enum Shape {
+    Circle { radius: Length },
+    Point,
+}
+
+structure def DeterminedTagUndefPayload {
+    param s : Shape = Circle { radius: undef }
+    let r : Bool = (match s {
+        Circle { radius: x } => 5mm,
+        Point => 6mm
+    }) == 5mm
+}

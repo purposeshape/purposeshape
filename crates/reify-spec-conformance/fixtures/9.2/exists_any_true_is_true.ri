@@ -1,0 +1,15 @@
+//@ anchors: sc-7fb580
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == true
+//
+// Spec 9.2.6: `exists` with any element's predicate true is true, even beside an undef one.
+
+module exists_any_true_is_true
+
+structure def ExistsAnyTrueIsTrue {
+    param a : Length
+    let r : Bool = exists x in [a, 1mm]: x > 0mm
+}

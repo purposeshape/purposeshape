@@ -1,0 +1,15 @@
+//@ anchors: sc-ed61c2
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == undef
+//
+// Spec 9.2.6: `list.count` of a list that is itself `undef` is undef.
+
+module list_count_of_an_undef_list_is_undef
+
+structure def CountOfUndefList {
+    param xs : List<Length>
+    let r : Bool = xs.count == 3
+}

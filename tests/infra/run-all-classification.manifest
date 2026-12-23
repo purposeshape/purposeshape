@@ -54,6 +54,11 @@ test_reify_audit_pdoccover.sh intra-run-serial
 # test_reify_audit_plinecite.sh (task #8822): same reason — reify_audit_guard
 # rebuild-budget-safe may fork cargo build and mutate the lane-shared CoW target/.
 test_reify_audit_plinecite.sh intra-run-serial
+# test_spec_conformance_suite.sh (task #6909): same reason — its .py provisions
+# reify-audit through reify_audit_guard rebuild-budget-safe, which may fork
+# cargo build and mutate the lane-shared CoW target/. The row lands in the same
+# diff as the member's wiring (esc-4914-162).
+test_spec_conformance_suite.sh intra-run-serial
 test_verify_semaphore_e2e.sh intra-run-serial
 # test_live_refs_namespace.sh (task #10228) enters mount namespaces with
 # /usr/bin/bwrap and runs whole-/proc liveness scans against holder processes it

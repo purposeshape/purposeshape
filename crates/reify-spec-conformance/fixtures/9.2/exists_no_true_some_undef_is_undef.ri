@@ -1,0 +1,15 @@
+//@ anchors: sc-7fb580
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == undef
+//
+// Spec 9.2.6: `exists` with no true and some undef predicate result is undef.
+
+module exists_no_true_some_undef_is_undef
+
+structure def ExistsNoTrueSomeUndefIsUndef {
+    param a : Length
+    let r : Bool = exists x in [-1mm, a]: x > 0mm
+}
