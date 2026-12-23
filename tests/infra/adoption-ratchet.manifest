@@ -304,3 +304,10 @@ lane-lock-exec-open | exec +([0-9]+|[{][A-Za-z_][A-Za-z0-9_]*[}]) *<?>[^&] | scr
 # tests/infra/wallclock_rust_guard_lib.sh, which the live gate sources; so the
 # gate file defines no detector of its own.
 wallclock-engine-in-test | ^_detect_rust_wallclock_deadline\(\) | tests/infra/test_no_new_wallclock_rust_deadlines.sh | 0 | ι #8703
+# cli-error-severity-test: INV-SF-2's exit rule ("any Error-severity diagnostic
+# exits nonzero") is spelled once in reify-cli, in check_verdict.rs's
+# has_error_diagnostic, and every cmd_* exit gate calls it. The ceiling's one
+# other hit is design_report.rs::surfacing_errors' per-entry filter, an entry
+# classification for the report, not an exit gate. A new hit must be one of
+# those two, or call has_error_diagnostic instead.
+cli-error-severity-test | severity == (reify_core::)?Severity::Error | crates/reify-cli/src/**/*.rs | 2 | #12427
