@@ -128,10 +128,7 @@ pub(crate) fn match_representation_within_shape(
     // Both variants carry the same args vector and are matched identically
     // by this gate; only the name field location differs.
     let (function_name, args) = match &expr.kind {
-        CompiledExprKind::UserFunctionCall {
-            function_name,
-            args,
-        } => (function_name.as_str(), args),
+        CompiledExprKind::UserFunctionCall { callee, args } => (callee.name(), args),
         CompiledExprKind::FunctionCall { function, args } => (function.name.as_str(), args),
         _ => return None,
     };

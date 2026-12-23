@@ -1,3 +1,52 @@
+//! The callee a user-function call node carries (PRD
+//! cross-module-lexical-scoping C-I7): the function's definition, named by its
+//! defining module and name, and its declared parameter types.
+//!
+//! Imports only `reify_core`, never `crate::expr`/`crate::value`, so it adds no
+//! intra-crate module cycle.
+
+use std::fmt;
+
+use reify_core::hash::ContentHash;
+use reify_core::ty::Type;
+use reify_core::DefRef;
+
+/// A reference to one user function: `def` names the module that declares it
+/// and its name, `params` its declared parameter types (including a leading
+/// `self` for an instance method). Equal to `CompiledFunction::fn_ref()` of the
+/// function the compiler matched.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FnRef {
+    pub def: DefRef,
+    pub params: Vec<Type>,
+}
+
+impl FnRef {
+    pub fn new(def: DefRef, params: Vec<Type>) -> Self {
+        Self { def, params }
+    }
+
+    /// The bare function name (`f`, `Trait::m`, `Conformer::Trait::m`).
+    pub fn name(&self) -> &str {
+        &self.def.name
+    }
+
+    /// Folds `def.content_hash()`, then each parameter type by its `Display`
+    /// spelling, as `compile_fn_body` hashes parameter types.
+    pub fn content_hash(&self) -> ContentHash {
+        self.params.iter().fold(self.def.content_hash(), |acc, ty| {
+            acc.combine(ContentHash::of_str(&format!("{ty}")))
+        })
+    }
+}
+
+/// The bare name, so diagnostics and goldens that print a callee do not move.
+impl fmt::Display for FnRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.def, f)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8488,12 +8488,9 @@ fn format_expr(expr: &reify_ir::CompiledExpr) -> String {
                 arm_strs.join(", ")
             )
         }
-        CompiledExprKind::UserFunctionCall {
-            function_name,
-            args,
-        } => {
+        CompiledExprKind::UserFunctionCall { callee, args } => {
             let arg_strs: Vec<String> = args.iter().map(format_expr).collect();
-            format!("{}({})", function_name, arg_strs.join(", "))
+            format!("{}({})", callee, arg_strs.join(", "))
         }
         CompiledExprKind::Lambda { .. } => "<lambda>".to_string(),
         // ReflectiveCellList shares identical surface formatting with ListLiteral —

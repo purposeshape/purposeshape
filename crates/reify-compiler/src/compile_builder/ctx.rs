@@ -62,6 +62,10 @@ impl EntityNameKind {
 /// are NOT owned here — they are rebuilt fresh as phase-local variables inside
 /// each phase function that needs them.
 pub(crate) struct CompilationCtx {
+    /// The path of the module being compiled, which every `CompiledFunction`
+    /// this compile builds records (PRD cross-module-lexical-scoping C-I4).
+    /// Set by `compile_module_body` from `parsed.path` before any phase runs.
+    pub(crate) module: reify_core::ModulePath,
     /// `auto:` type-param resolution config (max_depth / max_cross_product_size).
     /// Defaults to [`reify_config::AutoTypeParamsConfig::default()`] (max_depth=6,
     /// max_cross_product_size=16). Set by the `_with_config` entry points before
@@ -189,6 +193,7 @@ impl CompilationCtx {
     /// prelude content is seeded here — seeding is each phase's responsibility.
     pub(crate) fn new() -> Self {
         CompilationCtx {
+            module: reify_core::ModulePath::new(Vec::new()),
             auto_type_params: reify_config::AutoTypeParamsConfig::default(),
             diagnostics: Vec::new(),
             imports: Vec::new(),
@@ -241,7 +246,7 @@ impl CompilationCtx {
         self.fn_signatures
             .iter()
             .enumerate()
-            .map(|(i, sig)| signature_stub(sig, self.fn_param_defaults.get(i)))
+            .map(|(i, sig)| signature_stub(sig, self.fn_param_defaults.get(i), &self.module))
             .collect()
     }
 
@@ -377,6 +382,7 @@ impl CompilationCtx {
 pub(crate) fn signature_stub(
     sig: &FnSignature,
     defaults: Option<&FnParamDefaults>,
+    module: &reify_core::ModulePath,
 ) -> CompiledFunction {
     let param_defaults = match defaults {
         Some(FnParamDefaults::Compiled(defaults)) => defaults.clone(),
@@ -386,6 +392,7 @@ pub(crate) fn signature_stub(
     };
     CompiledFunction {
         name: sig.name.clone(),
+        module: module.clone(),
         doc: sig.doc.clone(),
         is_pub: sig.is_pub,
         param_defaults,

@@ -278,6 +278,10 @@ pub(crate) struct FnCompileEnv<'a> {
     /// (task #8173). Required, so no free-fn scope is built registry-less by
     /// omission.
     pub(crate) unit_registry: &'a UnitRegistry,
+    /// The module whose compile builds these functions; every function
+    /// compiled against this env records it (C-I4). A trait static fn's env
+    /// names the trait's module.
+    pub(crate) module: &'a reify_core::ModulePath,
 }
 
 impl<'a> FnCompileEnv<'a> {
@@ -474,6 +478,7 @@ pub(crate) fn compile_fn_body(
 
     let compiled = CompiledFunction {
         name: sig.name.clone(),
+        module: env.module.clone(),
         doc: sig.doc.clone(),
         is_pub: sig.is_pub,
         params: sig.params.clone(),
@@ -707,6 +712,7 @@ pub(crate) fn compile_assoc_function(
     enum_defs: &crate::type_resolution::EnumTable,
     calls: CallTable<'_>,
     rctx: &ResolutionCtx,
+    module: &reify_core::ModulePath,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<CompiledFunction> {
     let functions = calls.functions;
@@ -871,6 +877,8 @@ pub(crate) fn compile_assoc_function(
 
     let compiled = CompiledFunction {
         name: fn_def.name.clone(),
+        // The conformer's module: this runs inside the conformer's compile (C-I4).
+        module: module.clone(),
         doc: fn_def.doc.clone(),
         is_pub: fn_def.is_pub,
         params,

@@ -176,7 +176,8 @@ pub(crate) fn function_local(
 /// no value; under the new engine's the store refuses it, since the walk
 /// cannot evaluate it.
 #[inline(never)]
-pub(crate) fn function_not_called(function: &str, ctx: &EvalContext) -> Value {
+pub(crate) fn function_not_called(callee: &reify_ir::FnRef, ctx: &EvalContext) -> Value {
+    let function = callee.name();
     let Some(round) = round(ctx) else {
         return Value::Undef;
     };

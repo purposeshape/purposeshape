@@ -906,6 +906,8 @@ pub(super) fn check_phase_resolve_assoc_fns(
     enum_defs: &EnumTable,
     calls: crate::functions::CallTable<'_>,
     rctx: &ResolutionCtx,
+    // The conformer's module, which each compiled assoc fn records (C-I4).
+    module: &reify_core::ModulePath,
     // Exact-match signatures of the structure's own `fn` members (built by
     // `collect_structure_assoc_fn_sigs`, shared with phase 5). Consulted before
     // pushing a required-fn override so a signature-mismatched override never
@@ -981,6 +983,7 @@ pub(super) fn check_phase_resolve_assoc_fns(
                 enum_defs,
                 calls,
                 &origin_rctx(rctx, fallback.as_ref()),
+                module,
                 diagnostics,
             )
         };
@@ -1065,6 +1068,7 @@ pub(super) fn check_phase_resolve_assoc_fns(
             enum_defs,
             calls,
             rctx,
+            module,
             diagnostics,
         ) {
             // Robustness (reviewer amendment): only populate the dispatch table

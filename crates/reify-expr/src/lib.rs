@@ -933,10 +933,9 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             }
         }
 
-        CompiledExprKind::UserFunctionCall {
-            function_name,
-            args,
-        } => {
+        CompiledExprKind::UserFunctionCall { callee, args } => {
+            // The name intercepts below compare the callee's bare name.
+            let function_name = callee.name();
             // Intercept `solve_load_cases` before the body-evaluation path so
             // `EvalContext` is available for per-case `solve_elastic_static`
             // dispatch.  `solve_load_cases` is a `pub fn` in `fea_multi_case.ri`
@@ -1024,7 +1023,7 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             if function_name == "map_err" && args.len() == 2 {
                 return eval_map_err(expr, args, ctx);
             }
-            eval_user_function_call(expr, function_name, args, ctx)
+            eval_user_function_call(expr, callee, args, ctx)
         }
 
         CompiledExprKind::Lambda {
@@ -1890,9 +1889,10 @@ fn eval_ad_hoc_selector(
 /// will inherit the fix automatically.
 pub fn find_matching_compiled_function<'a>(
     fns: &'a [CompiledFunction],
-    name: &str,
+    callee: &reify_ir::FnRef,
     args: &[CompiledExpr],
 ) -> Option<&'a CompiledFunction> {
+    let name = callee.name();
     let arity_match = |f: &&CompiledFunction| f.name == name && f.params.len() == args.len();
     let exact = |f: &CompiledFunction| {
         let is_generic = !f.type_params.is_empty();
@@ -2021,7 +2021,7 @@ fn eval_compiled_function_with_values(
 /// argument's origin (`making::in_function_body`).
 fn eval_user_function_call(
     call: &CompiledExpr,
-    function_name: &str,
+    callee: &reify_ir::FnRef,
     args: &[CompiledExpr],
     ctx: &EvalContext,
 ) -> Value {
@@ -2052,9 +2052,9 @@ fn eval_user_function_call(
     // The compiler uses exact type matching during resolution, so the compiled args'
     // result_types exactly equal the selected overload's param types. Matching on
     // these result_types selects the same overload the compiler chose.
-    let func = match find_matching_compiled_function(ctx.functions, function_name, args) {
+    let func = match find_matching_compiled_function(ctx.functions, callee, args) {
         Some(f) => f,
-        None => return making::function_not_called(function_name, ctx),
+        None => return making::function_not_called(callee, ctx),
     };
 
     // `@optimized` compute-dispatch hook (task #4880). See

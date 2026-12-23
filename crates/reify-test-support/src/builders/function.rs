@@ -3,8 +3,16 @@
 //! Variants (`is_pub`, `optimized_target`, ...) are spelled with struct-update
 //! syntax: `CompiledFunction { is_pub: true, ..compiled_function(..) }`.
 
-use reify_core::{ContentHash, Type};
+use reify_core::{ContentHash, ModulePath, Type};
 use reify_ir::{CompiledExpr, CompiledFnBody, CompiledFunction};
+
+/// The module every hand-built function and call of these builders names:
+/// `test`, the default module of `bootstrap_compile_source`, so a hand-built
+/// call and function pair matches under the exact lookup (PRD
+/// cross-module-lexical-scoping C-I8).
+pub fn test_module() -> ModulePath {
+    ModulePath::single("test")
+}
 
 /// Create a `CompiledFunction` whose params carry no defaults and whose return
 /// type is the body's result type.
@@ -20,6 +28,7 @@ pub fn compiled_function(
         .collect();
     CompiledFunction {
         name: name.to_string(),
+        module: test_module(),
         doc: None,
         is_pub: false,
         param_defaults: CompiledFunction::no_defaults_for(&params),

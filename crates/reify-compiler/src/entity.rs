@@ -814,6 +814,10 @@ pub(crate) fn compile_entity(
     // travel bundled so the two same-typed maps cannot be transposed here; see
     // `types::PreludeRegistries` for the full contract.
     prelude: &PreludeRegistries<'_, '_>,
+    // The module being compiled: the instance assoc fns this conformer's
+    // compile builds record it (C-I4), and an instance call keys on it when
+    // the template registry does not hold the conformer (C-I7).
+    module: &reify_core::ModulePath,
 ) -> (TopologyTemplate, RejectedParamDefaults) {
     let functions = calls.functions;
     // task 5345: desugar inline geometry-query arguments into synthetic geometry
@@ -878,6 +882,7 @@ pub(crate) fn compile_entity(
     scope.set_unit_registry(unit_registry);
     scope.is_entity_scope = true;
     scope.set_template_registry(&entity_template_registry);
+    scope.set_compiling_module(module);
     scope.mark_pending_stubs(calls);
 
     // The trait contracts of the module's scope: the trait member index for
@@ -1571,6 +1576,7 @@ pub(crate) fn compile_entity(
             &mut constraint_index,
             enum_defs,
             calls,
+            module,
             // task 4497: the real file-level ambient-default table threaded from
             // entities_phase. Top-level structures resolve at file scope (DD6 →
             // `purpose = None`); purpose-nested structures pass `Some(name)`

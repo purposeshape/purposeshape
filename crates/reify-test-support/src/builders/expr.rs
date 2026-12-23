@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use reify_core::{ContentHash, DimensionVector, Type, ValueCellId};
-use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, FieldSourceKind, ResolvedFunction, TAG_CONDITIONAL, TAG_FUNCTION_CALL, TAG_USER_FUNCTION_CALL, UnOp, Value};
+use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, FieldSourceKind, ResolvedFunction, TAG_CONDITIONAL, TAG_FUNCTION_CALL, UnOp, Value};
 
 // --- Expression builders ---
 
@@ -201,25 +201,15 @@ pub fn std_call(name: &str, args: Vec<CompiledExpr>, result_type: Type) -> Compi
     fn_call(name, &format!("std::{name}"), args, result_type)
 }
 
-/// Create a user-defined function call expression.
-pub fn user_fn_call(
-    function_name: &str,
-    args: Vec<CompiledExpr>,
-    result_type: Type,
-) -> CompiledExpr {
-    let mut content_hash =
-        ContentHash::of(&[TAG_USER_FUNCTION_CALL]).combine(ContentHash::of_str(function_name));
-    for arg in &args {
-        content_hash = content_hash.combine(arg.content_hash);
-    }
-    CompiledExpr {
-        kind: CompiledExprKind::UserFunctionCall {
-            function_name: function_name.to_string(),
-            args,
-        },
-        result_type,
-        content_hash,
-    }
+/// Create a call of the function `name` of [`crate::builders::test_module`]
+/// whose declared parameter types are the arguments' result types.
+pub fn user_fn_call(name: &str, args: Vec<CompiledExpr>, result_type: Type) -> CompiledExpr {
+    let params = args.iter().map(|arg| arg.result_type.clone()).collect();
+    let callee = reify_ir::FnRef::new(
+        reify_core::DefRef::new(crate::builders::test_module(), name),
+        params,
+    );
+    CompiledExpr::user_function_call(callee, args, result_type)
 }
 
 /// Create a method call expression.

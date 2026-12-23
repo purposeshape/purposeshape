@@ -13,8 +13,7 @@ use reify_core::{
 };
 use reify_ir::{
     BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, DeterminacyPredicateKind,
-    ResolvedFunction, SelectorKind, TAG_CONDITIONAL, TAG_FUNCTION_CALL, TAG_MATCH,
-    TAG_USER_FUNCTION_CALL, UnOp, Value,
+    ResolvedFunction, SelectorKind, TAG_CONDITIONAL, TAG_FUNCTION_CALL, TAG_MATCH, UnOp, Value,
 };
 
 use crate::annotations::{deprecation_message, emit_deprecation_warning};
@@ -634,33 +633,68 @@ pub(crate) fn instance_assoc_fn_symbol(conformer: &str, trait_name: &str, method
     format!("{conformer}::{trait_name}::{method}")
 }
 
-/// Build a `CompiledExpr` for a `UserFunctionCall` node.
+/// The callee key of an instance call `obj.(Trait::method)(…)` whose receiver's
+/// structure is `conformer` and whose dispatch candidate declares the non-self
+/// `candidate_params`.
 ///
-/// Centralises the `TAG_USER_FUNCTION_CALL` ContentHash fold so both the
-/// `OverloadResolution::Resolved` arm and the default-padding branch produce
-/// identical construction logic.  Deprecation-warning emission stays at each
-/// call site: the annotation source differs between the two branches and the
-/// helper has no business taking a diagnostics sink.
+/// When the scope's template registry holds the conformer with a compiled assoc
+/// fn for `(trait, method)` of those params, the key is that function's
+/// `fn_ref()` renamed to `symbol`: module and params (with `self`) are then
+/// exactly those of the function the post-entity registration pass pushes
+/// (`phase_register_instance_assoc_fns`, a clone of that same function). Else it
+/// is `(compiling module, symbol)` with `[StructureRef(conformer)] ++ params`:
+/// right for a local conformer the registry does not hold yet, and a recorded
+/// miss at evaluation for a receiver two imports away until #11485. `None`
+/// when neither the registry nor the scope's `compiling_module` names one.
+fn instance_call_key(
+    scope: &CompilationScope<'_>,
+    conformer: &str,
+    trait_name: &str,
+    method: &str,
+    symbol: &str,
+    candidate_params: &[Type],
+) -> Option<reify_ir::FnRef> {
+    let registered = scope
+        .template_registry
+        .and_then(|registry| registry.get(conformer))
+        .and_then(|template| {
+            template.assoc_fns.iter().find(|af| {
+                af.trait_name == trait_name
+                    && af.fn_name == method
+                    && af.function.params.len() == candidate_params.len() + 1
+                    && af.function.params[1..]
+                        .iter()
+                        .zip(candidate_params)
+                        .all(|((_, ty), want)| ty == want)
+            })
+        });
+    if let Some(af) = registered {
+        let mut key = af.function.fn_ref();
+        key.def.name = symbol.to_string();
+        return Some(key);
+    }
+    let module = scope.compiling_module?;
+    let params = std::iter::once(Type::StructureRef(conformer.to_string()))
+        .chain(candidate_params.iter().cloned())
+        .collect();
+    Some(reify_ir::FnRef::new(
+        reify_core::DefRef::new(module.clone(), symbol),
+        params,
+    ))
+}
+
+/// Build a `CompiledExpr` for a `UserFunctionCall` node whose callee is the
+/// function the compiler matched: a thin call of the one constructor (and the
+/// one hash fold), `CompiledExpr::user_function_call`, with `callee.fn_ref()`.
+/// Deprecation-warning emission stays at each call site: the annotation source
+/// differs between the branches and the helper has no business taking a
+/// diagnostics sink.
 fn build_user_function_call_expr(
-    name: &str,
+    callee: &CompiledFunction,
     args: Vec<CompiledExpr>,
     return_type: Type,
 ) -> CompiledExpr {
-    let content_hash = {
-        let mut h = ContentHash::of(&[TAG_USER_FUNCTION_CALL]).combine(ContentHash::of_str(name));
-        for arg in &args {
-            h = h.combine(arg.content_hash);
-        }
-        h
-    };
-    CompiledExpr {
-        kind: CompiledExprKind::UserFunctionCall {
-            function_name: name.to_string(),
-            args,
-        },
-        result_type: return_type,
-        content_hash,
-    }
+    CompiledExpr::user_function_call(callee.fn_ref(), args, return_type)
 }
 
 /// [`instantiate_return_type`] for a `CompiledFunction` callee.
@@ -2642,7 +2676,7 @@ fn compile_expr_guarded_with_expected_inner(
                             Ok(result_type) => result_type,
                             Err(diagnostic) => return make_poison_literal(diagnostics, diagnostic),
                         };
-                    build_user_function_call_expr(name, compiled_args, result_type)
+                    build_user_function_call_expr(matched_fn, compiled_args, result_type)
                 }
                 OverloadResolution::Ambiguous(candidates) => {
                     // Multiple user fns match — ambiguous call
@@ -2691,7 +2725,7 @@ fn compile_expr_guarded_with_expected_inner(
                         };
                         let mut padded_args = compiled_args;
                         padded_args.extend(default_exprs);
-                        return build_user_function_call_expr(name, padded_args, result_type);
+                        return build_user_function_call_expr(padded_fn, padded_args, result_type);
                     }
                     // NoMatch-arm secondary resolution (task 4118 γ, coercion
                     // site #1: param-binding). A `Selector(k)` argument coerces
@@ -2720,7 +2754,7 @@ fn compile_expr_guarded_with_expected_inner(
                                 coerce::coerce_selector_arg(arg, param_ty)
                             })
                             .collect();
-                        return build_user_function_call_expr(name, coerced_args, result_type);
+                        return build_user_function_call_expr(matched_fn, coerced_args, result_type);
                     }
                     // task 5494: the call would pad, but the callee's defaults
                     // are not compiled yet — say so, by name.
@@ -5842,7 +5876,7 @@ fn compile_expr_guarded_with_expected_inner(
                 .trait_assoc_fn_overloads
                 .get(trait_name.as_str())
                 .and_then(|m| m.get(method.as_str()));
-            let return_type = match overloads {
+            let (return_type, candidate_params) = match overloads {
                 None => {
                     // Trait or method absent from scope — E_TRAIT_METHOD_UNKNOWN.
                     // Refine the message using scope.trait_members (mirrors the
@@ -5938,7 +5972,7 @@ fn compile_expr_guarded_with_expected_inner(
                                 &arg_types,
                                 expr.span,
                             ) {
-                                Ok(ty) => ty,
+                                Ok(ty) => (ty, candidate.sig().params.clone()),
                                 Err(diagnostic) => {
                                     return make_poison_literal(diagnostics, diagnostic);
                                 }
@@ -6061,12 +6095,30 @@ fn compile_expr_guarded_with_expected_inner(
             // (6) Lower to a UserFunctionCall of the per-conformer symbol, with
             //     the compiled object prepended as the bound `self` argument. The
             //     symbol is the sole source of truth shared with the registration
-            //     pass; eval resolves it via find_matching_compiled_function
-            //     (exact self-type match).
+            //     pass. The callee key is the registered function's (C-I7).
+            let Some(callee) = instance_call_key(
+                scope,
+                &conformer,
+                trait_name,
+                method,
+                &symbol,
+                &candidate_params,
+            ) else {
+                return make_poison_literal(
+                    diagnostics,
+                    Diagnostic::error(format!(
+                        "internal compiler error: cannot name the module of '{}' for the \
+                         instance call of '{}::{}' on '{}'",
+                        symbol, trait_name, method, conformer
+                    ))
+                    .with_code(DiagnosticCode::UnboundCallee)
+                    .with_label(DiagnosticLabel::new(expr.span, "callee module unknown")),
+                );
+            };
             let mut call_args = Vec::with_capacity(compiled_args.len() + 1);
             call_args.push(compiled_object);
             call_args.extend(compiled_args);
-            build_user_function_call_expr(&symbol, call_args, return_type)
+            CompiledExpr::user_function_call(callee, call_args, return_type)
         }
         // ── task η 3945: trait-static fn dispatch ────────────────────────────────
         // `Trait::fn(args)` — a no-self, no-receiver call that resolves directly
@@ -6134,7 +6186,7 @@ fn compile_expr_guarded_with_expected_inner(
                         Ok(result_type) => result_type,
                         Err(diagnostic) => return make_poison_literal(diagnostics, diagnostic),
                     };
-                    build_user_function_call_expr(&symbol, compiled_args, result_type)
+                    build_user_function_call_expr(matched_fn, compiled_args, result_type)
                 }
                 OverloadResolution::Ambiguous(candidates) => {
                     let candidate_sigs: Vec<String> =

@@ -62,9 +62,11 @@ pub enum CompiledExprKind {
         discriminant: Box<CompiledExpr>,
         arms: Vec<CompiledMatchArm>,
     },
-    /// Call to a user-defined function.
+    /// Call to a user-defined function: `callee` names the function the
+    /// compiler matched (its defining module, name and parameter types; PRD
+    /// cross-module-lexical-scoping C-I7).
     UserFunctionCall {
-        function_name: String,
+        callee: crate::fn_ref::FnRef,
         args: Vec<CompiledExpr>,
     },
     /// Lambda expression: |params| body with captured outer-scope references.
@@ -398,6 +400,10 @@ pub struct ResolvedFunction {
 #[derive(Debug, Clone)]
 pub struct CompiledFunction {
     pub name: String,
+    /// The module whose compile built this function (C-I4): an instance method
+    /// registered for a conformer is compiled in the conformer's module, a
+    /// trait static fn in the trait's.
+    pub module: reify_core::identity::ModulePath,
     /// Documentation comment from the source `///` lines preceding the declaration.
     ///
     /// `None` when the function has no doc comment.  Populated by
@@ -453,6 +459,28 @@ pub struct CompiledFunction {
 }
 
 impl CompiledFunction {
+    /// The key a call to this function carries: its module, name and declared
+    /// parameter types.
+    pub fn fn_ref(&self) -> crate::fn_ref::FnRef {
+        crate::fn_ref::FnRef::new(
+            reify_core::DefRef::new(self.module.clone(), self.name.clone()),
+            self.params.iter().map(|(_, ty)| ty.clone()).collect(),
+        )
+    }
+
+    /// Whether `callee` names this function (module, name and parameter
+    /// types), compared field by field without allocating.
+    pub fn is(&self, callee: &crate::fn_ref::FnRef) -> bool {
+        self.name == callee.def.name
+            && self.module == callee.def.module
+            && self.params.len() == callee.params.len()
+            && self
+                .params
+                .iter()
+                .zip(&callee.params)
+                .all(|((_, ty), want)| ty == want)
+    }
+
     /// Returns `true` if this function is tagged with `@test`.
     pub fn is_test(&self) -> bool {
         crate::annotation::has_test_annotation(&self.annotations)
@@ -1017,13 +1045,10 @@ impl CompiledExpr {
                     .collect();
                 CompiledExpr::match_expr(new_disc, new_arms, result_type)
             }
-            CompiledExprKind::UserFunctionCall {
-                function_name,
-                args,
-            } => {
+            CompiledExprKind::UserFunctionCall { callee, args } => {
                 let new_args: Vec<CompiledExpr> =
                     args.into_iter().map(|a| a.map_value_refs(f)).collect();
-                CompiledExpr::user_function_call(function_name, new_args, result_type)
+                CompiledExpr::user_function_call(callee, new_args, result_type)
             }
             CompiledExprKind::Lambda {
                 params,
@@ -1751,27 +1776,24 @@ impl CompiledExpr {
         }
     }
 
-    /// Create a user-defined function call expression.
+    /// Create a user-defined function call expression: THE constructor of the
+    /// node and THE fold of its hash.
     ///
-    /// Hash tag byte: `TAG_USER_FUNCTION_CALL` (= `[6]`), matching the inline
-    /// implementation in `reify-compiler/src/expr.rs`. Combines the function
-    /// name then each argument's content hash in order, following the same
-    /// pattern as `method_call`.
+    /// Hash: `TAG_USER_FUNCTION_CALL` (= `[6]`), then `callee.content_hash()`
+    /// (module, name and parameter types), then each argument's content hash
+    /// in order.
     pub fn user_function_call(
-        function_name: String,
+        callee: crate::fn_ref::FnRef,
         args: Vec<CompiledExpr>,
         result_type: Type,
     ) -> Self {
         let mut content_hash =
-            ContentHash::of(&[TAG_USER_FUNCTION_CALL]).combine(ContentHash::of_str(&function_name));
+            ContentHash::of(&[TAG_USER_FUNCTION_CALL]).combine(callee.content_hash());
         for arg in &args {
             content_hash = content_hash.combine(arg.content_hash);
         }
         CompiledExpr {
-            kind: CompiledExprKind::UserFunctionCall {
-                function_name,
-                args,
-            },
+            kind: CompiledExprKind::UserFunctionCall { callee, args },
             result_type,
             content_hash,
         }

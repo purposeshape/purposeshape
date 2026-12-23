@@ -270,9 +270,9 @@ fn constraint_depends_on_unregistered_optimized_compute(
             if found {
                 return;
             }
-            if let reify_ir::CompiledExprKind::UserFunctionCall { function_name, .. } = &node.kind {
+            if let reify_ir::CompiledExprKind::UserFunctionCall { callee, .. } = &node.kind {
                 found = unregistered_optimized_fn_names
-                    .get(function_name.as_str())
+                    .get(callee.name())
                     .copied()
                     .unwrap_or(false);
             }

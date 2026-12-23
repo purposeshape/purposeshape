@@ -138,12 +138,11 @@ fn unbuilt_form(
         CompiledExprKind::ValueRef(id) if id.entity == FIELD_ENTITY_PREFIX => {
             Some(Unbuilt::FieldRead)
         }
-        CompiledExprKind::UserFunctionCall {
-            function_name,
-            args,
-        } => reify_expr::find_matching_compiled_function(functions, function_name, args)
-            .and_then(|function| function.optimized_target.clone())
-            .map(|target| Unbuilt::ComputeCall { target }),
+        CompiledExprKind::UserFunctionCall { callee, args } => {
+            reify_expr::find_matching_compiled_function(functions, callee, args)
+                .and_then(|function| function.optimized_target.clone())
+                .map(|target| Unbuilt::ComputeCall { target })
+        }
         CompiledExprKind::Literal(_)
         | CompiledExprKind::StructureInstanceCtor { .. }
         | CompiledExprKind::ValueRef(_)
@@ -457,11 +456,8 @@ mod tests {
             "the unit reaches `padded`, with its optimized target"
         );
         match &unit.tree.kind {
-            CompiledExprKind::UserFunctionCall {
-                function_name,
-                args,
-            } => assert!(
-                reify_expr::find_matching_compiled_function(&unit.functions, function_name, args)
+            CompiledExprKind::UserFunctionCall { callee, args } => assert!(
+                reify_expr::find_matching_compiled_function(&unit.functions, callee, args)
                     .is_none(),
                 "the call resolves to no overload"
             ),

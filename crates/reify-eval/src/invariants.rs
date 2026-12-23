@@ -150,11 +150,8 @@ pub fn check_no_stale_undef(
         // R3e uses (engine_eval.rs's re_eval_consumers_of_in_walk_mints,
         // ~line 6759+) to avoid misclassifying a compute-dispatched cell
         // (evaluated outside the plain expr-eval path) as stale.
-        if let CompiledExprKind::UserFunctionCall {
-            function_name,
-            args,
-        } = &expr.kind
-            && reify_expr::find_matching_compiled_function(functions, function_name, args)
+        if let CompiledExprKind::UserFunctionCall { callee, args } = &expr.kind
+            && reify_expr::find_matching_compiled_function(functions, callee, args)
                 .and_then(|f| f.optimized_target.clone())
                 .is_some()
         {
@@ -416,13 +413,9 @@ fn expr_requires_build_only_resolution_inner(
             found = true;
             return;
         }
-        if let CompiledExprKind::UserFunctionCall {
-            function_name,
-            args,
-        } = &node.kind
-            && visited.insert(function_name.clone())
-            && let Some(f) =
-                reify_expr::find_matching_compiled_function(functions, function_name, args)
+        if let CompiledExprKind::UserFunctionCall { callee, args } = &node.kind
+            && visited.insert(callee.name().to_string())
+            && let Some(f) = reify_expr::find_matching_compiled_function(functions, callee, args)
         {
             let body_has_it = expr_requires_build_only_resolution_inner(
                 &f.body.result_expr,

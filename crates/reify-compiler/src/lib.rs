@@ -628,6 +628,7 @@ fn compile_module_body(
     module_dir: Option<&module_dir::ModuleDir>,
 ) -> CompiledModule {
     let mut compile_ctx = compile_builder::ctx::CompilationCtx::new();
+    compile_ctx.module = parsed.path.clone();
     compile_ctx.auto_type_params = auto_cfg.clone();
 
     compile_builder::pre_pass::forward_parse_errors(&mut compile_ctx, parsed);

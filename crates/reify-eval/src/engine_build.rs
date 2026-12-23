@@ -2850,7 +2850,7 @@ impl Engine {
             // FunctionCall is the stdlib/builtin variant and never an
             // @optimized target.
             let reify_ir::CompiledExprKind::UserFunctionCall {
-                function_name,
+                callee: function_name,
                 args,
             } = &expr.kind
             else {
@@ -2858,7 +2858,7 @@ impl Engine {
             };
             // Resolve the called user function to its @optimized target and
             // require that target to be registered VolumeMesh-demanding.
-            if !vm_demanding_fns.contains(function_name.as_str()) {
+            if !vm_demanding_fns.contains(function_name.name()) {
                 continue;
             }
             // Each geometry `ValueRef` arg names a producing realization to

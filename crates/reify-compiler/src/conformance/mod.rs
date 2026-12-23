@@ -50,6 +50,9 @@ pub(crate) fn check_trait_conformance(
     constraint_index: &mut u32,
     enum_defs: &crate::type_resolution::EnumTable,
     calls: crate::call_table::CallTable<'_>,
+    // The conformer's module: its compile builds the instance assoc fns, which
+    // record it (PRD cross-module-lexical-scoping C-I4).
+    module: &reify_core::ModulePath,
     // task 4497 (ambient-default-material B): the ambient-default table resolved
     // for this structure's scope. Top-level structures are fed the file-level
     // table and resolve at file scope (DD6 → `purpose = None`).
@@ -223,6 +226,7 @@ pub(crate) fn check_trait_conformance(
         enum_defs,
         calls,
         rctx,
+        module,
         &structure_fn_sigs,
         diagnostics,
         assoc_fns_out,
