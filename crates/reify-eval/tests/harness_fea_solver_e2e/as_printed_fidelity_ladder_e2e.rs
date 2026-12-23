@@ -277,7 +277,7 @@ const BODY_AABB: [[f64; 3]; 2] = [[0.0, 0.0, 0.0], [0.040, 0.040, 0.010]];
 /// `r0_toolpath_gcode()`'s bead-centerline AABB.
 const R0_TOOLPATH_AABB: [[f64; 3]; 2] = [[0.0, 0.0, 0.0002], [0.040, 0.020, 0.0004]];
 
-fn coded<'a>(diagnostics: &'a [Diagnostic], code: DiagnosticCode) -> Vec<&'a Diagnostic> {
+fn coded(diagnostics: &[Diagnostic], code: DiagnosticCode) -> Vec<&Diagnostic> {
     diagnostics
         .iter()
         .filter(|d| d.code == Some(code))
