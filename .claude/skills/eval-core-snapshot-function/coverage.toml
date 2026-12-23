@@ -527,7 +527,7 @@ merging may skip'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/snapshot_function/merging.rs'
-blob = '474998cf9daac325c2232ecd1a247e1c4174f072'
+blob = 'f37ce482d9931c0da37cd895662efa0e70768a6d'
 what = '''
 the test bed: the soundness check, which its dev tests and their release twins
 in `snapshot_function_wider.rs` share; the walks it holds, those of every gate
