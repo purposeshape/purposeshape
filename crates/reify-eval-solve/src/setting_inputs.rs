@@ -1,11 +1,23 @@
 //! What a load sets of the settings table (docs/prds/solve-on-the-core.md
 //! section 5.10), and what a solve reads of it.
+//!
+//! Each set row is one snapshot input, under `solve.setting.<key>`
+//! ([`SettingInputs::snapshot_inputs`]); a row not set has no input and
+//! reads as its default. Every solve declaration binds every row
+//! ([`bindings`]), since the planning node that declares it does not know
+//! its search, and a binding names a key without its value. The body reads
+//! only the rows its search declares ([`read`]), and the core puts an input
+//! in a body's key only where the body reads it (contract 7.6), so a
+//! setting is in the key of exactly the solves it bounds. [`ReadSettings`]
+//! panics where a search asks a row it did not declare, which would read a
+//! value outside its key.
 
 use std::fmt;
 
-use reify_eval_core::{Input, InputKey};
-use reify_eval_instances::SnapshotInputs;
+use reify_eval_core::{Binding, Cx, Input, InputKey, Produced, Ref};
+use reify_eval_instances::{SnapshotInputs, SolveResult};
 
+use crate::core_seam;
 use crate::setting_value::SettingValue;
 use crate::settings::Setting;
 
@@ -30,37 +42,108 @@ pub enum SettingRefused {
 
 impl fmt::Display for SettingRefused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!("{f:p}: step-4 of #11845")
+        match self {
+            SettingRefused::WrongShape { setting, value } => write!(
+                f,
+                "the setting `{}` takes a value of the shape of its default, {:?}, not {value:?}",
+                setting.key(),
+                setting.default_value(),
+            ),
+            SettingRefused::SetTwice(setting) => {
+                write!(f, "the setting `{}` is set twice", setting.key())
+            }
+        }
     }
 }
 
+impl std::error::Error for SettingRefused {}
+
 impl SettingInputs {
     /// No setting set.
+    // G-allow: the one recipe for loading settings on a host; the corpus runner loads through it
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// These settings with `setting` set to `value`.
-    pub fn with(self, setting: Setting, value: SettingValue) -> Result<Self, SettingRefused> {
-        todo!("{setting:?} {value:?}: step-4 of #11845")
+    /// These settings with `setting` set to `value`; refused where `value`
+    /// is not of the row's shape, or the row is set already.
+    // G-allow: the one recipe for loading settings on a host; the corpus runner loads through it
+    pub fn with(mut self, setting: Setting, value: SettingValue) -> Result<Self, SettingRefused> {
+        if !setting.accepts(&value) {
+            return Err(SettingRefused::WrongShape { setting, value });
+        }
+        if self.value(setting).is_some() {
+            return Err(SettingRefused::SetTwice(setting));
+        }
+        self.set.push((setting, value));
+        Ok(self)
+    }
+
+    /// The value `setting` is set to; none where it is not set.
+    // G-allow: the one recipe for loading settings on a host; the corpus runner loads through it
+    pub fn value(&self, setting: Setting) -> Option<SettingValue> {
+        self.set
+            .iter()
+            .find(|(set, _)| *set == setting)
+            .map(|(_, value)| *value)
     }
 
     /// The snapshot inputs a host loads a program with: `beside`, and one
     /// input for each set setting.
+    // G-allow: the one recipe for loading settings on a host; the corpus runner loads through it
     pub fn snapshot_inputs(&self, beside: SnapshotInputs) -> SnapshotInputs {
-        todo!("{beside:?}: step-4 of #11845")
+        self.inputs()
+            .into_iter()
+            .fold(beside, |inputs, (key, input)| inputs.with(key, input))
     }
 
     /// One input for each set setting, under its row's key, in the order
     /// set.
     fn inputs(&self) -> Vec<(InputKey, Input)> {
-        todo!("step-4 of #11845")
+        self.set
+            .iter()
+            .map(|(setting, value)| (input_key(*setting), Input::of(*value, value.content())))
+            .collect()
     }
 }
 
 /// The key a row's value is a snapshot input under.
 pub(crate) fn input_key(setting: Setting) -> InputKey {
-    todo!("{setting:?}: step-4 of #11845")
+    InputKey::named(format!("solve.setting.{}", setting.key()))
+}
+
+/// The name of the binding of a row in a solve's declaration.
+fn binding(setting: Setting) -> String {
+    format!("setting.{}", setting.key())
+}
+
+/// The bindings every solve declaration carries: one for each row of the
+/// table, bound to its snapshot input.
+pub(crate) fn bindings() -> impl Iterator<Item = (String, Binding)> {
+    Setting::ALL
+        .iter()
+        .map(|setting| (binding(*setting), Binding::Input(input_key(*setting))))
+}
+
+/// What the rows `declared` read, each through its binding: its set value,
+/// or its default where nothing sets it. Where a set value is not of its
+/// row's shape, which [`SettingInputs::with`] never sets, the solve answers
+/// blocked by that binding.
+pub(crate) async fn read(
+    cx: &Cx,
+    declared: &'static [Setting],
+) -> Result<ReadSettings, Produced<SolveResult>> {
+    let mut read = Vec::with_capacity(declared.len());
+    for setting in declared {
+        let name = binding(*setting);
+        match core_seam::optional::<SettingValue, SolveResult>(cx, &name).await? {
+            Some(value) if !setting.accepts(&value) => {
+                return Err(core_seam::blocked_by(Ref::binding(name)));
+            }
+            value => read.push(value.map(|value| *value)),
+        }
+    }
+    Ok(ReadSettings::of(declared, read))
 }
 
 /// What a search's declared rows read: each its set value, or its default.
@@ -73,22 +156,64 @@ pub(crate) struct ReadSettings {
 impl ReadSettings {
     /// What the rows `declared` read, given what was read of each, in
     /// their order: none where nothing set it.
+    ///
+    /// # Panics
+    ///
+    /// Where `read` does not give one for each row of `declared`.
     pub(crate) fn of(
         declared: &'static [Setting],
         read: impl IntoIterator<Item = Option<SettingValue>>,
     ) -> Self {
-        let _ = read.into_iter();
-        todo!("{declared:?}: step-4 of #11845")
+        let read: Vec<Option<SettingValue>> = read.into_iter().collect();
+        assert_eq!(
+            read.len(),
+            declared.len(),
+            "one read for each declared setting, {}",
+            keys(declared)
+        );
+        let values = declared
+            .iter()
+            .zip(read)
+            .map(|(setting, value)| value.unwrap_or_else(|| setting.default_value()))
+            .collect();
+        Self { declared, values }
     }
 
     /// The count `setting` reads.
     ///
     /// # Panics
     ///
-    /// Where the search did not declare `setting`, or it is not a count.
+    /// Where the search did not declare `setting`, naming it and the rows
+    /// it did declare, or it is not a count.
     pub(crate) fn count(&self, setting: Setting) -> u64 {
-        todo!("{setting:?} {self:?}: step-4 of #11845")
+        match self.value(setting) {
+            SettingValue::Count(count) => count,
+            other => panic!("the setting `{}` is no count: {other:?}", setting.key()),
+        }
     }
+
+    fn value(&self, setting: Setting) -> SettingValue {
+        let Some(at) = self.declared.iter().position(|declared| *declared == setting) else {
+            panic!(
+                "the search reads the setting `{}`, which it does not declare; it declares {}",
+                setting.key(),
+                keys(self.declared)
+            );
+        };
+        self.values[at]
+    }
+}
+
+/// The keys of `settings`, for a message.
+fn keys(settings: &[Setting]) -> String {
+    if settings.is_empty() {
+        return "none".to_owned();
+    }
+    settings
+        .iter()
+        .map(|setting| format!("`{}`", setting.key()))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[cfg(test)]

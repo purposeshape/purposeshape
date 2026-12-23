@@ -1,7 +1,7 @@
 //! A group's solve (docs/prds/solve-on-the-core.md sections 5.4 and 5.5),
 //! declared by the planning node, bound its instance and writer, passed on,
-//! its group as a constant, and the reference's candidates, a snapshot
-//! input. One body, the same for every search, which orders the steps of
+//! its group as a constant, and the reference's candidates and every row
+//! of the settings table, snapshot inputs. One body, the same for every search, which orders the steps of
 //! 5.5 and judges nothing itself:
 //!
 //! 1. the kinds of problem its group is not solved for yet
@@ -36,6 +36,7 @@ use crate::answers::{self, Fitting, PartAnswer, PartOutcome};
 use crate::before_first_trial::Before;
 use crate::reference_candidates::{self, ReferenceCandidates};
 use crate::search::Search;
+use crate::setting_inputs;
 use crate::unbuilt_kinds::{self, GroupMember, PartMember};
 use crate::{before_first_trial, core_seam, kind_ids, last_trial, parts, trials};
 
@@ -47,7 +48,7 @@ const CANDIDATES: &str = "candidates";
 /// The solve of `group`, as the planning node declares it.
 pub(crate) fn declared(group: &Group) -> Declaration {
     let passed = |name: &str| Binding::Passed(Ref::binding(name));
-    Declaration::new(kind_ids::SOLVE)
+    let declaration = Declaration::new(kind_ids::SOLVE)
         .bind(INSTANCE, passed(INSTANCE))
         .bind(WRITER, passed(WRITER))
         .bind(
@@ -57,7 +58,10 @@ pub(crate) fn declared(group: &Group) -> Declaration {
         .bind(
             CANDIDATES,
             Binding::Input(reference_candidates::input_key()),
-        )
+        );
+    setting_inputs::bindings().fold(declaration, |declaration, (name, binding)| {
+        declaration.bind(name, binding)
+    })
 }
 
 /// The solve, its candidates proposed by the search `S`.
@@ -66,7 +70,7 @@ pub(crate) struct SolveKind<S>(PhantomData<fn() -> S>);
 impl<S: Search> Kind for SolveKind<S> {
     type Out = SolveResult;
     const ID: KindId = kind_ids::SOLVE;
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
 
     async fn run(cx: &Cx) -> Produced<SolveResult> {
         match solved::<S>(cx).await {

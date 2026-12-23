@@ -43,6 +43,7 @@ mod unbuilt_kinds;
 use reify_eval_instances::{MemberKinds, Registration};
 
 pub use crate::reference_candidates::{ReferenceCandidates, Refused};
+pub use crate::setting_inputs::{SettingInputs, SettingRefused};
 pub use crate::setting_value::{RealRange, SettingValue};
 pub use crate::settings::Setting;
 
