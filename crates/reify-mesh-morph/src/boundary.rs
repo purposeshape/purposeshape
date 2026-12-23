@@ -744,7 +744,6 @@ mod tests {
                 z: AxisSign::Pos,
             },
             local_index: 0,
-            user_label: None,
             mod_history: Vec::new(),
         };
         let old_table = one_vertex_table(h(50), corner.clone());

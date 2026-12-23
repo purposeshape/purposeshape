@@ -733,7 +733,6 @@ use super::*;
                 feature_id: reify_ir::FeatureId::realization("Fillet", 1),
                 role: reify_ir::Role::Side,
                 local_index: 0,
-                user_label: None,
                 mod_history: vec![],
             },
         );

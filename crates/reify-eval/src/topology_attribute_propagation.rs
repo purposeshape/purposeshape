@@ -20,8 +20,8 @@
 //! each Modified/Generated result handle. Deleted records are skipped.
 //!
 //! Per v0.2 task-3: the parent's attribute is cloned and the parent-key
-//! fields (`feature_id`, `role`, `local_index`, `user_label`) are
-//! propagated unchanged. The `mod_history` postfix is augmented on
+//! fields (`feature_id`, `role`, `local_index`) are propagated
+//! unchanged. The `mod_history` postfix is augmented on
 //! splits: when a parent has more than one same-kind result child
 //! (Modified ∪ Generated, face vs edge counted independently), each
 //! child is given a fresh `ModEntry { splitting_feature_id, split_index }`
@@ -91,7 +91,7 @@ use reify_ir::{
 /// - For every Modified or Generated record (faces and edges), if the
 ///   parent sub-shape has an entry in `table`, clone it onto the
 ///   corresponding result sub-shape's handle. Parent-key fields
-///   (`feature_id`, `role`, `local_index`, `user_label`) are preserved;
+///   (`feature_id`, `role`, `local_index`) are preserved;
 ///   per-op transformation is task-5-8 scope per PRD.
 /// - Modified/Generated children of a parent that has > 1 result
 ///   sub-shapes (across the same-kind Modified ∪ Generated union) inherit
@@ -208,7 +208,7 @@ pub fn propagate_attributes_via_brepalgoapi_history(
 /// Per-stream attribution semantics (Option B, esc-4832-140):
 ///
 /// - `face_modified`: the parent FACE attribute is cloned onto the result
-///   face (`feature_id`/`role`/`local_index`/`user_label` preserved), and a
+///   face (`feature_id`/`role`/`local_index` preserved), and a
 ///   fresh `ModEntry { splitting_feature_id, split_index }` is appended to
 ///   `mod_history` **unconditionally** — even for a 1:1 parent→child
 ///   mapping. OCCT reports fillet/chamfer-adjacent faces as Modified 1:1
@@ -220,8 +220,8 @@ pub fn propagate_attributes_via_brepalgoapi_history(
 /// - `face_generated`: rather than inheriting the sponsoring parent EDGE's
 ///   attribute, each result face is **originated** with a fresh
 ///   `TopologyAttribute { feature_id: splitting_feature_id, role:
-///   Role::LocalFeatureFace, local_index: <running 0..n>, user_label: None,
-///   mod_history: vec![] }` — a fillet/chamfer blend surface is created BY
+///   Role::LocalFeatureFace, local_index: <running 0..n>, mod_history:
+///   vec![] }` — a fillet/chamfer blend surface is created BY
 ///   the local feature, not by the base edge it grew from, so no split
 ///   detection or `ModEntry` applies to this stream.
 /// - `edge_modified` / `edge_generated`: unchanged clone-with-split-detection
@@ -354,7 +354,6 @@ pub fn propagate_attributes_via_local_feature_history(
                     feature_id: splitting_feature_id.clone(),
                     role: Role::LocalFeatureFace,
                     local_index: k as u32,
-                    user_label: None,
                     mod_history: vec![],
                 },
             );
@@ -1060,7 +1059,6 @@ fn write_cap_attributes(
                 feature_id: feature_id.clone(),
                 role,
                 local_index: 0,
-                user_label: None,
                 mod_history: Vec::new(),
             },
         );
@@ -1110,7 +1108,6 @@ fn write_cap_vertex_attributes(
                     feature_id: feature_id.clone(),
                     role: Role::CapCornerVertex { face },
                     local_index: local_index as u32,
-                    user_label: None,
                     mod_history: Vec::new(),
                 },
             );
@@ -1173,7 +1170,6 @@ fn write_face_generated_attributes(
                 feature_id: feature_id.clone(),
                 role,
                 local_index: sequential_idx as u32,
-                user_label: None,
                 mod_history: Vec::new(),
             },
         );
@@ -1256,7 +1252,6 @@ fn write_loft_face_generated_attributes(
                 feature_id: feature_id.clone(),
                 role: Role::LoftedFace,
                 local_index: sequential_idx as u32,
-                user_label: None,
                 mod_history: Vec::new(),
             },
         );
@@ -1934,7 +1929,6 @@ mod tests {
                 feature_id: parent_feature_id.clone(),
                 role: Role::Side,
                 local_index: 3,
-                user_label: None,
                 mod_history: Vec::new(),
             },
         );
@@ -2023,7 +2017,6 @@ mod tests {
                 feature_id: parent_feature_id.clone(),
                 role: Role::Side,
                 local_index: 7,
-                user_label: None,
                 mod_history: prior_mod_history.clone(),
             },
         );
@@ -2056,7 +2049,6 @@ mod tests {
         assert_eq!(attr.feature_id, parent_feature_id);
         assert_eq!(attr.role, Role::Side);
         assert_eq!(attr.local_index, 7);
-        assert!(attr.user_label.is_none());
         assert_eq!(
             attr.mod_history, prior_mod_history,
             "single-result parent (count==1) must propagate prior mod_history unchanged",
@@ -2067,7 +2059,7 @@ mod tests {
     ///
     /// A single parent face (parent 0, subshape 0) is mapped to TWO distinct
     /// result faces by the boolean op. Per the v0.2 invariant: each child
-    /// inherits the parent's `(feature_id, role, local_index, user_label)`
+    /// inherits the parent's `(feature_id, role, local_index)`
     /// AND gets a fresh `ModEntry { splitting_feature_id, split_index }`
     /// appended to its `mod_history`. The first child (record 0) gets
     /// `split_index = 0`; the second (record 1) gets `split_index = 1`.
@@ -2080,8 +2072,8 @@ mod tests {
             edges: [&layout.parent_edges[0], &layout.parent_edges[1]],
         };
 
-        // Seed the parent face with a non-empty user_label (so we can pin the
-        // user_label is also propagated unchanged).
+        // Seed the parent face with a non-default local_index, so the test
+        // pins that the parent-key fields propagate unchanged.
         let parent_handle = layout.parent_faces[0][0];
         let parent_feature_id = FeatureId::realization("Parent", 0);
         table.record(KernelHandle { kernel: KernelId::Occt, id: parent_handle },
@@ -2089,7 +2081,6 @@ mod tests {
                 feature_id: parent_feature_id.clone(),
                 role: Role::Side,
                 local_index: 7,
-                user_label: Some("seam".to_string()),
                 mod_history: Vec::new(),
             },
         );
@@ -2131,7 +2122,6 @@ mod tests {
         assert_eq!(attr_1.feature_id, parent_feature_id);
         assert_eq!(attr_1.role, Role::Side);
         assert_eq!(attr_1.local_index, 7);
-        assert_eq!(attr_1.user_label, Some("seam".to_string()));
         assert_eq!(
             attr_1.mod_history,
             vec![ModEntry {
@@ -2148,7 +2138,6 @@ mod tests {
         assert_eq!(attr_2.feature_id, parent_feature_id);
         assert_eq!(attr_2.role, Role::Side);
         assert_eq!(attr_2.local_index, 7);
-        assert_eq!(attr_2.user_label, Some("seam".to_string()));
         assert_eq!(
             attr_2.mod_history,
             vec![ModEntry {
@@ -2245,7 +2234,6 @@ mod tests {
         assert_eq!(attr.role, Role::Cap(CapKind::Top));
         assert_eq!(attr.local_index, 0);
         assert_eq!(attr.feature_id, feature_id);
-        assert!(attr.user_label.is_none());
         assert!(attr.mod_history.is_empty());
     }
 
@@ -2277,7 +2265,6 @@ mod tests {
         assert_eq!(attr.role, Role::Cap(CapKind::Bottom));
         assert_eq!(attr.local_index, 0);
         assert_eq!(attr.feature_id, feature_id);
-        assert!(attr.user_label.is_none());
         assert!(attr.mod_history.is_empty());
     }
 
@@ -2310,7 +2297,6 @@ mod tests {
         assert_eq!(side_a.local_index, 0);
         assert_eq!(side_a.feature_id, feature_id);
         assert!(side_a.mod_history.is_empty());
-        assert!(side_a.user_label.is_none());
 
         let side_b = table
             .lookup(KernelHandle { kernel: KernelId::Occt, id: layout.result_faces[8] })
@@ -2319,7 +2305,6 @@ mod tests {
         assert_eq!(side_b.local_index, 1);
         assert_eq!(side_b.feature_id, feature_id);
         assert!(side_b.mod_history.is_empty());
-        assert!(side_b.user_label.is_none());
     }
 
     #[test]
@@ -2543,7 +2528,6 @@ mod tests {
         assert_eq!(start_cap.role, Role::Cap(CapKind::Start));
         assert_eq!(start_cap.local_index, 0);
         assert_eq!(start_cap.feature_id, feature_id);
-        assert!(start_cap.user_label.is_none());
         assert!(start_cap.mod_history.is_empty());
 
         let end_cap = table
@@ -2552,7 +2536,6 @@ mod tests {
         assert_eq!(end_cap.role, Role::Cap(CapKind::End));
         assert_eq!(end_cap.local_index, 0);
         assert_eq!(end_cap.feature_id, feature_id);
-        assert!(end_cap.user_label.is_none());
         assert!(end_cap.mod_history.is_empty());
     }
 
@@ -2594,7 +2577,6 @@ mod tests {
             );
             assert_eq!(attr.local_index, sequential_idx as u32);
             assert_eq!(attr.feature_id, feature_id);
-            assert!(attr.user_label.is_none());
             assert!(attr.mod_history.is_empty());
         }
     }
@@ -2805,7 +2787,6 @@ mod tests {
         assert_eq!(attr.role, Role::Cap(CapKind::Start));
         assert_eq!(attr.local_index, 0);
         assert_eq!(attr.feature_id, feature_id);
-        assert!(attr.user_label.is_none());
         assert!(attr.mod_history.is_empty());
     }
 
@@ -2837,7 +2818,6 @@ mod tests {
         assert_eq!(attr.role, Role::Cap(CapKind::End));
         assert_eq!(attr.local_index, 0);
         assert_eq!(attr.feature_id, feature_id);
-        assert!(attr.user_label.is_none());
         assert!(attr.mod_history.is_empty());
     }
 
@@ -2870,7 +2850,6 @@ mod tests {
         assert_eq!(side_a.local_index, 0);
         assert_eq!(side_a.feature_id, feature_id);
         assert!(side_a.mod_history.is_empty());
-        assert!(side_a.user_label.is_none());
 
         let side_b = table
             .lookup(KernelHandle { kernel: KernelId::Occt, id: layout.result_faces[8] })
@@ -2879,7 +2858,6 @@ mod tests {
         assert_eq!(side_b.local_index, 1);
         assert_eq!(side_b.feature_id, feature_id);
         assert!(side_b.mod_history.is_empty());
-        assert!(side_b.user_label.is_none());
     }
 
     #[test]
@@ -3119,7 +3097,6 @@ mod tests {
         assert_eq!(attr.role, Role::Cap(CapKind::Start));
         assert_eq!(attr.local_index, 0);
         assert_eq!(attr.feature_id, feature_id);
-        assert!(attr.user_label.is_none());
         assert!(attr.mod_history.is_empty());
     }
 
@@ -3151,7 +3128,6 @@ mod tests {
         assert_eq!(attr.role, Role::Cap(CapKind::End));
         assert_eq!(attr.local_index, 0);
         assert_eq!(attr.feature_id, feature_id);
-        assert!(attr.user_label.is_none());
         assert!(attr.mod_history.is_empty());
     }
 
@@ -3196,7 +3172,6 @@ mod tests {
             );
             assert_eq!(attr.local_index, sequential_idx as u32);
             assert_eq!(attr.feature_id, feature_id);
-            assert!(attr.user_label.is_none());
             assert!(attr.mod_history.is_empty());
         }
     }
@@ -3460,7 +3435,6 @@ mod tests {
                 feature_id: feature.parse::<FeatureId>().expect("test fixture must be a realization-shaped feature id"),
                 role,
                 local_index,
-                user_label: None,
                 mod_history: Vec::new(),
             }
         }
@@ -3477,7 +3451,6 @@ mod tests {
                 feature_id: feature.parse::<FeatureId>().expect("test fixture must be a realization-shaped feature id"),
                 role,
                 local_index,
-                user_label: None,
                 mod_history: vec![ModEntry {
                     splitting_feature_id: FeatureId::realization("Cut", 1),
                     split_index,
@@ -3900,7 +3873,6 @@ mod tests {
                 "start-cap vertex #{i} local_index must equal its per-cap position {i}"
             );
             assert_eq!(attr.feature_id, feature_id);
-            assert!(attr.user_label.is_none());
             assert!(attr.mod_history.is_empty());
         }
 
@@ -3922,7 +3894,6 @@ mod tests {
                 "end-cap vertex #{i} local_index must equal its per-cap position {i}"
             );
             assert_eq!(attr.feature_id, feature_id);
-            assert!(attr.user_label.is_none());
             assert!(attr.mod_history.is_empty());
         }
     }
@@ -4141,7 +4112,6 @@ mod tests {
                 feature_id: fid.clone(),
                 role,
                 local_index,
-                user_label: None,
                 mod_history: vec![],
             }
         }

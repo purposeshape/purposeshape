@@ -48,7 +48,10 @@ impl Eq for GeometryHandleRef {}
 /// MidSurfaceEdge → Edge; any other role accepts any kind).
 #[derive(Clone, Debug, PartialEq)]
 pub enum LeafQuery {
-    /// Select by user-assigned label.  Accepts any kind.
+    /// Select by role keyword (top, bottom, start, end, side), resolved
+    /// against the body's recorded construction-history attributes; any other
+    /// label selects nothing. Accepts any kind. Compute targets also read the
+    /// same string by name as an FEA target.
     Named(String),
     /// Select all elements of the target kind.
     All,

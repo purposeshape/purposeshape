@@ -912,7 +912,7 @@ pub struct Engine {
     /// v0.2 persistent-naming-v2 attribute store, keyed by
     /// `GeometryHandleId`. Mirrors the `feature_tag_table` shape but holds
     /// `TopologyAttribute` records (per-feature `feature_id`, `role`,
-    /// `local_index`, optional `user_label`, `mod_history`).
+    /// `local_index`, `mod_history`).
     ///
     /// Populated by `Engine::execute_realization_ops` for primitive ops
     /// (Box / Cylinder / Sphere) via `seed_primitive_attributes_for_handle`
