@@ -26,7 +26,7 @@
 //! export answers undefined rather than write a file missing a solid. A
 //! read that failed blocks the set. A final body whose value is defined
 //! and no shape is a defect of the bodies rule, answered
-//! [`Unbuilt::BodyIsNoShape`].
+//! [`Unbuilt::BodyIsNoShape`] whatever its mark.
 //!
 //! What the set is made from is handed it as a constant
 //! ([`DrawnMembers`]), and `/bodies` names the bodies. The set reads each
@@ -226,7 +226,6 @@ fn own_entry(
                 continue;
             }
             Answered::PresenceUndetermined(class) => Exported::Undefined(*class),
-            _ if hidden => return Ok(None),
             Answered::Value(Value::Geometry(shape), _) if shape.selector_kind().is_none() => {
                 Exported::Shape(shape.clone())
             }
@@ -238,6 +237,9 @@ fn own_entry(
                 ));
             }
         };
+        if hidden {
+            return Ok(None);
+        }
         return Ok(Some(match undetermined {
             Some(class) => Exported::Undefined(class),
             None => entry,
@@ -262,11 +264,16 @@ fn placed(at: &Value, entry: &Exported) -> Result<Exported, Unbuilt> {
 mod tests {
     use std::str::FromStr;
 
-    use reify_core::InstancePath;
+    use reify_core::{InstancePath, PathName};
+    use reify_eval_core::{Failure, Outcome, Produced, Ref};
     use reify_ir::{GeometryDescription, Value};
 
     use reify_eval_source::MemberKind;
 
+    use super::own_entry;
+    use crate::core_seam::Answered;
+    use crate::drawn_members::DrawnMembers;
+    use crate::failure::{InstanceFailure, Unbuilt};
     use crate::host::{AnswerFailure, ExportedAnswer, Host, HostAnswer, Settings};
     use crate::member_kinds::MemberKinds;
     use crate::test_support::{compiled, in_entry};
@@ -466,9 +473,7 @@ mod tests {
     /// A body's read that failed blocks the set whatever the body's mark:
     /// a failure is never hidden by the aux drop (rule 6). With the cell
     /// row emptied the parameter `w` fails, and so does `b`, which reads
-    /// it, while `/bodies`, which reads no value, still lists both. (The
-    /// geometry member row cannot be the one emptied: a geometry member
-    /// with no kind has no units, so `/bodies` would list nothing.)
+    /// it, while `/bodies`, which reads no value, still lists both.
     #[test]
     fn a_hidden_last_body_whose_read_failed_blocks_the_set() {
         let source = "structure def F { param w : Length = 2mm  \
@@ -487,6 +492,40 @@ mod tests {
             "`b` reads `w`, a cell with no kind"
         );
         assert_eq!(set, HostAnswer::Failed(AnswerFailure::Blocked));
+    }
+
+    /// A final body whose value is defined and no shape, or that is no
+    /// cell, breaks the bodies rule, and is answered `BodyIsNoShape`
+    /// whatever its mark: the aux drop hides no breach.
+    #[test]
+    fn a_final_body_that_is_no_shape_fails_whatever_its_mark() {
+        let b = PathName::new("b").expect("an identifier");
+        let at = [Ref::binding("instance")];
+        let breach = InstanceFailure::NotBuilt(Unbuilt::BodyIsNoShape).code();
+        for drawn in [
+            DrawnMembers::hiding(Vec::new()),
+            DrawnMembers::hiding(vec![b.clone()]),
+        ] {
+            for read in [Answered::Value(Value::Int(1), None), Answered::NotACell] {
+                let answered = own_entry(
+                    &drawn,
+                    std::slice::from_ref(&b),
+                    std::slice::from_ref(&read),
+                    &at,
+                );
+                assert!(
+                    matches!(
+                        &answered,
+                        Err(Produced::Deterministic(Outcome::Failure(Failure::Described {
+                            code,
+                            ..
+                        }))) if *code == breach
+                    ),
+                    "{read:?} of `b`, written aux: {}, answers BodyIsNoShape",
+                    drawn.is_hidden(&b)
+                );
+            }
+        }
     }
 
     /// A final body written `aux` whose presence is undetermined adds

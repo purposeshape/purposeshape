@@ -69,6 +69,16 @@ pub(crate) fn of(members: &[DeclaredMember], ats: &[DeclaredAt]) -> DrawnMembers
 }
 
 impl DrawnMembers {
+    /// An instance with no single sub whose members `hidden` are written
+    /// `aux`, for a test of a set's rule that reads no table.
+    #[cfg(test)]
+    pub(crate) fn hiding(hidden: Vec<PathName>) -> DrawnMembers {
+        DrawnMembers {
+            subs: Vec::new(),
+            hidden,
+        }
+    }
+
     /// The single subs, in declaration order.
     pub(crate) fn subs(&self) -> &[DrawnSub] {
         &self.subs
