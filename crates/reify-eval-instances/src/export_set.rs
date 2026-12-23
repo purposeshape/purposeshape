@@ -205,6 +205,10 @@ impl Kind for ExportSetKind {
 
 /// The instance's own entry, its final body's, from `reads` of its bodies
 /// `names` at `at`, or the answer that stops the set.
+#[allow(
+    clippy::result_large_err,
+    reason = "the Err is the body's answer, returned at once by value as every helper here returns it"
+)]
 fn own_entry(
     drawn: &DrawnMembers,
     names: &[PathName],
