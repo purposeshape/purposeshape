@@ -33,8 +33,11 @@ The reify-audit binary is REIFY_AUDIT_BIN (default target/release/reify-audit)
 passed through scripts/reify-audit-freshness.sh's
 `reify_audit_guard <bin> rebuild-budget-safe`, as the other reify-audit gates
 do. A present binary that the guard could not vouch for and that predates
-PSPEC skips legs 2 and 3; an absent binary fails them. A run in which no leg
-executed exits 1 rather than reporting green.
+PSPEC skips legs 2 and 3; an absent binary fails them. Once provisioned, legs
+2 and 3 run it through tests/infra/reify_audit_gate_case.py's GateCase, the
+reify-audit gates' one home for the aux inputs, the transient-exit retry and
+the findings read. A run in which no leg executed exits 1 rather than
+reporting green.
 
 run_all.sh discovers `test_*.sh` only; the gate runs this file through its
 thin wrapper tests/infra/test_spec_conformance_suite.sh.
@@ -54,7 +57,7 @@ INFRA_DIR = Path(__file__).resolve().parent
 REPO_ROOT = INFRA_DIR.parents[1]
 sys.path.insert(0, str(INFRA_DIR))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
-from reify_audit_findings import parse_findings  # noqa: E402
+from reify_audit_gate_case import GateCase  # noqa: E402
 from tree_under_test import NO_HOOKS, scratch_git  # noqa: E402
 from verify_ledger_env import hermetic_env  # noqa: E402
 
@@ -69,7 +72,6 @@ SECTION_DIR = f"{CONFORMANCE}/fixtures/9.2"
 CONFORMANCE_PACKAGE = "reify-spec-conformance"
 FAST_TIER_BINARY = "real_corpus"
 HEAVY_TIER_ATOM = f"(package({CONFORMANCE_PACKAGE}) & binary(heavy_tier))"
-TRANSIENT_CODES = frozenset({101, 134, 137, 139})
 HANG_GUARD_SECS = 1800
 
 MINI_SPEC = """\
@@ -197,21 +199,6 @@ class AuditBinary:
             f"(rc={self.guard.returncode}); the merge gate's pre-built binary runs this leg"
         )
 
-    def audit(self, project_root, aux):
-        tasks, runs_db = Path(aux) / "tasks.json", Path(aux) / "runs.db"
-        tasks.write_text("[]", encoding="utf-8")
-        runs_db.write_bytes(b"")
-        argv = [
-            str(self.path), "--pattern", "PSPEC", "--no-jcodemunch",
-            "--project-root", str(project_root),
-            "--tasks-file", str(tasks), "--runs-db", str(runs_db),
-        ]
-        for _ in range(3):
-            proc = run(argv, cwd=project_root)
-            if proc.returncode not in TRANSIENT_CODES:
-                break
-        return proc
-
 
 @lru_cache(maxsize=1)
 def audit_binary():
@@ -229,10 +216,26 @@ def audit_binary():
     return AuditBinary(path, guard, knows)
 
 
-def findings_or_fail(case, proc):
-    findings = parse_findings(proc.stderr)
-    case.assertIsNotNone(findings, f"no findings array on stderr\n{report(proc)}")
-    return [f for f in findings if f.get("pattern") == "PSpec"]
+class PspecCase(GateCase):
+    """GateCase over PSPEC, its binary provisioned through the freshness guard.
+
+    GateCase stages a fresh repo per test in `self.repo` and sweeps it with
+    `audit_bin`; a test may aim `self.repo` elsewhere before it runs the gate.
+    """
+
+    pattern = "PSPEC"
+    git_env = hermetic_env()
+
+    def setUp(self):
+        super().setUp()
+        binary = audit_binary()
+        binary.usable_or_skip(self)
+        self.audit_bin = str(binary.path)
+
+    def pspec_findings(self, exit_code):
+        """Run the gate, assert its exact exit code, and return its PSPEC findings and tail."""
+        findings, tail = self.run_gate(exit_code)
+        return [f for f in findings if f.get("pattern") == "PSpec"], tail
 
 
 # ---------------------------------------------------------------------------
@@ -271,16 +274,12 @@ class TestAnchorLintAtBranchScope(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
-class TestPspecOverTheRealTree(unittest.TestCase):
+class TestPspecOverTheRealTree(PspecCase):
     def test_pspec_exits_zero_with_no_high(self):
-        binary = audit_binary()
-        binary.usable_or_skip(self)
-        with tempfile.TemporaryDirectory() as aux:
-            proc = binary.audit(REPO_ROOT, aux)
+        self.repo = REPO_ROOT
         ran("pspec-real-tree")
-        highs = [f for f in findings_or_fail(self, proc) if f.get("severity") == "High"]
-        self.assertEqual(highs, [], report(proc))
-        self.assertEqual(proc.returncode, 0, report(proc))
+        findings, tail = self.pspec_findings(0)
+        self.assertEqual([f for f in findings if f.get("severity") == "High"], [], tail)
 
 
 # ---------------------------------------------------------------------------
@@ -288,23 +287,18 @@ class TestPspecOverTheRealTree(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
-class TestPspecSeededFire(unittest.TestCase):
-    def audit_mini(self, extra):
-        binary = audit_binary()
-        binary.usable_or_skip(self)
-        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as aux:
-            conformance_mini_repo(root, extra)
-            proc = binary.audit(root, aux)
+class TestPspecSeededFire(PspecCase):
+    def gate_on_mini(self, extra, exit_code):
+        conformance_mini_repo(self.repo, extra)
         ran("pspec-seeded-fire")
-        return proc, findings_or_fail(self, proc)
+        return self.pspec_findings(exit_code)
 
     def assert_fires(self, name, anchor, kind):
-        proc, findings = self.audit_mini([(name, anchor)])
-        self.assertEqual(proc.returncode, 1, f"one High\n{report(proc)}")
+        findings, tail = self.gate_on_mini([(name, anchor)], exit_code=1)
         highs = [f for f in findings if f.get("severity") == "High"]
-        self.assertEqual([f.get("kind") for f in highs], [kind], report(proc))
-        self.assertEqual(highs[0].get("subject_key"), f"{SECTION_DIR}/{name}.ri", report(proc))
-        self.assertIn(anchor, json.dumps(highs[0]), f"the finding names {anchor}\n{report(proc)}")
+        self.assertEqual([f.get("kind") for f in highs], [kind], tail)
+        self.assertEqual(highs[0].get("subject_key"), f"{SECTION_DIR}/{name}.ri", tail)
+        self.assertIn(anchor, json.dumps(highs[0]), f"the finding names {anchor}\n{tail}")
 
     def test_a_dangling_cite_reds_naming_the_id(self):
         self.assert_fires("dangling", DANGLING_ANCHOR, "dangling-anchor-cite")
@@ -313,9 +307,8 @@ class TestPspecSeededFire(unittest.TestCase):
         self.assert_fires("tombstoned", RETIRED_ANCHOR, "tombstoned-anchor-cite")
 
     def test_the_clean_control_is_green(self):
-        proc, findings = self.audit_mini([])
-        self.assertEqual([f for f in findings if f.get("severity") == "High"], [], report(proc))
-        self.assertEqual(proc.returncode, 0, report(proc))
+        findings, tail = self.gate_on_mini([], exit_code=0)
+        self.assertEqual([f for f in findings if f.get("severity") == "High"], [], tail)
 
 
 # ---------------------------------------------------------------------------
