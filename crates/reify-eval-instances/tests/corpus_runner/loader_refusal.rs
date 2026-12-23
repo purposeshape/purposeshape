@@ -603,6 +603,40 @@ fn each_setting_leaf_mu_adds_is_refused_naming_its_owner() {
     }
 }
 
+/// A value the settings table cannot take is refused where the entry is
+/// read, whether or not the entry is ready (this one needs words no leaf
+/// has built): a `real_range` whose low is not below its high, in
+/// `[settings]` and in a row's `settings`, naming the setting, the side and
+/// why.
+#[test]
+fn a_range_the_table_cannot_take_is_refused_where_the_entry_is_read() {
+    let range = r#"real_range = { length = { low = "2 m", high = "1 mm" } }"#;
+    let named = ["`real_range`", "its `length` low", "is not below its high"];
+    let in_table = solve_entry(
+        EVERY_SOLVE_WORD,
+        &format!("[settings]\n{range}\n"),
+        &single_row(r#"verdict = "satisfied""#),
+    );
+    refused_naming(
+        "a `real_range` the table cannot take in `[settings]`",
+        &in_table,
+        &named,
+    );
+
+    let in_row = solve_entry(
+        EVERY_SOLVE_WORD,
+        "",
+        &single_row(&format!(
+            "verdict = \"satisfied\"\nsettings = {{ {range} }}"
+        )),
+    );
+    refused_naming(
+        "a `real_range` the table cannot take in a row's `settings`",
+        &in_row,
+        &named,
+    );
+}
+
 /// An edited session keeps the inputs it was loaded with, so a row asked
 /// after an edit cannot be asked under settings of its own.
 #[test]

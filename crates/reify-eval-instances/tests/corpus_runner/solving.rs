@@ -89,12 +89,11 @@ pub fn load(
 }
 
 /// What an entry gives the solve: the candidates the reference tries, and
-/// the settings, as written and as the table's inputs. A runner scenario
-/// that builds its own lists gives them alone ([`Solving::listing`]).
+/// the settings, as the table's inputs. A runner scenario that builds its
+/// own lists gives them alone ([`Solving::listing`]).
 #[derive(Debug, Clone, Default)]
 pub struct Solving {
     candidates: Option<ReferenceCandidates>,
-    written: SolveSettings,
     settings: SettingInputs,
 }
 
@@ -103,18 +102,14 @@ impl Solving {
     /// `[settings]`; or the problem, naming the entry, that keeps it from
     /// being given.
     pub fn of_entry(entry: &LoadedEntry) -> Result<Solving, Problem> {
-        let written = entry
+        let settings = entry
             .record
             .settings
             .as_ref()
-            .map(|settings| settings.solve.clone())
+            .map(|settings| settings.solve.inputs().clone())
             .unwrap_or_default();
-        let settings = written
-            .inputs()
-            .map_err(|refused| Problem::new(&entry.id, refused))?;
         Ok(Solving {
             candidates: entry_candidates(entry)?,
-            written,
             settings,
         })
     }
@@ -140,15 +135,12 @@ impl Solving {
     }
 
     /// These candidates, under these settings with each of `row`'s in
-    /// place of its own; or why `row`'s cannot be given.
-    pub fn under(&self, row: &SolveSettings) -> Result<Solving, String> {
-        let written = self.written.overlaid(row);
-        let settings = written.inputs()?;
-        Ok(Solving {
+    /// place of its own.
+    pub fn under(&self, row: &SolveSettings) -> Solving {
+        Solving {
             candidates: self.candidates.clone(),
-            written,
-            settings,
-        })
+            settings: self.settings.overlaid(row.inputs()),
+        }
     }
 }
 

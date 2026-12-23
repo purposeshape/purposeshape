@@ -10,11 +10,15 @@
 //! layer's path depth, `PATH_DEPTH`, among them), which their readers take
 //! out and pass as `beside`, so a refusal offers them too.
 //!
-//! A written value becomes the table's ([`SolveSettings::inputs`]) where an
-//! entry is run: a count for a count's row; for `real_search_steps` a count
-//! of k is k steps whatever the part's size, its row's default being 500
-//! for each unknown plus one and at most 5,000; a `real_range` overlays the
-//! kinds it writes on the default, each bound in SI. Which search reads a
+//! A written value becomes the table's where it is read
+//! ([`SolveSettings::read_beside`]), so a value the table cannot take is a
+//! loader refusal whether or not its entry is ready: a count for a count's
+//! row; for `real_search_steps` a count of k is k steps whatever the part's
+//! size, its row's default being 500 for each unknown plus one and at most
+//! 5,000; a `real_range` overlays the kinds it writes on the default, each
+//! bound in SI. What is kept is the table's inputs and nothing written, so
+//! a row's settings go over an entry's as inputs
+//! (`reify_eval_solve::SettingInputs::overlaid`). Which search reads a
 //! setting, and so which leaf's word a set setting nothing reads waits on,
 //! is [`read_by`].
 
@@ -72,52 +76,28 @@ pub fn read_by(setting: Setting) -> Need {
     }
 }
 
-/// A setting's value as written.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Written {
-    /// A count that ends a search.
-    Count(u64),
-    RealRange(Box<WrittenRange>),
-}
-
-/// The value `setting` holds, read from its TOML.
-fn written(setting: Setting, value: toml::Value) -> Result<Written, String> {
-    let read = match setting {
-        Setting::RealRange => value
-            .try_into()
-            .map(|range: WrittenRange| Written::RealRange(Box::new(range))),
-        Setting::RealSearchSteps
-        | Setting::DiscreteCombinations
-        | Setting::IntegerDomainValues
-        | Setting::MixedDiscreteCombinations => value.try_into().map(Written::Count),
-    };
-    read.map_err(|error| format!("the setting `{}`: {error}", setting.key()))
-}
-
-/// The table's value of `setting`, written `written`.
-fn table_value(setting: Setting, written: &Written) -> Result<SettingValue, String> {
-    let shape = || {
-        format!(
-            "the setting `{}` cannot be written as {written:?}",
-            setting.key()
-        )
-    };
-    let count = || match written {
-        Written::Count(count) => Ok(*count),
-        Written::RealRange(_) => Err(shape()),
-    };
+/// The table's value of `setting`, read from its TOML `value`; or why the
+/// table cannot take it, naming the setting.
+fn table_value(setting: Setting, value: toml::Value) -> Result<SettingValue, String> {
+    let refused = |error: toml::de::Error| format!("the setting `{}`: {error}", setting.key());
     match setting {
-        Setting::RealSearchSteps => count().map(|steps| SettingValue::Steps {
-            per_unknown: steps,
-            at_most: steps,
-        }),
+        Setting::RealSearchSteps => value
+            .try_into()
+            .map(|steps: u64| SettingValue::Steps {
+                per_unknown: steps,
+                at_most: steps,
+            })
+            .map_err(refused),
         Setting::DiscreteCombinations
         | Setting::IntegerDomainValues
-        | Setting::MixedDiscreteCombinations => count().map(SettingValue::Count),
-        Setting::RealRange => match written {
-            Written::RealRange(range) => range.in_si().map(SettingValue::Range),
-            Written::Count(_) => Err(shape()),
-        },
+        | Setting::MixedDiscreteCombinations => {
+            value.try_into().map(SettingValue::Count).map_err(refused)
+        }
+        Setting::RealRange => value
+            .try_into::<WrittenRange>()
+            .map_err(refused)?
+            .in_si()
+            .map(SettingValue::Range),
     }
 }
 
@@ -223,53 +203,42 @@ fn bound(name: &str, end: &str, written: &ExpectedValue, kind: Kind) -> Result<f
     }
 }
 
-/// The solve settings an entry or a row sets, in the table's order.
+/// The solve settings an entry or a row sets, as the table's inputs, each
+/// set in the table's order.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(try_from = "toml::Table")]
-pub struct SolveSettings(Vec<(Setting, Written)>);
+pub struct SolveSettings(SettingInputs);
 
 impl SolveSettings {
     pub fn keys(&self) -> impl Iterator<Item = Setting> + '_ {
-        self.0.iter().map(|(setting, _)| *setting)
+        self.0.rows()
     }
 
-    /// The settings `table` sets, where its reader has taken out the keys
-    /// `beside`: a refusal of an unknown key names them too.
+    /// The settings `table` sets, each as the table's value, where its
+    /// reader has taken out the keys `beside`: a refusal of an unknown key
+    /// names them too, and a value the table cannot take is refused naming
+    /// its setting.
     pub fn read_beside(table: toml::Table, beside: &[&str]) -> Result<Self, String> {
         let mut set = table
             .into_iter()
             .map(|(name, value)| {
                 let setting = named(&name, beside)?;
-                Ok((setting, written(setting, value)?))
+                Ok((setting, table_value(setting, value)?))
             })
             .collect::<Result<Vec<_>, String>>()?;
         set.sort_by_key(|(setting, _)| table_position(*setting));
-        Ok(SolveSettings(set))
-    }
-
-    /// These settings, each of `over` set in place of this one's.
-    pub fn overlaid(&self, over: &SolveSettings) -> SolveSettings {
-        let mut set: Vec<(Setting, Written)> = self
-            .0
-            .iter()
-            .filter(|(setting, _)| !over.keys().any(|over| over == *setting))
-            .cloned()
-            .chain(over.0.iter().cloned())
-            .collect();
-        set.sort_by_key(|(setting, _)| table_position(*setting));
-        SolveSettings(set)
+        set.into_iter()
+            .try_fold(SettingInputs::new(), |inputs, (setting, value)| {
+                inputs
+                    .with(setting, value)
+                    .map_err(|refused| refused.to_string())
+            })
+            .map(SolveSettings)
     }
 
     /// The table's inputs these settings give a load.
-    pub fn inputs(&self) -> Result<SettingInputs, String> {
-        self.0
-            .iter()
-            .try_fold(SettingInputs::new(), |inputs, (setting, written)| {
-                let value = table_value(*setting, written)?;
-                inputs
-                    .with(*setting, value)
-                    .map_err(|refused| refused.to_string())
-            })
+    pub fn inputs(&self) -> &SettingInputs {
+        &self.0
     }
 }
 
@@ -295,24 +264,27 @@ mod tests {
 
     use super::SolveSettings;
 
-    fn written(text: &str) -> SolveSettings {
+    fn read(text: &str) -> Result<SolveSettings, String> {
         let table: toml::Table = toml::from_str(text).expect("a TOML table");
-        SolveSettings::read_beside(table, &[]).expect("the settings load")
+        SolveSettings::read_beside(table, &[])
+    }
+
+    fn written(text: &str) -> SolveSettings {
+        read(text).expect("the settings load")
     }
 
     /// A count of steps is that many steps whatever the part's size; a
     /// range overlays the kinds it writes on the default, in SI.
     #[test]
     fn written_settings_become_the_table_s_inputs() {
-        let inputs = written(
+        let settings = written(
             r#"
 discrete_combinations = 5
 real_search_steps = 10
 real_range = { length = { low = "1 mm", high = "2 m" } }
 "#,
-        )
-        .inputs()
-        .expect("the settings convert");
+        );
+        let inputs = settings.inputs();
         assert_eq!(
             inputs.value(Setting::DiscreteCombinations),
             Some(SettingValue::Count(5))
@@ -342,28 +314,51 @@ real_range = { length = { low = "1 mm", high = "2 m" } }
         assert_eq!(inputs.value(Setting::IntegerDomainValues), None);
     }
 
+    /// A range the table cannot take is refused where it is read, naming
+    /// the setting, the side and the end, and saying why: a bound of a
+    /// dimension its side does not cover, a unit the unit table lacks, or a
+    /// low not below its high.
     #[test]
-    fn a_range_bound_of_the_wrong_dimension_is_refused_naming_the_setting_and_kind() {
-        for (case, text) in [
+    fn a_range_bound_the_table_cannot_take_is_refused_naming_the_setting_side_and_why() {
+        for (case, text, names, why) in [
             (
                 "an angle under `length`",
                 r#"real_range = { length = { low = "1 deg", high = "2 m" } }"#,
+                "its `length` low",
+                "which the side `length` does not cover",
+            ),
+            (
+                "a length under `other`",
+                r#"real_range = { other = { low = "-1", high = "5 mm" } }"#,
+                "its `other` high",
+                "which the side `other` does not cover",
+            ),
+            (
+                "a unit the unit table lacks",
+                r#"real_range = { angle = { low = "1 zorks", high = "2 deg" } }"#,
+                "its `angle` low",
+                "names the unit `zorks`, which the unit table lacks",
             ),
             (
                 "a low above the high",
                 r#"real_range = { length = { low = "2 m", high = "1 mm" } }"#,
+                "its `length` low",
+                "is not below its high",
             ),
             (
                 "a low equal to the high",
                 r#"real_range = { length = { low = "1 m", high = "1 m" } }"#,
+                "its `length` low",
+                "is not below its high",
             ),
         ] {
-            let refused = written(text)
-                .inputs()
-                .expect_err(&format!("{case} is refused"));
+            let refused = read(text).expect_err(&format!("{case} is refused"));
             assert!(
-                refused.contains("real_range") && refused.contains("length"),
-                "{case}: the refusal names the setting and the kind, got: {refused}"
+                refused.contains("`real_range`")
+                    && refused.contains(names)
+                    && refused.contains(why),
+                "{case}: the refusal names the setting, `{names}`, and says `{why}`, got: \
+                 {refused}"
             );
         }
     }
