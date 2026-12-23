@@ -721,15 +721,12 @@ pub(crate) fn leaf_display_name(kind: SelectorKind, query: &LeafQuery) -> String
         LeafQuery::ByExtremalCentroid { .. } => format!("{kind_str}_extremal_centroid"),
         LeafQuery::ByRole(role) => format!("{kind_str}_by_role({role:?})"),
         // The ctor the user wrote: `face("top")`, `edge("top")`, ….
-        LeafQuery::Named(label) => {
-            let ctor = match kind {
-                SelectorKind::Face => "face",
-                SelectorKind::Edge => "edge",
-                SelectorKind::Vertex => "vertex",
-                SelectorKind::Body => "solid_body",
-            };
-            format!("{ctor}({label:?})")
-        }
+        LeafQuery::Named(label) => match kind {
+            SelectorKind::Face => format!("face({label:?})"),
+            SelectorKind::Edge => format!("edge({label:?})"),
+            SelectorKind::Vertex => format!("vertex({label:?})"),
+            SelectorKind::Body => format!("solid_body({label:?})"),
+        },
         // Task 4831 (P3β): fixed display names, not FeatureId-parametric.
         // Deliberate asymmetry: the resolve-time empty→Undef warning in
         // `geometry_ops::resolve_selector_to_list` DOES embed the concrete
