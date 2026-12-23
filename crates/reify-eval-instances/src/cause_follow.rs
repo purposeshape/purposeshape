@@ -756,3 +756,6 @@ fn joined<'a>(at: &'a [Step], then: impl IntoIterator<Item = &'a Step>) -> Vec<S
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod structure_read_tests;

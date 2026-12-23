@@ -617,6 +617,46 @@ fn a_structure_read_that_gave_no_value_is_followed_to_where_it_starts() {
     assert_eq!(read.starts, vec![(vec![member("blank")], false)]);
 }
 
+/// A walk of a part follows an elements read of a counted collection to
+/// where its count's gap starts. `xs`'s count is `n + g`, `g` a root
+/// parameter with no value: reading `xs`'s elements reports its count cell
+/// undefined, by the binding `count`, which is the counted child's count
+/// cell in the instance the walk read from; that cell's gap starts at `g`,
+/// which `n` cannot affect, under every candidate.
+#[test]
+fn an_elements_read_whose_count_is_undefined_is_followed_to_where_it_starts() {
+    let answers = gap_probed(
+        "structure def Vent { param w : Int = 2 }\nstructure def Top { param g : Int   \
+         let n : Int = auto   sub xs : List<Vent>   constraint xs.count == n + g }\n",
+        &["Top"],
+    );
+    let trials = trials(&answers, "Top");
+    assert!(!trials.is_empty(), "the probe tries n");
+    for trial in trials {
+        let read = trial
+            .structures
+            .iter()
+            .find(|read| read.read == Structure::Elements && read.at == [member("xs")])
+            .unwrap_or_else(|| {
+                panic!(
+                    "the trial at {:?} reads xs's elements to no value: {:?}",
+                    trial.candidate, trial.structures
+                )
+            });
+        assert!(
+            matches!(read.fate, Fate::PresenceUndetermined(_)),
+            "xs's elements are of undetermined presence at {:?}: {read:?}",
+            trial.candidate
+        );
+        assert_eq!(
+            read.starts,
+            vec![(vec![member("g")], false)],
+            "at {:?}",
+            trial.candidate
+        );
+    }
+}
+
 /// An inner unknown whose solve failed as its own is read as that failure,
 /// not as a failed read: acceptance shows nothing for it (C4).
 #[test]

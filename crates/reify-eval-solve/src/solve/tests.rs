@@ -457,6 +457,23 @@ fn a_structure_read_of_undetermined_presence_turns_down_only_where_the_part_can_
     assert_eq!(turned_down, vec![decided(Value::Int(3))]);
 }
 
+/// The counted-collection twin of the test above: `xs`'s count reads `n`,
+/// but is `n + g`, `g` a root parameter with no value, so the elements
+/// read's gap starts at `g`, which `n` cannot affect. `xs` is left out
+/// and n = 2 decided.
+#[test]
+fn an_elements_read_whose_count_the_part_cannot_affect_leaves_the_collection_out() {
+    let answered = answers(
+        "structure def Vent { param w : Int = 2 }\nstructure def Top { param g : Int   \
+         let n : Int = auto   constraint n >= 2   sub xs : List<Vent>   \
+         constraint xs.count == n + g }\n",
+        "Top",
+        &[("Top.n", ints(&[1, 2]))],
+        &["Top/solves.n"],
+    );
+    assert_eq!(answered, vec![decided(Value::Int(2))]);
+}
+
 // Reproduces followup:11840:esc-11840-2-deferred-suggestions (spec 2.1, D10).
 /// A structure read that fails for a cause the part cannot affect blocks
 /// the solve (D10), naming where the failure starts: `s`'s guard reads `n`
