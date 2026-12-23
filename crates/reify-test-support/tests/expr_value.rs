@@ -62,19 +62,32 @@ fn a_defaultless_param_reads_undef() {
 
 /// A single declaration-order pass would read `later` as undef, so `r`
 /// would be `undef and true`, which is undef: only the fixpoint gives true.
+/// `later` is a defaulted param: the front end does not yet type a forward
+/// read of a later `let` (#6584 owns that), so a let cannot be the later cell.
 #[test]
-fn a_let_reading_a_later_let_still_evaluates() {
-    let src = "module order\n\nstructure def O {\n    let r : Bool = later and true\n    let later : Bool = true\n}\n";
+fn a_let_reading_a_later_cell_still_evaluates() {
+    let src = "module order\n\nstructure def O {\n    let r : Bool = later and true\n    param later : Bool = true\n}\n";
     assert_bool(value_of("order", src, "r"), true);
 }
 
-/// §9.2.7: a user function is entered whatever its arguments, so `five`
-/// called on an unset Length is 5mm. A built-in-style refusal would give
+/// The function table holds the module's own functions: `five(2mm)` is
+/// entered and gives 5mm. A call the table could not resolve would give
 /// undef, and `undef == 5mm` is undef.
 #[test]
-fn a_user_function_on_an_unset_argument_is_entered() {
-    let src = "module funcs\n\nfn five(x : Length) -> Length { 5mm }\n\nstructure def F {\n    param u : Length\n    let r : Bool = five(u) == 5mm\n}\n";
+fn a_user_function_on_a_defined_argument_is_entered() {
+    let src = "module funcs\n\nfn five(x : Length) -> Length { 5mm }\n\nstructure def F {\n    let r : Bool = five(2mm) == 5mm\n}\n";
     assert_bool(value_of("funcs", src, "r"), true);
+}
+
+/// `eval_expr` over a value map is the old engine's reader, under which a
+/// user function is not entered with an undefined argument. Spec §9.2.7, as
+/// amended by instances-on-the-core D10(d), enters it (`five(u)` is 5mm);
+/// only the new core's pending reader does. The helper reports the reader's
+/// answer, so the §9.2.7 fixture is where that divergence is judged.
+#[test]
+fn a_user_function_on_an_unset_argument_is_strict_under_the_old_reader() {
+    let src = "module funcs\n\nfn five(x : Length) -> Length { 5mm }\n\nstructure def F {\n    param u : Length\n    let r : Bool = five(u) == 5mm\n}\n";
+    assert_undef(value_of("funcs", src, "r"));
 }
 
 #[test]
