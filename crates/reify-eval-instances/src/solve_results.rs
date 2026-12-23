@@ -7,7 +7,7 @@
 //! `constraint_name.rs` says.
 //!
 //! Leaf δ builds the planning node, ε₂ the solve and η the report; leaf ζ
-//! adds each part's ranks to the solve's result (5.8).
+//! (#11842) added each part's ranks to the solve's result (5.8).
 
 use reify_core::PathStep;
 use reify_eval_core::Hash128;
@@ -15,6 +15,7 @@ use reify_eval_core::Hash128;
 use crate::constraint_name::UnknownName;
 use crate::content::content_of;
 use crate::decision::Decision;
+use crate::rank_record::PartRanks;
 
 /// The planning node's result: the groups its instance's unknowns fall
 /// into.
@@ -30,10 +31,12 @@ pub struct Group {
     pub unknowns: Vec<UnknownName>,
 }
 
-/// A solve's result: each unknown of its group with its decision.
+/// A solve's result: each unknown of its group with its decision, and
+/// each part of the group with its ranks, in the order the solve split it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SolveResult {
     pub decisions: Vec<(UnknownName, Decision)>,
+    pub parts: Vec<PartRanks>,
 }
 
 /// A report node's result: where its solve answered "cycle", the report
@@ -78,7 +81,7 @@ impl SolveResult {
             .iter()
             .map(|(unknown, decision)| (unknown, decision.content()))
             .collect();
-        content_of(&decisions)
+        content_of(&(decisions, &self.parts))
     }
 }
 

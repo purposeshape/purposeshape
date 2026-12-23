@@ -1,19 +1,21 @@
 //! Why a solve decided no value for an unknown: the closed list of PRD 5.8,
-//! as leaf β builds it. Leaf ε₂ gives these reasons, and leaf η carries each
-//! to the unknown's cell, the summary and the report.
+//! as leaf β builds it, with the two reasons a written objective gives,
+//! "objectives conflict" and "objective undetermined", which leaf ζ
+//! (#11842) added as the amendment of 2026-12-15 says. Leaf ε₂ gives the
+//! first four, ζ the last two, and leaf η carries each to the unknown's
+//! cell, the summary and the report.
 //!
-//! Two things of 5.8 are not here. The best point, and the verdicts at its
+//! One thing of 5.8 is not here: the best point, and the verdicts at its
 //! trial, that "no value fits" and "none found" are answered with, are
-//! carried by leaf η with the report. The two reasons a written objective
-//! gives, "objectives conflict" and "objective undetermined", are added by
-//! leaf ζ, as the amendment of 2026-12-15 says.
+//! carried by leaf η with the report.
 
 use reify_eval_core::Hash128;
 use reify_ir::Value;
 
 use crate::cause::Class;
-use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
+use crate::constraint_name::{ConstraintName, GuardName, PlaceName, UnknownName};
 use crate::content::content_of;
+use crate::objective_line::ObjectiveLine;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reason {
@@ -35,6 +37,24 @@ pub enum Reason {
     /// A guard of the unknown is undefined: the guard, and the class of
     /// its cause.
     PresenceUndetermined { guard: GuardName, class: Class },
+    /// No candidate left is best for every sum of the rank at once
+    /// (specification 2.2, "Within a rank"): the rank, and every objective
+    /// line of it, in the order the walk read them.
+    ObjectivesConflict {
+        rank: usize,
+        objectives: Vec<ObjectiveLine>,
+    },
+    /// A term of the rank is undefined under the candidates left, for a
+    /// cause the part cannot affect (specification 2.2, "A rank that cannot
+    /// compare"): the rank, the term by its objective's line and its
+    /// position there, and where its cause starts; none where its read
+    /// failed or its presence is undetermined, which no cause follows.
+    ObjectiveUndetermined {
+        rank: usize,
+        objective: ObjectiveLine,
+        term: usize,
+        cause: Vec<PlaceName>,
+    },
 }
 
 /// An inner solve that decided nothing, by the unknown it decided nothing
@@ -92,6 +112,15 @@ impl Reason {
             Reason::PresenceUndetermined { guard, class } => {
                 content_of(&("presence-undetermined", guard, class))
             }
+            Reason::ObjectivesConflict { rank, objectives } => {
+                content_of(&("objectives-conflict", rank, objectives))
+            }
+            Reason::ObjectiveUndetermined {
+                rank,
+                objective,
+                term,
+                cause,
+            } => content_of(&("objective-undetermined", rank, objective, term, cause)),
         }
     }
 }

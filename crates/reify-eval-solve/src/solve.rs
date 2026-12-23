@@ -18,7 +18,8 @@
 //! 5. each trial judged by [`acceptance`] alone;
 //! 6. once every part's trials have run, each part's answer
 //!    ([`answers`]), then the last trial ([`last_trial`]), and the result,
-//!    every present unknown's decision in its group's order. A trial that
+//!    every present unknown's decision in its group's order, and each
+//!    part's ranks in the order the parts were split. A trial that
 //!    blocks the solve or reads a cycle ends it at once, so it outranks
 //!    whatever any part's answer would give.
 //!
@@ -32,7 +33,7 @@ use std::marker::PhantomData;
 use reify_core::PathStep;
 use reify_eval_core::{Binding, Cx, Declaration, Hash128, Input, Kind, KindId, Produced, Ref};
 use reify_eval_instances::before_trial::{self, INSTANCE, OwnProblem, OwnUnknown, WRITER};
-use reify_eval_instances::{ConstraintName, Decision, Group, SolveResult, UnknownName};
+use reify_eval_instances::{ConstraintName, Decision, Group, PartRanks, SolveResult, UnknownName};
 use reify_ir::Value;
 
 use crate::acceptance::{self, Judgement};
@@ -163,6 +164,16 @@ async fn solved<S: Search>(cx: &Cx) -> Result<SolveResult, Produced<SolveResult>
                     .find(|(named, _)| named == unknown)
                     .cloned()
                     .expect("every present unknown is answered")
+            })
+            .collect(),
+        // A part a used objective's term can affect is not built yet
+        // (`unbuilt_kinds::unbuilt_part`), so every part answered here uses
+        // no objective, and has no rank.
+        parts: parts
+            .into_iter()
+            .map(|unknowns| PartRanks {
+                unknowns,
+                ranks: Vec::new(),
             })
             .collect(),
     })

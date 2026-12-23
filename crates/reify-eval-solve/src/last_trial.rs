@@ -88,7 +88,7 @@ pub(crate) fn checked<U: PartialEq>(
 #[cfg(test)]
 mod tests {
     use reify_core::PathStep;
-    use reify_eval_instances::{Decision, Reason, SolveFailure, StoppedBy};
+    use reify_eval_instances::{Decision, Reason, SettledBy, SolveFailure, StoppedBy};
     use reify_ir::Value;
 
     use super::{checked, fully_decided};
@@ -97,7 +97,7 @@ mod tests {
     use crate::closeness::Closeness;
 
     fn decided(value: i64) -> Decision {
-        Decision::decided(Value::Int(value))
+        Decision::decided(Value::Int(value), SettledBy::Pinned)
     }
 
     fn disagrees() -> Decision {

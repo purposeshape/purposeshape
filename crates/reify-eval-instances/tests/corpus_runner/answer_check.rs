@@ -202,6 +202,8 @@ fn word_of(answered: &DecisionAnswer) -> DecisionWord {
             ReasonAnswer::NotUnique { .. } => DecisionWord::NotUnique,
             ReasonAnswer::NoneFound { .. } => DecisionWord::NoneFound,
             ReasonAnswer::PresenceUndetermined { .. } => DecisionWord::PresenceUndetermined,
+            ReasonAnswer::ObjectivesConflict { .. } => DecisionWord::ObjectivesConflict,
+            ReasonAnswer::ObjectiveUndetermined { .. } => DecisionWord::ObjectiveUndetermined,
         },
     }
 }
@@ -495,7 +497,7 @@ mod tests {
     use reify_core::{InstancePath, PathName, PathStep};
     use reify_eval_instances::{
         AnswerFailure, Class, DecisionAnswer, GroupAnswer, HostAnswer, InstanceFailure, KernelKind,
-        PlanningAnswer, ReasonAnswer, SolveFailure, StoppedBy, UnbuiltSolve,
+        PlanningAnswer, ReasonAnswer, SettledBy, SolveFailure, StoppedBy, UnbuiltSolve,
     };
     use reify_eval_source::MemberKind;
     use reify_ir::Value;
@@ -558,6 +560,7 @@ mod tests {
         HostAnswer::Decision(DecisionAnswer::Decided {
             value,
             notes: Vec::new(),
+            settled_by: SettledBy::Pinned,
         })
     }
 

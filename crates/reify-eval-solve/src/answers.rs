@@ -27,8 +27,8 @@
 //! fits", a value and never a failure (2.7).
 
 use reify_eval_instances::{
-    ConstraintName, Decision, InnerReason, Reason, SolveFailure, StoppedBy, UnbuiltSolve,
-    UnknownSort,
+    ConstraintName, Decision, InnerReason, Reason, SettledBy, SolveFailure, StoppedBy,
+    UnbuiltSolve, UnknownSort,
 };
 use reify_ir::Value;
 
@@ -130,7 +130,7 @@ pub(crate) fn answer<U: Clone>(outcome: PartOutcome<U>) -> PartAnswer<U> {
             .map(|values| &values[at])
             .find(|value| value.content_hash() != first.content_hash());
         let decision = match differing {
-            None => Decision::decided(first.clone()),
+            None => Decision::decided(first.clone(), SettledBy::Pinned),
             Some(_) if sort == UnknownSort::Real => {
                 return PartAnswer::Failure(SolveFailure::NotBuiltYet {
                     kind: UnbuiltSolve::WrittenObjectiveOrDefault,
@@ -148,7 +148,7 @@ pub(crate) fn answer<U: Clone>(outcome: PartOutcome<U>) -> PartAnswer<U> {
 #[cfg(test)]
 mod tests {
     use reify_eval_instances::{
-        Decision, Reason, SolveFailure, StoppedBy, UnbuiltSolve, UnknownSort,
+        Decision, Reason, SettledBy, SolveFailure, StoppedBy, UnbuiltSolve, UnknownSort,
     };
     use reify_ir::Value;
 
@@ -157,6 +157,11 @@ mod tests {
 
     const D: UnknownSort = UnknownSort::Discrete;
     const R: UnknownSort = UnknownSort::Real;
+
+    /// `value` decided where fit and the `==` comparison left it one value.
+    fn pinned(value: Value) -> Decision {
+        Decision::decided(value, SettledBy::Pinned)
+    }
 
     fn outcome(unknowns: &[(&'static str, UnknownSort)]) -> PartOutcome<&'static str> {
         PartOutcome {
@@ -213,8 +218,8 @@ mod tests {
         assert_eq!(
             decisions(answer(part)),
             vec![
-                ("a", Decision::decided(Value::Int(3))),
-                ("b", Decision::decided(Value::length(0.005))),
+                ("a", pinned(Value::Int(3))),
+                ("b", pinned(Value::length(0.005))),
             ]
         );
     }
@@ -231,7 +236,7 @@ mod tests {
         ];
         assert_eq!(
             decisions(answer(part)),
-            vec![("x", Decision::decided(Value::length(0.02)))]
+            vec![("x", pinned(Value::length(0.02)))]
         );
     }
 
@@ -249,7 +254,7 @@ mod tests {
         assert_eq!(
             decisions(answer(part)),
             vec![
-                ("wall", Decision::decided(Value::Int(2))),
+                ("wall", pinned(Value::Int(2))),
                 ("n", not_unique([Value::Int(1), Value::Int(3)])),
             ]
         );
@@ -260,10 +265,7 @@ mod tests {
     fn a_fitting_candidate_that_is_not_best_makes_nothing_not_unique() {
         let mut part = outcome(&[("n", D)]);
         part.fitting = vec![fits(ints(&[1]), &[0.5]), fits(ints(&[2]), &[])];
-        assert_eq!(
-            decisions(answer(part)),
-            vec![("n", Decision::decided(Value::Int(2)))]
-        );
+        assert_eq!(decisions(answer(part)), vec![("n", pinned(Value::Int(2)))]);
     }
 
     #[test]
@@ -311,7 +313,7 @@ mod tests {
             decisions(answer(part)),
             vec![
                 ("n", not_unique([Value::Int(1), Value::Int(2)])),
-                ("x", Decision::decided(Value::length(0.004))),
+                ("x", pinned(Value::length(0.004))),
             ]
         );
     }

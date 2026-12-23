@@ -41,7 +41,7 @@ use crate::cell_result::CellResult;
 use crate::constraint_name::{PlaceName, TermValue, UnknownName};
 use crate::content::content_of;
 use crate::core_seam::{self, Read};
-use crate::decision::{Decision, Supposed};
+use crate::decision::{Decision, SettledBy, Supposed};
 use crate::solve_failure::{SolveFailure, UnbuiltSolve};
 use crate::solve_reason::{Reason, StoppedBy};
 use crate::solve_results::Planning;
@@ -302,7 +302,7 @@ pub(crate) fn decision_for(name: &str) -> Decision {
             inner: None,
         })
     } else {
-        Decision::decided(Value::Int(DECIDED))
+        Decision::decided(Value::Int(DECIDED), SettledBy::Pinned)
     }
 }
 
@@ -451,7 +451,7 @@ async fn gap_trial(
     unknown: OwnUnknown<'_>,
     candidate: Value,
 ) -> GapTrial {
-    let supposed = Supposed::Decision(Decision::decided(candidate.clone()));
+    let supposed = Supposed::Candidate(candidate.clone());
     let trial = Trial::supposing(cx, [(unknown, supposed)]);
     let stops = member_name(&unknown).starts_with("stopped");
     let walked = trial_walk::walk_part(&trial, problem, &[unknown], Asks::NOTHING, |reading| {
@@ -555,9 +555,7 @@ impl Kind for TermProbeKind {
 /// each of its two trials: `rail` 4 mm, then nothing assigned; `post` 6
 /// mm, then 2 mm; any other 5 mm in both.
 fn term_trials(name: &str) -> [Supposed; 2] {
-    let decided = |millimetres: f64| {
-        Supposed::Decision(Decision::decided(Value::length(millimetres / 1000.0)))
-    };
+    let decided = |millimetres: f64| Supposed::Candidate(Value::length(millimetres / 1000.0));
     match name {
         "rail" => [decided(4.0), Supposed::NotAssigned],
         "post" => [decided(6.0), decided(2.0)],

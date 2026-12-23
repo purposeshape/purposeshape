@@ -120,7 +120,8 @@ impl<'a> Trial<'a> {
     /// # Panics
     ///
     /// If an unknown is supposed twice, naming it; or if a decided value is
-    /// undefined, which [`crate::Decided::new`] already refuses.
+    /// undefined, which [`crate::Decided::new`] already refuses, or a
+    /// candidate is.
     // G-allow: a solve's body opens each of its trials with it (reify-eval-solve)
     pub fn supposing<'p>(
         cx: &'a Cx,
@@ -135,13 +136,16 @@ impl<'a> Trial<'a> {
                 "the unknown {:?} is supposed twice in one trial",
                 unknown.name().typed()
             );
-            if let Supposed::Decision(Decision::Decided(decided)) = &supposed {
-                assert!(
-                    !decided.value().is_undef(),
-                    "a trial supposes a decided value defined: {:?}",
-                    unknown.name().typed()
-                );
-            }
+            let value = match &supposed {
+                Supposed::Decision(Decision::Decided(decided)) => Some(decided.value()),
+                Supposed::Candidate(value) => Some(value),
+                Supposed::Decision(Decision::NotDecided(_)) | Supposed::NotAssigned => None,
+            };
+            assert!(
+                value.is_none_or(|value| !value.is_undef()),
+                "a trial supposes a decided value defined: {:?}",
+                unknown.name().typed()
+            );
             cells.push((
                 before_trial::below_instance([&step]),
                 supposed.cell_result(),

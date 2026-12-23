@@ -12,8 +12,8 @@ use crate::affect::ProblemRelation;
 use crate::bodies::Bodies;
 use crate::cause::Class;
 use crate::cell_result::CellResult;
-use crate::constraint_name::{ConstraintName, UnknownName};
-use crate::decision::{Decision, Note};
+use crate::constraint_name::{ConstraintName, PlaceName, UnknownName};
+use crate::decision::{Decision, Note, SettledBy};
 use crate::display_list::{DisplayList, Drawn, Placement};
 use crate::elements::Elements;
 use crate::export_set::{ExportSet, Exported};
@@ -23,11 +23,13 @@ use crate::forall_values::BlockValues;
 use crate::instance::PresentInstance;
 use crate::kernel_slot::CallAnswer;
 use crate::measured::Measured;
+use crate::objective_line::ObjectiveLine;
 use crate::port::PortGroup;
 use crate::problem::{
     ChildInstances, GuardAt, OutsideReads, PlacementAuto, Problem, ProblemChild, ProblemUnknown,
     UnknownAt,
 };
+use crate::rank_record::{PartRanks, RankRecord};
 use crate::solve_failure::SolveFailure;
 use crate::solve_reason::{Reason, StoppedBy};
 use crate::solve_results::{Planning, SolveReport, SolveResult};
@@ -317,6 +319,7 @@ pub enum DecisionAnswer {
     Decided {
         value: reify_ir::Value,
         notes: Vec<Note>,
+        settled_by: SettledBy,
     },
     NotDecided(ReasonAnswer),
 }
@@ -339,6 +342,19 @@ pub enum ReasonAnswer {
         guard: Vec<PathStep>,
         class: Class,
     },
+    ObjectivesConflict {
+        rank: usize,
+        objectives: Vec<ObjectiveLine>,
+    },
+    /// The term at position `term` of `objective`, and where its cause
+    /// starts, each place typed below the solve's instance (below the
+    /// owner's writer for a place outside it).
+    ObjectiveUndetermined {
+        rank: usize,
+        objective: ObjectiveLine,
+        term: usize,
+        cause: Vec<Vec<PathStep>>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -358,10 +374,19 @@ pub struct GroupAnswer {
     pub unknowns: Vec<Vec<PathStep>>,
 }
 
-/// Each unknown of a solve's group, by its typed steps, with its decision.
+/// Each unknown of a solve's group, by its typed steps, with its decision;
+/// and each part of the group with its ranks (leaf ζ #11842).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SolveAnswer {
     pub decisions: Vec<(Vec<PathStep>, DecisionAnswer)>,
+    pub parts: Vec<PartRanksAnswer>,
+}
+
+/// A part's ranks, as [`PartRanks`] gives them, its unknowns typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartRanksAnswer {
+    pub unknowns: Vec<Vec<PathStep>>,
+    pub ranks: Vec<RankRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -461,6 +486,7 @@ pub(crate) fn of_value(value: &Erased) -> HostAnswer {
                 .iter()
                 .map(|(unknown, decision)| (unknown.typed(), decision_answer(decision)))
                 .collect(),
+            parts: result.parts.iter().map(part_ranks_answer).collect(),
         })
     } else if let Some(report) = any.downcast_ref::<SolveReport>() {
         HostAnswer::Report(ReportAnswer {
@@ -514,11 +540,20 @@ pub(crate) fn measure_answer(measured: &Measured) -> MeasureAnswer {
     }
 }
 
+/// The answer a part's ranks give.
+fn part_ranks_answer(part: &PartRanks) -> PartRanksAnswer {
+    PartRanksAnswer {
+        unknowns: part.unknowns.iter().map(UnknownName::typed).collect(),
+        ranks: part.ranks.clone(),
+    }
+}
+
 fn decision_answer(decision: &Decision) -> DecisionAnswer {
     match decision {
         Decision::Decided(decided) => DecisionAnswer::Decided {
             value: decided.value().clone(),
             notes: decided.notes().to_vec(),
+            settled_by: decided.settled_by().clone(),
         },
         Decision::NotDecided(reason) => DecisionAnswer::NotDecided(reason_answer(reason)),
     }
@@ -543,6 +578,21 @@ fn reason_answer(reason: &Reason) -> ReasonAnswer {
         Reason::PresenceUndetermined { guard, class } => ReasonAnswer::PresenceUndetermined {
             guard: guard.typed(),
             class: *class,
+        },
+        Reason::ObjectivesConflict { rank, objectives } => ReasonAnswer::ObjectivesConflict {
+            rank: *rank,
+            objectives: objectives.clone(),
+        },
+        Reason::ObjectiveUndetermined {
+            rank,
+            objective,
+            term,
+            cause,
+        } => ReasonAnswer::ObjectiveUndetermined {
+            rank: *rank,
+            objective: objective.clone(),
+            term: *term,
+            cause: cause.iter().map(PlaceName::typed).collect(),
         },
     }
 }
@@ -680,7 +730,7 @@ mod tests {
         PartRanksAnswer, PlanningAnswer, ReasonAnswer, ReportAnswer, SolveAnswer, of_value,
     };
     use crate::constraint_name::{ConstraintName, Located, PlaceName, UnknownName};
-    use crate::decision::{Decided, Decision, Note, SettledBy};
+    use crate::decision::{Decided, Decision, Note, SettledBy, Stretch};
     use crate::objective_line::{ObjectiveLine, Writer};
     use crate::rank_record::{PartRanks, RankDid, RankRecord};
     use crate::solve_reason::{InnerReason, Reason, StoppedBy};
@@ -727,8 +777,10 @@ mod tests {
             })
         );
         let by_default = SettledBy::Default {
-            low: Value::length(0.003),
-            high: Value::length(0.012),
+            stretch: Box::new(Stretch {
+                low: Value::length(0.003),
+                high: Value::length(0.012),
+            }),
         };
         assert_eq!(
             of_value(&Decision::decided(Value::length(0.0075), by_default.clone()) as &Erased),

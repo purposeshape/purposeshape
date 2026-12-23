@@ -387,11 +387,16 @@ pub(crate) struct DirectReach {
 }
 
 /// What each unknown of a part reaches directly one level below one
-/// instance, as [`DirectReach::below`] gives it.
+/// instance, as [`DirectReach::below`] gives it: each unknown, what it
+/// reaches of the instance, and what it reaches one level below.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct DirectBelow {
-    each: Vec<(UnknownName, PartReach, Vec<(Vec<PathStep>, PartReach)>)>,
+    each: Vec<(UnknownName, PartReach, ReachedBelow)>,
 }
+
+/// Each instance one level below one that something reaches, by typed
+/// steps below it, with what it reaches there.
+type ReachedBelow = Vec<(Vec<PathStep>, PartReach)>;
 
 impl DirectReach {
     /// At the owner, for the part made of its unknowns `unknowns`: each
