@@ -41,6 +41,8 @@ mod setting_inputs;
 mod setting_value;
 mod settings;
 mod solve;
+mod stated_tolerance;
+mod stretch;
 #[cfg(test)]
 mod test_host;
 mod trials;
