@@ -156,3 +156,137 @@ fn below(name: &str, steps: &[&str]) -> Path {
             path.child(Step::named(*step))
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use reify_eval_core::{
+        Answer, Builder, Core, Cx, Declaration, Erased, Kind, KindId, Outcome, Produced,
+    };
+
+    use super::{Diverged, Entry, Mismatch, Unrelated, check, same_as};
+
+    /// The next value `Counted`'s body answers: private to these tests.
+    static NEXT: AtomicI64 = AtomicI64::new(0);
+
+    /// A kind whose body answers the next value of `NEXT`. It claims its
+    /// result deterministic, so it breaks O3 on purpose: a fresh core runs
+    /// it again and answers otherwise.
+    struct Counted;
+
+    impl Kind for Counted {
+        type Out = i64;
+        const ID: KindId = KindId("test.two_places.counted");
+        const VERSION: u32 = 1;
+
+        async fn run(_cx: &Cx) -> Produced<i64> {
+            Produced::Deterministic(Outcome::of(NEXT.fetch_add(1, Ordering::SeqCst)))
+        }
+
+        fn size(_out: &i64) -> u64 {
+            1
+        }
+    }
+
+    /// A kind whose body always answers 7.
+    struct Seven;
+
+    impl Kind for Seven {
+        type Out = i64;
+        const ID: KindId = KindId("test.two_places.seven");
+        const VERSION: u32 = 1;
+
+        async fn run(_cx: &Cx) -> Produced<i64> {
+            Produced::Deterministic(Outcome::of(7_i64))
+        }
+
+        fn size(_out: &i64) -> u64 {
+            1
+        }
+    }
+
+    fn kinds() -> Builder {
+        Builder::new()
+            .kind::<Counted>()
+            .and_then(|builder| builder.kind::<Seven>())
+            .expect("distinct kinds")
+    }
+
+    fn build(builder: Builder) -> Core {
+        builder.build()
+    }
+
+    fn nothing_unrelated() -> Unrelated {
+        Unrelated {
+            inputs: Vec::new(),
+            asked: Vec::new(),
+        }
+    }
+
+    /// The entry of a node of `kind` alone, its answers compared by `same`.
+    fn entry_of(kind: KindId, same: fn(&Answer<Erased>, &Answer<Erased>) -> bool) -> Entry {
+        Entry {
+            subject: Declaration::new(kind),
+            siblings: Vec::new(),
+            inputs: Vec::new(),
+            same,
+        }
+    }
+
+    /// The i64 a final answer holds, or a panic naming the answer.
+    fn final_value(answer: &Answer<Erased>) -> i64 {
+        match answer.clone().downcast::<i64>() {
+            Answer::Final(Outcome::Value(value)) => *value,
+            other => panic!("expected a final i64 value, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_kind_answering_otherwise_in_a_fresh_core_is_reported_with_both_answers_and_the_fresh_core()
+    {
+        let entry = entry_of(Counted::ID, same_as::<i64>);
+        match check(&entry, kinds, build, &nothing_unrelated()) {
+            Err(Mismatch::Differs {
+                kind,
+                core,
+                at_a,
+                at_b,
+            }) => {
+                assert_eq!(kind, Counted::ID);
+                assert_eq!(core, Diverged::FreshCore);
+                assert_ne!(final_value(&at_a), final_value(&at_b));
+            }
+            other => panic!("expected a fresh-core difference, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_entry_s_kind_is_its_subject_s_kind() {
+        let entry = Entry {
+            subject: Declaration::new(Seven::ID),
+            siblings: Vec::new(),
+            inputs: Vec::new(),
+            same: same_as::<i64>,
+        };
+        assert_eq!(entry.kind(), entry.subject.kind());
+        assert_eq!(entry.kind(), Seven::ID);
+    }
+
+    #[test]
+    fn same_as_with_the_wrong_type_panics_naming_both_types() {
+        let entry = entry_of(Seven::ID, same_as::<bool>);
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            let _ = check(&entry, kinds, build, &nothing_unrelated());
+        }))
+        .expect_err("same_as::<bool> over i64 answers must panic");
+        let message = panicked
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panicked.downcast_ref::<&str>().map(|text| text.to_string()))
+            .expect("a panic message");
+        assert!(message.contains("bool"), "{message}");
+        assert!(message.contains("i64"), "{message}");
+    }
+}
