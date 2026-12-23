@@ -114,7 +114,6 @@ impl From<SpectrumError> for StabilityError {
 /// (near-)coincident nodes (a zero-length member has no well-defined direction);
 /// returns [`StabilityError::Spectrum`] if `D` (e.g. from a NaN `q`) or a Gram
 /// matrix of `A` has no dense spectrum ([`SpectrumError`]).
-// G-allow: Tensegrity T2 stability API (analyze_prestress_stability), task #3796 (T2, provenance, done); Type-A: re-exported but consumed only by tests; live DSL/production consumer: tensegrity-membrane batch (#4412–#4419, all done — integration gate #4419 landed).
 pub fn analyze_prestress_stability(
     nodes: &[[f64; 3]],
     members: &[(usize, usize)],

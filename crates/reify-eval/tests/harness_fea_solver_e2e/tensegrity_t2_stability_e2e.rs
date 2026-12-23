@@ -124,7 +124,10 @@ fn floppy_square_is_not_stable() {
     let result = completed_result(call_prestress_stability(&[floppy_square(), q]));
     let (self_stress_states, mechanisms, _maxwell, stable, super_stable) =
         crack_stability_result(&result);
-    assert_eq!(self_stress_states, 0, "a planar edge-cabled square carries no self-stress");
+    assert_eq!(
+        self_stress_states, 0,
+        "a planar edge-cabled square carries no self-stress"
+    );
     assert!(
         mechanisms >= 1,
         "the floppy square retains at least one internal mechanism, got {mechanisms}"
@@ -152,10 +155,13 @@ fn surfaces_are_refused() {
 fn force_density_count_mismatch_is_failed() {
     let mut q = closed_form_q_values();
     q.pop();
-    let outcome =
-        call_prestress_stability(&[canonical_triplex_tensegrity(None), Value::List(q)]);
+    let outcome = call_prestress_stability(&[canonical_triplex_tensegrity(None), Value::List(q)]);
     let joined = joined_failure_messages(outcome);
-    assert_mentions(&joined, &["E_PrestressStabilityInfeasible", "11", "12"], &[]);
+    assert_mentions(
+        &joined,
+        &["E_PrestressStabilityInfeasible", "11", "12"],
+        &[],
+    );
 }
 
 /// (e) A strut in tension (q[0] = +√3 on strut 0) breaks the cable/strut sign
@@ -164,8 +170,7 @@ fn force_density_count_mismatch_is_failed() {
 fn sign_violation_is_failed() {
     let mut q = closed_form_q_values();
     q[0] = Value::Real(3.0_f64.sqrt());
-    let outcome =
-        call_prestress_stability(&[canonical_triplex_tensegrity(None), Value::List(q)]);
+    let outcome = call_prestress_stability(&[canonical_triplex_tensegrity(None), Value::List(q)]);
     let joined = joined_failure_messages(outcome);
     assert_mentions(
         &joined,
@@ -201,8 +206,7 @@ fn dimensioned_force_density_is_failed_wrong_unit() {
         si_value: 1.0,
         dimension: DimensionVector::FORCE_DENSITY,
     };
-    let outcome =
-        call_prestress_stability(&[canonical_triplex_tensegrity(None), Value::List(q)]);
+    let outcome = call_prestress_stability(&[canonical_triplex_tensegrity(None), Value::List(q)]);
     let joined = joined_failure_messages(outcome);
     assert_mentions(
         &joined,

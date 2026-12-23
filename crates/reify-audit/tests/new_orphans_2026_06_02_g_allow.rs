@@ -188,10 +188,6 @@ fn prestress_producers_are_g_allow_marked() {
     const PINS: &[(&str, &str)] = &[
         (
             "crates/reify-solver-elastic/src/prestress_stability.rs",
-            "analyze_prestress_stability",
-        ),
-        (
-            "crates/reify-solver-elastic/src/prestress_stability.rs",
             "count_self_stress_states",
         ),
         (
