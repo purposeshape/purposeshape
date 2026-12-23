@@ -9,6 +9,9 @@
 //! Their ruled home is the `reify-analysis` crate; the target layout and the
 //! move plan are in `docs/prds/v0_6/analysis-stratum.md`.
 
+/// The `fdm::as_printed_material` fidelity ladder: `target_fidelity` picks the
+/// R-fast or R0 rung synchronously, slicing the body when R0 is selected.
+pub mod as_printed_ladder;
 /// Task δ (3786): the `fdm::as_printed_material_r_fast` ComputeNode producing a
 /// heterogeneous `Field<Point3<Length>, AnisotropicMaterial>` for an FDM body.
 pub mod as_printed_material;
