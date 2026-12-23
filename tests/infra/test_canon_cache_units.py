@@ -168,7 +168,39 @@ class ForCargo(CacheEnvironmentCase):
                 before = dict(self.INPUT)
                 self.environment(policy).for_cargo(before)
                 self.environment(policy).for_command(before)
+                self.environment(policy).for_untouched_cargo(before)
                 self.assertEqual(before, self.INPUT)
+
+
+class ForUntouchedCargo(CacheEnvironmentCase):
+    """A cargo the primitive leaves untouched: only the policy's server addressing changes."""
+
+    def test_incremental_removes_the_wrapper_and_every_sccache_variable(self):
+        env = self.environment(canon_cache.Policy.INCREMENTAL).for_untouched_cargo(self.INPUT)
+        removed = {"RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"}
+        expected = {
+            name: value
+            for name, value in self.INPUT.items()
+            if name not in removed and not name.startswith("SCCACHE_")
+        }
+        self.assertEqual(env, expected)
+        self.assertEqual(env["CARGO_HOME"], "/elsewhere")
+        self.assertEqual(env["CARGO_INCREMENTAL"], "0")
+
+    def test_shared_and_mixed_reach_only_the_supervisors_server(self):
+        results = {}
+        for policy in (canon_cache.Policy.SHARED, canon_cache.Policy.MIXED):
+            with self.subTest(policy=policy):
+                env = self.environment(policy).for_untouched_cargo(self.INPUT)
+                self.assert_server_variables(env)
+                self.assertEqual(env["RUSTC_WRAPPER"], "x")
+                self.assertEqual(env["CARGO_BUILD_RUSTC_WRAPPER"], "x")
+                self.assertEqual(env["CARGO_HOME"], "/elsewhere")
+                self.assertEqual(env["CARGO_INCREMENTAL"], "0")
+                self.assertEqual(env["CARGO_TERM_COLOR"], "always")
+                self.assertEqual(env["FOO"], "1")
+                results[policy] = env
+        self.assertEqual(results[canon_cache.Policy.SHARED], results[canon_cache.Policy.MIXED])
 
 
 class ForCommand(CacheEnvironmentCase):
