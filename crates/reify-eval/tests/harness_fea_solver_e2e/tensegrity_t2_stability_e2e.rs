@@ -8,14 +8,14 @@
 //! follow them.
 
 use crate::failed_diagnostics::{assert_mentions, joined_failure_messages, joined_messages};
-use reify_core::DimensionVector;
-use reify_eval::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
-use reify_ir::{OpaqueState, Value};
-use reify_test_support::make_simple_engine;
+use reify_core::{DimensionVector, Severity, ValueCellId};
+use reify_eval::{CancellationHandle, CheckResult, ComputeOutcome, RealizationReadHandle};
+use reify_ir::{OpaqueState, Satisfaction, Value};
 use reify_test_support::tensegrity_fixtures::{
     TRIPLEX_CAPS, canonical_triplex_tensegrity, tensegrity,
 };
 use reify_test_support::values::point3;
+use reify_test_support::{bootstrap_compile_source_with_stdlib, make_simple_engine};
 
 /// Invoke `solve_prestress_stability_trampoline` with the standard
 /// no-realization / no-warm-state args.
@@ -247,4 +247,107 @@ fn solver_prestress_stability_target_is_registered() {
             joined_messages(&diags)
         ),
     }
+}
+
+// ── .ri end-to-end ───────────────────────────────────────────────────────────
+
+/// Compile `source` against the stdlib and `check` it on an engine with the
+/// production compute targets registered. Asserts no Error diagnostic, a
+/// non-empty constraint list with every constraint Satisfied, and that the
+/// `prestress_stability` call lowered to a `solver::prestress_stability`
+/// ComputeNode rather than inlining its fallback body.
+fn check_source(source: &str) -> CheckResult {
+    let compiled = bootstrap_compile_source_with_stdlib(source);
+    let mut engine = make_simple_engine();
+    reify_eval::compute_targets::register_compute_fns(&mut engine);
+    let result = engine.check(&compiled);
+
+    let errors: Vec<_> = result
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "expected no Error diagnostics, got: {errors:#?}"
+    );
+
+    assert!(
+        !result.constraint_results.is_empty(),
+        "the source declares constraints; check found none"
+    );
+    for entry in &result.constraint_results {
+        assert_eq!(
+            entry.satisfaction,
+            Satisfaction::Satisfied,
+            "constraint {} ({:?}) should be Satisfied, got {:?} ({:?})",
+            entry.id,
+            entry.label,
+            entry.satisfaction,
+            entry.indeterminate_reason
+        );
+    }
+
+    let snapshot = &engine
+        .eval_state()
+        .expect("eval_state must be Some after check()")
+        .snapshot;
+    let targets: Vec<&str> = snapshot
+        .graph
+        .compute_nodes
+        .iter()
+        .map(|(_, d)| d.target.as_str())
+        .collect();
+    assert!(
+        targets.contains(&"solver::prestress_stability"),
+        "expected a ComputeNode with target==\"solver::prestress_stability\"; found {targets:?}"
+    );
+
+    result
+}
+
+/// The `structure.member` cell of a checked source.
+fn cell<'a>(result: &'a CheckResult, structure: &str, member: &str) -> &'a Value {
+    result
+        .values
+        .get(&ValueCellId::new(structure, member))
+        .unwrap_or_else(|| panic!("{structure}.{member} cell missing from the check result"))
+}
+
+/// (a) The T-prism example form-finds free-standing, rebuilds the net on the
+/// solved nodes, and feeds it with the solved force densities to
+/// `prestress_stability`. The solved nodes are an equilibrium affine image of the
+/// canonical prism (the CLI golden's `TPrism.solved`). The self-stress count,
+/// the mechanism count and Connelly super-stability, which implies prestress
+/// stability, are all invariant under that map, so the verdict is the
+/// canonical prism's.
+#[test]
+fn e2e_t_prism_form_found_is_prestress_stable() {
+    let result = check_source(include_str!("../../../../examples/tensegrity_t_prism.ri"));
+    assert_eq!(
+        crack_stability_result(cell(&result, "TPrism", "stability")),
+        (1, 1, -6, true, true),
+        "form-found T-prism (self_stress_states, mechanisms, maxwell, stable, super_stable)"
+    );
+}
+
+/// (b) The PRD-evidence floppy square reports no self-stress, at least one
+/// mechanism, and is neither stable nor super-stable.
+#[test]
+fn e2e_floppy_square_reports_not_stable_with_a_mechanism() {
+    let result = check_source(include_str!(
+        "../../../../tests/prd-gate/fixtures/tensegrity_t2_floppy_square.ri"
+    ));
+    let (self_stress_states, mechanisms, _maxwell, stable, super_stable) =
+        crack_stability_result(cell(&result, "FloppySquare", "stability"));
+    assert_eq!(
+        self_stress_states, 0,
+        "the floppy square carries no self-stress"
+    );
+    assert!(
+        mechanisms >= 1,
+        "the floppy square retains at least one internal mechanism, got {mechanisms}"
+    );
+    assert!(!stable, "no self-stress ⇒ not prestress-stable");
+    assert!(!super_stable, "no self-stress ⇒ not super-stable");
 }
