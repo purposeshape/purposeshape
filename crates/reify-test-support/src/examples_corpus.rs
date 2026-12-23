@@ -2,19 +2,24 @@
 //! that walk it.
 //!
 //! Four pieces, used together: [`examples_dir`], the absolute corpus root;
-//! [`discover_ri_files`], a sorted recursive `*.ri` walk; [`relative_to`] /
+//! [`tracked_ri_files`] / [`tracked_ri_paths`], the sorted listing of every
+//! `*.ri` file in git's index under a root; [`relative_to`] /
 //! [`relative_to_examples_dir`], the forward-slash relative key that skip lists
 //! and failure reports use; and [`filter_skipped_under`] / [`filter_skipped`],
 //! which turn "discovered" into "exercised". The skip lists' dead-key check is
-//! the sibling [`crate::skip_sets::missing_paths_under`].
+//! the sibling [`crate::skip_sets::missing_paths_under`]. [`tracked_fixture_repo`]
+//! builds the throwaway index-tracked repositories the listing is tested over.
 //!
 //! Every function that pairs a walk root with a strip prefix takes that root
 //! once, so the two are always the same spelling; the [`relative_to_examples_dir`]
 //! and [`filter_skipped`] wrappers bind it to [`examples_dir`].
 //!
-//! Dependency-free (`std` only): `crates/reify-audit` carries this crate as a
-//! NORMAL dependency, so anything pulled in here would land in that binary's
-//! production build graph (see this crate's `Cargo.toml`).
+//! The corpus is what git's index holds, not what the working tree holds, so
+//! this module spawns `git` through `reify-git-env` (a `[dependencies]` entry
+//! of this crate), and its listing requires a git checkout and `git` on `PATH`.
+//! Every consumer reaches it as a dev-dependency, `crates/reify-audit`
+//! included, so nothing here lands in a production build graph (see this
+//! crate's `Cargo.toml`).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -96,6 +101,92 @@ pub fn relative_to(root: &Path, path: &Path) -> String {
 /// `examples_dir()`.
 pub fn relative_to_examples_dir(path: &Path) -> String {
     relative_to(examples_dir(), path)
+}
+
+/// Every `*.ri` file in git's INDEX under `dir`, as sorted forward-slash keys
+/// relative to `dir`: the one definition of "the `.ri` corpus" under a root.
+///
+/// One `git -C <dir> ls-files -z -- '*.ri'`, built through
+/// [`reify_git_env::command`] so an ambient `GIT_DIR` / `GIT_INDEX_FILE` /
+/// `GIT_WORK_TREE` cannot point it at another repository.
+///
+/// # Contracts callers may rely on
+///
+/// - **Membership is git's index.** A staged-but-uncommitted file counts; an
+///   untracked or gitignored one never does, so a scratch design mid-authoring
+///   or a fixture an aborted run left behind cannot turn a gate red. Callers
+///   still read each file's CONTENT from the working tree, and a tracked file
+///   deleted from disk but not staged stays listed, surfacing as the reading
+///   gate's own read error.
+/// - **Keys are relative to `dir`**, which need not be the repository's top
+///   level, and use forward slashes whatever the platform. Only paths under
+///   `dir` are listed. A directory whose name ends in `.ri` contributes the
+///   files inside it, never itself.
+/// - **Sorted by key and deduplicated**, so an unmerged path, which the index
+///   holds once per conflict stage, is listed once.
+///
+/// # Panics
+///
+/// If git cannot be spawned, exits non-zero (a `dir` that does not exist or
+/// lies outside any repository), or prints non-UTF-8 output. The message names
+/// `dir`, the exit status and git's stderr. It never degrades to an empty
+/// listing or a filesystem walk: the first would make every gate built on it
+/// vacuous, the second would put the working tree back into the verdict.
+pub fn tracked_ri_paths(dir: &Path) -> Vec<String> {
+    let output = reify_git_env::command(dir)
+        .args(["ls-files", "-z", "--", "*.ri"])
+        .output()
+        .unwrap_or_else(|e| {
+            panic!(
+                "reify_test_support::examples_corpus: cannot run `git ls-files` under '{}': {e}",
+                dir.display()
+            )
+        });
+    assert!(
+        output.status.success(),
+        "reify_test_support::examples_corpus: `git ls-files` failed under '{}' ({}): {}",
+        dir.display(),
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let listing = String::from_utf8(output.stdout).unwrap_or_else(|e| {
+        panic!(
+            "reify_test_support::examples_corpus: `git ls-files` under '{}' printed non-UTF-8 \
+             output: {e}",
+            dir.display()
+        )
+    });
+    let mut keys: Vec<String> = listing
+        .split('\0')
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_owned)
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+/// [`tracked_ri_paths`] joined onto `dir`: every indexed `*.ri` file under
+/// `dir` as a path, with all of [`tracked_ri_paths`]' contracts.
+///
+/// Whole-corpus callers pass [`examples_dir`]; the root is a parameter so the
+/// listing is testable against a fixture repository and usable over other
+/// corpus roots (`prj/`, `designs/`, a crate's `tests/fixtures/`).
+///
+/// - **Index-aligned with [`tracked_ri_paths`]**: element `i` is
+///   `dir.join(&tracked_ri_paths(dir)[i])`, in the same (key) order, never
+///   re-sorted by path components.
+/// - **Uncanonicalized**, built by joining onto `dir`, so each path is a valid
+///   input to [`relative_to`] and [`filter_skipped_under`] with that same `dir`.
+///
+/// # Panics
+///
+/// Via [`tracked_ri_paths`], if git cannot list `dir`.
+pub fn tracked_ri_files(dir: &Path) -> Vec<PathBuf> {
+    tracked_ri_paths(dir)
+        .iter()
+        .map(|rel| dir.join(rel))
+        .collect()
 }
 
 /// Return all `*.ri` files under `dir` (recursively), sorted by full path.
