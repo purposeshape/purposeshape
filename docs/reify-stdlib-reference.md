@@ -1886,7 +1886,7 @@ occurrence def DisplayOutput : Output {
 - `reify build <file>` without `-o` writes one file per file-export occurrence, and the occurrence type fixes the format. `reify build <file> -o <out>` writes a single file whose suffix picks the format (`.step`/`.stp`, `.stl`, `.3mf`) and does not use the occurrences.
 - An occurrence without `path` writes no file.
 - `format` is pinned by each occurrence's own default; the `Output` trait declares it without one.
-- `resolution` is the STL tessellation tolerance, and `version` selects the STEP schema.
+- `version` selects the STEP schema. `resolution` is declared with a `0.1mm` default, but the STL writer does not read it, so changing it does not change the written mesh.
 - `DisplayOutput` writes no file: the build reports `I_DISPLAY_OUTPUT_DEFERRED`, and the viewport drive is `docs/prds/v0_6/io-display-output-viewport.md`. It omits `constraint determined(subject)` deliberately, so a viewport can show partially-determined geometry (live preview).
 - `Color` and `Finish` come from `std.materials.appearance`, which `stdlib/io.ri` imports.
 

@@ -92,13 +92,13 @@ import std.io
 structure def Bracket {
     let body = box(40mm, 20mm, 5mm)
     sub step_out = STEPOutput(subject: body, path: "bracket.step")
-    sub stl_out = STLOutput(subject: body, path: "bracket.stl", resolution: 0.05mm)
+    sub stl_out = STLOutput(subject: body, path: "bracket.stl")
 }
 ```
 
 `reify build bracket.ri` writes every declared file, resolving each `path` against the directory that holds the `.ri` file. `reify build bracket.ri --out-dir <dir>` resolves them against `<dir>` instead.
 
-**Optional parameters:** `STEPOutput` takes `version:`, one of `STEPVersion.AP203`, `STEPVersion.AP214` (the default) or `STEPVersion.AP242`. `STLOutput` takes `resolution:`, the tessellation tolerance (default `0.1mm`). `ThreeMFOutput` takes `include_materials:` and `include_colors:`, both `true` by default.
+**Optional parameters:** `STEPOutput` takes `version:`, one of `STEPVersion.AP203`, `STEPVersion.AP214` (the default) or `STEPVersion.AP242`. `STLOutput` declares `resolution:` (default `0.1mm`), but the STL writer does not read it, so changing it does not change the written mesh. `ThreeMFOutput` takes `include_materials:` and `include_colors:`, both `true` by default.
 
 **Display:** `DisplayOutput` takes `subject:` plus an optional `pane:` and `style:`. It targets a viewport pane and writes no file.
 
