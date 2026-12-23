@@ -499,9 +499,20 @@ fn at_most(walk: GateWalk, longest: usize) -> Walk {
 ///   the third by a := 1. One index, two confirmations: the one walks
 ///   from u, the other from a too, which the close shows.
 ///
-/// The test found each pair on 2026-12-13. It no longer fails without the
-/// section in flight or the confirmation: the snapshot-function skill's
-/// "Shown by no test to matter" has both, and #12725 owns their tests.
+/// The test found each pair on 2026-12-13. Since then the account has
+/// come to name the snapshot each index inherited from and each held
+/// value was edited from, and the boxes the toy kernel has made. So the
+/// confirmation's two sessions no longer share a key: the snapshot of
+/// a = 1 and u = 1 is edited from the first in one and from the third in
+/// the other. The two sessions of the section in flight share one only
+/// where the ungated kernel's thread has not made the first section's box
+/// when they are keyed, so whether the test fails without that part
+/// depends on how far the thread has got: measured by #12725 on
+/// 2026-12-23, it failed in three runs of three at a load average near
+/// 150, where #11516's step-21 had seen it pass. The walks stay, and hold
+/// merging sound over those sessions. The two parts are shown by
+/// `fingerprint::a_confirmation_under_way_from_another_source_is_in_the_fingerprint`
+/// and `fingerprint::a_section_in_flight_whose_body_was_dropped_is_in_the_fingerprint`.
 fn narrowed() -> Vec<Walk> {
     let budgets = gate::two_cells_apart_with_budgets().walk;
     let family = budgets.family;
