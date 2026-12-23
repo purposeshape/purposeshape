@@ -541,6 +541,90 @@ mod tests {
         assert_eq!(set, exported(vec![]));
     }
 
+    /// The entries of `answer`, an export set.
+    fn entries(answer: HostAnswer) -> Vec<ExportedAnswer> {
+        match answer {
+            HostAnswer::ExportSet(entries) => entries,
+            other => panic!("an export set: {other:?}"),
+        }
+    }
+
+    /// A sub's set placed by a placement that answers undefined, here read
+    /// from a root parameter given no value, is undefined entry for entry,
+    /// never left out (rule 6).
+    #[test]
+    fn a_sub_s_set_under_an_undefined_placement_is_undefined_entry_for_entry() {
+        let source = format!(
+            "{PEG}structure def U {{ param x : Length  \
+             sub u : Peg at transform3(orient_identity(), vec3(x, 0mm, 0mm)) }}\n"
+        );
+        let [own, set] = answers(&source, "U", ["U.u/export-set", "U/export-set"]);
+        assert!(
+            matches!(entries(own).as_slice(), [ExportedAnswer::Shape(_)]),
+            "the sub's own set holds its body"
+        );
+        let set = entries(set);
+        assert!(
+            matches!(set.as_slice(), [ExportedAnswer::Undefined(_)]),
+            "one undefined entry: {set:?}"
+        );
+    }
+
+    /// A sub whose presence is undetermined, here under the guard of a root
+    /// `Bool` given no value, adds one undefined entry, never nothing
+    /// (rule 6).
+    #[test]
+    fn a_sub_of_undetermined_presence_adds_one_undefined_entry() {
+        let source =
+            format!("{PEG}structure def S {{ param shown : Bool  sub s : Peg where shown }}\n");
+        let [set] = answers(&source, "S", ["S/export-set"]);
+        let set = entries(set);
+        assert!(
+            matches!(set.as_slice(), [ExportedAnswer::Undefined(_)]),
+            "one undefined entry: {set:?}"
+        );
+    }
+
+    /// A sub's set that failed blocks its declarer's: with the cell row
+    /// emptied the body of `p` fails, so `p`'s own set does.
+    #[test]
+    fn a_sub_s_set_that_failed_blocks_the_set() {
+        let source = format!("{PEG}structure def H {{ sub p : Peg }}\n");
+        let emptied = MemberKinds::built().without_row(MemberKind::Cell);
+        let [own, set] = answers_with(&emptied, &source, "H", ["H.p/export-set", "H/export-set"]);
+        assert_eq!(
+            own,
+            HostAnswer::Failed(AnswerFailure::Blocked),
+            "the body of `p` reads `w`, a cell with no kind"
+        );
+        assert_eq!(set, HostAnswer::Failed(AnswerFailure::Blocked));
+    }
+
+    /// A placement cell that failed blocks the set: the sub's set cannot
+    /// be placed without it. With the cell row emptied the parameter `x`
+    /// fails, and so does the placement of `e`, which reads it, while `e`,
+    /// an instance with no member, exports nothing.
+    #[test]
+    fn a_failed_placement_blocks_the_set() {
+        let source = "structure def E { }\n\
+                      structure def P { param x : Length = 5mm  \
+                      sub e : E at transform3(orient_identity(), vec3(x, 0mm, 0mm)) }\n";
+        let emptied = MemberKinds::built().without_row(MemberKind::Cell);
+        let [at_e, own, set] = answers_with(
+            &emptied,
+            source,
+            "P",
+            ["P/at[e]", "P.e/export-set", "P/export-set"],
+        );
+        assert_eq!(
+            at_e,
+            HostAnswer::Failed(AnswerFailure::Blocked),
+            "the placement of `e` reads `x`, a cell with no kind"
+        );
+        assert_eq!(own, exported(vec![]), "`e` exports nothing");
+        assert_eq!(set, HostAnswer::Failed(AnswerFailure::Blocked));
+    }
+
     /// Rule 3: an instance's set answers the same wherever the instance is,
     /// as a root and as an unplaced sub.
     #[test]

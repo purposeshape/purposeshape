@@ -204,7 +204,9 @@ mod tests {
 
     use reify_core::InstancePath;
 
-    use crate::host::{DrawnAnswer, Host, HostAnswer, PlacementAnswer, Settings};
+    use reify_eval_source::MemberKind;
+
+    use crate::host::{AnswerFailure, DrawnAnswer, Host, HostAnswer, PlacementAnswer, Settings};
     use crate::member_kinds::MemberKinds;
     use crate::test_support::{compiled, in_entry};
 
@@ -230,10 +232,21 @@ mod tests {
     /// The answers at `paths` of `source` loaded at the root `root`, asked
     /// in order on a fresh host.
     fn answers(source: &str, root: &str, paths: &[&str]) -> Vec<HostAnswer> {
+        answers_with(&MemberKinds::built(), source, root, paths)
+    }
+
+    /// The answers at `paths` of `source` loaded at the root `root` with
+    /// `member_kinds`, asked in order on a fresh host.
+    fn answers_with(
+        member_kinds: &MemberKinds,
+        source: &str,
+        root: &str,
+        paths: &[&str],
+    ) -> Vec<HostAnswer> {
         let mut host = Host::new();
         let loaded = host.load(
             &compiled(source),
-            &MemberKinds::built(),
+            member_kinds,
             &[in_entry(root)],
             &Settings::default(),
         );
@@ -341,6 +354,79 @@ mod tests {
             },
             other => panic!("a display list: {other:?}"),
         }
+    }
+
+    /// A body or a sub whose presence is undetermined, here under the
+    /// guard of a root `Bool` given no value, is listed, and the drawer
+    /// meets that at its own step: no failure is hidden.
+    #[test]
+    fn a_body_or_a_sub_of_undetermined_presence_is_listed() {
+        let source = format!(
+            "{PEG}structure def G {{ param shown : Bool  \
+             let b = box(2mm, 2mm, 2mm) where shown  sub s : Peg where shown }}\n"
+        );
+        let [b, display] = answers(&source, "G", &["G.b", "G/display"])
+            .try_into()
+            .expect("two answers");
+        assert!(
+            matches!(
+                b,
+                HostAnswer::Failed(AnswerFailure::PresenceUndetermined(_))
+            ),
+            "the guard of `b` is undetermined: {b:?}"
+        );
+        assert_eq!(
+            display,
+            HostAnswer::DisplayList(vec![
+                body("b", false),
+                sub("s", false, PlacementAnswer::Unplaced),
+            ])
+        );
+    }
+
+    /// A body whose read failed is listed: with the cell row emptied the
+    /// parameter `w` fails, and so does `b`, which reads it, and the list
+    /// still holds `b`.
+    #[test]
+    fn a_body_whose_read_failed_is_listed() {
+        let source = "structure def F { param w : Length = 2mm  let b = box(w, w, w) }\n";
+        let emptied = MemberKinds::built().without_row(MemberKind::Cell);
+        let [b, display] = answers_with(&emptied, source, "F", &["F.b", "F/display"])
+            .try_into()
+            .expect("two answers");
+        assert_eq!(
+            b,
+            HostAnswer::Failed(AnswerFailure::Blocked),
+            "`b` reads `w`, a cell with no kind"
+        );
+        assert_eq!(display, HostAnswer::DisplayList(vec![body("b", false)]));
+    }
+
+    /// A placement cell that failed blocks the list: the sub cannot be
+    /// placed without it. With the cell row emptied the parameter `x`
+    /// fails, and so does the placement of `e`, which reads it, while `e`,
+    /// an instance with no member, is there.
+    #[test]
+    fn a_failed_placement_blocks_the_list() {
+        let source = "structure def E { }\n\
+                      structure def P { param x : Length = 5mm  \
+                      sub e : E at transform3(orient_identity(), vec3(x, 0mm, 0mm)) }\n";
+        let emptied = MemberKinds::built().without_row(MemberKind::Cell);
+        let [at_e, own, display] = answers_with(
+            &emptied,
+            source,
+            "P",
+            &["P/at[e]", "P.e/display", "P/display"],
+        )
+        .try_into()
+        .expect("three answers");
+        assert_eq!(
+            at_e,
+            HostAnswer::Failed(AnswerFailure::Blocked),
+            "the placement of `e` reads `x`, a cell with no kind"
+        );
+        assert_eq!(own, HostAnswer::DisplayList(Vec::new()), "`e` is there");
+        assert_eq!(display, HostAnswer::Failed(AnswerFailure::Blocked));
     }
 
     /// Contract Example 6: moving a sub changes its declarer's list, which
