@@ -204,7 +204,9 @@ fn rung_from_fidelity_is_none_off_the_ladder() {
 #[test]
 fn rung_all_is_fidelity_ordered_and_round_trips() {
     assert!(
-        Rung::ALL.windows(2).all(|w| w[0] < w[1] && w[0].fidelity() < w[1].fidelity()),
+        Rung::ALL
+            .windows(2)
+            .all(|w| w[0] < w[1] && w[0].fidelity() < w[1].fidelity()),
         "Rung::ALL must list rungs in strictly increasing fidelity order: {:?}",
         Rung::ALL
     );
