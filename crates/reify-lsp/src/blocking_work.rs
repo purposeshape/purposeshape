@@ -55,9 +55,10 @@ pub mod test_support {
     use std::cell::Cell;
     use std::future::Future;
     use std::pin::Pin;
-    use std::sync::mpsc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, mpsc};
     use std::task::Poll;
-    use std::time::Duration;
+    use std::thread::ThreadId;
 
     use serde_json::{Value, json};
 
@@ -68,34 +69,66 @@ pub mod test_support {
     ///
     /// Inside [`SaturatedBlockingPool::block_on`], every `spawn_blocking`
     /// queues instead of running, so a future that completes there before
-    /// `release` provably never waited on the blocking pool.
+    /// `release` provably never waited on the blocking pool. Saturation holds
+    /// by construction (`max_blocking_threads(1)` plus an occupier that blocks
+    /// until release) and is self-tested with no clock, by the blocking-thread
+    /// spawn count ([`SaturatedBlockingPool::blocking_threads_spawned`]) and by
+    /// thread identity ([`SaturatedBlockingPool::occupier_thread`]).
     pub struct SaturatedBlockingPool {
         runtime: tokio::runtime::Runtime,
         release: Cell<Option<mpsc::Sender<()>>>,
+        occupier: ThreadId,
+        blocking_threads_spawned: Arc<AtomicUsize>,
     }
 
     impl SaturatedBlockingPool {
         /// Build the runtime and return once its single blocking thread is
         /// running the occupying task.
         pub fn new() -> Self {
+            let blocking_threads_spawned = Arc::new(AtomicUsize::new(0));
+            let spawned = Arc::clone(&blocking_threads_spawned);
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_time()
                 .max_blocking_threads(1)
+                // tokio names each blocking thread as it spawns it, inside
+                // `spawn_blocking`, so this counts spawns synchronously.
+                .thread_name_fn(move || {
+                    spawned.fetch_add(1, Ordering::SeqCst);
+                    "saturated-blocking-pool".to_string()
+                })
                 .build()
                 .expect("build the saturated-pool runtime");
             let (release, released) = mpsc::channel::<()>();
-            let (occupied, is_occupied) = mpsc::channel::<()>();
+            let (occupied, is_occupied) = mpsc::channel::<ThreadId>();
             runtime.spawn_blocking(move || {
-                occupied.send(()).expect("the fixture awaits occupation");
+                occupied
+                    .send(std::thread::current().id())
+                    .expect("the fixture awaits occupation");
                 let _ = released.recv();
             });
-            is_occupied
+            let occupier = is_occupied
                 .recv()
                 .expect("the occupying blocking task started");
             Self {
                 runtime,
                 release: Cell::new(Some(release)),
+                occupier,
+                blocking_threads_spawned,
             }
+        }
+
+        /// How many blocking threads the runtime has spawned. The occupier
+        /// is the first, so a value above 1 after queuing work means the
+        /// queued work got a thread of its own instead of waiting for release.
+        /// Read synchronously: tokio spawns the thread inside `spawn_blocking`.
+        pub fn blocking_threads_spawned(&self) -> usize {
+            self.blocking_threads_spawned.load(Ordering::SeqCst)
+        }
+
+        /// The blocking thread the fixture occupies, the pool's only one, so
+        /// work that ran on it after release provably waited for release.
+        pub fn occupier_thread(&self) -> ThreadId {
+            self.occupier
         }
 
         /// Drive `future` to completion on the saturated runtime.
@@ -128,12 +161,6 @@ pub mod test_support {
     pub async fn poll_once<F: Future + Unpin>(future: &mut F) -> Poll<F::Output> {
         std::future::poll_fn(|cx| Poll::Ready(Pin::new(&mut *future).poll(cx))).await
     }
-
-    /// A first poll of a fresh `spawn_blocking` is Pending even on an idle
-    /// pool, so work queued behind [`SaturatedBlockingPool`] is only told
-    /// apart from work an idle pool is about to run by polling again after
-    /// this long.
-    pub const IDLE_POOL_WOULD_HAVE_RUN_IT_BY: Duration = Duration::from_millis(500);
 
     /// A request for each method whose handler runs blocking work (per
     /// [`LspMethod::runs_blocking_work`]), for the document at `uri`, each at a
@@ -249,16 +276,25 @@ mod tests {
         }
     }
 
-    /// No clock: the probe runs on the occupier's thread, which sat inside the
-    /// occupying task until release, so the probe cannot have started before
-    /// release. Had the pool a second thread, tokio would have handed the
-    /// probe that thread at spawn time and the ids would differ.
+    /// No clock. Queuing the probe spawned no second blocking thread, so the
+    /// probe waited behind the occupier; and it then ran on the occupier's
+    /// thread, which sat inside the occupying task until release, so it
+    /// cannot have started before release. The spawn count is the half that
+    /// catches a pool with a spare thread every time: tokio queues a blocking
+    /// task in one shared FIFO, so a spare thread and the released occupier
+    /// race for the probe and the ids alone differ only when the spare wins.
     #[test]
     fn saturated_blocking_pool_runs_no_blocking_work_until_released() {
         let pool = SaturatedBlockingPool::new();
         pool.block_on(async {
             let mut probe = tokio::task::spawn_blocking(|| std::thread::current().id());
             assert!(poll_once(&mut probe).await.is_pending());
+            assert_eq!(
+                pool.blocking_threads_spawned(),
+                1,
+                "queuing the probe spawned a second blocking thread, so the fixture did \
+                 not hold the pool's only thread"
+            );
             pool.release();
             assert_eq!(
                 probe.await.unwrap(),
