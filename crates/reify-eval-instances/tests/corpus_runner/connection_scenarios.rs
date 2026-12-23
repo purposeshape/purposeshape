@@ -437,3 +437,33 @@ fn a_port_one_arm_of_a_sub_declares_is_an_end() {
         "the end `q.p` is a port of the arm `B`: {errors:?}"
     );
 }
+
+/// The reproducing test for the defect `followup:7839:7839-sub-target-nonkeyed-first-type-arg`:
+/// a non-keyed generic sub's end resolves against the generic's own ports,
+/// not against its type argument's. `Box<Bolt>` declares `q`, which `Bolt`
+/// does not, and declares `o` out where `Bolt` declares it in; so the end
+/// `b.q` is a port, and `b.o -> p.i` is out -> in, a satisfied verdict.
+#[test]
+fn a_generic_subs_end_reads_the_generics_own_ports() {
+    let generic = "trait Seal {}\n\
+                   structure def Bolt : Seal { port o : in T {} }\n\
+                   structure def Box<S: Seal> { port o : out T {}  port q : out T {} }\n";
+    for writing in ["sub b : Box<Bolt>", "sub b = Box<Bolt>()"] {
+        let source = format!(
+            "{PART}{generic}structure def Asm {{\n    {writing}\n    sub p : Part\n    connect \
+             b.o -> p.i\n    connect b.q -> p.i2\n}}\n"
+        );
+        let (_, errors) = compiled_with_errors(&source);
+        assert!(errors.is_empty(), "{writing}: {errors:?}");
+        assert_in_both_orders(
+            &source,
+            "Asm",
+            &MemberKinds::built(),
+            None,
+            &[
+                ("Asm/constraint[0]", satisfied()),
+                ("Asm/constraint[1]", satisfied()),
+            ],
+        );
+    }
+}
