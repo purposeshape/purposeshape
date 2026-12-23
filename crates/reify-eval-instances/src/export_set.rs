@@ -238,7 +238,9 @@ mod tests {
     use reify_core::InstancePath;
     use reify_ir::{GeometryDescription, Value};
 
-    use crate::host::{ExportedAnswer, Host, HostAnswer, Settings};
+    use reify_eval_source::MemberKind;
+
+    use crate::host::{AnswerFailure, ExportedAnswer, Host, HostAnswer, Settings};
     use crate::member_kinds::MemberKinds;
     use crate::test_support::{compiled, in_entry};
 
@@ -256,10 +258,21 @@ mod tests {
     /// The answers at `paths` of `source` loaded at the root `root`, asked
     /// in order on a fresh host.
     fn answers<const N: usize>(source: &str, root: &str, paths: [&str; N]) -> [HostAnswer; N] {
+        answers_with(&MemberKinds::built(), source, root, paths)
+    }
+
+    /// The answers at `paths` of `source` loaded at the root `root` with
+    /// `member_kinds`, asked in order on a fresh host.
+    fn answers_with<const N: usize>(
+        member_kinds: &MemberKinds,
+        source: &str,
+        root: &str,
+        paths: [&str; N],
+    ) -> [HostAnswer; N] {
         let mut host = Host::new();
         let loaded = host.load(
             &compiled(source),
-            &MemberKinds::built(),
+            member_kinds,
             &[in_entry(root)],
             &Settings::default(),
         );
@@ -395,6 +408,58 @@ mod tests {
             ),
             other => panic!("an export set: {other:?}"),
         }
+    }
+
+    /// A final body written `aux` whose presence is undetermined leaves
+    /// the instance's own entry undetermined where, were it absent, an
+    /// earlier body would be final and exported: the set answers one
+    /// undefined entry, never nothing (rule 6, no silent omission).
+    #[test]
+    fn a_hidden_last_body_of_undetermined_presence_leaves_the_set_undefined() {
+        let source = "structure def G { param shown : Bool  \
+                      let a = box(1mm, 1mm, 1mm)  \
+                      aux let b = box(2mm, 2mm, 2mm) where shown }\n";
+        let [b, set] = answers(source, "G", ["G.b", "G/export-set"]);
+        assert!(
+            matches!(
+                b,
+                HostAnswer::Failed(AnswerFailure::PresenceUndetermined(_))
+            ),
+            "a root Bool given no value leaves the guard of `b` undetermined: {b:?}"
+        );
+        match set {
+            HostAnswer::ExportSet(entries) => assert!(
+                matches!(entries.as_slice(), [ExportedAnswer::Undefined(_)]),
+                "one undefined entry: {entries:?}"
+            ),
+            other => panic!("an export set: {other:?}"),
+        }
+    }
+
+    /// A body's read that failed blocks the set whatever the body's mark:
+    /// a failure is never hidden by the aux drop (rule 6). With the
+    /// geometry member row emptied every geometry member fails, while the
+    /// static `/bodies` still lists both.
+    #[test]
+    fn a_hidden_last_body_whose_read_failed_blocks_the_set() {
+        let source = "structure def F { let a = box(1mm, 1mm, 1mm)  \
+                      aux let b = box(2mm, 2mm, 2mm) }\n";
+        let emptied = MemberKinds::built().without_row(MemberKind::GeometryMember);
+        let [set] = answers_with(&emptied, source, "F", ["F/export-set"]);
+        assert_eq!(set, HostAnswer::Failed(AnswerFailure::Blocked));
+    }
+
+    /// A final body written `aux` whose presence is undetermined adds
+    /// nothing where, were it absent, the final body would be aux too:
+    /// either way the instance adds nothing of its own, so the set is
+    /// empty, not undefined.
+    #[test]
+    fn a_hidden_last_body_of_undetermined_presence_with_nothing_shown_before_it_adds_nothing() {
+        let source = "structure def H { param shown : Bool  \
+                      aux let a = box(1mm, 1mm, 1mm)  \
+                      aux let b = box(2mm, 2mm, 2mm) where shown }\n";
+        let [set] = answers(source, "H", ["H/export-set"]);
+        assert_eq!(set, exported(vec![]));
     }
 
     /// Rule 3: an instance's set answers the same wherever the instance is,
