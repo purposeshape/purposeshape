@@ -1,8 +1,9 @@
 # `crates/reify-spec-conformance/fixtures/` — Ring-1 language-spec conformance corpus
 
 The fixture corpus for the language-spec conformance suite
-(PRD `docs/prds/v0_6/spec-conformance-suite.md`, D2). Seeded by leaf β (#6759);
-the corpus itself belongs to leaf η (#6765) and the Phase-3 waves.
+(PRD `docs/prds/v0_6/spec-conformance-suite.md`, D2). Seeded by leaf β (#6759).
+The first section slice, §9.2 (`9.2/`), was introduced by #6909, which carried
+leaf η's corpus; every other section is a Phase-3 wave's.
 
 ## Layout
 
@@ -143,3 +144,52 @@ operator's definition in `../src/generated.rs`. Regenerate them with
 then regenerate `../manifest.json`. `../tests/section_9_2.rs` reds on a
 missing, hand-edited or stale `gen_` file. A hand-written fixture never takes
 the `gen_` prefix.
+
+## The heavy tiers
+
+`tier: kernel` and `tier: geometry` fixtures are run by `../tests/heavy_tier.rs`,
+the merge gate's heavy-partition member for this crate (the whole-binary atom
+`package(reify-spec-conformance) & binary(heavy_tier)` in
+`scripts/heavy-test-filter-lib.sh`); the fast tier stays in `real_corpus`. It
+selects its cases from `../manifest.json`, so a new heavy fixture joins with no
+code edit. No heavy runner is registered yet, so every heavy case is
+UNPROVABLE with the runner set's reason. `9.2/unselected_branch_makes_no_kernel_query.ri`
+is the one heavy resident today, and it keeps that selection non-empty.
+
+## Coverage and its waivers
+
+A live spec anchor is covered when a fixture's `anchors:` cites it. A paragraph
+no language fixture can observe (informative text, or tooling and driver
+behaviour, which is Ring 2) is waived instead, in `../coverage-waivers.txt`
+(`sc-xxxxxx :: <reason>`, sorted, reason mandatory). The derivation's one home is
+`../src/coverage.rs`. It has two consumers: `reify-audit --pattern PSPEC`, whose
+coverage findings are report-only (`uncovered-anchor` is Low) and whose cite
+findings (a dangling or tombstoned `anchors:` entry) are High, and the
+`coverage.json` run artifact. `../tests/section_9_2.rs` requires every live §9.2
+anchor to be cited or waived.
+
+## Run artifacts
+
+A run of `../tests/real_corpus.rs` writes `results.json` (one verdict per
+(fixture, anchor), so clauses are read by verdict) and `coverage.json` under
+`<cargo target dir>/spec-conformance/`. Neither is committed.
+
+## Divergences and graduation
+
+A FAIL on the real corpus is triaged first. A fixture-authoring bug is fixed in
+the fixture or in `../src/generated.rs`. A genuine implementation divergence
+gets an owner fix task filed first, and then a row in
+`../divergence-baseline.txt` naming that task, so the FAIL reads BASELINED. The
+baseline is seeded (its `SEEDING_MARKER` landed with the §9.2 rows), so a row
+added now carries `:: l2: esc-N-N` (lane (d)); the file's header gives the row
+grammar and every lane. Never write a row with a placeholder owner.
+
+A clause graduates (its wording made normative and self-standing, and its
+table rows completed in `docs/reify-language-spec.md`) only when every
+non-deferred fixture citing it PASSes. A BASELINED or UNPROVABLE citing fixture
+holds it back. The graduated §9.2 clauses are recorded in
+`docs/notes/conformance-scope-boundary-draft.md`'s graduation backlog. A spec
+edit keeps `scripts/spec-anchor-lint.sh` clean and never touches a heading
+(`tree-sitter-reify` splits the spec on heading strings). An edit to the spec
+or its tombstones runs this crate's tests at verify, though both are prose
+(`SPEC_COUPLED_PATHS` in `scripts/reify_verify/scope.py`).
