@@ -83,6 +83,7 @@ impl Unit {
                     let auto = ConstructorAuto {
                         chain: chain.clone(),
                         argument: identifier(&argument.parameter),
+                        parameter_type: argument.parameter_type.clone(),
                     };
                     autos.push((unknown.clone(), auto));
                 }
