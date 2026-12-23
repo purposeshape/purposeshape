@@ -289,10 +289,16 @@ fn the_committed_baseline_passes_every_gate_lane() {
     let report = gate::check(&layout, &faithful_runner_set(layout.root()))
         .expect("gate runs on the real tree");
     assert!(report.is_clean(), "{}", report.render());
-    assert_eq!(
-        report.seed,
-        SeedState::Unarmed,
-        "no SEEDING_MARKER until #6909 adds it"
+    // The committed baseline carries SEEDING_MARKER, so lane (d) is armed:
+    // any row added after the seed commit needs an L2 marker.
+    assert!(
+        matches!(report.seed, SeedState::Armed { .. }),
+        "the committed baseline carries SEEDING_MARKER, so lane (d) is armed:\n{}",
+        report.render()
     );
-    assert!(report.render().contains("lane (d): UNARMED"));
+    assert!(
+        report.render().contains("lane (d): ARMED"),
+        "{}",
+        report.render()
+    );
 }
