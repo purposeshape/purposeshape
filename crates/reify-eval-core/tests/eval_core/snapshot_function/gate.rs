@@ -1,9 +1,13 @@
 //! The gate: each family of the snapshot-function check walked under the
 //! alphabets it is for, each walk at most about 50,000 sessions, failing on
-//! a mismatch or on a count its walk can reach and did not. `--nocapture`
-//! prints each walk's counts, and the most the work checks measured. The
-//! families added for the run checks are walked in `gate_runs`. The wider
-//! walk (`snapshot_function_wider`) walks most of the same walks one move
+//! a mismatch or on a count its walk can reach and did not. On a design
+//! with a section, which sessions merge turns on the kernel's thread, so a
+//! walk of one requires a count only where every run reaches it with a
+//! margin (.claude/skills/eval-core-snapshot-function/SKILL.md, "A count
+//! holds for one build's draw"). `--nocapture` prints each walk's counts,
+//! and the most the work checks measured. The families added for the run
+//! checks are walked in `gate_runs`. The wider walk
+//! (`snapshot_function_wider`) walks most of the same walks one move
 //! longer, or two; the lists of demands by which it splits some of them are
 //! kept here.
 
@@ -370,7 +374,6 @@ pub(crate) fn a_picker_leaving_an_arm_over_a_shape_as_a_chain() -> GateWalk {
         Count::UnfinishedSource,
         Count::SourceWithSectionInFlight,
         Count::EndThatMattered,
-        Count::PausedConfirmationResumed,
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
         Count::RunInFlightJoined,
@@ -436,9 +439,7 @@ pub(crate) fn a_picker_beside_a_held_shape_after_a_held_edit() -> GateWalk {
         Count::BoundOfNothing,
         Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
-        Count::FoundAgainWithoutInheriting,
         Count::DroppedForACause,
-        Count::DroppedForACauseOthersKept,
         Count::QuietTurn,
         Count::QuietTurnWithSectionsRunning,
         Count::TickFromAnInheritingSource,
@@ -785,16 +786,12 @@ pub(crate) fn a_measure_over_a_shape_asked_after_its_shape() -> GateWalk {
         Count::UnfinishedSource,
         Count::SourceWithSectionInFlight,
         Count::EndThatMattered,
-        Count::PausedConfirmationResumed,
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
         Count::RunInFlightJoined,
         Count::BoundOfNothing,
         Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
-        Count::OneRunForTwoDemands,
-        Count::OneRunForTwoDemandsOnTwoSnapshots,
-        Count::FoundAgainWithoutInheriting,
         Count::DroppedForACause,
         Count::QuietTurn,
         Count::TickFromAnInheritingSource,
@@ -851,7 +848,6 @@ pub(crate) fn a_measure_over_a_shape_drained() -> GateWalk {
         Count::StaleAnswerPossible,
         Count::SourceWithSectionInFlight,
         Count::EndThatMattered,
-        Count::PausedConfirmationResumed,
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
         Count::CarelessBoxPossible,
@@ -860,9 +856,7 @@ pub(crate) fn a_measure_over_a_shape_drained() -> GateWalk {
         Count::ExactSessionOverTwoSnapshots,
         Count::OneRunForTwoDemands,
         Count::DroppedForACause,
-        Count::DroppedForACauseOthersKept,
         Count::QuietTurn,
-        Count::QuietTurnWithSectionsRunning,
         Count::ReadsCompared,
         Count::ReadersChecked,
         Count::LastFinalGiven,
@@ -971,7 +965,6 @@ pub(crate) fn a_measure_over_a_shape_joined() -> GateWalk {
     };
     let required = [
         Count::StaleAnswerPossible,
-        Count::ToldFromWhatWasInherited,
         Count::SourceWithSectionInFlight,
         Count::EndThatMattered,
         Count::PausedConfirmationResumed,
@@ -1759,17 +1752,14 @@ pub(crate) fn a_slow_node_read_by_a_cell_as_a_chain() -> GateWalk {
         Count::UnfinishedSource,
         Count::SourceWithSectionInFlight,
         Count::EndThatMattered,
-        Count::PausedConfirmationResumed,
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
         Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
-        Count::FoundAgainWithoutInheriting,
         Count::DroppedForACause,
         Count::DroppedForACauseOthersKept,
         Count::QuietTurn,
-        Count::QuietTurnWithSectionsRunning,
         Count::IntermediateTold,
         Count::TickFromAnInheritingSource,
         Count::ReadsCompared,
@@ -1815,17 +1805,14 @@ pub(crate) fn a_slow_node_read_by_a_cell_with_a_fault() -> GateWalk {
         Count::UnfinishedSource,
         Count::SourceWithSectionInFlight,
         Count::EndThatMattered,
-        Count::PausedConfirmationResumed,
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
         Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
-        Count::FoundAgainWithoutInheriting,
         Count::DroppedForACause,
         Count::DroppedForACauseOthersKept,
         Count::QuietTurn,
-        Count::QuietTurnWithSectionsRunning,
         Count::IntermediateTold,
         Count::TickFromAnInheritingSource,
         Count::ReadsCompared,

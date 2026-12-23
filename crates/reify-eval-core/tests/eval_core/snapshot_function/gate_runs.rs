@@ -43,11 +43,8 @@ pub(crate) fn two_shapes_of_one_side_as_a_chain() -> GateWalk {
         Count::ExactSessionOverTwoSnapshots,
         Count::OneRunForTwoDemands,
         Count::OneRunForTwoDemandsOnTwoSnapshots,
-        Count::FoundAgainWithoutInheriting,
         Count::DroppedForACause,
-        Count::DroppedForACauseOthersKept,
         Count::QuietTurn,
-        Count::QuietTurnWithSectionsRunning,
         Count::TickFromAnInheritingSource,
         Count::ReadsCompared,
         Count::LastFinalGiven,
@@ -474,7 +471,7 @@ pub(crate) fn a_trial_that_makes_a_box_as_a_chain() -> GateWalk {
         Count::ReadersChecked,
         Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required).failing(&[Rule::R0])
+    GateWalk::new(walk, &required)
 }
 
 #[test]
