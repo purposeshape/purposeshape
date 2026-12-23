@@ -1,10 +1,11 @@
 //! Selection of the user-defined function a call resolves to among its same-name overloads.
 
 use reify_core::Type;
-// The overload ladder's per-slot predicates live in `reify-core` (#5689) so
-// that this resolver and `reify_expr::find_matching_compiled_function` share
-// ONE definition rather than a hand-synced mirror pair. See
-// `reify_core::overload`'s module doc for the normative tier contract.
+// The overload ladder's per-slot predicates live in `reify-core` (#5689); see
+// `reify_core::overload`'s module doc for the normative tier contract. This is
+// the only resolver: evaluation looks up the callee recorded in the call node
+// exactly and never re-resolves an overload (PRD cross-module-lexical-scoping
+// C-I8).
 use reify_core::overload::{
     slot_matches_exact_tier, slot_matches_head_tier, slot_matches_wildcard_tier,
 };

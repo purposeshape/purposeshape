@@ -294,19 +294,25 @@ fn a_lambda_calling_a_function_its_applying_unit_does_not_reach_ends_unsupplied(
     assert_eq!(unsupplied(end), Unbuilt::UnreachedFunction);
 }
 
-/// A call relying on a parameter default of `undef` names a function
-/// the unit reaches, but its filled-in literal is typed `Error`, which no
-/// overload takes: the rounds end unsupplied naming that, not an
-/// unreached function.
+/// A call relying on a parameter default of `undef`, whose filled-in
+/// literal the compile types `Error`, is a call of the function the
+/// compiler chose: evaluation looks its callee up by module, name and
+/// declared parameter types (PRD cross-module-lexical-scoping C-I8), so the
+/// rounds enter `mk` and ask to make its `Plate`. (While evaluation
+/// re-resolved calls by argument types, no overload took the `Error` literal
+/// and the rounds ended unsupplied, `NoMatchingOverload`.)
 #[test]
-fn a_call_no_overload_of_a_reached_function_takes_ends_unsupplied() {
+fn a_call_relying_on_an_undef_default_enters_the_function_the_compiler_chose() {
     let definitions = compiled(
         "structure def Plate { param t : Length }\n\
          fn mk(t : Length = undef) -> Plate { Plate(t: t) }\n\
          structure def A { let e = mk() }\n",
     );
-    let (end, _) = driven(member_unit(&definitions, "A", "e"), |_| Answered::Absent);
-    assert_eq!(unsupplied(end), Unbuilt::NoMatchingOverload);
+    let mut rounds = Rounds::new(member_unit(&definitions, "A", "e"), None);
+    match rounds.next() {
+        Next::Need(need) => assert_eq!(need.makes.len(), 1, "`mk` makes its `Plate`"),
+        other => panic!("the rounds enter `mk`, not {other:?}"),
+    }
 }
 
 #[test]

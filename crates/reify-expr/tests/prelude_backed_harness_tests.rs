@@ -122,14 +122,12 @@ fn val_5mm() -> Value {
 /// (b) under `prelude_backed_functions(&module)` it yields 5mm, which is
 ///     `through`'s `.ri` body `{ x }` having genuinely run.
 ///
-/// Dispatch works because the broadest tier of `find_matching_compiled_function`
-/// — the wildcard pass, gated on `!f.type_params.is_empty()` — treats any param
-/// carrying a type/dim param as a wildcard, where the exact-equality tier ahead
-/// of it cannot bind anything generic. That is what lets the generic
-/// `through<T>(x: T)` signature bind a concrete `Scalar[m]` argument, and it is
-/// the mechanism this whole harness depends on. (The full tier list and their
-/// ordering live on `find_matching_compiled_function`'s own doc comment; this
-/// harness only depends on the wildcard tier existing.)
+/// Dispatch works because the call node carries the callee the compiler
+/// resolved — `through` of the stdlib module that declares it, with its
+/// declared params `[T]` — and `find_matching_compiled_function` looks that
+/// callee up exactly (PRD cross-module-lexical-scoping C-I8), whatever the
+/// concrete `Scalar[m]` argument's type. That is the mechanism this whole
+/// harness depends on: the callee must be in the table.
 ///
 /// If a future change regresses the guards back to a user-source-only table,
 /// half (b) breaks loudly here rather than silently degrading the 17
@@ -302,9 +300,9 @@ const OVERLOAD_MISRESOLVED: &[&str] = &[];
 /// spelled at a call site — and `Applied{name:"Result", ..}` — how result.ri's
 /// signatures spell it — are the SAME family here. Collapsing them is what lets
 /// this test compare a call site's subject against the selected candidate's
-/// `params[0]` at all: they are never `==`, so the exact-equality tier of
-/// `find_matching_compiled_function` can never resolve a Result subject, and
-/// which candidate wins is decided further down the tier list.
+/// `params[0]` at all: they are never `==`. Which candidate wins is the
+/// compiler's overload resolution, recorded in the call node's callee and
+/// looked up exactly by `find_matching_compiled_function` (C-I8).
 fn overload_family(t: &reify_core::Type) -> String {
     use reify_core::Type;
     match t {
@@ -343,15 +341,9 @@ fn as_call(expr: &CompiledExpr) -> (&reify_ir::FnRef, &[CompiledExpr]) {
 /// intercepts are live, which is exactly why the claim is split this way rather
 /// than tested by an intercept-removal edit that must never be committed.
 ///
-/// Note this is also the first coverage of pass 2 of
-/// `find_matching_compiled_function`: the matcher's own unit-test file,
-/// crates/reify-expr/tests/find_matching_compiled_function_tests.rs, builds every
-/// fixture with `type_params: vec![]` and so never reaches the wildcard pass.
-///
 /// MEASURED RESULT: all 12 pairs match, including `map_or`/3 and `map_err`/2,
-/// whose lambda argument passes through the wildcard as a
-/// `Function{params, return_type}` param. No pair had to be excluded as a
-/// measured limitation.
+/// whose lambda argument binds a `Function{params, return_type}` param. No
+/// pair had to be excluded as a measured limitation.
 ///
 /// On assertion (a) being trivially satisfiable: none of these fixtures defines
 /// a user `fn`, so `module.functions` is empty and (a) can only hold. That is

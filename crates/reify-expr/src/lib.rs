@@ -83,9 +83,6 @@ use std::sync::Arc;
 
 use reify_ast::QuantifierKind;
 use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, FIELD_ENTITY_PREFIX, Rational, SourceSpan, Type, ValueCellId};
-use reify_core::overload::{
-    slot_matches_exact_tier, slot_matches_head_tier, slot_matches_wildcard_tier,
-};
 use reify_core::scalar_tolerance::scalars_equal;
 use reify_core::vecmath::{quat_mul, quat_rotate};
 use reify_ir::datum_projection::{FeatureDatumMember, ReceiverKind};
@@ -1799,189 +1796,26 @@ fn eval_ad_hoc_selector(
     }
 }
 
-/// Find the compiled function matching `name`, arity, and per-parameter
-/// [`Type`] compatibility against the compiled arguments' result types.
+/// Find the compiled function `callee` names: the one whose defining module,
+/// name and declared parameter types equal the callee's
+/// ([`CompiledFunction::is`]). The lookup is exact; evaluation never
+/// re-resolves an overload. The compiler chose the function and recorded it in
+/// the call node (PRD cross-module-lexical-scoping C-I7, C-I8), so two
+/// same-signature functions of different modules, or two overloads of one,
+/// can never be confused here, whatever order `fns` lists them in.
 ///
-/// This is the canonical overload-resolution helper shared by:
-/// - [`eval_user_function_call`] in this crate, and
-/// - the `@optimized` `UserFunctionCall` → `ComputeNode` lowering site in
-///   `reify-eval/src/engine_eval.rs`.
-///
-/// Mirrors the compile-time `reify_compiler::type_compat::resolve_function_overload`
-/// so eval re-selects the SAME overload the compiler chose (task 4231 β-eval):
-/// - For a non-generic candidate (`type_params` empty) every *concrete* param keeps
-///   **exact** type equality against a concrete arg, but a **trait-object**-carrying
-///   param (e.g. `List<Load>`) acts as a wildcard — mirroring compile-side
-///   `resolve_function_overload`, which applies the trait-object wildcard to ALL
-///   candidates regardless of genericity (esc-4093-152). A type-param-carrying
-///   ARG is a wildcard too (D4 / task-4232 γ), so a concrete param DOES accept a
-///   `T`-typed value handed to it from inside a generic fn body — pinned by
-///   `bare_type_param_arg_resolves_a_non_generic_concrete_candidate`. That
-///   disjunct is self-scoping to generic fn bodies, which are the only place an
-///   arg type can carry a type param, so for CONCRETE-arg callers a non-generic
-///   fn with no trait-object params is bit-for-bit unchanged (INV-6).
-/// - For a *generic* candidate a type-param-carrying param acts as a **wildcard**
-///   (matches any arg type) — eval is type-erased (INV-2), so the concrete arg
-///   binds the param positionally with no runtime type check.
-/// - **Exact-match-wins tie-break:** if any candidate passes
-///   [`slot_matches_exact_tier`] at ALL params, generic wildcard matches are
-///   discarded first, so a concrete overload still beats a generic one
-///   (mirrors resolve_function_overload).
-///
-/// # Three tie-break tiers
-///
-/// The per-slot tier predicates live in [`reify_core::overload`], which is
-/// their normative home (#5689) — this function and compile-side
-/// `resolve_function_overload` call the SAME
-/// [`slot_matches_wildcard_tier`] / [`slot_matches_head_tier`], so the two
-/// cannot disagree about whether a param slot accepts an arg; tier 1 is the
-/// shared [`slot_matches_exact_tier`] too. See that
-/// module's doc for the disjunct lists, their `is_generic` gating and the
-/// caller contract; do not restate them here.
-///
-/// What is EVAL-SIDE policy, and therefore lives here:
-///
-/// 1. **exact** — every param slot passes [`slot_matches_exact_tier`].
-/// 2. **head-narrowed** — among the wildcard-eligible candidates of tier 3,
-///    those that also pass [`slot_matches_head_tier`].
-/// 3. **wildcard** — those that pass [`slot_matches_wildcard_tier`].
-///
-/// Each tier is a FILTER over the next-broader one and an empty tier falls
-/// through to it. Selection is FIRST-MATCH-WINS over the surviving set (the
-/// fused single scan below), where compile-side instead classifies by set size
-/// into Resolved / Ambiguous / NoMatch. That difference is legitimate: eval
-/// runs after the compiler has already accepted the program.
-///
-/// Tier 2 exists to disambiguate two same-named GENERIC overloads whose params
-/// both wildcard-match the same subject and which tier 3 therefore cannot tell
-/// apart — the stdlib `unwrap_or` / `or_else` / `fallback` pairs declared over
-/// both `Option<T>` and `Result<T, E>`. Without it, selection among those
-/// degenerates to first-match-wins on table order and eval silently binds a
-/// different overload than the compiler typechecked.
-///
-/// **Contract: tier 2 only ever NARROWS.** It is applied as a filter over
-/// tier 3's candidate set, never as a standalone pass, so it can never select a
-/// candidate tier 3 rejects. When no candidate survives it, resolution falls
-/// through to tier 3 unchanged — so a subject whose head matches nothing still
-/// resolves exactly as it did before tier 3 gained a predecessor.
-///
-/// The DIRECTION of that narrowing is worth stating exactly, because #5689
-/// inverted it here: tier 2 is NOT a superset of tier 3 for a non-generic
-/// candidate. With `is_generic == false` the head tier's `heads_unifiable` arm
-/// is gated off and head genuinely IS a subset of wildcard — the same relation
-/// [`reify_core::overload`]'s module doc states. So tier 2 CAN drop a
-/// non-generic candidate: a concrete same-head param facing an arg whose heads
-/// unify only through an R1 placeholder slot (e.g. `Result<Length, String>` vs
-/// `Result<Length, ?E>`) passes tier 3 and fails tier 2's bare-user-`TypeParam`
-/// disjunct. Being a filter over tier 3's survivors, tier 2 can
-/// still only ever narrow — never admit a candidate tier 3 rejected.
-///
-/// The narrowing is per-CANDIDATE but its effect is per-SET, and the
-/// distinction matters in a MIXED set: tier 2 may drop a head-mismatched
-/// GENERIC candidate and thereby promote a non-generic one that table order
-/// had kept behind it. That is the intended answer, not a side effect — it is
-/// what compile-side `resolve_function_overload` resolves to, its own
-/// `head_matches` tier narrowing the same set the same way. Pinned by
-/// `mixed_set_head_mismatched_generic_yields_to_non_generic_trait_object`.
-///
-/// If the resolution rule ever grows (e.g. subtyping, coercion ranking,
-/// operator-overloading nuance), update only this function; both call sites
-/// will inherit the fix automatically.
+/// Shared by [`eval_user_function_call`] in this crate and the `@optimized`
+/// `UserFunctionCall` → `ComputeNode` lowering site in
+/// `reify-eval/src/engine_eval.rs`. `None` means the evaluated table does not
+/// hold the callee; the caller records that miss
+/// (`making::function_not_called`).
 pub fn find_matching_compiled_function<'a>(
     fns: &'a [CompiledFunction],
     callee: &reify_ir::FnRef,
-    args: &[CompiledExpr],
+    // TODO(#9363): the argument list is unused; #9363 deletes this function for an indexed table on EvalContext.
+    _args: &[CompiledExpr],
 ) -> Option<&'a CompiledFunction> {
-    let name = callee.name();
-    let arity_match = |f: &&CompiledFunction| f.name == name && f.params.len() == args.len();
-    let exact = |f: &CompiledFunction| {
-        let is_generic = !f.type_params.is_empty();
-        f.params
-            .iter()
-            .zip(args.iter())
-            .all(|((_, param_ty), arg)| {
-                slot_matches_exact_tier(param_ty, &arg.result_type, is_generic)
-            })
-    };
-
-    // Tier 3's predicate — the SAME function compile-side
-    // `resolve_function_overload` applies. Disjuncts and their `is_generic`
-    // gating: `reify_core::overload::slot_matches_wildcard_tier`.
-    //
-    // Why an eval/compile disagreement here is not cosmetic: a non-generic fn
-    // like `solve_elastic_static(loads: List<Load>, supports: List<Support>)`
-    // that resolves at compile time but returns None here means the
-    // `@optimized` ComputeNode dispatch never fires (esc-4093-152), and the
-    // call silently evaluates to `Value::Undef`.
-    let wildcard = |f: &&CompiledFunction| {
-        let is_generic = !f.type_params.is_empty();
-        f.params
-            .iter()
-            .zip(args.iter())
-            .all(|((_, param_ty), arg)| {
-                slot_matches_wildcard_tier(param_ty, &arg.result_type, is_generic)
-            })
-    };
-
-    // Middle tier: among the wildcard-eligible candidates, prefer those whose
-    // params are also constructor-head-compatible with their args. This is what
-    // tells two same-named GENERIC overloads apart when both wildcard-match the
-    // same subject — the stdlib `unwrap_or`/`or_else`/`fallback` pairs declared
-    // over both `Option<T>` and `Result<T, E>`, where the wildcard pass alone
-    // degenerates to first-match-wins on table order. Disjuncts, the dim-param
-    // carve-out and the bare-vs-headed-`TypeParam`-arg rule:
-    // `reify_core::overload::slot_matches_head_tier`.
-    let head = |f: &&CompiledFunction| {
-        let is_generic = !f.type_params.is_empty();
-        f.params
-            .iter()
-            .zip(args.iter())
-            .all(|((_, param_ty), arg)| {
-                slot_matches_head_tier(param_ty, &arg.result_type, is_generic)
-            })
-    };
-
-    // Screening `head` through `wildcard` is LOAD-BEARING: `head` must only ever
-    // be asked about candidates that ALREADY passed `wildcard`, never run
-    // standalone. Tier 2 is NOT a subset of tier 3 (e.g. generic candidate,
-    // param `Applied{"Result",[Int,String]}` vs arg `Enum("Result")`:
-    // head-matches via the erased-subject arm, but carries no type param and is
-    // not equal, so it is wildcard-INELIGIBLE), so a standalone head pass could
-    // SELECT candidates the wildcard pass rejects — widening resolution rather
-    // than narrowing it.
-    //
-    // This is the caller contract stated normatively in
-    // `reify_core::overload`'s module doc, where it binds BOTH consumers of the
-    // shared ladder rather than just this one. The counterexample itself is
-    // pinned there by
-    // `slot_matches_head_tier_is_not_a_subset_of_the_wildcard_tier`; this
-    // function's own screening behaviour is pinned by
-    // `head_match_alone_never_selects_a_wildcard_ineligible_candidate` in
-    // tests/find_matching_compiled_function_tests.rs.
-    //
-    // ONE scan for all three tiers, not one per tier: each is an independent
-    // per-candidate predicate applied in a fixed priority order, so recording
-    // the first hit of each and returning them in that order is equivalent to
-    // three chained passes — and `fns` on the eval hot path is the merged
-    // prelude table (hundreds of entries), each extra pass re-running
-    // `arity_match` over all of it. Tier 1 still short-circuits; tiers 2 and 3
-    // cannot, since a LATER candidate may still match exactly.
-    let mut first_head = None;
-    let mut first_wildcard = None;
-    for f in fns.iter().filter(arity_match) {
-        // Tier 1 wins wherever it appears in table order.
-        if exact(f) {
-            return Some(f);
-        }
-        if first_head.is_none() && wildcard(&f) {
-            if head(&f) {
-                first_head = Some(f);
-            } else if first_wildcard.is_none() {
-                first_wildcard = Some(f);
-            }
-        }
-    }
-    first_head.or(first_wildcard)
+    fns.iter().find(|f| f.is(callee))
 }
 
 /// Evaluate a compiled function's body with pre-evaluated `Value` arguments.
@@ -2048,10 +1882,8 @@ fn eval_user_function_call(
         return Value::Undef;
     }
 
-    // Look up function by name, arity, and param types (to disambiguate overloads).
-    // The compiler uses exact type matching during resolution, so the compiled args'
-    // result_types exactly equal the selected overload's param types. Matching on
-    // these result_types selects the same overload the compiler chose.
+    // Look up the function the compiler chose, by its module, name and
+    // declared param types (C-I8); a miss records its cause.
     let func = match find_matching_compiled_function(ctx.functions, callee, args) {
         Some(f) => f,
         None => return making::function_not_called(callee, ctx),
@@ -3055,9 +2887,9 @@ fn invoke_solve_elastic_static(args: &[Value], ctx: &EvalContext) -> Value {
     // ASSUMPTION: exactly one `solve_elastic_static` function exists at arity
     // `args.len()` in `ctx.functions`. If a future overload were added at the
     // same arity, `.find()` would return whichever definition appears first —
-    // a latent footgun. The type-aware `find_matching_compiled_function` can be
-    // used here if/when a second arity-7 overload lands. For now, document the
-    // single-definition invariant rather than pay the type-matching overhead.
+    // a latent footgun. If a second arity-7 overload lands, look the call's
+    // callee up exactly with `find_matching_compiled_function` (C-I8) instead.
+    // For now, document the single-definition invariant.
     let func = match ctx
         .functions
         .iter()
@@ -7496,16 +7328,12 @@ mod tests {
 
     #[test]
     fn find_matching_resolves_generic_field_param_call() {
-        // Parity guard (esc-4231-126): a generic candidate whose param embeds a
-        // type-param inside a NON-collection constructor (`Field<T, Real>`) must
-        // be selected by the eval-side resolver for a concrete `Field<Real, Real>`
-        // arg, exactly as compile-time `resolve_function_overload` does. When
-        // `type_carries_type_param` covered only the `Option`/`List`/`Set`/`Map`
-        // wrappers, `Field<T, _>` fell through to its `_ => false` arm → the
-        // generic param was NOT a wildcard → the call resolved at compile time
-        // but evaled to `Undef`. Both resolvers now share one predicate
-        // (`reify_core::overload`), so this pins the `Field` walk itself rather
-        // than agreement between two copies of it.
+        // Regression (esc-4231-126): a generic function whose param embeds a
+        // type-param inside a NON-collection constructor (`Field<T, Real>`) is
+        // found for a call whose concrete arg is `Field<Real, Real>`; that call
+        // once resolved at compile time but evaluated to `Undef`. Evaluation now
+        // looks the callee up by its declared params (C-I8), so the concrete
+        // arg type plays no part.
         let params = vec![(
             "x".to_string(),
             Type::Field {
@@ -7550,17 +7378,14 @@ mod tests {
 
     #[test]
     fn find_matching_resolves_trait_object_param_for_non_generic_fn() {
-        // Parity guard (esc-4093-152): a NON-generic candidate whose param is a
-        // trait object inside a `List` (`List<Load>`) must be selected by the
-        // eval-side resolver for a concrete `List<StructureRef("PointLoad")>` arg,
-        // exactly as compile-time `resolve_function_overload` does — the
-        // trait-object disjunct is ungated, so it applies to EVERY candidate,
-        // not just generic ones. When the whole wildcard pass was gated on
-        // `!type_params.is_empty()`, the FEA
+        // Regression (esc-4093-152): a NON-generic function whose param is a
+        // trait object inside a `List` (`List<Load>`) is found for a call whose
+        // concrete arg is `List<StructureRef("PointLoad")>`. The FEA
         // `solve_elastic_static(loads: List<Load>, supports: List<Support>)`
-        // signature resolved at compile time but the eval-side resolver returned
-        // None → the `@optimized` ComputeNode dispatch never fired ("found
-        // targets: []").
+        // signature once resolved at compile time while evaluation found
+        // nothing, so the `@optimized` ComputeNode dispatch never fired ("found
+        // targets: []"). Evaluation now looks the callee up by its declared
+        // params (C-I8), so the concrete arg type plays no part.
         let params = vec![(
             "loads".to_string(),
             Type::List(Box::new(Type::TraitObject("Load".to_string()))),

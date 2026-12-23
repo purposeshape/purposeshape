@@ -1483,8 +1483,8 @@ fn eval_dual_user_fn(
         });
         return DualValue::opaque(Value::Undef);
     }
-    // Overload selection by name, arity and param types, exactly as the
-    // evaluator resolves it — a different overload would be a different
+    // The callee the compiler recorded, looked up exactly as the evaluator
+    // looks it up (C-I8) — a different overload would be a different
     // function and therefore a different derivative.
     let Some(func) = crate::find_matching_compiled_function(ctx.functions, callee, args)
     else {

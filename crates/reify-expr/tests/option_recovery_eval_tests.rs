@@ -312,11 +312,10 @@ fn fallback_undef_subject_returns_undef() {
 // helper's doc for why its unfiltered list dispatches identically).
 //
 // WHAT THEY GUARD, MEASURED. The stdlib `.ri` bodies ARE registered here and DO
-// compete: each generic placeholder is the candidate
-// `find_matching_compiled_function` selects, via its generic-wildcard pass
-// (reify-expr/src/lib.rs:1546-1574). So intercept removal now yields the
-// placeholder's WRONG VALUE, which is the PRD's silent-wrong-value drift mode —
-// not merely `Undef`.
+// compete: each generic placeholder is the callee the compiler records and
+// `find_matching_compiled_function` looks up exactly (C-I8). So intercept
+// removal now yields the placeholder's WRONG VALUE, which is the PRD's
+// silent-wrong-value drift mode — not merely `Undef`.
 //
 // MEASURED (task 5593; the three gates in reify-expr's `UserFunctionCall` arm —
 // `option_recovery::is_combinator`, `map_or`/3 and `map_err`/2 — locally set to

@@ -102,8 +102,8 @@ fn visit(
 /// geometry member whose shape is not made is blocked (scenario G1). A
 /// node typed geometry or selector is the evaluator's to describe, save
 /// what θ (#12302) routes. A call of a function written in source is
-/// resolved as the evaluator resolves it; one that resolves to no function
-/// is the reader's to answer.
+/// looked up as the evaluator looks it up, by its callee (C-I8); one whose
+/// callee is not in the table is the reader's to answer.
 fn unbuilt_form(
     node: &CompiledExpr,
     in_function: bool,
@@ -437,12 +437,15 @@ mod tests {
         assert_eq!(census(member_unit(&definitions, "C", "other")), None);
     }
 
-    /// A call naming a function with an optimized target that resolves to
-    /// none of its overloads, relying on a parameter default of `undef`
-    /// whose filled-in literal the compile types `Error`, is the reader's to
-    /// answer (`NoMatchingOverload`): the census refuses no call by name.
+    /// A call of a function with an optimized target relying on a parameter
+    /// default of `undef`, whose filled-in literal the compile types `Error`,
+    /// resolves to the function the compiler chose: evaluation looks its
+    /// callee up by module, name and declared parameter types (PRD
+    /// cross-module-lexical-scoping C-I8), so it is a compute call naming its
+    /// target. (While evaluation re-resolved calls by argument types, it
+    /// resolved to no overload and was the reader's to answer.)
     #[test]
-    fn a_call_resolving_to_no_overload_of_a_compute_function_is_the_reader_s() {
+    fn a_call_relying_on_an_undef_default_of_a_compute_function_names_its_target() {
         let definitions = compiled(
             "@optimized(\"test::padded\")\n\
              fn padded(x : Length = undef) -> Length { x * 2 }\n\
@@ -458,12 +461,17 @@ mod tests {
         match &unit.tree.kind {
             CompiledExprKind::UserFunctionCall { callee, args } => assert!(
                 reify_expr::find_matching_compiled_function(&unit.functions, callee, args)
-                    .is_none(),
-                "the call resolves to no overload"
+                    .is_some_and(|function| function.name == "padded"),
+                "the call resolves to `padded`"
             ),
             other => panic!("`p` is a call of `padded`, not {other:?}"),
         }
-        assert_eq!(census(unit), None);
+        assert_eq!(
+            census(unit),
+            Some(Unbuilt::ComputeCall {
+                target: "test::padded".to_string()
+            })
+        );
     }
 
     /// Scenario F1's call of a stdlib compute function.

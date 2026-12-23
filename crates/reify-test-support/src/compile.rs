@@ -156,8 +156,9 @@ pub fn bootstrap_compile_source_with_stdlib(source: &str) -> reify_compiler::Com
 /// This helper keeps the shadowed entry instead: user fns first, then the whole
 /// prelude, unfiltered. That was reify-eval's own runtime shape until task
 /// #5524 folded it into `DefEnv::function_table`. The two shapes are
-/// dispatch-EQUIVALENT: dispatch is a first-match-wins linear scan, and user
-/// functions stay FIRST, so a shadowed prelude entry is unreachable in either.
+/// dispatch-EQUIVALENT: dispatch looks the call's callee up by module, name and
+/// param types (C-I8), and the compiler names the user function as the callee
+/// of a call it shadows, so a shadowed prelude entry is unreachable in either.
 ///
 /// # Example
 ///

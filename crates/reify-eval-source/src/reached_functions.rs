@@ -84,11 +84,11 @@ pub(crate) fn named_in(
 
 /// The name two functions of `reached` share, with the same parameter
 /// types, for the first such pair in the order given. reify-expr's evaluator
-/// looks a called function up by name and the types of its arguments, so it
-/// would call one of the two for both. Its lookup
-/// (`reify_expr::find_matching_compiled_function`) also matches a generic
-/// parameter, after an exact match anywhere in the table, so this finds
-/// only some of the pairs it would confuse.
+/// now looks a called function up by its module, name and parameter types
+/// (`reify_expr::find_matching_compiled_function`, PRD
+/// cross-module-lexical-scoping C-I8), so two such functions of different
+/// modules are no longer confused and this refusal over-approximates: it
+/// ignores the module. Its removal is owned by #11206.
 pub(crate) fn indistinguishable(reached: &[Reached<'_, '_>]) -> Option<String> {
     reached.iter().enumerate().find_map(|(k, (first, _))| {
         reached[k + 1..]

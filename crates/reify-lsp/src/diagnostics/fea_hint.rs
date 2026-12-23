@@ -210,9 +210,10 @@ pub(super) const FEA_NOT_EVALUATED_HINT: &str =
 ///
 /// Caller precedence note: the caller builds this map from the dispatch
 /// table, where module-local functions precede prelude functions, and inserts
-/// with "first occurrence wins" — mirroring `find_matching_compiled_function`'s
-/// (`reify-expr/src/lib.rs`) first-match-wins precedent for "which function
-/// does this name resolve to". This means a module-local function that
+/// with "first occurrence wins" — mirroring the compiler's resolution, in
+/// which a module-local function shadows a same-signature prelude one and the
+/// call node then names the local function as its callee (C-I7). This means a
+/// module-local function that
 /// happens to share a prelude solver's name (e.g. a user helper also named
 /// `solve_elastic_static`) correctly shadows the prelude entry here,
 /// avoiding a false-positive hint attributed to the prelude solver when the

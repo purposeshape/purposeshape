@@ -70,9 +70,9 @@ pub enum UncalledFunction {
     /// The unit's function table holds no function of the name: a lambda
     /// another cell made calls a function only that cell's unit reaches.
     NotInTable,
-    /// The table holds functions of the name, but none takes the call's
-    /// compiled argument types: a call relying on a parameter default of
-    /// `undef`, whose filled-in literal is typed `Error`.
+    /// The table holds functions of the name, but none is the call's
+    /// callee: none has its module and parameter types (PRD
+    /// cross-module-lexical-scoping C-I8).
     NoOverloadMatches,
 }
 

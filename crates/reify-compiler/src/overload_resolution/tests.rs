@@ -1007,15 +1007,14 @@ fn overload_leaky_headed_arg_excludes_non_generic_candidate() {
     }
 }
 
-/// Compile-side pin for the mixed generic / non-generic overload set that
-/// eval-side
-/// `mixed_set_head_mismatched_generic_yields_to_non_generic_trait_object`
-/// (crates/reify-expr/tests/find_matching_compiled_function_tests.rs)
-/// asserts against. That test claims its promotion "is what compile-side
-/// `resolve_function_overload` resolves to"; since the whole point of #5685
-/// is compile/eval agreement, the claim is pinned here rather than left as
-/// prose. `resolve_function_overload` is `pub(crate)` in a private module,
-/// so this half can only live compiler-side.
+/// Compile-side pin for the mixed generic / non-generic overload set that an
+/// eval-side test,
+/// `mixed_set_head_mismatched_generic_yields_to_non_generic_trait_object`,
+/// asserted against until evaluation stopped selecting overloads (C-I8). That
+/// test claimed its promotion "is what compile-side
+/// `resolve_function_overload` resolves to"; the claim is pinned here.
+/// `resolve_function_overload` is `pub(crate)` in a private module, so the pin
+/// can only live compiler-side.
 ///
 /// Both candidates land in `matches` (the generic one via
 /// `type_carries_type_param`, the non-generic one via its trait object), so
@@ -1091,8 +1090,8 @@ fn overload_bare_type_param_arg_still_resolves() {
 }
 
 // ── β #8014 (PRD generic-enum-type-arg-retention §7 C-4): tier 3 arg side ─
-// Compile twins of the eval-side pins in
-// crates/reify-expr/tests/find_matching_compiled_function_tests.rs.
+// These had eval-side twins until evaluation stopped selecting overloads
+// (C-I8).
 
 /// R1 unbound-placeholder shorthand.
 fn ph(name: &str) -> Type {
@@ -1169,7 +1168,7 @@ fn overload_bare_placeholder_arg_rejects_a_concrete_candidate() {
 }
 
 // ── γ #8015 (PRD generic-enum-type-arg-retention §4 step 5): tier 1 ─────
-// Eval twin in crates/reify-expr/tests/find_matching_compiled_function_tests.rs.
+// It had an eval twin until evaluation stopped selecting overloads (C-I8).
 
 /// Tier 1 (EXACT) treats an R1 placeholder slot as unknown: a concrete
 /// `f(r: Result<Length, String>)` is an exact match for a `Result<Length, ?E>`

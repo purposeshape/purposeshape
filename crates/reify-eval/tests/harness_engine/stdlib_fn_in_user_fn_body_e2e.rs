@@ -212,38 +212,78 @@ fn fn_body_ctor_of_same_module_structure_resolves_its_stdlib_default() {
     assert_wrapped_equals_direct(&result, "FnBodyCtorRoute", "direct_first", "via_fn_first");
 }
 
-/// KNOWN LIMITATION, owned by #9363 (eval runs the overload the compiler
-/// chose), which flips this test and the next: the earlier wrapper's call
-/// binds the stdlib fn at compile time, but eval re-resolves it user-first, so
-/// a stdlib name shadowed by a LATER-declared user fn dispatches to the user fn
-/// at runtime, from inside the earlier wrapper too.
-#[test]
-fn later_declared_user_shadow_wins_at_runtime() {
-    let compiled = bootstrap_parse_and_compile_with_stdlib(LATER_SHADOW_SRC);
-    let mut engine = make_simple_engine();
-    let result = engine.eval(&compiled);
-
-    assert_wrapped_equals_direct(&result, "LaterShadow", "top", "via_wrapper");
+/// `structure.cell` is Undef, and its recorded cause is an
+/// `OpContractFailed { UnboundCallee }`: its call names a callee the evaluated
+/// function table does not hold (C-I8, INV-SF-1).
+fn assert_unbound_callee(
+    engine: &reify_eval::Engine,
+    result: &EvalResult,
+    structure: &str,
+    cell: &str,
+) {
+    assert!(
+        cell_value(result, structure, cell).is_undef(),
+        "{structure}.{cell} must be Undef"
+    );
+    let causes = engine.undef_causes();
+    let cause = causes.get(&ValueCellId::new(structure, cell));
+    assert!(
+        matches!(
+            cause,
+            Some(UndefCause::OpContractFailed {
+                code: reify_core::DiagnosticCode::UnboundCallee,
+                ..
+            })
+        ),
+        "{structure}.{cell} must carry OpContractFailed {{ UnboundCallee }}; got {cause:?}"
+    );
 }
 
-/// The same #9363 limitation when the shadow's return type differs: the
-/// `List<Length>`-typed wrapper evaluates to the shadow's bare Length, and
-/// indexing it is Undef.
+/// A stdlib name shadowed by a LATER-declared user fn. The earlier wrapper's
+/// call binds the stdlib fn at compile time, the shadow not being declared
+/// yet when the wrapper's body compiles, and evaluation looks that callee up
+/// exactly (PRD cross-module-lexical-scoping C-I8) instead of re-resolving it
+/// user-first as it once did, when the wrapper evaluated to the shadow's
+/// `[7mm]`. The bound function table holds one function per signature, so the
+/// shadow keeps the stdlib fn out of it: the wrapper's call is Undef with its
+/// cause recorded. The direct call still runs the shadow. Adding every
+/// function of the program's modules, the standard library included, to the
+/// table (C-I9) is what gives this call the compiler's answer, the stdlib
+/// list.
 #[test]
-fn later_declared_retyped_shadow_wins_at_runtime_despite_the_wrapper_type() {
+fn a_later_declared_user_shadow_leaves_the_wrappers_stdlib_callee_unbound() {
+    let compiled = bootstrap_parse_and_compile_with_stdlib(LATER_SHADOW_SRC);
+    let mut engine = make_simple_engine();
+    engine.set_capture_undef_causes(true);
+    let result = engine.eval(&compiled);
+
+    let top = cell_value(&result, "LaterShadow", "top");
+    assert!(
+        matches!(&top, Value::List(items) if items.len() == 1),
+        "premise: the direct call runs the user shadow `[7mm]`; got {top:?}"
+    );
+    assert_unbound_callee(&engine, &result, "LaterShadow", "via_wrapper");
+}
+
+/// The same shadow when its return type differs from the stdlib fn's: the
+/// `List<Length>`-typed wrapper's stdlib callee is unbound as above (it once
+/// evaluated to the shadow's bare Length), and indexing it is Undef.
+#[test]
+fn a_later_declared_retyped_shadow_leaves_the_wrappers_stdlib_callee_unbound() {
     let compiled = bootstrap_parse_and_compile_with_stdlib(LATER_RETYPED_SHADOW_SRC);
     let mut engine = make_simple_engine();
+    engine.set_capture_undef_causes(true);
     let result = engine.eval(&compiled);
 
     let top = cell_value(&result, "LaterRetypedShadow", "top");
     assert!(
-        !matches!(top, Value::List(_)),
+        !top.is_undef() && !matches!(top, Value::List(_)),
         "premise: the user shadow returns a bare Length; got {top:?}"
     );
-    assert_wrapped_equals_direct(&result, "LaterRetypedShadow", "top", "via_wrapper");
+    assert_unbound_callee(&engine, &result, "LaterRetypedShadow", "via_wrapper");
     assert!(
         cell_value(&result, "LaterRetypedShadow", "indexed").is_undef(),
-        "indexing the wrapper's bare-Length value must be Undef"
+        "indexing the wrapper's Undef value must be Undef"
     );
 }
 

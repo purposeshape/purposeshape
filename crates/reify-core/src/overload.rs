@@ -1,14 +1,19 @@
-//! The three-tier overload-resolution ladder — one definition, shared by the
-//! compile-time and eval-time resolvers (plus one tier-3-only consumer).
+//! The three-tier overload-resolution ladder — one definition, used by the
+//! compile-time resolver (plus one tier-3-only consumer).
 //!
 //! This module is the NORMATIVE home of the per-slot predicates that decide
 //! whether a candidate function's declared parameter type accepts a given
-//! argument type. It exists so that compile-time and eval-time overload
-//! selection cannot disagree about the same call: a divergence between them is
-//! the esc-4231-120/126 / esc-4093-152 class, where a call typechecks against
-//! one overload and then evaluates against another (or, worse, against none —
-//! silently yielding `Value::Undef`). Before #5689 the predicates below lived
-//! as a hand-synced mirror pair, and had in fact drifted.
+//! argument type. It was hoisted here (#5689) so that compile-time and
+//! eval-time overload selection could not disagree about the same call: a
+//! divergence between them is the esc-4231-120/126 / esc-4093-152 class, where
+//! a call typechecks against one overload and then evaluates against another
+//! (or, worse, against none — silently yielding `Value::Undef`). Before #5689
+//! the predicates below lived as a hand-synced mirror pair, and had in fact
+//! drifted. Evaluation no longer selects an overload at all: the compiler
+//! records the chosen function in the call node and evaluation looks it up
+//! exactly (PRD cross-module-lexical-scoping C-I8,
+//! `reify_expr::find_matching_compiled_function`), so that class is closed by
+//! construction and the ladder has one consumer.
 //!
 //! # The ladder
 //!
@@ -42,7 +47,7 @@
 //! module's tests.
 //!
 //! Ladder consumers therefore take tier 1 from [`slot_matches_exact_tier`]
-//! and never call [`eq_modulo_placeholders`] standalone, or compile and eval
+//! and never call [`eq_modulo_placeholders`] standalone, or two consumers
 //! could pick different overloads for the same placeholder-typed call.
 //!
 //! # Caller contract: tier 2 is a FILTER, not a pass
@@ -77,10 +82,9 @@
 //!   `!f.type_params.is_empty()`);
 //! - the per-candidate `.all()` over slots;
 //! - the final classification over the surviving set — `reify-compiler`
-//!   reports `Resolved` / `Ambiguous` / `NoMatch` by set size, while
-//!   `reify-expr` takes first-match-wins.
+//!   reports `Resolved` / `Ambiguous` / `NoMatch` by set size.
 //!
-//! Those differ legitimately between the two resolvers. The DISJUNCT LISTS —
+//! Those may differ legitimately between consumers. The DISJUNCT LISTS —
 //! the thing that actually drifted — do not, and live here.
 //!
 //! # Why the API is per-SLOT and not per-candidate
@@ -88,10 +92,9 @@
 //! A per-candidate API would have to name `CompiledFunction`, which lives in
 //! `reify-ir` — and `reify-ir` depends on `reify-core`, so naming it here
 //! would break the B1 zero-`reify-*`-deps invariant locked by
-//! `crates/reify-core/tests/dag_invariant.rs`. The two callers also hold
-//! different argument shapes (`&[Type]` compile-side vs `&[CompiledExpr]`
-//! eval-side, needing `arg.result_type`). Per-slot over `&Type` is the widest
-//! contract both can share.
+//! `crates/reify-core/tests/dag_invariant.rs`. Per-slot over `&Type` also
+//! names no caller's argument shape (the eval-time resolver that shared it
+//! until C-I8 held `&[CompiledExpr]`, needing `arg.result_type`).
 //!
 //! # Why the public predicates are `#[inline]`
 //!
@@ -103,7 +106,7 @@
 //! non-generic `pub fn` without the attribute is not cross-crate inlinable —
 //! so the hoist alone would have turned each one into an opaque call on a
 //! path that runs once per param slot, per arity-matching candidate, per call
-//! evaluated. The attribute restores the pre-hoist opportunity. It is a
+//! resolved. The attribute restores the pre-hoist opportunity. It is a
 //! codegen hint only: nothing here depends on it for correctness, and the
 //! recursive walks below are still walks.
 //!
@@ -114,9 +117,10 @@
 //!
 //! # Consumers
 //!
-//! `reify_compiler::type_compat::resolve_function_overload` (compile time) and
-//! `reify_expr::find_matching_compiled_function` (eval time) — the drift pair
-//! this module exists for.
+//! `reify_compiler::type_compat::resolve_function_overload` (compile time).
+//! Its former eval-time twin, `reify_expr::find_matching_compiled_function`,
+//! no longer consults the ladder: it looks up the callee the compiler
+//! recorded, by module, name and parameter types (C-I8).
 //!
 //! Plus one tier-3-only consumer: reify-compiler's compile-time
 //! trait-assoc-fn dispatch (`obj.(Trait::fn)(args)`, the `TraitMethodCall` arm
@@ -709,7 +713,7 @@ fn arg_side_admits(param_ty: &Type, arg_ty: &Type) -> bool {
 /// work is done, never the answer. `param_ty == arg_ty` is placed ahead of the
 /// arg-side disjunct because the equality bails on the first differing
 /// discriminant, whereas the arg side walks a headed argument type (and then
-/// `heads_unifiable`) — and on the eval hot path this predicate runs for every
+/// `heads_unifiable`) — and overload resolution runs this predicate for every
 /// arity-matching non-exact candidate in the merged prelude table. Reordering
 /// (or adding) disjuncts is therefore free; do not read meaning into it.
 #[inline]
@@ -2311,9 +2315,9 @@ mod tests {
 
     /// `(param, arg, is_generic, expected, label)` for tier 1 as the ladder
     /// consumes it. Every verdict is `eq_modulo_placeholders(param, arg) &&
-    /// slot_matches_wildcard_tier(param, arg, is_generic)`, and the bare
-    /// placeholder rows agree with the parity harness in
-    /// `overload_resolution_compile_eval_parity.rs`.
+    /// slot_matches_wildcard_tier(param, arg, is_generic)`. The bare
+    /// placeholder rows are the ones the compile/eval parity harness pinned
+    /// until evaluation stopped selecting overloads (C-I8).
     #[test]
     fn slot_matches_exact_tier_matches_pinned_corpus_verdicts() {
         let force = || Type::Scalar {
