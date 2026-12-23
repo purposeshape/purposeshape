@@ -31,6 +31,8 @@ mod reference;
 mod reference_candidates;
 mod report;
 mod search;
+mod setting_value;
+mod settings;
 mod solve;
 #[cfg(test)]
 mod test_host;
@@ -40,6 +42,8 @@ mod unbuilt_kinds;
 use reify_eval_instances::{MemberKinds, Registration};
 
 pub use crate::reference_candidates::{ReferenceCandidates, Refused};
+pub use crate::setting_value::{RealRange, SettingValue};
+pub use crate::settings::Setting;
 
 use crate::decision::DecisionKind;
 use crate::planning::PlanningKind;
