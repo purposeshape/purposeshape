@@ -76,6 +76,8 @@ exec @REAL_CLI@ "${args[@]}"
 
 CARGO_BUILD_TIMEOUT_SECS = 600
 
+INHERITED_WRAPPER_VARS = ("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER")
+
 OFFLINE_UNRESOLVED = re.compile(
     r"no matching package|failed to select a version|registry index was not found"
     r"|not found in registry|failed to download|attempting to make an HTTP request"
@@ -247,6 +249,11 @@ class TreeSitterAbiPinTest(unittest.TestCase):
         if shutil.which("cargo") is None:
             self.skipTest("cargo not on PATH")
         env = dict(env, CARGO_TARGET_DIR=str(target_dir), RUSTUP_TOOLCHAIN=PINNED_RUST_CHANNEL)
+        # The fixture tests build.rs, not caching, and an inherited sccache wrapper
+        # may name a server outside this checkout's mount namespace (a CANON verify
+        # under host cache policy `incremental`) that cannot compile the path dependency.
+        for name in INHERITED_WRAPPER_VARS:
+            env.pop(name, None)
         try:
             result = run(
                 ["cargo", "build", "--offline", "--manifest-path", str(crate / "Cargo.toml")],
