@@ -218,7 +218,8 @@ fn unread_settings(entry: &LoadedEntry) -> Vec<String> {
         .flat_map(|settings| settings.keys());
     in_table
         .chain(in_rows)
-        .map(|key| {
+        .map(|setting| {
+            let key = setting.key();
             format!(
                 "the solve setting `{key}` is set, but the host reads no solve setting until \
                  the leaf that builds `{settings}` ({owner}) builds the settings table"
