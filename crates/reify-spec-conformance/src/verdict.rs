@@ -237,7 +237,7 @@ mod tests {
     use super::*;
     use crate::anchors::AnchorIndex;
     use crate::fixture::{Fixture, Phase};
-    use crate::observe::{Observation, ObservedDiagnostic};
+    use crate::observe::{Observation, ObservedDiagnostic, ObservedValue};
     use reify_core::{DiagnosticCode, Severity};
 
     const FILE: &str = "crates/reify-spec-conformance/fixtures/9.2/probe.ri";
@@ -276,7 +276,26 @@ mod tests {
     }
 
     fn obs(diagnostics: Vec<ObservedDiagnostic>) -> Observation {
-        Observation { diagnostics }
+        Observation {
+            diagnostics,
+            ..Observation::default()
+        }
+    }
+
+    /// A closed-form value fixture asserting `r == <expected>`.
+    fn value_fixture(expected: &str) -> Fixture {
+        let index = AnchorIndex::in_memory("<!-- sc-anchor: sc-f3d1cd -->\nA.\n", "").unwrap();
+        let text = format!(
+            "//@ anchors: sc-f3d1cd\n//@ tier: fast\n//@ driver: eval\n//@ mode: value\n//@ regime: closed-form\n//@ query: r == {expected}\nparam u : Bool\nlet r : Bool = true and u\n"
+        );
+        Fixture::from_source(FILE, &text, &index).expect("value test fixture is valid")
+    }
+
+    fn valued(value: ObservedValue) -> Observation {
+        Observation {
+            value: Some(value),
+            ..Observation::default()
+        }
     }
 
     fn kinds(v: &Verdict) -> Vec<MismatchKind> {
@@ -377,12 +396,73 @@ mod tests {
     }
 
     #[test]
+    fn a_value_equal_to_the_expectation_passes() {
+        for (expected, observed) in [
+            ("undef", ObservedValue::Undef),
+            ("true", ObservedValue::Bool(true)),
+            ("false", ObservedValue::Bool(false)),
+        ] {
+            let v = judge(&value_fixture(expected), &valued(observed.clone()));
+            assert_eq!(v, Verdict::Pass, "{expected} vs {observed:?}");
+        }
+    }
+
+    #[test]
+    fn a_different_value_fails_with_a_value_erased_fingerprint() {
+        for (expected, observed) in [
+            ("undef", ObservedValue::Bool(false)),
+            ("undef", ObservedValue::Bool(true)),
+            ("true", ObservedValue::Undef),
+            ("true", ObservedValue::Bool(false)),
+            ("false", ObservedValue::Bool(true)),
+            ("false", ObservedValue::Undef),
+            // Other's text is for humans: never judged equal to anything,
+            // whatever it spells.
+            ("true", ObservedValue::Other("true".into())),
+            ("undef", ObservedValue::Other("Undef".into())),
+        ] {
+            let f = value_fixture(expected);
+            let v = judge(&f, &valued(observed.clone()));
+            let Verdict::Fail(ms) = &v else {
+                panic!("{expected} vs {observed:?}: expected FAIL, got {v:?}")
+            };
+            let fps: Vec<String> = ms.iter().map(|m| m.fingerprint(&f)).collect();
+            assert_eq!(
+                fps,
+                vec![format!("{FILE}@wrong-value")],
+                "{expected} vs {observed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_fixture_with_an_observed_error_fails_unexpected_diagnostic() {
+        let f = value_fixture("undef");
+        let mut o = valued(ObservedValue::Undef);
+        o.diagnostics = vec![diag(ERR, FALLBACK, Phase::Check, Some(8))];
+        let v = judge(&f, &o);
+        assert_eq!(kinds(&v), vec![MismatchKind::UnexpectedDiagnostic]);
+        // A warning is not an error: the value still rules.
+        let mut warned = valued(ObservedValue::Undef);
+        warned.diagnostics = vec![diag(WARN, None, Phase::Check, Some(8))];
+        assert_eq!(judge(&f, &warned), Verdict::Pass);
+    }
+
+    #[test]
+    fn a_value_fixture_observed_with_no_value_is_unprovable_with_a_reason() {
+        let v = judge(&value_fixture("undef"), &obs(vec![]));
+        match &v {
+            Verdict::Unprovable(reason) => {
+                assert!(reason.contains("no value"), "{reason}");
+                assert!(!reason.contains("#6909"), "{reason}");
+            }
+            other => panic!("expected UNPROVABLE, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn unjudged_modes_are_unprovable_with_an_owner() {
         for (header, owner) in [
-            (
-                "//@ mode: value\n//@ regime: closed-form\n//@ query: x == 1",
-                "#6909",
-            ),
             ("//@ mode: test", "#6912"),
             ("//@ mode: artifact", "#6912"),
         ] {
@@ -452,11 +532,39 @@ mod tests {
             (MismatchKind::MissingDiagnostic, "missing-diagnostic"),
             (MismatchKind::WrongPhase, "wrong-phase"),
             (MismatchKind::ParityDivergence, "parity-divergence"),
+            (MismatchKind::WrongValue, "wrong-value"),
         ] {
             assert_eq!(kind.as_str(), text);
             assert_eq!(MismatchKind::parse(text), Some(kind));
         }
-        assert_eq!(MismatchKind::ALL.len(), 5);
+        assert_eq!(MismatchKind::ALL.len(), 6);
+    }
+
+    #[test]
+    fn a_wrong_value_fingerprint_reads_back_and_is_a_baseline_row_fingerprint() {
+        let m = Mismatch {
+            kind: MismatchKind::WrongValue,
+            diagnostic: None,
+            phase: None,
+        };
+        let fp = m.fingerprint_at("d/gen_and_t_u.ri");
+        assert_eq!(fp, "d/gen_and_t_u.ri@wrong-value");
+        assert_eq!(
+            FingerprintHead::parse(&fp),
+            FingerprintHead {
+                fixture: "d/gen_and_t_u.ri",
+                kind: Some(MismatchKind::WrongValue)
+            }
+        );
+        let text = format!("SEEDING_MARKER\n{fp} :: sc-f3d1cd :: #6773 :: and(T, U) is not U\n");
+        let file = crate::baseline::BaselineFile::parse(&text).expect("a wrong-value row parses");
+        assert_eq!(file.rows.len(), 1);
+        assert_eq!(file.rows[0].fingerprint, fp);
+        assert_eq!(
+            FingerprintHead::parse(&file.rows[0].fingerprint).kind,
+            Some(MismatchKind::WrongValue)
+        );
+        assert_eq!(file.render(), text);
     }
 
     #[test]

@@ -769,6 +769,7 @@ mod tests {
         assert_eq!(Mode::ALL.len(), 5);
         assert_eq!(Phase::ALL.len(), 3);
         assert_eq!(Regime::ALL.len(), 2);
+        assert_eq!(ExpectedValue::ALL.len(), 3);
         for t in Tier::ALL {
             assert_eq!(Tier::parse(t.as_str()), Some(*t));
         }
@@ -794,6 +795,7 @@ mod tests {
         assert_wire_round_trip(Mode::ALL, Mode::as_str);
         assert_wire_round_trip(Phase::ALL, Phase::as_str);
         assert_wire_round_trip(Regime::ALL, Regime::as_str);
+        assert_wire_round_trip(ExpectedValue::ALL, ExpectedValue::as_str);
         assert!(serde_json::from_str::<Tier>("\"warp\"").is_err());
         assert!(serde_json::from_str::<Mode>("\"maybe\"").is_err());
     }
@@ -869,7 +871,7 @@ mod tests {
         assert_shape(&accept_with("//@ phase: check", ""), "phase-only-on-reject");
         assert_shape(
             &format!(
-                "{VALUE_HEAD}//@ regime: closed-form\n//@ query: x == 5mm\n//@ phase: eval\nlet x = 5mm\n"
+                "{VALUE_HEAD}//@ regime: closed-form\n//@ query: x == true\n//@ phase: eval\nlet x = true\n"
             ),
             "phase-only-on-reject",
         );
@@ -881,7 +883,7 @@ mod tests {
         );
         assert_shape(
             &format!(
-                "{VALUE_HEAD}//@ regime: closed-form\n//@ query: x == 5mm\nlet x = 5mm\n//~ ERROR E_FALLBACK_TYPE\n"
+                "{VALUE_HEAD}//@ regime: closed-form\n//@ query: x == true\nlet x = true\n//~ ERROR E_FALLBACK_TYPE\n"
             ),
             "error-annotation-only-on-reject",
         );
@@ -900,29 +902,40 @@ mod tests {
         )
         .expect("phase and an ERROR annotation are valid on reject");
         assert_shape(
-            &format!("{VALUE_HEAD}//@ query: x == 5mm\nlet x = 5mm\n"),
+            &format!("{VALUE_HEAD}//@ query: x == true\nlet x = true\n"),
             "value-needs-regime",
         );
         assert_shape(
-            &format!("{VALUE_HEAD}//@ regime: closed-form\nlet x = 5mm\n"),
+            &format!("{VALUE_HEAD}//@ regime: closed-form\nlet x = true\n"),
             "value-needs-query",
         );
+        // A Bool/undef expectation is exact, so a value fixture is never
+        // iterative, even with the tolerance an iterative regime needs.
         assert_shape(
-            &format!("{VALUE_HEAD}//@ regime: iterative\n//@ query: x == 5mm\nlet x = 5mm\n"),
+            &format!(
+                "{VALUE_HEAD}//@ regime: iterative\n//@ query: x == true\n//@ tolerance: 1e-6 mm\nlet x = true\n"
+            ),
+            "value-is-exact",
+        );
+        assert_shape(
+            &accept_with("//@ regime: iterative", ""),
             "iterative-needs-tolerance",
         );
         assert_shape(
             &accept_with("//@ tolerance: 1e-6 mm", ""),
             "tolerance-needs-query",
         );
-        assert_shape(&accept_with("//@ query: x == 1", ""), "query-only-on-value");
+        assert_shape(
+            &accept_with("//@ query: x == true", ""),
+            "query-only-on-value",
+        );
     }
 
     #[test]
     fn malformed_values_are_rejected() {
         let value = |extra: &str| {
             format!(
-                "{VALUE_HEAD}//@ regime: iterative\n//@ query: x == 5mm\n{extra}\nlet x = 5mm\n"
+                "{VALUE_HEAD}//@ regime: closed-form\n//@ query: x == true\n{extra}\nlet x = true\n"
             )
         };
         assert_malformed(&value("//@ tolerance: 0.001"), "tolerance");
@@ -932,7 +945,7 @@ mod tests {
         );
         assert_malformed(&value("//@ tolerance: -1 mm"), "tolerance");
         assert_malformed(
-            &format!("{VALUE_HEAD}//@ regime: closed-form\n//@ query: x is 5mm\nlet x = 5mm\n"),
+            &format!("{VALUE_HEAD}//@ regime: closed-form\n//@ query: x is true\nlet x = true\n"),
             "query",
         );
         assert_malformed(
@@ -976,17 +989,17 @@ mod tests {
     }
 
     #[test]
-    fn a_valid_iterative_value_fixture_parses() {
+    fn a_valid_value_fixture_parses() {
         let text = format!(
-            "{VALUE_HEAD}//@ regime: iterative\n//@ query: x == 5mm\n//@ tolerance: 1e-6 mm\n//@ feature: units, solver-fixpoint\n//@ annex: tessellation\n//@ deferred: #6909 value-mode driver\nlet x = 5mm\n"
+            "{VALUE_HEAD}//@ regime: closed-form\n//@ query: x == undef\n//@ tolerance: 1e-6 mm\n//@ feature: units, solver-fixpoint\n//@ annex: tessellation\n//@ deferred: #6773 engine-backed eval\nlet x = true and u\n"
         );
         let f = Fixture::from_source(FILE, &text, &index()).expect("valid value fixture");
-        assert_eq!(f.regime, Some(Regime::Iterative));
+        assert_eq!(f.regime, Some(Regime::ClosedForm));
         assert_eq!(
             f.query,
             Some(Query {
                 name: "x".into(),
-                expected_text: "5mm".into()
+                expected: ExpectedValue::Undef,
             })
         );
         let tol = f.tolerance.expect("tolerance");
@@ -999,10 +1012,54 @@ mod tests {
         assert_eq!(
             f.deferred,
             Some(Deferred {
-                task: 6909,
-                reason: "value-mode driver".into()
+                task: 6773,
+                reason: "engine-backed eval".into()
             })
         );
+    }
+
+    #[test]
+    fn a_value_query_resolves_its_expectation_through_the_closed_set() {
+        for (text, expected) in [
+            ("undef", ExpectedValue::Undef),
+            ("true", ExpectedValue::True),
+            ("false", ExpectedValue::False),
+        ] {
+            let source = format!(
+                "{VALUE_HEAD}//@ regime: closed-form\n//@ query: r == {text}\nlet r = true\n"
+            );
+            let f = Fixture::from_source(FILE, &source, &index()).expect("valid value fixture");
+            assert_eq!(
+                f.query,
+                Some(Query {
+                    name: "r".into(),
+                    expected,
+                }),
+                "{text}"
+            );
+            assert_eq!(ExpectedValue::parse(text), Some(expected));
+        }
+    }
+
+    #[test]
+    fn a_value_query_outside_the_closed_set_is_malformed_naming_the_set() {
+        for bad in ["5mm", "True", "1", "undefined"] {
+            let source = format!(
+                "{VALUE_HEAD}//@ regime: closed-form\n//@ query: r == {bad}\nlet r = true\n"
+            );
+            match only_error(&source) {
+                HarnessError::MalformedDirective { why, line, .. } => {
+                    assert!(why.contains("query"), "why must name `query`: {why}");
+                    assert!(why.contains(bad), "why must quote `{bad}`: {why}");
+                    assert!(
+                        why.contains("undef, true, false"),
+                        "why must name the closed set: {why}"
+                    );
+                    assert_eq!(line, 6);
+                }
+                other => panic!("{bad}: expected MalformedDirective, got {other:?}"),
+            }
+        }
     }
 
     #[test]
