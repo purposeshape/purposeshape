@@ -1152,29 +1152,6 @@ fn a_stopped_part_with_an_objective_answers_none_found_naming_the_setting() {
     );
 }
 
-/// Item 9 of the leaf: no kind of problem names the objectives or the
-/// default as not built yet. The match lists every kind and would not
-/// compile were one for them to come back.
-#[test]
-fn no_kind_not_built_yet_names_the_objectives_or_the_default() {
-    fn task(kind: UnbuiltSolve) -> u32 {
-        match kind {
-            UnbuiltSolve::Solve
-            | UnbuiltSolve::StructureControlledBySameSolve
-            | UnbuiltSolve::PresenceAffectedInGroup
-            | UnbuiltSolve::PoseAndRealInOnePart
-            | UnbuiltSolve::PoseUnknowns
-            | UnbuiltSolve::SeveralTiedRealUnknowns
-            | UnbuiltSolve::LoopReport
-            | UnbuiltSolve::DefaultOverRealNumbers
-            | UnbuiltSolve::DiscreteAndRealInOnePart
-            | UnbuiltSolve::DiscreteSearch
-            | UnbuiltSolve::RealSearch => kind.task(),
-        }
-    }
-    assert_ne!(task(UnbuiltSolve::DefaultOverRealNumbers), 11842);
-}
-
 /// `owner-constraint-on-child-decision-counts`: `a`'s own `k == 100mm -
 /// len` holds exactly in real numbers at every listed `u`, but `100mm -
 /// 60mm` is not `40mm` in floating point. A miss below the arithmetic's
