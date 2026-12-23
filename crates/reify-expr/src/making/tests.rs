@@ -1052,3 +1052,37 @@ fn under_the_new_engines_reader_an_unbound_callee_is_refused_by_its_bare_name() 
         vec![("absent".to_string(), UncalledFunction::NotInTable)]
     );
 }
+
+/// The new engine's round reader: a callee whose bare name the table holds,
+/// but of another module (`dbl` of `elsewhere`, where the table's `dbl` is
+/// `making`'s), is refused as `NoOverloadMatches` and records no old-reader
+/// cause: evaluation looks the callee up exactly and never falls back to the
+/// bare name (C-I8).
+#[test]
+fn under_the_new_engines_reader_a_callee_of_another_module_is_refused_as_no_overload() {
+    let compiled = compiled();
+    assert!(
+        compiled
+            .functions
+            .iter()
+            .any(|f| f.name == "dbl" && f.module == reify_core::ModulePath::single("making")),
+        "premise: the table holds `making`'s `dbl`"
+    );
+    let reader = UncalledReader::default();
+    let empty = ValueMap::new();
+    let sink: RefCell<Vec<UndefCause>> = RefCell::new(Vec::new());
+    let ctx = EvalContext::new(&empty, &compiled.functions).with_undef_cause_sink(&sink);
+    assert_eq!(
+        eval_expr_or_pending(&call_of("elsewhere", "dbl"), &ctx, &reader),
+        Evaluated::Pending
+    );
+    let causes = sink.into_inner();
+    assert!(
+        causes.is_empty(),
+        "the round reader records no old-reader cause; got {causes:?}"
+    );
+    assert_eq!(
+        reader.uncalled.into_inner(),
+        vec![("dbl".to_string(), UncalledFunction::NoOverloadMatches)]
+    );
+}

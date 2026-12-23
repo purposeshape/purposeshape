@@ -63,8 +63,8 @@ fn representation_within_call(inner_kind: &str, tol_si: f64) -> CompiledExpr {
             dimension: DimensionVector::LENGTH,
         },
     );
-    let callee = reify_ir::FnRef::new(
-        reify_core::DefRef::new(crate::builders::test_module(), "RepresentationWithin"),
+    let callee = crate::builders::test_fn_ref(
+        "RepresentationWithin",
         vec![subject_arg.result_type.clone(), tol_arg.result_type.clone()],
     );
     CompiledExpr::user_function_call(callee, vec![subject_arg, tol_arg], Type::Bool)

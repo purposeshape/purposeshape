@@ -372,10 +372,11 @@ fn is_build_only_dispatch_call(expr: &reify_ir::CompiledExpr) -> bool {
 /// the way (via `functions`), so a plain (non-`@optimized`) stdlib wrapper
 /// like `body_mass_props(geometry, rho)` — whose OWN call-site args are just
 /// `ValueRef`s, with the actual `volume(...)` call hidden inside the
-/// callee's body — is still caught. `visited` bounds the recursion against
-/// (mutually) recursive function bodies; reify functions are not expected
-/// to recurse, but this is a cheap defensive bound rather than an
-/// assumption baked into the traversal.
+/// callee's body — is still caught. `visited`, keyed by callee (two
+/// modules' same-name functions, and two overloads, are two callees), bounds
+/// the recursion against (mutually) recursive function bodies; reify
+/// functions are not expected to recurse, but this is a cheap defensive bound
+/// rather than an assumption baked into the traversal.
 ///
 /// Deliberately does NOT chase a `ValueRef` operand across cells to inspect
 /// the referenced cell's OWN `default_expr` (task #5120 R2c amendment,
@@ -402,7 +403,7 @@ fn expr_requires_build_only_resolution(
 fn expr_requires_build_only_resolution_inner(
     expr: &reify_ir::CompiledExpr,
     functions: &[CompiledFunction],
-    visited: &mut HashSet<String>,
+    visited: &mut HashSet<reify_ir::FnRef>,
 ) -> bool {
     let mut found = false;
     expr.walk(&mut |node| {
@@ -414,7 +415,7 @@ fn expr_requires_build_only_resolution_inner(
             return;
         }
         if let CompiledExprKind::UserFunctionCall { callee, args } = &node.kind
-            && visited.insert(callee.name().to_string())
+            && visited.insert(callee.clone())
             && let Some(f) = reify_expr::find_matching_compiled_function(functions, callee, args)
         {
             let body_has_it = expr_requires_build_only_resolution_inner(
@@ -866,6 +867,35 @@ mod tests {
              got {violations:?}"
         );
         assert_eq!(violations[0].cell, consumer_id);
+    }
+
+    /// Two modules' same-name functions are two callees (PRD
+    /// cross-module-lexical-scoping C-I2): walking `test::helper`, whose body
+    /// holds no build-only call, must not stop the walk into `lib::helper`,
+    /// whose body calls `body_mass_props`.
+    #[test]
+    fn a_same_name_function_of_another_module_is_walked_too() {
+        use reify_test_support::builders::compiled_function;
+        let plain = compiled_function(
+            "helper",
+            &[],
+            vec![],
+            CompiledExpr::literal(Value::length(0.0), Type::length()),
+        );
+        let build_only = CompiledFunction {
+            module: reify_core::ModulePath::single("lib"),
+            ..compiled_function("helper", &[], vec![], fn_call("body_mass_props", &[]))
+        };
+        assert_ne!(plain.fn_ref(), build_only.fn_ref(), "premise: two callees");
+        let call = |function: &CompiledFunction| {
+            CompiledExpr::user_function_call(function.fn_ref(), vec![], Type::length())
+        };
+        let expr = reify_test_support::builders::list_expr(vec![call(&plain), call(&build_only)]);
+        let functions = vec![plain.clone(), build_only.clone()];
+        assert!(
+            expr_requires_build_only_resolution(&expr, &functions),
+            "lib::helper's body requires build-only resolution"
+        );
     }
 
     // ── Clause 8: derived structural build-only classifier (task γ / #4954) ───

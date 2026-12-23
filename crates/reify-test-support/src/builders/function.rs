@@ -7,9 +7,11 @@ use reify_core::{ContentHash, ModulePath, Type};
 use reify_ir::{CompiledExpr, CompiledFnBody, CompiledFunction};
 
 /// The module every hand-built function and call of these builders names:
-/// `test`, the default module of `bootstrap_compile_source`, so a hand-built
-/// call and function pair matches under the exact lookup (PRD
-/// cross-module-lexical-scoping C-I8).
+/// `test`, the module `crate::compile`'s helpers (`bootstrap_compile_source`
+/// and its siblings) compile a source as, so a hand-built call and a compiled
+/// function, or the reverse, match under the exact lookup (PRD
+/// cross-module-lexical-scoping C-I8). Those helpers name the module through
+/// this function, never by spelling the path.
 pub fn test_module() -> ModulePath {
     ModulePath::single("test")
 }

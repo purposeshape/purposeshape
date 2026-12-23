@@ -315,6 +315,44 @@ fn a_call_relying_on_an_undef_default_enters_the_function_the_compiler_chose() {
     }
 }
 
+/// A call whose callee's bare name the unit's functions hold, but of another
+/// module, ends the rounds unsupplied `NoMatchingOverload`: evaluation looks
+/// the callee up by module, name and declared parameter types (PRD
+/// cross-module-lexical-scoping C-I8) and never falls back to the bare name.
+/// The unit's `dbl` is re-homed to module `elsewhere`, so the call, which
+/// names the declaring module's `dbl`, finds a `dbl` but not its callee.
+#[test]
+fn a_call_whose_callee_is_of_another_module_ends_unsupplied_no_matching_overload() {
+    let definitions = compiled(
+        "fn dbl(t : Length) -> Length { t * 2 }\n\
+         structure def A { let e = dbl(1mm) }\n",
+    );
+    let mut unit = member_unit(&definitions, "A", "e").clone();
+    let elsewhere = reify_core::ModulePath::single("elsewhere");
+    let functions: Vec<reify_ir::CompiledFunction> = unit
+        .functions
+        .iter()
+        .map(|function| {
+            assert_ne!(
+                function.module, elsewhere,
+                "premise: `dbl` is declared elsewhere"
+            );
+            reify_ir::CompiledFunction {
+                module: elsewhere.clone(),
+                ..function.clone()
+            }
+        })
+        .collect();
+    assert!(
+        functions.iter().any(|function| function.name == "dbl"),
+        "premise: the unit reaches `dbl`"
+    );
+    unit.functions = functions.into();
+    let (end, needs) = driven(&unit, |_| Answered::NotACell);
+    assert!(needs.is_empty(), "the call reads nothing: {needs:?}");
+    assert_eq!(unsupplied(end), Unbuilt::NoMatchingOverload);
+}
+
 #[test]
 fn both_operands_of_or_are_needed_in_one_batch() {
     let definitions = compiled(P);
