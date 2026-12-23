@@ -34,6 +34,7 @@ pub mod direction;
 pub mod direction_decode;
 pub mod expr;
 pub mod field_disposition;
+pub mod fn_ref;
 pub mod geometry;
 mod geometry_id;
 pub mod honored_set;

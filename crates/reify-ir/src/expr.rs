@@ -2019,19 +2019,47 @@ mod tests {
         assert_eq!(count, 4);
     }
 
+    fn test_fn_ref(module: &str, name: &str, params: Vec<Type>) -> crate::FnRef {
+        crate::FnRef::new(
+            reify_core::DefRef::new(
+                reify_core::ModulePath::from_dotted(module).unwrap(),
+                name,
+            ),
+            params,
+        )
+    }
+
+    fn test_compiled_fn(module: &str, name: &str, params: Vec<(String, Type)>) -> CompiledFunction {
+        CompiledFunction {
+            name: name.to_string(),
+            module: reify_core::ModulePath::from_dotted(module).unwrap(),
+            doc: None,
+            is_pub: true,
+            param_defaults: CompiledFunction::no_defaults_for(&params),
+            params,
+            return_type: Type::Int,
+            body: CompiledFnBody {
+                let_bindings: vec![],
+                result_expr: CompiledExpr::literal(Value::Int(0), Type::Int),
+            },
+            content_hash: ContentHash::of_str(name),
+            annotations: vec![],
+            optimized_target: None,
+            type_params: vec![],
+        }
+    }
+
     #[test]
     fn user_function_call_constructs_expected_expr() {
         let arg1 = CompiledExpr::literal(Value::Int(1), Type::Int);
         let arg2 = CompiledExpr::literal(Value::Int(2), Type::Int);
-        let expr = CompiledExpr::user_function_call("f".to_string(), vec![arg1, arg2], Type::Bool);
+        let callee = test_fn_ref("m", "f", vec![Type::Int, Type::Int]);
+        let expr = CompiledExpr::user_function_call(callee.clone(), vec![arg1, arg2], Type::Bool);
 
         // Kind and fields.
         match &expr.kind {
-            CompiledExprKind::UserFunctionCall {
-                function_name,
-                args,
-            } => {
-                assert_eq!(function_name, "f");
+            CompiledExprKind::UserFunctionCall { callee: kept, args } => {
+                assert_eq!(kept, &callee);
                 assert_eq!(args.len(), 2);
                 // Verify arg contents are preserved (not swapped or dropped).
                 assert!(
@@ -2048,18 +2076,69 @@ mod tests {
         assert_eq!(expr.result_type, Type::Bool);
 
         // Content hash differs for different function names.
-        let other_name = CompiledExpr::user_function_call("g".to_string(), vec![], Type::Bool);
+        let other_name =
+            CompiledExpr::user_function_call(test_fn_ref("m", "g", vec![]), vec![], Type::Bool);
+        let no_args =
+            CompiledExpr::user_function_call(test_fn_ref("m", "f", vec![]), vec![], Type::Bool);
         assert_ne!(
-            expr.content_hash, other_name.content_hash,
+            no_args.content_hash, other_name.content_hash,
             "hash should differ for different function names"
         );
 
         // Content hash differs for different args.
-        let no_args = CompiledExpr::user_function_call("f".to_string(), vec![], Type::Bool);
+        let same_callee_no_args = CompiledExpr::user_function_call(callee, vec![], Type::Bool);
         assert_ne!(
-            expr.content_hash, no_args.content_hash,
+            expr.content_hash, same_callee_no_args.content_hash,
             "hash should differ for different args"
         );
+
+        // Content hash differs for two callees that differ only in module.
+        let other_module =
+            CompiledExpr::user_function_call(test_fn_ref("n", "f", vec![]), vec![], Type::Bool);
+        assert_ne!(
+            no_args.content_hash, other_module.content_hash,
+            "hash should differ for callees of different modules"
+        );
+    }
+
+    #[test]
+    fn user_function_call_hash_is_the_one_fold_over_callee_then_args() {
+        let callee = test_fn_ref("m", "f", vec![Type::Int]);
+        let arg = CompiledExpr::literal(Value::Int(1), Type::Int);
+        let arg_hash = arg.content_hash;
+        let expr = CompiledExpr::user_function_call(callee.clone(), vec![arg], Type::Int);
+        let expected = ContentHash::of(&[TAG_USER_FUNCTION_CALL])
+            .combine(callee.content_hash())
+            .combine(arg_hash);
+        assert_eq!(expr.content_hash, expected);
+    }
+
+    #[test]
+    fn map_value_refs_preserves_the_callee() {
+        let callee = test_fn_ref("m", "f", vec![Type::Int]);
+        let expr = CompiledExpr::user_function_call(
+            callee.clone(),
+            vec![CompiledExpr::literal(Value::Int(1), Type::Int)],
+            Type::Int,
+        );
+        let mapped = expr.clone().map_value_refs(&mut |id| id);
+        match &mapped.kind {
+            CompiledExprKind::UserFunctionCall { callee: kept, .. } => assert_eq!(kept, &callee),
+            other => panic!("expected UserFunctionCall, got {other:?}"),
+        }
+        assert_eq!(mapped.content_hash, expr.content_hash);
+    }
+
+    #[test]
+    fn compiled_function_fn_ref_and_is_compare_module_name_and_params() {
+        let f = test_compiled_fn("a", "f", vec![("x".to_string(), Type::Int)]);
+        let own = test_fn_ref("a", "f", vec![Type::Int]);
+        assert_eq!(f.fn_ref(), own);
+        assert!(f.is(&own));
+        assert!(!f.is(&test_fn_ref("b", "f", vec![Type::Int])));
+        assert!(!f.is(&test_fn_ref("a", "g", vec![Type::Int])));
+        assert!(!f.is(&test_fn_ref("a", "f", vec![Type::Bool])));
+        assert!(!f.is(&test_fn_ref("a", "f", vec![])));
     }
 
     #[test]
@@ -2344,10 +2423,11 @@ mod tests {
         // Lock: constructing via the public API and reconstructing via TAG_*
         // must produce the same content hash.
 
-        // user_function_call with no args: tag + function name.
-        let ufc = CompiledExpr::user_function_call("f".to_string(), vec![], Type::Bool);
+        // user_function_call with no args: tag + callee.
+        let callee = test_fn_ref("m", "f", vec![]);
+        let ufc = CompiledExpr::user_function_call(callee.clone(), vec![], Type::Bool);
         let expected_ufc =
-            ContentHash::of(&[TAG_USER_FUNCTION_CALL]).combine(ContentHash::of_str("f"));
+            ContentHash::of(&[TAG_USER_FUNCTION_CALL]).combine(callee.content_hash());
         assert_eq!(
             ufc.content_hash, expected_ufc,
             "user_function_call hash must equal TAG_USER_FUNCTION_CALL-based reconstruction"
