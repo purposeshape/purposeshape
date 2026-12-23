@@ -163,13 +163,18 @@ ts_reference_parser() {
 # The one command line of a fixture build: an offline `cargo build` of a
 # mk_ts_build_fixture crate under a 300 s bound. CARGO_TARGET_DIR is pinned to
 # <fixture>/target, where ts_fixture_out_dir looks, so an ambient one can neither
-# hide the build nor make fixtures share a target dir. The build also drops any
-# inherited compiler wrapper: the member tests build.rs, not caching, and an
-# inherited sccache wrapper may name a server outside this checkout's mount
-# namespace (a CANON verify under host cache policy `incremental`) that cannot
-# compile the fixture's path dependency.
+# hide the build nor make fixtures share a target dir. The build also runs with
+# no compiler wrapper: the member tests build.rs, not caching, and an inherited
+# sccache wrapper may name a server outside this checkout's mount namespace (a
+# CANON verify under host cache policy `incremental`) that cannot compile the
+# fixture's path dependency. The wrapper variables are set to the empty string,
+# never unset: cargo reads an empty one as "no wrapper" and lets it override a
+# `build.rustc-wrapper` from any cargo config it reads (the repo's
+# .cargo/config.toml, CARGO_HOME's), which an unset variable would leave in force.
 ts_fixture_build() {
-    timeout 300 env -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER CARGO_TARGET_DIR="$1/target" \
+    timeout 300 env RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER= \
+        RUSTC_WORKSPACE_WRAPPER= CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER= \
+        CARGO_TARGET_DIR="$1/target" \
         cargo build --offline --manifest-path "$1/Cargo.toml"
 }
 

@@ -76,7 +76,17 @@ exec @REAL_CLI@ "${args[@]}"
 
 CARGO_BUILD_TIMEOUT_SECS = 600
 
-INHERITED_WRAPPER_VARS = ("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER")
+# Each is set to the empty string for a fixture build, never removed: cargo reads
+# an empty RUSTC_WRAPPER / RUSTC_WORKSPACE_WRAPPER as "no wrapper" and lets it
+# override a `build.rustc-wrapper` from any cargo config it reads, which an
+# unset variable would leave in force. The CARGO_BUILD_ spellings are the
+# config-level env twins of the same two keys.
+INHERITED_WRAPPER_VARS = (
+    "RUSTC_WRAPPER",
+    "CARGO_BUILD_RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+)
 
 OFFLINE_UNRESOLVED = re.compile(
     r"no matching package|failed to select a version|registry index was not found"
@@ -252,8 +262,7 @@ class TreeSitterAbiPinTest(unittest.TestCase):
         # The fixture tests build.rs, not caching, and an inherited sccache wrapper
         # may name a server outside this checkout's mount namespace (a CANON verify
         # under host cache policy `incremental`) that cannot compile the path dependency.
-        for name in INHERITED_WRAPPER_VARS:
-            env.pop(name, None)
+        env.update({name: "" for name in INHERITED_WRAPPER_VARS})
         try:
             result = run(
                 ["cargo", "build", "--offline", "--manifest-path", str(crate / "Cargo.toml")],
