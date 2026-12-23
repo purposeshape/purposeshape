@@ -274,6 +274,14 @@ overflow-checks = false
 #   3           151 s                              666 s         817 s
 # Kept: the least sum.
 #
+# The compile column covers those three targets alone. The table also
+# builds the crate's other targets at this level, and no row measures them:
+# its lib's unit tests, its resources_waiting_past_their_core test, and the
+# crate again inside the trybuild project of eval_core's must_not_compile
+# test, which builds the must_not_compile and loopholes programs (trybuild
+# copies the workspace's [profile] tables into that project). So the table's
+# whole compile cost at each level is above its row's figure.
+#
 # A debug-perf regression of those walks most likely means this table was
 # removed or its opt-level reset to 0.
 # ---------------------------------------------------------------------------
