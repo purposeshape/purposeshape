@@ -265,6 +265,45 @@ sc-0dead1 2026-09-01 clause dropped
     }
 
     #[test]
+    fn anchor_on_line_recognizes_exactly_the_anchor_line() {
+        assert_eq!(
+            anchor_on_line("<!-- sc-anchor: sc-f3d1cd -->"),
+            Some("sc-f3d1cd")
+        );
+        for (line, why) in [
+            ("  <!-- sc-anchor: sc-f3d1cd -->", "indented"),
+            ("<!-- sc-anchor: sc-f3d1cd --> trailing", "trailing text"),
+            ("<!-- sc-anchor: sc-F3D1CD -->", "upper-case hex"),
+            ("<!-- sc-anchor: sc-f3d1c -->", "five hex digits"),
+            ("<!--  sc-anchor: sc-f3d1cd -->", "double space"),
+            ("Prose naming sc-f3d1cd inline.", "prose"),
+            ("", "blank"),
+        ] {
+            assert_eq!(anchor_on_line(line), None, "{why}: {line:?}");
+        }
+    }
+
+    #[test]
+    fn unfenced_lines_skip_fences_and_their_delimiters() {
+        let text = "a\n```text\nb\n```\nc\n~~~\nd\n~~~\ne\n";
+        let lines: Vec<(usize, &str)> = unfenced_lines(text).collect();
+        assert_eq!(lines, vec![(1, "a"), (5, "c"), (9, "e")]);
+    }
+
+    #[test]
+    fn parse_builds_the_index_load_builds() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("docs")).unwrap();
+        std::fs::write(dir.path().join(SPEC_PATH), SPEC).unwrap();
+        std::fs::write(dir.path().join(TOMBSTONES_PATH), TOMBSTONES).unwrap();
+        let loaded = AnchorIndex::load(dir.path()).expect("valid texts on disk");
+        let parsed = AnchorIndex::parse(SPEC, TOMBSTONES).expect("valid texts");
+        assert_eq!(parsed, loaded);
+        assert_eq!(parsed.resolve("sc-f3d1cd"), AnchorStatus::Live);
+        assert_eq!(parsed.resolve("sc-0dead0"), AnchorStatus::Tombstoned);
+    }
+
+    #[test]
     fn load_fails_closed_on_an_absent_sidecar() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("docs")).unwrap();

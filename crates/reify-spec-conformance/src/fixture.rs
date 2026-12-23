@@ -632,6 +632,39 @@ mod tests {
     }
 
     #[test]
+    fn cited_anchors_lists_every_id_with_its_line_unresolved() {
+        let text = "// a fixture\n\
+                    //@ anchors: sc-f3d1cd, sc-0dead0,sc-999999\n\
+                    //@ tier: fast\n\
+                    //@ driver: check\n\
+                    //@ mode: accept\n\
+                    let x = 1\n";
+        assert_eq!(
+            cited_anchors(text),
+            vec![
+                (2, "sc-f3d1cd".to_string()),
+                (2, "sc-0dead0".to_string()),
+                (2, "sc-999999".to_string()),
+            ],
+            "a tombstoned (sc-0dead0) and a dangling (sc-999999) id are still returned"
+        );
+        // The same splitter as `parse_anchors`: the typed fixture lists the
+        // same ids for the ids that resolve.
+        let typed = Fixture::from_source(FILE, &accept_with("", ""), &index()).expect("valid");
+        let raw: Vec<String> = cited_anchors(&accept_with("", ""))
+            .into_iter()
+            .map(|(_, id)| id)
+            .collect();
+        assert_eq!(raw, typed.anchors);
+    }
+
+    #[test]
+    fn cited_anchors_of_a_file_with_no_anchors_directive_is_empty() {
+        assert!(cited_anchors("//@ tier: fast\nlet x = 1\n").is_empty());
+        assert!(cited_anchors("let x = 1\n// anchors: sc-f3d1cd\n").is_empty());
+    }
+
+    #[test]
     fn unknown_key_is_rejected_by_name() {
         match only_error(&accept_with("//@ colour: blue", "")) {
             HarnessError::UnknownDirective { key, .. } => assert_eq!(key, "colour"),

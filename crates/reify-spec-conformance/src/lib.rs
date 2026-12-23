@@ -126,6 +126,7 @@ macro_rules! closed_enum {
 
 pub mod anchors;
 pub mod baseline;
+pub mod coverage;
 pub mod error;
 pub mod fixture;
 pub mod gate;
