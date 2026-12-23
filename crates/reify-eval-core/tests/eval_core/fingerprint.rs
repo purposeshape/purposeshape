@@ -99,20 +99,14 @@ impl Host {
     /// As `with_kind`, its toy kernel holding each section that passes
     /// the gate until the keeper lets it through.
     fn gated_with_kind<K: Kind>(inputs: Vec<(InputKey, Input)>) -> (Self, GateKeeper) {
-        let builder = debug_builder_with::<K>();
-        let watch = Watch::default();
-        let (core, keeper) = toy::gated(builder.on_store(Store::default()), &watch);
-        (Self::holding(core, watch, inputs), keeper)
+        Self::gated_on(debug_builder_with::<K>(), toy::gated, inputs)
     }
 
     /// A host of a debug core with every toy kind and the snapshot of
     /// `inputs`, its toy kernel holding each section that passes the gate
     /// until the keeper lets it through.
     fn gated(inputs: Vec<(InputKey, Input)>) -> (Self, GateKeeper) {
-        let builder = toy::with_every_kind().debug_mode();
-        let watch = Watch::default();
-        let (core, keeper) = toy::gated(builder.on_store(Store::default()), &watch);
-        (Self::holding(core, watch, inputs), keeper)
+        Self::gated_on(toy::with_every_kind().debug_mode(), toy::gated, inputs)
     }
 
     /// A host of a debug core with every toy kind and the snapshot of
@@ -120,8 +114,18 @@ impl Host {
     /// after its progress note, each until the keeper lets it through.
     fn gated_after_progress(inputs: Vec<(InputKey, Input)>) -> (Self, GateKeeper) {
         let builder = toy::with_every_kind().debug_mode();
+        Self::gated_on(builder, toy::gated_after_progress, inputs)
+    }
+
+    /// A host of the core `builder` builds on an empty store, its toy
+    /// kernel gated as `gate` gates it, and of the snapshot of `inputs`.
+    fn gated_on(
+        builder: Builder,
+        gate: fn(Builder, &Watch) -> (Core, GateKeeper),
+        inputs: Vec<(InputKey, Input)>,
+    ) -> (Self, GateKeeper) {
         let watch = Watch::default();
-        let (core, keeper) = toy::gated_after_progress(builder.on_store(Store::default()), &watch);
+        let (core, keeper) = gate(builder.on_store(Store::default()), &watch);
         (Self::holding(core, watch, inputs), keeper)
     }
 
@@ -1378,9 +1382,8 @@ fn confirming_one_index(from_the_first: bool) -> (Host, Request) {
 /// from S2, and the two hold the same snapshots, answers and store. Two
 /// correct cores tell the same answers on one snapshot, so the two
 /// confirmations part only in the work each run does: the counter of
-/// index entries touched (contract 2.4) rises by different amounts (3
-/// from S0 and 5 from S2 when measured, and bookkeeping steps by 11 and
-/// 16). No walk reaches two sessions of one account that differ in it
+/// index entries touched (contract 2.4) rises by different amounts. No
+/// walk reaches two sessions of one account that differ in it
 /// alone: the account names the snapshot each index inherited from and
 /// each held value was edited from (the snapshot-function skill, "Shown
 /// to fail").
@@ -1424,7 +1427,7 @@ fn a_confirmation_under_way_from_another_source_is_in_the_fingerprint() {
 /// held at the gate. Either way the core holds one request, for [s], whose
 /// run waits on its section. The first history's first section is in
 /// flight with no body to hand its product to.
-fn a_section_after_a_body_dropped(turned_between: bool) -> (Host, GateKeeper, Request) {
+fn one_request_waiting_on_s(turned_between: bool) -> (Host, GateKeeper, Request) {
     let (mut host, keeper) = Host::gated(a_measure_over_a_shape());
     let s = toy::below("top", &["s"]);
     let first = host.open(&[&s], Budget::unlimited());
@@ -1460,8 +1463,8 @@ fn a_section_after_a_body_dropped(turned_between: bool) -> (Host, GateKeeper, Re
 #[test]
 fn a_section_in_flight_whose_body_was_dropped_is_in_the_fingerprint() {
     let s = toy::below("top", &["s"]);
-    let (mut dropped, dropped_keeper, on_dropped) = a_section_after_a_body_dropped(true);
-    let (mut one, one_keeper, on_one) = a_section_after_a_body_dropped(false);
+    let (mut dropped, dropped_keeper, on_dropped) = one_request_waiting_on_s(true);
+    let (mut one, one_keeper, on_one) = one_request_waiting_on_s(false);
     assert_eq!(given(&dropped, &[&s]), given(&one, &[&s]));
     assert_ne!(described(&dropped), described(&one));
 

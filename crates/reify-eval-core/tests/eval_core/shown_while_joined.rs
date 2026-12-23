@@ -144,8 +144,8 @@ fn of_r(name: &str) -> Path {
 
 /// The inputs of root scope R: "n" = 42, "m" = 7 and "unrelated", which
 /// nothing reads, set to `unrelated`. R's members: `x`, paused over "n"
-/// then `s`; `s`, slow over "m"; `rx`, a cell over x.
-fn paused_model(unrelated: i64) -> Vec<(InputKey, Input)> {
+/// then `s`; `s`, as declared; `rx`, a cell over x.
+fn paused_over(s: Declaration, unrelated: i64) -> Vec<(InputKey, Input)> {
     let paused = Declaration::new(Paused::ID)
         .bind("n", toy::input("n"))
         .bind("then", toy::sibling(&["s"]));
@@ -158,34 +158,23 @@ fn paused_model(unrelated: i64) -> Vec<(InputKey, Input)> {
         "R",
         toy::members([
             ("x", paused),
-            ("s", slow::slow(toy::input("m"))),
+            ("s", s),
             ("rx", toy::cell_over([toy::sibling(&["x"])])),
         ]),
     ));
     inputs
 }
 
-/// As `paused_model`, with `s` quiet over "m" in place of slow: a node
-/// whose run publishes nothing.
+/// `paused_over`, with `s` slow over "m".
+fn paused_model(unrelated: i64) -> Vec<(InputKey, Input)> {
+    paused_over(slow::slow(toy::input("m")), unrelated)
+}
+
+/// `paused_over`, with `s` quiet over "m": a node whose run publishes
+/// nothing.
 fn paused_over_a_quiet_node(unrelated: i64) -> Vec<(InputKey, Input)> {
-    let paused = Declaration::new(Paused::ID)
-        .bind("n", toy::input("n"))
-        .bind("then", toy::sibling(&["s"]));
     let quiet = Declaration::new(Quiet::ID).bind("n", toy::input("m"));
-    let mut inputs = vec![
-        toy::named("n", 42_i64),
-        toy::named("m", 7_i64),
-        toy::named("unrelated", unrelated),
-    ];
-    inputs.extend(toy::root_scope(
-        "R",
-        toy::members([
-            ("x", paused),
-            ("s", quiet),
-            ("rx", toy::cell_over([toy::sibling(&["x"])])),
-        ]),
-    ));
-    inputs
+    paused_over(quiet, unrelated)
 }
 
 /// Every answer `request` was told among `events`, in order, with its
@@ -228,18 +217,14 @@ fn joined_through_a_reader(core: &mut Core, s1: &Snapshot, x: &Path, rx: &Path) 
     b
 }
 
-/// X runs on S0, passes its first section and publishes 420, then is held
-/// in its second; on S1 = S0 with "unrelated" changed, X's lookup X' joins
-/// X's run and is shown its partial, and so is rx', a cell over X'. X's
-/// second section is let through and X makes its next read request, of s,
-/// whose section is then held: X' is released at that request and is
-/// joined to X's run no more. A new request on S1 demanding X' and rx' is
-/// told nothing at once.
-#[test]
-fn a_lookup_shows_a_run_s_partial_only_while_it_is_joined() {
+/// The history `a_lookup_shows_a_run_s_partial_only_while_it_is_joined`
+/// tells, on a gated core and S0, the snapshot of `inputs`: a model
+/// `paused_over` makes with "unrelated" = 1. The request on S1 is told
+/// nothing at once.
+fn released_at_its_run_s_request_is_told_nothing(inputs: Vec<(InputKey, Input)>) {
     let [x, rx] = ["x", "rx"].map(of_r);
     let (mut core, keeper) = toy::gated(builder(), &Watch::default());
-    let s0 = core.snapshot(paused_model(1));
+    let s0 = core.snapshot(inputs);
     let a = core.evaluate(&s0, toy::demand([&x]), Budget::unlimited());
     assert_eq!(core.turn(), Turn::SectionsRunning(1));
     keeper.let_one_through();
@@ -266,6 +251,18 @@ fn a_lookup_shows_a_run_s_partial_only_while_it_is_joined() {
     }
 }
 
+/// X runs on S0, passes its first section and publishes 420, then is held
+/// in its second; on S1 = S0 with "unrelated" changed, X's lookup X' joins
+/// X's run and is shown its partial, and so is rx', a cell over X'. X's
+/// second section is let through and X makes its next read request, of s,
+/// whose section is then held: X' is released at that request and is
+/// joined to X's run no more. A new request on S1 demanding X' and rx' is
+/// told nothing at once.
+#[test]
+fn a_lookup_shows_a_run_s_partial_only_while_it_is_joined() {
+    released_at_its_run_s_request_is_told_nothing(paused_model(1));
+}
+
 /// As `a_lookup_shows_a_run_s_partial_only_while_it_is_joined`, but the
 /// read X makes after its second section, at which X' is released, is of
 /// s quiet, whose run publishes nothing. X' follows that read to s', which
@@ -275,33 +272,7 @@ fn a_lookup_shows_a_run_s_partial_only_while_it_is_joined() {
 /// is told nothing at once.
 #[test]
 fn a_lookup_released_at_its_run_s_request_shows_nothing_while_it_waits_on_that_read() {
-    let [x, rx] = ["x", "rx"].map(of_r);
-    let (mut core, keeper) = toy::gated(builder(), &Watch::default());
-    let s0 = core.snapshot(paused_over_a_quiet_node(1));
-    let a = core.evaluate(&s0, toy::demand([&x]), Budget::unlimited());
-    assert_eq!(core.turn(), Turn::SectionsRunning(1));
-    keeper.let_one_through();
-    core.wait();
-    let partial = Answer::Intermediate(Outcome::of(420));
-    assert_eq!(told(&core.take_events(), &a), vec![(x.clone(), partial)]);
-
-    let s1 = toy::edited(&s0, [toy::named("unrelated", 2_i64)]);
-    let b = joined_through_a_reader(&mut core, &s1, &x, &rx);
-
-    keeper.let_one_through();
-    assert_eq!(core.wait(), Turn::SectionsRunning(1), "s's section is held");
-    core.take_events();
-    let c = told_at_once(&mut core, &s1, &[&x, &rx]);
-    assert_eq!(
-        told(&core.take_events(), &c),
-        vec![],
-        "X' left X's run at its request: nothing of its partial is shown"
-    );
-    drop(keeper);
-    core.run();
-    for request in [a, b, c] {
-        core.end(request);
-    }
+    released_at_its_run_s_request_is_told_nothing(paused_over_a_quiet_node(1));
 }
 
 /// X runs on S0, publishes 420 and is held in its second section; X' on
