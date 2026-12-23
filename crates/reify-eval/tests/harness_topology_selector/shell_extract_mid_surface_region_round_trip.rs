@@ -38,7 +38,7 @@ use reify_core::diagnostics::DiagnosticCode;
 use reify_core::identity::ValueCellId;
 use reify_core::ty::SelectorKind;
 use reify_eval::{BuildResult, Engine, selector_resolve};
-use reify_ir::value::{LeafQuery, SelectorNode, SelectorValue};
+use reify_ir::value::{GeometryHandleRef, LeafQuery, SelectorNode, SelectorValue};
 use reify_ir::{ExportFormat, GeometryHandleId, Role, Value};
 use reify_test_support::{MockGeometryKernel, check_faithful};
 
@@ -66,13 +66,6 @@ structure MidSurfaceRegion {
     let region_0 = mid[0]
 }
 "#;
-
-/// The realized `region_0` handle, as its three fields.
-type HandleFields = (
-    reify_core::identity::RealizationNodeId,
-    [u8; 32],
-    Option<GeometryHandleId>,
-);
 
 /// A kernel-free shell-route engine sharing `cache_dir`.
 fn shell_engine(cache_dir: &std::path::Path) -> Engine {
@@ -119,21 +112,21 @@ fn mid_selector(build: &BuildResult, engine: &str) -> SelectorValue {
     sv
 }
 
-/// `region_0` as its realized handle fields (first half of assertion (b)).
-fn region_0_handle(build: &BuildResult, engine: &str) -> HandleFields {
+/// `region_0` as its realized handle, plus its kernel handle id (first half
+/// of assertion (b)).
+fn region_0_handle(build: &BuildResult, engine: &str) -> (GeometryHandleRef, GeometryHandleId) {
     let diags = &build.diagnostics;
-    match cell(build, "region_0") {
-        Some(Value::GeometryHandle {
-            realization_ref,
-            upstream_values_hash,
-            kernel_handle: Some(id),
-        }) => (realization_ref.clone(), *upstream_values_hash, Some(*id)),
-        other => panic!(
-            "{engine}: MidSurfaceRegion.region_0 must be a realized \
-             Value::GeometryHandle with a kernel handle, got {other:?}; \
-             diagnostics: {diags:#?}"
-        ),
+    let value = cell(build, "region_0");
+    if let Some(handle) = value.and_then(Value::as_geometry_handle_ref)
+        && let Some(id) = handle.kernel_handle
+    {
+        return (handle, id);
     }
+    panic!(
+        "{engine}: MidSurfaceRegion.region_0 must be a realized \
+         Value::GeometryHandle with a kernel handle, got {value:?}; \
+         diagnostics: {diags:#?}"
+    )
 }
 
 /// Resolve `mid` against the engine's table (assertion (c)).
@@ -174,8 +167,7 @@ fn let_bound_mid_surface_region_resolves_to_a_stable_mid_surface_face_across_eng
     let mid_a = mid_selector(&build_a, "Engine A");
 
     // (b) `region_0` is a handle the table records as MidSurfaceFace, local_index 0.
-    let region_a = region_0_handle(&build_a, "Engine A");
-    let id_a = region_a.2.expect("region_0_handle returns Some");
+    let (region_a, id_a) = region_0_handle(&build_a, "Engine A");
     let attr = engine_a
         .topology_attribute_table()
         .iter()
@@ -249,17 +241,17 @@ fn let_bound_mid_surface_region_resolves_to_a_stable_mid_surface_face_across_eng
 
     // (f) `region_0` is the same handle, field by field (GeometryHandleRef's
     // equality excludes the kernel handle, so compare it explicitly).
-    let region_b = region_0_handle(&build_b, "Engine B");
+    let (region_b, _) = region_0_handle(&build_b, "Engine B");
     assert_eq!(
-        region_b.0, region_a.0,
+        region_b.realization_ref, region_a.realization_ref,
         "region_0.realization_ref must survive the restart; diagnostics: {diags_b:#?}"
     );
     assert_eq!(
-        region_b.1, region_a.1,
+        region_b.upstream_values_hash, region_a.upstream_values_hash,
         "region_0.upstream_values_hash must survive the restart; diagnostics: {diags_b:#?}"
     );
     assert_eq!(
-        region_b.2, region_a.2,
+        region_b.kernel_handle, region_a.kernel_handle,
         "region_0.kernel_handle must survive the restart; diagnostics: {diags_b:#?}"
     );
 
