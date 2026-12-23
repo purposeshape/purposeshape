@@ -41,7 +41,8 @@
 //! # Inputs
 //!
 //! The spec, the tombstones, the waivers and the baseline come through
-//! `ctx.read_relative`. The fixtures are the tracked paths the suite's
+//! `ctx.read_relative`; the baseline is read only as a tracked path, as PTODO
+//! reads it. The fixtures are the tracked paths the suite's
 //! `layout::section_of` places in a section (`fixtures/<section>/<name>.ri`),
 //! so a `fixtures/_*/` resident and an untracked file are never read. A
 //! fixture's cites come from `fixture::cited_anchors`, unresolved, because a
@@ -75,7 +76,7 @@ pub fn check(ctx: &AuditContext, tracked: &TrackedFiles) -> (Vec<Finding>, DbUse
         Ok((index, outline)) => spec_lanes(ctx, tracked, &index, &outline),
         Err(fault) => vec![fault],
     };
-    let tasks_db = match crate::ptodo::ledger_liveness(ctx, BASELINE_PATH) {
+    let tasks_db = match crate::ptodo::ledger_liveness(ctx, tracked, BASELINE_PATH) {
         Some(verdicts) => {
             findings.extend(verdicts.iter().filter_map(restate_owner_verdict));
             DbUse::Read
