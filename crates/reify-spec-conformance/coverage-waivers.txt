@@ -1,0 +1,19 @@
+# Coverage waivers of the Ring-1 language-spec conformance suite
+# (docs/prds/v0_6/spec-conformance-suite.md): anchored paragraphs of
+# docs/reify-language-spec.md that no corpus fixture is expected to cite,
+# each with the reason.
+#
+# Row grammar (one parser: crates/reify-spec-conformance/src/coverage.rs,
+# Waivers::parse):
+#
+#   sc-xxxxxx :: <reason>
+#
+#   sc-xxxxxx  a live spec anchor that no fixture cites
+#   reason     mandatory: why the paragraph is not conformance-testable here
+#
+# Rows are sorted by id, each id once. `#` comment lines and blank lines are
+# ignored anywhere. A waiver of an anchor that is not live, or of one a fixture
+# cites, is a problem (PSPEC kind `coverage-waiver-invalid`).
+#
+# Coverage is report-only (PSPEC `uncovered-anchor` is Low) until the psi
+# wave, #6789, makes it a gate.

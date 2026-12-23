@@ -29,7 +29,10 @@
 //! * [`error`] — the harness error vocabulary.
 //! * [`syntax`] — the fixture line grammar (`//@` directives, `//~`
 //!   annotations and their placement).
-//! * [`anchors`] — live and tombstoned spec anchors.
+//! * [`anchors`] — live and tombstoned spec anchors, and the one anchor-line
+//!   recognizer.
+//! * [`coverage`] — the spec outline (each anchor's section), the coverage
+//!   waivers, and which anchored paragraphs the corpus cites.
 //! * [`fixture`] — typed fixtures; the ONE home of the directive vocabulary.
 //! * [`layout`] — where the suite's files live, and the corpus walk.
 //! * [`observe`] — the runner seam. The bins register no runner; the fast-tier

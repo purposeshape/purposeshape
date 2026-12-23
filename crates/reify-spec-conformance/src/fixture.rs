@@ -364,8 +364,34 @@ fn shape_violations(
     out
 }
 
+/// The `anchors:` value's ids, in the order written. The one splitter, shared
+/// by [`parse_anchors`] (which resolves them) and [`cited_anchors`] (which
+/// does not).
+fn split_anchor_list(v: &str) -> Vec<&str> {
+    v.split(',').map(str::trim).collect()
+}
+
+/// `(1-based line, id)` for every id a fixture's `//@ anchors:` directive
+/// lists, UNRESOLVED and unvalidated: a dangling, tombstoned or malformed id is
+/// still returned, so a static reader (PSPEC's cite lane) can classify a cite
+/// that would stop [`Fixture::from_source`]. The line grammar is
+/// [`syntax::parse_lines`]'s; its errors are not this function's to report.
+pub fn cited_anchors(text: &str) -> Vec<(usize, String)> {
+    let (lines, _) = syntax::parse_lines("", text);
+    lines
+        .directives
+        .iter()
+        .filter(|d| d.key == "anchors")
+        .flat_map(|d| {
+            split_anchor_list(&d.value)
+                .into_iter()
+                .map(move |id| (d.line, id.to_string()))
+        })
+        .collect()
+}
+
 fn parse_anchors(d: &mut Draft, v: &str, cx: &Ctx<'_>) -> Result<(), Vec<HarnessError>> {
-    let ids: Vec<&str> = v.split(',').map(str::trim).collect();
+    let ids: Vec<&str> = split_anchor_list(v);
     if let Some(bad) = ids.iter().find(|id| !is_anchor_id(id)) {
         return Err(cx.malformed(
             "anchors",
