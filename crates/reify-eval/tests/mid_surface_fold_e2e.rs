@@ -7,12 +7,13 @@
 //!
 //! # Degraded observable signal
 //!
-//! Per PRD line 281 and the escalation esc-3596-14:
-//! - `.ri` body.mid_surface().face("region_0") is NOT wired in scope (tasks
-//!   2691/2699 own selector vocab). Dot-method selectors fall to
-//!   Value::Undef.
-//! - Persistent-cache disk rehydration is task ι scope (ι depends on ζ).
-//!   Round-trip is verified via re-derivation on two fresh engines (step-7).
+//! Per the PRD's §9 Phase 5 task ζ Prereqs clause and the escalation esc-3596-14:
+//! - Clause 1 (the `.ri` region selector) is pinned in its converged form,
+//!   `let mid = mid_surface(body)` indexed `mid[0]`, by
+//!   `harness_topology_selector/shell_extract_mid_surface_region_round_trip.rs`.
+//!   String names select no region (naming-convergence P0 D4).
+//! - Persistent-cache disk rehydration is pinned by
+//!   `harness_topology_selector/shell_extract_persistent_cache_round_trip.rs`.
 
 use reify_core::{ComputeNodeId, ContentHash, ValueCellId, VersionId};
 use reify_eval::cache::NodeId;
