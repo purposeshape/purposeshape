@@ -31,6 +31,7 @@ mod reference;
 mod reference_candidates;
 mod report;
 mod search;
+mod setting_inputs;
 mod setting_value;
 mod settings;
 mod solve;
