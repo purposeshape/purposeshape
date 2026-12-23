@@ -7,13 +7,13 @@ mod common;
 mod failed_diagnostics;
 
 mod as_printed_body_realization_e2e;
+mod as_printed_fidelity_ladder_e2e;
 mod as_printed_material_e2e;
 mod as_printed_r0_trampoline;
 mod as_printed_trampoline;
 mod edit_path_optimized_dispatch;
 mod elastic_result_parity;
 mod fdm_bracket_e2e;
-mod fdm_progressive_refinement_e2e;
 mod fea_bracket_minimize_mass_e2e;
 mod fea_cold_start_heuristic_e2e;
 mod fea_design_loop_support;

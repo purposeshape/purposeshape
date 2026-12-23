@@ -1021,7 +1021,7 @@ const BUILD_SURFACE_OPTIMIZED_EXAMPLES: &[BuildSurfaceCase] = &[
     },
     BuildSurfaceCase {
         name: "fdm_bracket",
-        targets: &["fdm::as_printed_material_r_fast"],
+        targets: &["fdm::as_printed_material"],
         why: "204ms — the only caller of as_printed_material",
         probe: None,
     },
