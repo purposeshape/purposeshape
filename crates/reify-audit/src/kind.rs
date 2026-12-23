@@ -1042,6 +1042,55 @@ mod tests {
                 PREFIXED,
             ),
             (
+                Kind::PSpec(PspecKind::DanglingAnchorCite),
+                P::PSpec,
+                "dangling-anchor-cite",
+                Line,
+                PREFIXED,
+            ),
+            (
+                Kind::PSpec(PspecKind::TombstonedAnchorCite),
+                P::PSpec,
+                "tombstoned-anchor-cite",
+                Line,
+                PREFIXED,
+            ),
+            (
+                Kind::PSpec(PspecKind::UncoveredAnchor),
+                P::PSpec,
+                "uncovered-anchor",
+                Line,
+                PREFIXED,
+            ),
+            (
+                Kind::PSpec(PspecKind::UnanchoredSections),
+                P::PSpec,
+                "unanchored-sections",
+                Path,
+                PREFIXED,
+            ),
+            (
+                Kind::PSpec(PspecKind::CoverageWaiverInvalid),
+                P::PSpec,
+                "coverage-waiver-invalid",
+                Path,
+                PREFIXED,
+            ),
+            (
+                Kind::PSpec(PspecKind::BaselineOwnerNotLive),
+                P::PSpec,
+                "baseline-owner-not-live",
+                Line,
+                PREFIXED,
+            ),
+            (
+                Kind::PSpec(PspecKind::SpecUnreadable),
+                P::PSpec,
+                "spec-unreadable",
+                Path,
+                PREFIXED,
+            ),
+            (
                 Kind::P1ProducerOrphan,
                 P::P1ProducerOrphan,
                 "producer-orphan",
@@ -1202,6 +1251,10 @@ mod tests {
             rows_of(Pattern::POldCoreHold)
         );
         assert_eq!(
+            set(PspecKind::ALL, Kind::PSpec),
+            rows_of(Pattern::PSpec)
+        );
+        assert_eq!(
             set(UnexaminedScope::ALL, Kind::P1TaskUnexamined),
             rows_of(Pattern::P1TaskUnexamined),
         );
@@ -1218,7 +1271,7 @@ mod tests {
         for pattern in Pattern::ALL {
             assert!(covered.contains(pattern), "no Kind has pattern {pattern:?}");
         }
-        assert_eq!(Pattern::ALL.len(), 21);
+        assert_eq!(Pattern::ALL.len(), 22);
     }
 
     /// A summary numbers its line only when the finding is about a line.
