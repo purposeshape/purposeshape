@@ -326,7 +326,7 @@ def rows(root):
         rcr.Row(row_id="registry-free-literal",
                 construct=REGISTRY_FREE_LITERAL,
                 view=rcr.View.STARTS_IN_CODE,
-                paths=rcr.scan_set(root, (RUST_SOURCES,), EXCLUSIONS),
+                paths=rcr.scan_set(root, (RUST_SOURCES,), EXCLUSIONS, SRC_TEST_ONLY_NAMES),
                 baseline=1, target=0,
                 lowered_by="#9899 lowers modal_ops.rs's DisplacementTimeHistory literal; "
                            "ε #8690, ζ₀ #9287 and ζ #8693 lowered it"),
