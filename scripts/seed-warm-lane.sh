@@ -1653,7 +1653,8 @@ fi
 _CLONE_STARTED_AT="${EPOCHREALTIME/,/.}"
 info "Cloning $BASE_TARGET_DIR → $LANE_TARGET (--reflink=always) ..."
 clone_rc=0
-clone_err="$(cp -a --reflink=always "$BASE_TARGET_DIR" "$LANE_TARGET" 2>&1 >/dev/null)" || clone_rc=$?
+# LC_ALL=C: _report_clone_failure matches GNU coreutils' C-locale wording.
+clone_err="$(LC_ALL=C cp -a --reflink=always "$BASE_TARGET_DIR" "$LANE_TARGET" 2>&1 >/dev/null)" || clone_rc=$?
 [ -z "$clone_err" ] || printf '%s\n' "$clone_err" >&2
 if [ "$clone_rc" -ne 0 ]; then
     _report_clone_failure "$clone_rc" "$clone_err"
