@@ -309,8 +309,14 @@ wallclock-engine-in-test | ^_detect_rust_wallclock_deadline\(\) | tests/infra/te
 # has_error_diagnostic, and every cmd_* exit gate calls it. The ceiling's one
 # other hit is design_report.rs::surfacing_errors' per-entry filter, an entry
 # classification for the report, not an exit gate. A new hit must be one of
-# those two, or call has_error_diagnostic instead.
-cli-error-severity-test | severity == (reify_core::)?Severity::Error | crates/reify-cli/src/**/*.rs | 2 | #12427
+# those two, or call has_error_diagnostic instead. The ERE catches the
+# per-entry test in each spelling a gate is likely to take: `severity ==` or
+# `!=` the variant, the variant compared to a `*severity` field, and
+# `matches!(<..>severity, Severity::Error)`. It does not catch a `match` arm
+# (`Severity::Error =>`), which design_report.rs uses to rank severities. The
+# glob also reaches in-crate #[cfg(test)] modules, so a test that checks one
+# entry's severity calls has_error_diagnostic on a filtered slice instead.
+cli-error-severity-test | severity [!=]= (reify_core::)?Severity::Error|(reify_core::)?Severity::Error [!=]= [a-z_.]*severity|matches![(][^,]*severity, *(reify_core::)?Severity::Error | crates/reify-cli/src/**/*.rs | 2 | #12427
 # raw-git-command-*: reify-git-env's rule, "every repo-targeting git invocation
 # goes through reify_git_env::command (or sanitize)", held mechanically. A raw
 # `Command::new("git")` code line under a ceiling is one of three shapes:
