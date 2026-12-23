@@ -3,6 +3,349 @@
 //! the candidates the `==` comparison left best the objectives a part uses
 //! leave, what each rank did, and what settled each unknown so far. Pure,
 //! over each candidate's used terms as acceptance read them.
+//!
+//! - **Rank.** A line's rank is the number of writers of used lines its own
+//!   writer is strictly inside (PROPOSED in 2.2), "inside" answered by
+//!   [`Writer::is_inside`] alone, so a level that writes no used line adds
+//!   no rank. A writer's ancestors among the used writers form a chain, so
+//!   the ranks run 0, 1, ... with no gap, and a rank's number is its place
+//!   in the record.
+//! - **Within a rank,** the terms of one sense and one dimension are one
+//!   sum, each candidate's added in the order the walk read them, so the
+//!   same candidates give the same bits whichever order they were asked in.
+//!   An absent term adds nothing. A term with no number reading under a
+//!   candidate, for a cause the part can affect, turns nothing down, and that
+//!   candidate is never best for its sum where another has the sum defined
+//!   (PROPOSED, Part 5 point 4). The rank leaves the candidates best for
+//!   every sum at once (point 22).
+//! - **Between ranks,** exact: a rank leaves only candidates exactly equal
+//!   under each of its sums, and no tolerance enters ("Exact").
+//! - **A rank that cannot compare** stops the comparison: a term undefined
+//!   under a candidate left for a cause the part cannot affect, or whose
+//!   value is no number, makes it undetermined, naming the term; no
+//!   candidate best for every sum makes it a conflict, naming each of its
+//!   lines. The later ranks are not reached.
+
+use reify_core::DimensionVector;
+use reify_eval_instances::{
+    ObjectiveLine, PlaceName, RankDid, RankRecord, Reason, SettledBy, Writer,
+};
+use reify_eval_source::Sense;
+use reify_ir::Value;
+
+/// A term a part uses, named as the comparison names it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct UsedTerm {
+    /// Its objective's line.
+    pub(crate) objective: ObjectiveLine,
+    /// Its objective's position among its instance's objectives, so two
+    /// lines written alike stay two.
+    pub(crate) objective_at: usize,
+    /// Its position among its objective's terms.
+    pub(crate) term: usize,
+}
+
+/// What a used term's cell gave under a candidate's trial, as the ranks
+/// need it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum TermRead {
+    Value(Value),
+    Absent,
+    /// No value, for a cause an unknown of the part can affect.
+    Affectable,
+    /// No value, for a cause the part cannot affect: where its gap starts,
+    /// none where its read failed or its presence is undetermined.
+    Undetermined {
+        cause: Vec<PlaceName>,
+    },
+}
+
+/// A used term's reading under one candidate.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TermReading<U> {
+    pub(crate) used: UsedTerm,
+    pub(crate) read: TermRead,
+    /// The part's unknowns that read the term's objective directly
+    /// (specification 1, "Reads directly"), which the default's judgement
+    /// asks; the ranks never do.
+    pub(crate) read_directly_by: Vec<U>,
+}
+
+/// A candidate the ranks compare: its values in the part's order, and its
+/// used terms' readings in the order the walk read them.
+#[derive(Debug, Clone)]
+pub(crate) struct Candidate<U> {
+    pub(crate) values: Vec<Value>,
+    pub(crate) terms: Vec<TermReading<U>>,
+}
+
+/// What the ranks made of the candidates.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Ranked {
+    /// The candidates left, by their places among those given, in order:
+    /// at a stop, those given to the rank that stopped.
+    pub(crate) left: Vec<usize>,
+    /// Each rank, in order, with its lines and what it did.
+    pub(crate) ranks: Vec<RankRecord>,
+    /// What settled each unknown, in the part's order: none for one that
+    /// still has several values.
+    pub(crate) settled: Vec<Option<SettledBy>>,
+    /// The reason every unknown still open gets, where a rank could not
+    /// compare: objectives conflict, or objective undetermined.
+    pub(crate) stop: Option<Reason>,
+}
+
+/// What the objectives make of `best`, the candidates the `==` comparison
+/// left best, each reading the terms the part uses.
+pub(crate) fn rank<U>(best: &[Candidate<U>]) -> Ranked {
+    let unknowns = best.first().map_or(0, |candidate| candidate.values.len());
+    let mut left: Vec<usize> = (0..best.len()).collect();
+    let mut settled: Vec<Option<SettledBy>> = (0..unknowns)
+        .map(|at| one_value(best, &left, at).then_some(SettledBy::Pinned))
+        .collect();
+    let used = used_terms(best);
+    let levels = levels(&used);
+    let mut rank_numbers: Vec<usize> = levels.clone();
+    rank_numbers.sort_unstable();
+    rank_numbers.dedup();
+
+    let mut ranks = Vec::with_capacity(rank_numbers.len());
+    let mut stop = None;
+    for (rank, level) in rank_numbers.into_iter().enumerate() {
+        let of_rank: Vec<&UsedTerm> = used
+            .iter()
+            .zip(&levels)
+            .filter(|(_, at)| **at == level)
+            .map(|(term, _)| term)
+            .collect();
+        let mut lines: Vec<ObjectiveLine> = Vec::new();
+        for term in &of_rank {
+            if !lines.contains(&term.objective) {
+                lines.push(term.objective.clone());
+            }
+        }
+        let did = if stop.is_some() || left.len() <= 1 {
+            RankDid::NotReached
+        } else if let Some(reason) = undetermined(best, &left, &of_rank, rank) {
+            stop = Some(reason);
+            RankDid::Undetermined
+        } else {
+            let kept = best_for_every_sum(best, &left, &of_rank);
+            if kept.is_empty() {
+                stop = Some(Reason::ObjectivesConflict {
+                    rank,
+                    objectives: lines.clone(),
+                });
+                RankDid::Conflict
+            } else if kept.len() < left.len() {
+                left = kept;
+                for (at, settled) in settled.iter_mut().enumerate() {
+                    if settled.is_none() && one_value(best, &left, at) {
+                        *settled = Some(SettledBy::Objective { rank });
+                    }
+                }
+                RankDid::Narrowed
+            } else {
+                RankDid::Flat
+            }
+        };
+        ranks.push(RankRecord { terms: lines, did });
+    }
+    Ranked {
+        left,
+        ranks,
+        settled,
+        stop,
+    }
+}
+
+/// Whether the unknown at `at` has one value among the candidates `left`.
+fn one_value<U>(best: &[Candidate<U>], left: &[usize], at: usize) -> bool {
+    let mut values = left.iter().map(|&candidate| &best[candidate].values[at]);
+    let Some(first) = values.next() else {
+        return true;
+    };
+    let first = first.content_hash();
+    values.all(|value| value.content_hash() == first)
+}
+
+/// Every term any of `best` reads, each once, in the order first read.
+fn used_terms<U>(best: &[Candidate<U>]) -> Vec<UsedTerm> {
+    let mut used: Vec<UsedTerm> = Vec::new();
+    for reading in best.iter().flat_map(|candidate| &candidate.terms) {
+        if !used.contains(&reading.used) {
+            used.push(reading.used.clone());
+        }
+    }
+    used
+}
+
+/// Each of `used`'s rank before numbering: how many writers of used terms
+/// its own writer is strictly inside.
+fn levels(used: &[UsedTerm]) -> Vec<usize> {
+    let mut writers: Vec<&Writer> = Vec::new();
+    for term in used {
+        if !writers.contains(&&term.objective.writer) {
+            writers.push(&term.objective.writer);
+        }
+    }
+    used.iter()
+        .map(|term| {
+            writers
+                .iter()
+                .filter(|writer| term.objective.writer.is_inside(writer))
+                .count()
+        })
+        .collect()
+}
+
+/// The reason the rank `rank`, of the terms `of_rank`, cannot compare the
+/// candidates `left`, where one of its terms under one of them is undefined
+/// for a cause the part cannot affect, or is no number: the first such
+/// term in the rank's order, with its cause under the first candidate left
+/// that gives it.
+fn undetermined<U>(
+    best: &[Candidate<U>],
+    left: &[usize],
+    of_rank: &[&UsedTerm],
+    rank: usize,
+) -> Option<Reason> {
+    for term in of_rank {
+        for &candidate in left {
+            for reading in best[candidate]
+                .terms
+                .iter()
+                .filter(|reading| reading.used == **term)
+            {
+                let cause = match &reading.read {
+                    TermRead::Undetermined { cause } => cause.clone(),
+                    TermRead::Value(value) if number(value).is_none() => Vec::new(),
+                    _ => continue,
+                };
+                return Some(Reason::ObjectiveUndetermined {
+                    rank,
+                    objective: term.objective.clone(),
+                    term: term.term,
+                    cause,
+                });
+            }
+        }
+    }
+    None
+}
+
+/// One sum of a rank: its terms' sense and dimension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SumOf {
+    sense: Sense,
+    dimension: DimensionVector,
+}
+
+/// The candidates of `left` best for every sum of the terms `of_rank` at
+/// once, in order. A term's sum is its sense and its dimension, read from
+/// its first number under any candidate of `best`; a term with none joins
+/// no sum, being undefined or absent under every candidate alike.
+fn best_for_every_sum<U>(
+    best: &[Candidate<U>],
+    left: &[usize],
+    of_rank: &[&UsedTerm],
+) -> Vec<usize> {
+    let dimension_of = |term: &UsedTerm| -> Option<DimensionVector> {
+        best.iter()
+            .flat_map(|candidate| &candidate.terms)
+            .filter(|reading| reading.used == *term)
+            .find_map(|reading| match &reading.read {
+                TermRead::Value(value) => number(value).map(|(_, dimension)| dimension),
+                _ => None,
+            })
+    };
+    let mut sums: Vec<SumOf> = Vec::new();
+    let mut sum_of_term: Vec<(&UsedTerm, SumOf)> = Vec::new();
+    for term in of_rank {
+        let Some(dimension) = dimension_of(term) else {
+            continue;
+        };
+        let sum = SumOf {
+            sense: term.objective.sense,
+            dimension,
+        };
+        if !sums.contains(&sum) {
+            sums.push(sum);
+        }
+        sum_of_term.push((term, sum));
+    }
+
+    let mut kept: Vec<usize> = left.to_vec();
+    for sum in &sums {
+        // Each candidate's total for `sum`, added in its read order; none
+        // where a term of it has no value for a cause the part can affect.
+        let totals: Vec<(usize, Option<f64>)> = left
+            .iter()
+            .map(|&candidate| (candidate, total(&best[candidate], sum, &sum_of_term)))
+            .collect();
+        let extreme = totals
+            .iter()
+            .filter_map(|(_, total)| *total)
+            .reduce(|a, b| match sum.sense {
+                Sense::Minimize => a.min(b),
+                Sense::Maximize => a.max(b),
+            });
+        let Some(extreme) = extreme else {
+            continue;
+        };
+        kept.retain(|candidate| {
+            totals
+                .iter()
+                .any(|(at, total)| at == candidate && *total == Some(extreme))
+        });
+    }
+    kept
+}
+
+/// `candidate`'s total for `sum`: each of its readings of a term of that
+/// sum, `sum_of_term` naming each term's, added in the order read; none
+/// where one has no value for a cause the part can affect.
+fn total<U>(
+    candidate: &Candidate<U>,
+    sum: &SumOf,
+    sum_of_term: &[(&UsedTerm, SumOf)],
+) -> Option<f64> {
+    let mut total = 0.0;
+    for reading in &candidate.terms {
+        let Some((_, of)) = sum_of_term.iter().find(|(term, _)| **term == reading.used) else {
+            continue;
+        };
+        match &reading.read {
+            TermRead::Value(value) => {
+                if let Some((number, dimension)) = number(value)
+                    && of.sense == sum.sense
+                    && dimension == sum.dimension
+                {
+                    total += number;
+                }
+            }
+            TermRead::Affectable if of == sum => return None,
+            // An undetermined term stopped the rank before any sum.
+            TermRead::Affectable | TermRead::Absent | TermRead::Undetermined { .. } => {}
+        }
+    }
+    Some(total)
+}
+
+/// A term value's number and dimension; none for a value that is no
+/// number, or not a number at all (NaN).
+fn number(value: &Value) -> Option<(f64, DimensionVector)> {
+    let (number, dimension) = match value {
+        Value::Int(int) => (*int as f64, DimensionVector::DIMENSIONLESS),
+        Value::Real(real) => (*real, DimensionVector::DIMENSIONLESS),
+        Value::Scalar {
+            si_value,
+            dimension,
+        } => (*si_value, *dimension),
+        _ => return None,
+    };
+    (!number.is_nan()).then_some((number, dimension))
+}
 
 #[cfg(test)]
 mod tests {
@@ -106,11 +449,19 @@ mod tests {
         let given = vec![
             candidate(
                 vec![m(0.05), m(0.05)],
-                vec![reads(&owner, m(0.05)), reads(&len, m(0.05)), reads(&h, m(0.05))],
+                vec![
+                    reads(&owner, m(0.05)),
+                    reads(&len, m(0.05)),
+                    reads(&h, m(0.05)),
+                ],
             ),
             candidate(
                 vec![m(0.04), m(0.04)],
-                vec![reads(&owner, m(0.04)), reads(&len, m(0.04)), reads(&h, m(0.04))],
+                vec![
+                    reads(&owner, m(0.04)),
+                    reads(&len, m(0.04)),
+                    reads(&h, m(0.04)),
+                ],
             ),
         ];
         let ranked = rank(&given);
@@ -184,9 +535,18 @@ mod tests {
         let a = line(below(&["a"]), "minimize len", MIN);
         let b = line(below(&["b"]), "minimize len", MIN);
         let given = vec![
-            candidate(vec![m(1.0), m(5.0)], vec![reads(&a, m(1.0)), reads(&b, m(5.0))]),
-            candidate(vec![m(2.0), m(3.0)], vec![reads(&a, m(2.0)), reads(&b, m(3.0))]),
-            candidate(vec![m(4.0), m(4.0)], vec![reads(&a, m(4.0)), reads(&b, m(4.0))]),
+            candidate(
+                vec![m(1.0), m(5.0)],
+                vec![reads(&a, m(1.0)), reads(&b, m(5.0))],
+            ),
+            candidate(
+                vec![m(2.0), m(3.0)],
+                vec![reads(&a, m(2.0)), reads(&b, m(3.0))],
+            ),
+            candidate(
+                vec![m(4.0), m(4.0)],
+                vec![reads(&a, m(4.0)), reads(&b, m(4.0))],
+            ),
         ];
         let ranked = rank(&given);
         assert_eq!(left(&ranked, &given), vec![vec![m(2.0), m(3.0)]]);
@@ -204,7 +564,10 @@ mod tests {
                 vec![Value::Int(1)],
                 vec![reads(&a, m(3.0)), reading(&b, TermRead::Absent)],
             ),
-            candidate(vec![Value::Int(2)], vec![reads(&a, m(1.0)), reads(&b, m(4.0))]),
+            candidate(
+                vec![Value::Int(2)],
+                vec![reads(&a, m(1.0)), reads(&b, m(4.0))],
+            ),
         ];
         let ranked = rank(&given);
         assert_eq!(left(&ranked, &given), vec![vec![Value::Int(1)]]);
@@ -228,7 +591,10 @@ mod tests {
         assert_eq!(did(&ranked), vec![RankDid::Narrowed]);
         assert_eq!(
             ranked.settled,
-            vec![Some(SettledBy::Objective { rank: 0 }), Some(SettledBy::Objective { rank: 0 })]
+            vec![
+                Some(SettledBy::Objective { rank: 0 }),
+                Some(SettledBy::Objective { rank: 0 })
+            ]
         );
     }
 
@@ -333,7 +699,11 @@ mod tests {
                 ],
             )
         };
-        let given = vec![row(2.0, 10.0, 40.0), row(2.0, 20.0, 50.0), row(1.0, 5.0, 60.0)];
+        let given = vec![
+            row(2.0, 10.0, 40.0),
+            row(2.0, 20.0, 50.0),
+            row(1.0, 5.0, 60.0),
+        ];
         let ranked = rank(&given);
         assert_eq!(did(&ranked), vec![RankDid::Narrowed, RankDid::Conflict]);
         assert_eq!(
@@ -357,12 +727,7 @@ mod tests {
     #[test]
     fn a_term_undefined_for_a_cause_the_part_cannot_affect_makes_the_rank_undetermined() {
         let objective = line(below(&[]), "minimize t * load", MIN);
-        let undetermined = || {
-            reading(
-                &objective,
-                TermRead::Undetermined { cause: Vec::new() },
-            )
-        };
+        let undetermined = || reading(&objective, TermRead::Undetermined { cause: Vec::new() });
         let given = vec![
             candidate(vec![m(0.003)], vec![undetermined()]),
             candidate(vec![m(0.005)], vec![undetermined()]),
@@ -445,8 +810,14 @@ mod tests {
     fn a_term_whose_value_is_no_number_makes_the_rank_undetermined() {
         let objective = line(below(&[]), "minimize flag", MIN);
         let given = vec![
-            candidate(vec![Value::Int(1)], vec![reads(&objective, Value::Bool(true))]),
-            candidate(vec![Value::Int(2)], vec![reads(&objective, Value::Bool(false))]),
+            candidate(
+                vec![Value::Int(1)],
+                vec![reads(&objective, Value::Bool(true))],
+            ),
+            candidate(
+                vec![Value::Int(2)],
+                vec![reads(&objective, Value::Bool(false))],
+            ),
         ];
         let ranked = rank(&given);
         assert_eq!(did(&ranked), vec![RankDid::Undetermined]);
@@ -466,10 +837,13 @@ mod tests {
     /// is never better than one under which the term has a value.
     #[test]
     fn a_candidate_with_a_term_the_part_can_affect_undefined_is_never_better_than_one_with_a_value()
-     {
+    {
         let objective = line(below(&[]), "minimize len", MIN);
         let given = vec![
-            candidate(vec![Value::Int(1)], vec![reading(&objective, TermRead::Affectable)]),
+            candidate(
+                vec![Value::Int(1)],
+                vec![reading(&objective, TermRead::Affectable)],
+            ),
             candidate(vec![Value::Int(2)], vec![reads(&objective, m(5.0))]),
             candidate(vec![Value::Int(3)], vec![reads(&objective, m(3.0))]),
         ];
@@ -478,8 +852,14 @@ mod tests {
         assert_eq!(ranked.stop, None);
 
         let given = vec![
-            candidate(vec![Value::Int(1)], vec![reading(&objective, TermRead::Affectable)]),
-            candidate(vec![Value::Int(2)], vec![reading(&objective, TermRead::Affectable)]),
+            candidate(
+                vec![Value::Int(1)],
+                vec![reading(&objective, TermRead::Affectable)],
+            ),
+            candidate(
+                vec![Value::Int(2)],
+                vec![reading(&objective, TermRead::Affectable)],
+            ),
         ];
         let ranked = rank(&given);
         assert_eq!(ranked.left, vec![0, 1]);
@@ -548,7 +928,10 @@ mod tests {
         ];
         let ranked = rank(&given);
         assert_eq!(did(&ranked), vec![RankDid::Narrowed, RankDid::Narrowed]);
-        assert_eq!(left(&ranked, &given), vec![vec![m(0.05), m(0.05), Value::Int(1)]]);
+        assert_eq!(
+            left(&ranked, &given),
+            vec![vec![m(0.05), m(0.05), Value::Int(1)]]
+        );
         assert_eq!(
             ranked.settled,
             vec![
@@ -569,7 +952,11 @@ mod tests {
         let row = |y: f64, first: f64, second: f64| {
             candidate(
                 vec![m(y), m(first), m(second)],
-                vec![reads(&owner, m(y)), reads(&a, m(first)), reads(&b, m(second))],
+                vec![
+                    reads(&owner, m(y)),
+                    reads(&a, m(first)),
+                    reads(&b, m(second)),
+                ],
             )
         };
         let given = vec![row(2.0, 0.1, 0.2), row(2.0, 0.2, 0.05), row(1.0, 0.0, 0.0)];
