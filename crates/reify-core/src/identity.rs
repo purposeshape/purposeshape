@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::hash::ContentHash;
+
 /// Error returned by [`ModulePath::from_dotted`] when the input is invalid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModulePathParseError {
@@ -82,16 +84,44 @@ impl fmt::Display for ModulePath {
     }
 }
 
-/// Path to a named entity within a module (e.g., "Bracket").
+/// A definition named by the module that declares it and its name (PRD
+/// cross-module-lexical-scoping C-I1, C-I2): the module is absolute, there is
+/// no local or relative form, and the kind is given by where the reference sits.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct EntityPath {
+pub struct DefRef {
     pub module: ModulePath,
-    pub entity: String,
+    pub name: String,
 }
 
-impl fmt::Display for EntityPath {
+impl DefRef {
+    pub fn new(module: ModulePath, name: impl Into<String>) -> Self {
+        Self {
+            module,
+            name: name.into(),
+        }
+    }
+
+    /// `<dotted module>::<name>` (`a.b::Name`), for messages that must say
+    /// which module's definition is meant.
+    pub fn qualified(&self) -> String {
+        format!("{}::{}", self.module.to_dotted(), self.name)
+    }
+
+    /// Folds the module segment by segment (with the segment count) and then
+    /// the name, never through `Display`, which prints the bare name (C-I6).
+    pub fn content_hash(&self) -> ContentHash {
+        let module = self.module.0.iter().fold(
+            ContentHash::of_u64(self.module.0.len() as u64),
+            |acc, seg| acc.combine(ContentHash::of_str(seg)),
+        );
+        module.combine(ContentHash::of_str(&self.name))
+    }
+}
+
+/// The bare name, so diagnostics and goldens that print a definition do not move.
+impl fmt::Display for DefRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}::{}", self.module, self.entity)
+        f.write_str(&self.name)
     }
 }
 
