@@ -2,8 +2,9 @@
 //! read ([`crate::can_read`]) and what its sources can affect
 //! ([`crate::can_affect`]) share: a table's members in order, into
 //! branches; the instances a member writes; the units of a member's own
-//! text; the braces tables a table holds; and the definitions a program
-//! reaches. It imports neither pass.
+//! text; the braces tables a table holds; the definitions a program
+//! reaches; and the rounds that iterate a pass to its fixpoint. It imports
+//! neither pass.
 
 use std::collections::{HashMap, HashSet};
 
@@ -243,6 +244,58 @@ pub(crate) fn reachable<'d>(
         }
     }
     order
+}
+
+/// Each definition of `program` and `stdlib` by its name.
+pub(crate) fn definitions_by_name<'d>(
+    program: &'d [Definition],
+    stdlib: &'d [Definition],
+) -> HashMap<&'d DefinitionName, &'d Definition> {
+    program
+        .iter()
+        .chain(stdlib)
+        .map(|definition| (&definition.name, definition))
+        .collect()
+}
+
+/// What a pass keeps of one item and grows round by round.
+pub(crate) trait Absorb: Default {
+    /// Adds `fresh`; whether anything grew.
+    fn absorb(&mut self, fresh: Self) -> bool;
+}
+
+/// A pass [`settle`] iterates to its fixpoint: each round rebuilds every
+/// item's closures from the closures of all as they stand, and adds them to
+/// what the item has.
+pub(crate) trait Settling {
+    type Item: Copy;
+    type Closures: Absorb;
+
+    /// Called as each round begins, with the items in the order the round
+    /// visits them.
+    fn begin_round(&mut self, _order: &[Self::Item]) {}
+
+    /// `item`'s closures, rebuilt from the closures of all.
+    fn closures_of_new(&self, item: Self::Item) -> Self::Closures;
+
+    /// The closures `item` has, empty where it has none yet.
+    fn closure_mut(&mut self, item: Self::Item) -> &mut Self::Closures;
+}
+
+/// Runs rounds of `pass` over `order` until a round in which no item's
+/// closures grew.
+pub(crate) fn settle<P: Settling>(pass: &mut P, order: &[P::Item]) {
+    loop {
+        pass.begin_round(order);
+        let mut grew = false;
+        for &item in order {
+            let fresh = pass.closures_of_new(item);
+            grew |= pass.closure_mut(item).absorb(fresh);
+        }
+        if !grew {
+            return;
+        }
+    }
 }
 
 #[cfg(test)]

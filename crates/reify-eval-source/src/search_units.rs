@@ -22,7 +22,7 @@ use crate::let_frame::LetFrame;
 use crate::measure_split;
 use crate::member_table::{DeclaredType, MemberTable};
 use crate::search_reads::{MeasureUnit, SearchReads};
-use crate::table_walk::{braces_tables, each_braces_mut, walk};
+use crate::table_walk::{braces_tables, definitions_by_name, each_braces_mut, walk};
 use crate::unit::Unit;
 use crate::unit_id::UnitId;
 
@@ -30,11 +30,7 @@ use crate::unit_id::UnitId;
 /// braces tables included; the definitions they write may be `stdlib`'s.
 pub(crate) fn record(definitions: &mut [Definition], stdlib: &[Definition]) {
     let built: Vec<Built> = {
-        let targets: HashMap<&DefinitionName, &Definition> = definitions
-            .iter()
-            .chain(stdlib)
-            .map(|definition| (&definition.name, definition))
-            .collect();
+        let targets = definitions_by_name(definitions, stdlib);
         definitions
             .iter()
             .map(|definition| built(definition, &targets))
