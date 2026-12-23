@@ -1698,7 +1698,7 @@
       "cost_ms": 0
     },
     {
-      "fixture": "crates/reify-spec-conformance/fixtures/9.2/some_none_is_matched_by_its_pattern.ri",
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/some_none_is_matched_by_nested_option_patterns.ri",
       "section": "9.2",
       "anchors": [
         "sc-e0bc61"
