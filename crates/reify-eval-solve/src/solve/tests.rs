@@ -540,7 +540,10 @@ fn an_inner_solve_s_blocked_failure_is_named_below_the_outer_solve_s_instance() 
         &[("Asm.u", mms(&[10.0, 20.0])), ("Asm.a.k", mms(&[90.0]))],
         &["Asm/solves.u"],
     );
-    assert_eq!(answered, vec![blocked_by(vec![member("a"), member("blank")])]);
+    assert_eq!(
+        answered,
+        vec![blocked_by(vec![member("a"), member("blank")])]
+    );
 }
 
 /// With the inner `k` listed too, each outer trial runs the inner solve,

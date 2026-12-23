@@ -576,6 +576,12 @@ pub(crate) fn placed(at: &[Step], verdict: bool, problem: Option<&Problem>, read
     }
 }
 
+/// The instance of the cell at `at`, whose bindings it reads through: one
+/// step up ([`instance_of`]).
+pub(crate) fn cell_instance(at: &[Step]) -> Vec<Step> {
+    instance_of(at, Node::Cell)
+}
+
 /// The instance whose bindings the node at `at` reads through: a forall
 /// block's constraint's is the block's instance, two steps up; every other
 /// node's is one step up.
