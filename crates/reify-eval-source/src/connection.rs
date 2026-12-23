@@ -605,10 +605,7 @@ fn distinct_names(targets: Vec<SubTarget<'_>>) -> Vec<DefinitionName> {
 /// The definition `sub` instantiates, or a keyed sub's element, resolved in
 /// `place`'s module.
 fn sub_target<'m>(place: &Place<'_, 'm>, sub: &SubComponentDecl) -> Option<SubTarget<'m>> {
-    place
-        .module
-        .sub_target(sub.element_structure_name())
-        .or_else(|| place.module.sub_target(&sub.structure_name))
+    place.module.sub_target(sub.element_structure_name())
 }
 
 fn port_direction(template: &TopologyTemplate, port: &str) -> Option<PortDirection> {
