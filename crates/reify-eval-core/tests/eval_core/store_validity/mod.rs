@@ -13,6 +13,7 @@ pub(crate) mod families;
 mod family;
 mod fresh;
 pub(crate) mod gate;
+pub(crate) mod gate_walk;
 mod inheriting;
 mod probe;
 mod reached;

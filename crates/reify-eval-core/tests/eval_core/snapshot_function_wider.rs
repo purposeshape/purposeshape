@@ -12,7 +12,8 @@
 //!
 //! They are a module of their own at the top of the binary so that one
 //! test-scoped atom of that filterset names them. Each test of a walk has
-//! the name of the gate test whose walk it lengthens; the last two, the
+//! the name of the gate test whose walk it lengthens, made in `gate_tests`
+//! or `gate_runs_tests` from its gate file's list of walks; the last two, the
 //! check that merging is sound, have the names of the dev tests in
 //! `merging` whose check they run in release. What they cover, and each gate
 //! walk, or part of one, that has no test here because one move longer it
