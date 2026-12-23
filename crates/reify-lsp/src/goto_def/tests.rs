@@ -1446,15 +1446,15 @@ fn cross_file_goto_def_follows_only_the_cfg_active_import() {
     )
     .expect("goto-def on `Pulley` must follow the feature-b import");
     let b_decl = occurrences(PARTS_B_PULLEY, "Pulley")[0];
+    let parts_b_pulley = Location {
+        uri: parts_b_uri(),
+        range: span_to_range(
+            PARTS_B_PULLEY,
+            crate::test_fixtures::span_of(b_decl, "Pulley"),
+        ),
+    };
     assert_eq!(
-        loc,
-        Location {
-            uri: parts_b_uri(),
-            range: span_to_range(
-                PARTS_B_PULLEY,
-                crate::test_fixtures::span_of(b_decl, "Pulley")
-            ),
-        },
+        loc, parts_b_pulley,
         "under feature=b the use site must land on parts_b's `Pulley` name token"
     );
 
@@ -1467,10 +1467,12 @@ fn cross_file_goto_def_follows_only_the_cfg_active_import() {
         on_gated_import,
         &resolver,
     );
-    assert_ne!(
-        phase_0.map(|loc| loc.uri),
-        Some(parts_a_uri()),
-        "an import the session cfg gates off must not navigate to its target"
+    assert_eq!(
+        phase_0,
+        Some(parts_b_pulley),
+        "phase 0 must skip the import the session cfg gates off, so the name under \
+         the cursor falls through to phase 2 and resolves through the feature-b \
+         import to parts_b's `Pulley` name token"
     );
 }
 
