@@ -92,7 +92,8 @@ The vocabulary's one home is `../src/fixture.rs` (`KEYS`); the line grammar is
   true or false, so every wrong answer FAILs. A Bool/undef expectation is
   exact, so `regime: iterative` is a shape violation on a value fixture. A
   value FAIL's fingerprint is `<fixture>@wrong-value`, with neither value in
-  it.
+  it. A value fixture's `//~ WARN` annotations are judged as in accept mode,
+  and reported together with any wrong value.
 - **Annotations**, in two placements. A trailing `<code> //~ ERROR E_X` binds
   to its own line. A standalone `//~ WARN W_X` line binds to the nearest
   preceding source line. `ERROR` takes an `E_` mnemonic and `WARN` a `W_` one.

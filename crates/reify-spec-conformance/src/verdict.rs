@@ -6,10 +6,10 @@
 //! rustc-exhaustive. In accept mode any observed Error fails. In reject mode
 //! at least one Error is required — none at all is a silent accept, a FAIL and
 //! never UNPROVABLE (B5) — and a declared `code` must be observed in the
-//! declared phase. In value mode accept-mode's Error rule applies first, then
-//! the observed [`ObservedValue`] must equal the query's typed expectation
-//! (undef, true or false); `Other` never does, and an observation with no
-//! value is UNPROVABLE.
+//! declared phase. In value mode accept mode's Error rule and every `//~`
+//! annotation are judged, then the observed [`ObservedValue`] must equal the
+//! query's typed expectation (undef, true or false; `Other` never does); an
+//! unobserved value is UNPROVABLE only when nothing else failed.
 //!
 //! A [`Mismatch`]'s fingerprint is line-erased, so an unrelated edit above a
 //! divergence does not churn the divergence baseline (the PTODO model).
@@ -17,7 +17,7 @@
 use reify_core::{DiagnosticCode, Severity};
 
 use crate::fixture::{ExpectedValue, Fixture, Mode, Phase};
-use crate::observe::{Observation, ObservedValue};
+use crate::observe::{Observation, ObservedDiagnostic, ObservedValue};
 use crate::syntax::severity_word;
 
 /// The verdict algebra (PRD): PASS | FAIL | UNPROVABLE | BASELINED | WAIVED.
@@ -153,8 +153,8 @@ fn is_expected(expected: ExpectedValue, observed: &ObservedValue) -> bool {
 
 /// Judge `obs` against `fixture`'s expectations.
 pub fn judge(fixture: &Fixture, obs: &Observation) -> Verdict {
+    let mut out: Vec<Mismatch> = Vec::new();
     match fixture.mode {
-        Mode::Value => return judge_value(fixture, obs),
         Mode::Test => {
             return Verdict::Unprovable(
                 "test-mode fixtures need the heavy-tier @test runner (#6912)".to_string(),
@@ -165,74 +165,35 @@ pub fn judge(fixture: &Fixture, obs: &Observation) -> Verdict {
                 "artifact-mode fixtures need the heavy-tier artifact probes (#6912)".to_string(),
             );
         }
-        Mode::Accept | Mode::Reject => {}
+        Mode::Accept | Mode::Value => unexpected_errors(&mut out, obs),
+        Mode::Reject => rejection(&mut out, fixture, obs),
     }
+    unmatched_annotations(&mut out, fixture, obs);
 
-    let mut out: Vec<Mismatch> = Vec::new();
-    let mut push = |m: Mismatch| {
-        if !out.contains(&m) {
-            out.push(m);
-        }
-    };
-    let errors: Vec<_> = obs
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .collect();
-
-    if fixture.mode == Mode::Accept {
-        for d in &errors {
-            push(Mismatch {
-                kind: MismatchKind::UnexpectedDiagnostic,
-                diagnostic: Some((Severity::Error, d.code)),
-                phase: Some(d.phase),
-            });
-        }
-    } else {
-        let phase = fixture.phase;
-        if errors.is_empty() {
-            push(Mismatch {
-                kind: MismatchKind::SilentAccept,
-                diagnostic: None,
-                phase,
-            });
-        } else {
-            for code in &fixture.codes {
-                let in_phase = errors
-                    .iter()
-                    .any(|d| d.code == Some(*code) && Some(d.phase) == phase);
-                let anywhere = errors.iter().any(|d| d.code == Some(*code));
-                let kind = match (in_phase, anywhere) {
-                    (true, _) => continue,
-                    (false, true) => MismatchKind::WrongPhase,
-                    (false, false) => MismatchKind::MissingDiagnostic,
-                };
-                push(Mismatch {
-                    kind,
-                    diagnostic: Some((Severity::Error, Some(*code))),
-                    phase,
-                });
-            }
-            if fixture.codes.is_empty() && !errors.iter().any(|d| Some(d.phase) == phase) {
-                push(Mismatch {
-                    kind: MismatchKind::WrongPhase,
+    if fixture.mode == Mode::Value {
+        let Some(query) = &fixture.query else {
+            // Unreachable for a parsed fixture: `value-needs-query`.
+            return Verdict::Unprovable("the value fixture declares no `query`".to_string());
+        };
+        match &obs.value {
+            Some(v) if is_expected(query.expected, v) => {}
+            Some(_) => push(
+                &mut out,
+                Mismatch {
+                    kind: MismatchKind::WrongValue,
                     diagnostic: None,
-                    phase,
-                });
+                    phase: None,
+                },
+            ),
+            // A failed expectation is known whatever the value is, so an
+            // unobserved value is UNPROVABLE only when nothing else failed.
+            None if out.is_empty() => {
+                return Verdict::Unprovable(format!(
+                    "the runner observed no value for `{}`",
+                    query.name
+                ));
             }
-        }
-    }
-
-    for a in &fixture.annotations {
-        let hit = obs.diagnostics.iter().any(|d| {
-            d.severity == a.severity && d.code == Some(a.code) && d.line == Some(a.bound_line)
-        });
-        if !hit {
-            push(Mismatch {
-                kind: MismatchKind::MissingDiagnostic,
-                diagnostic: Some((a.severity, Some(a.code))),
-                phase: None,
-            });
+            None => {}
         }
     }
 
@@ -243,39 +204,98 @@ pub fn judge(fixture: &Fixture, obs: &Observation) -> Verdict {
     }
 }
 
-/// Value mode: any observed Error FAILs as in accept mode; otherwise the
-/// queried cell's observed value must be the expected one.
-fn judge_value(fixture: &Fixture, obs: &Observation) -> Verdict {
-    let mut out: Vec<Mismatch> = Vec::new();
-    for d in obs
-        .diagnostics
+/// Add `m` to `out` unless an equal mismatch is already there.
+fn push(out: &mut Vec<Mismatch>, m: Mismatch) {
+    if !out.contains(&m) {
+        out.push(m);
+    }
+}
+
+/// The observed Errors.
+fn errors(obs: &Observation) -> impl Iterator<Item = &ObservedDiagnostic> {
+    obs.diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
-    {
-        let m = Mismatch {
-            kind: MismatchKind::UnexpectedDiagnostic,
-            diagnostic: Some((Severity::Error, d.code)),
-            phase: Some(d.phase),
+}
+
+/// Accept mode's rule (value mode's too): any observed Error fails.
+fn unexpected_errors(out: &mut Vec<Mismatch>, obs: &Observation) {
+    for d in errors(obs) {
+        push(
+            out,
+            Mismatch {
+                kind: MismatchKind::UnexpectedDiagnostic,
+                diagnostic: Some((Severity::Error, d.code)),
+                phase: Some(d.phase),
+            },
+        );
+    }
+}
+
+/// Reject mode's rule: at least one Error, and each declared `code` observed
+/// in the declared phase.
+fn rejection(out: &mut Vec<Mismatch>, fixture: &Fixture, obs: &Observation) {
+    let errors: Vec<_> = errors(obs).collect();
+    let phase = fixture.phase;
+    if errors.is_empty() {
+        push(
+            out,
+            Mismatch {
+                kind: MismatchKind::SilentAccept,
+                diagnostic: None,
+                phase,
+            },
+        );
+        return;
+    }
+    for code in &fixture.codes {
+        let in_phase = errors
+            .iter()
+            .any(|d| d.code == Some(*code) && Some(d.phase) == phase);
+        let anywhere = errors.iter().any(|d| d.code == Some(*code));
+        let kind = match (in_phase, anywhere) {
+            (true, _) => continue,
+            (false, true) => MismatchKind::WrongPhase,
+            (false, false) => MismatchKind::MissingDiagnostic,
         };
-        if !out.contains(&m) {
-            out.push(m);
+        push(
+            out,
+            Mismatch {
+                kind,
+                diagnostic: Some((Severity::Error, Some(*code))),
+                phase,
+            },
+        );
+    }
+    if fixture.codes.is_empty() && !errors.iter().any(|d| Some(d.phase) == phase) {
+        push(
+            out,
+            Mismatch {
+                kind: MismatchKind::WrongPhase,
+                diagnostic: None,
+                phase,
+            },
+        );
+    }
+}
+
+/// Every judged mode's rule: each `//~` annotation is observed on (severity,
+/// code, bound line).
+fn unmatched_annotations(out: &mut Vec<Mismatch>, fixture: &Fixture, obs: &Observation) {
+    for a in &fixture.annotations {
+        let hit = obs.diagnostics.iter().any(|d| {
+            d.severity == a.severity && d.code == Some(a.code) && d.line == Some(a.bound_line)
+        });
+        if !hit {
+            push(
+                out,
+                Mismatch {
+                    kind: MismatchKind::MissingDiagnostic,
+                    diagnostic: Some((a.severity, Some(a.code))),
+                    phase: None,
+                },
+            );
         }
-    }
-    if !out.is_empty() {
-        return Verdict::Fail(out);
-    }
-    let Some(query) = &fixture.query else {
-        // Unreachable for a parsed fixture: `value-needs-query`.
-        return Verdict::Unprovable("the value fixture declares no `query`".to_string());
-    };
-    match &obs.value {
-        None => Verdict::Unprovable(format!("the runner observed no value for `{}`", query.name)),
-        Some(v) if is_expected(query.expected, v) => Verdict::Pass,
-        Some(_) => Verdict::Fail(vec![Mismatch {
-            kind: MismatchKind::WrongValue,
-            diagnostic: None,
-            phase: None,
-        }]),
     }
 }
 
