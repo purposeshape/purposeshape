@@ -12,6 +12,7 @@ use crate::let_frame::nth_child;
 use crate::member_kind::MemberKind;
 use crate::member_table::{Member, MemberTable};
 use crate::reference_table::ReferenceRoot;
+use crate::table_reads::TableReads;
 use crate::unit::{Unit, references_read};
 use crate::unit_id::UnitId;
 use crate::{SourceOutput, compile_entry};
@@ -141,17 +142,17 @@ fn term_units<'o>(table: &MemberTable, units_of: &'o Definition) -> Vec<Vec<&'o 
         .iter()
         .filter(|member| member.kind == MemberKind::Objective)
         .collect();
-    let affects = &table.reads().affects.objectives;
+    let affects = &table.affects().objectives;
     assert_eq!(objectives.len(), affects.len());
     objectives
         .iter()
         .zip(affects)
         .map(|(objective, affects)| {
             let unit = objective.unit.expect("an objective has a unit");
-            let terms =
-                table.reads().search.terms_of(unit).unwrap_or_else(|| {
-                    panic!("the objective's terms are recorded: {objective:#?}")
-                });
+            let terms = table
+                .search()
+                .terms_of(unit)
+                .unwrap_or_else(|| panic!("the objective's terms are recorded: {objective:#?}"));
             assert_eq!(terms.len(), affects.terms.len());
             terms.iter().map(|&id| units_of.units.get(id)).collect()
         })
@@ -187,7 +188,7 @@ fn constraints(table: &MemberTable) -> Vec<&Member> {
 /// each element of its list reads.
 fn measure(definition: &Definition, constraint: &Member) -> Option<Vec<BTreeSet<String>>> {
     let unit = constraint.unit.expect("the constraint has a unit");
-    let measure = definition.members.reads().search.measure_of(unit)?;
+    let measure = definition.members.search().measure_of(unit)?;
     let built = definition.units.get(measure.unit);
     assert_whole(built);
     let CompiledExprKind::ListLiteral(elements) = &built.tree.kind else {
@@ -362,4 +363,34 @@ fn a_built_unit_never_replaces_a_written_one() {
         terms.iter().all(|&term: &UnitId| term > written),
         "the term units are appended after every unit a member names"
     );
+}
+
+#[test]
+fn recording_affects_and_search_leaves_what_the_table_can_read_as_can_read_recorded_it() {
+    let output = accepted(&source());
+    for name in ["Measured", "Frame", "Holder"] {
+        // What the table can read holds only what can_read records: a
+        // field the later passes added would break this pattern.
+        let TableReads {
+            constraints: _,
+            written: _,
+            making: _,
+            inside: _,
+            unlisted: _,
+        } = definition(&output, name).members.reads();
+    }
+    let measured = &definition(&output, "Measured").members;
+    assert!(!measured.affects().sources.is_empty());
+    assert!(!measured.search().measures.is_empty());
+    let frame = &definition(&output, "Frame").members;
+    assert!(!frame.affects().objectives.is_empty());
+    assert!(!frame.search().terms.is_empty());
+    let holder = definition(&output, "Holder");
+    let braces = holder
+        .members
+        .iter()
+        .find_map(|member| member.braces.as_ref())
+        .expect("Holder writes s with braces");
+    assert!(!braces.affects().objectives.is_empty());
+    assert!(!braces.search().terms.is_empty());
 }
