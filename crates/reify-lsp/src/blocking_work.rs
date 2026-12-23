@@ -199,9 +199,7 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use super::BlockingWorkPlacement;
-    use super::test_support::{
-        IDLE_POOL_WOULD_HAVE_RUN_IT_BY, SaturatedBlockingPool, blocking_work_requests, poll_once,
-    };
+    use super::test_support::{SaturatedBlockingPool, blocking_work_requests, poll_once};
     use crate::lsp_method::LspMethod;
 
     #[test]
@@ -251,19 +249,23 @@ mod tests {
         }
     }
 
+    /// No clock: the probe runs on the occupier's thread, which sat inside the
+    /// occupying task until release, so the probe cannot have started before
+    /// release. Had the pool a second thread, tokio would have handed the
+    /// probe that thread at spawn time and the ids would differ.
     #[test]
     fn saturated_blocking_pool_runs_no_blocking_work_until_released() {
         let pool = SaturatedBlockingPool::new();
         pool.block_on(async {
-            let mut queued = tokio::task::spawn_blocking(|| 7u32);
-            assert!(poll_once(&mut queued).await.is_pending());
-            tokio::time::sleep(IDLE_POOL_WOULD_HAVE_RUN_IT_BY).await;
-            assert!(
-                poll_once(&mut queued).await.is_pending(),
-                "blocking work ran while the fixture claimed the pool's only thread was occupied"
-            );
+            let mut probe = tokio::task::spawn_blocking(|| std::thread::current().id());
+            assert!(poll_once(&mut probe).await.is_pending());
             pool.release();
-            assert_eq!(queued.await.unwrap(), 7);
+            assert_eq!(
+                probe.await.unwrap(),
+                pool.occupier_thread(),
+                "the probe ran on a second blocking thread, so the fixture did not hold \
+                 the pool's only thread"
+            );
         });
     }
 }
