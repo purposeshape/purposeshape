@@ -40,7 +40,7 @@ use reify_core::ty::SelectorKind;
 use reify_eval::{BuildResult, Engine, selector_resolve};
 use reify_ir::value::{LeafQuery, SelectorNode, SelectorValue};
 use reify_ir::{ExportFormat, GeometryHandleId, Role, Value};
-use reify_test_support::{MockGeometryKernel, bootstrap_parse_and_compile_with_stdlib};
+use reify_test_support::{MockGeometryKernel, check_faithful};
 
 const MID_SURFACE_REGION_SRC: &str = r#"
 import std.fea.multi_case
@@ -157,11 +157,17 @@ fn resolve_mid(sv: &SelectorValue, engine: &Engine, build: &BuildResult) -> Vec<
 #[test]
 fn let_bound_mid_surface_region_resolves_to_a_stable_mid_surface_face_across_engine_restart() {
     let tmp = tempfile::TempDir::new().expect("tmp dir creation must succeed");
-    let compiled = bootstrap_parse_and_compile_with_stdlib(MID_SURFACE_REGION_SRC);
+    let check = check_faithful::check_source_as("mid_surface_region", MID_SURFACE_REGION_SRC);
+    assert!(
+        check.errors().is_empty(),
+        "the fixture must compile cleanly under `reify check`'s front end, got: {:#?}",
+        check.errors()
+    );
+    let compiled = check.entry();
 
     // ── Engine A: cold build ────────────────────────────────────────────────
     let mut engine_a = shell_engine(tmp.path());
-    let build_a = engine_a.build(&compiled, ExportFormat::Step);
+    let build_a = engine_a.build(compiled, ExportFormat::Step);
     let diags_a = &build_a.diagnostics;
 
     // (a) The let-bound `mid` is a realized ByRole(MidSurfaceFace) selector.
@@ -226,7 +232,7 @@ fn let_bound_mid_surface_region_resolves_to_a_stable_mid_surface_face_across_eng
 
     // ── Engine B: restart on the same cache dir ─────────────────────────────
     let mut engine_b = shell_engine(tmp.path());
-    let build_b = engine_b.build(&compiled, ExportFormat::Step);
+    let build_b = engine_b.build(compiled, ExportFormat::Step);
     let diags_b = &build_b.diagnostics;
 
     // (e) Every persistable dispatch, the shell-extract included, came from disk.
