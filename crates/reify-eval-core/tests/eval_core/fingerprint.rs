@@ -106,6 +106,16 @@ impl Host {
     }
 
     /// A host of a debug core with every toy kind and the snapshot of
+    /// `inputs`, its toy kernel holding each section that passes the gate
+    /// until the keeper lets it through.
+    fn gated(inputs: Vec<(InputKey, Input)>) -> (Self, GateKeeper) {
+        let builder = toy::with_every_kind().debug_mode();
+        let watch = Watch::default();
+        let (core, keeper) = toy::gated(builder.on_store(Store::default()), &watch);
+        (Self::holding(core, watch, inputs), keeper)
+    }
+
+    /// A host of a debug core with every toy kind and the snapshot of
     /// `inputs`, its toy kernel holding each section on entry and again
     /// after its progress note, each until the keeper lets it through.
     fn gated_after_progress(inputs: Vec<(InputKey, Input)>) -> (Self, GateKeeper) {
@@ -1404,4 +1414,81 @@ fn a_confirmation_under_way_from_another_source_is_in_the_fingerprint() {
         "two confirmations, the same run: index entries touched rose by {} from S0 and by {} from S2",
         rose[0], rose[1]
     );
+}
+
+/// On a measure over a shape, with its toy kernel gated: where
+/// `turned_between`, [s] opened and turned, its section held at the gate,
+/// that request ended, and [s] opened again and turned, which starts a
+/// second run's section behind the first; otherwise [s] opened twice, the
+/// first request ended, and a turn, which starts the one run's section,
+/// held at the gate. Either way the core holds one request, for [s], whose
+/// run waits on its section. The first history's first section is in
+/// flight with no body to hand its product to.
+fn a_section_after_a_body_dropped(turned_between: bool) -> (Host, GateKeeper, Request) {
+    let (mut host, keeper) = Host::gated(a_measure_over_a_shape());
+    let s = toy::below("top", &["s"]);
+    let first = host.open(&[&s], Budget::unlimited());
+    let live = if turned_between {
+        assert_eq!(host.core.turn(), Turn::SectionsRunning(1));
+        keeper.entered();
+        host.core.end(first);
+        let live = host.open(&[&s], Budget::unlimited());
+        assert_eq!(host.core.turn(), Turn::SectionsRunning(2));
+        live
+    } else {
+        let live = host.open(&[&s], Budget::unlimited());
+        host.core.end(first);
+        assert_eq!(host.core.turn(), Turn::SectionsRunning(1));
+        keeper.entered();
+        live
+    };
+    host.core.take_events();
+    (host, keeper, live)
+}
+
+/// A section in flight whose body was dropped (`InFlight`). Here the
+/// first history's request waits on the second section of two in flight,
+/// and the second's on the only one. A wait hands over the earliest
+/// section, and a product only to a task that waits on its serial: the
+/// first history is told nothing and still has a section running, while
+/// the second is told s. No walk reliably reaches two sessions of one
+/// account that differ in it alone: the one family whose sessions have an
+/// account while sections may run, a trial that makes a box, accounts for
+/// the boxes the ungated kernel has made, so whether two such sessions
+/// share an account depends on how far the kernel's thread has got (the
+/// snapshot-function skill, "Shown to fail").
+#[test]
+fn a_section_in_flight_whose_body_was_dropped_is_in_the_fingerprint() {
+    let s = toy::below("top", &["s"]);
+    let (mut dropped, dropped_keeper, on_dropped) = a_section_after_a_body_dropped(true);
+    let (mut one, one_keeper, on_one) = a_section_after_a_body_dropped(false);
+    assert_eq!(given(&dropped, &[&s]), given(&one, &[&s]));
+    assert_ne!(described(&dropped), described(&one));
+
+    let waited = [
+        (&mut dropped, &dropped_keeper, &on_dropped),
+        (&mut one, &one_keeper, &on_one),
+    ]
+    .map(|(host, keeper, request)| {
+        keeper.open();
+        let turned = host.core.wait();
+        let told = toy::answers(&host.core.take_events(), request.id());
+        let told: Vec<_> = told.into_iter().map(|(path, _)| path).collect();
+        (turned, told)
+    });
+    assert_eq!(
+        waited,
+        [
+            (Turn::SectionsRunning(1), vec![]),
+            (Turn::Idle, vec![s.clone()]),
+        ],
+        "only the section of a body still live hands its product to a request"
+    );
+    drop(dropped_keeper);
+    drop(one_keeper);
+    for (host, request) in [(&mut dropped, on_dropped), (&mut one, on_one)] {
+        host.run();
+        host.core.end(request);
+        host.run();
+    }
 }
