@@ -1,0 +1,18 @@
+//@ anchors: sc-e0bc61
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == true
+//
+// Spec 9.2.8: `Option<Option<T>>` is a valid type, and `some(none)` is
+// distinguishable from `none`: the outer option is present.
+
+module some_none_is_present
+
+import std.option_recovery
+
+structure def SomeNoneIsPresent {
+    let oo : Option<Option<Length>> = some(none)
+    let r : Bool = is_some(oo)
+}

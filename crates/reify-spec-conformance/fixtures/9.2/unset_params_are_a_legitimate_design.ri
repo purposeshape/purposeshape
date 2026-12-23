@@ -1,0 +1,18 @@
+//@ anchors: sc-f31e89
+//@ tier: fast
+//@ driver: check
+//@ mode: accept
+//
+// Spec 9.2: `undef` is the default state of every unassigned parameter
+// without a default, and a design with `undef` parameters is legitimate.
+// Neither `width` nor `depth` is ever assigned, and the design checks clean.
+
+module unset_params_are_a_legitimate_design
+
+structure def PartialPlate {
+    param width : Length
+    param depth : Length
+    param thickness : Length = 3mm
+    let footprint = width * depth
+    let volume = footprint * thickness
+}

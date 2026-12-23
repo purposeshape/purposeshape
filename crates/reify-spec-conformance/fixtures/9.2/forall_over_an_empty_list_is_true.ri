@@ -1,0 +1,15 @@
+//@ anchors: sc-7fb580
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == true
+//
+// Spec 9.2.6: `forall` over an empty collection is true (vacuous truth).
+
+module forall_over_an_empty_list_is_true
+
+structure def ForallOverAnEmptyListIsTrue {
+    let xs : List<Length> = []
+    let r : Bool = forall x in xs: x > 0mm
+}

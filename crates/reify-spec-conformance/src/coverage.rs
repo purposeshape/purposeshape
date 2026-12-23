@@ -331,7 +331,7 @@ pub fn derive(
 }
 
 /// `coverage.json`: pretty JSON with a trailing newline, sections in spec order.
-// G-allow: test-facing pub fn (sole external caller: tests/real_corpus.rs, which writes target/spec-conformance/coverage.json beside results.json); the bins register no fast-tier runner, so no non-test caller writes run artifacts
+/// Written by [`crate::results::write_coverage`] beside `results.json`.
 pub fn render_json(report: &CoverageReport) -> String {
     let mut text = serde_json::to_string_pretty(report).expect("CoverageReport always serializes");
     text.push('\n');

@@ -1,0 +1,18 @@
+//@ anchors: sc-da611a
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == false
+//
+// Spec 9.2.8: `none` is a determined absent value: `is_some(none)` is
+// `false`, so the `is_some` the other 9.2.8 fixtures read is not constant.
+
+module none_is_absent
+
+import std.option_recovery
+
+structure def NoneIsAbsent {
+    let o : Option<Length> = none
+    let r : Bool = is_some(o)
+}

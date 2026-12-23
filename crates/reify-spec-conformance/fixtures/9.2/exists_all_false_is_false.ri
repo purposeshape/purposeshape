@@ -1,0 +1,14 @@
+//@ anchors: sc-7fb580
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == false
+//
+// Spec 9.2.6: `exists` whose predicate is false for every element is false.
+
+module exists_all_false_is_false
+
+structure def ExistsAllFalseIsFalse {
+    let r : Bool = exists x in [-1mm, -2mm]: x > 0mm
+}

@@ -1,0 +1,18 @@
+//@ anchors: sc-8f38e3
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == true
+//
+// Spec 9.2.4: a conditional guards a branch that would fail when evaluated.
+// With `n = 0`, `if n > 0 then len / n else 0mm` is `0mm`: the division by
+// zero in the unselected branch does not reach the result.
+
+module conditional_guards_a_failing_branch
+
+structure def GuardedDivision {
+    param len : Length = 10mm
+    param n : Real = 0
+    let r : Bool = (if n > 0 then len / n else 0mm) == 0mm
+}

@@ -1,0 +1,16 @@
+//@ anchors: sc-7879c0
+//@ tier: fast
+//@ driver: check
+//@ mode: accept
+//@ deferred: #6773 a constraint's verdict needs reify check's engine (constraint checking after evaluation), which is the shared engine constructor's (DCI alpha)
+//
+// Spec 9.2.2: an `undef`-valued Bool in a constraint context makes the
+// constraint indeterminate, neither satisfied nor violated: `reify check`
+// accepts the design (indeterminate is not an error).
+
+module undef_bool_constraint_is_indeterminate
+
+structure def IndeterminateConstraint {
+    param w : Length
+    constraint w < 5mm
+}

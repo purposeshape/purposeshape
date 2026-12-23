@@ -1,0 +1,24 @@
+//@ anchors: sc-81a5d5
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == undef
+//
+// Spec 9.2.5: the `undef` payload of a determined tag is bound to the field
+// binder and propagates through the arm body: `x + 1mm` is undef.
+
+module match_binds_an_undef_payload_that_propagates
+
+enum Shape {
+    Circle { radius: Length },
+    Point,
+}
+
+structure def UndefPayloadPropagates {
+    param s : Shape = Circle { radius: undef }
+    let r : Bool = (match s {
+        Circle { radius: x } => x + 1mm,
+        Point => 1mm
+    }) == 1mm
+}

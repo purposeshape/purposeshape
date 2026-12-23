@@ -1,0 +1,15 @@
+//@ anchors: sc-17ef2f
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == undef
+//
+// Spec 9.2.6: `exists` over a collection that is itself `undef` is undef.
+
+module exists_over_an_undef_list_is_undef
+
+structure def ExistsOverAnUndefListIsUndef {
+    param xs : List<Length>
+    let r : Bool = exists x in xs: x > 0mm
+}

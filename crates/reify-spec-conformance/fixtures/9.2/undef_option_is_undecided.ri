@@ -1,0 +1,18 @@
+//@ anchors: sc-da611a
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == undef
+//
+// Spec 9.2.8: an `undef` of type `Option<T>` leaves existence itself not yet
+// decided, so `is_some` of it is `undef`, neither `true` nor `false`.
+
+module undef_option_is_undecided
+
+import std.option_recovery
+
+structure def UndefOption {
+    param o : Option<Length>
+    let r : Bool = is_some(o)
+}

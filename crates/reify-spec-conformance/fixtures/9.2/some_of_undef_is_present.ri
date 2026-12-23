@@ -1,0 +1,20 @@
+//@ anchors: sc-da611a
+//@ tier: fast
+//@ driver: eval
+//@ mode: value
+//@ regime: closed-form
+//@ query: r == true
+//
+// Spec 9.2.8: `some(undef)` is valid and distinct from both `none` and
+// `undef`: `is_some` of it is `true` (of `none` it is `false`, and of an
+// `undef` option it is `undef`).
+
+module some_of_undef_is_present
+
+import std.option_recovery
+
+structure def SomeOfUndef {
+    param u : Length
+    let o : Option<Length> = some(u)
+    let r : Bool = is_some(o)
+}
