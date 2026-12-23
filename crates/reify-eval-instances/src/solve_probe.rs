@@ -47,7 +47,8 @@ use crate::solve_reason::{Reason, StoppedBy};
 use crate::solve_results::Planning;
 use crate::step_map;
 use crate::trial_walk::{
-    self, Asks, InnerDecision, Measure, Reading, Seen, TermSeen, Trial, VerdictSeen, Walked,
+    self, Asks, Fate, InnerDecision, Measure, Reading, Seen, Structure, StructureSeen, TermSeen,
+    Trial, VerdictSeen, Walked,
 };
 
 /// A solve whose kind of problem is not built yet: it reads nothing and
@@ -332,6 +333,9 @@ pub(crate) struct GapTrial {
     pub(crate) stopped: bool,
     /// Each verdict the walk of that unknown's part read, in order.
     pub(crate) verdicts: Vec<GapVerdict>,
+    /// Each structure read the walk of that unknown's part made that gave
+    /// no value, in order.
+    pub(crate) structures: Vec<GapStructure>,
     /// The decisions of the unknowns of the instances it visited.
     pub(crate) inner: Vec<InnerDecision>,
     /// The places its gaps reached that the relation does not list.
@@ -349,6 +353,19 @@ pub(crate) struct GapVerdict {
     pub(crate) starts: Vec<(Vec<PathStep>, bool)>,
     /// Whether the walk read its measure, which it is never asked to.
     pub(crate) measured: bool,
+}
+
+/// A structure read the gap probe's walk made that gave no value: where it
+/// was made, typed below the probe's instance, what it read and what it
+/// gave, and where that starts, each start with whether the part can affect
+/// it: its gap's for undetermined presence, its failure's for a failed
+/// read, none for an absent one.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GapStructure {
+    pub(crate) at: Vec<PathStep>,
+    pub(crate) read: Structure,
+    pub(crate) fate: Fate,
+    pub(crate) starts: Vec<(Vec<PathStep>, bool)>,
 }
 
 /// A solve that reads what a body reads before its first trial, then, for
@@ -471,6 +488,16 @@ async fn gap_trial(
                 Reading::Structure(_) => None,
             })
             .collect(),
+        structures: walked
+            .readings()
+            .iter()
+            .filter_map(|reading| match reading {
+                Reading::Structure(read) if read.fate != Fate::Read => {
+                    Some(gap_structure(&walked, read))
+                }
+                Reading::Structure(_) | Reading::Verdict(_) => None,
+            })
+            .collect(),
         inner,
         unlisted: walked.unlisted().iter().map(PlaceName::typed).collect(),
     }
@@ -479,12 +506,7 @@ async fn gap_trial(
 /// `verdict` as the gap probe answers it, each place of its gap with
 /// whether the part `walked` walked can affect it.
 fn gap_verdict(walked: &Walked, verdict: &VerdictSeen) -> GapVerdict {
-    let asked = |places: &[PlaceName]| {
-        places
-            .iter()
-            .map(|place| (place.typed(), walked.part_can_affect(place)))
-            .collect()
-    };
+    let asked = |places: &[PlaceName]| asked(walked, places);
     let (first_hop, starts) = match (&verdict.gap, &verdict.seen) {
         (Some(gap), _) => (asked(gap.first_hop()), asked(gap.starts())),
         (None, Seen::Failed(failed)) => (Vec::new(), asked(failed.starts())),
@@ -497,6 +519,31 @@ fn gap_verdict(walked: &Walked, verdict: &VerdictSeen) -> GapVerdict {
         starts,
         measured: verdict.measure.is_some(),
     }
+}
+
+/// `read`, a structure read that gave no value, as the gap probe answers
+/// it, each start with whether the part `walked` walked can affect it.
+fn gap_structure(walked: &Walked, read: &StructureSeen) -> GapStructure {
+    let starts = match (&read.gap, &read.fate) {
+        (Some(gap), _) => asked(walked, gap.starts()),
+        (None, Fate::Failed(failed)) => asked(walked, failed.starts()),
+        (None, _) => Vec::new(),
+    };
+    GapStructure {
+        at: read.at.typed(),
+        read: read.read,
+        fate: read.fate.clone(),
+        starts,
+    }
+}
+
+/// Each of `places`, typed, with whether the part `walked` walked can
+/// affect it.
+fn asked(walked: &Walked, places: &[PlaceName]) -> Vec<(Vec<PathStep>, bool)> {
+    places
+        .iter()
+        .map(|place| (place.typed(), walked.part_can_affect(place)))
+        .collect()
 }
 
 /// What the term probe answers: each of its two trials, in order.
