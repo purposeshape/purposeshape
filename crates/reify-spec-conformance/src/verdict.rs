@@ -331,11 +331,30 @@ mod tests {
 
     /// A closed-form value fixture asserting `r == <expected>`.
     fn value_fixture(expected: &str) -> Fixture {
+        value_fixture_with(expected, "")
+    }
+
+    /// [`value_fixture`] with `extra_body` appended after its `let r` line.
+    fn value_fixture_with(expected: &str, extra_body: &str) -> Fixture {
         let index = AnchorIndex::in_memory("<!-- sc-anchor: sc-f3d1cd -->\nA.\n", "").unwrap();
         let text = format!(
-            "//@ anchors: sc-f3d1cd\n//@ tier: fast\n//@ driver: eval\n//@ mode: value\n//@ regime: closed-form\n//@ query: r == {expected}\nparam u : Bool\nlet r : Bool = true and u\n"
+            "//@ anchors: sc-f3d1cd\n//@ tier: fast\n//@ driver: eval\n//@ mode: value\n//@ regime: closed-form\n//@ query: r == {expected}\nparam u : Bool\nlet r : Bool = true and u\n{extra_body}"
         );
         Fixture::from_source(FILE, &text, &index).expect("value test fixture is valid")
+    }
+
+    /// A value fixture whose `let r` line carries a `//~ WARN W_SHADOW`
+    /// annotation, with that annotation's bound line and code.
+    fn warned_value_fixture(expected: &str) -> (Fixture, usize, Option<DiagnosticCode>) {
+        let f = value_fixture_with(expected, "//~ WARN W_SHADOW\n");
+        assert_eq!(f.annotations.len(), 1, "{:?}", f.annotations);
+        let bound_line = f.annotations[0].bound_line;
+        // Six directive lines, `param u` on 7, `let r` on 8; the standalone
+        // annotation binds to the preceding source line.
+        assert_eq!(bound_line, 8);
+        let code = DiagnosticCode::from_mnemonic("W_SHADOW");
+        assert!(code.is_some(), "W_SHADOW is a known mnemonic");
+        (f, bound_line, code)
     }
 
     fn valued(value: ObservedValue) -> Observation {
@@ -505,6 +524,62 @@ mod tests {
             }
             other => panic!("expected UNPROVABLE, got {other:?}"),
         }
+    }
+
+    /// Reproduces review:6909:42ad4a5a50f0: value mode judged no `//~` annotation.
+    #[test]
+    fn a_value_fixture_judges_its_warn_annotation() {
+        let (f, bound_line, code) = warned_value_fixture("true");
+        for (label, o) in [
+            ("no warning", valued(ObservedValue::Bool(true))),
+            ("a warning on a different line", {
+                let mut o = valued(ObservedValue::Bool(true));
+                o.diagnostics = vec![diag(WARN, code, Phase::Check, Some(bound_line + 1))];
+                o
+            }),
+        ] {
+            let v = judge(&f, &o);
+            let Verdict::Fail(ms) = &v else {
+                panic!("{label}: expected FAIL, got {v:?}")
+            };
+            assert_eq!(
+                ms.iter().map(|m| m.kind).collect::<Vec<_>>(),
+                vec![MismatchKind::MissingDiagnostic],
+                "{label}"
+            );
+            assert_eq!(
+                ms.iter().map(|m| m.fingerprint(&f)).collect::<Vec<_>>(),
+                vec![format!("{FILE}@missing-diagnostic:WARN:W_SHADOW")],
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_fixture_whose_annotation_is_observed_passes() {
+        let (f, bound_line, code) = warned_value_fixture("true");
+        let mut o = valued(ObservedValue::Bool(true));
+        o.diagnostics = vec![diag(WARN, code, Phase::Check, Some(bound_line))];
+        assert_eq!(judge(&f, &o), Verdict::Pass);
+    }
+
+    #[test]
+    fn a_value_fixture_reports_a_missed_annotation_and_a_wrong_value_together() {
+        let (f, _, _) = warned_value_fixture("true");
+        let v = judge(&f, &valued(ObservedValue::Bool(false)));
+        // Diagnostic expectations first, the value last: either alone would
+        // hide the other, and BASELINED needs every fingerprint baselined.
+        assert_eq!(
+            kinds(&v),
+            vec![MismatchKind::MissingDiagnostic, MismatchKind::WrongValue]
+        );
+    }
+
+    #[test]
+    fn a_missed_annotation_with_no_observed_value_fails_not_unprovable() {
+        let (f, _, _) = warned_value_fixture("true");
+        let v = judge(&f, &obs(vec![]));
+        assert_eq!(kinds(&v), vec![MismatchKind::MissingDiagnostic]);
     }
 
     #[test]
