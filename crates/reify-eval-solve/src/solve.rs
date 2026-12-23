@@ -39,7 +39,7 @@ use reify_eval_instances::before_trial::{self, INSTANCE, OwnProblem, OwnUnknown,
 use reify_eval_instances::{ConstraintName, Decision, Group, PartRanks, SolveResult, UnknownName};
 use reify_ir::Value;
 
-use crate::acceptance::{self, Judgement};
+use crate::acceptance::{self, Judgement, Terms};
 use crate::answers::{self, Answered, DefaultAsk, Fitting, PartAnswer, PartOutcome};
 use crate::before_first_trial::Before;
 use crate::reference_candidates::{self, ReferenceCandidates};
@@ -268,7 +268,7 @@ async fn tried<S: Search>(
     outcome.stopped = proposals.stopped;
     for candidate in proposals.candidates {
         let trial = trials::trial(cx, problem, present, part, &candidate);
-        match acceptance::judge(&trial, problem, &own).await {
+        match acceptance::judge(&trial, problem, &own, Terms::Read).await {
             Judgement::Fits { closeness, terms } => outcome.fitting.push(Fitting {
                 values: candidate,
                 closeness,
@@ -317,7 +317,7 @@ async fn defaulted(
             Next::Try(value) => {
                 let candidate = ask.candidate(value);
                 let trial = trials::trial(cx, problem, present, part, &candidate);
-                let fits = match acceptance::judge(&trial, problem, &own).await {
+                let fits = match acceptance::judge(&trial, problem, &own, Terms::Skipped).await {
                     Judgement::Fits { .. } => true,
                     Judgement::TurnedDown { .. } => false,
                     Judgement::ShowsNothing(nothing) => return Ok(ask.shown_nothing(nothing)),

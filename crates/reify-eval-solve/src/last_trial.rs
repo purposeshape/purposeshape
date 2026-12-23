@@ -11,7 +11,7 @@ use reify_eval_core::Cx;
 use reify_eval_instances::before_trial::{OwnProblem, OwnUnknown};
 use reify_eval_instances::{Decision, Reason, StoppedBy, Supposed, UnknownName};
 
-use crate::acceptance::{self, Judgement};
+use crate::acceptance::{self, Judgement, Terms};
 use crate::{before_first_trial, trials};
 
 /// The last trial of a group whose present unknowns, in its order, are
@@ -47,7 +47,9 @@ pub(crate) async fn run(
             .iter()
             .map(|name| before_first_trial::own_unknown(problem, name))
             .collect();
-        judged.push((at, acceptance::judge(&trial, problem, &own).await));
+        // Only whether the part fits is checked: its terms are not read.
+        let judgement = acceptance::judge(&trial, problem, &own, Terms::Skipped).await;
+        judged.push((at, judgement));
     }
     judged
 }

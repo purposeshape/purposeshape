@@ -47,11 +47,22 @@ use crate::answers::ShowsNothing;
 use crate::closeness::Closeness;
 use crate::ranks::{TermRead, TermReading, UsedTerm};
 
+/// Whether a judgement reads the terms the part uses. A search's proposal
+/// needs them, for the ranks; the stretch finder's trials and the last
+/// trial need only whether the candidate fits, so the walk reads no term
+/// cell and follows no term's gap for them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Terms {
+    Read,
+    Skipped,
+}
+
 /// What a trial shows of its candidate.
 #[derive(Debug, Clone)]
 pub(crate) enum Judgement {
     /// It fits: how close it meets its `==`s, and each term the part uses
-    /// as the walk read it, in that order.
+    /// as the walk read it, in that order; none where the terms were
+    /// [`Terms::Skipped`].
     Fits {
         closeness: Closeness,
         terms: Vec<TermReading<UnknownName>>,
@@ -70,15 +81,17 @@ pub(crate) enum Judgement {
     Cycle,
 }
 
-/// The judgement of `trial` for `part`, of `problem`'s own unknowns.
+/// The judgement of `trial` for `part`, of `problem`'s own unknowns, its
+/// used terms read where `terms` says so.
 pub(crate) async fn judge(
     trial: &Trial<'_>,
     problem: &OwnProblem,
     part: &[OwnUnknown<'_>],
+    terms: Terms,
 ) -> Judgement {
     let asks = Asks {
         measures: true,
-        terms: true,
+        terms: terms == Terms::Read,
     };
     let walked = trial_walk::walk_part(
         trial,
