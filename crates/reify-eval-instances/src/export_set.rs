@@ -153,42 +153,10 @@ impl Kind for ExportSetKind {
                     .next()
                     .expect("one placement read per placed sub shown, in order")
             });
-            let set = match set {
-                Read::Value(set) => set,
-                Read::Absent => continue,
-                Read::PresenceUndetermined(class) => {
-                    entries.push(Exported::Undefined(*class));
-                    continue;
-                }
-                Read::Failed => return core_seam::blocked_by(set_at.clone()),
-            };
-            let Some((placement, placement_at)) = placement else {
-                entries.extend(set.entries().iter().cloned());
-                continue;
-            };
-            let undefined = match placement {
-                Answered::Value(at, _) => {
-                    for entry in set.entries() {
-                        entries.push(match placed(at, entry) {
-                            Ok(entry) => entry,
-                            Err(unbuilt) => {
-                                return core_seam::failed(
-                                    Self::ID,
-                                    &InstanceFailure::NotBuilt(unbuilt),
-                                );
-                            }
-                        });
-                    }
-                    continue;
-                }
-                Answered::Undefined(undefined) => undefined.class(),
-                Answered::PresenceUndetermined(class) => *class,
-                Answered::Absent => continue,
-                Answered::Failed | Answered::NotACell => {
-                    return core_seam::blocked_by(placement_at.clone());
-                }
-            };
-            entries.extend(set.entries().iter().map(|_| Exported::Undefined(undefined)));
+            match sub_entries(set, set_at, placement) {
+                Ok(added) => entries.extend(added),
+                Err(answered) => return answered,
+            }
         }
         core_seam::value(ExportSet(entries))
     }
@@ -246,6 +214,48 @@ fn own_entry(
         }));
     }
     Ok(None)
+}
+
+/// The entries a shown sub adds: its `set`, read at `set_at`, each entry
+/// placed by `placement`, the read of its placement cell and where that
+/// is, where it is placed; or the answer that stops the set.
+#[allow(
+    clippy::result_large_err,
+    reason = "the Err is the body's answer, returned at once by value as every helper here returns it"
+)]
+fn sub_entries(
+    set: &Read<ExportSet>,
+    set_at: &Ref,
+    placement: Option<(&Answered, &Ref)>,
+) -> Result<Vec<Exported>, Produced<ExportSet>> {
+    let set = match set {
+        Read::Value(set) => set,
+        Read::Absent => return Ok(Vec::new()),
+        Read::PresenceUndetermined(class) => return Ok(vec![Exported::Undefined(*class)]),
+        Read::Failed => return Err(core_seam::blocked_by(set_at.clone())),
+    };
+    let Some((placement, placement_at)) = placement else {
+        return Ok(set.entries().to_vec());
+    };
+    let undefined = match placement {
+        Answered::Value(at, _) => {
+            return set
+                .entries()
+                .iter()
+                .map(|entry| placed(at, entry))
+                .collect::<Result<_, _>>()
+                .map_err(|unbuilt| {
+                    core_seam::failed(ExportSetKind::ID, &InstanceFailure::NotBuilt(unbuilt))
+                });
+        }
+        Answered::Undefined(undefined) => undefined.class(),
+        Answered::PresenceUndetermined(class) => *class,
+        Answered::Absent => return Ok(Vec::new()),
+        Answered::Failed | Answered::NotACell => {
+            return Err(core_seam::blocked_by(placement_at.clone()));
+        }
+    };
+    Ok(vec![Exported::Undefined(undefined); set.entries().len()])
 }
 
 /// `entry` of a sub's set placed by the sub's placement `at`; an

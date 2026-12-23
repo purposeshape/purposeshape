@@ -37,7 +37,7 @@ use crate::cause::Class;
 use crate::content::content_of;
 use crate::core_seam::{self, Answered};
 use crate::declarations::INSTANCE;
-use crate::drawn_members::DrawnMembers;
+use crate::drawn_members::{DrawnMembers, DrawnSub};
 use crate::kind_ids;
 use crate::step_map;
 
@@ -158,32 +158,17 @@ impl Kind for DisplayListKind {
                 hidden: drawn.is_hidden(name),
             })
             .collect();
-        let mut placements = placed.iter().zip(placement_reads).zip(&placement_at);
+        let mut placements = placement_reads.iter().zip(&placement_at);
         for (sub, read) in drawn.subs().iter().zip(sub_reads) {
-            let at = if sub.is_placed() {
-                let ((_, placement), placement_at) = placements
+            let placement = sub.is_placed().then(|| {
+                placements
                     .next()
-                    .expect("one placement read per placed sub, in order");
-                match placement {
-                    Answered::Value(at, _) => Placement::At(at.clone()),
-                    Answered::Undefined(undefined) => Placement::Undefined(undefined.class()),
-                    Answered::PresenceUndetermined(class) => Placement::Undefined(*class),
-                    Answered::Absent => continue,
-                    Answered::Failed | Answered::NotACell => {
-                        return core_seam::blocked_by(placement_at.clone());
-                    }
-                }
-            } else {
-                Placement::Unplaced
-            };
-            if *read == Answered::Absent {
-                continue;
-            }
-            items.push(Drawn::Sub {
-                name: sub.name().clone(),
-                hidden: sub.is_hidden(),
-                at,
+                    .expect("one placement read per placed sub, in order")
             });
+            match sub_item(sub, read, placement) {
+                Ok(item) => items.extend(item),
+                Err(answered) => return answered,
+            }
         }
         core_seam::value(DisplayList(items))
     }
@@ -196,6 +181,39 @@ impl Kind for DisplayListKind {
         let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.0.as_slice());
         u64::try_from(bytes).unwrap_or(u64::MAX)
     }
+}
+
+/// The item of the single sub `sub`, from `read`, the read of its node,
+/// and `placement`, the read of its placement cell and where that is,
+/// where it is placed: none where either answers absent, or the answer
+/// that stops the list.
+#[allow(
+    clippy::result_large_err,
+    reason = "the Err is the body's answer, returned at once by value as every helper here returns it"
+)]
+fn sub_item(
+    sub: &DrawnSub,
+    read: &Answered,
+    placement: Option<(&Answered, &Ref)>,
+) -> Result<Option<Drawn>, Produced<DisplayList>> {
+    let at = match placement {
+        None => Placement::Unplaced,
+        Some((Answered::Value(at, _), _)) => Placement::At(at.clone()),
+        Some((Answered::Undefined(undefined), _)) => Placement::Undefined(undefined.class()),
+        Some((Answered::PresenceUndetermined(class), _)) => Placement::Undefined(*class),
+        Some((Answered::Absent, _)) => return Ok(None),
+        Some((Answered::Failed | Answered::NotACell, placement_at)) => {
+            return Err(core_seam::blocked_by(placement_at.clone()));
+        }
+    };
+    if *read == Answered::Absent {
+        return Ok(None);
+    }
+    Ok(Some(Drawn::Sub {
+        name: sub.name().clone(),
+        hidden: sub.is_hidden(),
+        at,
+    }))
 }
 
 #[cfg(test)]
