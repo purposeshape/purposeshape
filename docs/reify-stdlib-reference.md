@@ -1837,7 +1837,7 @@ enum OutputFormat { STEP, STL, ThreeMF, Display }
 
 **Export occurrences (declared in `std.io`; write `import std.io`):**
 
-The section comment over these declarations in `stdlib/io.ri` reads "std.io.formats", but no module exists at that path: `import std.io.formats` is rejected as an unknown std module.
+There is no `std.io.formats` module: `import std.io.formats` is rejected as an unknown std module.
 
 ```
 enum STEPVersion { AP203, AP214, AP242 }
@@ -1894,7 +1894,7 @@ occurrence def DisplayOutput : Output {
 
 **Import occurrences:**
 
-Reconciling `STEPInput` and `Provenance` with `stdlib/io.ri` is owned by leaf ξ of `docs/prds/v0_6/step-assembly-import.md`. `PointCloudInput` and `PointCloudFormat` are deferred to `docs/prds/v0_6/io-import-pointcloud.md` (no `PointCloud` type exists) and are not declared in `stdlib/io.ri`.
+The fence below predates `stdlib/io.ri` and does not match its `STEPInput` signature; read `stdlib/io.ri` for the declared parameters. Reconciling `STEPInput` and `Provenance` with `stdlib/io.ri` is owned by leaf ξ of `docs/prds/v0_6/step-assembly-import.md`. `PointCloudInput` and `PointCloudFormat` are deferred to `docs/prds/v0_6/io-import-pointcloud.md` (no `PointCloud` type exists) and are not declared in `stdlib/io.ri`.
 
 ```
 occurrence def STEPInput : Input {

@@ -104,7 +104,7 @@ structure def Bracket {
 
 **One-off file:** `reify build bracket.ri -o bracket.step` writes one file whose suffix picks the format: `.step` or `.stp`, `.stl`, or `.3mf`. This mode does not use the Output occurrences.
 
-Every occurrence in use, including `DisplayStyle`: `examples/io_formats.ri`.
+Every export occurrence in use, plus a `DisplayStyle`: `examples/io_formats.ri`.
 
 ## Constants
 
