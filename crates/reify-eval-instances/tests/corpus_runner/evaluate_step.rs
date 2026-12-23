@@ -1320,11 +1320,16 @@ fn with_a_search_that_states_a_tolerance_a_number_waits_for_the_real_search() {
 }
 
 /// Run on the solve crate's kinds, whose reference tries the candidates
-/// (leaf ε₂, #11840): the number about the halved root is the one problem.
+/// (leaf ε₂, #11840): a number about the halved root is compared within the
+/// tolerance the stretch finder halves to (leaf ζ, #11842), the one
+/// function `reify_eval_solve::stated_tolerance`, 1 µm for a length of 4
+/// mm. 4.0005 mm meets the decided 4 mm, which an exact comparison misses,
+/// as a value row and as a decision's value; 4.002 mm misses it.
 #[test]
-fn in_the_reference_a_number_about_a_halved_root_waits_for_leaf_zeta() {
-    let expectations = format!(
-        r#"tests = "seeded"
+fn in_the_reference_a_number_about_a_halved_root_is_compared_within_the_stated_tolerance() {
+    let halved = |rows: &str| {
+        let expectations = format!(
+            r#"tests = "seeded"
 rule = "seeded"
 provenance = "PRD 12.1 rule 10"
 needs = [{FORCED_NEEDS}, "objective"]
@@ -1336,41 +1341,50 @@ values = ["3 mm", "4 mm"]
 by_halving = true
 
 [[expect]]
-path = "Asm.a.t"
-value = "4 mm"
-
-[[expect]]
 path = "Asm.extra"
 presence = "present"
-"#
-    );
-    let entry = seeded(
-        "seeded-halved-forced-under-a-guard",
-        &expectations,
-        FORCED_UNDER_A_GUARD,
-    );
-    let runs = ready_runs_under(
-        &entry,
-        r#""constraint", "guard", "instance", "objective", "solve-forced", "unknown""#,
-    );
-    assert_eq!(
-        runs.iter().map(|ready| ready.run).collect::<Vec<_>>(),
-        [Run::Reference]
-    );
-    let problems: Vec<String> = evaluate_problems(&entry, runs[0])
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    assert_eq!(
-        problems.len(),
-        1,
-        "only the number about the halved root waits; the presence is compared: {problems:#?}"
-    );
-    assert!(
-        problems[0].contains("`Asm.a.t`")
-            && problems[0].contains("`objective`")
-            && problems[0].contains("#11842"),
-        "the number names the word `objective` and its owner #11842: {}",
-        problems[0]
-    );
+{rows}"#
+        );
+        seeded(
+            "seeded-halved-forced-under-a-guard",
+            &expectations,
+            FORCED_UNDER_A_GUARD,
+        )
+    };
+    for (number, met) in [("4 mm", true), ("4.0005 mm", true), ("4.002 mm", false)] {
+        let entry = halved(&format!(
+            "\n[[expect]]\npath = \"Asm.a.t\"\nvalue = \"{number}\"\n\n\
+             [[expect]]\npath = \"Asm.a.t\"\ndecision = {{ word = \"decided\", value = \"{number}\" }}\n"
+        ));
+        let runs = ready_runs_under(
+            &entry,
+            r#""constraint", "guard", "instance", "objective", "solve-forced", "unknown""#,
+        );
+        assert_eq!(
+            runs.iter().map(|ready| ready.run).collect::<Vec<_>>(),
+            [Run::Reference]
+        );
+        let problems: Vec<String> = evaluate_problems(&entry, runs[0])
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        if met {
+            assert!(
+                problems.is_empty(),
+                "{number} is within the stated tolerance of the decided 4 mm: {problems:#?}"
+            );
+            continue;
+        }
+        assert_eq!(
+            problems.len(),
+            2,
+            "{number} misses the decided 4 mm, as a value and as a decision: {problems:#?}"
+        );
+        for problem in &problems {
+            assert!(
+                problem.contains("`Asm.a.t`") && !problem.contains("has not written"),
+                "the number is compared, naming its path: {problem}"
+            );
+        }
+    }
 }

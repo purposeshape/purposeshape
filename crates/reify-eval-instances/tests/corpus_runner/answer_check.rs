@@ -497,9 +497,10 @@ mod tests {
     use reify_core::{InstancePath, PathName, PathStep};
     use reify_eval_instances::{
         AnswerFailure, Class, DecisionAnswer, GroupAnswer, HostAnswer, InstanceFailure, KernelKind,
-        PlanningAnswer, ReasonAnswer, SettledBy, SolveFailure, StoppedBy, UnbuiltSolve,
+        ObjectiveLine, PlanningAnswer, ReasonAnswer, SettledBy, SolveFailure, StoppedBy,
+        UnbuiltSolve, Writer,
     };
-    use reify_eval_source::MemberKind;
+    use reify_eval_source::{MemberKind, Sense};
     use reify_ir::Value;
     use serde::Deserialize;
 
@@ -539,13 +540,17 @@ mod tests {
         );
     }
 
+    /// What a decision carries is leaf η's to compare (#11843), the two
+    /// reasons a written objective leaves among them: a row pinning
+    /// `conflict` or `undetermined_term` is not met before it does.
     #[test]
-    fn a_bare_decision_word_of_a_written_objective_is_compared_by_zeta() {
-        names_leaf(&decision(r#"{ word = "objectives-conflict" }"#), "#11842");
-        names_leaf(
-            &decision(r#"{ word = "objective-undetermined" }"#),
-            "#11842",
-        );
+    fn what_an_objective_reason_carries_is_compared_by_eta() {
+        for body in [
+            r#"{ word = "objectives-conflict", conflict = { rank = 0, objectives = [{ writer = "Asm.a", line = "minimize len" }, { writer = "Asm.p", line = "maximize h" }] } }"#,
+            r#"{ word = "objective-undetermined", undetermined_term = { rank = 0, term = "t * load", cause = "Asm.load" } }"#,
+        ] {
+            names_leaf(&decision(body), "#11843");
+        }
     }
 
     #[test]
@@ -568,9 +573,22 @@ mod tests {
         HostAnswer::Decision(DecisionAnswer::NotDecided(reason))
     }
 
+    /// An objective line written by `writer`, typed below the solve's
+    /// instance.
+    fn objective(writer: &str, line: &str, sense: Sense) -> ObjectiveLine {
+        ObjectiveLine {
+            writer: Writer::Below(vec![PathStep::Member(
+                PathName::new(writer).expect("an identifier"),
+            )]),
+            line: line.into(),
+            sense,
+            in_braces_of: None,
+        }
+    }
+
     /// One answer of each reason a decision row's words name, whatever it
     /// carries, with the word that names it.
-    fn reasons() -> [(&'static str, HostAnswer); 4] {
+    fn reasons() -> [(&'static str, HostAnswer); 6] {
         [
             (
                 "no-value-fits",
@@ -599,6 +617,27 @@ mod tests {
                         PathName::new("on").expect("an identifier"),
                     )],
                     class: Class::Other,
+                }),
+            ),
+            (
+                "objectives-conflict",
+                not_decided(ReasonAnswer::ObjectivesConflict {
+                    rank: 0,
+                    objectives: vec![
+                        objective("a", "minimize len", Sense::Minimize),
+                        objective("p", "maximize h", Sense::Maximize),
+                    ],
+                }),
+            ),
+            (
+                "objective-undetermined",
+                not_decided(ReasonAnswer::ObjectiveUndetermined {
+                    rank: 0,
+                    objective: objective("a", "minimize t * load", Sense::Minimize),
+                    term: 0,
+                    cause: vec![vec![PathStep::Member(
+                        PathName::new("load").expect("an identifier"),
+                    )]],
                 }),
             ),
         ]
@@ -668,7 +707,8 @@ mod tests {
     }
 
     /// A reason's word is met by that reason whatever it carries, and by
-    /// no other reason and no decided value.
+    /// no other reason and no decided value: the two reasons a written
+    /// objective leaves (leaf ζ, #11842) among them.
     #[test]
     fn a_reason_word_is_met_by_that_reason_whatever_it_carries() {
         for (word, answer) in reasons() {
@@ -687,19 +727,47 @@ mod tests {
     #[test]
     fn a_list_of_words_is_met_by_any_of_them() {
         let row = decision(r#"{ word = ["decided", "not-unique"] }"#);
-        let [_, (_, not_unique), (_, none_found), _] = reasons();
+        let [_, (_, not_unique), (_, none_found), ..] = reasons();
         assert_eq!(mismatch(&row, &decided(mm(3.0))), None);
         assert_eq!(mismatch(&row, &not_unique), None);
         assert!(mismatch(&row, &none_found).is_some());
     }
 
+    /// A `not_failed` row is met by any answer that is no failure (leaf
+    /// ζ, #11842), and missed by every failure.
+    #[test]
+    fn a_not_failed_row_is_met_by_any_answer_but_a_failure() {
+        let row = form("not_failed = {}");
+        for met in [
+            HostAnswer::Present,
+            HostAnswer::Absent,
+            HostAnswer::Value(mm(3.0)),
+            HostAnswer::Value(Value::Undef),
+            decided(mm(3.0)),
+            not_decided(ReasonAnswer::NotUnique {
+                shown: Box::new([Value::Int(1), Value::Int(2)]),
+            }),
+        ] {
+            assert_eq!(mismatch(&row, &met), None, "{met:?}");
+        }
+        for missed in [
+            HostAnswer::Failed(AnswerFailure::Blocked),
+            HostAnswer::Failed(AnswerFailure::Cycle),
+            HostAnswer::Failed(AnswerFailure::Limit),
+            not_built_yet(UnbuiltSolve::RealSearch),
+        ] {
+            let found = mismatch(&row, &missed)
+                .unwrap_or_else(|| panic!("a failure misses a `not_failed` row: {missed:?}"));
+            assert!(
+                !found.contains("compares this form"),
+                "the row is compared, not left to a leaf: {found}"
+            );
+        }
+    }
+
     #[test]
     fn each_form_of_the_objectives_rulings_names_the_leaf_that_compares_it() {
         for (body, leaf) in [
-            (
-                r#"ranks = { part = ["Asm.t"], ranks = [{ did = "narrowed", terms = [{ writer = "Asm", line = "minimize self.t", sense = "minimize" }] }] }"#,
-                "#11842",
-            ),
             (
                 r#"hint = [{ unknown = "Asm.a.t", claim_line = "sub a : Wall { t = auto }" }]"#,
                 "#12089",
@@ -716,13 +784,16 @@ mod tests {
     /// `affected_by` row against the relation, in `gap_check`, as
     /// `relation_check` compares `counts` and `ties`: neither is one
     /// answer's to meet. Nor is a `measure` row, which leaf ε₁ (#11838)
-    /// compares against `Host::measure` in `measure_check`.
+    /// compares against `Host::measure` in `measure_check`, nor a `ranks`
+    /// row, which leaf ζ (#11842) compares against `Host::solve` in
+    /// `ranks_check`.
     #[test]
     fn a_gap_or_affected_by_row_is_compared_elsewhere_not_by_one_answer() {
         for body in [
             r#"gap = { starts_at = ["Asm.load"] }"#,
             r#"affected_by = ["Asm.t"]"#,
             r#"measure = "none""#,
+            r#"ranks = { part = ["Asm.t"], ranks = [{ did = "narrowed", terms = [{ writer = "Asm", line = "minimize self.t", sense = "minimize" }] }] }"#,
         ] {
             let message = mismatch(&form(body), &HostAnswer::Present)
                 .unwrap_or_else(|| panic!("one answer never meets {body}"));
