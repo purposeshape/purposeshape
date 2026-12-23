@@ -12,7 +12,7 @@ use super::families::{
     two_shapes_of_one_side,
 };
 use super::family::Rule;
-use super::gate_walk::{FIRST, FIRST_REQUEST, GATE_MERGING, GateWalk, demands, open};
+use super::gate_walk::{FIRST, FIRST_REQUEST, GATE_MERGING, GateWalk, demands, gate_tests, open};
 use super::moves::{Alphabet, Move, On};
 use super::reached::Count;
 use super::sessions::{Merging, Walk};
@@ -34,27 +34,15 @@ pub(crate) fn two_shapes_of_one_side_as_a_chain() -> GateWalk {
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
         Count::SourceWithSectionInFlight,
-        Count::EndThatMattered,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::RunInFlightJoined,
         Count::BoundOfNothing,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::OneRunForTwoDemands,
         Count::OneRunForTwoDemandsOnTwoSnapshots,
         Count::DroppedForACause,
-        Count::QuietTurn,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn two_shapes_of_one_side_walked_as_a_chain() {
-    two_shapes_of_one_side_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// Both shapes asked in one request; the second asked while the first's
@@ -96,27 +84,15 @@ pub(crate) fn two_shapes_of_one_side_as_requests() -> GateWalk {
         Count::StaleAnswerPossible,
         Count::ToldFromWhatWasInherited,
         Count::SourceWithSectionInFlight,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::RunInFlightJoined,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::OneRunForTwoDemands,
         Count::DroppedForACause,
         Count::DroppedForACauseOthersKept,
-        Count::QuietTurn,
         Count::QuietTurnWithSectionsRunning,
-        Count::ReadsCompared,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn two_shapes_of_one_side_walked_as_requests() {
-    two_shapes_of_one_side_as_requests().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// The request whose run makes the box ended while a second request's
@@ -162,26 +138,14 @@ pub(crate) fn a_sibling_no_demand_reaches_as_a_chain() -> GateWalk {
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
         Count::ThreeUnfinishedGenerations,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
-        Count::QuietTurn,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn a_sibling_no_demand_reaches_walked_as_a_chain() {
-    a_sibling_no_demand_reaches_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// y answered, then z asked on a := 2 while y's request is live; and y
@@ -220,23 +184,11 @@ pub(crate) fn twins_asked_reader_first_as_a_chain() -> GateWalk {
     };
     let required = [
         Count::StaleAnswerPossible,
-        Count::EndThatMattered,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
-        Count::QuietTurn,
         Count::RanTogether,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn twins_asked_reader_first_walked_as_a_chain() {
-    twins_asked_reader_first_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// The reader asked first, alone and with its twin; and the twin asked
@@ -278,29 +230,17 @@ pub(crate) fn a_solve_beside_a_cell_an_edit_leaves_as_it_was_as_a_chain() -> Gat
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
         Count::ThreeUnfinishedGenerations,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
         Count::Trimmed,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
-        Count::QuietTurn,
         Count::RanTogether,
         Count::SolveNotRunAgain,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
         Count::StoreSizeRecounted,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required).failing(&[Rule::R0])
-}
-
-#[test]
-fn a_solve_beside_a_cell_an_edit_leaves_as_it_was_walked_as_a_chain() {
-    a_solve_beside_a_cell_an_edit_leaves_as_it_was_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required).failing(&[Rule::R0])
 }
 
 /// s answered, then asked again on each edit, its source's request live
@@ -350,26 +290,14 @@ pub(crate) fn two_instances_of_one_solve_as_a_chain() -> GateWalk {
         Count::StaleAnswerPossible,
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
-        Count::QuietTurn,
         Count::SolveJoinedAtFailedRecords,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required).failing(&[Rule::R0])
-}
-
-#[test]
-fn two_instances_of_one_solve_walked_as_a_chain() {
-    two_instances_of_one_solve_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required).failing(&[Rule::R0])
 }
 
 /// i0's t answered and its request ended; both instances' t asked on
@@ -408,24 +336,12 @@ pub(crate) fn two_instances_of_one_solve_as_requests() -> GateWalk {
     };
     let required = [
         Count::StaleAnswerPossible,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
-        Count::QuietTurn,
         Count::SolveJoinedAtFailedRecords,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required).failing(&[Rule::R0])
-}
-
-#[test]
-fn two_instances_of_one_solve_walked_as_requests() {
-    two_instances_of_one_solve_as_requests().walked();
+    GateWalk::of_the_gate(walk, &required).failing(&[Rule::R0])
 }
 
 /// Each instance's t in a request of its own, and both in one.
@@ -458,25 +374,13 @@ pub(crate) fn a_trial_that_makes_a_box_as_a_chain() -> GateWalk {
         merging: GATE_MERGING,
     };
     let required = [
-        Count::EndThatMattered,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
-        Count::ExactSession,
         Count::OneRunForTwoDemands,
         Count::OneRunForTwoDemandsOneUnderATrial,
         Count::DroppedForACause,
-        Count::QuietTurn,
         Count::QuietTurnWithSectionsRunning,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn a_trial_that_makes_a_box_walked_as_a_chain() {
-    a_trial_that_makes_a_box_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// b asked in the snapshot while its box is made under s's trial; and
@@ -496,4 +400,24 @@ fn the_trial_chain_asks_the_box_its_trial_is_making() {
     .concat();
     assert!(walk_of.enumerates(&after(&joined)));
     assert!(walk_of.enumerates(&after(&ended)));
+}
+
+// The test of each walk above, and the list of those walks (`gate_tests`).
+gate_tests! {
+    two_shapes_of_one_side_walked_as_a_chain
+        => two_shapes_of_one_side_as_a_chain;
+    two_shapes_of_one_side_walked_as_requests
+        => two_shapes_of_one_side_as_requests;
+    a_sibling_no_demand_reaches_walked_as_a_chain
+        => a_sibling_no_demand_reaches_as_a_chain;
+    twins_asked_reader_first_walked_as_a_chain
+        => twins_asked_reader_first_as_a_chain;
+    a_solve_beside_a_cell_an_edit_leaves_as_it_was_walked_as_a_chain
+        => a_solve_beside_a_cell_an_edit_leaves_as_it_was_as_a_chain;
+    two_instances_of_one_solve_walked_as_a_chain
+        => two_instances_of_one_solve_as_a_chain;
+    two_instances_of_one_solve_walked_as_requests
+        => two_instances_of_one_solve_as_requests;
+    a_trial_that_makes_a_box_walked_as_a_chain
+        => a_trial_that_makes_a_box_as_a_chain;
 }

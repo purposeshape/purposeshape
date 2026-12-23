@@ -23,7 +23,7 @@ use super::families::{
     two_cells_one_reading_the_other, two_solves_on_a_ring_while_g_is_present,
 };
 use super::family::{Rule, SnapshotNo};
-use super::gate_walk::{FIRST, FIRST_REQUEST, GATE_MERGING, GateWalk, demands, open};
+use super::gate_walk::{FIRST, FIRST_REQUEST, GATE_MERGING, GateWalk, demands, gate_tests, open};
 use super::moves::{Alphabet, Move, On, RequestNo};
 use super::reached::Count;
 use super::sessions::Walk;
@@ -53,28 +53,16 @@ pub(crate) fn two_cells_one_reading_the_other_as_a_chain() -> GateWalk {
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
         Count::ThreeUnfinishedGenerations,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
         Count::EditOntoIndexedSnapshot,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
-        Count::QuietTurn,
         Count::RanTogether,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required).runs_judged_one_move_shorter()
-}
-
-#[test]
-fn two_cells_one_reading_the_other_walked_as_a_chain() {
-    two_cells_one_reading_the_other_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required).runs_judged_one_move_shorter()
 }
 
 /// The demands the walk's first move opens: one wider test
@@ -116,27 +104,15 @@ pub(crate) fn two_cells_one_reading_the_other_four_snapshots_deep() -> GateWalk 
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
         Count::ThreeUnfinishedGenerations,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
         Count::EditOntoIndexedSnapshot,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
-        Count::QuietTurn,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn two_cells_one_reading_the_other_walked_four_snapshots_deep() {
-    two_cells_one_reading_the_other_four_snapshots_deep().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// Three edits in a row, no request but the first given a turn.
@@ -177,24 +153,12 @@ pub(crate) fn two_cells_one_reading_the_other_as_requests() -> GateWalk {
     let required = [
         Count::StaleAnswerPossible,
         Count::ToldFromWhatWasInherited,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
-        Count::QuietTurn,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn two_cells_one_reading_the_other_walked_as_requests() {
-    two_cells_one_reading_the_other_as_requests().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// The demands the walk's first move opens: one wider test
@@ -229,26 +193,14 @@ pub(crate) fn two_cells_apart_with_budgets() -> GateWalk {
     let required = [
         Count::StaleAnswerPossible,
         Count::ToldFromWhatWasInherited,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
         Count::BudgetEndBesideLiveRequest,
         Count::BudgetEndInsideEvaluate,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
-        Count::QuietTurn,
-        Count::ReadsCompared,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn two_cells_apart_walked_with_budgets() {
-    two_cells_apart_with_budgets().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// The demands the walk's first move opens: the wider tests
@@ -291,34 +243,22 @@ pub(crate) fn a_picker_leaving_a_costly_arm_as_a_chain() -> GateWalk {
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
         Count::SourceWithSectionInFlight,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::RunInFlightJoined,
         Count::CarelessBoxPossible,
         Count::BoundOfNothing,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::OneRunForTwoDemands,
         Count::OneRunForTwoDemandsOnTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
         Count::DroppedForACause,
         Count::DroppedForACauseOthersKept,
-        Count::QuietTurn,
         Count::QuietTurnWithSectionsRunning,
         Count::RanTogether,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn a_picker_leaving_a_costly_arm_walked_as_a_chain() {
-    a_picker_leaving_a_costly_arm_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// Reader-first after one edit (r turned away from the box as its source
@@ -373,33 +313,21 @@ pub(crate) fn a_picker_leaving_an_arm_over_a_shape_as_a_chain() -> GateWalk {
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
         Count::SourceWithSectionInFlight,
-        Count::EndThatMattered,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::RunInFlightJoined,
         Count::CarelessBoxPossible,
         Count::BoxesNoDemandNeeded,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::OneRunForTwoDemands,
         Count::OneRunForTwoDemandsOnTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
         Count::DroppedForACause,
         Count::DroppedForACauseOthersKept,
-        Count::QuietTurn,
         Count::QuietTurnWithSectionsRunning,
         Count::BoxMadeTwiceInOneNeed,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required).failing(&[Rule::R4, Rule::R6])
-}
-
-#[test]
-fn a_picker_leaving_an_arm_over_a_shape_walked_as_a_chain() {
-    a_picker_leaving_an_arm_over_a_shape_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required).failing(&[Rule::R4, Rule::R6])
 }
 
 /// After a request for [r, s] run to rest, a request for [r, s] on the edit
@@ -430,29 +358,17 @@ pub(crate) fn a_picker_beside_a_held_shape_after_a_held_edit() -> GateWalk {
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
         Count::SourceWithSectionInFlight,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::RunInFlightJoined,
         Count::CarelessBoxPossible,
         Count::BoundOfNothing,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::DroppedForACause,
-        Count::QuietTurn,
         Count::QuietTurnWithSectionsRunning,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn a_picker_beside_a_held_shape_walked_after_a_held_edit() {
-    a_picker_beside_a_held_shape_after_a_held_edit().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// An entry the held source deferred carried to its child, and passed over
@@ -502,28 +418,16 @@ pub(crate) fn two_cells_one_reading_the_other_branching() -> GateWalk {
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
         Count::ThreeUnfinishedGenerations,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
         Count::IndexMadeAgain,
         Count::EditOntoIndexedSnapshot,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
-        Count::QuietTurn,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn two_cells_one_reading_the_other_walked_as_branches() {
-    two_cells_one_reading_the_other_branching().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// The request on the edit of a ended unanswered while the host holds its
@@ -578,29 +482,17 @@ pub(crate) fn two_cells_one_reading_the_other_edited_alone() -> GateWalk {
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
         Count::ThreeUnfinishedGenerations,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
         Count::IndexMadeAgain,
         Count::EditOntoIndexedSnapshot,
         Count::EditedFromNoIndex,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
-        Count::QuietTurn,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn two_cells_one_reading_the_other_walked_with_edits_alone() {
-    two_cells_one_reading_the_other_edited_alone().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// The second snapshot first asked on after request 1 is ended and the
@@ -647,26 +539,14 @@ pub(crate) fn a_reader_deferred_behind_an_earlier_read_as_a_chain() -> GateWalk 
         Count::StaleAnswerPossible,
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
-        Count::QuietTurn,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn a_reader_deferred_behind_an_earlier_read_walked_as_a_chain() {
-    a_reader_deferred_behind_an_earlier_read_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// x answered, then asked on the edit of b: d is deferred behind x's read
@@ -707,32 +587,20 @@ pub(crate) fn a_measure_over_a_shape_as_a_chain() -> GateWalk {
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
         Count::SourceWithSectionInFlight,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::RunInFlightJoined,
         Count::BoundOfNothing,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::OneRunForTwoDemands,
         Count::OneRunForTwoDemandsOnTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
         Count::DroppedForACause,
         Count::DroppedForACauseOthersKept,
-        Count::QuietTurn,
         Count::QuietTurnWithSectionsRunning,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn a_measure_over_a_shape_walked_as_a_chain() {
-    a_measure_over_a_shape_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// m answered, then asked on the edit of side and given a turn, which
@@ -785,26 +653,14 @@ pub(crate) fn a_measure_over_a_shape_asked_after_its_shape() -> GateWalk {
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
         Count::SourceWithSectionInFlight,
-        Count::EndThatMattered,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::RunInFlightJoined,
         Count::BoundOfNothing,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::DroppedForACause,
-        Count::QuietTurn,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn a_measure_over_a_shape_walked_after_its_shape() {
-    a_measure_over_a_shape_asked_after_its_shape().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// [s] asked on the edit of side, then [m] there before any run: m reads
@@ -847,26 +703,14 @@ pub(crate) fn a_measure_over_a_shape_drained() -> GateWalk {
     let required = [
         Count::StaleAnswerPossible,
         Count::SourceWithSectionInFlight,
-        Count::EndThatMattered,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::CarelessBoxPossible,
         Count::BoundOfNothing,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::OneRunForTwoDemands,
         Count::DroppedForACause,
-        Count::QuietTurn,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn a_measure_over_a_shape_walked_drained() {
-    a_measure_over_a_shape_drained().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// Requests for [m] and for nothing, on the latest snapshot and on each
@@ -891,33 +735,21 @@ pub(crate) fn a_measure_over_a_shape_as_requests() -> GateWalk {
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
         Count::SourceWithSectionInFlight,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::RunInFlightJoined,
         Count::CarelessBoxPossible,
         Count::BoundOfNothing,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::OneRunForTwoDemands,
         Count::OneRunForTwoDemandsOnTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
         Count::DroppedForACause,
         Count::DroppedForACauseOthersKept,
-        Count::QuietTurn,
         Count::QuietTurnWithSectionsRunning,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn a_measure_over_a_shape_walked_as_requests() {
-    a_measure_over_a_shape_as_requests().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// A turn leaves s's section running; then the request's demand is
@@ -966,32 +798,20 @@ pub(crate) fn a_measure_over_a_shape_joined() -> GateWalk {
     let required = [
         Count::StaleAnswerPossible,
         Count::SourceWithSectionInFlight,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::RunInFlightJoined,
         Count::CarelessBoxPossible,
         Count::BoundOfNothing,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::OneRunForTwoDemands,
         Count::OneRunForTwoDemandsOnTwoSnapshots,
         Count::DroppedForACause,
         Count::DroppedForACauseOthersKept,
-        Count::QuietTurn,
         Count::QuietTurnWithSectionsRunning,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn a_measure_over_a_shape_walked_joined() {
-    a_measure_over_a_shape_joined().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// After the join, the joined run's own request ended while the joiner
@@ -1032,24 +852,12 @@ pub(crate) fn a_call_past_a_children_setting_and_its_reader_as_a_chain() -> Gate
         Count::StaleAnswerPossible,
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
-        Count::EndThatMattered,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
-        Count::QuietTurn,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required).failing(&[Rule::R0, Rule::R2, Rule::R4])
-}
-
-#[test]
-fn a_call_past_a_children_setting_and_its_reader_walked_as_a_chain() {
-    a_call_past_a_children_setting_and_its_reader_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required).failing(&[Rule::R0, Rule::R2, Rule::R4])
 }
 
 /// Edits in a row from the latest snapshot, each request for [r] or
@@ -1067,25 +875,13 @@ pub(crate) fn a_grandchild_under_a_call_declaring_its_child_only_when_on_as_a_ch
     let required = [
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
-        Count::EndThatMattered,
         Count::EditOntoIndexedSnapshot,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
-        Count::QuietTurn,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn a_grandchild_under_a_call_declaring_its_child_only_when_on_walked_as_a_chain() {
-    a_grandchild_under_a_call_declaring_its_child_only_when_on_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// Edits in a row from the latest snapshot, each request for [s] or [t]:
@@ -1104,24 +900,12 @@ pub(crate) fn a_solve_whose_trials_read_a_member_past_a_depth_setting_as_a_chain
         Count::StaleAnswerPossible,
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
-        Count::EndThatMattered,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
-        Count::QuietTurn,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required).failing(&[Rule::R0, Rule::R2, Rule::R4])
-}
-
-#[test]
-fn a_solve_whose_trials_read_a_member_past_a_depth_setting_walked_as_a_chain() {
-    a_solve_whose_trials_read_a_member_past_a_depth_setting_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required).failing(&[Rule::R0, Rule::R2, Rule::R4])
 }
 
 /// Edits in a row from the latest snapshot, each request for [u1], [u2]
@@ -1139,25 +923,13 @@ pub(crate) fn two_solves_on_a_ring_while_g_is_present_as_a_chain() -> GateWalk {
     let required = [
         Count::StaleAnswerPossible,
         Count::UnfinishedSource,
-        Count::EndThatMattered,
         Count::EditOntoIndexedSnapshot,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
-        Count::QuietTurn,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required).failing(&[Rule::R0, Rule::R3, Rule::R4])
-}
-
-#[test]
-fn two_solves_on_a_ring_while_g_is_present_walked_as_a_chain() {
-    two_solves_on_a_ring_while_g_is_present_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required).failing(&[Rule::R0, Rule::R3, Rule::R4])
 }
 
 /// Both unknowns asked on the initial snapshot, where s1's trials read u2
@@ -1201,25 +973,13 @@ pub(crate) fn a_call_reading_another_call_s_child_as_a_chain() -> GateWalk {
     let required = [
         Count::StaleAnswerPossible,
         Count::UnfinishedSource,
-        Count::EndThatMattered,
         Count::EditOntoIndexedSnapshot,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
-        Count::QuietTurn,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required).failing(&[Rule::R0, Rule::R3, Rule::R4])
-}
-
-#[test]
-fn a_call_reading_another_call_s_child_walked_as_a_chain() {
-    a_call_reading_another_call_s_child_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required).failing(&[Rule::R0, Rule::R3, Rule::R4])
 }
 
 /// Edits in a row from the latest snapshot, each request for [g/m] or
@@ -1238,27 +998,15 @@ pub(crate) fn a_member_reading_through_its_scope_s_binding_as_a_chain() -> GateW
         Count::StaleAnswerPossible,
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
         Count::EditOntoIndexedSnapshot,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
-        Count::QuietTurn,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn a_member_reading_through_its_scope_s_binding_walked_as_a_chain() {
-    a_member_reading_through_its_scope_s_binding_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// Edits in a row from the latest snapshot, each request for [q]: the depth
@@ -1284,27 +1032,15 @@ pub(crate) fn a_cell_past_a_depth_setting_as_a_chain() -> GateWalk {
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
         Count::ThreeUnfinishedGenerations,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
         Count::EditOntoIndexedSnapshot,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
-        Count::QuietTurn,
         Count::RanTogether,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn a_cell_past_a_depth_setting_walked_as_a_chain() {
-    a_cell_past_a_depth_setting_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// The same family, edits in a row from the latest snapshot, each request
@@ -1333,26 +1069,14 @@ pub(crate) fn a_cell_past_a_children_setting_as_a_chain() -> GateWalk {
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
         Count::ThreeUnfinishedGenerations,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
         Count::EditOntoIndexedSnapshot,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
-        Count::QuietTurn,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn a_cell_past_a_children_setting_walked_as_a_chain() {
-    a_cell_past_a_children_setting_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// q answered blocked, then asked under a depth setting of 3, which removes
@@ -1402,28 +1126,16 @@ pub(crate) fn a_cell_an_edit_leaves_as_it_was_as_a_chain() -> GateWalk {
         Count::StaleAnswerPossible,
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
         Count::EditOntoIndexedSnapshot,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::BoundBelowDownstream,
         Count::BoundOfNothing,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
-        Count::QuietTurn,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn a_cell_an_edit_leaves_as_it_was_walked_as_a_chain() {
-    a_cell_an_edit_leaves_as_it_was_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// y answered, then asked on a := 2 and run to rest: x read a and answers
@@ -1463,26 +1175,14 @@ pub(crate) fn a_call_declaring_its_child_as_a_chain() -> GateWalk {
         Count::StaleAnswerPossible,
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
         Count::EditOntoIndexedSnapshot,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
-        Count::QuietTurn,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required).failing(&[Rule::R0, Rule::R3, Rule::R4])
-}
-
-#[test]
-fn a_call_declaring_its_child_walked_as_a_chain() {
-    a_call_declaring_its_child_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required).failing(&[Rule::R0, Rule::R3, Rule::R4])
 }
 
 /// m answered, then asked on the edit of i, which m reads before it
@@ -1533,28 +1233,16 @@ pub(crate) fn a_solve_its_solved_part_and_a_probe_as_a_chain() -> GateWalk {
         Count::StaleAnswerPossible,
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::LogWithReadsThatDependedAndDidNot,
         Count::LogToldWithNoBodyRun,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
-        Count::QuietTurn,
         Count::RanTogether,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required).failing(&[Rule::R0])
-}
-
-#[test]
-fn a_solve_its_solved_part_and_a_probe_walked_as_a_chain() {
-    a_solve_its_solved_part_and_a_probe_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required).failing(&[Rule::R0])
 }
 
 /// The solve, or its solved part, answered and then asked on the edit of
@@ -1607,27 +1295,15 @@ pub(crate) fn a_ring_that_an_input_opens_as_a_chain() -> GateWalk {
         Count::StaleAnswerPossible,
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
         Count::EditOntoIndexedSnapshot,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::RingEnteredAtTheEarlierPath,
         Count::RingEnteredAtTheLaterPath,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
-        Count::QuietTurn,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required).failing(&[Rule::R0, Rule::R3, Rule::R4])
-}
-
-#[test]
-fn a_ring_that_an_input_opens_walked_as_a_chain() {
-    a_ring_that_an_input_opens_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required).failing(&[Rule::R0, Rule::R3, Rule::R4])
 }
 
 /// Requests for p, q, both and nothing, on the initial snapshot and on the
@@ -1650,25 +1326,13 @@ pub(crate) fn a_ring_that_an_input_opens_as_requests() -> GateWalk {
     let required = [
         Count::StaleAnswerPossible,
         Count::ToldFromWhatWasInherited,
-        Count::EndThatMattered,
         Count::PausedConfirmationResumed,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::RingEnteredAtTheEarlierPath,
         Count::RingEnteredAtTheLaterPath,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
-        Count::QuietTurn,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
     ];
-    GateWalk::new(walk, &required).failing(&[Rule::R0, Rule::R3, Rule::R4])
-}
-
-#[test]
-fn a_ring_that_an_input_opens_walked_as_requests() {
-    a_ring_that_an_input_opens_as_requests().walked();
+    GateWalk::of_the_gate(walk, &required).failing(&[Rule::R0, Rule::R3, Rule::R4])
 }
 
 /// The demands the walk's first move opens: one wider test
@@ -1751,28 +1415,16 @@ pub(crate) fn a_slow_node_read_by_a_cell_as_a_chain() -> GateWalk {
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
         Count::SourceWithSectionInFlight,
-        Count::EndThatMattered,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::DroppedForACause,
         Count::DroppedForACauseOthersKept,
-        Count::QuietTurn,
         Count::IntermediateTold,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
-        Count::LastFinalGiven,
         Count::LastFinalBesideAnIntermediate,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn a_slow_node_read_by_a_cell_walked_as_a_chain() {
-    a_slow_node_read_by_a_cell_as_a_chain().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// The slow family as the chain over [r] above, with the kernel armed for
@@ -1804,31 +1456,19 @@ pub(crate) fn a_slow_node_read_by_a_cell_with_a_fault() -> GateWalk {
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
         Count::SourceWithSectionInFlight,
-        Count::EndThatMattered,
-        Count::OnePathSecondBeforeFirstAnswered,
-        Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
-        Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::DroppedForACause,
         Count::DroppedForACauseOthersKept,
-        Count::QuietTurn,
         Count::IntermediateTold,
         Count::TickFromAnInheritingSource,
-        Count::ReadsCompared,
         Count::ReadersChecked,
         Count::PendingTold,
         Count::FinalAfterPending,
-        Count::LastFinalGiven,
         Count::LastFinalBesideAnIntermediate,
         Count::LastFinalBesideAPending,
     ];
-    GateWalk::new(walk, &required)
-}
-
-#[test]
-fn a_slow_node_read_by_a_cell_walked_with_a_fault() {
-    a_slow_node_read_by_a_cell_with_a_fault().walked();
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// The session the wider fault walk once failed R2 at: [r] opened on the
@@ -1858,4 +1498,68 @@ fn a_fault_spent_by_the_run_of_an_ended_request_takes_no_slow_completion_away() 
     ];
     walk.longest = 0;
     GateWalk::new(walk, &[Count::DroppedForACause]).walked();
+}
+
+// The test of each walk above, and the list of those walks (`gate_tests`).
+gate_tests! {
+    two_cells_one_reading_the_other_walked_as_a_chain
+        => two_cells_one_reading_the_other_as_a_chain;
+    two_cells_one_reading_the_other_walked_four_snapshots_deep
+        => two_cells_one_reading_the_other_four_snapshots_deep;
+    two_cells_one_reading_the_other_walked_as_requests
+        => two_cells_one_reading_the_other_as_requests;
+    two_cells_apart_walked_with_budgets
+        => two_cells_apart_with_budgets;
+    a_picker_leaving_a_costly_arm_walked_as_a_chain
+        => a_picker_leaving_a_costly_arm_as_a_chain;
+    a_picker_leaving_an_arm_over_a_shape_walked_as_a_chain
+        => a_picker_leaving_an_arm_over_a_shape_as_a_chain;
+    a_picker_beside_a_held_shape_walked_after_a_held_edit
+        => a_picker_beside_a_held_shape_after_a_held_edit;
+    two_cells_one_reading_the_other_walked_as_branches
+        => two_cells_one_reading_the_other_branching;
+    two_cells_one_reading_the_other_walked_with_edits_alone
+        => two_cells_one_reading_the_other_edited_alone;
+    a_reader_deferred_behind_an_earlier_read_walked_as_a_chain
+        => a_reader_deferred_behind_an_earlier_read_as_a_chain;
+    a_measure_over_a_shape_walked_as_a_chain
+        => a_measure_over_a_shape_as_a_chain;
+    a_measure_over_a_shape_walked_after_its_shape
+        => a_measure_over_a_shape_asked_after_its_shape;
+    a_measure_over_a_shape_walked_drained
+        => a_measure_over_a_shape_drained;
+    a_measure_over_a_shape_walked_as_requests
+        => a_measure_over_a_shape_as_requests;
+    a_measure_over_a_shape_walked_joined
+        => a_measure_over_a_shape_joined;
+    a_call_past_a_children_setting_and_its_reader_walked_as_a_chain
+        => a_call_past_a_children_setting_and_its_reader_as_a_chain;
+    a_grandchild_under_a_call_declaring_its_child_only_when_on_walked_as_a_chain
+        => a_grandchild_under_a_call_declaring_its_child_only_when_on_as_a_chain;
+    a_solve_whose_trials_read_a_member_past_a_depth_setting_walked_as_a_chain
+        => a_solve_whose_trials_read_a_member_past_a_depth_setting_as_a_chain;
+    two_solves_on_a_ring_while_g_is_present_walked_as_a_chain
+        => two_solves_on_a_ring_while_g_is_present_as_a_chain;
+    a_call_reading_another_call_s_child_walked_as_a_chain
+        => a_call_reading_another_call_s_child_as_a_chain;
+    a_member_reading_through_its_scope_s_binding_walked_as_a_chain
+        => a_member_reading_through_its_scope_s_binding_as_a_chain;
+    a_cell_past_a_depth_setting_walked_as_a_chain
+        => a_cell_past_a_depth_setting_as_a_chain;
+    a_cell_past_a_children_setting_walked_as_a_chain
+        => a_cell_past_a_children_setting_as_a_chain;
+    a_cell_an_edit_leaves_as_it_was_walked_as_a_chain
+        => a_cell_an_edit_leaves_as_it_was_as_a_chain;
+    a_call_declaring_its_child_walked_as_a_chain
+        => a_call_declaring_its_child_as_a_chain;
+    a_solve_its_solved_part_and_a_probe_walked_as_a_chain
+        => a_solve_its_solved_part_and_a_probe_as_a_chain;
+    a_ring_that_an_input_opens_walked_as_a_chain
+        => a_ring_that_an_input_opens_as_a_chain;
+    a_ring_that_an_input_opens_walked_as_requests
+        => a_ring_that_an_input_opens_as_requests;
+    a_slow_node_read_by_a_cell_walked_as_a_chain
+        => a_slow_node_read_by_a_cell_as_a_chain;
+    a_slow_node_read_by_a_cell_walked_with_a_fault
+        => a_slow_node_read_by_a_cell_with_a_fault;
 }

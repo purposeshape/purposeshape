@@ -553,52 +553,90 @@ fn narrowed() -> Vec<Walk> {
     vec![budgets, in_flight, confirming]
 }
 
+/// The most moves after its setup the soundness check holds each gate
+/// walk to, by the name of the function that builds it (`gate::WALKS`,
+/// `gate_runs::WALKS`).
+const LONGEST: [(&str, usize); 38] = [
+    ("two_cells_one_reading_the_other_as_a_chain", 2),
+    ("two_cells_one_reading_the_other_four_snapshots_deep", 2),
+    ("two_cells_one_reading_the_other_as_requests", 2),
+    ("two_cells_apart_with_budgets", 1),
+    ("a_picker_leaving_a_costly_arm_as_a_chain", 2),
+    ("a_picker_leaving_an_arm_over_a_shape_as_a_chain", 3),
+    ("a_picker_beside_a_held_shape_after_a_held_edit", 1),
+    ("two_cells_one_reading_the_other_branching", 1),
+    ("two_cells_one_reading_the_other_edited_alone", 1),
+    ("a_reader_deferred_behind_an_earlier_read_as_a_chain", 3),
+    ("a_measure_over_a_shape_as_a_chain", 3),
+    ("a_measure_over_a_shape_asked_after_its_shape", 2),
+    ("a_measure_over_a_shape_drained", 2),
+    ("a_measure_over_a_shape_as_requests", 2),
+    ("a_measure_over_a_shape_joined", 2),
+    (
+        "a_call_past_a_children_setting_and_its_reader_as_a_chain",
+        2,
+    ),
+    (
+        "a_grandchild_under_a_call_declaring_its_child_only_when_on_as_a_chain",
+        2,
+    ),
+    (
+        "a_solve_whose_trials_read_a_member_past_a_depth_setting_as_a_chain",
+        2,
+    ),
+    ("two_solves_on_a_ring_while_g_is_present_as_a_chain", 2),
+    ("a_call_reading_another_call_s_child_as_a_chain", 2),
+    ("a_member_reading_through_its_scope_s_binding_as_a_chain", 2),
+    ("a_cell_past_a_depth_setting_as_a_chain", 3),
+    ("a_cell_past_a_children_setting_as_a_chain", 3),
+    ("a_cell_an_edit_leaves_as_it_was_as_a_chain", 3),
+    ("a_call_declaring_its_child_as_a_chain", 2),
+    ("a_solve_its_solved_part_and_a_probe_as_a_chain", 3),
+    ("a_ring_that_an_input_opens_as_a_chain", 3),
+    ("a_ring_that_an_input_opens_as_requests", 2),
+    ("a_slow_node_read_by_a_cell_as_a_chain", 2),
+    ("a_slow_node_read_by_a_cell_with_a_fault", 2),
+    ("two_shapes_of_one_side_as_a_chain", 2),
+    ("two_shapes_of_one_side_as_requests", 1),
+    ("a_sibling_no_demand_reaches_as_a_chain", 2),
+    ("twins_asked_reader_first_as_a_chain", 3),
+    (
+        "a_solve_beside_a_cell_an_edit_leaves_as_it_was_as_a_chain",
+        2,
+    ),
+    ("two_instances_of_one_solve_as_a_chain", 2),
+    ("two_instances_of_one_solve_as_requests", 2),
+    ("a_trial_that_makes_a_box_as_a_chain", 2),
+];
+
 /// Every gate walk, each with the most moves after its setup the test
-/// holds it to. A walk whose alphabet offers a trim is listed, but is
-/// left out of the soundness claim and never merges
+/// holds it to: the walk of every gate test, from the lists each gate file
+/// makes its tests from (`gate_walk::gate_tests`), so that a walk a gate
+/// test walks is held here. A walk whose alphabet offers a trim is listed,
+/// but is left out of the soundness claim and never merges
 /// (`Walk::refuse_merging_a_trim`): the fingerprint promises nothing of
 /// a trim.
+///
+/// # Panics
+///
+/// Where a gate walk has no length in `LONGEST`, or `LONGEST` names a
+/// walk no gate test walks.
 fn every_gate_walk() -> Vec<(GateWalk, usize)> {
-    vec![
-        (gate::two_cells_one_reading_the_other_as_a_chain(), 2),
-        (gate::two_cells_one_reading_the_other_four_snapshots_deep(), 2),
-        (gate::two_cells_one_reading_the_other_as_requests(), 2),
-        (gate::two_cells_apart_with_budgets(), 1),
-        (gate::a_picker_leaving_a_costly_arm_as_a_chain(), 2),
-        (gate::a_picker_leaving_an_arm_over_a_shape_as_a_chain(), 3),
-        (gate::a_picker_beside_a_held_shape_after_a_held_edit(), 1),
-        (gate::two_cells_one_reading_the_other_branching(), 1),
-        (gate::two_cells_one_reading_the_other_edited_alone(), 1),
-        (gate::a_reader_deferred_behind_an_earlier_read_as_a_chain(), 3),
-        (gate::a_measure_over_a_shape_as_a_chain(), 3),
-        (gate::a_measure_over_a_shape_asked_after_its_shape(), 2),
-        (gate::a_measure_over_a_shape_drained(), 2),
-        (gate::a_measure_over_a_shape_as_requests(), 2),
-        (gate::a_measure_over_a_shape_joined(), 2),
-        (gate::a_call_past_a_children_setting_and_its_reader_as_a_chain(), 2),
-        (gate::a_grandchild_under_a_call_declaring_its_child_only_when_on_as_a_chain(), 2),
-        (gate::a_solve_whose_trials_read_a_member_past_a_depth_setting_as_a_chain(), 2),
-        (gate::two_solves_on_a_ring_while_g_is_present_as_a_chain(), 2),
-        (gate::a_call_reading_another_call_s_child_as_a_chain(), 2),
-        (gate::a_member_reading_through_its_scope_s_binding_as_a_chain(), 2),
-        (gate::a_cell_past_a_depth_setting_as_a_chain(), 3),
-        (gate::a_cell_past_a_children_setting_as_a_chain(), 3),
-        (gate::a_cell_an_edit_leaves_as_it_was_as_a_chain(), 3),
-        (gate::a_call_declaring_its_child_as_a_chain(), 2),
-        (gate::a_solve_its_solved_part_and_a_probe_as_a_chain(), 3),
-        (gate::a_ring_that_an_input_opens_as_a_chain(), 3),
-        (gate::a_ring_that_an_input_opens_as_requests(), 2),
-        (gate::a_slow_node_read_by_a_cell_as_a_chain(), 2),
-        (gate::a_slow_node_read_by_a_cell_with_a_fault(), 2),
-        (gate_runs::two_shapes_of_one_side_as_a_chain(), 2),
-        (gate_runs::two_shapes_of_one_side_as_requests(), 1),
-        (gate_runs::a_sibling_no_demand_reaches_as_a_chain(), 2),
-        (gate_runs::twins_asked_reader_first_as_a_chain(), 3),
-        (gate_runs::a_solve_beside_a_cell_an_edit_leaves_as_it_was_as_a_chain(), 2),
-        (gate_runs::two_instances_of_one_solve_as_a_chain(), 2),
-        (gate_runs::two_instances_of_one_solve_as_requests(), 2),
-        (gate_runs::a_trial_that_makes_a_box_as_a_chain(), 2),
-    ]
+    let walks: Vec<_> = gate::WALKS.iter().chain(gate_runs::WALKS).collect();
+    for (named, _) in LONGEST {
+        let walked = walks.iter().any(|(name, _)| *name == named);
+        assert!(
+            walked,
+            "merging::LONGEST names {named}, which no gate test walks"
+        );
+    }
+    let longest = |name: &str| {
+        let listed = LONGEST.iter().find(|(named, _)| *named == name);
+        let longest = listed.map(|(_, longest)| *longest);
+        longest.unwrap_or_else(|| panic!("the gate walk {name} has no length in merging::LONGEST"))
+    };
+    let each = walks.into_iter();
+    each.map(|(name, walk)| (walk(), longest(name))).collect()
 }
 
 mod tests {

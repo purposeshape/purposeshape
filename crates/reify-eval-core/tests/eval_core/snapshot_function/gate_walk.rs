@@ -34,6 +34,46 @@ pub(crate) const GATE_MERGING: Merging = Merging::States;
 /// The counts every walk reaches.
 const EVERY_WALK: [Count; 3] = [Count::Sessions, Count::Moves, Count::AnswersCompared];
 
+/// The counts every walk of the gate files reaches beside those, and so
+/// requires (`GateWalk::of_the_gate`): two requests for one path, the
+/// second opened before the first was answered and after; an end that
+/// mattered; a quiet turn; an exact session; an answer's reads compared;
+/// a last final result given.
+const EVERY_GATE_WALK: [Count; 7] = [
+    Count::OnePathSecondBeforeFirstAnswered,
+    Count::OnePathSecondAfterFirstAnswered,
+    Count::EndThatMattered,
+    Count::QuietTurn,
+    Count::ExactSession,
+    Count::ReadsCompared,
+    Count::LastFinalGiven,
+];
+
+/// A gate file's tests of its walks, and its list of those walks, made
+/// from one list: each entry the test's name and the function that builds
+/// the walk it walks (`GateWalk::walked`). The list is `WALKS`, each walk
+/// by its function's name, from which `merging::every_gate_walk` builds
+/// what merging's soundness check and its policy test hold: so a walk a
+/// gate test walks is one they hold.
+macro_rules! gate_tests {
+    ($($test:ident => $walk:ident;)*) => {
+        /// The walk of each of this file's gate tests, by the name of the
+        /// function that builds it.
+        pub(crate) const WALKS: &[(
+            &str,
+            fn() -> $crate::snapshot_function::gate_walk::GateWalk,
+        )] = &[$((stringify!($walk), $walk)),*];
+
+        $(
+            #[test]
+            fn $test() {
+                $walk().walked();
+            }
+        )*
+    };
+}
+pub(crate) use gate_tests;
+
 impl GateWalk {
     /// `walk`, which must reach the counts every walk reaches and `required`.
     ///
@@ -49,6 +89,16 @@ impl GateWalk {
             failing: Vec::new(),
             lengthened: false,
         }
+    }
+
+    /// `walk`, a walk of a gate file, which must reach the counts every
+    /// walk reaches, those every gate walk reaches, and `required`.
+    ///
+    /// # Panics
+    ///
+    /// As `new`.
+    pub(crate) fn of_the_gate(walk: Walk, required: &[Count]) -> Self {
+        Self::new(walk, &[&EVERY_GATE_WALK[..], required].concat())
     }
 
     /// The same walk, which must also see each of `rules` fail.
