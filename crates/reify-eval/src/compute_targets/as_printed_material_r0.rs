@@ -39,9 +39,9 @@
 //!      the per-zone constants + frames differ from R-fast).
 //!
 //! Registered as `fdm::as_printed_material_r0` (the R0 rung) alongside the
-//! R-fast `fdm::as_printed_material_r_fast` — both coexist; the graph-level
-//! progressive selection between them is the integration gate ι's concern, not
-//! θ's.
+//! R-fast `fdm::as_printed_material_r_fast` — both coexist. The
+//! `fdm::as_printed_material` ladder (`super::as_printed_ladder`) selects
+//! between them, mapping a toolpath it slices itself through [`r0_field`].
 
 use reify_fdm::{
     DEFAULT_TOP_BOTTOM_NORMAL_THRESHOLD, R0Options, R0Region, Toolpath, ZoneProcessParams,
@@ -95,8 +95,19 @@ fn build_r0_field(value_inputs: &[Value]) -> Result<Value, InputDecodeError> {
     // AsPrintedOptions param. The process decodes first, so its faults never
     // depend on whether the G-code parses.
     let process = FdmProcess::decode(positional(value_inputs, 1, "process")?)?;
-    let (toolpath, [aabb_min, aabb_max]) = decode_toolpath(positional(value_inputs, 0, GCODE)?)?;
+    let (toolpath, domain) = decode_toolpath(positional(value_inputs, 0, GCODE)?)?;
+    Ok(r0_field(&process, &toolpath, domain))
+}
 
+/// The R0 `AsPrintedZones` material field of `toolpath`, whose field domain
+/// is `[aabb_min, aabb_max]` (SI metres, from [`toolpath_domain`]). The
+/// `fdm::as_printed_material` ladder maps a freshly sliced toolpath here, so
+/// both produce the same field for the same toolpath.
+pub(crate) fn r0_field(
+    process: &FdmProcess,
+    toolpath: &Toolpath,
+    [aabb_min, aabb_max]: [[f64; 3]; 2],
+) -> Value {
     // The build axis is the frame z-axis / weakest axis.
     let build = process.build_direction;
 
@@ -108,7 +119,7 @@ fn build_r0_field(value_inputs: &[Value]) -> Result<Value, InputDecodeError> {
         build_direction: build.components(),
         ..R0Options::default()
     };
-    let regions = r0_region_materials(&toolpath, process.material, &opts);
+    let regions = r0_region_materials(toolpath, process.material, &opts);
 
     // line_width derives from the measured wall bead width (already SI metres).
     let line_width = regions.wall.mean_width_m;
@@ -135,7 +146,54 @@ fn build_r0_field(value_inputs: &[Value]) -> Result<Value, InputDecodeError> {
         mat_skin,
         mat_infill,
     ]);
-    Ok(as_printed_field_value(lambda))
+    as_printed_field_value(lambda)
+}
+
+/// Why a parsed [`Toolpath`] defines no R0 field domain.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ToolpathRefusal {
+    /// The toolpath lays no bead, so it has no bead-centerline AABB.
+    NoBead,
+    /// The bead widths sum to a non-finite total (mm), so a zone's mean
+    /// bead width would not be finite.
+    NonFiniteWidth(f64),
+}
+
+impl ToolpathRefusal {
+    /// What a usable toolpath has, as the R0 trampoline's `gcode` refusal
+    /// states it.
+    fn expected(self) -> &'static str {
+        match self {
+            ToolpathRefusal::NoBead => "a toolpath that lays a bead",
+            ToolpathRefusal::NonFiniteWidth(_) => "bead widths of finite total",
+        }
+    }
+
+    /// What this toolpath has instead.
+    fn got(self) -> String {
+        match self {
+            ToolpathRefusal::NoBead => "no bead".to_string(),
+            ToolpathRefusal::NonFiniteWidth(total) => format!("a total bead width of {total} mm"),
+        }
+    }
+}
+
+impl std::fmt::Display for ToolpathRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "expected {}, got {}", self.expected(), self.got())
+    }
+}
+
+/// The R0 field domain of `toolpath`: its bead-centerline AABB `[min, max]`
+/// in SI metres. Refused when it lays no bead or its bead widths sum to a
+/// non-finite total.
+pub(crate) fn toolpath_domain(toolpath: &Toolpath) -> Result<[[f64; 3]; 2], ToolpathRefusal> {
+    let aabb = toolpath_aabb(toolpath).ok_or(ToolpathRefusal::NoBead)?;
+    let total_width: f64 = toolpath.beads.iter().map(|bead| bead.width.abs()).sum();
+    if !total_width.is_finite() {
+        return Err(ToolpathRefusal::NonFiniteWidth(total_width));
+    }
+    Ok(aabb)
 }
 
 /// The positional `gcode` input: a PrusaSlicer G-code `String` that parses to
@@ -164,23 +222,9 @@ fn decode_toolpath(gcode: &Value) -> Result<(Toolpath, [[f64; 3]; 2]), InputDeco
     let toolpath = parse_prusaslicer_gcode(source).map_err(|err| {
         InputDecodeError::wrong_shape(GCODE, None, "PrusaSlicer G-code", err.to_string())
     })?;
-    let aabb = toolpath_aabb(&toolpath).ok_or_else(|| {
-        InputDecodeError::wrong_shape(
-            GCODE,
-            None,
-            "a toolpath that lays a bead",
-            "no bead".to_string(),
-        )
+    let aabb = toolpath_domain(&toolpath).map_err(|refusal| {
+        InputDecodeError::wrong_shape(GCODE, None, refusal.expected(), refusal.got())
     })?;
-    let total_width: f64 = toolpath.beads.iter().map(|bead| bead.width.abs()).sum();
-    if !total_width.is_finite() {
-        return Err(InputDecodeError::wrong_shape(
-            GCODE,
-            None,
-            "bead widths of finite total",
-            format!("a total bead width of {total_width} mm"),
-        ));
-    }
     Ok((toolpath, aabb))
 }
 
@@ -212,8 +256,8 @@ fn r0_material_frame(build: UnitVec3, bead_dir: [f64; 3]) -> Value {
 /// The toolpath bead-centerline AABB `[min, max]` in SI metres (native mm ×
 /// 1e-3), or `None` if the toolpath has no beads.
 ///
-/// A beadless toolpath defines **no field domain**, so [`decode_toolpath`]
-/// refuses it as a malformed `gcode`. This is the trampoline's half of the
+/// A beadless toolpath defines **no field domain**, so [`toolpath_domain`]
+/// refuses it (the trampoline's [`decode_toolpath`] as a malformed `gcode`). This is the trampoline's half of the
 /// single zero-bead policy: it refuses at the domain-owning layer *before*
 /// [`reify_fdm::r0_region_materials`]'s unit-level dense fallback
 /// (`fallback_stats`) would be consulted, so that library net is intentionally

@@ -1,5 +1,350 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+//! Trampoline for `fdm::as_printed_material` — the FDM as-printed material
+//! **fidelity ladder** the stdlib `as_printed_material` routes to.
+//!
+//! `AsPrintedOptions.target_fidelity` names a [`Rung`]: 0 = R-fast, 1 = R0.
+//! The node computes exactly one rung, synchronously:
+//! [`select_rungs`]`(target_fidelity, true, slicer_found)`, the pinned
+//! (`#deterministic`) mode, whose single rung is the achievable cap. It never
+//! runs the intermediate rungs: there is no progressive refresh here.
+//!
+//! - **R-fast** is the field [`r_fast_field`] builds from the `FDMProcess` and
+//!   the body's AABB — the same field `fdm::as_printed_material_r_fast`
+//!   produces for the same inputs.
+//! - **R0** slices the realized body with PrusaSlicer ([`slice_realized_body`],
+//!   the slice core `fdm::slice` uses) and maps the toolpath with
+//!   [`r0_field`] — the same mapping `fdm::as_printed_material_r0` applies to
+//!   G-code.
+//!
+//! The rung producers stay registered under their own keys and carry the
+//! INV-PD-2 field-disposition declarations; this node delegates to their
+//! builders and declares none of its own ([`rung_compute_key`] names them in
+//! the fallback diagnostics).
+//!
+//! # Fallbacks, each typed by its outcome
+//!
+//! - A body with no realized mesh content (the first, pre-hydration dispatch
+//!   of every build): the [`degraded_field`], no diagnostic, no slice. A body
+//!   that stays contentless is reported once by the engine itself.
+//! - R0 asked for and no slicer found: the R-fast field plus one `Info`
+//!   [`DiagnosticCode::FdmSlicerUnavailable`].
+//! - A slicer found but the slice fails, or its toolpath has no usable
+//!   domain: the R-fast field plus one `Warning`
+//!   [`DiagnosticCode::FdmSliceFailed`].
+//! - Cancellation during the slice: [`ComputeOutcome::Cancelled`].
+//! - A faulty `FDMProcess` or `AsPrintedOptions` (an off-ladder
+//!   `target_fidelity` included): a coded `Failed` through
+//!   [`InputDecodeError::into_failed`]; an unresolved one fails quietly.
+//!
+//! # Warm state
+//!
+//! A [`ToolpathCache`] keyed like `fdm::slice`'s cache on (body content hash,
+//! slice-settings hash). The engine takes the warm state on dispatch and
+//! drops it on a `Completed` outcome that donates none, so every `Completed`
+//! outcome donates the newest cache it holds — fresh or prior, R-fast and
+//! unrealized-body outcomes included — and a rebuild at `target_fidelity = 1`
+//! re-runs no slicer. The R0 mapping is closed-form and cheap, so the field is
+//! recomputed from the cached toolpath rather than cached.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use reify_core::{Diagnostic, DiagnosticCode};
+use reify_fdm::{Rung, SliceError, Toolpath, select_rungs, serialize_toolpath_canonical};
+use reify_ir::{OpaqueState, Value};
+
+use super::as_printed_material::{AS_PRINTED_MATERIAL, body_aabb, degraded_field, r_fast_field};
+use super::as_printed_material_r0::{r0_field, toolpath_domain};
+use super::fdm_slice::{
+    FdmSliceCacheKey, discover_default_slicer, slice_cache_key, slice_realized_body, slice_settings,
+};
+use super::stdlib_inputs::{
+    AsPrintedOptions, DecodeStdlibInput, FdmProcess, InputDecodeError, positional,
+};
+use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
+
+/// `@optimized("fdm::as_printed_material")` ComputeNode trampoline.
+///
+/// Discovers PrusaSlicer through [`discover_default_slicer`] (the one
+/// production discovery, shared with `fdm::slice`) and delegates to
+/// [`as_printed_material_dispatch`]. The resolved binary is an explicit
+/// parameter there so tests inject `None` or a stub without mutating `$PATH`.
+pub fn as_printed_material_trampoline(
+    value_inputs: &[Value],
+    realization_inputs: &[RealizationReadHandle],
+    _options: &Value,
+    prior_warm_state: Option<&OpaqueState>,
+    cancellation: &CancellationHandle,
+) -> ComputeOutcome {
+    let slicer = discover_default_slicer();
+    as_printed_material_dispatch(
+        value_inputs,
+        realization_inputs,
+        slicer.as_deref(),
+        prior_warm_state,
+        cancellation,
+    )
+}
+
+/// The `fdm::as_printed_material` dispatch, parameterised on the
+/// already-resolved slicer binary (`slicer_bin`; `None` when none was found).
+/// `value_inputs = [body, FDMProcess, AsPrintedOptions]`, the stdlib arg
+/// order. See the module docs for the rung choice, fallbacks and warm state.
+pub fn as_printed_material_dispatch(
+    value_inputs: &[Value],
+    realization_inputs: &[RealizationReadHandle],
+    slicer_bin: Option<&Path>,
+    prior_warm_state: Option<&OpaqueState>,
+    cancellation: &CancellationHandle,
+) -> ComputeOutcome {
+    // Both decodes run before the realization lookup, so a fault never
+    // depends on whether the body has mesh content yet.
+    let (process, options) = match decode_inputs(value_inputs) {
+        Ok(decoded) => decoded,
+        Err(err) => return err.into_failed(AS_PRINTED_MATERIAL),
+    };
+    let prior = prior_warm_state.and_then(|s| s.downcast_ref::<ToolpathCache>());
+
+    let Some(aabb) = body_aabb(realization_inputs) else {
+        return completed(degraded_field(), prior.cloned(), None, Vec::new());
+    };
+
+    let target = options.target_fidelity;
+    // The pinned mode returns exactly one rung, the achievable cap; R-fast is
+    // always achievable.
+    let rung = select_rungs(target, true, slicer_bin.is_some())
+        .pop()
+        .unwrap_or(Rung::RFast);
+    let bin = match (rung, slicer_bin) {
+        (Rung::R0, Some(bin)) => bin,
+        _ => {
+            let diagnostics = if target > Rung::RFast {
+                vec![slicer_unavailable(target)]
+            } else {
+                Vec::new()
+            };
+            return completed(
+                r_fast_field(&process, &options, aabb),
+                prior.cloned(),
+                None,
+                diagnostics,
+            );
+        }
+    };
+
+    // ── R0: reuse the cached toolpath for this body + settings, else slice ──
+    let settings = slice_settings(&process);
+    let key = slice_cache_key(realization_inputs, &settings);
+    let (toolpath, cache, cost_per_byte) = match prior.filter(|c| Some(c.key) == key) {
+        Some(hit) => (Arc::clone(&hit.toolpath), Some(hit.clone()), hit.hit_cost()),
+        None => {
+            let start = Instant::now();
+            match slice_realized_body(realization_inputs, &settings, bin, cancellation) {
+                Ok(toolpath) => {
+                    let elapsed = start.elapsed().as_secs_f64();
+                    let serialized_len = serialize_toolpath_canonical(&toolpath).len();
+                    let cost = (elapsed > 0.0 && serialized_len > 0)
+                        .then(|| elapsed / serialized_len as f64);
+                    let toolpath = Arc::new(toolpath);
+                    let cache = match key {
+                        Some(key) => Some(ToolpathCache {
+                            key,
+                            toolpath: Arc::clone(&toolpath),
+                        }),
+                        None => prior.cloned(),
+                    };
+                    (toolpath, cache, cost)
+                }
+                // The engine's Cancelled arm keeps the prior warm state.
+                Err(SliceError::Cancelled) => return ComputeOutcome::Cancelled,
+                Err(err) => {
+                    return completed(
+                        r_fast_field(&process, &options, aabb),
+                        prior.cloned(),
+                        None,
+                        vec![slice_failed(
+                            target,
+                            format_args!("the slice failed: {err}"),
+                        )],
+                    );
+                }
+            }
+        }
+    };
+
+    match toolpath_domain(&toolpath) {
+        Ok(domain) => completed(
+            r0_field(&process, &toolpath, domain),
+            cache,
+            cost_per_byte,
+            Vec::new(),
+        ),
+        Err(refusal) => completed(
+            r_fast_field(&process, &options, aabb),
+            cache,
+            None,
+            vec![slice_failed(
+                target,
+                format_args!("the slice gave no usable toolpath: {refusal}"),
+            )],
+        ),
+    }
+}
+
+/// The `FDMProcess` (position 1) and `AsPrintedOptions` (position 2).
+fn decode_inputs(
+    value_inputs: &[Value],
+) -> Result<(FdmProcess, AsPrintedOptions), InputDecodeError> {
+    let process = FdmProcess::decode(positional(value_inputs, 1, "process")?)?;
+    let options = AsPrintedOptions::decode(positional(value_inputs, 2, "options")?)?;
+    Ok((process, options))
+}
+
+/// The one `Info` for R0 asked for with no slicer found: R-fast delivered.
+fn slicer_unavailable(target: Rung) -> Diagnostic {
+    Diagnostic::info(format!(
+        "{AS_PRINTED_MATERIAL}: target_fidelity = {} asks for the {target:?} rung ({}), but no \
+         PrusaSlicer binary was found on $PATH; delivering the RFast rung ({}). Install \
+         PrusaSlicer (or put it on $PATH) to compute {target:?}.",
+        target.fidelity(),
+        rung_compute_key(target),
+        rung_compute_key(Rung::RFast),
+    ))
+    .with_code(DiagnosticCode::FdmSlicerUnavailable)
+}
+
+/// The one `Warning` for a slicer found whose slice is unusable (`reason`):
+/// R-fast delivered.
+fn slice_failed(target: Rung, reason: impl std::fmt::Display) -> Diagnostic {
+    Diagnostic::warning(format!(
+        "{AS_PRINTED_MATERIAL}: target_fidelity = {} selects the {target:?} rung ({}), but \
+         {reason}; delivering the RFast rung ({}).",
+        target.fidelity(),
+        rung_compute_key(target),
+        rung_compute_key(Rung::RFast),
+    ))
+    .with_code(DiagnosticCode::FdmSliceFailed)
+}
+
+/// A `Completed` outcome donating `cache` (when there is one) as the warm
+/// state.
+fn completed(
+    result: Value,
+    cache: Option<ToolpathCache>,
+    cost_per_byte: Option<f64>,
+    diagnostics: Vec<Diagnostic>,
+) -> ComputeOutcome {
+    ComputeOutcome::Completed {
+        result,
+        new_warm_state: cache.map(|cache| {
+            let size = cache.estimated_size_bytes();
+            OpaqueState::new(cache, size)
+        }),
+        cost_per_byte,
+        diagnostics,
+        structured_detail: vec![],
+    }
+}
+
+/// The ladder's warm state: the toolpath a slice produced, keyed on the
+/// (body content hash, slice-settings hash) it was sliced for. The `Arc`
+/// makes a re-donation an O(1) refcount bump.
+#[derive(Clone)]
+struct ToolpathCache {
+    key: FdmSliceCacheKey,
+    toolpath: Arc<Toolpath>,
+}
+
+impl ToolpathCache {
+    /// Coarse heap-size estimate: the flat key plus the toolpath's vectors.
+    fn estimated_size_bytes(&self) -> usize {
+        use std::mem::size_of;
+        let tp = self.toolpath.as_ref();
+        let beads: usize = tp
+            .beads
+            .iter()
+            .map(|b| size_of::<reify_fdm::Bead>() + b.centerline.len() * size_of::<[f64; 3]>())
+            .sum();
+        let layers: usize = tp
+            .layers
+            .iter()
+            .map(|l| size_of::<reify_fdm::Layer>() + l.bead_indices.len() * size_of::<usize>())
+            .sum();
+        let adjacency = (tp.in_layer_adjacency.len() + tp.inter_layer_adjacency.len())
+            * size_of::<(usize, usize)>();
+        size_of::<Self>() + beads + layers + adjacency
+    }
+
+    /// `cost_per_byte` for a cache hit: the inverse heap size (the
+    /// `fdm::slice` hit convention for a cheap reuse).
+    fn hit_cost(&self) -> Option<f64> {
+        let size = self.estimated_size_bytes();
+        (size > 0).then(|| 1.0 / size as f64)
+    }
+}
+
+// ── Rung → producer bridge ──────────────────────────────────────────────────
+
+/// The registered compute target that produces `rung`'s `AsPrintedZones`
+/// material field on its own:
+/// - `Rung::RFast` → `"fdm::as_printed_material_r_fast"` (δ / 3786)
+/// - `Rung::R0`    → `"fdm::as_printed_material_r0"` (θ / 3790)
+///
+/// The ladder names the requested and the delivered rung's producer in its
+/// fallback diagnostics, so a reader can tie a message to a registered target.
+pub fn rung_compute_key(rung: Rung) -> &'static str {
+    match rung {
+        Rung::RFast => "fdm::as_printed_material_r_fast",
+        Rung::R0 => "fdm::as_printed_material_r0",
+    }
+}
+
+#[cfg(test)]
+mod iota_tests {
+    use super::rung_compute_key;
+    use reify_fdm::Rung;
+
+    #[test]
+    fn rung_compute_key_r_fast_matches_registered_name() {
+        assert_eq!(
+            rung_compute_key(Rung::RFast),
+            "fdm::as_printed_material_r_fast",
+            "RFast rung must map to the δ registered target name"
+        );
+    }
+
+    #[test]
+    fn rung_compute_key_r0_matches_registered_name() {
+        assert_eq!(
+            rung_compute_key(Rung::R0),
+            "fdm::as_printed_material_r0",
+            "R0 rung must map to the θ registered target name"
+        );
+    }
+
+    /// Both rung keys returned by `rung_compute_key` must be registered in
+    /// `register_compute_fns`.
+    #[test]
+    fn rung_keys_are_registered_in_compute_dispatch() {
+        use reify_test_support::mocks::MockConstraintChecker;
+        let mut engine = crate::Engine::new(
+            crate::SolverPosture::SolverFree,
+            Box::new(MockConstraintChecker::new()),
+            None,
+        );
+        crate::compute_targets::register_compute_fns(&mut engine);
+        for rung in [Rung::RFast, Rung::R0] {
+            let key = rung_compute_key(rung);
+            assert!(
+                engine.compute_dispatch(key).is_some(),
+                "rung {rung:?} key {key:?} must be registered in compute dispatch"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -182,15 +527,14 @@ G1 X30 Y10 E2.0
             panic!("target 0 must complete");
         };
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
-        let ComputeOutcome::Completed {
-            result: r_fast, ..
-        } = as_printed_material_r_fast_trampoline(
-            &inputs,
-            &body,
-            &Value::Undef,
-            None,
-            &CancellationHandle::new(),
-        )
+        let ComputeOutcome::Completed { result: r_fast, .. } =
+            as_printed_material_r_fast_trampoline(
+                &inputs,
+                &body,
+                &Value::Undef,
+                None,
+                &CancellationHandle::new(),
+            )
         else {
             panic!("the R-fast producer completes on the same inputs");
         };
@@ -210,9 +554,8 @@ G1 X30 Y10 E2.0
         else {
             panic!("a missing slicer degrades, never fails");
         };
-        let ComputeOutcome::Completed {
-            result: r_fast, ..
-        } = dispatch(&inputs_at(0), &body, None, None)
+        let ComputeOutcome::Completed { result: r_fast, .. } =
+            dispatch(&inputs_at(0), &body, None, None)
         else {
             panic!("target 0 completes");
         };
@@ -422,6 +765,10 @@ G1 X30 Y10 E2.0
             None,
         );
         crate::compute_targets::register_compute_fns(&mut engine);
-        assert!(engine.compute_dispatch("fdm::as_printed_material").is_some());
+        assert!(
+            engine
+                .compute_dispatch("fdm::as_printed_material")
+                .is_some()
+        );
     }
 }

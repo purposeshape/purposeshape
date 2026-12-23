@@ -29,7 +29,7 @@ use common::as_printed::{
 };
 use reify_core::{ContentHash, RealizationNodeId};
 use reify_eval::compute_targets::as_printed_material::as_printed_material_r_fast_trampoline;
-use reify_eval::compute_targets::as_printed_material::rung_compute_key;
+use reify_eval::compute_targets::as_printed_ladder::rung_compute_key;
 use reify_eval::compute_targets::as_printed_material_r0::as_printed_material_r0_trampoline;
 use reify_eval::compute_targets::elastic_static::solve_elastic_static_trampoline;
 use reify_eval::{CancellationHandle, ComputeOutcome, RealizationReadHandle, RealizedContent};

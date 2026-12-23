@@ -343,11 +343,7 @@ pub(crate) fn fdm_slice_dispatch(
     // realization-less bodies and confuse a genuine content_hash == 0 realization.
     // A realization-less dispatch is therefore NON-CACHEABLE: no HIT lookup and
     // no warm-state donation. The slicer still runs and cost_per_byte is reported.
-    let cache_key: Option<FdmSliceCacheKey> =
-        realization_inputs.first().map(|h| FdmSliceCacheKey {
-            body_hash: h.content_hash.0,
-            settings_hash: settings_hash(&settings),
-        });
+    let cache_key = slice_cache_key(realization_inputs, &settings);
 
     // Cache HIT: a prior warm state keyed identically → reuse the cached Toolpath
     // value and skip the subprocess entirely (the η "full-reslice-with-cache"
@@ -362,24 +358,8 @@ pub(crate) fn fdm_slice_dispatch(
 
     // Cache MISS: export the body realization to a temp STL (the slicer's input
     // model), then slice + parse with cooperative cancellation.
-    let (_body_dir, body_path) = match export_body_stl(realization_inputs) {
-        Ok(p) => p,
-        Err(e) => {
-            return slice_failure(format_args!(
-                "failed to export the body to an STL for slicing: {e}"
-            ));
-        }
-    };
-
-    let cancel_poll = || cancellation.is_cancelled();
     let start = Instant::now();
-    match slice_body(
-        Some(bin),
-        &body_path,
-        &settings,
-        &cancel_poll,
-        SLICE_CANCEL_GRACE,
-    ) {
+    match slice_realized_body(realization_inputs, &settings, bin, cancellation) {
         Ok(toolpath) => {
             // cost_per_byte = measured wall-clock / serialized Toolpath size.
             let elapsed = start.elapsed().as_secs_f64();
@@ -401,10 +381,35 @@ pub(crate) fn fdm_slice_dispatch(
         // Cancellation: the engine's Cancelled arm already leaves the prior cache +
         // output VCs intact — the trampoline only signals the outcome.
         Err(SliceError::Cancelled) => ComputeOutcome::Cancelled,
-        // A genuine slicer / parse / io failure surfaces as Failed (an Error
-        // diagnostic); SlicerUnavailable never reaches here (bin is Some).
+        // A genuine export / slicer / parse / io failure surfaces as Failed (an
+        // Error diagnostic); SlicerUnavailable never reaches here (bin is Some).
         Err(e) => slice_failure(e),
     }
+}
+
+/// Export the body realization to a temp STL (the slicer's input model), then
+/// slice it with `bin` and parse the G-code, polling `cancellation`
+/// cooperatively. A failed STL export is a [`SliceError::Io`]. Shared by
+/// [`fdm_slice_dispatch`] and the `fdm::as_printed_material` ladder's R0 rung.
+pub(crate) fn slice_realized_body(
+    realization_inputs: &[RealizationReadHandle],
+    settings: &SliceSettings,
+    bin: &Path,
+    cancellation: &CancellationHandle,
+) -> Result<Toolpath, SliceError> {
+    let (_body_dir, body_path) = export_body_stl(realization_inputs).map_err(|e| {
+        SliceError::Io(format!(
+            "failed to export the body to an STL for slicing: {e}"
+        ))
+    })?;
+    let cancel_poll = || cancellation.is_cancelled();
+    slice_body(
+        Some(bin),
+        &body_path,
+        settings,
+        &cancel_poll,
+        SLICE_CANCEL_GRACE,
+    )
 }
 
 // ── present-slicer helpers: settings, cache key, warm state, STL export ─────────
@@ -424,7 +429,12 @@ const SLICE_CANCEL_GRACE: Duration = Duration::from_millis(500);
 fn read_slice_settings(value_inputs: &[Value]) -> Result<SliceSettings, InputDecodeError> {
     let process = FdmProcess::decode(positional(value_inputs, 1, "process")?)?;
     FdmSliceOptions::decode(positional(value_inputs, 2, "options")?)?;
-    Ok(SliceSettings {
+    Ok(slice_settings(&process))
+}
+
+/// The mechanically-relevant [`SliceSettings`] of a decoded `FDMProcess`.
+pub(crate) fn slice_settings(process: &FdmProcess) -> SliceSettings {
+    SliceSettings {
         // `SliceSettings.layer_height` is in mm, passed verbatim to PrusaSlicer
         // `--layer-height`: the outbound m -> mm boundary.
         layer_height: process.layer_height * 1000.0,
@@ -432,7 +442,7 @@ fn read_slice_settings(value_inputs: &[Value]) -> Result<SliceSettings, InputDec
         top_bottom_layers: process.top_bottom_layers,
         infill_density: process.infill_density,
         infill_pattern: process.infill_pattern,
-    })
+    }
 }
 
 /// Deterministic hash of the slicing-relevant settings — the "composed-settings
@@ -462,10 +472,24 @@ fn settings_hash(s: &SliceSettings) -> u64 {
 /// field that changes slicer output MUST be folded into `settings_hash` (or
 /// otherwise into this key); otherwise a HIT keyed only on `(body, process)`
 /// would silently return a Toolpath sliced with the wrong settings.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct FdmSliceCacheKey {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FdmSliceCacheKey {
     body_hash: u128,
     settings_hash: u64,
+}
+
+/// The reslice cache key of slicing `realization_inputs[0]` with `settings`,
+/// or `None` with no body realization handle: the content hash is the only
+/// input distinguishing two bodies under identical settings, so a
+/// realization-less slice is non-cacheable rather than keyed on a sentinel.
+pub(crate) fn slice_cache_key(
+    realization_inputs: &[RealizationReadHandle],
+    settings: &SliceSettings,
+) -> Option<FdmSliceCacheKey> {
+    realization_inputs.first().map(|h| FdmSliceCacheKey {
+        body_hash: h.content_hash.0,
+        settings_hash: settings_hash(settings),
+    })
 }
 
 /// Warm-state cache entry for a completed slice: the key it was computed for plus
