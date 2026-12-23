@@ -54,6 +54,7 @@ pub use crate::reference_candidates::{ReferenceCandidates, Refused};
 pub use crate::setting_inputs::{SettingInputs, SettingRefused};
 pub use crate::setting_value::{RealRange, SettingValue};
 pub use crate::settings::Setting;
+pub use crate::stated_tolerance::stated_tolerance;
 
 use crate::decision::DecisionKind;
 use crate::planning::PlanningKind;

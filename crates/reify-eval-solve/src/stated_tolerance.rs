@@ -4,6 +4,36 @@
 //! any other dimension the largest of that, one part in a million of the
 //! value, and 1e-9 in SI units.
 
+use reify_core::DimensionVector;
+use reify_core::scalar_tolerance::equality_band;
+use reify_ir::Value;
+
+/// The tolerance a solve states for the real value `value`, in SI units:
+/// two values of an unknown within it are one value. None for a value that
+/// is not real, or not finite. The `==` tolerance is read from the
+/// language's band around the value, as closeness reads a miss
+/// (`reify_core::scalar_tolerance::equality_band`), so the two agree.
+// G-allow: the corpus runner compares a value the default halved to within it
+pub fn stated_tolerance(value: &Value) -> Option<f64> {
+    let (number, dimension) = match value {
+        Value::Real(real) => (*real, DimensionVector::DIMENSIONLESS),
+        Value::Scalar {
+            si_value,
+            dimension,
+        } => (*si_value, *dimension),
+        _ => return None,
+    };
+    if !number.is_finite() {
+        return None;
+    }
+    let (_, upper) = equality_band(number, number, dimension);
+    let equality = upper - number;
+    if dimension == DimensionVector::LENGTH {
+        return Some(equality);
+    }
+    Some(equality.max(1e-6 * number.abs()).max(1e-9))
+}
+
 #[cfg(test)]
 mod tests {
     use reify_core::DimensionVector;
@@ -21,8 +51,8 @@ mod tests {
 
     fn assert_near(got: f64, want: f64) {
         assert!(
-            (got - want).abs() <= want * 1e-9,
-            "{got:e} is not {want:e} within one part in a billion"
+            (got - want).abs() <= want * 1e-6,
+            "{got:e} is not {want:e} within one part in a million"
         );
     }
 

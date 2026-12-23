@@ -3,7 +3,385 @@
 //! PROPOSED in Part 5 points 17 and 19): the default for one real unknown,
 //! the others held, found through trials alone. Pure: it asks for each
 //! trial it needs and is told whether the value fits; the solve's body
-//! makes the trials.
+//! makes the trials, and reads no setting for it.
+//!
+//! It is given each listed value of the unknown with its fit verdict, from
+//! the reference's own trials, and the values the comparisons before it
+//! left. A stretch is a run of fitting listed values, sorted. A run that
+//! reaches the first or the last listed value has no end the finder can
+//! see, so the answer is "none found", naming the missing bound, whatever
+//! other stretches exist (2.3). Otherwise each end of each stretch it needs
+//! is halved, between the run's outer fitting value and its neighbour that
+//! does not fit, until the bracket is within the stated tolerance; the end
+//! is the bracket's fitting side, so it fits. Then:
+//! - where every fitting listed value is left, the midpoint of the widest
+//!   stretch, tried once: where it does not fit, the stretch was not
+//!   unbroken and no value is claimed (C1). Two widest stretches whose
+//!   widths agree within twice the tolerance are not unique, since an end
+//!   is known only within it; each midpoint shown is tried too.
+//! - where only some are left, the one left whose smaller distance to its
+//!   stretch's ends is largest, "most room" (point 17); two whose rooms
+//!   agree within twice the tolerance are not unique. Each was tried.
+
+use reify_core::DimensionVector;
+use reify_eval_instances::{Side, Stretch};
+use reify_ir::Value;
+
+use crate::stated_tolerance::stated_tolerance;
+
+/// What the finder needs next.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Next {
+    /// A trial of this value, the unknown's others held; answer it with
+    /// [`StretchFinder::tell`].
+    Try(Value),
+    End(StretchAnswer),
+}
+
+/// The default the finder found.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum StretchAnswer {
+    /// The midpoint of the widest stretch, which fits.
+    Midpoint { value: Value, stretch: Stretch },
+    /// The value left with most room in its stretch.
+    MostRoom { value: Value, stretch: Stretch },
+    /// Two values, each fitting, equally good to the default.
+    NotUnique([Value; 2]),
+    /// A run of fitting values reaches the first or last listed value: no
+    /// constraint the list shows bounds the unknown on that side.
+    NoneFound { missing_bound: Side },
+    /// The midpoint's own trial did not fit, so its stretch was not
+    /// unbroken: no value is claimed.
+    MidpointDoesNotFit { midpoint: Value },
+}
+
+/// The finder's state.
+#[derive(Debug, Clone)]
+pub(crate) struct StretchFinder {
+    dimension: DimensionVector,
+    /// The stretches it needs, in order.
+    stretches: Vec<Found>,
+    /// The values left, each with its number, ascending; none where every
+    /// fitting listed value is.
+    some_left: Option<Vec<(f64, Value)>>,
+    phase: Phase,
+    /// The number last asked to be tried, until it is told.
+    asked: Option<f64>,
+}
+
+/// A stretch being found: the bracket at each end.
+#[derive(Debug, Clone)]
+struct Found {
+    low: Bracket,
+    high: Bracket,
+}
+
+/// A fitting value and a value beside it that does not fit.
+#[derive(Debug, Clone, Copy)]
+struct Bracket {
+    fits: f64,
+    not: f64,
+}
+
+#[derive(Debug, Clone)]
+enum Phase {
+    /// Halving the bracket at this place, two per stretch, low first.
+    Halving(usize),
+    /// Trying `values`, of which the first `fit` fit, before `answer`.
+    Checking {
+        values: Vec<f64>,
+        fit: usize,
+        answer: StretchAnswer,
+    },
+    Done(StretchAnswer),
+}
+
+impl StretchFinder {
+    /// The finder for an unknown whose listed values are `listed`, each
+    /// with its fit verdict, of which the comparisons before the default
+    /// left `left`, each a fitting listed value.
+    ///
+    /// # Panics
+    ///
+    /// Where no value of `left` is a fitting listed value inside a stretch:
+    /// the default is asked only for an unknown with several such values.
+    pub(crate) fn new(listed: Vec<(Value, bool)>, left: &[Value]) -> Self {
+        let dimension = listed
+            .iter()
+            .find_map(|(value, _)| number(value))
+            .map_or(DimensionVector::DIMENSIONLESS, |(_, dimension)| dimension);
+        let mut sorted: Vec<(f64, bool)> = listed
+            .iter()
+            .filter_map(|(value, fits)| number(value).map(|(at, _)| (at, *fits)))
+            .collect();
+        sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let done = |answer| Self {
+            dimension,
+            stretches: Vec::new(),
+            some_left: None,
+            phase: Phase::Done(answer),
+            asked: None,
+        };
+        if sorted.first().is_some_and(|(_, fits)| *fits) {
+            return done(StretchAnswer::NoneFound {
+                missing_bound: Side::Below,
+            });
+        }
+        if sorted.last().is_some_and(|(_, fits)| *fits) {
+            return done(StretchAnswer::NoneFound {
+                missing_bound: Side::Above,
+            });
+        }
+
+        let mut left: Vec<(f64, Value)> = left
+            .iter()
+            .filter_map(|value| number(value).map(|(at, _)| (at, value.clone())))
+            .collect();
+        left.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let every_left = sorted
+            .iter()
+            .filter(|(_, fits)| *fits)
+            .all(|(at, _)| left.iter().any(|(value, _)| value == at));
+
+        // Each run of fitting listed values, by its first and last place;
+        // neither is first or last, since neither end of the list fits.
+        let mut stretches = Vec::new();
+        let mut at = 0;
+        while at < sorted.len() {
+            if !sorted[at].1 {
+                at += 1;
+                continue;
+            }
+            let first = at;
+            while at + 1 < sorted.len() && sorted[at + 1].1 {
+                at += 1;
+            }
+            let last = at;
+            let (low, high) = (sorted[first].0, sorted[last].0);
+            let needed = every_left || left.iter().any(|(value, _)| (low..=high).contains(value));
+            if needed {
+                stretches.push(Found {
+                    low: Bracket {
+                        fits: low,
+                        not: sorted[first - 1].0,
+                    },
+                    high: Bracket {
+                        fits: high,
+                        not: sorted[last + 1].0,
+                    },
+                });
+            }
+            at += 1;
+        }
+        assert!(
+            !stretches.is_empty(),
+            "the default is asked only for an unknown with fitting values left"
+        );
+        Self {
+            dimension,
+            stretches,
+            some_left: (!every_left).then_some(left),
+            phase: Phase::Halving(0),
+            asked: None,
+        }
+    }
+
+    /// What the finder needs next.
+    pub(crate) fn next(&mut self) -> Next {
+        loop {
+            match &self.phase {
+                Phase::Halving(at) => {
+                    let at = *at;
+                    let Some(bracket) = self.bracket(at) else {
+                        self.phase = self.judged();
+                        continue;
+                    };
+                    let middle = bracket.fits + (bracket.not - bracket.fits) / 2.0;
+                    let within = (bracket.fits - bracket.not).abs() <= self.tolerance(bracket.fits)
+                        || middle == bracket.fits
+                        || middle == bracket.not;
+                    if within {
+                        self.phase = Phase::Halving(at + 1);
+                        continue;
+                    }
+                    self.asked = Some(middle);
+                    return Next::Try(self.value(middle));
+                }
+                Phase::Checking {
+                    values,
+                    fit,
+                    answer,
+                } => {
+                    if let Some(&value) = values.get(*fit) {
+                        self.asked = Some(value);
+                        return Next::Try(self.value(value));
+                    }
+                    self.phase = Phase::Done(answer.clone());
+                }
+                Phase::Done(answer) => return Next::End(answer.clone()),
+            }
+        }
+    }
+
+    /// Whether the value last asked for fits.
+    ///
+    /// # Panics
+    ///
+    /// Where no value is waiting to be told.
+    pub(crate) fn tell(&mut self, fits: bool) {
+        let asked = self
+            .asked
+            .take()
+            .expect("told only after a trial was asked");
+        match &mut self.phase {
+            Phase::Halving(at) => {
+                let at = *at;
+                let found = &mut self.stretches[at / 2];
+                let bracket = if at % 2 == 0 {
+                    &mut found.low
+                } else {
+                    &mut found.high
+                };
+                if fits {
+                    bracket.fits = asked;
+                } else {
+                    bracket.not = asked;
+                }
+            }
+            Phase::Checking { fit, .. } => {
+                if fits {
+                    *fit += 1;
+                } else {
+                    let midpoint = Value::from_real_scalar(asked, self.dimension);
+                    self.phase = Phase::Done(StretchAnswer::MidpointDoesNotFit { midpoint });
+                }
+            }
+            Phase::Done(_) => unreachable!("nothing is asked once the finder has ended"),
+        }
+    }
+
+    /// The bracket at `at`, two per stretch, low first.
+    fn bracket(&self, at: usize) -> Option<Bracket> {
+        let found = self.stretches.get(at / 2)?;
+        Some(if at % 2 == 0 { found.low } else { found.high })
+    }
+
+    /// What follows once every end is halved.
+    fn judged(&self) -> Phase {
+        let ends: Vec<(f64, f64)> = self
+            .stretches
+            .iter()
+            .map(|found| (found.low.fits, found.high.fits))
+            .collect();
+        match &self.some_left {
+            None => self.widest(&ends),
+            Some(left) => Phase::Done(self.most_room(&ends, left)),
+        }
+    }
+
+    /// The midpoint of the widest of `ends`, to be tried; two whose widths
+    /// agree within twice the tolerance, both midpoints to be tried.
+    fn widest(&self, ends: &[(f64, f64)]) -> Phase {
+        let widths: Vec<f64> = ends.iter().map(|(low, high)| high - low).collect();
+        let widest = (0..ends.len())
+            .reduce(|best, at| if widths[at] > widths[best] { at } else { best })
+            .expect("at least one stretch");
+        let middle = |(low, high): (f64, f64)| low + (high - low) / 2.0;
+        let midpoint = middle(ends[widest]);
+        let band = 2.0 * self.tolerance(midpoint);
+        let tied: Vec<usize> = (0..ends.len())
+            .filter(|&at| (widths[at] - widths[widest]).abs() <= band)
+            .collect();
+        if let [first, second, ..] = tied[..] {
+            let shown = [middle(ends[first]), middle(ends[second])];
+            return Phase::Checking {
+                values: shown.to_vec(),
+                fit: 0,
+                answer: StretchAnswer::NotUnique(shown.map(|at| self.value(at))),
+            };
+        }
+        let (low, high) = ends[widest];
+        Phase::Checking {
+            values: vec![midpoint],
+            fit: 0,
+            answer: StretchAnswer::Midpoint {
+                value: self.value(midpoint),
+                stretch: self.stretch(low, high),
+            },
+        }
+    }
+
+    /// The value of `left` with most room in its stretch of `ends`; two
+    /// whose rooms agree within twice the tolerance are not unique.
+    fn most_room(&self, ends: &[(f64, f64)], left: &[(f64, Value)]) -> StretchAnswer {
+        let rooms: Vec<(f64, &Value, (f64, f64))> = left
+            .iter()
+            .filter_map(|(at, value)| {
+                let &(low, high) = ends
+                    .iter()
+                    .find(|(low, high)| (*low..=*high).contains(at))?;
+                Some(((at - low).min(high - at), value, (low, high)))
+            })
+            .collect();
+        let most = rooms
+            .iter()
+            .enumerate()
+            .reduce(|best, room| if room.1.0 > best.1.0 { room } else { best })
+            .map(|(at, _)| at)
+            .expect("a value left lies in a stretch it needs");
+        let (room, value, (low, high)) = &rooms[most];
+        let band = 2.0 * self.tolerance(self.number_of(value));
+        if let Some((_, other, _)) = rooms
+            .iter()
+            .enumerate()
+            .find(|(at, (other, _, _))| *at != most && (other - room).abs() <= band)
+            .map(|(_, room)| room)
+        {
+            let mut shown = [(*value).clone(), (*other).clone()];
+            if self.number_of(&shown[1]) < self.number_of(&shown[0]) {
+                shown.swap(0, 1);
+            }
+            return StretchAnswer::NotUnique(shown);
+        }
+        StretchAnswer::MostRoom {
+            value: (*value).clone(),
+            stretch: self.stretch(*low, *high),
+        }
+    }
+
+    fn stretch(&self, low: f64, high: f64) -> Stretch {
+        Stretch {
+            low: self.value(low),
+            high: self.value(high),
+        }
+    }
+
+    /// The unknown's value whose number is `at`.
+    fn value(&self, at: f64) -> Value {
+        Value::from_real_scalar(at, self.dimension)
+    }
+
+    fn number_of(&self, value: &Value) -> f64 {
+        number(value).map_or(0.0, |(at, _)| at)
+    }
+
+    /// The stated tolerance at `at`; none past what is finite.
+    fn tolerance(&self, at: f64) -> f64 {
+        stated_tolerance(&self.value(at)).unwrap_or(0.0)
+    }
+}
+
+/// A real value's number and dimension.
+fn number(value: &Value) -> Option<(f64, DimensionVector)> {
+    match value {
+        Value::Real(real) => Some((*real, DimensionVector::DIMENSIONLESS)),
+        Value::Scalar {
+            si_value,
+            dimension,
+        } => Some((*si_value, *dimension)),
+        _ => None,
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -167,7 +545,9 @@ mod tests {
         let (answer, _) = found(&listed, None, not_five);
         let (value, stretch) = midpoint(answer);
         assert!(near(&value, 8.5), "{value:?} is not 8.5 mm");
-        assert_stretch(&stretch, 5.0, 12.0, not_five);
+        // The stretch truly starts where the `!=` stops failing, 1 µm above
+        // 5 mm, and the end found is within the tolerance of that.
+        assert_stretch(&stretch, 5.001, 12.0, not_five);
     }
 
     /// `Slot`: a gap from 5 to 9 mm in 3 to 12 mm; the wider stretch is 9
