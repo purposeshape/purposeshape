@@ -109,7 +109,7 @@ pub use member_table::{
     Visibility,
 };
 pub use names::Names;
-pub use objective::Sense;
+pub use objective::{Sense, WrittenObjective};
 pub use purpose_application::AppliedPurpose;
 pub use purpose_parameters::{PurposeParameters, Subject, SubjectType};
 pub use reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable};

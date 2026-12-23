@@ -4,7 +4,7 @@
 //!
 //! A member table's content is hashed field by field: `Member`, `Argument`,
 //! `Guard`, `DeclaredType`, `MemberOrigin`, `Visibility`, `ArgumentScope`,
-//! `Sense`, `CollectionMember`, `ForallOver`, `CollectionRoot`, `KeyedEntry`,
+//! `WrittenObjective`, `Sense`, `CollectionMember`, `ForallOver`, `CollectionRoot`, `KeyedEntry`,
 //! `Connection`, `Connector` and `PortBody` are
 //! destructured with no `..` and matched with no `_`, so a field or variant
 //! the second output adds is a compile error here rather than a content that
@@ -19,7 +19,7 @@ use reify_eval_source::PortBody;
 use reify_eval_source::{
     Argument, ArgumentScope, At, AutoParameter, CollectionMember, CollectionRoot, Connection,
     Connector, DeclaredType, ForallOver, Guard, KeyedEntry, Member, MemberOrigin, MemberTable,
-    Sense, UnitId, UnresolvedTypeArgument, Visibility, WrittenAuto,
+    Sense, UnitId, UnresolvedTypeArgument, Visibility, WrittenAuto, WrittenObjective,
 };
 use xxhash_rust::xxh3::Xxh3;
 
@@ -89,7 +89,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
     hash_unit(*unit, state);
     unknown.hash(state);
     constructor_autos.hash(state);
-    hash_objective(*objective, state);
+    hash_objective(objective.as_ref(), state);
     hash_arguments(arguments, state);
     applied.hash(state);
     hash_collection(collection.as_ref(), state);
@@ -175,12 +175,17 @@ fn hash_port<H: Hasher>(port: Option<&PortBody>, state: &mut H) {
     hash_table(cells, state);
 }
 
-fn hash_objective<H: Hasher>(objective: Option<Sense>, state: &mut H) {
-    match objective {
-        None => state.write_u8(0),
-        Some(Sense::Minimize) => state.write_u8(1),
-        Some(Sense::Maximize) => state.write_u8(2),
+/// An objective, hashed as whether one is written, its sense, then its line.
+fn hash_objective<H: Hasher>(objective: Option<&WrittenObjective>, state: &mut H) {
+    let Some(WrittenObjective { sense, line }) = objective else {
+        state.write_u8(0);
+        return;
+    };
+    match sense {
+        Sense::Minimize => state.write_u8(1),
+        Sense::Maximize => state.write_u8(2),
     }
+    line.hash(state);
 }
 
 /// The members braces write besides their assignments, hashed as whether

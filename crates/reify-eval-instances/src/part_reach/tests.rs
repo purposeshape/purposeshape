@@ -5,7 +5,9 @@
 use reify_core::{InstancePath, PathElement, PathName, PathStep};
 
 use super::{Affects, PartReach, reach_at};
-use crate::affect::{Input, Place, ProblemRelation};
+use crate::affect::{
+    Affectors, Input, ObjectiveRelation, Place, PlaceRelation, ProblemRelation, TermRelation,
+};
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::step_map;
 use crate::test_support::{compiled, in_entry};
@@ -213,5 +215,145 @@ fn below_an_instance_reached_whole_every_instance_one_level_below_is_reached_who
     assert!(
         PartReach::of_part(&[]).below(&holder).is_empty(),
         "the empty part reaches nothing below Holder"
+    );
+}
+
+/// `minimize len` of a `BeamL` whose `len` its holder gives `auto`; and
+/// `minimize k` of a `Beam` whose own unknown `k` its `len` bounds, and of
+/// a `BeamW` whose `k` only its parameter `w` bounds, `w` given by its
+/// holder (leaf ζ #11842).
+const OBJECTIVES: &str = "structure def BeamL { param len : Length   constraint len >= 10mm   \
+     constraint len <= 100mm   minimize len }\n\
+     structure def Beam { param len : Length   param k : Length = auto   \
+     constraint k >= len / 2   constraint k <= len   minimize k }\n\
+     structure def AsmY { sub a : BeamL { len = auto }   let y : Length = auto   \
+     constraint y <= self.a.len }\n\
+     structure def AsmK { sub a : Beam { len = auto } }\n\
+     structure def BeamW { param len : Length   param w : Length   \
+     param k : Length = auto   constraint k >= w / 2   constraint k <= w   \
+     constraint len >= 1mm   minimize k }\n\
+     structure def AsmW { sub a : BeamW { len = auto   w = 4mm } }\n";
+
+/// The relation the host answers with the problem at `path` of
+/// `OBJECTIVES`, the root `root` loaded with no solve kind.
+fn objectives_relation(root: &str, path: &str) -> ProblemRelation {
+    let mut host = Host::debugging();
+    let loaded = host.load(
+        &compiled(OBJECTIVES),
+        &MemberKinds::built(),
+        &[in_entry(root)],
+        &Settings::default(),
+    );
+    let at: InstancePath = path
+        .parse()
+        .unwrap_or_else(|error| panic!("{path} is a path: {error}"));
+    match host.answer(&loaded, &at) {
+        Ok(HostAnswer::Problem(answer)) => answer.relation,
+        other => panic!("the host answers a problem at {path}: {other:?}"),
+    }
+}
+
+/// A part reaching an instance through an argument reads directly an
+/// objective of it that reads that argument's parameter, and not one that
+/// reaches the parameter only through the instance's own solve, which it
+/// still uses (specification 1, "Reads directly").
+#[test]
+fn a_part_reaching_an_instance_through_an_argument_reads_directly_only_what_reads_it() {
+    let through_len = PartReach::Moving {
+        unknowns: Vec::new(),
+        inputs: vec![Input::Parameter(name("len"))],
+    };
+    let beam_l = objectives_relation("AsmY", "AsmY.a/problem");
+    assert_eq!(through_len.uses(&beam_l), [(0, 0)]);
+    assert!(through_len.reads_directly(&beam_l.objectives[0]));
+    let beam = objectives_relation("AsmK", "AsmK.a/problem");
+    assert_eq!(
+        through_len.uses(&beam),
+        [(0, 0)],
+        "`minimize k` is used for `len`"
+    );
+    assert!(
+        !through_len.reads_directly(&beam.objectives[0]),
+        "`minimize k` reaches `len` only through Beam's own solve"
+    );
+    assert!(PartReach::Whole.reads_directly(&beam.objectives[0]));
+    assert!(!PartReach::of_part(&[]).reads_directly(&beam_l.objectives[0]));
+}
+
+/// The negative of `minimize k` used for `len`: `BeamW`'s own unknown `k`
+/// is bounded only by its parameter `w`, which a part moving `len` does not
+/// move, so the relation's place for `k` names no input the part moves and
+/// the term is not used. Used, it would add a writer, shifting every rank's
+/// number, and an undefined `k` could leave the rank undetermined.
+#[test]
+fn an_unknown_whose_answer_no_input_the_part_moves_can_affect_uses_no_term() {
+    let through_len = PartReach::Moving {
+        unknowns: Vec::new(),
+        inputs: vec![Input::Parameter(name("len"))],
+    };
+    let beam_w = objectives_relation("AsmW", "AsmW.a/problem");
+    assert_eq!(
+        through_len.uses(&beam_w),
+        [],
+        "`minimize k` is not used where only `w` bounds `k`"
+    );
+    let through_w = PartReach::Moving {
+        unknowns: Vec::new(),
+        inputs: vec![Input::Parameter(name("w"))],
+    };
+    assert_eq!(
+        through_w.uses(&beam_w),
+        [(0, 0)],
+        "a part moving `w` uses it"
+    );
+}
+
+/// An unknown a term names that an instance below holds (`b.k`, as a
+/// claim followed down a path names one, #12087) is one whose place this
+/// relation does not list: the relation's own place `k`, which names no
+/// input the part moves, is not it. So the pass cannot tell from here what
+/// can affect its answer, and it counts: a part moving `p` uses the term.
+/// Over-using a term is the safe side of "where it cannot tell, it counts".
+#[test]
+fn an_unknown_held_deeper_counts_for_where_it_cannot_tell_it_counts() {
+    let held_by_b = UnknownName::below_owner(vec![
+        step_map::member(&name("b")),
+        step_map::member(&name("k")),
+    ]);
+    let names = |unknowns: Vec<UnknownName>| Affectors {
+        unknowns,
+        inputs: Vec::new(),
+    };
+    let relation = ProblemRelation {
+        objectives: vec![ObjectiveRelation {
+            terms: vec![TermRelation {
+                affected_by: names(vec![held_by_b]),
+            }],
+            reads_directly: Affectors::default(),
+        }],
+        places: vec![PlaceRelation {
+            place: member("k"),
+            affected_by: names(vec![unknown("k")]),
+        }],
+        ..ProblemRelation::default()
+    };
+    let through_p = PartReach::Moving {
+        unknowns: Vec::new(),
+        inputs: vec![Input::Parameter(name("p"))],
+    };
+    assert_eq!(through_p.uses(&relation), [(0, 0)]);
+    let own_k = ProblemRelation {
+        objectives: vec![ObjectiveRelation {
+            terms: vec![TermRelation {
+                affected_by: names(vec![unknown("k")]),
+            }],
+            reads_directly: Affectors::default(),
+        }],
+        ..relation
+    };
+    assert_eq!(
+        through_p.uses(&own_k),
+        [],
+        "the relation's own `k`, whose place names no input the part moves, is not used"
     );
 }

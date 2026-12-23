@@ -25,8 +25,9 @@ pub use answer::{
     AnswerFailure, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, DecisionAnswer,
     DrawnAnswer, ExportedAnswer, GapAnswer, GroupAnswer, GroupCounts, HostAnswer, ImpliedState,
     InnerReasonAnswer, KeyedChildAnswer, LoopReportAnswer, MeasureAnswer, ObjectiveAnswer,
-    OutsideReadsAnswer, PlacementAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, ReportAnswer,
-    SolveAnswer, SummaryAnswer, TermAnswer, Totals, UnknownAnswer, VerdictAnswer,
+    OutsideReadsAnswer, PartRanksAnswer, PlacementAnswer, PlanningAnswer, ProblemAnswer,
+    ReasonAnswer, ReportAnswer, SolveAnswer, SummaryAnswer, TermAnswer, Totals, UnknownAnswer,
+    VerdictAnswer,
 };
 pub use body_runs::BodyRuns;
 pub use core_calls::Registration;
@@ -41,6 +42,8 @@ use crate::constraint_name::PlaceName;
 use crate::core_seam::Read;
 use crate::measured::Measured;
 use crate::member_kinds::MemberKinds;
+use crate::planning_layout;
+use crate::solve_results::Planning;
 use crate::step_map;
 use crate::verdict::Verdict;
 use core_calls::OnCore;
@@ -333,6 +336,48 @@ impl Host {
             Read::Absent => MeasureAnswer::NoVerdict,
             Read::PresenceUndetermined(class) => MeasureAnswer::PresenceUndetermined(class),
             Read::Failed => MeasureAnswer::Failed(self.failure_at(loaded, at)),
+        })
+    }
+
+    /// The solve of the group holding the unknown at `unknown` of the
+    /// program `loaded`, read through its instance's planning node (leaf ζ
+    /// #11842): no typed step names a group's solve (PRD 5.4), so it is
+    /// found as the planning node lays it out
+    /// ([`planning_layout::solve_step`]). Where the planning node is no
+    /// planning, its answer: the failure it is; absent where no group holds
+    /// the unknown, or `unknown`'s last step names none.
+    // G-allow: the corpus runner reads a part's ranks with it (PRD solve-on-the-core 12.1), as reify-eval-solve's tests do
+    pub fn solve(
+        &mut self,
+        loaded: &Loaded,
+        unknown: &InstancePath,
+    ) -> Result<HostAnswer, DemandError> {
+        demand::core_path(unknown)?;
+        let Some((last, above)) = unknown.steps().split_last() else {
+            return Ok(HostAnswer::Absent);
+        };
+        let Some(step) = planning_layout::unknown_step(last) else {
+            return Ok(HostAnswer::Absent);
+        };
+        let instance = InstancePath::from_steps(unknown.root().clone(), above.to_vec())
+            .unwrap_or_else(|error| unreachable!("a prefix of {unknown} is a path: {error:?}"));
+        let solves = demand::core_path(&instance)?.child(step_map::solves());
+        let snapshot = &loaded.snapshot;
+        let Read::Value(planning) = self.on_core.read_at::<Planning>(snapshot, solves.clone())
+        else {
+            return Ok(self.on_core.answer(snapshot, solves));
+        };
+        let group = planning.groups.iter().find(|group| {
+            group
+                .unknowns
+                .iter()
+                .any(|listed| planning_layout::decision_step(listed) == step)
+        });
+        Ok(match group {
+            Some(group) => self
+                .on_core
+                .answer(snapshot, solves.child(planning_layout::solve_step(group))),
+            None => HostAnswer::Absent,
         })
     }
 
@@ -629,5 +674,29 @@ mod tests {
         let _ = SnapshotInputs::new()
             .with(probe_key(), probe(1))
             .with(probe_key(), probe(2));
+    }
+
+    /// The solve of an unknown is read through its instance's planning node
+    /// (leaf ζ #11842); where that node fails, the solve is answered with
+    /// its failure: loaded with no kind at `solves`, `Asm`'s planning node
+    /// has none, and neither has the solve of `Asm.x`. The solve crate's
+    /// tests read a solve the planning node finds.
+    #[test]
+    fn the_solve_of_an_unknown_whose_planning_node_fails_is_answered_with_that_failure() {
+        let mut host = Host::debugging();
+        let loaded = host.load(
+            &compiled(ONE_UNKNOWN),
+            &MemberKinds::built(),
+            &[in_entry("Asm")],
+            &Settings::default(),
+        );
+        let planning = answer(&mut host, &loaded, "Asm/solves");
+        assert!(matches!(planning, HostAnswer::Failed(_)), "{planning:?}");
+        assert_eq!(
+            host.solve(&loaded, &path("Asm.x"))
+                .expect("an unknown's path can be asked"),
+            planning
+        );
+        assert!(host.take_reports().is_empty());
     }
 }

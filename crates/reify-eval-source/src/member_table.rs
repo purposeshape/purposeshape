@@ -33,7 +33,7 @@ use crate::inherited_members::{inherited_members, trait_cell_type};
 use crate::local_scope::LocalScope;
 use crate::member_kind::{self, MemberKind};
 use crate::module_context::{ModuleContext, ModuleSet, SubTarget, identifier};
-use crate::objective::Sense;
+use crate::objective::{Sense, WrittenObjective};
 use crate::port_body;
 use crate::purpose_application::{self, Application, AppliedPurpose};
 use crate::purpose_body;
@@ -82,8 +82,9 @@ pub struct Member {
     /// default or `let`'s value in a definition's own table
     /// ([`crate::auto_anchors`]). Empty for every other member.
     pub constructor_autos: Vec<ConstructorAuto>,
-    /// The sense of an objective; `None` for every other form.
-    pub objective: Option<Sense>,
+    /// An objective's sense and line as written; `None` for every other
+    /// form, and for an objective in a purpose's body.
+    pub objective: Option<WrittenObjective>,
     /// The arguments a sub, an applied constraint definition or an applied
     /// purpose writes; a purpose's subjects are none of them.
     pub arguments: Vec<Argument>,
@@ -1030,7 +1031,7 @@ impl<'l> Lowering<'l> {
             unit,
             unknown: !rejected && is_unknown(decl),
             constructor_autos: Vec::new(),
-            objective: objective(decl).filter(|_| self.purpose().is_none()),
+            objective: objective(decl, written.names).filter(|_| self.purpose().is_none()),
             arguments,
             applied,
             collection,
@@ -1769,13 +1770,20 @@ fn is_unknown(decl: &MemberDecl) -> bool {
     }
 }
 
-/// The sense of the objective `decl`; `None` for every other form.
-fn objective(decl: &MemberDecl) -> Option<Sense> {
-    match decl {
-        MemberDecl::Minimize(_) => Some(Sense::Minimize),
-        MemberDecl::Maximize(_) => Some(Sense::Maximize),
-        _ => None,
-    }
+/// The objective `decl`, declared in `module`, as written: its sense and its
+/// line, the sense's word and its expression's source text; `None` for every
+/// other form.
+fn objective(decl: &MemberDecl, module: &ModuleContext<'_>) -> Option<WrittenObjective> {
+    let (sense, expr) = match decl {
+        MemberDecl::Minimize(minimize) => (Sense::Minimize, &minimize.expr),
+        MemberDecl::Maximize(maximize) => (Sense::Maximize, &maximize.expr),
+        _ => return None,
+    };
+    let line = format!("{} {}", sense.word(), module.source(expr.span));
+    Some(WrittenObjective {
+        sense,
+        line: line.into(),
+    })
 }
 
 /// The scope a unit written `written` compiles in when its names are those

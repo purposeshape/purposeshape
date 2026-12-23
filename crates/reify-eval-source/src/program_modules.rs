@@ -31,6 +31,8 @@ pub(crate) struct ProgramModules {
 struct UserModule {
     /// `None` for the entry file.
     name: Option<ModuleName>,
+    /// The text `parsed` was parsed from.
+    source: String,
     parsed: ParsedModule,
     compiled: CompiledModule,
     /// The modules its compile bound names against, in that order: its
@@ -41,11 +43,13 @@ struct UserModule {
 impl UserModule {
     fn of_program(
         name: Option<ModuleName>,
+        source: String,
         parsed: ParsedModule,
         mut program: CompiledProgram,
     ) -> Self {
         Self {
             name,
+            source,
             parsed,
             imports: std::mem::take(&mut program.imports),
             compiled: program.into_entry(),
@@ -94,7 +98,12 @@ impl ProgramModules {
             .collect();
         let entry_parsed = parsed(entry_source, entry_program.entry().path.clone())?;
 
-        let mut modules = vec![UserModule::of_program(None, entry_parsed, entry_program)];
+        let mut modules = vec![UserModule::of_program(
+            None,
+            entry_source.to_owned(),
+            entry_parsed,
+            entry_program,
+        )];
         for source in imported_sources {
             let path = ModulePath::from_dotted(&source.module_key).unwrap_or_else(|e| {
                 panic!(
@@ -106,6 +115,7 @@ impl ProgramModules {
             let module_program = compile(&source.path, &source.source, &module_parsed);
             modules.push(UserModule::of_program(
                 Some(module_name(&path)),
+                source.source,
                 module_parsed,
                 module_program,
             ));
@@ -161,6 +171,7 @@ impl ProgramModules {
                 let tier = stdlib.iter().chain(imports.iter().copied()).collect();
                 ModuleContext::new(
                     module.name.clone(),
+                    &module.source,
                     &module.parsed,
                     &module.compiled,
                     tier,

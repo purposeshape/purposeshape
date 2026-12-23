@@ -32,6 +32,7 @@ pub mod kind_ids;
 mod last_trial;
 mod parts;
 mod planning;
+mod ranks;
 mod reference;
 mod reference_candidates;
 mod report;
@@ -39,7 +40,10 @@ mod search;
 mod setting_inputs;
 mod setting_value;
 mod settings;
+mod si_number;
 mod solve;
+mod stated_tolerance;
+mod stretch;
 #[cfg(test)]
 mod test_host;
 mod trials;
@@ -51,6 +55,7 @@ pub use crate::reference_candidates::{ReferenceCandidates, Refused};
 pub use crate::setting_inputs::{SettingInputs, SettingRefused};
 pub use crate::setting_value::{RealRange, SettingValue};
 pub use crate::settings::Setting;
+pub use crate::stated_tolerance::stated_tolerance;
 
 use crate::decision::DecisionKind;
 use crate::planning::PlanningKind;

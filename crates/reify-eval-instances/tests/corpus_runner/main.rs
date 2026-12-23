@@ -39,6 +39,8 @@ mod plan;
 mod planning_scenarios;
 mod port_scenarios;
 mod problem_scenarios;
+mod rank_scenarios;
+mod ranks_check;
 mod ready;
 mod reference_scenarios;
 mod relation_check;
