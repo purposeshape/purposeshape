@@ -1,74 +1,10 @@
 //! The one map between a typed path's steps and the core's steps
-//! (docs/prds/instances-on-the-core.md section 15 item 2), both ways.
+//! (docs/prds/instances-on-the-core.md section 15 item 2), both ways. A
+//! kind reads a core step back to a typed name here, never by matching its
+//! text.
 //!
-//! The spaces: a member by its name in space `member`; an instance's fixed
-//! children by their word in space `fixed`; a definition's member table
-//! below `defs` in space `definition`, keyed by the definition's path text;
-//! an instance's constraint by its position `k` in space `constraint`; an
-//! instance's guard cell by its `k` in space `guard`; what a sub's
-//! declarer wrote in its braces: a member by its name in space
-//! `braces-member`, a constraint by its position `k` among the braces'
-//! constraints in space `braces-constraint`, and a guard cell by its `k`
-//! among the braces' guards in space `braces-guard`; an element of a
-//! collection, or of a forall block's constraint, in space `element`, a
-//! position as an index, a key as a name (a collection is a list or
-//! keyed, never both), and a set's member below a forall block over the set
-//! as a chain of its one element link, the element standing where the index
-//! would (contract 7.5), so no core step key is added for it; and a list
-//! collection's count cell, by the collection's name, in space `count`,
-//! apart from the members, so a member and a count of one name never
-//! collide. An instance's value, `/as-value`,
-//! is a fixed child, apart from a member called `as_value`, as is what it
-//! tells a solve, `/problem`. An instance's
-//! member lists, `children`, `members` and `descendants`, and a
-//! collection's `descendants`, are in space `query`, apart from members of
-//! those names; no typed step names them, so a host cannot ask for one, and
-//! the reader reaches them only through a structural query. An instance a
-//! node's unit made, `/made[chain]`, is in space `made`, keyed by its
-//! chain, every number a site link and every element of an iteration over
-//! a set an element link, by its key ([`links`]); the list
-//! of what a node made, `/made`, is a fixed child. The instance a cell opens
-//! from the value it holds, `/open`, is a fixed child; one a node's unit
-//! opens from a value met in mid-expression, `/open[chain]`, is in space
-//! `open`, keyed by its chain as a made instance is. The solve's node,
-//! `/solves`, is a fixed child; an unknown with no name of its own,
-//! `/auto[site]`, a cell of the instance that wrote it, is in space `auto`,
-//! keyed by its site's rule-F text, which reify-core prints and parses back
-//! ([`auto`], [`auto_site`]). Below `/solves`, a decision node sits at
-//! its unknown's own step; a group's solve and report node sit in spaces of
-//! their own, `solve-member` and `report-member` where the group's first
-//! unknown is a member, `solve-auto` and `report-auto` where it is at an
-//! `/auto` site, keyed by that first unknown's own key, so groups never
-//! share a step and a group keeps its steps when another group appears
-//! ([`group_solve`], [`group_report`]); no typed step names them, so a
-//! host cannot ask for one. Whether a member is constrained,
-//! `/constrained[name]`, is in space `constrained`, keyed by the member's name, apart from the
-//! member; no typed step names it, so a host cannot ask for one, and the
-//! reader reaches it only through a `constrained` state test. A purpose
-//! instance an instance applies is in space `purpose`, keyed by its
-//! position `k` among the instance's applications, apart from its
-//! constraints. A sub's placement cell, `/at[name]`, is in space `at`,
-//! keyed by the sub's name, apart from the member. A connector sub is in
-//! space `connect`, keyed by its connect's position `k` among the table's
-//! connects; one written in a sub's braces in space `braces-connect`.
-//! A geometry member's realized shape and tessellation, `/brep` and
-//! `/mesh`, are its fixed children, and an instance's tolerance class and
-//! list of bodies, `/tolerance` and `/bodies`, are the instance's; a call a
-//! node's unit asks a kernel-slot kind to answer, `/call[chain]`, is in
-//! space `call`, keyed by its chain as a made instance is (geometry leaf γ,
-//! #12296). An instance's display list and export set, `/display` and
-//! `/export-set`, are its fixed children too (geometry leaf ι, #12303).
-//! A constraint's measure, `/measure`, is its fixed child (leaf ε₁ #11838).
-//! An objective term's cell, `/term[o,j]`, is in space `term`, keyed by two
-//! site links: the objective's position `o` in the problem's order and the
-//! term's `j` among its terms. No typed step names either: the host reads
-//! them through the constraint's path, and the instance's and positions.
-//! There is no `/braces` node: a typed `/braces` and the step after it are one core
-//! step, so the typed steps are mapped as a list.
-//! So a typed `/defs[Name]` is two core steps, `fixed:defs` then
-//! `definition:Name`. A kind reads a core step back to a typed name here,
-//! never by matching its text.
-//!
+//! Each step constructor below states in its own doc the core space and key
+//! it maps its typed step to, and whether a typed step names it at all.
 //! Only the steps a kind of this crate declares are mapped. A leaf that
 //! declares another kind of step adds its space and its arm of
 //! `core_steps` here.
@@ -153,7 +89,7 @@ const STRUCTURAL_QUERIES: [InstanceQuery; 3] = [
     InstanceQuery::Descendants,
 ];
 
-/// The member called `name`.
+/// The member called `name`, in space `member`, keyed by its name.
 pub(crate) fn member(name: &PathName) -> Step {
     Step::new(MEMBER, StepKey::Name(name.as_str().into()))
 }
@@ -166,7 +102,11 @@ pub(crate) fn member_name(step: &Step) -> Option<PathName> {
     }
 }
 
-/// Whether the member called `name` is constrained (D3).
+/// Whether the member called `name` is constrained (D3):
+/// `/constrained[name]`, in space `constrained`, keyed by the member's
+/// name, apart from the member. No typed step names it, so a host cannot
+/// ask for one, and the reader reaches it only through a `constrained`
+/// state test.
 pub(crate) fn constrained(name: &PathName) -> Step {
     Step::new(CONSTRAINED, StepKey::Name(name.as_str().into()))
 }
@@ -180,7 +120,8 @@ pub(crate) fn constrained_name(step: &Step) -> Option<PathName> {
     }
 }
 
-/// The fixed child holding the definition table.
+/// The fixed child holding the definition table, in space `fixed` by its
+/// word, as every fixed child is.
 pub(crate) fn defs() -> Step {
     Step::new(FIXED, StepKey::Name(DEFS_WORD.into()))
 }
@@ -195,7 +136,8 @@ pub(crate) fn arguments() -> Step {
     Step::new(FIXED, StepKey::Name(ARGUMENTS_WORD.into()))
 }
 
-/// The fixed child holding an instance read as a value.
+/// The fixed child holding an instance read as a value, `/as-value`, apart
+/// from a member called `as_value`.
 pub(crate) fn as_value() -> Step {
     Step::new(FIXED, StepKey::Name(AS_VALUE_WORD.into()))
 }
@@ -205,12 +147,15 @@ pub(crate) fn problem() -> Step {
     Step::new(FIXED, StepKey::Name(PROBLEM_WORD.into()))
 }
 
-/// The list of the instances a node's unit made.
+/// The list of the instances a node's unit made, `/made`, a fixed child.
 pub(crate) fn made_list() -> Step {
     Step::new(FIXED, StepKey::Name(MADE_LIST_WORD.into()))
 }
 
-/// The instance a node's unit made at the call `chain` names.
+/// The instance a node's unit made at the call `chain` names,
+/// `/made[chain]`, in space `made`, keyed by its chain, every number a site
+/// link and every element of an iteration over a set an element link, by
+/// its key ([`links`]).
 pub(crate) fn made(chain: &CallChain) -> Step {
     Step::chain(MADE, links(chain))
 }
@@ -234,13 +179,15 @@ pub(crate) fn made_chain(step: &Step) -> Option<CallChain> {
     }
 }
 
-/// The instance a cell opens from the value it holds.
+/// The instance a cell opens from the value it holds, `/open`, a fixed
+/// child.
 pub(crate) fn open() -> Step {
     Step::new(FIXED, StepKey::Name(OPEN_WORD.into()))
 }
 
 /// The instance a node's unit opens, from a value met in mid-expression, at
-/// the member read `chain` names.
+/// the member read `chain` names: `/open[chain]`, in space `open`, keyed by
+/// its chain as a made instance is.
 pub(crate) fn open_chain(chain: &CallChain) -> Step {
     Step::chain(OPEN, links(chain))
 }
@@ -260,59 +207,67 @@ fn links(chain: &CallChain) -> impl Iterator<Item = Link> + '_ {
     })
 }
 
-/// A geometry member's realized shape.
+/// A geometry member's realized shape, `/brep`, its fixed child.
 pub(crate) fn brep() -> Step {
     Step::new(FIXED, StepKey::Name(BREP_WORD.into()))
 }
 
-/// A geometry member's tessellation.
+/// A geometry member's tessellation, `/mesh`, its fixed child.
 pub(crate) fn mesh() -> Step {
     Step::new(FIXED, StepKey::Name(MESH_WORD.into()))
 }
 
 /// The child a node's unit asks to answer the call `chain` names, a call
-/// a kind of the kernel slot answers.
+/// a kind of the kernel slot answers: `/call[chain]`, in space `call`,
+/// keyed by its chain as a made instance is (geometry leaf γ, #12296).
 pub(crate) fn call(chain: &CallChain) -> Step {
     Step::chain(CALL, links(chain))
 }
 
-/// An instance's tolerance class.
+/// An instance's tolerance class, `/tolerance`, its fixed child.
 pub(crate) fn tolerance() -> Step {
     Step::new(FIXED, StepKey::Name(TOLERANCE_WORD.into()))
 }
 
-/// The list of an instance's members that are bodies.
+/// The list of an instance's members that are bodies, `/bodies`, its
+/// fixed child.
 pub(crate) fn bodies() -> Step {
     Step::new(FIXED, StepKey::Name(BODIES_WORD.into()))
 }
 
 /// An instance's display list: its bodies and its single subs, each with
-/// its mark, a sub with its placement.
+/// its mark, a sub with its placement. `/display`, its fixed child
+/// (geometry leaf ι, #12303).
 pub(crate) fn display() -> Step {
     Step::new(FIXED, StepKey::Name(DISPLAY_WORD.into()))
 }
 
 /// An instance's export set: the bodies to export below it, placed in its
-/// frame.
+/// frame. `/export-set`, its fixed child (geometry leaf ι, #12303).
 pub(crate) fn export_set() -> Step {
     Step::new(FIXED, StepKey::Name(EXPORT_SET_WORD.into()))
 }
 
-/// The solve of an instance's unknowns, which each unknown reads its
-/// decision below.
+/// The solve of an instance's unknowns, `/solves`, a fixed child. Each
+/// unknown reads its decision below it, at the unknown's own step.
 pub(crate) fn solves() -> Step {
     Step::new(FIXED, StepKey::Name(SOLVES_WORD.into()))
 }
 
 /// The solve of the group whose first unknown is at `first` below its
-/// instance, below the instance's `solves`, keyed by `first`'s own key.
+/// instance, below the instance's `solves`, keyed by `first`'s own key: in
+/// space `solve-member` where that unknown is a member, `solve-auto` where
+/// it is at an `/auto` site ([`below_solves`]). So groups never share a
+/// step, and a group keeps its steps when another group appears. No typed
+/// step names it, so a host cannot ask for one.
 /// Panics on a step no unknown is at.
 pub(crate) fn group_solve(first: &Step) -> Step {
     below_solves(first, SOLVE_MEMBER, SOLVE_AUTO)
 }
 
 /// The report node of the group whose first unknown is at `first`, as
-/// [`group_solve`] keys its solve.
+/// [`group_solve`] keys its solve, in space `report-member` or
+/// `report-auto`. No typed step names it either.
 pub(crate) fn group_report(first: &Step) -> Step {
     below_solves(first, REPORT_MEMBER, REPORT_AUTO)
 }
@@ -328,13 +283,18 @@ fn below_solves(first: &Step, of_member: Space, of_auto: Space) -> Step {
     Step::new(space, first.key().clone())
 }
 
-/// The measure of a constraint, a child of its node.
+/// The measure of a constraint, `/measure`, its fixed child (leaf ε₁
+/// #11838). No typed step names it: the host reads it through the
+/// constraint's path.
 pub(crate) fn measure() -> Step {
     Step::new(FIXED, StepKey::Name(MEASURE_WORD.into()))
 }
 
 /// The cell of the term at position `term` of the objective at position
-/// `objective` among an instance's objectives, in the problem's order.
+/// `objective` among an instance's objectives, in the problem's order:
+/// `/term[o,j]`, in space `term`, keyed by those two positions as site
+/// links. No typed step names it: the host reads it through the
+/// instance's path and the positions.
 pub(crate) fn term(objective: usize, term: usize) -> Step {
     let link = |position: usize| {
         Link::Site(u64::try_from(position).expect("a position is fewer than u64::MAX"))
@@ -358,7 +318,9 @@ pub(crate) fn term_of(step: &Step) -> Option<(usize, usize)> {
 }
 
 /// The unknown with no name of its own written at `site`, a cell of the
-/// instance that wrote it, keyed by the site's rule-F text.
+/// instance that wrote it: `/auto[site]`, in space `auto`, keyed by the
+/// site's rule-F text, which reify-core prints and parses back
+/// ([`auto_site`]).
 pub(crate) fn auto(site: &AutoSite) -> Step {
     Step::new(AUTO, StepKey::Name(site_text(site).into()))
 }
@@ -445,7 +407,10 @@ fn site_of_text(text: &str) -> Option<AutoSite> {
 }
 
 /// The list a structural query `query` reads of an instance, or, for
-/// descendants, of a collection.
+/// descendants, of a collection: `children`, `members` or `descendants`,
+/// in space `query`, apart from members of those names. No typed step
+/// names one, so a host cannot ask for one, and the reader reaches it only
+/// through a structural query.
 pub(crate) fn structural_query(query: InstanceQuery) -> Step {
     Step::new(QUERY, StepKey::Name(query_word(query).into()))
 }
@@ -476,7 +441,9 @@ pub(crate) fn structural_query_steps() -> [Step; 3] {
     STRUCTURAL_QUERIES.map(structural_query)
 }
 
-/// The member table of `definition`, below `defs`.
+/// The member table of `definition`, below `defs`, in space `definition`,
+/// keyed by the definition's path text ([`definition_text`]). So a typed
+/// `/defs[Name]` is two core steps, `fixed:defs` then `definition:Name`.
 pub(crate) fn definition(definition: &DefinitionName) -> Step {
     Step::new(
         DEFINITION,
@@ -507,7 +474,8 @@ pub(crate) fn definition_text(definition: &DefinitionName) -> String {
     InstancePath::new(definition.clone()).to_string()
 }
 
-/// The constraint at position `k` among an instance's constraints.
+/// The constraint at position `k` among an instance's constraints, in
+/// space `constraint`.
 pub(crate) fn constraint(k: u64) -> Step {
     Step::new(CONSTRAINT, StepKey::Index(k))
 }
@@ -521,7 +489,8 @@ pub(crate) fn constraint_index(step: &Step) -> Option<u64> {
     }
 }
 
-/// The purpose instance at position `k` among an instance's applications.
+/// The purpose instance at position `k` among an instance's applications,
+/// in space `purpose`, apart from its constraints.
 pub(crate) fn purpose(k: u64) -> Step {
     Step::new(PURPOSE, StepKey::Index(k))
 }
@@ -535,7 +504,8 @@ pub(crate) fn purpose_index(step: &Step) -> Option<u64> {
     }
 }
 
-/// The placement cell of the sub called `sub`.
+/// The placement cell of the sub called `sub`, `/at[name]`, in space `at`,
+/// keyed by the sub's name, apart from the member.
 pub(crate) fn at(sub: &PathName) -> Step {
     Step::new(AT, StepKey::Name(sub.as_str().into()))
 }
@@ -549,8 +519,8 @@ pub(crate) fn at_name(step: &Step) -> Option<PathName> {
     }
 }
 
-/// The connector sub of the connect at position `k` among an instance's
-/// connects.
+/// The connector sub of the connect at position `k` among the connects of
+/// an instance's table, in space `connect`.
 pub(crate) fn connect(k: u64) -> Step {
     Step::new(CONNECT, StepKey::Index(k))
 }
@@ -565,7 +535,7 @@ pub(crate) fn connect_index(step: &Step) -> Option<u64> {
 }
 
 /// The connector sub of the connect at position `k` among those written in
-/// a sub's braces.
+/// a sub's braces, in space `braces-connect`.
 pub(crate) fn braces_connect(k: u64) -> Step {
     Step::new(BRACES_CONNECT, StepKey::Index(k))
 }
@@ -579,7 +549,7 @@ pub(crate) fn braces_connect_index(step: &Step) -> Option<u64> {
     }
 }
 
-/// The guard cell `k` of an instance.
+/// The guard cell `k` of an instance, in space `guard`.
 pub(crate) fn guard(k: u64) -> Step {
     Step::new(GUARD, StepKey::Index(k))
 }
@@ -593,7 +563,8 @@ pub(crate) fn guard_index(step: &Step) -> Option<u64> {
     }
 }
 
-/// The member called `name` written in a sub's braces.
+/// The member called `name` written in a sub's braces, in space
+/// `braces-member`.
 pub(crate) fn braces_member(name: &PathName) -> Step {
     Step::new(BRACES_MEMBER, StepKey::Name(name.as_str().into()))
 }
@@ -607,7 +578,8 @@ pub(crate) fn braces_member_name(step: &Step) -> Option<PathName> {
     }
 }
 
-/// The constraint at position `k` among those written in a sub's braces.
+/// The constraint at position `k` among those written in a sub's braces,
+/// in space `braces-constraint`.
 pub(crate) fn braces_constraint(k: u64) -> Step {
     Step::new(BRACES_CONSTRAINT, StepKey::Index(k))
 }
@@ -628,7 +600,7 @@ pub(crate) fn is_constraint(step: &Step) -> bool {
 }
 
 /// The guard cell `k` among the guards written in a sub's braces, an
-/// argument's or a member's.
+/// argument's or a member's, in space `braces-guard`.
 pub(crate) fn braces_guard(k: u64) -> Step {
     Step::new(BRACES_GUARD, StepKey::Index(k))
 }
@@ -643,7 +615,11 @@ pub(crate) fn braces_guard_index(step: &Step) -> Option<u64> {
 }
 
 /// The element `element` of a collection, or of a forall block's
-/// constraint.
+/// constraint, in space `element`: a position as an index, a key as a name
+/// (a collection is a list or keyed, never both), and a set's member below
+/// a forall block over the set as a chain of its one element link, the
+/// element standing where the index would (contract 7.5), so no core step
+/// key is added for it.
 pub(crate) fn element(element: &PathElement) -> Step {
     let key = match element {
         PathElement::Index(position) => StepKey::Index(*position),
@@ -666,7 +642,9 @@ pub(crate) fn element_of(step: &Step) -> Option<PathElement> {
     }
 }
 
-/// The count cell of the list collection `collection`.
+/// The count cell of the list collection `collection`, in space `count`,
+/// keyed by the collection's name, apart from the members, so a member and
+/// a count of one name never collide.
 pub(crate) fn count(collection: &PathName) -> Step {
     Step::new(COUNT, StepKey::Name(collection.as_str().into()))
 }
@@ -687,8 +665,9 @@ pub(crate) fn root(definition: &DefinitionName) -> Root {
 
 /// The core steps of a typed path's `steps`, in order; or the first typed
 /// step at which no kind of this crate declares a child. `/braces` is read
-/// with the step after it, as one core step ([`braces_child`]); `/braces`
-/// alone names no node.
+/// with the step after it, as one core step ([`braces_child`]), so the
+/// typed steps are mapped as a list; `/braces` alone names no node, and
+/// there is no `/braces` node.
 pub(crate) fn core_steps(steps: &[PathStep]) -> Result<Vec<Step>, &PathStep> {
     let mut core = Vec::new();
     let mut rest = steps;
