@@ -6,9 +6,11 @@ Inside a tree (a directory holding Cargo.lock and scripts/canon_run.py) it
 execs that tree's canon_run.py, which decides where cargo runs. Outside any
 tree, under an active primitive (REIFY_CANON_ACTIVE naming a tree), it execs
 that tree's canon_run.py, so the outer supervisor's cache policy reaches cargo;
-anywhere else it execs the real cargo untouched. Installed copies live outside
-any tree, so this file imports nothing from one: resolve_real_cargo copies
-canon_run.py's.
+anywhere else it execs the real cargo untouched. So every process that inherits
+that record runs each outside-tree cargo through the named tree's canon_run.py,
+and nothing checks that the record's supervisor is still alive. Installed copies
+live outside any tree, so this file imports nothing from one: resolve_real_cargo
+copies canon_run.py's.
 """
 import json
 import os
