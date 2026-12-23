@@ -42,6 +42,11 @@ fn mms(values: &[f64]) -> Vec<Value> {
     values.iter().copied().map(mm).collect()
 }
 
+/// `values` as integers.
+fn ints(values: &[i64]) -> Vec<Value> {
+    values.iter().copied().map(Value::Int).collect()
+}
+
 /// `Host::solve` reads the solve of the group holding an unknown through
 /// its instance's planning node (leaf ζ #11842): each unknown of the group
 /// with its decision, and each part with its unknowns and its ranks, none
@@ -420,11 +425,6 @@ fn a_counting_constraint_failing_for_a_cause_the_candidate_affects_turns_it_down
 
 /// A guarded sub whose own constraint counts for no unknown.
 const CHILD: &str = "structure def Child { param len : Length = 1mm   constraint len >= 0mm }\n";
-
-/// `values` as integers.
-fn ints(values: &[i64]) -> Vec<Value> {
-    values.iter().copied().map(Value::Int).collect()
-}
 
 // Reproduces followup:11840:esc-11840-2-deferred-suggestions (spec 2.1, D10).
 /// A structure read of undetermined presence is judged as a verdict is: by
