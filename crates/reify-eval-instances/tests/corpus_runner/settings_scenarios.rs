@@ -8,10 +8,18 @@
 //! (`Solving::of_entry`, `solving::load`), on one host. The setting at the
 //! number of combinations the case's search tries gives the decisions; one
 //! below gives "none found" naming the setting and that value; no setting
-//! gives the decisions again. All three on one host show that the setting
-//! is in the solve's key: the store finds a result again by the content of
-//! what it read, so a solve that did not read the setting would be found
-//! again and answer as before.
+//! gives the decisions again; and the host reports no fault. That shows the
+//! solve's body reads the setting and that the setting bounds the answer,
+//! both ways, on one host.
+//!
+//! It does not show that the setting is in the solve's key. The core does
+//! not promise that two fresh loads on one host share a stored result, so
+//! a solve that read the setting outside its key could answer alike here.
+//! That a setting is in the keys of exactly the solves it bounds is held by
+//! how reify-eval-solve reads it, as its `setting_inputs.rs` module doc
+//! says: one snapshot input per set row, bound in every solve declaration
+//! and read by a body only for the rows its search declares, which the
+//! core puts in that body's key.
 //!
 //! Leaf ι (#11845) writes the case of `discrete_combinations`, the
 //! reference's own limit. Each search leaf adds the cases of the rows its
@@ -24,7 +32,7 @@ use crate::evaluate_step::decision_node;
 use crate::expected_value::parse;
 use crate::scenario_builders::{compiled, in_entry, path};
 use crate::seeded::seeded;
-use crate::solving::{Solving, host_and_kinds, load};
+use crate::solving::{Solving, load, solve_host, solve_kinds};
 use crate::value_match::value_mismatch;
 
 /// One case of scenario V5: an entry whose answers a setting bounds.
@@ -103,11 +111,10 @@ impl V5Case {
         let entry = seeded("seeded-v5", &self.entry_text(value), self.source);
         let solving = Solving::of_entry(&entry)
             .unwrap_or_else(|problem| panic!("V5 `{}`: {problem}", self.setting.key()));
-        let (_, kinds) = host_and_kinds();
         let loaded: Loaded = load(
             host,
             &compiled(self.source),
-            &kinds,
+            &solve_kinds(),
             &[in_entry(self.root)],
             &Settings::default(),
             &solving,
@@ -136,7 +143,7 @@ impl V5Case {
 fn scenario_v5() {
     for case in V5_CASES {
         let key = case.setting.key();
-        let (mut host, _) = host_and_kinds();
+        let mut host = solve_host();
 
         let at_tries = case.decisions(&mut host, Some(case.tries));
         for ((unknown, written), answer) in case.decided.iter().zip(&at_tries) {
