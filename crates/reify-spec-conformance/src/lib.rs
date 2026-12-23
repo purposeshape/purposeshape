@@ -36,22 +36,26 @@
 //! * [`fixture`] — typed fixtures; the ONE home of the directive vocabulary.
 //! * [`layout`] — where the suite's files live, and the corpus walk.
 //! * [`observe`] — the runner seam. The bins register no runner; the fast-tier
-//!   `check` runner over reify-test-support's check-faithful rung lives in the
-//!   test targets' shared `tests/support/mod.rs`, since only they may depend on
-//!   that dev-only crate.
+//!   `check` runner over reify-test-support's check-faithful rung, and the
+//!   fast-tier `eval` value runner over its expression-value helper, live in
+//!   the test targets' shared `tests/support/mod.rs`, since only they may
+//!   depend on that dev-only crate.
 //! * [`verdict`] — the judge and mismatch fingerprints.
 //! * [`baseline`] — the divergence-baseline row grammar and marker.
 //! * [`run`] / [`results`] — the runner and `results.json`.
 //! * [`parity`] — the library-vs-binary parity gate: (severity, code, phase,
 //!   span) multisets compared into the same verdict algebra and baseline.
 //! * [`manifest`] — derive, write and drift-check `manifest.json`.
+//! * [`generated`] — the finite §9.2 tables as definitions, rendered one
+//!   `fixtures/9.2/gen_<case>.ri` per case, with their write and drift check.
 //! * [`seeding`] — lane (d)'s seed set, from the baseline's git history.
 //! * [`gate`] — lanes (a), (b), (d) and structural over one corpus run.
 //! * `test_support` (`cfg(test)` only) — builders the unit tests share, so no
 //!   test module imports another's.
 //!
-//! Two bins are thin over the library, so generation and checking share one
-//! derivation: `spec-conformance-manifest-gen` and `divergence-baseline-gen`.
+//! Three bins are thin over the library, so generation and checking share one
+//! derivation: `spec-conformance-manifest-gen`, `divergence-baseline-gen` and
+//! `spec-conformance-fixture-gen`.
 //!
 //! # Obligation 1: the OCCT crate set is a hand-synced pair
 //!

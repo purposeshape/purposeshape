@@ -83,6 +83,15 @@ The vocabulary's one home is `../src/fixture.rs` (`KEYS`); the line grammar is
   combinations that could never pass, or that nothing judges, are shape
   violations (`shape_violations` in `../src/fixture.rs`): `phase`, `code` and
   `//~ ERROR` annotations belong to `mode: reject` only.
+- **Value mode.** A `mode: value` fixture declares `regime: closed-form` and
+  one `query: <cell> == undef|true|false`. The expected side is that closed
+  set, so a value that is not a Bool or undef is asserted by reducing it to a
+  Bool in the fixture's own source (`let r : Bool = (if c then 5mm else w) ==
+  5mm`): a wrong undef keeps the comparison undef, and a wrong number makes it
+  true or false, so every wrong answer FAILs. A Bool/undef expectation is
+  exact, so `regime: iterative` is a shape violation on a value fixture. A
+  value FAIL's fingerprint is `<fixture>@wrong-value`, with neither value in
+  it.
 - **Annotations**, in two placements. A trailing `<code> //~ ERROR E_X` binds
   to its own line. A standalone `//~ WARN W_X` line binds to the nearest
   preceding source line. `ERROR` takes an `E_` mnemonic and `WARN` a `W_` one.
@@ -104,6 +113,13 @@ The vocabulary's one home is `../src/fixture.rs` (`KEYS`); the line grammar is
   (`../tests/support/mod.rs`); the bins report the fast tier UNPROVABLE, and
   #12143 brings it to them. The rung stops after compiling, so a `phase: eval`
   fixture is UNPROVABLE until the shared engine constructor, #6773, exists.
+- **The fast `eval` runner observes `mode: value` only.** After the same
+  front end it evaluates the compiled cells with reify-expr's `eval_expr`
+  (`reify_test_support::expr_value`): operator semantics, not `reify eval`'s
+  engine. There is no solve, no determinacy snapshot and no realization, so
+  any other `driver: eval` mode, and a module reading a determinacy
+  predicate, is UNPROVABLE naming #6773. Its reader is the old engine's, so
+  a user function is not entered with an undefined argument.
 - **The parity gate** (`../src/parity.rs`, gated by `../tests/parity_gate.rs`)
   compares what the library rung reports for a fixture with what a trusted
   `reify` binary reports for it, as multisets of (severity, code, phase, span)
@@ -118,3 +134,12 @@ The vocabulary's one home is `../src/fixture.rs` (`KEYS`); the line grammar is
 `../manifest.json` is **generated, never hand-written**:
 `cargo run -p reify-spec-conformance --bin spec-conformance-manifest-gen -- --write`.
 `../tests/real_corpus.rs` reds when it drifts from this tree.
+
+The `9.2/gen_*.ri` fixtures are **generated, never hand-edited**. They are
+the finite §9.2 tables (Kleene logic, strict comparison and arithmetic, the
+conditional), one case per file, with each expected value derived from the
+operator's definition in `../src/generated.rs`. Regenerate them with
+`cargo run -p reify-spec-conformance --bin spec-conformance-fixture-gen -- --write`,
+then regenerate `../manifest.json`. `../tests/section_9_2.rs` reds on a
+missing, hand-edited or stale `gen_` file. A hand-written fixture never takes
+the `gen_` prefix.
