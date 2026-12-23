@@ -9,10 +9,16 @@
 //! (`geometry_ops.rs::non_final_realization_indices`, esc-3905-277). The
 //! old engine took the highest realization that made a shape; on this core
 //! that is the last body whose read is not absent, so a last body its
-//! guard leaves out is not the final one. Then each single sub not written
-//! `aux` adds its own set, each entry placed by the sub's `at`, in
-//! declaration order, as `surface_export_bodies` leaves out what is aux or
-//! below an aux sub. A collection sub adds nothing (PRD 5.8).
+//! guard leaves out is not the final one. A read that failed blocks the
+//! set whatever the body's mark. A final body written `aux` whose presence
+//! is undetermined leaves the instance's own entry undetermined only
+//! where, were it absent, an earlier body would add one: there it answers
+//! undefined, of its class, and otherwise nothing.
+//!
+//! Then each single sub not written `aux` adds its own set, each entry
+//! placed by the sub's `at`, in declaration order, as
+//! `surface_export_bodies` leaves out what is aux or below an aux sub. A
+//! collection sub adds nothing (PRD 5.8).
 //!
 //! An entry is a shape description, or undefined with its class: an
 //! undefined final body, a sub's set or placement undefined, or a presence
@@ -135,31 +141,9 @@ impl Kind for ExportSetKind {
         let sets = core_seam::read_each::<ExportSet>(cx, &set_at).await;
 
         let mut entries = Vec::new();
-        let last = bodies
-            .names()
-            .iter()
-            .zip(body_reads)
-            .zip(&body_at)
-            .rev()
-            .find(|((_, read), _)| !matches!(read, Answered::Absent));
-        if let Some(((name, read), at)) = last
-            && !drawn.is_hidden(name)
-        {
-            entries.push(match read {
-                Answered::Value(Value::Geometry(shape), _) if shape.selector_kind().is_none() => {
-                    Exported::Shape(shape.clone())
-                }
-                Answered::Undefined(undefined) => Exported::Undefined(undefined.class()),
-                Answered::PresenceUndetermined(class) => Exported::Undefined(*class),
-                Answered::Failed => return core_seam::blocked_by(at.clone()),
-                Answered::Absent => unreachable!("the final body is the last one not absent"),
-                Answered::Value(..) | Answered::NotACell => {
-                    return core_seam::failed(
-                        Self::ID,
-                        &InstanceFailure::NotBuilt(Unbuilt::BodyIsNoShape),
-                    );
-                }
-            });
+        match own_entry(&drawn, bodies.names(), body_reads, &body_at) {
+            Ok(entry) => entries.extend(entry),
+            Err(answered) => return answered,
         }
 
         let mut placements = placement_reads.iter().zip(&placement_at);
@@ -217,6 +201,45 @@ impl Kind for ExportSetKind {
         let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.0.as_slice());
         u64::try_from(bytes).unwrap_or(u64::MAX)
     }
+}
+
+/// The instance's own entry, its final body's, from `reads` of its bodies
+/// `names` at `at`, or the answer that stops the set.
+fn own_entry(
+    drawn: &DrawnMembers,
+    names: &[PathName],
+    reads: &[Answered],
+    at: &[Ref],
+) -> Result<Option<Exported>, Produced<ExportSet>> {
+    let mut undetermined: Option<Class> = None;
+    for ((name, read), at) in names.iter().zip(reads).zip(at).rev() {
+        let hidden = drawn.is_hidden(name);
+        let entry = match read {
+            Answered::Absent => continue,
+            Answered::Failed => return Err(core_seam::blocked_by(at.clone())),
+            Answered::PresenceUndetermined(class) if hidden => {
+                undetermined.get_or_insert(*class);
+                continue;
+            }
+            Answered::PresenceUndetermined(class) => Exported::Undefined(*class),
+            _ if hidden => return Ok(None),
+            Answered::Value(Value::Geometry(shape), _) if shape.selector_kind().is_none() => {
+                Exported::Shape(shape.clone())
+            }
+            Answered::Undefined(undefined) => Exported::Undefined(undefined.class()),
+            Answered::Value(..) | Answered::NotACell => {
+                return Err(core_seam::failed(
+                    ExportSetKind::ID,
+                    &InstanceFailure::NotBuilt(Unbuilt::BodyIsNoShape),
+                ));
+            }
+        };
+        return Ok(Some(match undetermined {
+            Some(class) => Exported::Undefined(class),
+            None => entry,
+        }));
+    }
+    Ok(None)
 }
 
 /// `entry` of a sub's set placed by the sub's placement `at`; an
