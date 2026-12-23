@@ -418,6 +418,68 @@ fn a_counting_constraint_failing_for_a_cause_the_candidate_affects_turns_it_down
     assert_eq!(outside, vec![blocked_by(vec![member("blank")])]);
 }
 
+/// A guarded sub whose own constraint counts for no unknown.
+const CHILD: &str = "structure def Child { param len : Length = 1mm   constraint len >= 0mm }\n";
+
+/// `values` as integers.
+fn ints(values: &[i64]) -> Vec<Value> {
+    values.iter().copied().map(Value::Int).collect()
+}
+
+// Reproduces followup:11840:esc-11840-2-deferred-suggestions (spec 2.1, D10).
+/// A structure read of undetermined presence is judged as a verdict is: by
+/// where its gap starts, not by whether the read depended on the trial.
+/// `s`'s guard reads `n`, but its gap starts at `g`, a root parameter with
+/// no value that `n` cannot affect, so `s` is left out and n = 2 decided.
+/// Where the guard's gap starts at what `n` affects (6 / (n - 2) at
+/// n = 2), that candidate is turned down and n = 3 decided.
+#[test]
+fn a_structure_read_of_undetermined_presence_turns_down_only_where_the_part_can_affect_its_gap() {
+    let left_out = answers(
+        &format!(
+            "{CHILD}structure def Top {{ param g : Length   let n : Int = auto   \
+             constraint n >= 2   sub s : Child where n * 1mm > g }}\n"
+        ),
+        "Top",
+        &[("Top.n", ints(&[1, 2]))],
+        &["Top/solves.n"],
+    );
+    assert_eq!(left_out, vec![decided(Value::Int(2))]);
+    let turned_down = answers(
+        &format!(
+            "{CHILD}structure def Top {{ let n : Int = auto   constraint n >= 2   \
+             sub s : Child where 6 / (n - 2) >= 3 }}\n"
+        ),
+        "Top",
+        &[("Top.n", ints(&[2, 3]))],
+        &["Top/solves.n"],
+    );
+    assert_eq!(turned_down, vec![decided(Value::Int(3))]);
+}
+
+// Reproduces followup:11840:esc-11840-2-deferred-suggestions (spec 2.1, D10).
+/// A structure read that fails for a cause the part cannot affect blocks
+/// the solve (D10), naming where the failure starts: `s`'s guard reads `n`
+/// and `volume(blank)`, and fails at `blank`, built from constants. Its
+/// counterpart, a structure read failing where the part does affect it, is
+/// `a_candidate_whose_trial_runs_into_the_depth_limit_is_turned_down`.
+#[test]
+fn a_structure_read_failing_for_a_cause_the_part_cannot_affect_blocks_the_solve() {
+    // `blank` fails: the geometry member row is emptied in this test's own
+    // setup (geometry-on-the-core 5.1, D26).
+    let answered = answers_geometry_row_emptied(
+        &format!(
+            "{CHILD}structure def Top {{ let blank = box(10mm, 10mm, 10mm)   \
+             let n : Int = auto   constraint n >= 2   \
+             sub s : Child where n * 1mm * 1mm * 1mm > volume(blank) }}\n"
+        ),
+        "Top",
+        &[("Top.n", ints(&[1, 2]))],
+        &["Top/solves.n"],
+    );
+    assert_eq!(answered, vec![blocked_by(vec![member("blank")])]);
+}
+
 /// D10 does not depend on the order the constraints are written in: with
 /// a candidate (1 mm) that an earlier constraint turns down, the
 /// constraint failing for a cause the part cannot affect is still read,
