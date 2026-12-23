@@ -31,7 +31,10 @@ impl fmt::Display for ModulePathParseError {
 impl std::error::Error for ModulePathParseError {}
 
 /// Path to a module in the project (e.g., "bracket" or "lib/fasteners/bolt").
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+///
+/// Ordered segment by segment, so a map keyed by module path (such as
+/// `CompiledProgram::modules`) iterates in one deterministic order.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ModulePath(pub Vec<String>);
 
 impl ModulePath {

@@ -1185,7 +1185,10 @@ fn the_function_table_lists_todays_entries_then_every_other_function_of_the_prog
     let in_rest = |module: &reify_core::ModulePath, name: &str| {
         rest.iter().any(|f| &f.module == module && f.name == name)
     };
-    assert!(in_rest(&lib, "helper"), "lib's private `helper` follows today's entries");
+    assert!(
+        in_rest(&lib, "helper"),
+        "lib's private `helper` follows today's entries"
+    );
     assert!(
         !today.iter().any(|f| f.module == lib && f.name == "helper"),
         "premise: today's table lacks lib's private `helper`"
@@ -1194,7 +1197,10 @@ fn the_function_table_lists_todays_entries_then_every_other_function_of_the_prog
         .modules
         .get(&deep)
         .expect("`modules` holds `deep`, reached only through lib's private import");
-    assert!(!deep_module.functions.is_empty(), "premise: deep declares functions");
+    assert!(
+        !deep_module.functions.is_empty(),
+        "premise: deep declares functions"
+    );
     for function in &deep_module.functions {
         assert!(
             in_rest(&deep, &function.name),

@@ -244,12 +244,12 @@ fn assert_unbound_callee(
 /// yet when the wrapper's body compiles, and evaluation looks that callee up
 /// exactly (PRD cross-module-lexical-scoping C-I8) instead of re-resolving it
 /// user-first as it once did, when the wrapper evaluated to the shadow's
-/// `[7mm]`. The bound function table holds one function per signature, so the
-/// shadow keeps the stdlib fn out of it: the wrapper's call is Undef with its
-/// cause recorded. The direct call still runs the shadow. Adding every
-/// function of the program's modules, the standard library included, to the
-/// table (C-I9) is what gives this call the compiler's answer, the stdlib
-/// list.
+/// `[7mm]`. The evaluated table binds one function per signature, so the
+/// shadow keeps the stdlib fn out of it, and C-I9's extension of the table
+/// adds only the functions of `CompiledProgram::modules`: the ambient prelude
+/// is not among them, and a lone module has none. So the wrapper's call is
+/// Undef with its cause recorded, where the compiler's answer is the stdlib
+/// list. The direct call still runs the shadow.
 #[test]
 fn a_later_declared_user_shadow_leaves_the_wrappers_stdlib_callee_unbound() {
     let compiled = bootstrap_parse_and_compile_with_stdlib(LATER_SHADOW_SRC);

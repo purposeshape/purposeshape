@@ -12,6 +12,10 @@
 //!
 //! See annotation-args PRD §4 (Phase 2, LEAF) and design decision 2 in plan.json.
 
+use std::collections::HashSet;
+
+use reify_core::Type;
+
 use crate::expr::compile_expr;
 use crate::scope::CompilationScope;
 use crate::types::TopologyTemplate;
@@ -77,6 +81,15 @@ pub struct MaterializationAnnotationArg {
 /// unresolved-ident compile errors surface at materialization as runtime
 /// `AnnotationEvalFailed`, not as compile errors (PRD §2 Q-AA-6).
 ///
+/// Each `Expr` arg is compiled against `functions` reduced to the first
+/// function per name and parameter types. The engine's table lists every
+/// function of the program's modules (PRD cross-module-lexical-scoping C-I9),
+/// so it can hold two modules' same-signature functions, and this compile
+/// resolves a call by bare name: unreduced, the two would make the call
+/// ambiguous (cell F-12). The reduction is today's table plus the signatures
+/// it lacks, and is built only when an `Expr` arg needs compiling. #11493
+/// compiles these args where they are written and retires it.
+///
 /// Returns an empty `Vec` when there are no `AtMaterialization` arg slots,
 /// allowing the call site to fast-path structures with no materialization-time
 /// annotations.
@@ -86,6 +99,7 @@ pub fn compile_materialization_annotation_args(
     functions: &[CompiledFunction],
 ) -> Vec<MaterializationAnnotationArg> {
     let mut result = Vec::new();
+    let mut first_per_signature: Option<Vec<CompiledFunction>> = None;
     // Called after a module's compile, where no enum is hidden: every enum is
     // nameable.
     let enum_table = crate::type_resolution::EnumTable::all_nameable_borrowed(enum_defs);
@@ -112,7 +126,9 @@ pub fn compile_materialization_annotation_args(
             // materialization time, triggering AnnotationEvalFailed there.
             let scope = CompilationScope::new(&template.name);
             let mut throwaway: Vec<reify_core::Diagnostic> = Vec::new();
-            let compiled = compile_expr(ast_expr, &scope, &enum_table, functions, &mut throwaway);
+            let reduced =
+                first_per_signature.get_or_insert_with(|| first_function_per_signature(functions));
+            let compiled = compile_expr(ast_expr, &scope, &enum_table, reduced, &mut throwaway);
 
             result.push(MaterializationAnnotationArg {
                 annotation: ann.name.clone(),
@@ -127,6 +143,16 @@ pub fn compile_materialization_annotation_args(
 }
 
 // ─── Internal helpers ────────────────────────────────────────────────────────
+
+/// The first function of `functions` per name and parameter types, in order.
+fn first_function_per_signature(functions: &[CompiledFunction]) -> Vec<CompiledFunction> {
+    let mut seen: HashSet<(&str, Vec<&Type>)> = HashSet::new();
+    functions
+        .iter()
+        .filter(|f| seen.insert((f.name.as_str(), f.params.iter().map(|(_, ty)| ty).collect())))
+        .cloned()
+        .collect()
+}
 
 fn arg_type_to_materialization(ty: ArgType) -> MaterializationArgType {
     match ty {
