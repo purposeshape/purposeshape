@@ -5,12 +5,14 @@
 //! reason where one was the cause, and whether a trial showed nothing.
 //! Pure.
 //!
-//! C4 is judged first: where any trial showed nothing, the part answers
-//! what the first such trial showed, "none found" or the inner solve's own
-//! failure, whatever fits. The outer solve may not count that candidate as
-//! not fitting, and its closeness is unknown, so it could be the sole best;
-//! the answer could be settled without it only if it were the best
-//! combination itself, which no search proposes twice.
+//! C4 is judged first, conservatively: where any trial showed nothing, the
+//! part answers what the first such trial showed, "none found" or the inner
+//! solve's own failure, whatever fits. The outer solve may not count that
+//! candidate as not fitting, and its closeness is unknown, so it could be
+//! the sole best. Specification Part 3 lets the answer be settled where it
+//! can be settled without that candidate; that check is not built, so the
+//! reference never settles it. That is never wrong, since "none found" is
+//! always allowed, but it is less precise than the definition.
 //!
 //! Then the stop: where the search stopped before it proposed every
 //! candidate it has, a setting having run out (section 5.10), every unknown
@@ -51,27 +53,76 @@ use crate::closeness::Closeness;
 use crate::ranks::{self, Candidate, Ranked, TermReading};
 use crate::stretch::StretchAnswer;
 
-/// What acceptance made of a part's candidates.
+/// What acceptance made of a part's candidates, gathered one trial at a
+/// time ([`PartOutcome::new`], then one call per trial).
 #[derive(Debug, Clone)]
 pub(crate) struct PartOutcome<U> {
     /// The part's unknowns, in the order of each candidate's values, each
     /// with its sort.
-    pub(crate) unknowns: Vec<(U, UnknownSort)>,
+    unknowns: Vec<(U, UnknownSort)>,
     /// Each unknown's listed values, in the part's order.
-    pub(crate) listed: Vec<Vec<Value>>,
+    listed: Vec<Vec<Value>>,
     /// Each candidate that fits, in the order tried.
-    pub(crate) fitting: Vec<Fitting<U>>,
+    fitting: Vec<Fitting<U>>,
     /// The constraints that turned a candidate down, in first-read order,
     /// each once.
-    pub(crate) turned_down: Vec<ConstraintName>,
+    turned_down: Vec<ConstraintName>,
     /// The inner solve that decided nothing, where it turned one down.
-    pub(crate) inner: Option<InnerReason>,
+    inner: Option<InnerReason>,
     /// What the first trial that showed nothing showed. The first alone is
-    /// kept: any such trial makes it the part's answer (C4), since no
-    /// candidate whose trial showed nothing can be settled away.
-    pub(crate) shows_nothing: Option<ShowsNothing>,
+    /// kept: any such trial makes it the part's answer (C4), as the
+    /// reference does not check whether the answer can be settled without
+    /// that candidate.
+    shows_nothing: Option<ShowsNothing>,
     /// What stopped the search before it proposed every candidate it has.
-    pub(crate) stopped: Option<StoppedBy>,
+    stopped: Option<StoppedBy>,
+}
+
+impl<U> PartOutcome<U> {
+    /// The outcome of a part whose unknowns are `unknowns`, in the order
+    /// of each candidate's values, each with its sort, listed `listed`,
+    /// before any trial; `stopped` is what stopped its search before it
+    /// proposed every candidate it has.
+    pub(crate) fn new(
+        unknowns: Vec<(U, UnknownSort)>,
+        listed: Vec<Vec<Value>>,
+        stopped: Option<StoppedBy>,
+    ) -> Self {
+        Self {
+            unknowns,
+            listed,
+            fitting: Vec::new(),
+            turned_down: Vec::new(),
+            inner: None,
+            shows_nothing: None,
+            stopped,
+        }
+    }
+
+    /// A trial whose candidate fits, after every one tried before.
+    pub(crate) fn fits(&mut self, fitting: Fitting<U>) {
+        self.fitting.push(fitting);
+    }
+
+    /// A trial whose candidate the constraints `by`, in the order read,
+    /// turned down, and `inner`, the inner solve that decided nothing where
+    /// it was a cause: each constraint kept once, in first-read order, and
+    /// the first inner reason.
+    pub(crate) fn turned_down(&mut self, by: Vec<ConstraintName>, inner: Option<InnerReason>) {
+        for constraint in by {
+            if !self.turned_down.contains(&constraint) {
+                self.turned_down.push(constraint);
+            }
+        }
+        if self.inner.is_none() {
+            self.inner = inner;
+        }
+    }
+
+    /// A trial that showed `nothing`: the first such is kept (C4).
+    pub(crate) fn showed_nothing(&mut self, nothing: ShowsNothing) {
+        self.shows_nothing.get_or_insert(nothing);
+    }
 }
 
 /// A fitting candidate: its values in the part's order, how close it meets
@@ -469,15 +520,7 @@ mod tests {
     }
 
     fn outcome(unknowns: &[(&'static str, UnknownSort)]) -> PartOutcome<&'static str> {
-        PartOutcome {
-            unknowns: unknowns.to_vec(),
-            listed: vec![Vec::new(); unknowns.len()],
-            fitting: Vec::new(),
-            turned_down: Vec::new(),
-            inner: None,
-            shows_nothing: None,
-            stopped: None,
-        }
+        PartOutcome::new(unknowns.to_vec(), vec![Vec::new(); unknowns.len()], None)
     }
 
     fn fits(values: Vec<Value>, misses: &[f64]) -> Fitting<&'static str> {
