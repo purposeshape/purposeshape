@@ -403,8 +403,9 @@ fn tracked_ri_corpus_is_sorted_and_deduplicated() {
 
 #[test]
 fn tracked_ri_corpus_reaches_outside_examples() {
-    // The landed `discover_ri_files()` walk is rooted at `examples/` and would
-    // miss ~399 of the ~660 tracked files. Widening the root IS β.
+    // The shared examples-scoped listing (`examples_corpus::tracked_ri_files`
+    // over `examples_dir()`) is rooted at `examples/` and would miss ~399 of
+    // the ~660 tracked files. Widening the root IS β.
     let Some(corpus) = tracked_ri_corpus_if_git_available() else {
         println!("skipped: no `git` on PATH — see `git_is_available`");
         return;

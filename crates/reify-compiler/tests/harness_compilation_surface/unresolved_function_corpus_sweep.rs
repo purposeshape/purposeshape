@@ -49,7 +49,7 @@ use reify_compiler::parse_with_stdlib;
 use reify_compiler::program::{CompiledProgram, compile_program_with_parsed_entry};
 use reify_core::{DiagnosticCode, ModulePath, Severity};
 use reify_ir::Satisfaction;
-use reify_test_support::examples_corpus::discover_ri_files;
+use reify_test_support::examples_corpus::tracked_ri_files;
 use reify_test_support::mocks::MockConstraintChecker;
 use reify_test_support::workspace_root::workspace_root;
 
@@ -162,17 +162,18 @@ fn workspace_relative(path: &Path) -> String {
         .replace(std::path::MAIN_SEPARATOR, "/")
 }
 
-/// Every `.ri` file across both corpus roots, sorted.
+/// Every tracked `.ri` file across both corpus roots, sorted.
 ///
-/// Each root is walked by the shared `examples_corpus::discover_ri_files`,
-/// rooted at [`workspace_root`] so every path keeps the lexical prefix
-/// [`workspace_relative`] strips. A missing or unreadable root panics, naming
-/// the directory. The final sort is global: each root's slice arrives sorted,
-/// but `CORPUS_ROOTS` order is not path order.
+/// Each root is listed from git's index by the shared
+/// `examples_corpus::tracked_ri_files`, rooted at [`workspace_root`] so every
+/// path keeps the lexical prefix [`workspace_relative`] strips; an untracked
+/// scratch file is never swept. A root git cannot list (a missing one, say)
+/// panics, naming the directory. The final sort is global: each root's slice
+/// arrives sorted, but `CORPUS_ROOTS` order is not path order.
 fn discover_corpus() -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = CORPUS_ROOTS
         .iter()
-        .flat_map(|root| discover_ri_files(&workspace_root().join(root)))
+        .flat_map(|root| tracked_ri_files(&workspace_root().join(root)))
         .collect();
     paths.sort();
     paths
@@ -326,7 +327,7 @@ fn corpus_has_no_unresolved_function_calls() {
 /// The sweep must actually be sweeping something.
 ///
 /// Without this, a typo in `CORPUS_ROOTS` or a root that exists but holds no
-/// `.ri` files would make `corpus_has_no_unresolved_function_calls` pass
+/// tracked `.ri` files would make `corpus_has_no_unresolved_function_calls` pass
 /// vacuously — the classic way a corpus gate stops gating.
 #[test]
 fn every_corpus_root_exists_and_holds_ri_files() {
@@ -337,10 +338,10 @@ fn every_corpus_root_exists_and_holds_ri_files() {
             "corpus root '{root}' does not exist at {} — CORPUS_ROOTS is stale",
             dir.display()
         );
-        let found = discover_ri_files(&dir);
+        let found = tracked_ri_files(&dir);
         assert!(
             !found.is_empty(),
-            "corpus root '{root}' contains no .ri files; the sweep over it is vacuous"
+            "corpus root '{root}' contains no tracked .ri files; the sweep over it is vacuous"
         );
     }
 }

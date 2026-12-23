@@ -6,6 +6,7 @@ use std::path::Path;
 
 use reify_compiler::program::CompiledProgram;
 use reify_eval_source::SourceRefusal;
+use reify_test_support::examples_corpus::tracked_ri_paths;
 
 use crate::compiles::{self, Compile, Existing, Guarded};
 use crate::definitions;
@@ -184,7 +185,7 @@ pub fn sweep(root: &Path) -> Sweep {
         standard_library_errors: attribution.baseline_refusals(),
         ..Sweep::default()
     };
-    for path in tracked::tracked_ri_paths(root) {
+    for path in tracked_ri_paths(root) {
         let (outcome, meaning) = outcome(root, &path, &stdlib, &mut attribution);
         let record = record(&path, outcome);
         let also_in_part_one = !record.part_one.is_empty();

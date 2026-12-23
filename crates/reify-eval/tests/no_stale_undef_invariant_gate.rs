@@ -47,7 +47,7 @@ use reify_eval::deps::DependencyTrace;
 use reify_eval::graph::{EvaluationGraph, ValueCellNode};
 use reify_ir::{CompiledExpr, DeterminacyState, PersistentMap, Value};
 use reify_test_support::examples_corpus::{
-    discover_ri_files, examples_dir, relative_to_examples_dir,
+    examples_dir, relative_to_examples_dir, tracked_ri_files,
 };
 
 /// Seeded state: `producer` is resolved (non-Undef); `consumer`'s
@@ -1507,11 +1507,11 @@ fn source_calls_fn(source: &str, fn_name: &str) -> bool {
 /// banner quote comes from here, so no number in this file can rot into false
 /// prose the way "that yields 18 candidate files" did.
 struct OptimizedCallerSurvey {
-    /// How many `.ri` files were walked under `examples/` — recursively, via
-    /// `reify_test_support::examples_corpus::discover_ri_files` over
+    /// How many tracked `.ri` files git's index lists under `examples/`, at any
+    /// depth, via `reify_test_support::examples_corpus::tracked_ri_files` over
     /// `examples_dir()`. The unified eval sweep
     /// (`harness_corpus_gates::eval_invariant_corpus_sweep::corpus_files`) routes
-    /// through the SAME shared walker, so this surface and that one cannot
+    /// through the SAME shared listing, so this surface and that one cannot
     /// disagree about which files exist.
     files_scanned: usize,
     /// `(examples/-relative extension-stripped name, targets it calls)` for every
@@ -1537,7 +1537,7 @@ fn survey_optimized_callers() -> OptimizedCallerSurvey {
     stdlib_targets.sort();
     stdlib_targets.dedup();
 
-    let files = discover_ri_files(examples_dir());
+    let files = tracked_ri_files(examples_dir());
 
     let mut callers: Vec<(String, Vec<String>)> = Vec::new();
     for path in &files {
