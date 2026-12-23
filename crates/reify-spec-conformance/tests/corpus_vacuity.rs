@@ -1,10 +1,14 @@
 //! Anti-vacuity for the §9.2 slice (PRD D14, the η signal): a red fast-tier
 //! fixture reds the gate.
 //!
-//! Each test copies the REAL spec, tombstones, every `fixtures/9.2/*.ri` and
+//! Each test copies the REAL spec, tombstones, the WHOLE `fixtures/` tree and
 //! the committed divergence baseline into a temp repo, `git init`s it and
 //! commits the baseline, so lane (d)'s seed resolves as it does on the real
-//! tree. Then `gate::check` runs it on the faithful runners:
+//! tree. The whole tree, not just `fixtures/9.2/`: the copy is the corpus
+//! `layout::load_corpus` walks, so a later wave's baseline row on its own
+//! section's fixture still finds that fixture (the structural lane reds a
+//! row whose fixture is missing). Then `gate::check` runs it on the faithful
+//! runners:
 //!
 //! * CONTROL: the copy is clean, exactly as the real tree is.
 //! * MUTANT 1: one generated Kleene fixture's expectation is flipped
@@ -70,24 +74,35 @@ fn git(root: &Path, args: &[&str]) {
     );
 }
 
-/// A temp repo holding the real spec, tombstones, §9.2 fixtures and
-/// committed baseline, with the baseline committed.
+/// Copy every file below the repo-relative directory `rel`, recursively.
+/// Returns how many files it copied.
+fn copy_tree(from_root: &Path, to_root: &Path, rel: &str) -> usize {
+    let mut copied = 0;
+    let entries =
+        std::fs::read_dir(from_root.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+    for entry in entries {
+        let entry = entry.unwrap();
+        let child = format!("{rel}/{}", entry.file_name().to_string_lossy());
+        if entry.file_type().unwrap().is_dir() {
+            copied += copy_tree(from_root, to_root, &child);
+        } else {
+            copy(from_root, to_root, &child);
+            copied += 1;
+        }
+    }
+    copied
+}
+
+/// A temp repo holding the real spec, tombstones, the whole fixture tree and
+/// the committed baseline, with the baseline committed.
 fn copy_of_the_real_9_2_corpus() -> tempfile::TempDir {
     let real = repo_root();
     let dir = tempfile::tempdir().unwrap();
     for rel in [SPEC_PATH, TOMBSTONES_PATH, BASELINE_PATH] {
         copy(&real, dir.path(), rel);
     }
-    let section = format!("{FIXTURES_DIR}/9.2");
-    let mut copied = 0;
-    for entry in std::fs::read_dir(real.join(&section)).unwrap() {
-        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-        if name.ends_with(".ri") {
-            copy(&real, dir.path(), &format!("{section}/{name}"));
-            copied += 1;
-        }
-    }
-    assert!(copied > 0, "the real tree has no §9.2 fixture");
+    let copied = copy_tree(&real, dir.path(), FIXTURES_DIR);
+    assert!(copied > 0, "the real tree has no fixture");
     git(dir.path(), &["init", "-q"]);
     git(dir.path(), &["add", BASELINE_PATH]);
     git(

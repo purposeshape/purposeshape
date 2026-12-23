@@ -12,9 +12,11 @@
 //! is UNPROVABLE with the RunnerSet's reason, which names the owner of the
 //! heavy runners. A wave that builds one registers it in this file. The
 //! assertions hold for any runner set: the selection is non-empty, no case
-//! FAILs, and every UNPROVABLE carries a reason. Without a heavy runner it is
-//! a cheap manifest query, so .config/nextest.toml gives it no slow-timeout
-//! override.
+//! FAILs, and every UNPROVABLE carries a reason. Like every heavy-filter
+//! atom, the binary carries the shared 2160s heavy-ceiling slow-timeout
+//! override block in .config/nextest.toml (120s x 18), which
+//! tests/infra/test_nextest_slow_priority.sh's Assertion J requires of each
+//! atom.
 
 use std::path::PathBuf;
 
