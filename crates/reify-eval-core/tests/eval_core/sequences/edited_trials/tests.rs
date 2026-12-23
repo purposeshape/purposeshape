@@ -10,7 +10,7 @@ use super::super::faulty_logs::{Fault, FaultyProbe, TrialsReversed, faulty_desig
 use super::super::reach::Shape;
 use super::super::session::{core_with_probe, toy_core};
 use super::super::trial_tree::{Chain, chains};
-use super::super::under_probe::{au, n2, p, q, s2, s3, three_views};
+use super::super::under_probe::{au, defer, n2, p, q, s2, s3, three_views};
 use super::super::under_r::{at, candidate, on_trial, probed, read};
 use super::{Against, compare, sight};
 use crate::probe::{Log, Saw, Sight};
@@ -336,4 +336,50 @@ fn the_probe_s_read_of_the_pair_fails_in_the_core_and_in_the_fresh_core_and_agre
         "a and b on a ring: {fresh:?}"
     );
     compared_honestly(&design);
+}
+
+/// The reference is the one of a design whose deferred solve answers
+/// otherwise: d's problem tries k = 1 before k = 0, and the log is the
+/// honest core's on the true design, where it tries 0 first. The probe
+/// still tries n = 1 alone, so the log and the reference hold one trial
+/// each, and the first link compares the core's log with a fresh core on
+/// the true design, which agree. A link two deep compares the other
+/// reference's trial of S2 with a fresh core on the true design, where d's
+/// solve, deferred from S2's trial to the probe's, answers 0, and the trial
+/// that reads defer = n + d/k - 1 saw 1.
+#[test]
+fn a_nested_trial_that_saw_otherwise_contradicts_its_chain_s_edited_snapshot_two_trials_deep() {
+    let design = three_views(false);
+    let log = logged(
+        toy_core(
+            Store::default(),
+            &toy::World::default(),
+            &toy::Faults::default(),
+        ),
+        &design,
+    );
+    let mut other = design.clone();
+    let replaced = other.insert(
+        named("inner.problem.k"),
+        problem([vec![Part::Int(1)], vec![Part::Int(0)]], 1),
+    );
+    assert!(
+        replaced.is_some(),
+        "d's problem is at inner.problem.k in three_views (held_solve in under_probe.rs); \
+         an insert that added a new key leaves the reference unchanged"
+    );
+    let contradiction = compare(&design, &probed(&other, &p()), &p(), &log)
+        .expect_err("d's solve answers k = 1 in the other reference and 0 in a fresh core");
+    assert_eq!(contradiction.chain.len(), 2, "{contradiction}");
+    assert_eq!(contradiction.chain[0], (p(), 0), "{contradiction}");
+    assert_eq!(
+        contradiction.chain[1],
+        (s2(), 2),
+        "S2 tries n2 = 3, 2, 1, and follow holds only under n2 = 1, so only its third trial goes on \
+         to read defer: {contradiction}"
+    );
+    assert_eq!(contradiction.place, defer(), "{contradiction}");
+    assert_eq!(contradiction.against, Against::Edited, "{contradiction}");
+    assert_eq!(contradiction.saw.sight, Sight::Int(1), "{contradiction}");
+    assert_eq!(contradiction.answer, Sight::Int(0), "{contradiction}");
 }
