@@ -754,6 +754,19 @@ class UntouchedCargoUnderACanonSupervisor(CliCase):
         self.assertEqual(active.supervisor, canon_run.Supervisor(canon_run.Mode.REAL_PATH, None))
         self.assertEqual(env, without(self.serverless(self.env), "REIFY_CANON_ACTIVE"))
 
+    def test_incremental_supervised_real_path_exec_hands_a_nested_cargo_no_wrapper_and_no_sccache_variable(self):
+        """Its REAL_PATH record replaces the CANON one, so the command it runs gets the rule instead."""
+        fx.write_host_config(self.env["REIFY_CANON_HOST_CONFIG"], enabled=True)
+        Path(self.target, "debug", ".fingerprint").mkdir(parents=True)
+        self.nest_under(canon_cache.Policy.INCREMENTAL)
+        plain = self.plain_dir()
+        command = ("/usr/bin/env", "-C", plain, "cargo", "build")
+        result = fx.run_canon(self.tree, self.sub, "exec", "--", *command, env=self.env)
+        env = self.one_call_env(result, ["build"], cwd=plain)
+        active = canon_run.parse_active(env.pop("REIFY_CANON_ACTIVE", None))
+        self.assertEqual(active.supervisor, canon_run.Supervisor(canon_run.Mode.REAL_PATH, None))
+        self.assertEqual(env, without(self.serverless(self.env), "REIFY_CANON_ACTIVE"))
+
     def test_shared_build_dir_outside_the_tree_reaches_only_the_supervisors_server(self):
         server = self.nest_under(canon_cache.Policy.SHARED)
         self.env["CARGO_TARGET_DIR"] = self.outside
