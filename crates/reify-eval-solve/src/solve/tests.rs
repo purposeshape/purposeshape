@@ -819,6 +819,35 @@ fn assert_default(answer: &HostAnswer, value: f64, stretch: (f64, f64)) {
     );
 }
 
+// Reproduces followup:11840:esc-11840-2-deferred-suggestions (spec 2.2 "Third", shared rule 6).
+/// A constructor call's `auto` is solved as the type of the parameter it
+/// fills, as any unknown of that type is. `Plate(t: auto)`, `t` a length:
+/// with nothing listed it waits for the real search, not the discrete one;
+/// with lengths listed, the fitting ones that no `==` separates are the
+/// default's to choose, the midpoint of 3 mm to 9 mm, as for a plain
+/// `let x : Length = auto` with the same bounds. The same call filling an
+/// `Int` parameter still waits for the discrete search.
+#[test]
+fn a_constructor_auto_is_solved_as_the_type_of_the_parameter_it_fills() {
+    let model = "structure def Plate { param t : Length   constraint t >= 3mm }\n\
+                 structure def Asm { let d = Plate(t: auto)   constraint d.t <= 9mm }\n";
+    let unknown = "Asm/auto[d#0.t]";
+    let unlisted = answers(model, "Asm", &[], &[unknown]);
+    assert_eq!(unlisted, vec![not_built_yet(UnbuiltSolve::RealSearch)]);
+    let lists = [(unknown, mms(&[2.0, 4.0, 6.0, 10.0]))];
+    let answered = solves(model, "Asm", &lists, &[unknown]);
+    let decision = solve_of(&answered[0]).decisions[0].1.clone();
+    assert_default(&HostAnswer::Decision(decision), 6.0, (3.0, 9.0));
+    let discrete = answers(
+        "structure def Plate { param n : Int   constraint n >= 3 }\n\
+         structure def Asm { let d = Plate(n: auto)   constraint d.n <= 9 }\n",
+        "Asm",
+        &[],
+        &["Asm/auto[d#0.n]"],
+    );
+    assert_eq!(discrete, vec![not_built_yet(UnbuiltSolve::DiscreteSearch)]);
+}
+
 /// (a) `minimize t` with `t` listed: the smallest fitting value, settled by
 /// the objective at rank 0, and the part's one rank narrowed.
 #[test]
