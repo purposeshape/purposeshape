@@ -67,7 +67,9 @@ DAG_GATE_CRATE = "reify-build-utils"
 SPEC_CONFORMANCE_CRATE = "reify-spec-conformance"
 SPEC_PATH = "docs/reify-language-spec.md"
 SPEC_TOMBSTONES_PATH = "docs/reify-language-spec.tombstones"
-_SPEC_SEEDED_PATHS = (SPEC_PATH, SPEC_TOMBSTONES_PATH)
+# The one list of spec-coupled paths: seeded here, and read by verify's policy
+# arm in scripts/reify_verify/scope.py's _classify.
+SPEC_COUPLED_PATHS = (SPEC_PATH, SPEC_TOMBSTONES_PATH)
 _SPEC_UNIONED_CRATES: dict[str, frozenset[str]] = {
     SPEC_PATH: frozenset({"tree-sitter-reify", "reify-syntax"}),
 }
@@ -147,7 +149,7 @@ def _seed_crates(path: str) -> frozenset[str]:
         return frozenset({_GUI_CRATE})
     if fnmatchcase(path, _RI_CORPUS_GLOB):
         return RI_CORPUS_CRATES
-    if path in _SPEC_SEEDED_PATHS:
+    if path in SPEC_COUPLED_PATHS:
         return frozenset({SPEC_CONFORMANCE_CRATE})
     return frozenset()
 

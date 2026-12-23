@@ -193,4 +193,5 @@ holds it back. The graduated §9.2 clauses are recorded in
 edit keeps `scripts/spec-anchor-lint.sh` clean and never touches a heading
 (`tree-sitter-reify` splits the spec on heading strings). An edit to the spec
 or its tombstones runs this crate's tests at verify, though both are prose
-(`SPEC_COUPLED_PATHS` in `scripts/reify_verify/scope.py`).
+(`SPEC_COUPLED_PATHS` in `scripts/reify_path_attribution.py`, read by the
+policy arm in `scripts/reify_verify/scope.py`).
