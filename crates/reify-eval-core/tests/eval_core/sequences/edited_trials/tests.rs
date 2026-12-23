@@ -359,9 +359,14 @@ fn a_nested_trial_that_saw_otherwise_contradicts_its_chain_s_edited_snapshot_two
         &design,
     );
     let mut other = design.clone();
-    other.insert(
+    let replaced = other.insert(
         named("inner.problem.k"),
         problem([vec![Part::Int(1)], vec![Part::Int(0)]], 1),
+    );
+    assert!(
+        replaced.is_some(),
+        "d's problem is at inner.problem.k in three_views (held_solve in under_probe.rs); \
+         an insert that added a new key leaves the reference unchanged"
     );
     let contradiction = compare(&design, &probed(&other, &p()), &p(), &log)
         .expect_err("d's solve answers k = 1 in the other reference and 0 in a fresh core");
