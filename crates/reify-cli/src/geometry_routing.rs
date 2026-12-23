@@ -39,6 +39,10 @@ pub(crate) fn kernel_less_engine(posture: SolverPosture) -> Engine {
 /// other module is loaded on a kernel-less engine and run through
 /// [`Engine::eval`].
 ///
+/// The name says which engine the routing can pick, the geometry-kernel one,
+/// not which modules take it. A module that declares relations and no geometry
+/// takes it too.
+///
 /// Geometry is realized because geometry-query value cells (`mass`,
 /// `centroid`, …) are resolved only by
 /// `run_post_processes`/`post_process_geometry_queries`, which run on the
