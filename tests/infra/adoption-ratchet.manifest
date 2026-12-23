@@ -311,3 +311,13 @@ wallclock-engine-in-test | ^_detect_rust_wallclock_deadline\(\) | tests/infra/te
 # classification for the report, not an exit gate. A new hit must be one of
 # those two, or call has_error_diagnostic instead.
 cli-error-severity-test | severity == (reify_core::)?Severity::Error | crates/reify-cli/src/**/*.rs | 2 | #12427
+# raw-git-command-*: reify-git-env's rule, "every repo-targeting git invocation
+# goes through reify_git_env::command (or sanitize)", held mechanically. A raw
+# `Command::new("git")` code line under a ceiling is one of three shapes:
+# reify_git_env's own constructor or its tests (the hazard demo included), a
+# bare `git --version` availability probe (the one carve-out), or a builder
+# that calls reify_git_env::sanitize before it spawns. A new one must be one of
+# those, or go through reify_git_env::command. The ceilings are the measured
+# counts. The `^[^/]*` prefix skips `//` doc lines that quote the call.
+raw-git-command-crates | ^[^/]*Command::new[(]"git"[)] | crates/**/*.rs | 25 | #12427
+raw-git-command-gui | ^[^/]*Command::new[(]"git"[)] | gui/src-tauri/src/**/*.rs | 0 | #12427
