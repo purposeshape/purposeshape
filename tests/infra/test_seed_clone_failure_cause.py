@@ -61,6 +61,14 @@ NO_SPACE = """echo "cp: error writing '$dest/debug/x': No space left on device" 
 
 UNCLASSIFIED = """echo "cp: error reading '$src/debug/x': Input/output error" >&2"""
 
+# GNU cp's wording follows the locale it runs under; this one is German's.
+LOCALIZED_CONCURRENT_WRITER = f"""/bin/cp -a "$src" "$dest"
+if [ "${{LC_ALL:-}}" = C ]; then
+    echo "cp: cannot create directory '$dest/{FINGERPRINT}': File exists" >&2
+else
+    echo "cp: Verzeichnis '$dest/{FINGERPRINT}' kann nicht angelegt werden: Die Datei existiert bereits" >&2
+fi"""
+
 
 class CloneFailureNamesItsCause(unittest.TestCase):
     """One pool per case; its stub cp fails the clone in one way."""
@@ -118,6 +126,13 @@ class CloneFailureNamesItsCause(unittest.TestCase):
 
         self.assertIn(f"cp: cannot create directory '{self.lane / 'target' / FINGERPRINT}': "
                       "File exists", seeded.stderr)
+
+    def test_cause_survives_a_localized_caller_locale(self):
+        self.pool.env.update(LC_ALL="de_DE.UTF-8", LANG="de_DE.UTF-8")
+
+        seeded = self.seed_with_failing_clone(LOCALIZED_CONCURRENT_WRITER)
+
+        self.assertIn("cause=concurrent-writer", seeded.stderr)
 
 
 if __name__ == "__main__":
