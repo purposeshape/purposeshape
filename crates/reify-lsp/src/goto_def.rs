@@ -138,14 +138,15 @@ fn resolve_decl_name(
 /// then a module-level name bound by an import, resolved in the target file
 /// through the provided resolver closure.
 ///
-/// `resolve_import` maps an import dot-path (e.g., "parts") to
-/// `(target_uri, target_source_text)`, or returns `None` if the module can't be found.
+/// `resolve_import` maps an import (e.g., `import parts.Hole`) to
+/// `(target_uri, target_source_text)`, or returns `None` for an import whose
+/// module can't be found or that the session cfg gates off.
 // G-allow: LSP public API entry point; production caller uses the _in_context/_with_parsed/_from_parsed variant
 pub fn compute_goto_definition_cross_file(
     source: &str,
     uri: &Url,
     position: Position,
-    resolve_import: &dyn Fn(&str) -> Option<(Url, String)>,
+    resolve_import: &dyn Fn(&reify_ast::ImportDecl) -> Option<(Url, String)>,
 ) -> Option<Location> {
     // Prelude-aware parse for AST-shape consistency across reify-lsp;
     // see task 2525.
@@ -166,7 +167,7 @@ pub fn compute_goto_definition_cross_file_with_parsed(
     source: &str,
     uri: &Url,
     position: Position,
-    resolve_import: &dyn Fn(&str) -> Option<(Url, String)>,
+    resolve_import: &dyn Fn(&reify_ast::ImportDecl) -> Option<(Url, String)>,
 ) -> Option<Location> {
     let offset = position_to_offset(source, position);
     let target = resolve_cursor(parsed, source, offset);
@@ -199,7 +200,7 @@ pub fn compute_goto_definition_cross_file_with_parsed(
         if let reify_ast::Declaration::Import(import) = decl
             && offset_u32 >= import.span.start
             && offset_u32 < import.span.end
-            && let Some((target_uri, target_source)) = resolve_import(&import.path)
+            && let Some((target_uri, target_source)) = resolve_import(import)
         {
             // Chosen by the written form, not by `ImportKind::binding`: a
             // single-entity import names its entity wherever the cursor sits on
@@ -250,7 +251,7 @@ pub fn compute_goto_definition_cross_file_with_parsed(
             };
 
             if let Some(target_entity) = target_name
-                && let Some((target_uri, target_source)) = resolve_import(&import.path)
+                && let Some((target_uri, target_source)) = resolve_import(import)
                 && let Some(loc) =
                     find_declaration_in_source(&target_source, target_entity, &target_uri)
             {

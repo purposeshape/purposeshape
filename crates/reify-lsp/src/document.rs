@@ -233,6 +233,13 @@ impl DocumentStore {
         Some(Arc::clone(slot))
     }
 
+    /// The cfg the session compiles under, which also decides the imports the
+    /// cross-file requests follow. [`DocumentStore::set_session_cfg`] is its
+    /// one writer.
+    pub fn session_cfg(&self) -> &CfgSet {
+        &self.session_cfg
+    }
+
     /// Compile every document under `cfg` from now on. A cfg other than the
     /// one held re-stamps every open document with it (a fresh
     /// `DocumentState`, same text and version, empty caches) and returns

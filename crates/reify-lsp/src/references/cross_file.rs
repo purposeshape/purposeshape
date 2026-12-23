@@ -8,7 +8,9 @@
 //! resolution as an injected `resolve_import` closure (mirroring goto_def's
 //! pattern), so the scope logic is unit-testable with an in-memory workspace
 //! and a mock resolver. The server handlers assemble both from the live
-//! DocumentStore.
+//! DocumentStore. The closure answers `None` for an import the session cfg
+//! gates off (`crate::workspace::cfg_gated_import_resolver`), so such an import
+//! is invisible to every walk here.
 
 use std::collections::HashMap;
 
@@ -77,7 +79,7 @@ fn resolve_cross_file_home<'a>(
     primary_parsed: &ParsedModule,
     primary_uri: &Url,
     target: CursorTarget<'a>,
-    resolve_import: &dyn Fn(&str) -> Option<(Url, String)>,
+    resolve_import: &dyn Fn(&reify_ast::ImportDecl) -> Option<(Url, String)>,
 ) -> Option<(CrossFileHome<'a>, SourceSpan)> {
     let (name, token) = match target {
         CursorTarget::ValueUse {
@@ -120,7 +122,7 @@ fn resolve_cross_file_home<'a>(
     for decl in &primary_parsed.declarations {
         if let Declaration::Import(import) = decl
             && import_exposes_entity(&import.kind, name)
-            && let Some((home_uri, home_source)) = resolve_import(&import.path)
+            && let Some((home_uri, home_source)) = resolve_import(import)
         {
             let home = CrossFileHome::Declaration {
                 uri: home_uri,
@@ -146,7 +148,7 @@ fn resolve_cross_file_home<'a>(
 /// use, so a rename driven from either end edits the same set.
 ///
 /// SCOPE SOUNDNESS (Invariant 1, κ step-6): an import contributes ONLY when
-/// `resolve_import(import.path)` resolves to `home_uri` — never by a bare
+/// `resolve_import(import)` resolves to `home_uri` — never by a bare
 /// entity-name match. Two different modules can both export a `Hole`; keying on
 /// the resolved target file (plus the entity name) is what keeps a same-named
 /// entity from a DIFFERENT module out of the renamed set.
@@ -170,7 +172,7 @@ fn collect_importer_decl_name_references(
     doc_source: &str,
     name: &str,
     home_uri: &Url,
-    resolve_import: &dyn Fn(&str) -> Option<(Url, String)>,
+    resolve_import: &dyn Fn(&reify_ast::ImportDecl) -> Option<(Url, String)>,
 ) -> Vec<SourceSpan> {
     // Cheap pre-filter: a doc that does not even mention `name` as a substring
     // can contribute no import-entity token and no `sub _ = name` construction
@@ -191,7 +193,7 @@ fn collect_importer_decl_name_references(
         // Resolved-URI scope soundness: an import that resolves to a different
         // module (or fails to resolve) never contributes, even when the entity
         // name coincides.
-        if resolve_import(&import.path).is_none_or(|(uri, _)| uri != *home_uri) {
+        if resolve_import(import).is_none_or(|(uri, _)| uri != *home_uri) {
             continue;
         }
         let ImportBinding::Entities(entities) = import.kind.binding() else {
@@ -249,7 +251,7 @@ pub fn compute_references_cross_file(
     pos: Position,
     include_declaration: bool,
     workspace_docs: &[(Url, String)],
-    resolve_import: &dyn Fn(&str) -> Option<(Url, String)>,
+    resolve_import: &dyn Fn(&reify_ast::ImportDecl) -> Option<(Url, String)>,
 ) -> Option<Vec<Location>> {
     let offset = position_to_offset(primary_source, pos);
     let target = resolve_cursor(primary_parsed, primary_source, offset);
@@ -505,7 +507,7 @@ pub fn prepare_rename_cross_file(
     primary_parsed: &ParsedModule,
     primary_uri: &Url,
     pos: Position,
-    resolve_import: &dyn Fn(&str) -> Option<(Url, String)>,
+    resolve_import: &dyn Fn(&reify_ast::ImportDecl) -> Option<(Url, String)>,
 ) -> Option<RenameTarget> {
     let offset = position_to_offset(primary_source, pos);
     if lost_to_recovery(primary_parsed, offset) {
@@ -599,7 +601,7 @@ pub fn compute_rename_cross_file(
     pos: Position,
     new_name: &str,
     workspace_docs: &[(Url, String)],
-    resolve_import: &dyn Fn(&str) -> Option<(Url, String)>,
+    resolve_import: &dyn Fn(&reify_ast::ImportDecl) -> Option<(Url, String)>,
 ) -> Option<WorkspaceEdit> {
     // A `new_name` that is not a legal Reify identifier would corrupt every
     // rewritten token so the buffers no longer re-parse cleanly — refuse before

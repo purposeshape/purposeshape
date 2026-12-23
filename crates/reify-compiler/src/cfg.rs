@@ -131,8 +131,9 @@ pub fn cfg_satisfied(pragma: &reify_ast::Pragma, active: &CfgSet) -> bool {
 /// An import with no `cfg_predicates` is vacuously satisfied (always followed).
 /// Stacked `#cfg` pragmas are ANDed: all must be satisfied (PRD D-1).
 ///
-/// This is the canonical import-gating predicate.
-pub(crate) fn import_cfg_satisfied(import: &reify_ast::ImportDecl, cfg: &CfgSet) -> bool {
+/// This is the canonical import-gating predicate: the compiler's module DAG
+/// and the LSP's cross-file import resolver both gate on it.
+pub fn import_cfg_satisfied(import: &reify_ast::ImportDecl, cfg: &CfgSet) -> bool {
     import.cfg_predicates.iter().all(|p| cfg_satisfied(p, cfg))
 }
 

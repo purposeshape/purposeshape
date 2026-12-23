@@ -1210,7 +1210,7 @@ fn an_inherited_trait_member_is_referenced_and_renamed_with_its_trait() {
         "the rename edits T's declaration, T's use and S's use, never `fn x`"
     );
 
-    let no_import = |_: &str| None;
+    let no_import = |_: &reify_ast::ImportDecl| None;
     let cross = crate::references::compute_references_cross_file(
         source,
         &parsed,
@@ -1438,7 +1438,7 @@ fn rename_refuses_a_member_merged_across_a_conformance_hierarchy() {
         ),
     ];
     let uri = Url::parse("file:///test.ri").unwrap();
-    let no_import = |_: &str| None;
+    let no_import = |_: &reify_ast::ImportDecl| None;
     for (label, source, starts) in rows {
         let parsed = parse_clean_fixture(source);
         assert_compiles_clean(&parsed, source, label);

@@ -359,7 +359,8 @@ fn references_agree_with_the_cursor_target() {
             });
         assert_eq!(single, expected, "{}: single-file references", row.label);
 
-        let no_import = |_: &str| -> Option<(tower_lsp::lsp_types::Url, String)> { None };
+        let no_import =
+            |_: &reify_ast::ImportDecl| -> Option<(tower_lsp::lsp_types::Url, String)> { None };
         let cross = crate::references::compute_references_cross_file(
             row.source,
             &parsed,

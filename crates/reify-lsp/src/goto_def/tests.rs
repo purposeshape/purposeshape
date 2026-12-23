@@ -1105,11 +1105,20 @@ fn parts_uri() -> Url {
     Url::parse("file:///project/parts.ri").unwrap()
 }
 
-/// Helper: build a mock resolver from a HashMap of (import_path -> (uri, source))
-fn mock_resolver(
+/// Helper: build a mock locator from a HashMap of (import_path -> (uri, source))
+fn mock_locator(
     map: std::collections::HashMap<String, (Url, String)>,
 ) -> impl Fn(&str) -> Option<(Url, String)> {
     move |path: &str| map.get(path).cloned()
+}
+
+/// Helper: a mock resolver that follows every import through
+/// [`mock_locator`], keyed on the import's path.
+fn mock_resolver(
+    map: std::collections::HashMap<String, (Url, String)>,
+) -> impl Fn(&reify_ast::ImportDecl) -> Option<(Url, String)> {
+    let locate = mock_locator(map);
+    move |import: &reify_ast::ImportDecl| locate(&import.path)
 }
 
 #[test]
@@ -1347,7 +1356,7 @@ fn cross_file_cursor_on_module_import_navigates_to_file_start() {
 /// `Bolt` and a jump to the file start are distinguishable.
 const WASHER_THEN_BOLT: &str = "structure Washer {\n    param t: Length = 1mm\n}\nstructure Bolt {\n    param length: Length = 20mm\n}";
 
-fn washer_then_bolt_resolver() -> impl Fn(&str) -> Option<(Url, String)> {
+fn washer_then_bolt_resolver() -> impl Fn(&reify_ast::ImportDecl) -> Option<(Url, String)> {
     let mut map = std::collections::HashMap::new();
     map.insert(
         "parts".to_string(),
@@ -1413,7 +1422,7 @@ fn cross_file_goto_def_follows_only_the_cfg_active_import() {
     let cfg = feature_b_cfg();
     let resolver = crate::workspace::cfg_gated_import_resolver(
         &cfg,
-        mock_resolver(std::collections::HashMap::from([
+        mock_locator(std::collections::HashMap::from([
             (
                 "parts_a".to_string(),
                 (parts_a_uri(), PARTS_A_PULLEY.to_string()),
@@ -1494,7 +1503,7 @@ fn cross_file_sub_component_type_resolves_through_entity_import() {
 fn cross_file_unresolvable_import_returns_none_without_panic() {
     // Verify: when the resolver returns None, we get None back with no panic.
     let source = "import nonexistent.Foo\nstructure S {\n    sub f = Foo()\n}";
-    let resolver = |_: &str| -> Option<(Url, String)> { None };
+    let resolver = |_: &reify_ast::ImportDecl| -> Option<(Url, String)> { None };
 
     // Cursor on 'Foo' in 'sub f = Foo'
     let position = Position::new(2, 12);
@@ -1529,7 +1538,7 @@ fn cross_file_single_file_behavior_unchanged_with_resolver() {
     // Verify: existing single-file goto-def behavior is unchanged when
     // a cross-file resolver is present.
     let source = reify_test_support::bracket_source();
-    let resolver = |_: &str| -> Option<(Url, String)> { None };
+    let resolver = |_: &reify_ast::ImportDecl| -> Option<(Url, String)> { None };
 
     // Test 1: thickness ref in constraint → param declaration
     let loc =
