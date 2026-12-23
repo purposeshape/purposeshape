@@ -17,14 +17,13 @@
 use reify_ir::{BinOp, CompiledExprKind, UnOp};
 
 use crate::let_frame::{self, LetFrame};
+use crate::located_term::{Factor, Located, Term, TermUnits};
 use crate::unit_id::UnitId;
-
-pub use crate::located_term::{Factor, Located, Term, TermUnits};
 
 /// The terms of the objective whose unit is `objective`, standing in
 /// `frame`, in written order; `constant` says whether no unknown of the
 /// instance can affect a subexpression.
-pub fn terms(
+pub(crate) fn terms(
     objective: UnitId,
     frame: LetFrame<'_>,
     constant: &dyn Fn(&Located) -> bool,
