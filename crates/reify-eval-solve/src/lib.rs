@@ -16,6 +16,11 @@
 //! otherwise runs its body with the reference over the listed candidates
 //! (introduced by #11840, PRD 5.5); the decision node, which passes its
 //! solve's decision on, or its failure; and the report node.
+//!
+//! The solver settings (PRD 5.10) are one table ([`Setting`]), each row
+//! with today's value as its default; a load sets rows as snapshot inputs
+//! ([`SettingInputs`]), and a solve reads only the rows its search reads,
+//! the reference's being [`read_by_the_reference`].
 
 mod acceptance;
 mod answers;
@@ -68,6 +73,13 @@ pub(crate) fn kinds_with<S: Search>(registration: Registration) -> Registration 
         .kind::<SolveKind<S>>()
         .kind::<DecisionKind>()
         .kind::<ReportKind>()
+}
+
+/// The rows of the settings table the reference reads, so that a loader
+/// can tell a setting nothing reads.
+// G-allow: the corpus runner's check that a setting given to a load is read asks it
+pub fn read_by_the_reference() -> &'static [Setting] {
+    <Reference as Search>::SETTINGS
 }
 
 /// `kinds` with this crate's planning node at every instance's `solves`.

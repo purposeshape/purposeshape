@@ -5,6 +5,13 @@
 //! reference ([`crate::reference::Reference`]) is the one search built;
 //! leaf λ (#11848) widens the interface for searches that are told what
 //! each trial showed (PRD section 15, point 4).
+//!
+//! A search declares the rows of the settings table it reads
+//! ([`Search::SETTINGS`], section 5.10), and is given their values, so a
+//! solve is stored under exactly the settings its search reads. Where one
+//! runs out before the search has proposed every candidate it has, the
+//! search says so ([`Proposals::stopped`]), and its part answers "none
+//! found", naming the setting.
 
 use reify_eval_instances::StoppedBy;
 use reify_ir::Value;

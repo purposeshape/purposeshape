@@ -7,9 +7,13 @@
 //! 1. the kinds of problem its group is not solved for yet
 //!    ([`unbuilt_kinds::unbuilt`]), then what it reads before its first
 //!    trial ([`before_first_trial`]);
-//! 2. the group's present unknowns split into parts ([`parts`]), and the
-//!    kinds of part not solved for yet ([`unbuilt_kinds::unbuilt_part`]);
-//! 3. for each part, the search's proposals ([`Search`]);
+//! 2. the group's present unknowns split into parts ([`parts`]), the
+//!    kinds of part not solved for yet ([`unbuilt_kinds::unbuilt_part`]),
+//!    and, where there is a part, the settings its search reads
+//!    ([`setting_inputs::read`], section 5.10), so that a solve answering
+//!    "not built yet" reads none;
+//! 3. for each part, the search's proposals ([`Search`]), and what stopped
+//!    the search, where a setting ran out;
 //! 4. each proposal tried once, through the one trial builder ([`trials`]);
 //! 5. each trial judged by [`acceptance`] alone;
 //! 6. once every part's trials have run, each part's answer
@@ -123,10 +127,14 @@ async fn solved<S: Search>(cx: &Cx) -> Result<SolveResult, Produced<SolveResult>
     // or a cycle in any part outranks the failures a part's answer gives
     // (an inner solve's own, C4, or a real tie, #11842), so the order the
     // parts come in, the order the unknowns are written in, never decides
-    // which the solve answers.
+    // which the solve answers. The search's settings are read only where
+    // there is a part to search, so a solve with none is stored under none.
     let mut outcomes = Vec::with_capacity(parts.len());
-    for (part, lists) in parts.iter().zip(lists) {
-        outcomes.push(tried::<S>(cx, &problem, &present, part, lists).await?);
+    if !parts.is_empty() {
+        let settings = setting_inputs::read(cx, S::SETTINGS).await?;
+        for (part, lists) in parts.iter().zip(lists) {
+            outcomes.push(tried::<S>(cx, &problem, &present, part, lists, &settings).await?);
+        }
     }
     let mut decided = Vec::new();
     for outcome in outcomes {
@@ -200,14 +208,16 @@ fn present_of(group: &Group, before: &Before) -> Vec<UnknownName> {
 
 /// What acceptance made of each candidate the search `S` proposes for
 /// `part`, whose unknowns have the listed values `lists`, one per unknown
-/// in its order, each tried once; or the solve's answer, where a trial
-/// blocks it (D10) or reads a cycle.
+/// in its order, under `settings`, each tried once, and what stopped the
+/// search; or the solve's answer, where a trial blocks it (D10) or reads a
+/// cycle.
 async fn tried<S: Search>(
     cx: &Cx,
     problem: &OwnProblem,
     present: &[UnknownName],
     part: &[UnknownName],
     lists: Vec<Option<Vec<Value>>>,
+    settings: &ReadSettings,
 ) -> Result<PartOutcome<UnknownName>, Produced<SolveResult>> {
     let lists: Vec<Vec<Value>> = lists
         .into_iter()
@@ -228,8 +238,7 @@ async fn tried<S: Search>(
         shows_nothing: None,
         stopped: None,
     };
-    let settings = ReadSettings::of(S::SETTINGS, S::SETTINGS.iter().map(|_| None));
-    let proposals = S::proposals(&lists, &settings);
+    let proposals = S::proposals(&lists, settings);
     outcome.stopped = proposals.stopped;
     for candidate in proposals.candidates {
         let trial = trials::trial(cx, problem, present, part, &candidate);

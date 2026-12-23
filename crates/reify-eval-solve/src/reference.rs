@@ -4,7 +4,16 @@
 //! order, the first varying slowest, and each list in listed order. What
 //! fits, and which fitting candidate is best, is the body's (acceptance,
 //! closeness, answers).
+//!
+//! It reads one setting, "combinations tried by a discrete search"
+//! (`discrete_combinations`, section 5.10): where a part has more
+//! combinations than that, it proposes the first so many, in its order,
+//! and stops, naming the setting and its value, so the part answers "none
+//! found" (5.5 step 3) rather than a best among the combinations it tried.
+//! The combinations are made one at a time, so a product far past the
+//! limit is never built whole.
 
+use reify_eval_instances::StoppedBy;
 use reify_ir::Value;
 
 use crate::search::{Proposals, Search};
@@ -16,23 +25,67 @@ pub(crate) struct Reference;
 impl Search for Reference {
     const SETTINGS: &'static [Setting] = &[Setting::DiscreteCombinations];
 
-    fn proposals(lists: &[Vec<Value>], _settings: &ReadSettings) -> Proposals {
-        let candidates = lists.iter().fold(vec![Vec::new()], |combinations, list| {
-            combinations
-                .iter()
-                .flat_map(|prefix| {
-                    list.iter().map(move |value| {
-                        let mut combination = prefix.clone();
-                        combination.push(value.clone());
-                        combination
-                    })
-                })
-                .collect()
-        });
+    fn proposals(lists: &[Vec<Value>], settings: &ReadSettings) -> Proposals {
+        let limit = settings.count(Setting::DiscreteCombinations);
+        let past_the_limit = lists
+            .iter()
+            .try_fold(1_u64, |product, list| {
+                product.checked_mul(u64::try_from(list.len()).ok()?)
+            })
+            .is_none_or(|product| product > limit);
         Proposals {
-            candidates,
-            stopped: None,
+            candidates: Combinations::of(lists)
+                .take(usize::try_from(limit).unwrap_or(usize::MAX))
+                .collect(),
+            stopped: past_the_limit.then_some(StoppedBy::Setting {
+                key: Setting::DiscreteCombinations.key(),
+                value: limit,
+            }),
         }
+    }
+}
+
+/// The combinations of `lists`, one value from each, the first list
+/// varying slowest, made one at a time.
+struct Combinations<'a> {
+    lists: &'a [Vec<Value>],
+    /// The position in each list of the next combination; none once every
+    /// combination is made.
+    next: Option<Vec<usize>>,
+}
+
+impl<'a> Combinations<'a> {
+    fn of(lists: &'a [Vec<Value>]) -> Self {
+        let next = (!lists.iter().any(Vec::is_empty)).then(|| vec![0; lists.len()]);
+        Self { lists, next }
+    }
+}
+
+impl Iterator for Combinations<'_> {
+    type Item = Vec<Value>;
+
+    fn next(&mut self) -> Option<Vec<Value>> {
+        let at = self.next.as_mut()?;
+        let combination = at
+            .iter()
+            .zip(self.lists)
+            .map(|(position, list)| list[*position].clone())
+            .collect();
+        // The last list varies fastest: step it, carrying into the one
+        // before where it wraps; every list wrapping ends the combinations.
+        let mut stepped = false;
+        for (position, list) in at.iter_mut().zip(self.lists).rev() {
+            *position += 1;
+            if *position < list.len() {
+                stepped = true;
+                break;
+            }
+            *position = 0;
+        }
+        if !stepped {
+            self.next = None;
+        }
+        Some(combination)
     }
 }
 
