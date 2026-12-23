@@ -8,7 +8,7 @@
 //! follow them.
 
 use crate::failed_diagnostics::{assert_mentions, joined_failure_messages, joined_messages};
-use reify_core::{DimensionVector, Severity, ValueCellId};
+use reify_core::{DiagnosticCode, DimensionVector, Severity, ValueCellId};
 use reify_eval::{CancellationHandle, CheckResult, ComputeOutcome, RealizationReadHandle};
 use reify_ir::{OpaqueState, Satisfaction, Value};
 use reify_test_support::tensegrity_fixtures::{
@@ -147,6 +147,22 @@ fn surfaces_are_refused() {
     ]);
     let joined = joined_failure_messages(outcome);
     assert_mentions(&joined, &["E_PrestressStabilityInfeasible", "surface"], &[]);
+}
+
+/// (c′) A refusal is one Error coded `DiagnosticCode::PrestressStabilityInfeasible`
+/// (INV-SF-6), so a consumer can gate on the code rather than the message text.
+#[test]
+fn refusal_carries_the_prestress_stability_code() {
+    let outcome = call_prestress_stability(&[canonical_triplex_tensegrity(None)]);
+    let ComputeOutcome::Failed { diagnostics, .. } = outcome else {
+        panic!("a short input slice must be Failed, got {outcome:?}");
+    };
+    assert_eq!(diagnostics.len(), 1, "one diagnostic, got {diagnostics:?}");
+    assert_eq!(diagnostics[0].severity, Severity::Error);
+    assert_eq!(
+        diagnostics[0].code,
+        Some(DiagnosticCode::PrestressStabilityInfeasible)
+    );
 }
 
 /// (d) One force density per member: 11 densities for the triplex's 12 members
