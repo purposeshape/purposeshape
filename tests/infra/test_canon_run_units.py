@@ -523,13 +523,17 @@ class CliCase(unittest.TestCase):
     def cargo(self, *args, cwd=None):
         return fx.run([self.trampoline, *args], cwd=cwd or self.sub, env=self.env)
 
-    def assert_one_untouched_call(self, result, args, *, cwd=None, argv0=None):
+    def one_call_env(self, result, args, *, cwd=None, argv0=None):
+        """The env of the one call the fake cargo recorded, after checking its argv and cwd."""
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = fx.read_calls(self.fake)
         self.assertEqual(len(calls), 1, calls)
         self.assertEqual(calls[0]["argv"], [argv0 or self.fake_cargo, *args])
         self.assertEqual(calls[0]["cwd"], cwd or self.sub)
-        self.assertEqual(calls[0]["env"], self.env)
+        return calls[0]["env"]
+
+    def assert_one_untouched_call(self, result, args, *, cwd=None, argv0=None):
+        self.assertEqual(self.one_call_env(result, args, cwd=cwd, argv0=argv0), self.env)
 
     def assert_refused(self, result, *needles):
         self.assertEqual(result.returncode, 126, result.stderr)
@@ -683,6 +687,13 @@ class RealPathSupervision(CliCase):
         self.assert_no_record()
 
 
+def canon_supervisor_record(directory, canon, cache):
+    """REIFY_CANON_ACTIVE naming directory, a tree or not, and a CANON supervisor carrying cache."""
+    info = os.stat(directory)
+    tree = canon_run.Tree(Path(directory), Path(directory), info.st_dev, info.st_ino)
+    return canon_run.format_active(tree, canon, canon_run.Supervisor(canon_run.Mode.CANON, cache))
+
+
 def without(env, *names, prefixes=()):
     """env minus names and every variable starting with one of prefixes."""
     return {
@@ -714,31 +725,14 @@ class UntouchedCargoUnderACanonSupervisor(CliCase):
 
     def nest_under(self, policy):
         """REIFY_CANON_ACTIVE naming this tree and a CANON supervisor with policy's cache; returns its server."""
-        server = None
-        if canon_cache.uses_guard(policy):
-            server = canon_cache.ServerAddress(
-                socket=os.path.join(self.tmp, ".reify-sccache.1.sock"),
-                sccache=os.path.join(self.tmp, "real-bin", "sccache"),
-                uncached_log=os.path.join(self.tmp, ".reify-canon-uncached.1.log"),
-                fallback_dir=os.path.join(self.tmp, "fallback"),
-                fallback_cap="10G",
-            )
-        supervisor = canon_run.Supervisor(canon_run.Mode.CANON, canon_cache.CacheEnvironment(policy, server))
-        tree = canon_run.find_tree(self.tree, {})
-        self.env["REIFY_CANON_ACTIVE"] = canon_run.format_active(tree, self.env["REIFY_CANON_ROOT"], supervisor)
+        server = SERVER if canon_cache.uses_guard(policy) else None
+        cache = canon_cache.CacheEnvironment(policy, server)
+        self.env["REIFY_CANON_ACTIVE"] = canon_supervisor_record(self.tree, self.env["REIFY_CANON_ROOT"], cache)
         return server
 
     def serverless(self, env):
         """env as a no-server policy leaves it: no compiler wrapper and no sccache variable."""
         return without(env, "RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER", prefixes=("SCCACHE_",))
-
-    def one_call_env(self, result, args, *, cwd=None):
-        self.assertEqual(result.returncode, 0, result.stderr)
-        calls = fx.read_calls(self.fake)
-        self.assertEqual(len(calls), 1, calls)
-        self.assertEqual(calls[0]["argv"], [self.fake_cargo, *args])
-        self.assertEqual(calls[0]["cwd"], cwd or self.sub)
-        return calls[0]["env"]
 
     def test_incremental_build_dir_outside_the_tree_gets_no_wrapper_and_no_sccache_variable(self):
         self.nest_under(canon_cache.Policy.INCREMENTAL)
@@ -794,14 +788,29 @@ class UntouchedCargoUnderACanonSupervisor(CliCase):
     def test_trampoline_outside_any_tree_with_a_record_naming_no_tree_runs_real_cargo_untouched(self):
         not_a_tree = os.path.join(self.tmp, "not-a-tree")
         os.mkdir(not_a_tree)
-        info = os.stat(not_a_tree)
-        tree = canon_run.Tree(Path(not_a_tree), Path(not_a_tree), info.st_dev, info.st_ino)
         cache = canon_cache.CacheEnvironment(canon_cache.Policy.INCREMENTAL, None)
-        supervisor = canon_run.Supervisor(canon_run.Mode.CANON, cache)
-        self.env["REIFY_CANON_ACTIVE"] = canon_run.format_active(tree, self.env["REIFY_CANON_ROOT"], supervisor)
+        self.env["REIFY_CANON_ACTIVE"] = canon_supervisor_record(not_a_tree, self.env["REIFY_CANON_ROOT"], cache)
         plain = self.plain_dir()
         result = self.cargo("build", "--offline", cwd=plain)
         self.assert_one_untouched_call(result, ["build", "--offline"], cwd=plain)
+
+    def test_trampoline_outside_any_tree_with_a_malformed_record_runs_real_cargo_untouched(self):
+        plain = self.plain_dir()
+        cache = canon_cache.CacheEnvironment(canon_cache.Policy.INCREMENTAL, None)
+        relative = json.loads(canon_supervisor_record(self.tree, self.env["REIFY_CANON_ROOT"], cache))
+        relative["real_root"] = os.path.relpath(self.tree, plain)
+        records = {
+            "not json": "not json",
+            "a json list": "[]",
+            "a real_root that is no string": json.dumps({"real_root": 3}),
+            "an incremental supervisor whose real_root is relative": json.dumps(relative),
+        }
+        for label, record in records.items():
+            with self.subTest(label):
+                Path(self.fake, "calls.jsonl").unlink(missing_ok=True)
+                self.env["REIFY_CANON_ACTIVE"] = record
+                result = self.cargo("build", "--offline", cwd=plain)
+                self.assert_one_untouched_call(result, ["build", "--offline"], cwd=plain)
 
 
 class BoundRoute(CliCase):
@@ -944,10 +953,8 @@ class BoundRoute(CliCase):
             fallback_cap="10G",
         )
         cache = canon_cache.CacheEnvironment(canon_cache.Policy.MIXED, recorded)
-        tree = canon_run.find_tree(self.tree, {})
-        supervisor = canon_run.Supervisor(canon_run.Mode.CANON, cache)
-        self.env["REIFY_CANON_ACTIVE"] = canon_run.format_active(tree, self.tree, supervisor)
-        return supervisor
+        self.env["REIFY_CANON_ACTIVE"] = canon_supervisor_record(self.tree, self.tree, cache)
+        return canon_run.Supervisor(canon_run.Mode.CANON, cache)
 
     def test_nested_call_uses_the_recorded_cache_and_opens_no_session(self):
         supervisor = self.nest_under_a_canon_supervisor()
