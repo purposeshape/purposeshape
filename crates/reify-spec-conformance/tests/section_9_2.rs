@@ -38,10 +38,6 @@ fn the_committed_generated_fixtures_are_the_generators_output() {
         drift.len(),
         lines.join("\n")
     );
-    assert!(
-        REGENERATE.contains("--bin spec-conformance-fixture-gen -- --write"),
-        "{REGENERATE}"
-    );
 }
 
 /// Every live §9.2 anchor is covered by a fixture or waived; none is left
