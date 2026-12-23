@@ -63,6 +63,7 @@ impl Runner for FaithfulRunner {
                     ObservedDiagnostic::from_diagnostic(phase_of(d.phase), &d.diagnostic, &source)
                 })
                 .collect(),
+            value: None,
         })
     }
 }

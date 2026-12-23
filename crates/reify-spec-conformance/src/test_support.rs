@@ -96,5 +96,6 @@ pub(crate) fn error_obs(code: DiagnosticCode, line: usize) -> Observation {
             line: Some(line),
             message: String::new(),
         }],
+        value: None,
     }
 }

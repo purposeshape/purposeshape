@@ -6,15 +6,18 @@
 //! rustc-exhaustive. In accept mode any observed Error fails. In reject mode
 //! at least one Error is required — none at all is a silent accept, a FAIL and
 //! never UNPROVABLE (B5) — and a declared `code` must be observed in the
-//! declared phase.
+//! declared phase. In value mode accept-mode's Error rule applies first, then
+//! the observed [`ObservedValue`] must equal the query's typed expectation
+//! (undef, true or false); `Other` never does, and an observation with no
+//! value is UNPROVABLE.
 //!
 //! A [`Mismatch`]'s fingerprint is line-erased, so an unrelated edit above a
 //! divergence does not churn the divergence baseline (the PTODO model).
 
 use reify_core::{DiagnosticCode, Severity};
 
-use crate::fixture::{Fixture, Mode, Phase};
-use crate::observe::Observation;
+use crate::fixture::{ExpectedValue, Fixture, Mode, Phase};
+use crate::observe::{Observation, ObservedValue};
 use crate::syntax::severity_word;
 
 /// The verdict algebra (PRD): PASS | FAIL | UNPROVABLE | BASELINED | WAIVED.
@@ -66,6 +69,9 @@ closed_enum! {
         // The library rung and the trusted binary disagree on a diagnostic
         // (`crate::parity`), never a judge-run mismatch.
         ParityDivergence => "parity-divergence",
+        // A value fixture's queried cell is not the expected value. The
+        // fingerprint carries neither value, so it names the case alone.
+        WrongValue => "wrong-value",
     }
 }
 
@@ -135,15 +141,20 @@ impl Mismatch {
     }
 }
 
+/// Whether `observed` is the value `expected` names.
+fn is_expected(expected: ExpectedValue, observed: &ObservedValue) -> bool {
+    matches!(
+        (expected, observed),
+        (ExpectedValue::Undef, ObservedValue::Undef)
+            | (ExpectedValue::True, ObservedValue::Bool(true))
+            | (ExpectedValue::False, ObservedValue::Bool(false))
+    )
+}
+
 /// Judge `obs` against `fixture`'s expectations.
 pub fn judge(fixture: &Fixture, obs: &Observation) -> Verdict {
     match fixture.mode {
-        Mode::Value => {
-            return Verdict::Unprovable(
-                "value-mode assertions are not judged until the §9.2 slice wires the value driver (#6909)"
-                    .to_string(),
-            );
-        }
+        Mode::Value => return judge_value(fixture, obs),
         Mode::Test => {
             return Verdict::Unprovable(
                 "test-mode fixtures need the heavy-tier @test runner (#6912)".to_string(),
@@ -229,6 +240,42 @@ pub fn judge(fixture: &Fixture, obs: &Observation) -> Verdict {
         Verdict::Pass
     } else {
         Verdict::Fail(out)
+    }
+}
+
+/// Value mode: any observed Error FAILs as in accept mode; otherwise the
+/// queried cell's observed value must be the expected one.
+fn judge_value(fixture: &Fixture, obs: &Observation) -> Verdict {
+    let mut out: Vec<Mismatch> = Vec::new();
+    for d in obs
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+    {
+        let m = Mismatch {
+            kind: MismatchKind::UnexpectedDiagnostic,
+            diagnostic: Some((Severity::Error, d.code)),
+            phase: Some(d.phase),
+        };
+        if !out.contains(&m) {
+            out.push(m);
+        }
+    }
+    if !out.is_empty() {
+        return Verdict::Fail(out);
+    }
+    let Some(query) = &fixture.query else {
+        // Unreachable for a parsed fixture: `value-needs-query`.
+        return Verdict::Unprovable("the value fixture declares no `query`".to_string());
+    };
+    match &obs.value {
+        None => Verdict::Unprovable(format!("the runner observed no value for `{}`", query.name)),
+        Some(v) if is_expected(query.expected, v) => Verdict::Pass,
+        Some(_) => Verdict::Fail(vec![Mismatch {
+            kind: MismatchKind::WrongValue,
+            diagnostic: None,
+            phase: None,
+        }]),
     }
 }
 
@@ -462,10 +509,7 @@ mod tests {
 
     #[test]
     fn unjudged_modes_are_unprovable_with_an_owner() {
-        for (header, owner) in [
-            ("//@ mode: test", "#6912"),
-            ("//@ mode: artifact", "#6912"),
-        ] {
+        for (header, owner) in [("//@ mode: test", "#6912"), ("//@ mode: artifact", "#6912")] {
             let v = judge(&fixture(header, "let x = 1\n"), &obs(vec![]));
             match &v {
                 Verdict::Unprovable(reason) => {

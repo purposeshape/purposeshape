@@ -40,6 +40,13 @@ closed_enum! {
     /// The oracle regime of a value assertion (PRD D14).
     Regime { ClosedForm => "closed-form", Iterative => "iterative" }
 }
+closed_enum! {
+    /// What a value query expects the queried cell to be. The set is closed:
+    /// a value that is not a Bool or undef is asserted by reducing it to a
+    /// Bool in the fixture's own source (`let r : Bool = (…) == 5mm`), so the
+    /// judge compares typed values and never parses a literal.
+    ExpectedValue { Undef => "undef", True => "true", False => "false" }
+}
 
 /// A unit-carrying tolerance (`1e-6 mm`).
 #[derive(Debug, Clone, PartialEq)]
@@ -48,11 +55,12 @@ pub struct Tolerance {
     pub unit: String,
 }
 
-/// A value query `<ident> == <expected>`.
+/// A value query `<ident> == <undef|true|false>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query {
+    /// The queried cell.
     pub name: String,
-    pub expected_text: String,
+    pub expected: ExpectedValue,
 }
 
 /// `deferred: #NNNN <reason>` — the fixture is WAIVED until the cited task.
@@ -349,6 +357,11 @@ fn shape_violations(
         if !has("query") {
             out.push("value-needs-query: a value fixture declares the `query` it asserts");
         }
+        if d.regime == Some(Regime::Iterative) {
+            out.push(
+                "value-is-exact: a Bool/undef expectation is exact, so a value fixture's `regime` is `closed-form`",
+            );
+        }
     }
     if d.regime == Some(Regime::Iterative) && !has("tolerance") {
         out.push(
@@ -521,9 +534,17 @@ fn parse_query(d: &mut Draft, v: &str, cx: &Ctx<'_>) -> Result<(), Vec<HarnessEr
         .map(|(n, e)| (n.trim(), e.trim()))
         .filter(|(n, e)| is_ident(n) && !e.is_empty())
         .ok_or_else(|| cx.malformed("query", format!("`{v}` is not `<ident> == <expected>`")))?;
+    let expected = closed(
+        "query",
+        expected,
+        cx,
+        ExpectedValue::parse,
+        ExpectedValue::ALL,
+        ExpectedValue::as_str,
+    )?;
     d.query = Some(Query {
         name: name.to_string(),
-        expected_text: expected.to_string(),
+        expected,
     });
     Ok(())
 }
