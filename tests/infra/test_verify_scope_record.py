@@ -73,7 +73,9 @@ SPEC_TOMBSTONES = "docs/reify-language-spec.tombstones"
 # paths, not the topic or the docs/ tree.
 PROSE_DOC = "docs/notes/conformance-scope-boundary-draft.md"
 SPEC_SEED_CLOSURE = frozenset({"reify-spec-conformance", "reify-audit"})
-SPEC_UNIONED = "tree-sitter-reify"
+# The crates whose own tests read the spec: tree-sitter-reify include_str!s it,
+# reify-syntax's keyword test reads its §2.10.
+SPEC_UNIONED = frozenset({"tree-sitter-reify", "reify-syntax"})
 CARGO_STEP = re.compile(r"\bcargo (?:build|check|clippy|nextest|test)\b")
 
 
@@ -258,6 +260,10 @@ STAGED_SCENARIOS = {
         lambda c: c.stage(SPEC_TOMBSTONES),
         {"run_rust": 1, "run_gui": 1, "run_occt_gate": 0},
     ),
+    "language spec renamed": (
+        lambda c: c.git("mv", SPEC, "docs/zz-scope-record-spec.md"),
+        {"run_rust": 1},
+    ),
     "a prose doc beside the spec stays docs-only": (
         lambda c: c.stage(PROSE_DOC),
         {"run_rust": 0, "run_gui": 0, "run_occt_gate": 0},
@@ -381,16 +387,16 @@ class TestSpecCoupling(InClone):
 
     def test_a_branch_spec_edit_narrows_to_the_spec_coupled_closure(self):
         spec = self.branch_narrowing(SPEC)
-        self.assertLessEqual(SPEC_SEED_CLOSURE | {SPEC_UNIONED}, spec)
+        self.assertLessEqual(SPEC_SEED_CLOSURE | SPEC_UNIONED, spec)
         tombstones = self.branch_narrowing(SPEC_TOMBSTONES)
         self.assertLessEqual(SPEC_SEED_CLOSURE, tombstones)
-        self.assertNotIn(
-            SPEC_UNIONED, tombstones,
-            "premise: the conformance crate's closure lacks the grammar crate, so the spec's union discriminates",
+        self.assertFalse(
+            SPEC_UNIONED & tombstones,
+            "premise: the conformance crate's closure lacks the spec's other readers, so the union discriminates",
         )
         self.assertEqual(
-            spec, tombstones | {SPEC_UNIONED},
-            "the spec unions exactly the grammar crate into its seed's closure, never seeds it",
+            spec, tombstones | SPEC_UNIONED,
+            "the spec unions exactly its other readers into its seed's closure, never seeds them",
         )
 
     def test_a_staged_spec_edit_plans_cargo_and_a_prose_doc_does_not(self):
