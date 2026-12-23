@@ -39,6 +39,11 @@ effect populates. A single module may carry any combination of kinds.
 Thickness DFM does not by itself select sub-path (b): it is a sub-case of
 `DFMRule`, which already does.
 
+The geometry and relations rows compose into
+`module_capabilities::module_needs_realization`, the rule
+`geometry_routed_front_end` shares, so `check`, `check --purpose` and `eval`
+agree on which modules are realized.
+
 **One arm runs EACH present kind's side effect.** The side effects touch
 disjoint engine maps and neither clears the other's: the realization clears
 and repopulates `realization_handles` but never touches `achieved_repr_tol`,
@@ -53,15 +58,15 @@ realization clears and repopulates `realization_handles`; tessellation does
 not touch that map. In this order the handles the realization produced
 survive the tessellation pass.
 
-**Both nested gates include `has_geometry` and `has_relations`.** The outer
-gate picks the kernel-backed engine; the inner gate calls `realize_for_check`.
-Extending only the outer one would put a geometry-only module on the
-kernel-backed engine but never realize it, so the geometry-query cells would
-stay `undef` and the routing change would be observably inert. For
-`has_relations` the inert part would be `solve_scopes` itself.
+**Both nested gates include `needs_realization`.** The outer gate picks the
+kernel-backed engine; the inner gate calls `realize_for_check`. Extending only
+the outer one would put a geometry-only module on the kernel-backed engine but
+never realize it, so the geometry-query cells would stay `undef` and the
+routing change would be observably inert. For a relations-only module the
+inert part would be `solve_scopes` itself.
 `check.rs`'s `routing_precondition_tests` keeps the datum-only relate fixtures
-routing on `has_relations` alone, so the CLI tests driving them discriminate
-that flag.
+routing on the relations half of `needs_realization` alone, so the CLI tests
+driving them discriminate that half.
 
 **`realize_for_check`, not `build()`.** `build()` also runs the Phase-B
 product-export walk, whose export-only diagnostics would be false errors on a
@@ -145,10 +150,11 @@ over the post-eval values, and its diagnostics are folded in before
 `report_eval_output`, so the exit gate sees a `GdtIllegalModifier` Error
 exactly as on sub-path (b).
 
-**D1 item 2: geometry routing.** A geometry-bearing module is realized here
-as under `reify eval`, through `geometry_routed_front_end`. Without it this
-sub-path realizes nothing, so `compile_geometry_op` diagnostics are never
-produced and geometry-query cells stay `undef`.
+**D1 item 2: geometry routing.** A module that needs realization (it has
+geometry or declares relations) is realized here as under `reify eval`,
+through `geometry_routed_front_end`. Without it this sub-path realizes
+nothing, so `compile_geometry_op` diagnostics are never produced,
+geometry-query cells stay `undef`, and a `relate` block is never solved.
 
 **No verdict merge is needed.** `check_constraints_with_values` takes the
 value map as an argument and never re-runs eval, so on the realized branch
@@ -176,7 +182,7 @@ values. The staleness that forces `merge_post_build_verdicts` on sub-path
   two byte-identical lines for two distinct callouts, which the dedup key
   cannot tell from a re-run.
 
-**The non-geometry arm is plain concatenation:** front-end diagnostics, then
+**The non-realized arm is plain concatenation:** front-end diagnostics, then
 check diagnostics, in chronological order. `eval()` does not re-run itself,
 so there is no duplication to collapse, and a dedup could only remove a line
 this arm prints.

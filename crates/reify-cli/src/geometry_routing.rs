@@ -1,4 +1,4 @@
-//! Picks a command's front-end engine and evaluation from whether the module carries geometry.
+//! Picks a command's front-end engine and evaluation from whether the module needs realization.
 
 use std::sync::Arc;
 
@@ -8,7 +8,7 @@ use reify_core::Diagnostic;
 use reify_eval::{Engine, LoadedProgram, SolverPosture};
 use reify_ir::ValueMap;
 
-use crate::module_capabilities::module_has_geometry;
+use crate::module_capabilities::module_needs_realization;
 
 /// What [`geometry_routed_front_end`] produced: the values and diagnostics of
 /// the evaluation, the engine that ran it (still live for later passes), the
@@ -34,14 +34,16 @@ pub(crate) fn kernel_less_engine(posture: SolverPosture) -> Engine {
 }
 
 /// Loads `program` on the engine `engine_for` builds, then evaluates it: a
-/// module with geometry ([`module_has_geometry`]) is loaded on a kernel-backed
-/// engine and run through [`Engine::realize_for_check`]; any other module is
-/// loaded on a kernel-less engine and run through [`Engine::eval`].
+/// module that needs realization ([`module_needs_realization`]) is loaded on a
+/// kernel-backed engine and run through [`Engine::realize_for_check`]; any
+/// other module is loaded on a kernel-less engine and run through
+/// [`Engine::eval`].
 ///
 /// Geometry is realized because geometry-query value cells (`mass`,
 /// `centroid`, …) are resolved only by
 /// `run_post_processes`/`post_process_geometry_queries`, which run on the
-/// realizing path; under `eval` they stay `undef`.
+/// realizing path; under `eval` they stay `undef`. Relations are solved only on
+/// that path too, so a `relate` block on the `eval` path is never checked.
 ///
 /// The realization is `realize_for_check`, not `build()` (esc-5748-6, task
 /// 5318): `build()` also runs the Phase-B product-export walk, and the commands
@@ -60,7 +62,7 @@ pub(crate) fn geometry_routed_front_end(
     program: LoadedProgram,
     engine_for: impl FnOnce(fn(SolverPosture) -> Engine) -> Engine,
 ) -> FrontEnd {
-    let realized = module_has_geometry(program.evaluated());
+    let realized = module_needs_realization(program.evaluated());
     let construct: fn(SolverPosture) -> Engine = if realized {
         kernel_backed_engine
     } else {

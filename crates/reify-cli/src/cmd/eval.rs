@@ -38,9 +38,9 @@ use crate::{configured_eval_engine, parse_and_prepare_program};
 /// ## Geometry modules
 ///
 /// [`geometry_routed_front_end`] picks the engine and the evaluation, and its
-/// doc gives the reasons: a module with geometry is realized on a kernel-backed
-/// engine, so geometry-query value cells (e.g. `mass`, `centroid`) resolve
-/// (task 4145). No product export is run — `reify eval` is a value-cell
+/// doc gives the reasons: a module with geometry or relations is realized on a
+/// kernel-backed engine, so geometry-query value cells (e.g. `mass`, `centroid`)
+/// resolve (task 4145) and `relate` blocks are solved. No product export is run — `reify eval` is a value-cell
 /// inspector, not an exporter. That the realization resolves every cell
 /// `build()` did is pinned by
 /// `cli_gdt_integration_gate::b5_oracle_inside_oracles_agree`, which asserts

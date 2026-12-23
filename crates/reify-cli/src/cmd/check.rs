@@ -15,8 +15,8 @@ use crate::geometry_routing::{
 };
 use crate::help::CHECK_USAGE;
 use crate::module_capabilities::{
-    module_has_dfm_rule, module_has_geometric_conforms, module_has_geometry,
-    module_has_representation_within, module_has_thickness_dfm_rule,
+    module_has_dfm_rule, module_has_geometric_conforms, module_has_representation_within,
+    module_has_thickness_dfm_rule, module_needs_realization,
 };
 use crate::{configured_check_build_engine, parse_and_prepare_program};
 
@@ -121,10 +121,8 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         let has_representation_within = module_has_representation_within(program.evaluated());
         let has_dfm_rule = module_has_dfm_rule(program.evaluated());
         let has_thickness_dfm = module_has_thickness_dfm_rule(program.evaluated());
-        let has_geometry = module_has_geometry(program.evaluated());
-        let has_relations =
-            reify_eval::relate_solve::module_declares_relations(program.evaluated());
-        // Both nested gates below include has_geometry and has_relations (note §2).
+        let needs_realization = module_needs_realization(program.evaluated());
+        // Both nested gates below include needs_realization (note §2).
         // The realization's BuildResult, for merge_post_build_verdicts (note §2).
         let mut build_result: Option<reify_eval::BuildResult> = None;
         // Copied out so the engine — and any live B-rep state — drops with its arm.
@@ -139,8 +137,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         let (result, deviation_readout) = if has_geometric_conforms
             || has_representation_within
             || has_dfm_rule
-            || has_geometry
-            || has_relations
+            || needs_realization
         {
             let mut engine = configured_check_build_engine(kernel_backed_engine);
             let evaluated = engine.load(program);
@@ -148,7 +145,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 // Record deviation during tessellation.
                 engine.set_capture_repr_tol(true);
             }
-            if has_geometric_conforms || has_dfm_rule || has_geometry || has_relations {
+            if has_geometric_conforms || has_dfm_rule || needs_realization {
                 // Realize BEFORE tessellate_realizations; the BuildResult is captured (note §2).
                 build_result = Some(engine.realize_for_check(&evaluated));
             }
@@ -301,7 +298,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             let deduped_build = dedup_diagnostics(&realization_only);
             merge_build_diagnostics(&deduped_build, &check_diags)
         } else {
-            // Non-geometry: plain chronological concatenation, never deduped (note §5).
+            // Not realized: plain chronological concatenation, never deduped (note §5).
             let mut d = front_end_diagnostics.clone();
             d.extend(check_diags);
             d
@@ -356,9 +353,10 @@ mod routing_precondition_tests {
         "relate_static_violated_datum_only_purpose.ri",
     ];
 
-    /// Those CLI tests discriminate `has_relations` only while no other
-    /// routing kind claims the fixtures: if one did, they would stay green
-    /// with `has_relations` removed from both gates.
+    /// Those CLI tests discriminate the relations half of
+    /// `module_needs_realization` only while no other routing kind claims the
+    /// fixtures: if one did, they would stay green with relations dropped from
+    /// it.
     #[test]
     fn datum_only_relate_fixtures_route_on_has_relations_alone() {
         let other_kinds: [(&str, RoutingKind); 4] = [

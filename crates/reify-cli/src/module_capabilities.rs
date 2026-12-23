@@ -25,12 +25,12 @@
 /// `box(...)` realization op + the `geometry : Solid` cell) and absent for
 /// all existing non-geometry eval fixtures.
 ///
-/// Used by [`geometry_routed_front_end`](crate::geometry_routing::geometry_routed_front_end),
-/// which serves `cmd_eval` and `cmd_check --purpose`, to decide whether to
-/// realize the module on a kernel-backed engine (so that geometry-query value
-/// cells such as `mass`/`centroid` are resolved by
-/// `run_post_processes`/`post_process_geometry_queries`) or to evaluate it on a
-/// kernel-less one; and by `cmd_check`'s no-purpose kernel gate.
+/// Used by [`module_needs_realization`], the routing rule shared by
+/// [`geometry_routed_front_end`](crate::geometry_routing::geometry_routed_front_end)
+/// (`cmd_eval`, `cmd_check --purpose`) and `cmd_check`'s no-purpose kernel
+/// gates: geometry-query value cells such as `mass`/`centroid` are resolved
+/// only by `run_post_processes`/`post_process_geometry_queries`, on the
+/// realizing path.
 pub(crate) fn module_has_geometry(module: &reify_compiler::CompiledModule) -> bool {
     module.templates.iter().any(|t| {
         t.realizations.iter().any(|r| !r.operations.is_empty())
@@ -38,6 +38,16 @@ pub(crate) fn module_has_geometry(module: &reify_compiler::CompiledModule) -> bo
                 .iter()
                 .any(|vc| vc.cell_type == reify_core::Type::Geometry)
     })
+}
+
+/// Returns `true` when the module has cells only the realizing path resolves:
+/// geometry-query cells ([`module_has_geometry`], resolved by
+/// `post_process_geometry_queries`) or `relate` blocks
+/// ([`reify_eval::relate_solve::module_declares_relations`], solved only by
+/// `solve_scopes`). Such a module is loaded on a kernel-backed engine and
+/// realized rather than only evaluated.
+pub(crate) fn module_needs_realization(module: &reify_compiler::CompiledModule) -> bool {
+    module_has_geometry(module) || reify_eval::relate_solve::module_declares_relations(module)
 }
 
 /// Returns `true` when any template in the module carries at least one
