@@ -1,42 +1,94 @@
 //! The table of solver settings (docs/prds/solve-on-the-core.md section
-//! 5.10), and nothing else.
+//! 5.10), and nothing else: each count that ends a search, and each hidden
+//! range that changes an answer, with today's value as its default and the
+//! constant of reify-constraints it is copied from, cited by symbol. Those
+//! constants stay where they are: the old engine computes what it did.
+//!
+//! A setting is a snapshot input (`setting_inputs`), so a solve whose
+//! search reads it is stored under it. Leaf μ (#11849) adds three rows, the
+//! default's scan steps, its scan steps per factor of ten and the changes it
+//! locates in one scan; every match below is exhaustive, so a new row is
+//! not complete until it has a key, a default and a shape.
 
-use crate::setting_value::SettingValue;
+use crate::setting_value::{RealRange, SettingValue};
 
 /// A solver setting: a count that ends a search, or a hidden range that
 /// changes an answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Setting {
+    /// "Steps of a real search": 500 for each unknown plus one, and at
+    /// most 5,000 (`solver/core.rs::FEASIBLE_OPT_ITERS_PER_DIM`,
+    /// `solver/core.rs::MAX_ITERS`).
     RealSearchSteps,
+    /// "Combinations tried by a discrete search": 100,000
+    /// (`cpsat.rs::ENUMERATION_NODE_BUDGET`). The reference reads it.
     DiscreteCombinations,
+    /// "Values in an integer's domain": 1,000 (`cpsat.rs::MAX_INT_DOMAIN`).
     IntegerDomainValues,
+    /// "Discrete combinations in a part that also holds real unknowns": 64
+    /// (`mixed_solve.rs::MIXED_ENUMERATION_NODE_BUDGET`).
     MixedDiscreteCombinations,
+    /// "The range of a real unknown on a side no constraint bounds": 1
+    /// micrometre to 10 m for a length, minus one turn to plus one turn for
+    /// an angle, minus to plus one million in SI otherwise
+    /// (`domain.rs::default_bounds_for`).
     RealRange,
 }
 
 impl Setting {
     /// Every row of the table, in its order.
-    pub const ALL: &'static [Setting] = &[];
+    pub const ALL: &'static [Setting] = &[
+        Setting::RealSearchSteps,
+        Setting::DiscreteCombinations,
+        Setting::IntegerDomainValues,
+        Setting::MixedDiscreteCombinations,
+        Setting::RealRange,
+    ];
 
     /// The row's key, as the corpus writes it.
     pub fn key(self) -> &'static str {
-        todo!("the table's keys: step-2 of #11845")
+        match self {
+            Setting::RealSearchSteps => "real_search_steps",
+            Setting::DiscreteCombinations => "discrete_combinations",
+            Setting::IntegerDomainValues => "integer_domain_values",
+            Setting::MixedDiscreteCombinations => "mixed_discrete_combinations",
+            Setting::RealRange => "real_range",
+        }
     }
 
     /// The row `name` is the key of; none where the table holds no such
     /// row.
     pub fn named(name: &str) -> Option<Setting> {
-        todo!("the table's names, {name}: step-2 of #11845")
+        Setting::ALL.iter().copied().find(|row| row.key() == name)
     }
 
     /// The row's value where nothing sets it: today's.
     pub fn default_value(self) -> SettingValue {
-        todo!("the table's defaults: step-2 of #11845")
+        match self {
+            Setting::RealSearchSteps => SettingValue::Steps {
+                per_unknown: 500,
+                at_most: 5_000,
+            },
+            Setting::DiscreteCombinations => SettingValue::Count(100_000),
+            Setting::IntegerDomainValues => SettingValue::Count(1_000),
+            Setting::MixedDiscreteCombinations => SettingValue::Count(64),
+            Setting::RealRange => SettingValue::Range(RealRange {
+                length: (1e-6, 10.0),
+                angle: (-std::f64::consts::TAU, std::f64::consts::TAU),
+                other: (-1e6, 1e6),
+            }),
+        }
     }
 
     /// Whether `value` is of the row's shape.
     pub fn accepts(self, value: &SettingValue) -> bool {
-        todo!("the table's shapes, {value:?}: step-2 of #11845")
+        match self {
+            Setting::RealSearchSteps => matches!(value, SettingValue::Steps { .. }),
+            Setting::DiscreteCombinations
+            | Setting::IntegerDomainValues
+            | Setting::MixedDiscreteCombinations => matches!(value, SettingValue::Count(_)),
+            Setting::RealRange => matches!(value, SettingValue::Range(_)),
+        }
     }
 }
 

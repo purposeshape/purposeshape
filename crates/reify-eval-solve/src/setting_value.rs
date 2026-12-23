@@ -3,6 +3,8 @@
 //! real unknown on a side no constraint bounds. Which shape a setting takes
 //! is the table's ([`crate::settings::Setting::accepts`]).
 
+use reify_eval_core::Hash128;
+
 /// A setting's value.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SettingValue {
@@ -23,4 +25,34 @@ pub struct RealRange {
     pub angle: (f64, f64),
     /// Any other dimension, a number with no unit among them.
     pub other: (f64, f64),
+}
+
+impl SettingValue {
+    /// The value's content: its shape and the bits of each of its numbers,
+    /// so that equal values have equal content and no two values share it.
+    pub(crate) fn content(&self) -> Hash128 {
+        let mut bytes = Vec::new();
+        match self {
+            SettingValue::Count(count) => {
+                bytes.push(0);
+                bytes.extend_from_slice(&count.to_le_bytes());
+            }
+            SettingValue::Steps {
+                per_unknown,
+                at_most,
+            } => {
+                bytes.push(1);
+                bytes.extend_from_slice(&per_unknown.to_le_bytes());
+                bytes.extend_from_slice(&at_most.to_le_bytes());
+            }
+            SettingValue::Range(range) => {
+                bytes.push(2);
+                for (low, high) in [range.length, range.angle, range.other] {
+                    bytes.extend_from_slice(&low.to_bits().to_le_bytes());
+                    bytes.extend_from_slice(&high.to_bits().to_le_bytes());
+                }
+            }
+        }
+        Hash128::of_bytes(&bytes)
+    }
 }
