@@ -12,7 +12,7 @@ The Reify standard library (`std.*`) provides domain-specific functionality.
 - `std.materials` — base, mechanical, thermal, electrical, optical, chemical
 - `std.tolerancing` — dimensional, geometric (GD&T), surface
 - `std.process` — manufacturing process traits, DFM rules
-- `std.io` — import/export (STEP, STL, 3MF, etc.)
+- `std.io` — export occurrences (`STEPOutput`, `STLOutput`, `ThreeMFOutput`, `DisplayOutput`; see **Exporting a part** below), source/sink traits
 - `std.analysis` — analysis trait, stress analysis, results
 - `std.fields` — field operations, interpolation, spatial operators
 - `std.determinacy` — determinacy predicates, standard purposes
@@ -81,6 +81,30 @@ rather than an error. Those, the posed and multi-body form, and a worked example
 **Load a pavilion with membranes:** `membrane_load(structure, prestress, youngs_modulus, area, loads, supports, surface_prestress, membrane_thickness, membrane_youngs, membrane_poisson) -> MembraneLoadResult`, which adds per-patch stress deltas, principal stresses and slack flags.
 
 Worked examples: `examples/tensegrity_t_prism.ri` (free-standing form-finding), `examples/tensegrity_pavilion.ri` (form-finding, then a membrane load) and `tests/prd-gate/fixtures/s5_tensegrity_load_eval.ri` (form-finding, then `tensegrity_load`).
+
+## Exporting a part
+
+`import std.io` brings the export occurrences into scope; there is no `std.io.formats` module. Declare one occurrence per file as a `sub` of the structure that owns the solid. A file export takes `subject:` (the `Solid`) and `path:` (a `String`). Always pass `path:`: an occurrence without one writes no file. The occurrence type fixes the format, so never pass `format:`.
+
+```reify
+import std.io
+
+structure def Bracket {
+    let body = box(40mm, 20mm, 5mm)
+    sub step_out = STEPOutput(subject: body, path: "bracket.step")
+    sub stl_out = STLOutput(subject: body, path: "bracket.stl")
+}
+```
+
+`reify build bracket.ri` writes every declared file, resolving each `path` against the directory that holds the `.ri` file. `reify build bracket.ri --out-dir <dir>` resolves them against `<dir>` instead.
+
+**Optional parameters:** `STEPOutput` takes `version:`, one of `STEPVersion.AP203`, `STEPVersion.AP214` (the default) or `STEPVersion.AP242`. `STLOutput` declares `resolution:` (default `0.1mm`), but the STL writer does not read it, so changing it does not change the written mesh. `ThreeMFOutput` takes `include_materials:` and `include_colors:`, both `true` by default.
+
+**Display:** `DisplayOutput` takes `subject:` plus an optional `pane:` and `style:`. It targets a viewport pane and writes no file.
+
+**One-off file:** `reify build bracket.ri -o bracket.step` writes one file whose suffix picks the format: `.step` or `.stp`, `.stl`, or `.3mf`. This mode does not use the Output occurrences.
+
+Every export occurrence in use, plus a `DisplayStyle`: `examples/io_formats.ri`.
 
 ## Constants
 

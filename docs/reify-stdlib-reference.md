@@ -61,9 +61,9 @@ std
   process
     mod.ri         // Process trait, categories
     dfm            // DFMRule trait
-  io
-    mod.ri         // Source, Sink, Input, Buy, Output, Discard
-    formats        // STEP, STL, 3MF, Display, PointCloud
+  io               // ONE module, stdlib/io.ri (`module std.io`): Source, Sink,
+                   // Input, Buy, Output, Discard and the export/import
+                   // occurrences (STEPOutput, STLOutput, …); no submodules
   analysis
     mod.ri         // Analysis trait
     stress         // von_mises, principal_stresses, safety_factor
@@ -1814,7 +1814,7 @@ trait Buy : Source {
 }
 
 trait Output : Sink {
-    param format : OutputFormat = undef
+    param format : OutputFormat
 }
 
 trait Discard : Sink {
@@ -1835,39 +1835,68 @@ structure def Provenance {
 enum OutputFormat { STEP, STL, ThreeMF, Display }
 ```
 
-**Format occurrences (`std.io.formats`):**
+**Export occurrences (declared in `std.io`; write `import std.io`):**
+
+There is no `std.io.formats` module: `import std.io.formats` is rejected as an unknown std module.
 
 ```
-occurrence def STEPOutput : Output {
-    param subject : Structure
-    param version : STEPVersion = STEPVersion.AP214
-    constraint determined(subject.geometry)
-}
 enum STEPVersion { AP203, AP214, AP242 }
 
-occurrence def STLOutput : Output {
-    param subject : Solid
-    param resolution : Length
-}
-
-occurrence def ThreeMFOutput : Output {
-    param subject : Structure
-    param include_materials : Bool = true
-    param include_colors : Bool = true
-}
-
-occurrence def DisplayOutput : Output {
-    param subject : Geometry
-    param pane : Int = 0
-    param style : DisplayStyle = undef
-}
-
 structure def DisplayStyle {
-    param color : Vector3<Dimensionless> = vec3(0.7, 0.7, 0.7)
+    param color : Color = Color()
+    param finish : Finish = Finish.Satin
     param opacity : Real = 1.0
     param wireframe : Bool = false
 }
 
+occurrence def STEPOutput : Output {
+    param subject : Solid
+    param path : String
+    param version : STEPVersion = STEPVersion.AP214
+    param format : OutputFormat = OutputFormat.STEP
+    constraint determined(subject)
+}
+
+occurrence def STLOutput : Output {
+    param subject : Solid
+    param path : String
+    param resolution : Length = 0.1mm
+    param format : OutputFormat = OutputFormat.STL
+    constraint determined(subject)
+}
+
+occurrence def ThreeMFOutput : Output {
+    param subject : Solid
+    param path : String
+    param include_materials : Bool = true
+    param include_colors : Bool = true
+    param format : OutputFormat = OutputFormat.ThreeMF
+    constraint determined(subject)
+}
+
+occurrence def DisplayOutput : Output {
+    param subject : Solid
+    param pane : Int = 0
+    param style : DisplayStyle = DisplayStyle()
+    param format : OutputFormat = OutputFormat.Display
+}
+```
+
+- `path` is required on the three file exports (`STEPOutput`, `STLOutput`, `ThreeMFOutput`). It resolves against the directory that holds the design file, or against `<dir>` under `reify build --out-dir <dir>`.
+- `reify build <file>` without `-o` writes one file per file-export occurrence, and the occurrence type fixes the format. `reify build <file> -o <out>` writes a single file whose suffix picks the format (`.step`/`.stp`, `.stl`, `.3mf`) and does not use the occurrences.
+- An occurrence without `path` writes no file.
+- `format` is pinned by each occurrence's own default; the `Output` trait declares it without one.
+- `version` selects the STEP schema. `resolution` is declared with a `0.1mm` default, but the STL writer does not read it, so changing it does not change the written mesh.
+- `DisplayOutput` writes no file: the build reports `I_DISPLAY_OUTPUT_DEFERRED`, and the viewport drive is `docs/prds/v0_6/io-display-output-viewport.md`. It omits `constraint determined(subject)` deliberately, so a viewport can show partially-determined geometry (live preview).
+- `Color` and `Finish` come from `std.materials.appearance`, which `stdlib/io.ri` imports.
+
+`examples/io_formats.ri` instantiates every export occurrence.
+
+**Import occurrences:**
+
+The fence below predates `stdlib/io.ri` and does not match its `STEPInput` signature; read `stdlib/io.ri` for the declared parameters. Reconciling `STEPInput` and `Provenance` with `stdlib/io.ri` is owned by leaf ξ of `docs/prds/v0_6/step-assembly-import.md`. `PointCloudInput` and `PointCloudFormat` are deferred to `docs/prds/v0_6/io-import-pointcloud.md` (no `PointCloud` type exists) and are not declared in `stdlib/io.ri`.
+
+```
 occurrence def STEPInput : Input {
     param result : Structure
     param version : STEPVersion = undef
