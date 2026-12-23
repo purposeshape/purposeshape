@@ -607,6 +607,74 @@ mod tests {
         )
     }
 
+    /// `main` imports `lib`; `lib` imports `deep` privately (`import deep`,
+    /// not `pub import`) and `std.io`, and declares a private `helper`.
+    fn compile_private_import_chain() -> CompiledProgram {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let write = |name: &str, source: &str| {
+            std::fs::write(dir.path().join(name), source).expect("write fixture module");
+        };
+        write(
+            "deep.ri",
+            "module deep\n\
+             pub fn deep_fn(x: Real) -> Real { x * 2.0 }\n\
+             fn deep_private(x: Real) -> Real { x }\n",
+        );
+        write(
+            "lib.ri",
+            "module lib\n\
+             import deep\n\
+             import std.io\n\
+             fn helper(x: Real) -> Real { x + 1.0 }\n\
+             pub fn api(x: Real) -> Real { helper(deep_fn(x)) }\n",
+        );
+        let main = "module main\nimport lib\nstructure def Entry {\n    let a = api(1.0)\n}\n";
+        compile_program(
+            &dir.path().join("main.ri"),
+            main,
+            &ModuleResolver::new(dir.path()),
+            &CfgSet::default(),
+            &crate::compile_builder::auto_type_param_phase::CompileTimeIndeterminateChecker,
+        )
+    }
+
+    /// C-I9: the program holds every module its import DAG compiled, keyed by
+    /// path: `lib`, `deep` (reached only through `lib`'s private import) and
+    /// the std module `lib` imports. Each value is the module of its key, and
+    /// the entry stays [`CompiledProgram::entry`]. `imports` is unchanged: the
+    /// entry's import tier is `lib` alone, which re-exports nothing.
+    #[test]
+    fn program_modules_hold_every_module_the_import_dag_compiled() {
+        let program = compile_private_import_chain();
+        let errors: Vec<_> = program
+            .entry()
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .collect();
+        assert!(errors.is_empty(), "premise: the fixture compiles; got {errors:?}");
+
+        for dotted in ["lib", "deep", "std.io"] {
+            let key = ModulePath::from_dotted(dotted).expect("module path");
+            let module = program
+                .modules
+                .get(&key)
+                .unwrap_or_else(|| panic!("`modules` must hold `{dotted}`"));
+            assert_eq!(module.path, key, "`modules[{dotted}]` is the module `{dotted}`");
+        }
+        for (key, module) in &program.modules {
+            assert_eq!(&module.path, key, "every value is the module of its key");
+        }
+        assert!(
+            !program.modules.contains_key(&program.entry().path),
+            "the entry is `entry()`, not a `modules` entry"
+        );
+
+        let import_paths: Vec<&str> =
+            program.imports.iter().map(|unit| unit.import_path.as_str()).collect();
+        assert_eq!(import_paths, vec!["lib"], "`imports` is the entry's import tier, unchanged");
+    }
+
     fn rehomed_block(start: usize, module_keys: &[&str]) -> RehomedBlock {
         RehomedBlock {
             start,

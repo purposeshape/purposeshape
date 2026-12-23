@@ -1119,6 +1119,115 @@ fn the_function_table_dispatches_as_the_engine_table_does() {
     }
 }
 
+/// `main` imports `lib`; `lib` imports `deep` privately and `std.io`, and
+/// declares a private `helper`.
+fn compile_private_import_chain(dir: &Path) -> CompiledProgram {
+    compile_in(
+        dir,
+        &[
+            (
+                "deep",
+                "module deep\n\
+                 pub fn deep_fn(x: Real) -> Real { x * 2.0 }\n\
+                 fn deep_private(x: Real) -> Real { x }\n",
+            ),
+            (
+                "lib",
+                "module lib\n\
+                 import deep\n\
+                 import std.io\n\
+                 fn helper(x: Real) -> Real { x + 1.0 }\n\
+                 pub fn api(x: Real) -> Real { helper(deep_fn(x)) }\n",
+            ),
+        ],
+        "module main\nimport lib\nstructure def Entry {\n    let a = api(1.0)\n}\n",
+    )
+}
+
+/// C-I9 (PRD cross-module-lexical-scoping): the function table lists today's
+/// entries first, in today's order (one per signature, the entry's, its
+/// import tier's `pub` ones, then the stdlib's), then every other function of
+/// every module in `CompiledProgram::modules`: here `lib`'s private `helper`
+/// and both of `deep`'s functions, which the entry's import tier never binds.
+/// No callee appears twice, and a lone module's table is today's.
+#[test]
+fn the_function_table_lists_todays_entries_then_every_other_function_of_the_programs_modules() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = compile_private_import_chain(dir.path());
+    assert_eq!(
+        errors_of(&program),
+        Vec::<&str>::new(),
+        "precondition: no Error"
+    );
+
+    let table = DefEnv::from_program(&program).function_table();
+    let today: Vec<&CompiledFunction> =
+        program_scope::bind_program::<CompiledFunction>(&program, load_stdlib())
+            .winners()
+            .collect();
+    assert!(
+        table.len() > today.len(),
+        "the table extends today's {} entries; it holds {}",
+        today.len(),
+        table.len()
+    );
+    for (i, function) in today.iter().enumerate() {
+        assert_eq!(
+            (table[i].fn_ref(), table[i].content_hash),
+            (function.fn_ref(), function.content_hash),
+            "entry {i} of the table is today's entry {i}"
+        );
+    }
+
+    let lib = reify_core::ModulePath::single("lib");
+    let deep = reify_core::ModulePath::single("deep");
+    let rest = &table[today.len()..];
+    let in_rest = |module: &reify_core::ModulePath, name: &str| {
+        rest.iter().any(|f| &f.module == module && f.name == name)
+    };
+    assert!(in_rest(&lib, "helper"), "lib's private `helper` follows today's entries");
+    assert!(
+        !today.iter().any(|f| f.module == lib && f.name == "helper"),
+        "premise: today's table lacks lib's private `helper`"
+    );
+    let deep_module = program
+        .modules
+        .get(&deep)
+        .expect("`modules` holds `deep`, reached only through lib's private import");
+    assert!(!deep_module.functions.is_empty(), "premise: deep declares functions");
+    for function in &deep_module.functions {
+        assert!(
+            in_rest(&deep, &function.name),
+            "deep's `{}` follows today's entries",
+            function.name
+        );
+    }
+    for name in ["deep_fn", "deep_private"] {
+        assert!(in_rest(&deep, name), "deep's `{name}` is in the table");
+    }
+
+    for (i, function) in table.iter().enumerate() {
+        let callee = function.fn_ref();
+        assert!(
+            !table[..i].iter().any(|f| f.fn_ref() == callee),
+            "the table holds the callee {} twice",
+            callee.def.qualified()
+        );
+    }
+
+    let lone_today: Vec<reify_ir::FnRef> =
+        program_scope::bind_program::<CompiledFunction>(program.entry(), load_stdlib())
+            .winners()
+            .map(CompiledFunction::fn_ref)
+            .collect();
+    let lone: Vec<reify_ir::FnRef> = DefEnv::of_module(program.entry(), load_stdlib())
+        .function_table()
+        .iter()
+        .map(CompiledFunction::fn_ref)
+        .collect();
+    assert_eq!(lone, lone_today, "a lone module's table is today's");
+}
+
 /// The stdlib's own declaration of template `name`.
 fn stdlib_template(name: &str) -> &'static TopologyTemplate {
     template_in(&stdlib_module_declaring(name).templates, name)
