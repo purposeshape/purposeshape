@@ -340,9 +340,9 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn every_kernel_refusal_converts_variant_for_variant() {
-        let cases = [
+    /// Each kernel refusal the worker answers, with the answer it must give.
+    fn kernel_refusals_and_answers() -> [(GmshMeshError, MeshError); 5] {
+        [
             (
                 GmshMeshError::Geometry {
                     stage: MeshStage::Classify,
@@ -383,19 +383,62 @@ mod tests {
                 GmshMeshError::InvalidSize { h: -0.5 },
                 MeshError::InvalidSize { h: -0.5 },
             ),
-        ];
-        for (kernel, answered) in cases {
+        ]
+    }
+
+    #[test]
+    fn every_kernel_refusal_converts_variant_for_variant() {
+        for (kernel, answered) in kernel_refusals_and_answers() {
             assert_eq!(answer_for(kernel), Ok(answered));
         }
+        let unavailable = GmshMeshError::LibraryUnavailable {
+            reason: "finalized".to_string(),
+        };
         assert_eq!(
-            answer_for(GmshMeshError::LibraryUnavailable {
-                reason: "finalized".to_string(),
-            }),
+            answer_for(unavailable.clone()),
             Err(Exit {
                 code: GMSH_UNAVAILABLE_EXIT_CODE,
-                reason: "gmsh is unavailable in this process: finalized".to_string(),
+                reason: unavailable.to_string(),
             })
         );
+    }
+
+    /// The engine inherits the worker's stderr, so a person reads the exit
+    /// reason: it must say why gmsh is unavailable. `LibraryUnavailable` has
+    /// no `MeshError` counterpart, so the `Display` parity test does not
+    /// reach it; this names the cause without pinning the wording around it.
+    #[test]
+    fn the_unavailable_exit_reason_names_its_cause() {
+        let cause = "finalized";
+        let unavailable = GmshMeshError::LibraryUnavailable {
+            reason: cause.to_string(),
+        };
+        let exit = answer_for(unavailable)
+            .expect_err("gmsh becoming unavailable is an exit, not an answer");
+        assert!(
+            exit.reason.contains(cause),
+            "the exit reason {:?} should name its cause {cause:?}",
+            exit.reason
+        );
+    }
+
+    /// The two enums' `Display` wording must stay in step, the worker naming
+    /// gmsh as "the mesher".
+    #[test]
+    fn each_answered_refusal_reads_as_the_kernels_with_gmsh_named_the_mesher() {
+        for (kernel, _) in kernel_refusals_and_answers() {
+            let kernel_text = kernel.to_string();
+            let expected = match kernel_text.strip_prefix("gmsh ") {
+                Some(rest) => format!("the mesher {rest}"),
+                None => kernel_text.clone(),
+            };
+            let answered = answer_for(kernel).expect("a mesh refusal is answered, not an exit");
+            assert_eq!(
+                answered.to_string(),
+                expected,
+                "the worker's answer to the kernel refusal {kernel_text:?}"
+            );
+        }
     }
 
     #[test]
