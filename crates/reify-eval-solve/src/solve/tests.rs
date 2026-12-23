@@ -1174,3 +1174,31 @@ fn no_kind_not_built_yet_names_the_objectives_or_the_default() {
     }
     assert_ne!(task(UnbuiltSolve::DefaultOverRealNumbers), 11842);
 }
+
+/// `owner-constraint-on-child-decision-counts`: `a`'s own `k == 100mm -
+/// len` holds exactly in real numbers at every listed `u`, but `100mm -
+/// 60mm` is not `40mm` in floating point. A miss below the arithmetic's
+/// rounding is no miss, so the `==` comparison leaves 60 mm and 70 mm and
+/// `minimize u` takes 60 mm (ruled answer), not the comparison 70 mm.
+#[test]
+fn an_eq_missed_only_by_rounding_leaves_the_choice_to_the_objective() {
+    let source = "structure def Beam { param len : Length   param k : Length = auto   \
+                  constraint k == 100mm - len }\n\
+                  structure def Asm { let u : Length = auto   constraint u >= 1mm   \
+                  constraint u <= 99mm   minimize u   sub a : Beam { len = u }   \
+                  constraint self.a.k <= 40mm }\n";
+    let lists = [
+        ("Asm.u", mms(&[50.0, 60.0, 70.0])),
+        ("Asm.a.k", mms(&[30.0, 40.0, 50.0])),
+    ];
+    let answered = answers(source, "Asm", &lists, &["Asm/solves.u", "Asm.a/solves.k"]);
+    assert_eq!(answered[0], by_objective(mm(60.0), 0));
+    assert_eq!(
+        answered[1],
+        HostAnswer::Decision(DecisionAnswer::Decided {
+            value: mm(40.0),
+            notes: Vec::new(),
+            settled_by: SettledBy::Pinned,
+        })
+    );
+}

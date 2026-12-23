@@ -11,6 +11,13 @@
 //! largest first, then the next (PROPOSED in 2.2, for a part with several
 //! such constraints); a candidate with fewer misses compares as if its
 //! others were exact.
+//!
+//! A miss smaller than [`ROUNDING_RESOLUTION`] of its tolerance is no miss:
+//! it is the floating-point rounding of the arithmetic on the sides, not a
+//! distance the design shows (`100mm - 60mm` is not `40mm` in binary, and
+//! without this `owner-constraint-on-child-decision-counts` would take the
+//! listed value whose subtraction happens to round exactly over the one
+//! its objective prefers; leaf ζ, #11842).
 
 use std::cmp::Ordering;
 
@@ -19,6 +26,14 @@ use reify_core::scalar_tolerance::equality_band;
 use reify_eval_instances::{Comparison, MeasureTree};
 use reify_eval_source::Comparing;
 use reify_ir::Value;
+
+/// The fraction of an `==`'s tolerance below which a miss is the rounding
+/// of the sides' arithmetic and counts as exact. The tolerance is at least
+/// a micrometre for a length and 1e-9 of the value for any
+/// dimension (`reify_core::scalar_tolerance`), so this is a picometre for
+/// a length, far above the rounding of design values in `f64` and far
+/// below any distance a listed value or the stated tolerance separates.
+const ROUNDING_RESOLUTION: f64 = 1e-6;
 
 /// A candidate's misses, largest first. Less is closer.
 #[derive(Debug, Clone)]
@@ -87,7 +102,12 @@ fn miss(comparison: &Comparison) -> Option<f64> {
         return Some(0.0);
     }
     let (_, upper) = equality_band(right, right, dimension);
-    Some((left - right).abs() / (upper - right))
+    let fraction = (left - right).abs() / (upper - right);
+    Some(if fraction < ROUNDING_RESOLUTION {
+        0.0
+    } else {
+        fraction
+    })
 }
 
 /// A number's SI magnitude and dimension.
@@ -197,6 +217,21 @@ mod tests {
         assert_eq!(exact.misses(), &[0.0]);
         assert_eq!(exact.cmp(&missed), Ordering::Less);
         assert!(exact < missed);
+    }
+
+    /// A miss no larger than the floating-point rounding of the sides is
+    /// exact: `100mm - 60mm` is not `40mm` in binary, though it is in real
+    /// numbers. A miss of a thousandth of the tolerance is still a miss.
+    #[test]
+    fn a_miss_within_the_rounding_of_the_arithmetic_is_exact() {
+        let rounded = Value::length(0.1 - 0.06);
+        assert_ne!(rounded, mm(40.0), "the premise: the sides differ in binary");
+        let misses = of(&[eq(rounded, mm(40.0))]);
+        assert_eq!(misses.misses(), &[0.0]);
+        assert_eq!(misses, of(&[eq(mm(40.0), mm(40.0))]));
+        let missed = of(&[eq(near_20mm(0.001), mm(20.0))]);
+        assert!(missed.misses()[0] > 0.0, "{:?}", missed.misses());
+        assert!(of(&[eq(mm(20.0), mm(20.0))]) < missed);
     }
 
     #[test]
