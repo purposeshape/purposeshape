@@ -212,30 +212,14 @@ fn fn_body_ctor_of_same_module_structure_resolves_its_stdlib_default() {
     assert_wrapped_equals_direct(&result, "FnBodyCtorRoute", "direct_first", "via_fn_first");
 }
 
-/// `structure.cell` is Undef, and its recorded cause is an
-/// `OpContractFailed { UnboundCallee }`: its call names a callee the evaluated
-/// function table does not hold (C-I8, INV-SF-1).
-fn assert_unbound_callee(
-    engine: &reify_eval::Engine,
-    result: &EvalResult,
-    structure: &str,
-    cell: &str,
-) {
+/// `structure.cell` evaluates to the stdlib's `standard_sheet_thicknesses()`
+/// list (`[0.5mm, …, 10.0mm]`, 13 entries), the callee the compiler bound.
+#[track_caller]
+fn assert_is_the_stdlib_sheet_list(result: &EvalResult, structure: &str, cell: &str) {
+    let value = cell_value(result, structure, cell);
     assert!(
-        cell_value(result, structure, cell).is_undef(),
-        "{structure}.{cell} must be Undef"
-    );
-    let causes = engine.undef_causes();
-    let cause = causes.get(&ValueCellId::new(structure, cell));
-    assert!(
-        matches!(
-            cause,
-            Some(UndefCause::OpContractFailed {
-                code: reify_core::DiagnosticCode::UnboundCallee,
-                ..
-            })
-        ),
-        "{structure}.{cell} must carry OpContractFailed {{ UnboundCallee }}; got {cause:?}"
+        matches!(&value, Value::List(items) if items.len() == 13),
+        "{structure}.{cell} must be the stdlib's 13-entry sheet list; got {value:?}"
     );
 }
 
@@ -245,16 +229,13 @@ fn assert_unbound_callee(
 /// exactly (PRD cross-module-lexical-scoping C-I8) instead of re-resolving it
 /// user-first as it once did, when the wrapper evaluated to the shadow's
 /// `[7mm]`. The evaluated table binds one function per signature, so the
-/// shadow keeps the stdlib fn out of it, and C-I9's extension of the table
-/// adds only the functions of `CompiledProgram::modules`: the ambient prelude
-/// is not among them, and a lone module has none. So the wrapper's call is
-/// Undef with its cause recorded, where the compiler's answer is the stdlib
-/// list. The direct call still runs the shadow.
+/// shadow wins the stdlib fn's slot, and C-I9's extension of the table lists
+/// the shadowed prelude function after the winners, so the wrapper runs the
+/// stdlib fn: the compiler's answer. The direct call still runs the shadow.
 #[test]
-fn a_later_declared_user_shadow_leaves_the_wrappers_stdlib_callee_unbound() {
+fn a_later_declared_user_shadow_leaves_the_wrapper_on_its_stdlib_callee() {
     let compiled = bootstrap_parse_and_compile_with_stdlib(LATER_SHADOW_SRC);
     let mut engine = make_simple_engine();
-    engine.set_capture_undef_causes(true);
     let result = engine.eval(&compiled);
 
     let top = cell_value(&result, "LaterShadow", "top");
@@ -262,17 +243,17 @@ fn a_later_declared_user_shadow_leaves_the_wrappers_stdlib_callee_unbound() {
         matches!(&top, Value::List(items) if items.len() == 1),
         "premise: the direct call runs the user shadow `[7mm]`; got {top:?}"
     );
-    assert_unbound_callee(&engine, &result, "LaterShadow", "via_wrapper");
+    assert_is_the_stdlib_sheet_list(&result, "LaterShadow", "via_wrapper");
 }
 
 /// The same shadow when its return type differs from the stdlib fn's: the
-/// `List<Length>`-typed wrapper's stdlib callee is unbound as above (it once
-/// evaluated to the shadow's bare Length), and indexing it is Undef.
+/// `List<Length>`-typed wrapper still runs its stdlib callee (it once
+/// evaluated to the shadow's bare Length), and indexing it reads the list's
+/// first entry.
 #[test]
-fn a_later_declared_retyped_shadow_leaves_the_wrappers_stdlib_callee_unbound() {
+fn a_later_declared_retyped_shadow_leaves_the_wrapper_on_its_stdlib_callee() {
     let compiled = bootstrap_parse_and_compile_with_stdlib(LATER_RETYPED_SHADOW_SRC);
     let mut engine = make_simple_engine();
-    engine.set_capture_undef_causes(true);
     let result = engine.eval(&compiled);
 
     let top = cell_value(&result, "LaterRetypedShadow", "top");
@@ -280,10 +261,11 @@ fn a_later_declared_retyped_shadow_leaves_the_wrappers_stdlib_callee_unbound() {
         !top.is_undef() && !matches!(top, Value::List(_)),
         "premise: the user shadow returns a bare Length; got {top:?}"
     );
-    assert_unbound_callee(&engine, &result, "LaterRetypedShadow", "via_wrapper");
+    assert_is_the_stdlib_sheet_list(&result, "LaterRetypedShadow", "via_wrapper");
+    let indexed = cell_value(&result, "LaterRetypedShadow", "indexed");
     assert!(
-        cell_value(&result, "LaterRetypedShadow", "indexed").is_undef(),
-        "indexing the wrapper's Undef value must be Undef"
+        !indexed.is_undef() && !matches!(indexed, Value::List(_)),
+        "indexing the wrapper's list reads its first entry; got {indexed:?}"
     );
 }
 

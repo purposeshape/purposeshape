@@ -90,6 +90,18 @@ pub struct MaterializationAnnotationArg {
 /// it lacks, and is built only when an `Expr` arg needs compiling. #11493
 /// compiles these args where they are written and retires it.
 ///
+/// Interim leak, owned by #11493: the signatures today's table lacks are other
+/// modules' functions the template's module cannot see, so this bare-name
+/// compile sees them too. A library's private `helper(Int)` beside the
+/// entry's `helper(Real)` makes `@test_eval(helper(3))` resolve to the
+/// library's function; a library-private name the entry does not declare
+/// resolves where it was an unresolved name; and `compile_expr`'s bare-name
+/// probes for a user function shadowing a builtin (`box`, `filter`, `cost`,
+/// `generate`, …) see other modules' private functions. The slice is the
+/// held engine's installed table, which carries no boundary between today's
+/// entries and C-I9's extension, so the reduction cannot keep only the
+/// visible prefix here.
+///
 /// Returns an empty `Vec` when there are no `AtMaterialization` arg slots,
 /// allowing the call site to fast-path structures with no materialization-time
 /// annotations.

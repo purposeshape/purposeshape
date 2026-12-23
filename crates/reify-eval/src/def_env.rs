@@ -143,28 +143,34 @@ impl<'p> DefEnv<'p> {
 
     /// The program's dispatch table (§10 Q4): the bound functions in
     /// precedence order, one per signature (name and parameter types), then,
-    /// for each module of [`CompiledProgram::modules`] in path order, each of
-    /// its functions in declaration order whose callee
-    /// ([`CompiledFunction::fn_ref`]) the table does not already hold (PRD
-    /// cross-module-lexical-scoping C-I9). Evaluation looks a call's callee up
-    /// exactly over the whole slice (C-I8), so a library's private function,
-    /// or a function of a module only another module imports, is found where
-    /// its module's own code calls it. A lone module compiled no other
-    /// module, so its table is the bound functions alone. The held engine
-    /// code installs this table unchanged; its one consumer that resolves by
-    /// bare name, the `@test_eval` compile, reduces it first
-    /// (`reify_compiler::compile_materialization_annotation_args`).
+    /// for each module of [`CompiledProgram::modules`] in path order and then
+    /// each module of the prelude in order, each of its functions in
+    /// declaration order whose callee ([`CompiledFunction::fn_ref`]) the table
+    /// does not already hold (PRD cross-module-lexical-scoping C-I9).
+    /// Evaluation looks a call's callee up exactly over the whole slice (C-I8),
+    /// so a library's private function, a function of a module only another
+    /// module imports, or a prelude function a same-signature user function
+    /// shadows, is found where code the compiler bound to it calls it. A lone
+    /// module compiled no other module, so its extension is the prelude's
+    /// alone. Every prelude function is already an ambient candidate of the
+    /// binding, so the prelude adds only functions a same-signature winner
+    /// shadows, each after that winner. The held engine code installs this
+    /// table unchanged; its one consumer that resolves by bare name, the
+    /// `@test_eval` compile, reduces it to the first function per signature
+    /// first (`reify_compiler::compile_materialization_annotation_args`).
     pub fn function_table(&self) -> Arc<[CompiledFunction]> {
         let mut table: Vec<CompiledFunction> =
             program_scope::bind_program::<CompiledFunction>(self.root, self.prelude)
                 .winners()
                 .cloned()
                 .collect();
-        if self.modules.is_empty() {
-            return table.into();
-        }
         let mut listed: HashSet<FnRef> = table.iter().map(CompiledFunction::fn_ref).collect();
-        for function in self.modules.values().flat_map(|module| &module.functions) {
+        for function in self
+            .modules
+            .values()
+            .chain(self.prelude)
+            .flat_map(|module| &module.functions)
+        {
             if listed.insert(function.fn_ref()) {
                 table.push(function.clone());
             }
