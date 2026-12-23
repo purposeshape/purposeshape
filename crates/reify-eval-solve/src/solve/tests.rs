@@ -9,7 +9,9 @@ use reify_eval_instances::{
 };
 use reify_ir::Value;
 
-use crate::search::Search;
+use crate::search::{Proposals, Search};
+use crate::setting_inputs::ReadSettings;
+use crate::settings::Setting;
 use crate::test_host::{
     answers, answers_geometry_row_emptied, answers_registered, answers_with_settings, mm,
 };
@@ -536,8 +538,13 @@ const BOUNDED: &str =
 struct TwelveThenFive;
 
 impl Search for TwelveThenFive {
-    fn proposals(_lists: &[Vec<Value>]) -> Vec<Vec<Value>> {
-        vec![vec![mm(12.0)], vec![mm(5.0)]]
+    const SETTINGS: &'static [Setting] = &[];
+
+    fn proposals(_lists: &[Vec<Value>], _settings: &ReadSettings) -> Proposals {
+        Proposals {
+            candidates: vec![vec![mm(12.0)], vec![mm(5.0)]],
+            stopped: None,
+        }
     }
 }
 
@@ -545,8 +552,13 @@ impl Search for TwelveThenFive {
 struct TwelveAlone;
 
 impl Search for TwelveAlone {
-    fn proposals(_lists: &[Vec<Value>]) -> Vec<Vec<Value>> {
-        vec![vec![mm(12.0)]]
+    const SETTINGS: &'static [Setting] = &[];
+
+    fn proposals(_lists: &[Vec<Value>], _settings: &ReadSettings) -> Proposals {
+        Proposals {
+            candidates: vec![vec![mm(12.0)]],
+            stopped: None,
+        }
     }
 }
 

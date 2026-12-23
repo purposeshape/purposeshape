@@ -36,7 +36,7 @@ use crate::answers::{self, Fitting, PartAnswer, PartOutcome};
 use crate::before_first_trial::Before;
 use crate::reference_candidates::{self, ReferenceCandidates};
 use crate::search::Search;
-use crate::setting_inputs;
+use crate::setting_inputs::{self, ReadSettings};
 use crate::unbuilt_kinds::{self, GroupMember, PartMember};
 use crate::{before_first_trial, core_seam, kind_ids, last_trial, parts, trials};
 
@@ -226,8 +226,12 @@ async fn tried<S: Search>(
         turned_down: Vec::new(),
         inner: None,
         shows_nothing: None,
+        stopped: None,
     };
-    for candidate in S::proposals(&lists) {
+    let settings = ReadSettings::of(S::SETTINGS, S::SETTINGS.iter().map(|_| None));
+    let proposals = S::proposals(&lists, &settings);
+    outcome.stopped = proposals.stopped;
+    for candidate in proposals.candidates {
         let trial = trials::trial(cx, problem, present, part, &candidate);
         match acceptance::judge(&trial, problem, &own).await {
             Judgement::Fits(closeness) => outcome.fitting.push(Fitting {

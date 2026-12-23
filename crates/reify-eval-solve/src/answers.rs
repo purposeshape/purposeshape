@@ -45,6 +45,8 @@ pub(crate) struct PartOutcome<U> {
     /// kept: any such trial makes it the part's answer (C4), since no
     /// candidate whose trial showed nothing can be settled away.
     pub(crate) shows_nothing: Option<ShowsNothing>,
+    /// What stopped the search before it proposed every candidate it has.
+    pub(crate) stopped: Option<StoppedBy>,
 }
 
 /// A fitting candidate: its values in the part's order, and how close it
@@ -83,6 +85,7 @@ pub(crate) fn answer<U: Clone>(outcome: PartOutcome<U>) -> PartAnswer<U> {
         turned_down,
         inner,
         shows_nothing,
+        stopped: _,
     } = outcome;
     let every = |reason: Reason| {
         PartAnswer::Decisions(
@@ -150,6 +153,7 @@ mod tests {
             turned_down: Vec::new(),
             inner: None,
             shows_nothing: None,
+            stopped: None,
         }
     }
 
@@ -368,6 +372,65 @@ mod tests {
         assert_eq!(
             decisions(answer(part)),
             vec![("a", none_found.clone()), ("b", none_found)]
+        );
+    }
+
+    fn stopped_at(limit: u64) -> StoppedBy {
+        StoppedBy::Setting {
+            key: "discrete_combinations",
+            value: limit,
+        }
+    }
+
+    /// A search that stopped has not tried every candidate, so it cannot
+    /// claim a best: every unknown of the part answers "none found",
+    /// naming what stopped it, whatever fits.
+    #[test]
+    fn a_stopped_part_answers_none_found_naming_the_setting_whatever_fits() {
+        let mut part = outcome(&[("a", D), ("b", R)]);
+        part.fitting = vec![fits(vec![Value::Int(3), Value::length(0.005)], &[])];
+        part.stopped = Some(stopped_at(4));
+        let none_found = Decision::NotDecided(Reason::NoneFound {
+            stopped_by: stopped_at(4),
+            tie: Vec::new(),
+        });
+        assert_eq!(
+            decisions(answer(part)),
+            vec![("a", none_found.clone()), ("b", none_found)]
+        );
+    }
+
+    /// C4 is judged first: a trial that showed nothing gives the part its
+    /// answer though the search also stopped.
+    #[test]
+    fn a_trial_that_showed_nothing_outranks_the_stop() {
+        let inner = SolveFailure::NotBuiltYet {
+            kind: UnbuiltSolve::RealSearch,
+        };
+        let mut part = outcome(&[("n", D)]);
+        part.fitting = vec![fits(ints(&[2]), &[])];
+        part.shows_nothing = Some(ShowsNothing::Failure(inner.clone()));
+        part.stopped = Some(stopped_at(4));
+        let PartAnswer::Failure(failure) = answer(part) else {
+            panic!("the inner solve's own failure, though the search stopped");
+        };
+        assert_eq!(failure, inner);
+
+        let mut part = outcome(&[("n", D)]);
+        part.shows_nothing = Some(ShowsNothing::NoneFound {
+            stopped_by: StoppedBy::NoCandidates,
+            tie: Vec::new(),
+        });
+        part.stopped = Some(stopped_at(4));
+        assert_eq!(
+            decisions(answer(part)),
+            vec![(
+                "n",
+                Decision::NotDecided(Reason::NoneFound {
+                    stopped_by: StoppedBy::NoCandidates,
+                    tie: Vec::new(),
+                })
+            )]
         );
     }
 }
