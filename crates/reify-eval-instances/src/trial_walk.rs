@@ -389,11 +389,12 @@ pub struct StructureSeen {
     pub at: Place,
     pub read: Structure,
     pub fate: Fate,
-    /// Whether the read depended on what the trial supposes.
-    pub depended: bool,
     /// Where its gap starts: some for each structure read of undetermined
     /// presence a walk of a part ([`walk_part`]) reads, as
-    /// [`VerdictSeen::gap`] is, none otherwise.
+    /// [`VerdictSeen::gap`] is, none otherwise. A structure read carries no
+    /// "depended on the trial" flag: that flag is sound only as "cannot
+    /// affect", so a solve judges a structure read by where it starts
+    /// ([`Walked::part_can_affect`]), as it judges a verdict.
     pub gap: Option<Gap>,
 }
 
@@ -1294,30 +1295,22 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
         at: Vec<Step>,
         read: Structure,
     ) -> Result<Option<Arc<T>>, Stopped> {
-        let (got, failure, depended) = self
+        let (got, failure, _) = self
             .trial
             .read_failing::<T>(&before_trial::below_instance(&at))
             .await;
-        let place = cause_follow::read_place(&at).to_vec();
         let follows = self.part.is_some();
-        let problem = self
-            .entered
-            .iter()
-            .rev()
-            .find(|entered| entered.at == from)
-            .map(|entered| entered.problem.get());
-        let placed = |read: &Ref| cause_follow::placed_from_reader(from, problem, &at, read);
         let (value, fate, gap) = match got {
             Read::Value(value) => (Some(value), Fate::Read, None),
             Read::Absent => (None, Fate::Absent, None),
             Read::PresenceUndetermined(class) => {
                 let gap = match follows {
                     true => {
-                        let cell = failure
-                            .as_ref()
-                            .and_then(PresenceUndetermined::of)
-                            .map(|undetermined| placed(&undetermined.undefined_at));
-                        Some(follow_structure_presence(self.trial, place.clone(), cell).await)
+                        let cell = failure.as_ref().and_then(PresenceUndetermined::of).map(
+                            |undetermined| self.placed_from(from, &at, &undetermined.undefined_at),
+                        );
+                        let place = cause_follow::read_place(&at).to_vec();
+                        Some(follow_structure_presence(self.trial, place, cell).await)
                     }
                     false => None,
                 };
@@ -1325,17 +1318,14 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             }
             Read::Failed => {
                 let failure = failure.expect("a failed read gives its failure");
+                let place = cause_follow::read_place(&at).to_vec();
                 let failed = match follows {
                     true => {
-                        let hop = match &failure {
-                            Failure::BlockedBy { at: read } => Some((placed(read), read.clone())),
-                            _ => None,
-                        };
-                        follow_blocked(self.trial, place.clone(), failure, hop).await
+                        let hop = blocked_at(&failure)
+                            .map(|read| (self.placed_from(from, &at, read), read.clone()));
+                        follow_blocked(self.trial, place, failure, hop).await
                     }
-                    false => {
-                        FailedSeen::of(PlaceName::new(place.clone(), Located::Below), &failure)
-                    }
+                    false => FailedSeen::of(PlaceName::new(place, Located::Below), &failure),
                 };
                 (None, Fate::Failed(failed), None)
             }
@@ -1344,10 +1334,24 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             at: Place(at),
             read,
             fate,
-            depended,
             gap,
         }))?;
         Ok(value)
+    }
+
+    /// Where `read`, a ref the node at `at` reported to a structure read
+    /// made from the entered instance at `from`, is below the owner, by the
+    /// problem `from` was entered with ([`cause_follow::placed_from_reader`]).
+    /// Asked only of a read that gave no value, so a read that gives one
+    /// looks up no entered instance.
+    fn placed_from(&self, from: &[Step], at: &[Step], read: &Ref) -> Placed {
+        let problem = self
+            .entered
+            .iter()
+            .rev()
+            .find(|entered| entered.at == from)
+            .map(|entered| entered.problem.get());
+        cause_follow::placed_from_reader(from, problem, at, read)
     }
 }
 
@@ -1407,17 +1411,26 @@ async fn follow_presence(
         .map(|constraint| constraint.guards.clone())
         .unwrap_or_default();
     for guard in guards {
-        let guard_at = joined(at, &guard.steps);
-        if let (Read::Value(cell), _) = trial
-            .read::<CellResult>(&before_trial::below_instance(&guard_at))
-            .await
-            && let Some(undefined) = &cell.undefined
-        {
-            let following = Following::of_guard(verdict.to_vec(), guard_at, undefined);
-            return followed(trial, following).await;
+        if let Some(gap) = follow_guard_cell(trial, verdict, joined(at, &guard.steps)).await {
+            return gap;
         }
     }
     Gap::at(verdict.to_vec())
+}
+
+/// Where the gap of the node at `node` starts through the guard cell at
+/// `cell`, read through `trial`: where the cell holds an undefined value,
+/// followed from it as an undetermined verdict's cause is; none where it
+/// holds a value or gives none. The one step both presence followers take.
+async fn follow_guard_cell(trial: &Trial<'_>, node: &[Step], cell: Vec<Step>) -> Option<Gap> {
+    let (Read::Value(read), _) = trial
+        .read::<CellResult>(&before_trial::below_instance(&cell))
+        .await
+    else {
+        return None;
+    };
+    let undefined = read.undefined.as_ref()?;
+    Some(followed(trial, Following::of_guard(node.to_vec(), cell, undefined)).await)
 }
 
 /// Where the gap of a structure read of undetermined presence, of the
@@ -1431,12 +1444,9 @@ async fn follow_structure_presence(
     cell: Option<Placed>,
 ) -> Gap {
     if let Some(Placed::Below(cell)) = cell
-        && let (Read::Value(read), _) = trial
-            .read::<CellResult>(&before_trial::below_instance(&cell))
-            .await
-        && let Some(undefined) = &read.undefined
+        && let Some(gap) = follow_guard_cell(trial, &place, cell).await
     {
-        return followed(trial, Following::of_guard(place, cell, undefined)).await;
+        return gap;
     }
     Gap::at(place)
 }
@@ -1444,13 +1454,21 @@ async fn follow_structure_presence(
 /// The failure `failure` of the verdict at `verdict`, followed through
 /// `trial` from its first hop ([`follow_blocked`]).
 async fn follow_failure(trial: &Trial<'_>, verdict: &[Step], failure: Failure) -> FailedSeen {
-    let hop = match &failure {
-        Failure::BlockedBy { at: read } => {
-            Some((placed_by(trial, verdict, true, read).await, read.clone()))
-        }
-        _ => None,
+    let hop = match blocked_at(&failure) {
+        Some(read) => Some((placed_by(trial, verdict, true, read).await, read.clone())),
+        None => None,
     };
     follow_blocked(trial, verdict.to_vec(), failure, hop).await
+}
+
+/// The ref `failure` is the core's blocked-by at, where it is one: the
+/// next hop a failure is followed by ([`follow_blocked`]); none for every
+/// other failure, which starts where it is.
+fn blocked_at(failure: &Failure) -> Option<&Ref> {
+    match failure {
+        Failure::BlockedBy { at } => Some(at),
+        _ => None,
+    }
 }
 
 /// Where `read`, a ref the node at `node` (a verdict where `verdict`)
@@ -1516,11 +1534,9 @@ async fn follow_blocked(
             }
             Some(found) => found,
         };
-        hop = match &found {
-            Failure::BlockedBy { at: read } => {
-                Some((placed_by(trial, &next, false, read).await, read.clone()))
-            }
-            _ => None,
+        hop = match blocked_at(&found) {
+            Some(read) => Some((placed_by(trial, &next, false, read).await, read.clone())),
+            None => None,
         };
         node = next;
         failure = found;
