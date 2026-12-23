@@ -481,9 +481,10 @@ fn at_most(walk: GateWalk, longest: usize) -> Walk {
 }
 
 /// Walks narrowed to reach, in few moves, two sessions whose cores
-/// differ in one part of the fingerprint alone, so that the test fails
-/// where that part is left out. Each pair is the first the test found
-/// with that part left out:
+/// differ in one part of the fingerprint alone: they were narrowed so
+/// that the test failed where that part was left out, and they hold
+/// merging sound over those sessions. Each pair is the first the test
+/// found with that part left out:
 /// - what is left of a budget: [x] and [x] again, each with a budget of
 ///   2, the first ended; against [x] with a budget of 2, ended, run,
 ///   then [x] with a budget of 2. The second request spent two paths in
@@ -507,10 +508,11 @@ fn at_most(walk: GateWalk, longest: usize) -> Walk {
 /// the other. The two sessions of the section in flight share one only
 /// where the ungated kernel's thread has not made the first section's box
 /// when they are keyed, so whether the test fails without that part
-/// depends on how far the thread has got: measured by #12725 on
-/// 2026-12-23, it failed in three runs of three at a load average near
-/// 150, where #11516's step-21 had seen it pass. The walks stay, and hold
-/// merging sound over those sessions. The two parts are shown by
+/// depends on how far the thread has got (what each run saw: the
+/// snapshot-function skill's rows under "The fingerprint, a part left
+/// out"). Of the three, only the budgets pair still fails the test
+/// wherever its part is left out. The walks stay, and hold merging sound
+/// over those sessions. The two other parts are shown by
 /// `fingerprint::a_confirmation_under_way_from_another_source_is_in_the_fingerprint`
 /// and `fingerprint::a_section_in_flight_whose_body_was_dropped_is_in_the_fingerprint`.
 fn narrowed() -> Vec<Walk> {
