@@ -8,7 +8,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use reify_test_support::{TempDir, prefixed_tempdir};
+use reify_test_support::examples_corpus::tracked_fixture_repo;
+use reify_test_support::prefixed_tempdir;
 
 /// The corpus every repo-wide sweep reads: [`tracked_ri_paths`] without every
 /// path verify's scope classifier (the `inert` fact of
@@ -109,35 +110,6 @@ fn tracked_ri_paths(root: &Path) -> Vec<String> {
         .collect();
     out.sort();
     out
-}
-
-/// A throwaway git repository whose index tracks each `(repo-relative path,
-/// source)` pair. No commit is made: `git ls-files` reads the index.
-pub fn tracked_fixture_repo(files: &[(&str, &str)]) -> TempDir {
-    let dir = prefixed_tempdir("reify-tracked-corpus-fixture-");
-    for (rel, source) in files {
-        let path = dir.path().join(rel);
-        let parent = path.parent().expect("a repo-relative path has a parent");
-        std::fs::create_dir_all(parent)
-            .unwrap_or_else(|e| panic!("cannot create {}: {e}", parent.display()));
-        std::fs::write(&path, source)
-            .unwrap_or_else(|e| panic!("cannot write {}: {e}", path.display()));
-    }
-    for args in [&["init", "-q"][..], &["add", "--", "."][..]] {
-        let output = reify_git_env::command(dir.path())
-            .args(args)
-            .output()
-            .unwrap_or_else(|e| panic!("cannot run `git {}`: {e}", args.join(" ")));
-        assert!(
-            output.status.success(),
-            "`git {}` failed in {} ({}): {}",
-            args.join(" "),
-            dir.path().display(),
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    dir
 }
 
 /// The scope classifier's `inert` fact for each of `paths`, in order, from one

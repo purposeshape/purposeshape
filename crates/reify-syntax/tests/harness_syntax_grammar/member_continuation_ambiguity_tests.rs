@@ -12,11 +12,10 @@
 //! that the join is now reported instead of being silently picked. See
 //! `crates/reify-syntax/src/member_continuation.rs` for the normative rule.
 
-use crate::common::tracked_corpus::{
-    INERT_PROBE_RI, swept_ri_paths, tracked_fixture_repo, workspace_root,
-};
+use crate::common::tracked_corpus::{INERT_PROBE_RI, swept_ri_paths, workspace_root};
 use reify_ast::ParseErrorKind;
 use reify_core::ModulePath;
+use reify_test_support::examples_corpus::tracked_fixture_repo;
 use std::path::Path;
 
 /// REPRO 1 from task #7094: leading-operator continuation inside a structure

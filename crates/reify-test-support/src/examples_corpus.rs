@@ -20,6 +20,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::temp_dirs::{TempDir, prefixed_tempdir};
+
 /// Absolute path to the workspace `examples/` directory.
 ///
 /// Resolved at run time by [`crate::workspace_root::workspace_root`], whichever
@@ -224,6 +226,35 @@ pub fn filter_skipped<'p, 'k>(
     skip_keys: impl IntoIterator<Item = &'k str>,
 ) -> Vec<(&'p PathBuf, String)> {
     filter_skipped_under(examples_dir(), paths, skip_keys)
+}
+
+/// A throwaway git repository whose index tracks each `(repo-relative path,
+/// source)` pair. No commit is made: `git ls-files` reads the index.
+pub fn tracked_fixture_repo(files: &[(&str, &str)]) -> TempDir {
+    let dir = prefixed_tempdir("reify-tracked-corpus-fixture-");
+    for (rel, source) in files {
+        let path = dir.path().join(rel);
+        let parent = path.parent().expect("a repo-relative path has a parent");
+        std::fs::create_dir_all(parent)
+            .unwrap_or_else(|e| panic!("cannot create {}: {e}", parent.display()));
+        std::fs::write(&path, source)
+            .unwrap_or_else(|e| panic!("cannot write {}: {e}", path.display()));
+    }
+    for args in [&["init", "-q"][..], &["add", "--", "."][..]] {
+        let output = reify_git_env::command(dir.path())
+            .args(args)
+            .output()
+            .unwrap_or_else(|e| panic!("cannot run `git {}`: {e}", args.join(" ")));
+        assert!(
+            output.status.success(),
+            "`git {}` failed in {} ({}): {}",
+            args.join(" "),
+            dir.path().display(),
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    dir
 }
 
 #[cfg(test)]
