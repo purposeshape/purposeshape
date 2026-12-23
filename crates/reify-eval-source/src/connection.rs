@@ -605,13 +605,9 @@ fn distinct_names(targets: Vec<SubTarget<'_>>) -> Vec<DefinitionName> {
 /// The definition `sub` instantiates, or a keyed sub's element, resolved in
 /// `place`'s module.
 fn sub_target<'m>(place: &Place<'_, 'm>, sub: &SubComponentDecl) -> Option<SubTarget<'m>> {
-    let written = match sub.type_args.first() {
-        Some(Type::StructureRef(element)) => element.as_str(),
-        _ => sub.structure_name.as_str(),
-    };
     place
         .module
-        .sub_target(written)
+        .sub_target(sub.element_structure_name())
         .or_else(|| place.module.sub_target(&sub.structure_name))
 }
 
