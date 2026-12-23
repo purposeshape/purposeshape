@@ -40,6 +40,7 @@ mod search;
 mod setting_inputs;
 mod setting_value;
 mod settings;
+mod si_number;
 mod solve;
 mod stated_tolerance;
 mod stretch;

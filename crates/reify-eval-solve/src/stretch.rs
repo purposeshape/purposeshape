@@ -27,6 +27,7 @@ use reify_core::DimensionVector;
 use reify_eval_instances::{Side, Stretch};
 use reify_ir::Value;
 
+use crate::si_number::real as number;
 use crate::stated_tolerance::stated_tolerance;
 
 /// What the finder needs next.
@@ -372,18 +373,6 @@ impl StretchFinder {
     /// The stated tolerance at `at`; none past what is finite.
     fn tolerance(&self, at: f64) -> f64 {
         stated_tolerance(&self.value(at)).unwrap_or(0.0)
-    }
-}
-
-/// A real value's number and dimension.
-fn number(value: &Value) -> Option<(f64, DimensionVector)> {
-    match value {
-        Value::Real(real) => Some((*real, DimensionVector::DIMENSIONLESS)),
-        Value::Scalar {
-            si_value,
-            dimension,
-        } => Some((*si_value, *dimension)),
-        _ => None,
     }
 }
 

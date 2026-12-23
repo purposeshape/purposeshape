@@ -8,6 +8,8 @@ use reify_core::DimensionVector;
 use reify_core::scalar_tolerance::equality_band;
 use reify_ir::Value;
 
+use crate::si_number::real;
+
 /// The tolerance a solve states for the real value `value`, in SI units:
 /// two values of an unknown within it are one value. None for a value that
 /// is not real, or not finite. The `==` tolerance is read from the
@@ -15,14 +17,7 @@ use reify_ir::Value;
 /// (`reify_core::scalar_tolerance::equality_band`), so the two agree.
 // G-allow: the corpus runner compares a value the default halved to within it
 pub fn stated_tolerance(value: &Value) -> Option<f64> {
-    let (number, dimension) = match value {
-        Value::Real(real) => (*real, DimensionVector::DIMENSIONLESS),
-        Value::Scalar {
-            si_value,
-            dimension,
-        } => (*si_value, *dimension),
-        _ => return None,
-    };
+    let (number, dimension) = real(value)?;
     if !number.is_finite() {
         return None;
     }

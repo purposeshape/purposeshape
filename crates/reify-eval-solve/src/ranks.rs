@@ -33,6 +33,8 @@ use reify_eval_instances::{
 use reify_eval_source::Sense;
 use reify_ir::Value;
 
+use crate::si_number::si_number;
+
 /// A term a part uses, named as the comparison names it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct UsedTerm {
@@ -332,19 +334,10 @@ fn total<U>(
     Some(total)
 }
 
-/// A term value's number and dimension; none for a value that is no
-/// number, or not a number at all (NaN).
+/// A term value's number and dimension ([`si_number`]); none for a value
+/// that is no number, or not a number at all (NaN).
 fn number(value: &Value) -> Option<(f64, DimensionVector)> {
-    let (number, dimension) = match value {
-        Value::Int(int) => (*int as f64, DimensionVector::DIMENSIONLESS),
-        Value::Real(real) => (*real, DimensionVector::DIMENSIONLESS),
-        Value::Scalar {
-            si_value,
-            dimension,
-        } => (*si_value, *dimension),
-        _ => return None,
-    };
-    (!number.is_nan()).then_some((number, dimension))
+    si_number(value).filter(|(number, _)| !number.is_nan())
 }
 
 #[cfg(test)]
