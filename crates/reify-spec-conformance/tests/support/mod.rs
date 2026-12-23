@@ -13,11 +13,15 @@
 //! compiles its own copy of this module and uses a subset of it
 //! (`parity_gate.rs` needs only [`phase_of`]).
 
+use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
 use reify_ir::{CompiledExprKind, Value};
+use reify_spec_conformance::anchors::SPEC_PATH;
+use reify_spec_conformance::coverage::{self, CoverageReport, SpecOutline, Waivers};
 use reify_spec_conformance::fixture::{Driver, Fixture, Mode, Phase, Tier};
+use reify_spec_conformance::layout::{COVERAGE_WAIVERS_PATH, Layout, load_corpus};
 use reify_spec_conformance::observe::{
     Observation, ObservedDiagnostic, ObservedValue, Runner, RunnerSet,
 };
@@ -174,6 +178,40 @@ pub fn phase_of(phase: FaithfulPhase) -> Phase {
         FaithfulPhase::Parse => Phase::Parse,
         FaithfulPhase::Check => Phase::Check,
     }
+}
+
+/// The real tree's spec outline and its coverage by the corpus: the spec's
+/// anchored paragraphs against every corpus fixture's `anchors:` (deferred
+/// fixtures included: a cite is a cite), with the committed waivers applied.
+/// Panics naming the input that does not load.
+#[allow(dead_code)]
+pub fn corpus_coverage(layout: &Layout) -> (SpecOutline, CoverageReport) {
+    let read = |rel: &str| {
+        std::fs::read_to_string(layout.root().join(rel))
+            .unwrap_or_else(|e| panic!("cannot read {rel}: {e}"))
+    };
+    let outline = SpecOutline::parse(&read(SPEC_PATH));
+    let corpus = load_corpus(layout);
+    assert!(
+        corpus.errors.is_empty(),
+        "harness errors in the corpus:\n{:#?}",
+        corpus.errors
+    );
+    let cited: BTreeSet<String> = corpus
+        .fixtures
+        .iter()
+        .flat_map(|f| f.anchors.iter().cloned())
+        .collect();
+    let waivers = Waivers::parse(&read(COVERAGE_WAIVERS_PATH))
+        .unwrap_or_else(|problems| panic!("{COVERAGE_WAIVERS_PATH} is malformed:\n{problems:#?}"));
+    let report = coverage::derive(&outline, &cited, &waivers);
+    (outline, report)
+}
+
+/// Whether `section` is §9.2 or one of its subsections.
+#[allow(dead_code)]
+pub fn in_section_9_2(section: Option<&str>) -> bool {
+    section.is_some_and(|s| s == "9.2" || s.starts_with("9.2."))
 }
 
 /// The bins' runner set plus the fast-tier `check` and `eval` runners over
