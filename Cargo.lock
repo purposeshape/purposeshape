@@ -5027,7 +5027,6 @@ version = "0.1.0"
 dependencies = [
  "reify-ast",
  "reify-core",
- "reify-git-env",
  "reify-test-support",
  "serde_json",
  "tree-sitter",
