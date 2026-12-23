@@ -2,11 +2,11 @@
 //! (docs/prds/solve-on-the-core.md sections 5.5 and 5.6): each model's
 //! answers asked in both orders on fresh debug hosts.
 
-use reify_core::PathStep;
+use reify_core::{PathName, PathStep};
 use reify_eval_core::{Hash128, Input};
 use reify_eval_instances::{
-    AnswerFailure, Class, DecisionAnswer, HostAnswer, ReasonAnswer, Registration, Settings,
-    SnapshotInputs, SolveFailure, UnbuiltSolve,
+    AnswerFailure, Class, DecisionAnswer, HostAnswer, PartRanksAnswer, ReasonAnswer, Registration,
+    Settings, SettledBy, SnapshotInputs, SolveAnswer, SolveFailure, UnbuiltSolve,
 };
 use reify_ir::Value;
 
@@ -16,13 +16,15 @@ use crate::setting_value::SettingValue;
 use crate::settings::Setting;
 use crate::test_host::{
     answers, answers_beside, answers_geometry_row_emptied, answers_registered,
-    answers_with_settings, mm,
+    answers_with_settings, mm, solves,
 };
 
+/// `value`, decided where fit and the `==` comparison left it one value.
 fn decided(value: Value) -> HostAnswer {
     HostAnswer::Decision(DecisionAnswer::Decided {
         value,
         notes: Vec::new(),
+        settled_by: SettledBy::Pinned,
     })
 }
 
@@ -36,6 +38,48 @@ fn not_built_yet(kind: UnbuiltSolve) -> HostAnswer {
 
 fn mms(values: &[f64]) -> Vec<Value> {
     values.iter().copied().map(mm).collect()
+}
+
+/// `Host::solve` reads the solve of the group holding an unknown through
+/// its instance's planning node (leaf ζ #11842): each unknown of the group
+/// with its decision, and each part with its unknowns and its ranks, none
+/// for a part that uses no objective. `x` and `y` are one group and one
+/// part; `z`, which nothing ties to them, is a group of its own.
+#[test]
+fn the_host_answers_the_solve_of_the_group_holding_an_unknown() {
+    let answered = solves(
+        "structure def A { let x : Length = auto   let y : Length = auto   \
+         let z : Length = auto   constraint x + y == 25mm   constraint x == 20mm   \
+         constraint z == 7mm }",
+        "A",
+        &[
+            ("A.x", mms(&[10.0, 20.0])),
+            ("A.y", mms(&[5.0, 15.0])),
+            ("A.z", mms(&[7.0, 8.0])),
+        ],
+        &["A.x", "A.y", "A.z"],
+    );
+    let member = |name: &str| vec![PathStep::Member(PathName::new(name).expect("a name"))];
+    let decided = |value: f64| DecisionAnswer::Decided {
+        value: mm(value),
+        notes: Vec::new(),
+        settled_by: SettledBy::Pinned,
+    };
+    let xy = HostAnswer::Solve(SolveAnswer {
+        decisions: vec![(member("x"), decided(20.0)), (member("y"), decided(5.0))],
+        parts: vec![PartRanksAnswer {
+            unknowns: vec![member("x"), member("y")],
+            ranks: Vec::new(),
+        }],
+    });
+    let z = HostAnswer::Solve(SolveAnswer {
+        decisions: vec![(member("z"), decided(7.0))],
+        parts: vec![PartRanksAnswer {
+            unknowns: vec![member("z")],
+            ranks: Vec::new(),
+        }],
+    });
+    assert_eq!(answered, vec![xy.clone(), xy, z]);
 }
 
 #[test]

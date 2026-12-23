@@ -630,4 +630,28 @@ mod tests {
             .with(probe_key(), probe(1))
             .with(probe_key(), probe(2));
     }
+
+    /// The solve of an unknown is read through its instance's planning node
+    /// (leaf ζ #11842); where that node fails, the solve is answered with
+    /// its failure: loaded with no kind at `solves`, `Asm`'s planning node
+    /// has none, and neither has the solve of `Asm.x`. The solve crate's
+    /// tests read a solve the planning node finds.
+    #[test]
+    fn the_solve_of_an_unknown_whose_planning_node_fails_is_answered_with_that_failure() {
+        let mut host = Host::debugging();
+        let loaded = host.load(
+            &compiled(ONE_UNKNOWN),
+            &MemberKinds::built(),
+            &[in_entry("Asm")],
+            &Settings::default(),
+        );
+        let planning = answer(&mut host, &loaded, "Asm/solves");
+        assert!(matches!(planning, HostAnswer::Failed(_)), "{planning:?}");
+        assert_eq!(
+            host.solve(&loaded, &path("Asm.x"))
+                .expect("an unknown's path can be asked"),
+            planning
+        );
+        assert!(host.take_reports().is_empty());
+    }
 }

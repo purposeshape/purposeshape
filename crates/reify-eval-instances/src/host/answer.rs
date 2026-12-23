@@ -668,16 +668,21 @@ fn typed_guard(guard: &GuardAt) -> Vec<PathStep> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use reify_core::{PathName, PathStep};
     use reify_eval_core::Erased;
+    use reify_eval_source::Sense;
     use reify_ir::Value;
 
     use super::{
         DecisionAnswer, GroupAnswer, HostAnswer, InnerReasonAnswer, LoopReportAnswer,
-        PlanningAnswer, ReasonAnswer, ReportAnswer, SolveAnswer, of_value,
+        PartRanksAnswer, PlanningAnswer, ReasonAnswer, ReportAnswer, SolveAnswer, of_value,
     };
-    use crate::constraint_name::{ConstraintName, UnknownName};
-    use crate::decision::{Decided, Decision, Note};
+    use crate::constraint_name::{ConstraintName, Located, PlaceName, UnknownName};
+    use crate::decision::{Decided, Decision, Note, SettledBy};
+    use crate::objective_line::{ObjectiveLine, Writer};
+    use crate::rank_record::{PartRanks, RankDid, RankRecord};
     use crate::solve_reason::{InnerReason, Reason, StoppedBy};
     use crate::solve_results::{Group, LoopReport, Planning, SolveReport, SolveResult};
     use crate::step_map;
@@ -695,14 +700,42 @@ mod tests {
         names.iter().map(|n| PathStep::Member(name(n))).collect()
     }
 
+    /// The line `line` of sense `sense`, written by the instance at the
+    /// members `writer` below the owner.
+    fn line(writer: &[&str], line: &str, sense: Sense) -> ObjectiveLine {
+        ObjectiveLine {
+            writer: Writer::Below(typed(writer)),
+            line: Arc::from(line),
+            sense,
+            in_braces_of: None,
+        }
+    }
+
     #[test]
     fn a_decision_is_answered_with_its_word_its_value_and_what_it_carries() {
-        let decided = Decision::Decided(Decided::new(Value::Int(3), vec![Note::StrictBound]));
+        let decided = Decision::Decided(Decided::new(
+            Value::Int(3),
+            vec![Note::StrictBound],
+            SettledBy::Objective { rank: 1 },
+        ));
         assert_eq!(
             of_value(&decided as &Erased),
             HostAnswer::Decision(DecisionAnswer::Decided {
                 value: Value::Int(3),
                 notes: vec![Note::StrictBound],
+                settled_by: SettledBy::Objective { rank: 1 },
+            })
+        );
+        let by_default = SettledBy::Default {
+            low: Value::length(0.003),
+            high: Value::length(0.012),
+        };
+        assert_eq!(
+            of_value(&Decision::decided(Value::length(0.0075), by_default.clone()) as &Erased),
+            HostAnswer::Decision(DecisionAnswer::Decided {
+                value: Value::length(0.0075),
+                notes: Vec::new(),
+                settled_by: by_default,
             })
         );
         let not_decided = Decision::NotDecided(Reason::NoValueFits {
@@ -733,6 +766,51 @@ mod tests {
         );
     }
 
+    /// The two reasons a written objective gives (leaf ζ #11842) are
+    /// answered with the lines they name, and a cause's places typed.
+    #[test]
+    fn the_two_reasons_an_objective_gives_are_answered_with_typed_names() {
+        let len = line(&["a"], "minimize len", Sense::Minimize);
+        let h = line(&["p"], "maximize h", Sense::Maximize);
+        let conflict = Decision::NotDecided(Reason::ObjectivesConflict {
+            rank: 0,
+            objectives: vec![len.clone(), h.clone()],
+        });
+        assert_eq!(
+            of_value(&conflict as &Erased),
+            HostAnswer::Decision(DecisionAnswer::NotDecided(
+                ReasonAnswer::ObjectivesConflict {
+                    rank: 0,
+                    objectives: vec![len, h],
+                }
+            ))
+        );
+        let load = line(&[], "minimize t * load", Sense::Minimize);
+        let undetermined = Decision::NotDecided(Reason::ObjectiveUndetermined {
+            rank: 1,
+            objective: load.clone(),
+            term: 0,
+            cause: vec![PlaceName::new(
+                vec![
+                    step_map::member(&name("w")),
+                    step_map::member(&name("load")),
+                ],
+                Located::Below,
+            )],
+        });
+        assert_eq!(
+            of_value(&undetermined as &Erased),
+            HostAnswer::Decision(DecisionAnswer::NotDecided(
+                ReasonAnswer::ObjectiveUndetermined {
+                    rank: 1,
+                    objective: load,
+                    term: 0,
+                    cause: vec![typed(&["w", "load"])],
+                }
+            ))
+        );
+    }
+
     #[test]
     fn a_planning_result_is_answered_with_its_groups_unknowns() {
         let planning = Planning {
@@ -760,17 +838,36 @@ mod tests {
         );
     }
 
+    /// A solve's result is answered with each unknown's decision and each
+    /// part's ranks (leaf ζ #11842), the part's unknowns typed.
     #[test]
-    fn a_solve_s_result_is_answered_with_each_unknown_s_decision() {
+    fn a_solve_s_result_is_answered_with_each_unknown_s_decision_and_each_part_s_ranks() {
+        let ranks = vec![RankRecord {
+            terms: vec![line(&[], "minimize x", Sense::Minimize)],
+            did: RankDid::Narrowed,
+        }];
         let result = SolveResult {
             decisions: vec![
-                (unknown(&["x"]), Decision::decided(Value::Int(2))),
+                (
+                    unknown(&["x"]),
+                    Decision::decided(Value::Int(2), SettledBy::Objective { rank: 0 }),
+                ),
                 (
                     unknown(&["y"]),
                     Decision::NotDecided(Reason::NotUnique {
                         shown: Box::new([Value::Int(1), Value::Int(2)]),
                     }),
                 ),
+            ],
+            parts: vec![
+                PartRanks {
+                    unknowns: vec![unknown(&["x"])],
+                    ranks: ranks.clone(),
+                },
+                PartRanks {
+                    unknowns: vec![unknown(&["y"])],
+                    ranks: Vec::new(),
+                },
             ],
         };
         assert_eq!(
@@ -782,6 +879,7 @@ mod tests {
                         DecisionAnswer::Decided {
                             value: Value::Int(2),
                             notes: Vec::new(),
+                            settled_by: SettledBy::Objective { rank: 0 },
                         },
                     ),
                     (
@@ -790,6 +888,16 @@ mod tests {
                             shown: Box::new([Value::Int(1), Value::Int(2)]),
                         }),
                     ),
+                ],
+                parts: vec![
+                    PartRanksAnswer {
+                        unknowns: vec![typed(&["x"])],
+                        ranks,
+                    },
+                    PartRanksAnswer {
+                        unknowns: vec![typed(&["y"])],
+                        ranks: Vec::new(),
+                    },
                 ],
             })
         );

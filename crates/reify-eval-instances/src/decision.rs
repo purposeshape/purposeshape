@@ -124,7 +124,7 @@ mod tests {
     use reify_core::PathName;
     use reify_ir::Value;
 
-    use super::{Decided, Decision, Note, Supposed};
+    use super::{Decided, Decision, Note, SettledBy, Supposed};
     use crate::cause::{Cause, Class};
     use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
     use crate::solve_reason::{Edge, InnerReason, Reason, Side, StoppedBy};
@@ -165,13 +165,74 @@ mod tests {
 
     #[test]
     fn a_decided_value_is_read_as_that_value() {
-        let read = Decision::decided(Value::Int(3)).cell_result();
+        let read = Decision::decided(Value::Int(3), SettledBy::Pinned).cell_result();
         assert_eq!(read.value, Value::Int(3));
         assert_eq!(read.undefined, None);
         assert_eq!(
-            Decision::decided(Value::Int(3)),
-            Decision::Decided(Decided::new(Value::Int(3), Vec::new()))
+            Decision::decided(Value::Int(3), SettledBy::Pinned),
+            Decision::Decided(Decided::new(Value::Int(3), Vec::new(), SettledBy::Pinned))
         );
+    }
+
+    /// One of each way a value is settled (leaf ζ #11842): by fit and the
+    /// `==` comparison, by an objective's rank, by the default with its
+    /// stretch.
+    fn settled() -> [SettledBy; 5] {
+        let mm = |millimetres: f64| Value::length(millimetres / 1000.0);
+        [
+            SettledBy::Pinned,
+            SettledBy::Objective { rank: 0 },
+            SettledBy::Objective { rank: 1 },
+            SettledBy::Default {
+                low: mm(3.0),
+                high: mm(12.0),
+            },
+            SettledBy::Default {
+                low: mm(3.0),
+                high: mm(11.0),
+            },
+        ]
+    }
+
+    /// A decided value carries what settled it: decisions differing only in
+    /// it differ in content, and its cell reads the same value whatever
+    /// settled it.
+    #[test]
+    fn what_settled_a_value_is_in_its_content_and_not_in_what_its_cell_reads() {
+        let settled = settled();
+        let decided = |by: &SettledBy| Decision::decided(Value::Int(3), by.clone());
+        for (i, by) in settled.iter().enumerate() {
+            let Decision::Decided(carried) = decided(by) else {
+                unreachable!("decided")
+            };
+            assert_eq!(carried.settled_by(), by);
+            assert_eq!(decided(by).content(), decided(by).content());
+            assert_eq!(
+                decided(by).cell_result(),
+                decided(&SettledBy::Pinned).cell_result(),
+                "{by:?}"
+            );
+            for other in &settled[i + 1..] {
+                assert_ne!(
+                    decided(by).content(),
+                    decided(other).content(),
+                    "{by:?} and {other:?}"
+                );
+            }
+        }
+    }
+
+    /// A trial's candidate is supposed with no account of what settled it,
+    /// for nothing has yet, and is read exactly as a decided value is
+    /// (Leo's ruling of 2026-12-15, esc-11425-3).
+    #[test]
+    fn a_supposed_candidate_is_read_as_a_decided_value_is() {
+        for by in settled() {
+            assert_eq!(
+                Supposed::Candidate(Value::Int(3)).cell_result(),
+                Decision::decided(Value::Int(3), by).cell_result()
+            );
+        }
     }
 
     #[test]
@@ -188,21 +249,31 @@ mod tests {
     #[test]
     #[should_panic(expected = "a decided value is defined")]
     fn a_decided_value_that_is_undefined_is_refused() {
-        let _ = Decision::decided(Value::Undef);
+        let _ = Decision::decided(Value::Undef, SettledBy::Pinned);
     }
 
     #[test]
     #[should_panic(expected = "a decided value is defined")]
     fn a_decided_value_with_a_note_that_is_undefined_is_refused() {
-        let _ = Decided::new(Value::Undef, vec![Note::StrictBound]);
+        let _ = Decided::new(Value::Undef, vec![Note::StrictBound], SettledBy::Pinned);
     }
 
     #[test]
     fn a_decision_s_content_covers_its_value_its_note_and_its_reason() {
-        let three = Decision::decided(Value::Int(3));
-        assert_eq!(three.content(), Decision::decided(Value::Int(3)).content());
-        assert_ne!(three.content(), Decision::decided(Value::Int(4)).content());
-        let strict = Decision::Decided(Decided::new(Value::Int(3), vec![Note::StrictBound]));
+        let three = Decision::decided(Value::Int(3), SettledBy::Pinned);
+        assert_eq!(
+            three.content(),
+            Decision::decided(Value::Int(3), SettledBy::Pinned).content()
+        );
+        assert_ne!(
+            three.content(),
+            Decision::decided(Value::Int(4), SettledBy::Pinned).content()
+        );
+        let strict = Decision::Decided(Decided::new(
+            Value::Int(3),
+            vec![Note::StrictBound],
+            SettledBy::Pinned,
+        ));
         assert_ne!(three.content(), strict.content());
         let reasons = reasons();
         for (i, reason) in reasons.iter().enumerate() {
@@ -312,7 +383,11 @@ mod tests {
     /// an unknown is built by the function that builds what its cell holds.
     #[test]
     fn a_supposed_decision_is_read_as_the_unknown_s_cell_reads_it() {
-        let decided = Decision::Decided(Decided::new(Value::Int(3), vec![Note::StrictBound]));
+        let decided = Decision::Decided(Decided::new(
+            Value::Int(3),
+            vec![Note::StrictBound],
+            SettledBy::Objective { rank: 0 },
+        ));
         for decision in [decided, Decision::NotDecided(reasons()[0].clone())] {
             assert_eq!(
                 Supposed::Decision(decision.clone()).cell_result(),

@@ -98,7 +98,100 @@ impl Reason {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use reify_core::{PathName, PathStep};
+    use reify_eval_source::Sense;
+
     use super::{Reason, StoppedBy};
+    use crate::cause::{Cause, Class};
+    use crate::constraint_name::{Located, PlaceName};
+    use crate::decision::Decision;
+    use crate::objective_line::{ObjectiveLine, Writer};
+    use crate::step_map;
+
+    fn name(text: &str) -> PathName {
+        PathName::new(text).expect("a test name is a name")
+    }
+
+    /// The line `line` of sense `sense`, written by the instance at the
+    /// members `writer` below the owner.
+    fn line(writer: &[&str], line: &str, sense: Sense) -> ObjectiveLine {
+        ObjectiveLine {
+            writer: Writer::Below(writer.iter().map(|n| PathStep::Member(name(n))).collect()),
+            line: Arc::from(line),
+            sense,
+            in_braces_of: None,
+        }
+    }
+
+    /// The place at the member `member` below the owner.
+    fn place(member: &str) -> PlaceName {
+        PlaceName::new(vec![step_map::member(&name(member))], Located::Below)
+    }
+
+    fn conflict(rank: usize, objectives: Vec<ObjectiveLine>) -> Reason {
+        Reason::ObjectivesConflict { rank, objectives }
+    }
+
+    fn undetermined(
+        rank: usize,
+        objective: ObjectiveLine,
+        term: usize,
+        cause: Vec<PlaceName>,
+    ) -> Reason {
+        Reason::ObjectiveUndetermined {
+            rank,
+            objective,
+            term,
+            cause,
+        }
+    }
+
+    /// The two reasons a written objective gives (leaf ζ #11842; PRD 5.8 as
+    /// amended on 2026-12-15): "objectives conflict", naming the rank and
+    /// every line of it, and "objective undetermined", naming the rank, the
+    /// term and where its cause starts. An unknown's cell reads each as it
+    /// reads every reason: undefined because the solve found nothing, of
+    /// class other. Each differs in content from the other and in whatever
+    /// it carries.
+    #[test]
+    fn the_two_reasons_an_objective_gives_are_read_as_class_other_and_carry_what_they_name() {
+        let len = line(&["a"], "minimize len", Sense::Minimize);
+        let h = line(&["p"], "maximize h", Sense::Maximize);
+        let load = line(&[], "minimize t * load", Sense::Minimize);
+        let reasons = [
+            conflict(0, vec![len.clone(), h.clone()]),
+            conflict(1, vec![len.clone(), h.clone()]),
+            conflict(0, vec![h.clone(), len.clone()]),
+            conflict(0, vec![len.clone()]),
+            undetermined(0, load.clone(), 0, vec![place("load")]),
+            undetermined(1, load.clone(), 0, vec![place("load")]),
+            undetermined(0, load.clone(), 1, vec![place("load")]),
+            undetermined(0, len.clone(), 0, vec![place("load")]),
+            undetermined(0, load.clone(), 0, vec![place("rate")]),
+        ];
+        for (i, reason) in reasons.iter().enumerate() {
+            let read = Decision::NotDecided(reason.clone()).cell_result();
+            assert!(read.value.is_undef());
+            let undefined = read.undefined.expect("an undefined value has a cause");
+            assert_eq!(*undefined.cause(), Cause::SolveFoundNothing);
+            assert_eq!(undefined.class(), Class::Other, "{reason:?}");
+            assert_eq!(reason.content(), reason.clone().content());
+            for other in &reasons[i + 1..] {
+                assert_ne!(
+                    reason.content(),
+                    other.content(),
+                    "{reason:?} and {other:?}"
+                );
+            }
+        }
+        let none_found = Reason::NoneFound {
+            stopped_by: StoppedBy::NoCandidates,
+            tie: Vec::new(),
+        };
+        assert_ne!(reasons[0].content(), none_found.content());
+    }
 
     /// A last trial that disagreed with a part's accepting trial (PRD 5.5
     /// step 6) is a reason of its own, told apart from a search that had
