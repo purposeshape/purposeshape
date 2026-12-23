@@ -18,10 +18,12 @@
 //! Each row is compared as row_placement.rs::comparison says: exactly,
 //! unless it pins a number in the run with the searches of an entry
 //! needing a search that states a tolerance, or in the reference run about
-//! a root whose candidate list is marked `by_halving`. Such a row is
-//! compared within that tolerance by the leaf that builds `real-search`,
-//! respectively `objective`: until it writes the comparison, the row is a
-//! problem naming it. A solve setting an entry or a row gives a run's load
+//! a root whose candidate list is marked `by_halving`. The latter is
+//! compared within the tolerance the reference's stretch finder halves to
+//! (`answer_check::halved_mismatch`, leaf ζ #11842); the former within the
+//! tolerance the search states by the leaf that builds `real-search`:
+//! until it writes the comparison, the row is a problem naming it. A solve
+//! setting an entry or a row gives a run's load
 //! that no solver of the run reads is a problem naming the word of the
 //! search that reads it and its owner, so it is never ignored
 //! (settings_run.rs).
@@ -31,11 +33,12 @@
 //! compared with the file's default roots; an `open` row is asked and not
 //! compared. Each declared root's summary is
 //! asked too, after the rows' paths, where no row names it: it is compared
-//! between the two orders alone (step 3). What a `gap` row and a `measure`
-//! row are compared with is asked beside the paths, after them, in the
-//! same session ([`Beside`]): where the verdict's gap starts
-//! (gap_check.rs) and the constraint's measure (measure_check.rs, leaf ε₁
-//! #11838).
+//! between the two orders alone (step 3). What a `gap`, a `measure` and a
+//! `ranks` row are compared with is asked beside the paths, after them, in
+//! the same session ([`Beside`]): where the verdict's gap starts
+//! (gap_check.rs), the constraint's measure (measure_check.rs, leaf ε₁
+//! #11838), and the solve of the group holding the row's first unknown
+//! (ranks_check.rs, leaf ζ #11842).
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -59,6 +62,7 @@ use crate::expectation::{Expectation, Form};
 use crate::gap_check;
 use crate::measure_check;
 use crate::needs::Need;
+use crate::ranks_check;
 use crate::ready::{ReadyEntry, ready_entries, run_entry};
 use crate::relation_check;
 use crate::row_placement::{BuiltGates, Comparison, ReadyRun, Run, comparison, runs_for};
@@ -75,20 +79,25 @@ pub type Answers = HashMap<InstancePath, Asked>;
 
 /// What the host answered beside the paths asked, after them in the same
 /// session, by path: where the gap of the verdict at each `gap` row's path
-/// starts (`Host::gap`), and the measure of the constraint at each
-/// `measure` row's path (`Host::measure`).
+/// starts (`Host::gap`), the measure of the constraint at each `measure`
+/// row's path (`Host::measure`), and, by the unknown asked, the solve of
+/// the group holding each `ranks` row's first unknown (`Host::solve`).
 #[derive(Debug, Default)]
 pub struct Beside {
     pub gaps: HashMap<InstancePath, Result<Option<GapAnswer>, DemandError>>,
     pub measures: HashMap<InstancePath, Result<MeasureAnswer, DemandError>>,
+    pub solves: HashMap<InstancePath, Asked>,
 }
 
 /// The paths of the rows whose comparison is asked beside the paths: each
-/// `gap` row's and each `measure` row's, each once, in row order.
+/// `gap` row's and each `measure` row's, and the unknown whose group's
+/// solve each `ranks` row is compared against
+/// (`ranks_check::solve_unknown`), each once, in row order.
 #[derive(Debug, Default)]
 pub struct BesidePaths<'r> {
     pub gaps: Vec<&'r InstancePath>,
     pub measures: Vec<&'r InstancePath>,
+    pub solves: Vec<InstancePath>,
 }
 
 /// Every way `entry`'s answers differ from what its path rows expect, or
@@ -191,6 +200,7 @@ fn group_problems(
     let reverse_reports = reverse.take_reports();
     let halving_roots = entry.record.halving_roots();
     let mut compared = Vec::new();
+    let mut halved_rows = Vec::new();
     for (path, form) in rows.iter().copied() {
         let halved = halving_roots.contains(path.root());
         let (how, word) = match comparison(form, run.run, &entry.record.needs, halved) {
@@ -198,11 +208,10 @@ fn group_problems(
                 compared.push((path, form));
                 continue;
             }
-            Comparison::WithinHalvingTolerance => (
-                "in the reference a number about a root whose real unknown the default \
-                 chooses is compared within the tolerance of the stretch finder's halving",
-                Need::Objective,
-            ),
+            Comparison::WithinHalvingTolerance => {
+                halved_rows.push((path, form));
+                continue;
+            }
             Comparison::WithinSearchTolerance => (
                 "with the searches a number is compared within the tolerance a real search \
                  states",
@@ -218,6 +227,12 @@ fn group_problems(
     problems.extend(
         answer_problems(&paths, &compared, &forward, &beside)
             .into_iter()
+            .map(problem),
+    );
+    problems.extend(
+        halved_rows
+            .iter()
+            .filter_map(|(path, form)| halved_row_mismatch(path, form, &forward))
             .map(problem),
     );
     for mismatch in in_reverse.err().into_iter().flatten() {
@@ -264,6 +279,13 @@ pub fn beside_paths<'r>(rows: &[(&'r InstancePath, &Form)]) -> BesidePaths<'r> {
         let listed = match form {
             Form::Gap(_) => &mut paths.gaps,
             Form::Measure(_) => &mut paths.measures,
+            Form::Ranks(ranks) => {
+                let unknown = ranks_check::solve_unknown(path, ranks);
+                if let Some(unknown) = unknown.filter(|unknown| !paths.solves.contains(unknown)) {
+                    paths.solves.push(unknown);
+                }
+                continue;
+            }
             _ => continue,
         };
         if !listed.contains(path) {
@@ -448,8 +470,9 @@ pub fn entry_kinds(entry: &LoadedEntry) -> MemberKinds {
 /// Each of `paths` asked in the order given, on a fresh host of the solve
 /// crate's kinds loaded with `kinds` under `settings` given `solving`, then what is
 /// asked `beside` them: where the gap of the verdict at each of its gap
-/// paths starts, and the measure of the constraint at each of its measure
-/// paths; and what the host's core reported of itself meanwhile.
+/// paths starts, the measure of the constraint at each of its measure
+/// paths, and the solve of the group holding each of its unknowns; and
+/// what the host's core reported of itself meanwhile.
 pub fn asked_fresh<'p>(
     definitions: &DefinitionList,
     roots: &[DefinitionName],
@@ -471,7 +494,17 @@ pub fn asked_fresh<'p>(
         .iter()
         .map(|path| ((*path).clone(), host.measure(&loaded, path)))
         .collect();
-    (answers, Beside { gaps, measures }, host.take_reports())
+    let solves = beside
+        .solves
+        .iter()
+        .map(|unknown| (unknown.clone(), host.solve(&loaded, unknown)))
+        .collect();
+    let beside = Beside {
+        gaps,
+        measures,
+        solves,
+    };
+    (answers, beside, host.take_reports())
 }
 
 /// A fresh host of the solve crate's kinds, and `definitions` loaded on it
@@ -523,6 +556,15 @@ fn row_mismatch(
             Some(answer) => measure_check::measure_mismatch(path, measure, answer),
             None => Some("its run asked the host no measure".into()),
         }),
+        Form::Ranks(ranks) => Some(match ranks_check::solve_unknown(path, ranks) {
+            None => Some(
+                "its part's first unknown is not below the instance whose `solves` it names".into(),
+            ),
+            Some(unknown) => match beside.solves.get(&unknown) {
+                Some(answer) => ranks_check::ranks_mismatch(path, ranks, answer),
+                None => Some(format!("its run asked the host no solve of `{unknown}`")),
+            },
+        }),
         _ => None,
     };
     if let Some(missed) = relation {
@@ -547,6 +589,17 @@ fn row_mismatch(
             .map(|what| format!("`{path}`: {what}")),
         form => answer_check::mismatch(form, answer).map(|what| format!("`{path}`: {what}")),
     }
+}
+
+/// How the answers miss the row at `path` of `form`, a number about a root
+/// whose candidate list is marked `by_halving`, compared in the reference
+/// within the tolerance the stretch finder halves to; none where they meet
+/// it, or where its path could not be asked, which is its own problem.
+fn halved_row_mismatch(path: &InstancePath, form: &Form, answers: &Answers) -> Option<String> {
+    let Ok(answer) = &answers[&asked_at(path, form)] else {
+        return None;
+    };
+    answer_check::halved_mismatch(form, answer).map(|what| format!("`{path}`: {what}"))
 }
 
 #[test]

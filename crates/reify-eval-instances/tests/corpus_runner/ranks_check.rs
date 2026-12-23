@@ -4,16 +4,34 @@
 //! answers the planning node, so the row is compared, as a `gap` or a
 //! `measure` row is, against what the host answers beside the paths: the
 //! solve of the group holding the row's first unknown (`Host::solve`).
+//!
+//! The row's instance is its path without the last step, `solves`. Each
+//! unknown the row lists is named as that instance names it: its own
+//! member, or, deeper, the unknown it claims at `/auto[...]`
+//! (specification 2.1, "Claims"). The row is met by the solve's part whose
+//! unknowns are exactly the row's, as a set, whose ranks are the row's in
+//! order: each with the row's `did`, and the row's terms as a multiset,
+//! since a rank lists its lines in the walk's read order, which no row was
+//! written against. A term is its writer, line, sense and the instance
+//! whose braces hold it, each place a root path: a writer below the owner
+//! by its steps, and the owner's writer, the instance that wrote the
+//! owner's braces, as the row's instance's parent. A path the host refuses,
+//! and an answer that is no solve, are misses naming what was answered.
 
-use reify_core::InstancePath;
-use reify_eval_instances::{DemandError, HostAnswer};
+use reify_core::{InstancePath, PathStep};
+use reify_eval_instances::{
+    DemandError, HostAnswer, ObjectiveLine, PartRanksAnswer, RankDid, RankRecord, Writer,
+};
+use reify_eval_source::Sense as WrittenSense;
 
-use crate::objective_forms::PartRanks;
+use crate::objective_forms::{PartRanks, RankOutcome, RankTerm, Sense};
 
 /// The unknown whose group's solve the `ranks` row at `at` is compared
-/// against: the row's first unknown, as the row's instance names it.
-pub fn solve_unknown(_at: &InstancePath, _expected: &PartRanks) -> Option<InstancePath> {
-    None
+/// against: the row's first unknown, as the row's instance names it. None
+/// where `at` is no `solves` or that unknown is not below its instance.
+pub fn solve_unknown(at: &InstancePath, expected: &PartRanks) -> Option<InstancePath> {
+    let instance = row_instance(at)?;
+    own_name(at, instance, expected.part.first()?)
 }
 
 /// How the solve the host `answered` misses the `ranks` row `expected` at
@@ -23,10 +41,225 @@ pub fn ranks_mismatch(
     expected: &PartRanks,
     answered: &Result<HostAnswer, DemandError>,
 ) -> Option<String> {
-    Some(format!(
-        "`{at}`: expected {expected:?}, answered {answered:?}: leaf #11842 compares this form, \
-         and has not written its comparison yet"
-    ))
+    let answer = match answered {
+        Ok(answer) => answer,
+        Err(refused) => {
+            return Some(format!(
+                "the host refuses the solve the ranks row at `{at}` is compared against: \
+                 {refused}"
+            ));
+        }
+    };
+    let HostAnswer::Solve(solve) = answer else {
+        return Some(format!(
+            "expected a solve whose part has the ranks {expected:?}, answered {answer:?}"
+        ));
+    };
+    let Some(instance) = row_instance(at) else {
+        return Some(format!(
+            "a ranks row at `{at}`, which names no instance's `solves`"
+        ));
+    };
+    let unknowns: Option<Vec<Vec<PathStep>>> = expected
+        .part
+        .iter()
+        .map(|unknown| {
+            let named = own_name(at, instance, unknown)?;
+            named
+                .steps()
+                .strip_prefix(instance)
+                .map(<[PathStep]>::to_vec)
+        })
+        .collect();
+    let Some(unknowns) = unknowns else {
+        return Some(format!(
+            "an unknown of the ranks row's part {:?} is not below `{at}`'s instance",
+            expected.part
+        ));
+    };
+    let Some(part) = solve
+        .parts
+        .iter()
+        .find(|part| same_members(&part.unknowns, &unknowns))
+    else {
+        return Some(format!(
+            "no part of the solve has the unknowns {:?}: its parts are {:?}",
+            expected.part,
+            solve
+                .parts
+                .iter()
+                .map(|part| &part.unknowns)
+                .collect::<Vec<_>>()
+        ));
+    };
+    part_mismatch(at, instance, expected, part)
+}
+
+/// How `part`'s ranks miss the row's, in order.
+fn part_mismatch(
+    at: &InstancePath,
+    instance: &[PathStep],
+    expected: &PartRanks,
+    part: &PartRanksAnswer,
+) -> Option<String> {
+    let missed = || {
+        let answered: Vec<String> = part
+            .ranks
+            .iter()
+            .map(|rank| shown(at, instance, rank))
+            .collect();
+        Some(format!(
+            "expected the ranks {:?}, answered [{}]",
+            expected.ranks,
+            answered.join("; ")
+        ))
+    };
+    if part.ranks.len() != expected.ranks.len() {
+        return missed();
+    }
+    let met =
+        expected.ranks.iter().zip(&part.ranks).all(|(row, rank)| {
+            did(row.did) == rank.did && same_terms(at, instance, &row.terms, rank)
+        });
+    if met { None } else { missed() }
+}
+
+/// Whether `rank`'s lines are the row's `terms`, as a multiset.
+fn same_terms(
+    at: &InstancePath,
+    instance: &[PathStep],
+    terms: &[RankTerm],
+    rank: &RankRecord,
+) -> bool {
+    if terms.len() != rank.terms.len() {
+        return false;
+    }
+    let mut left: Vec<Option<Term>> = rank
+        .terms
+        .iter()
+        .map(|line| term_of(at, instance, line))
+        .collect();
+    terms.iter().all(|term| {
+        let expected = Term {
+            writer: term.writer.clone(),
+            line: term.line.clone(),
+            sense: term.sense,
+            in_braces_of: term.in_braces_of.clone(),
+        };
+        let found = left
+            .iter()
+            .position(|answered| answered.as_ref() == Some(&expected));
+        found.map(|at| left.remove(at)).is_some()
+    })
+}
+
+/// A term of a rank as a row names it.
+#[derive(Debug, PartialEq)]
+struct Term {
+    writer: InstancePath,
+    line: String,
+    sense: Sense,
+    in_braces_of: Option<InstancePath>,
+}
+
+/// The objective line `line` of the solve at `at` as a row names it; none
+/// where a place it names has no root path (the owner's writer of a root's
+/// solve).
+fn term_of(at: &InstancePath, instance: &[PathStep], line: &ObjectiveLine) -> Option<Term> {
+    let writer = match &line.writer {
+        Writer::Below(steps) => below(at, instance, steps)?,
+        Writer::OwnersWriter => {
+            let (_, parent) = instance.split_last()?;
+            below(at, parent, &[])?
+        }
+    };
+    let in_braces_of = match &line.in_braces_of {
+        Some(steps) => Some(below(at, instance, steps)?),
+        None => None,
+    };
+    Some(Term {
+        writer,
+        line: line.line.to_string(),
+        sense: match line.sense {
+            WrittenSense::Minimize => Sense::Minimize,
+            WrittenSense::Maximize => Sense::Maximize,
+        },
+        in_braces_of,
+    })
+}
+
+/// `rank` as a row would name it, for a mismatch's text.
+fn shown(at: &InstancePath, instance: &[PathStep], rank: &RankRecord) -> String {
+    let terms: Vec<String> = rank
+        .terms
+        .iter()
+        .map(|line| match term_of(at, instance, line) {
+            Some(term) => format!("{term:?}"),
+            None => format!("{line:?}"),
+        })
+        .collect();
+    format!("{:?}: [{}]", rank.did, terms.join(", "))
+}
+
+/// The root path of the place at `steps` below the instance at `instance`
+/// of `at`'s root.
+fn below(at: &InstancePath, instance: &[PathStep], steps: &[PathStep]) -> Option<InstancePath> {
+    let all = instance.iter().chain(steps).cloned().collect();
+    InstancePath::from_steps(at.root().clone(), all).ok()
+}
+
+/// The steps of the instance a row at `at` is about: `at` without its last
+/// step, which must be `solves`.
+fn row_instance(at: &InstancePath) -> Option<&[PathStep]> {
+    match at.steps().split_last() {
+        Some((PathStep::Solves, instance)) => Some(instance),
+        _ => None,
+    }
+}
+
+/// The unknown at `unknown` as the instance at `instance` of `at`'s root
+/// names it: its own member or `/auto[...]` as written, or the unknown it
+/// claims at `/auto[...]` for a member deeper below it. None where
+/// `unknown` is not below the instance.
+fn own_name(
+    at: &InstancePath,
+    instance: &[PathStep],
+    unknown: &InstancePath,
+) -> Option<InstancePath> {
+    if unknown.root() != at.root() {
+        return None;
+    }
+    let rest = unknown.steps().strip_prefix(instance)?;
+    match rest {
+        [] => None,
+        [_] => Some(unknown.clone()),
+        deeper => {
+            let names: Option<Vec<String>> = deeper
+                .iter()
+                .map(|step| match step {
+                    PathStep::Member(name) => Some(name.as_str().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            let owner = below(at, instance, &[])?;
+            format!("{owner}/auto[{}]", names?.join(".")).parse().ok()
+        }
+    }
+}
+
+fn same_members(one: &[Vec<PathStep>], other: &[Vec<PathStep>]) -> bool {
+    one.len() == other.len() && one.iter().all(|unknown| other.contains(unknown))
+}
+
+/// The rank outcome a row writes, as the solve records it.
+fn did(outcome: RankOutcome) -> RankDid {
+    match outcome {
+        RankOutcome::Narrowed => RankDid::Narrowed,
+        RankOutcome::Flat => RankDid::Flat,
+        RankOutcome::NotReached => RankDid::NotReached,
+        RankOutcome::Conflict => RankDid::Conflict,
+        RankOutcome::Undetermined => RankDid::Undetermined,
+    }
 }
 
 #[cfg(test)]
@@ -108,7 +341,11 @@ mod tests {
     /// AsmBP's part as the solve answers it, its unknowns claimed at
     /// `/auto[a.len]` and `/auto[p.h]`, rank 1's lines in `rank_1`'s order,
     /// beside a part of no objective.
-    fn asm_bp(unknowns: [&str; 2], rank_1: Vec<ObjectiveLine>, dids: [RankDid; 2]) -> Vec<PartRanksAnswer> {
+    fn asm_bp(
+        unknowns: [&str; 2],
+        rank_1: Vec<ObjectiveLine>,
+        dids: [RankDid; 2],
+    ) -> Vec<PartRanksAnswer> {
         vec![
             PartRanksAnswer {
                 unknowns: vec![steps("AsmBP", ".k")],
@@ -177,16 +414,29 @@ mod tests {
         for (what, answered) in [
             (
                 "another did",
-                asm_bp(unknowns, vec![len(), h()], [RankDid::Narrowed, RankDid::Flat]),
+                asm_bp(
+                    unknowns,
+                    vec![len(), h()],
+                    [RankDid::Narrowed, RankDid::Flat],
+                ),
             ),
             ("a missing term", asm_bp(unknowns, vec![len()], NARROWED)),
             (
                 "an extra term",
                 asm_bp(unknowns, vec![len(), h(), h()], NARROWED),
             ),
-            ("another writer", asm_bp(unknowns, vec![len(), wrong_writer], NARROWED)),
-            ("another sense", asm_bp(unknowns, vec![len(), wrong_sense], NARROWED)),
-            ("a line in braces", asm_bp(unknowns, vec![len(), in_braces], NARROWED)),
+            (
+                "another writer",
+                asm_bp(unknowns, vec![len(), wrong_writer], NARROWED),
+            ),
+            (
+                "another sense",
+                asm_bp(unknowns, vec![len(), wrong_sense], NARROWED),
+            ),
+            (
+                "a line in braces",
+                asm_bp(unknowns, vec![len(), in_braces], NARROWED),
+            ),
             ("the ranks in another order", swapped),
         ] {
             assert!(

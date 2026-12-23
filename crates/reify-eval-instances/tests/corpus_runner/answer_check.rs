@@ -22,8 +22,11 @@
 //! one of the row's, any reason whatever it carries; a decided value must
 //! also meet the row's value part, where it pins one: `value` as a value
 //! row, `one_of` by any, `range` within its bounds, `near` within its
-//! distance. What a decision carries (leaf η) and the reasons a written
-//! objective leaves (leaf ζ) are still those leaves' to compare.
+//! distance. The two reasons a written objective leaves, `objectives-conflict`
+//! and `objective-undetermined` (leaf ζ, #11842), are met by their word as
+//! any reason is; what a decision carries is still leaf η's to compare,
+//! theirs among it. A `not_failed` row is met by any answer that is no
+//! failure (leaf ζ).
 //!
 //! A form of docs/prds/solve-on-the-core.md is a mismatch naming the leaf
 //! that compares it (section 12.1 rule 9) until that leaf writes the
@@ -35,9 +38,10 @@
 //! A form a leaf compares against more than one answer is not one answer's
 //! to meet: `counts` and `ties` rows are compared in `relation_check`
 //! (leaf γ₁, #11836), `gap` and `affected_by` rows in `gap_check` (leaf
-//! γ₂, #11837), and `measure` rows in `measure_check` (leaf ε₁, #11838).
-//! A `display` or `export_set` row is met as display_forms.rs compares it
-//! (geometry-on-the-core 5.8, leaf ι, #12303).
+//! γ₂, #11837), `measure` rows in `measure_check` (leaf ε₁, #11838), and
+//! `ranks` rows in `ranks_check`, against the solve `Host::solve` answers
+//! (leaf ζ, #11842). A `display` or `export_set` row is met as
+//! display_forms.rs compares it (geometry-on-the-core 5.8, leaf ι, #12303).
 
 use reify_core::{DimensionVector, InstancePath, PathStep};
 use reify_eval_instances::{
@@ -51,11 +55,23 @@ use crate::display_forms;
 use crate::expectation::{Failure, FailureCode, Form, Presence, UndeterminedClass, Verdict};
 use crate::expected_value::ExpectedValue;
 use crate::needs::{Need, Owner};
-use crate::value_match::{in_si, value_mismatch};
+use crate::value_match::{Closeness, in_si, value_mismatch_by};
 
 /// How `answer` misses `form`, as text; none where it meets it. An `open`
 /// row is never missed: its answer is not pinned.
 pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
+    mismatch_by(form, answer, Closeness::Exact)
+}
+
+/// As [`mismatch`], each number a value or a decided value's row pins met
+/// within the tolerance the reference's stretch finder halves to as well
+/// (leaf ζ, #11842): how the reference run compares a row about a root
+/// whose candidate list is marked `by_halving`.
+pub fn halved_mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
+    mismatch_by(form, answer, Closeness::WithinStatedTolerance)
+}
+
+fn mismatch_by(form: &Form, answer: &HostAnswer, closeness: Closeness) -> Option<String> {
     let not_yet = |leaf: Owner| not_compared_yet(form, answer, leaf);
     let met = match form {
         Form::Presence(Presence::Present) => matches!(answer, HostAnswer::Present),
@@ -66,7 +82,9 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
         },
         Form::Open { .. } => true,
         Form::Value(expected) => match answer {
-            HostAnswer::Value(answered) => return value_mismatch(expected, answered),
+            HostAnswer::Value(answered) => {
+                return value_mismatch_by(expected, answered, closeness);
+            }
             _ => false,
         },
         Form::Description(expected) => return description_mismatch(expected, answer),
@@ -114,11 +132,10 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
         Form::Decision(decision) if !decision.carried_keys().is_empty() => {
             return not_yet(Need::SolveReport.owner());
         }
-        Form::Decision(decision) if !decision.objective_reasons().is_empty() => {
-            return not_yet(Need::Objective.owner());
-        }
         Form::Decision(decision) => match answer {
-            HostAnswer::Decision(answered) => return decision_mismatch(decision, answered),
+            HostAnswer::Decision(answered) => {
+                return decision_mismatch(decision, answered, closeness);
+            }
             _ => false,
         },
         Form::Counts(_) | Form::Ties(_) => {
@@ -149,9 +166,14 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
         Form::Report(_) | Form::CountsFailure(_) | Form::Check(_) => {
             return not_yet(Need::SolveReport.owner());
         }
-        Form::NotFailed => return not_yet(Need::Objective.owner()),
+        Form::NotFailed => !matches!(answer, HostAnswer::Failed(_)),
         Form::Duty(_) => return not_yet(Need::ResultInSolve.owner()),
-        Form::Ranks(_) => return not_yet(Need::Objective.owner()),
+        Form::Ranks(_) => {
+            return Some(format!(
+                "a {form:?} row is not one answer's to meet: ranks_check compares it against \
+                 the solve of the group holding its first unknown"
+            ));
+        }
         Form::Hint(_) => return not_yet(Need::DecidedBelow.owner()),
         Form::Problem(_) => return not_yet(Need::Claim.owner()),
         Form::Identity { .. } => return not_yet(Need::PathArgument.owner()),
@@ -178,7 +200,11 @@ fn description_mismatch(expected: &str, answer: &HostAnswer) -> Option<String> {
 /// How the decision `answered` misses the row `row`, as text; none where
 /// its word is one of the row's and, decided, its value meets the row's
 /// value part where it pins one.
-fn decision_mismatch(row: &Decision, answered: &DecisionAnswer) -> Option<String> {
+fn decision_mismatch(
+    row: &Decision,
+    answered: &DecisionAnswer,
+    closeness: Closeness,
+) -> Option<String> {
     let word = word_of(answered);
     if !row.words.contains(&word) {
         let words: Vec<String> = row.words.iter().map(ToString::to_string).collect();
@@ -190,7 +216,7 @@ fn decision_mismatch(row: &Decision, answered: &DecisionAnswer) -> Option<String
     let (DecisionAnswer::Decided { value, .. }, Some(part)) = (answered, &row.value) else {
         return None;
     };
-    value_part_mismatch(part, value).map(|why| format!("decided {value:?}: {why}"))
+    value_part_mismatch(part, value, closeness).map(|why| format!("decided {value:?}: {why}"))
 }
 
 /// The word that names `answered`.
@@ -209,18 +235,21 @@ fn word_of(answered: &DecisionAnswer) -> DecisionWord {
 }
 
 /// How the decided `value` misses `part`, as text; none where it meets it.
-fn value_part_mismatch(part: &ValuePart, value: &Value) -> Option<String> {
+/// Where `closeness` says, a value within the stated tolerance of a value
+/// or a bound the row pins is that value, and is within a `near` row's
+/// distance.
+fn value_part_mismatch(part: &ValuePart, value: &Value, closeness: Closeness) -> Option<String> {
     match part {
-        ValuePart::Value(expected) => value_mismatch(expected, value),
+        ValuePart::Value(expected) => value_mismatch_by(expected, value, closeness),
         ValuePart::OneOf(expected) => expected
             .iter()
-            .all(|one| value_mismatch(one, value).is_some())
+            .all(|one| value_mismatch_by(one, value, closeness).is_some())
             .then(|| format!("expected one of {expected:?}")),
         ValuePart::Range(range) => [(&range.lower, Side::Lower), (&range.upper, Side::Upper)]
             .into_iter()
             .filter_map(|(bound, side)| bound.as_ref().map(|bound| (bound, side)))
-            .find_map(|(bound, side)| bound_missed(bound, side, value)),
-        ValuePart::Near(near) => near_missed(near, value),
+            .find_map(|(bound, side)| bound_missed(bound, side, value, closeness)),
+        ValuePart::Near(near) => near_missed(near, value, closeness),
     }
 }
 
@@ -234,12 +263,12 @@ enum Side {
 /// How `value` falls outside `bound` on `side`; none where it is inside.
 /// A value equal to the bound, as a value row compares, is inside an
 /// inclusive bound and outside a strict one.
-fn bound_missed(bound: &Bound, side: Side, value: &Value) -> Option<String> {
+fn bound_missed(bound: &Bound, side: Side, value: &Value, closeness: Closeness) -> Option<String> {
     let (limit, got) = match same_dimension(&bound.value, value) {
         Ok(both) => both,
         Err(why) => return Some(why),
     };
-    let equal = value_mismatch(&bound.value, value).is_none();
+    let equal = value_mismatch_by(&bound.value, value, closeness).is_none();
     let beyond = match side {
         Side::Lower => got > limit,
         Side::Upper => got < limit,
@@ -264,7 +293,7 @@ fn bound_missed(bound: &Bound, side: Side, value: &Value) -> Option<String> {
 
 /// How `value` is farther from `near`'s value than its distance; none
 /// where it is within it.
-fn near_missed(near: &Near, value: &Value) -> Option<String> {
+fn near_missed(near: &Near, value: &Value, closeness: Closeness) -> Option<String> {
     let (centre, got) = match same_dimension(&near.value, value) {
         Ok(both) => both,
         Err(why) => return Some(why),
@@ -273,7 +302,8 @@ fn near_missed(near: &Near, value: &Value) -> Option<String> {
         Ok(both) => both,
         Err(why) => return Some(format!("its distance: {why}")),
     };
-    let met = (got - centre).abs() <= within || value_mismatch(&near.value, value).is_none();
+    let met = (got - centre).abs() <= within
+        || value_mismatch_by(&near.value, value, closeness).is_none();
     (!met).then(|| format!("not within {:?} of {:?}", near.within, near.value))
 }
 
