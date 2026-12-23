@@ -452,6 +452,13 @@ slow-timeout = { period = "120s", terminate-after = 18 }
 filter = 'package(reify-eval-instances) & binary(counts_pass) & test(/^wider::/)'
 slow-timeout = { period = "120s", terminate-after = 18 }
 
+# The spec-conformance suite's heavy tiers (task 6909): WHOLE-binary, because the
+# heavy_tier binary holds the kernel and geometry tiers and nothing else; the
+# fast tier lives in the separate real_corpus binary, which takes no override.
+[[profile.default.overrides]]
+filter = 'package(reify-spec-conformance) & binary(heavy_tier)'
+slow-timeout = { period = "120s", terminate-after = 18 }
+
 # The reduce gate shards: TEST-scoped, same eval_core binary. Unlike the wider
 # store-validity walk these RUN ON THE GATE, so they are gate-resident: the
 # 1800s ceiling (120s x 15) plus LPT tier 50, which is what makes that ceiling
