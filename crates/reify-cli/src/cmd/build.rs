@@ -8,6 +8,7 @@ use reify_ir::ExportFormat;
 
 use crate::args::split_cfg_args_or_usage;
 use crate::artifact_triangles::{stl_triangle_count, threemf_triangle_count};
+use crate::check_verdict::has_error_diagnostic;
 use crate::constraint_report::{finish_build, report_eval_output};
 use crate::help::BUILD_USAGE;
 use crate::module_capabilities::module_has_isosurface;
@@ -113,12 +114,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         Err(code) => return code,
     };
 
-    if program
-        .evaluated()
-        .diagnostics
-        .iter()
-        .any(|d| d.severity == Severity::Error)
-    {
+    if has_error_diagnostic(&program.evaluated().diagnostics) {
         return ExitCode::FAILURE;
     }
 

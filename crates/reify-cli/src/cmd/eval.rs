@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use reify_compiler::program::CompiledProgram;
-use reify_core::{Diagnostic, Severity, ValueCellId};
+use reify_core::{Diagnostic, ValueCellId};
 use reify_eval::LoadedProgram;
 
 use crate::args::split_cfg_args_or_usage;
@@ -73,12 +73,7 @@ pub(crate) fn cmd_eval(args: &[String]) -> ExitCode {
         Err(code) => return code,
     };
 
-    if program
-        .evaluated()
-        .diagnostics
-        .iter()
-        .any(|d| d.severity == Severity::Error)
-    {
+    if has_error_diagnostic(&program.evaluated().diagnostics) {
         return ExitCode::FAILURE;
     }
 

@@ -253,7 +253,7 @@ pub(crate) fn merge_post_build_verdicts(
 /// satisfied.` while stderr still carries build's `… indeterminate: undefined
 /// inputs: …` (measured on `tests/fixtures/dfm_with_repr_within.ri`) or `…
 /// violated` for the same constraint.  The violated case is also
-/// exit-relevant: [`check_gating_error`] reads the merged set, so a stale
+/// exit-relevant: [`has_error_diagnostic`] reads the merged set, so a stale
 /// `ConstraintViolated` Error would move the exit code against the `Satisfied`
 /// verdict `check` prints.
 ///
@@ -316,9 +316,9 @@ pub(crate) fn drop_falsified_constraint_diagnostics(
 /// `has_error_diagnostic` argument by calling [`has_error_diagnostic`], the
 /// one shared severity predicate, so the two commands cannot drift apart.
 ///
-/// `reify check` gates on that SAME severity filter through
-/// [`check_gating_error`], over its merged diagnostic set, with nothing
-/// excused, so every Error moves all three commands' exit codes alike.
+/// `reify check` gates on that SAME predicate, [`has_error_diagnostic`], over
+/// its merged diagnostic set, with nothing excused, so every Error moves all
+/// three commands' exit codes alike.
 ///
 /// Returns `bool` (not [`std::process::ExitCode`]) so the gate is directly
 /// unit-testable; callers convert to `ExitCode` at the boundary.
@@ -343,41 +343,19 @@ pub(crate) fn check_fails(outcome: &ConstraintOutcome, strict: bool) -> bool {
     }
 }
 
-/// Every `Severity::Error` entry of `diagnostics`, in order.
+/// The ONE definition of INV-SF-2's exit rule: this diagnostic set carries an
+/// Error, so the command exits non-zero. No Error is ever excused.
 ///
-/// The single per-diagnostic severity test, so [`has_error_diagnostic`] and
-/// [`check_gating_error`] cannot drift apart: `check`'s gate is exactly this
-/// filter, never a restatement of the severity comparison.
-fn error_diagnostics(
-    diagnostics: &[reify_core::Diagnostic],
-) -> impl Iterator<Item = &reify_core::Diagnostic> {
-    diagnostics.iter().filter(|d| d.severity == Severity::Error)
-}
-
-/// The ONE definition of "this diagnostic set carries an Error".
-///
-/// Shared by `cmd_eval` and `cmd_build` (as [`build_is_success`]' second
-/// argument) — PRD §7's "one shared helper also used by eval/build";
-/// [`check_gating_error`] applies the same [`error_diagnostics`] filter.
-/// `eval` and `build` have gated on `Severity::Error` since #4458 — locked by
-/// `check_error_gate_tests::has_error_diagnostic_is_pure_severity`.
+/// Every command's exit gate calls it: build (as [`build_is_success`]' second
+/// argument), check, doc, eval, explain, report and test. `cmd_check` applies
+/// it identically on both of its paths, over the MERGED diagnostic set — what
+/// the user was just shown — so a realization-only Error is not invisible to
+/// the exit code. Locked by
+/// `check_error_gate_tests::has_error_diagnostic_is_pure_severity` and the
+/// family tests beside it; the `cli-error-severity-test` adoption-ratchet row
+/// keeps the severity comparison spelled here rather than restated at a gate.
 pub(crate) fn has_error_diagnostic(diagnostics: &[reify_core::Diagnostic]) -> bool {
-    error_diagnostics(diagnostics).next().is_some()
-}
-
-/// `reify check`'s exit gate (INV-SF-2): the first `Severity::Error`
-/// diagnostic, or `None`; no Error is ever excused.  The guard against
-/// re-adding an excuse is
-/// `check_error_gate_tests::check_gating_error_agrees_with_has_error_diagnostic`.
-///
-/// Applied identically on both `cmd_check` paths, over the MERGED diagnostic
-/// set — what the user was just shown — so a realization-only Error is no
-/// longer invisible to the exit code.  Both production callers only test
-/// `.is_some()`.
-pub(crate) fn check_gating_error(
-    diagnostics: &[reify_core::Diagnostic],
-) -> Option<&reify_core::Diagnostic> {
-    error_diagnostics(diagnostics).next()
+    diagnostics.iter().any(|d| d.severity == Severity::Error)
 }
 
 /// Outcome of constraint checking.
@@ -426,7 +404,7 @@ pub(crate) enum ConstraintOutcome {
 /// asymmetry is stderr ordering only — membership is a union under the same
 /// key either way, so no invariant depends on it and no exit code can move.
 ///
-/// The exit gate, [`check_gating_error`], reads whichever merged set an arm
+/// The exit gate, [`has_error_diagnostic`], reads whichever merged set an arm
 /// produced and is blind to its order, so the asymmetry costs nothing.
 /// Collapsing it is owned by **#5973**, which moves sub-path (b) onto (c)'s
 /// shape so both arms seed from the realization's list.

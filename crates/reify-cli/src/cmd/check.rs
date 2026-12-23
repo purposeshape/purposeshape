@@ -2,11 +2,9 @@
 
 use std::process::ExitCode;
 
-use reify_core::Severity;
-
 use crate::args::{PurposeActivation, parse_purpose_flag, split_cfg_args_or_usage};
 use crate::check_verdict::{
-    check_gating_error, dedup_diagnostics, drop_falsified_constraint_diagnostics,
+    dedup_diagnostics, drop_falsified_constraint_diagnostics, has_error_diagnostic,
     merge_build_diagnostics, merge_post_build_verdicts, strip_diagnostics_reproduced_by,
 };
 use crate::constraint_report::{finish_check, report_achieved_deviations, report_eval_output};
@@ -34,7 +32,7 @@ use crate::{configured_check_build_engine, parse_and_prepare_program};
 /// nothing.
 ///
 /// **`error:` lines.** Every `Severity::Error` diagnostic makes `check` exit
-/// non-zero through [`check_gating_error`]; nothing excuses one.  The residual
+/// non-zero through [`has_error_diagnostic`]; nothing excuses one.  The residual
 /// shapes across `examples/**/*.ri` are inventoried in #7308 (with the sweep
 /// command that measures them), which owns triaging them — never by excusing
 /// them at the gate.
@@ -106,12 +104,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         Err(code) => return code,
     };
 
-    if program
-        .evaluated()
-        .diagnostics
-        .iter()
-        .any(|d| d.severity == Severity::Error)
-    {
+    if has_error_diagnostic(&program.evaluated().diagnostics) {
         return ExitCode::FAILURE;
     }
 
@@ -202,7 +195,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         );
 
         // INV-SF-2 gate over the MERGED list, after finish_check: only the exit code escalates (note §4).
-        if check_gating_error(&merged_diagnostics).is_some() {
+        if has_error_diagnostic(&merged_diagnostics) {
             return ExitCode::FAILURE;
         }
 
@@ -324,7 +317,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         );
 
         // INV-SF-2: the same gate as sub-path (b), after finish_check (note §4, §5).
-        if check_gating_error(&diagnostics).is_some() {
+        if has_error_diagnostic(&diagnostics) {
             return ExitCode::FAILURE;
         }
 
