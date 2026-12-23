@@ -8,6 +8,7 @@
 //! reader never sees a torn file, and neither is committed.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -81,14 +82,20 @@ pub fn write_coverage(target_dir: &Path, report: &CoverageReport) -> Result<Path
     write_artifact(target_dir, "coverage.json", &coverage::render_json(report))
 }
 
+/// A process-wide sequence number for [`write_artifact`]'s temp names.
+static TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+
 /// Write `<target_dir>/spec-conformance/<name>` through a temp file in the same
 /// directory and a rename, so a reader sees the old file or the new one,
-/// never a torn one. The temp name carries the process id, so two writers
-/// never share a temp file.
+/// never a torn one. The temp name carries the process id and a per-call
+/// sequence number, so two writers never share a temp file: not two
+/// processes, and not two threads of one process (`cargo test` runs a
+/// binary's tests as threads).
 fn write_artifact(target_dir: &Path, name: &str, text: &str) -> Result<PathBuf, HarnessError> {
     let dir = target_dir.join("spec-conformance");
     let path = dir.join(name);
-    let tmp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{name}.tmp-{}-{seq}", std::process::id()));
     let io = |e: std::io::Error| HarnessError::Io {
         path: path.display().to_string(),
         err: e.to_string(),
@@ -255,6 +262,47 @@ mod tests {
             ["coverage.json", "results.json"],
             "no temp file is left"
         );
+    }
+
+    /// Threads of one process writing one artifact into one directory: every
+    /// write succeeds, the file is one writer's whole text, and no temp file
+    /// is left. With a pid-only temp name the threads share the temp file, so
+    /// one renames it away from under another (whose rename then fails) or
+    /// renames a half-written text.
+    #[test]
+    fn concurrent_writers_in_one_process_never_share_a_temp_file() {
+        const WRITERS: usize = 8;
+        const ROUNDS: usize = 50;
+        let dir = tempfile::tempdir().unwrap();
+        let texts: Vec<String> = (0..WRITERS)
+            .map(|w| {
+                format!(
+                    "{{\"writer\": {w}, \"pad\": \"{}\"}}\n",
+                    "x".repeat(64 * 1024)
+                )
+            })
+            .collect();
+        std::thread::scope(|scope| {
+            for text in &texts {
+                let target = dir.path();
+                scope.spawn(move || {
+                    for _ in 0..ROUNDS {
+                        write_artifact(target, "results.json", text).expect("every write succeeds");
+                    }
+                });
+            }
+        });
+        let out = dir.path().join("spec-conformance");
+        let landed = std::fs::read_to_string(out.join("results.json")).unwrap();
+        assert!(
+            texts.contains(&landed),
+            "the file is one writer's whole text"
+        );
+        let names: Vec<String> = std::fs::read_dir(&out)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["results.json"], "no temp file is left");
     }
 
     #[test]

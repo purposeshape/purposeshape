@@ -518,31 +518,42 @@ mod tests {
             .unwrap_or_else(|| panic!("no generated case {id}"))
     }
 
+    /// §9.2.3's truth table, transcribed row by row from
+    /// docs/reify-language-spec.md. The definition is order-theoretic (min,
+    /// max, reflection) where the spec is a table, so the table is its
+    /// independent oracle.
     #[test]
-    fn kleene_is_min_and_max_over_false_undef_true() {
+    fn kleene_reproduces_the_spec_truth_table() {
         use K3::{F, T, U};
-        assert_eq!(K3::ALL, &[F, U, T], "the order is F < U < T");
-        for &a in K3::ALL {
-            assert_eq!(K3::not(K3::not(a)), a, "not is a reflection");
-            for &b in K3::ALL {
-                assert_eq!(K3::and(a, b), a.min(b), "and({a:?}, {b:?})");
-                assert_eq!(K3::or(a, b), a.max(b), "or({a:?}, {b:?})");
-                assert_eq!(K3::implies(a, b), K3::or(K3::not(a), b));
-            }
+        // (a, b, a and b, a or b, a implies b), in the spec's row order.
+        let table = [
+            (T, T, T, T, T),
+            (T, F, F, T, F),
+            (T, U, U, T, U),
+            (F, T, F, T, T),
+            (F, F, F, F, T),
+            (F, U, F, U, T),
+            (U, T, U, T, T),
+            (U, F, F, U, U),
+            (U, U, U, U, U),
+        ];
+        for (a, b, and, or, implies) in table {
+            assert_eq!(K3::and(a, b), and, "{a:?} and {b:?}");
+            assert_eq!(K3::or(a, b), or, "{a:?} or {b:?}");
+            assert_eq!(K3::implies(a, b), implies, "{a:?} implies {b:?}");
         }
-        assert_eq!((K3::not(T), K3::not(U), K3::not(F)), (F, U, T));
-    }
-
-    /// The spec's normative §9.2.3 rows the definition must reproduce.
-    #[test]
-    fn kleene_agrees_with_the_spec_table_rows() {
-        use K3::{F, T, U};
-        assert_eq!(K3::and(F, U), F);
-        assert_eq!(K3::or(T, U), T);
-        assert_eq!(K3::implies(F, U), T);
-        assert_eq!(K3::implies(U, T), T);
-        assert_eq!(K3::implies(T, U), U);
-        assert_eq!(K3::not(U), U);
+        // The table's `not a` column.
+        for (a, not) in [(T, F), (F, T), (U, U)] {
+            assert_eq!(K3::not(a), not, "not {a:?}");
+        }
+        // The table covers every pair the generator enumerates over K3::ALL.
+        let rows: std::collections::BTreeSet<(K3, K3)> =
+            table.iter().map(|&(a, b, ..)| (a, b)).collect();
+        let pairs: std::collections::BTreeSet<(K3, K3)> = K3::ALL
+            .iter()
+            .flat_map(|&a| K3::ALL.iter().map(move |&b| (a, b)))
+            .collect();
+        assert_eq!(rows, pairs);
     }
 
     #[test]
