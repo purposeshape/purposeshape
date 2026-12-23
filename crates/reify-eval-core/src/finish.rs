@@ -260,8 +260,8 @@ fn content_and_state(
 /// `claim`, except that a body that used `previous` returns a result that
 /// is not deterministic, whatever it claims. One that was given nothing
 /// ran cold, and keeps its body's claim even where it asked for last time;
-/// a view-opener whose trials took its result does not (`filed`, as
-/// ruled, esc-10573-3).
+/// a view-opener whose trials took its result does not (`filed`;
+/// contract 5.6).
 pub(crate) fn stood_by(claim: Claim, used_previous: bool) -> Claim {
     if used_previous {
         Claim::NotDeterministic

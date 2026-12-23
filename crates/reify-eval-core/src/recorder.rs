@@ -271,8 +271,8 @@ pub(crate) fn declared_by_independent_run(
 /// lookup produced it. An answer that the trials took, computed or found
 /// under them, makes the opener's result not deterministic (contract
 /// 5.6) where it is not claimed deterministic, or where the run that
-/// produced it asked for last time, given something or not (as ruled,
-/// esc-10573-3, R2); one above the opener, as in its own state, is read
+/// produced it asked for last time, given something or not (contract
+/// 5.6, second bullet); one above the opener, as in its own state, is read
 /// outside its views and does not.
 pub(crate) fn answered(
     key: NodeKey,

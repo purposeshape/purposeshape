@@ -1226,14 +1226,16 @@ impl Executor {
     }
 
     /// Meets the store budgets of the live requests, tightest first, then
-    /// in the order they were opened (contract 5.5, 7.6, as ruled,
-    /// esc-10573-3, R4): where trimming what nothing live holds, in trim
+    /// in the order they were opened (contract 5.5, third of the five
+    /// ruled sentences; 7.6): where trimming what nothing live holds, in trim
     /// order, would bring the store within one, it trims until it fits;
     /// where it would not, that request ends and nothing is dropped for
     /// it. An index that ending leaves no longer live is pruned, and what
     /// keeps a failure or an absent outcome is worked out again, before
     /// the next budget is checked, so that the ended request's results may
-    /// be trimmed for another (note N2 of that ruling).
+    /// be trimmed for another (pinned by
+    /// `store_budget::ending_the_tighter_of_two_store_budgets_in_a_turn_spares_the_looser`
+    /// and its `_where_its_results_failed` twin).
     fn keep_store_within_budgets(&mut self) {
         let mut keepers = None;
         for (budget, request, snapshot) in self.requests.store_budgets() {

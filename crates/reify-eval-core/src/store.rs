@@ -50,7 +50,7 @@ impl StoredResult {
     /// Whether the result is claimed deterministic (contract 5.6): its
     /// body's claim, except that a view-opener whose trials took a result
     /// that is not deterministic, or one whose run asked for last time, is
-    /// not deterministic, whatever its body claims (as ruled, esc-10573-3).
+    /// not deterministic, whatever its body claims (contract 5.6).
     /// A run that asked for last time and was given nothing keeps its
     /// body's claim; the opener whose trials took its result does not. A
     /// result with no claim is not.

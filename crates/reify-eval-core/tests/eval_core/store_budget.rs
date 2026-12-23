@@ -441,7 +441,9 @@ fn a_request_whose_store_budget_cannot_be_met_ends_and_drops_nothing() {
     found_with_no_run(&mut core, old, &old_paths, &[100, 101, 102]);
 }
 
-/// Note N2 of Leo's ruling (2026-12-14, esc-10573-3), within one turn: A,
+/// A request ended for its store budget keeps none of its results for the
+/// rest of that turn, so a second request is not ended where trimming
+/// them would bring the store within its budget. Within one turn: A,
 /// with a budget of `tight` bytes on SA, is answered `a_paths`, which it
 /// keeps, and the host lets SA go; B, with a budget of `tight` plus 1 on
 /// SB, demands one `Weighed` of 2 bytes, whose one filing passes both
@@ -481,8 +483,10 @@ fn one_filing_passing_two_budgets(
     (endings, core.counters().results_trimmed() - trimmed)
 }
 
-/// Note N2 (i): the smallest model in which ending one request should
-/// spare another. `the_looser_of_two_store_budgets_is_not_ended_once_the_tighter_s_snapshot_stops_keeping_its_results`
+/// The smallest model in which ending one request in a turn spares
+/// another in that turn: the ended request keeps none of its results, so
+/// trimming them meets the second budget and the second request is not
+/// ended. `the_looser_of_two_store_budgets_is_not_ended_once_the_tighter_s_snapshot_stops_keeping_its_results`
 /// ends A in one turn and passes B's budget in a later one; here one
 /// filing passes both budgets in one turn. A keeps three cells.
 #[test]
@@ -493,8 +497,9 @@ fn ending_the_tighter_of_two_store_budgets_in_a_turn_spares_the_looser() {
     assert!(trimmed > 0, "A's results are trimmed to fit B");
 }
 
-/// Note N2 (ii): as N2 (i), where A's results are failures, which only an
-/// open index answering with their content keeps. A keeps three cells
+/// As `ending_the_tighter_of_two_store_budgets_in_a_turn_spares_the_looser`,
+/// where A's results are failures, which only an open index answering
+/// with their content keeps. A keeps three cells
 /// that each divide by zero.
 #[test]
 fn ending_the_tighter_of_two_store_budgets_in_a_turn_spares_the_looser_where_its_results_failed() {

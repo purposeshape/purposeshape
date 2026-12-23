@@ -7,7 +7,7 @@
 //! when that origin stops showing its run's partial: "A partial is shown at
 //! its run's node while the run lives, and at a lookup joined to the run
 //! while it is joined; what was shown of it, there and to their readers,
-//! is forgotten when that ends" (as ruled, esc-10574-4).
+//! is forgotten when that ends" (contract 9).
 
 use std::collections::{BTreeMap, BTreeSet};
 
