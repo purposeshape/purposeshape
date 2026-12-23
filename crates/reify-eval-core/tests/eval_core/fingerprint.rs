@@ -99,10 +99,14 @@ impl Host {
     /// As `with_kind`, its toy kernel holding each section that passes
     /// the gate until the keeper lets it through.
     fn gated_with_kind<K: Kind>(inputs: Vec<(InputKey, Input)>) -> (Self, GateKeeper) {
-        let builder = debug_builder_with::<K>();
-        let watch = Watch::default();
-        let (core, keeper) = toy::gated(builder.on_store(Store::default()), &watch);
-        (Self::holding(core, watch, inputs), keeper)
+        Self::gated_on(debug_builder_with::<K>(), toy::gated, inputs)
+    }
+
+    /// A host of a debug core with every toy kind and the snapshot of
+    /// `inputs`, its toy kernel holding each section that passes the gate
+    /// until the keeper lets it through.
+    fn gated(inputs: Vec<(InputKey, Input)>) -> (Self, GateKeeper) {
+        Self::gated_on(toy::with_every_kind().debug_mode(), toy::gated, inputs)
     }
 
     /// A host of a debug core with every toy kind and the snapshot of
@@ -110,8 +114,18 @@ impl Host {
     /// after its progress note, each until the keeper lets it through.
     fn gated_after_progress(inputs: Vec<(InputKey, Input)>) -> (Self, GateKeeper) {
         let builder = toy::with_every_kind().debug_mode();
+        Self::gated_on(builder, toy::gated_after_progress, inputs)
+    }
+
+    /// A host of the core `builder` builds on an empty store, its toy
+    /// kernel gated as `gate` gates it, and of the snapshot of `inputs`.
+    fn gated_on(
+        builder: Builder,
+        gate: fn(Builder, &Watch) -> (Core, GateKeeper),
+        inputs: Vec<(InputKey, Input)>,
+    ) -> (Self, GateKeeper) {
         let watch = Watch::default();
-        let (core, keeper) = toy::gated_after_progress(builder.on_store(Store::default()), &watch);
+        let (core, keeper) = gate(builder.on_store(Store::default()), &watch);
         (Self::holding(core, watch, inputs), keeper)
     }
 
@@ -1310,4 +1324,174 @@ fn the_last_answer_at_a_path_is_in_the_fingerprint() {
         last.map(|last| last.downcast::<i64>())
     });
     assert_eq!(last, [Some(Outcome::of(3)), Some(Outcome::of(1))]);
+}
+
+/// `top { x = cell[a], y = cell[x, b] }`, a = 1, b = 10, and u = 0, which
+/// nothing reads.
+fn two_cells_beside_u() -> Vec<(InputKey, Input)> {
+    let mut inputs = two_cells(1);
+    inputs.push(toy::named("u", 0_i64));
+    inputs
+}
+
+/// On two cells beside u, [x] answered on the first snapshot, S0. Then,
+/// with no turn, [x] opened on S1 = S0 edited by a := 2 and on S2 = S1
+/// edited by u := 1; the request on S1 ended; and [x] opened on S3, with
+/// a = 1 and u = 1, made as S0 edited by u := 1 where `from_the_first` and
+/// as S2 edited by a := 1 otherwise. S3's index inherits from its source's,
+/// and its confirmation, started at that open, waits for a turn to take it
+/// on: from S0 it walks from u alone, which nothing reads; from S2, whose
+/// own confirmation was never taken on, it walks from a and u. The host
+/// holds every snapshot. The request on S3 comes back; it was told
+/// nothing.
+fn confirming_one_index(from_the_first: bool) -> (Host, Request) {
+    let mut host = Host::of(true, two_cells_beside_u());
+    let _first = host.answered(&[&x()]);
+    let first = host
+        .first
+        .clone()
+        .expect("the host holds the first snapshot");
+    let opened = |host: &mut Host, on: Snapshot| {
+        let request = host
+            .core
+            .evaluate(&on, toy::demand([&x()]), Budget::unlimited());
+        let told = toy::answers(&host.core.take_events(), request.id());
+        host.held.push(on);
+        (request, told)
+    };
+    let s1 = toy::edited(&first, [toy::named("a", 2_i64)]);
+    let (on_s1, _) = opened(&mut host, s1.clone());
+    let s2 = toy::edited(&s1, [toy::named("u", 1_i64)]);
+    let (_on_s2, _) = opened(&mut host, s2.clone());
+    host.core.end(on_s1);
+    host.core.take_events();
+    let s3 = match from_the_first {
+        true => toy::edited(&first, [toy::named("u", 1_i64)]),
+        false => toy::edited(&s2, [toy::named("a", 1_i64)]),
+    };
+    let (on_s3, told) = opened(&mut host, s3);
+    assert!(
+        told.is_empty(),
+        "S3's request waits for its confirmation: {told:?}"
+    );
+    (host, on_s3)
+}
+
+/// What a confirmation under way still has to check (`Confirming`). Here
+/// one index on S3 is under confirmation in both histories, from S0 or
+/// from S2, and the two hold the same snapshots, answers and store. Two
+/// correct cores tell the same answers on one snapshot, so the two
+/// confirmations part only in the work each run does: the counter of
+/// index entries touched (contract 2.4) rises by different amounts. No
+/// walk reaches two sessions of one account that differ in it
+/// alone: the account names the snapshot each index inherited from and
+/// each held value was edited from (the snapshot-function skill, "Shown
+/// to fail").
+#[test]
+fn a_confirmation_under_way_from_another_source_is_in_the_fingerprint() {
+    let (mut from_s0, on_s3_from_s0) = confirming_one_index(true);
+    let (mut from_s2, on_s3_from_s2) = confirming_one_index(false);
+    assert_eq!(
+        given(&from_s0, &[&x(), &y()]),
+        given(&from_s2, &[&x(), &y()])
+    );
+    assert_ne!(described(&from_s0), described(&from_s2));
+
+    let touched = |host: &Host| host.core.counters().index_entries_touched();
+    let before = [&from_s0, &from_s2].map(touched);
+    let told = [
+        (&mut from_s0, &on_s3_from_s0),
+        (&mut from_s2, &on_s3_from_s2),
+    ]
+    .map(|(host, on_s3)| {
+        host.core.run();
+        let answer = toy::the_answer(&host.core.take_events(), on_s3, &x());
+        answer.downcast::<i64>()
+    });
+    let one = Answer::Final(Outcome::of(1));
+    assert_eq!(told, [one.clone(), one], "S3 is told x = 1 in both");
+    let after = [&from_s0, &from_s2].map(touched);
+    let rose = [after[0] - before[0], after[1] - before[1]];
+    assert_ne!(
+        rose[0], rose[1],
+        "two confirmations, the same run: index entries touched rose by {} from S0 and by {} from S2",
+        rose[0], rose[1]
+    );
+}
+
+/// On a measure over a shape, with its toy kernel gated: where
+/// `turned_between`, [s] opened and turned, its section held at the gate,
+/// that request ended, and [s] opened again and turned, which starts a
+/// second run's section behind the first; otherwise [s] opened twice, the
+/// first request ended, and a turn, which starts the one run's section,
+/// held at the gate. Either way the core holds one request, for [s], whose
+/// run waits on its section. The first history's first section is in
+/// flight with no body to hand its product to.
+fn one_request_waiting_on_s(turned_between: bool) -> (Host, GateKeeper, Request) {
+    let (mut host, keeper) = Host::gated(a_measure_over_a_shape());
+    let s = toy::below("top", &["s"]);
+    let first = host.open(&[&s], Budget::unlimited());
+    let live = if turned_between {
+        assert_eq!(host.core.turn(), Turn::SectionsRunning(1));
+        keeper.entered();
+        host.core.end(first);
+        let live = host.open(&[&s], Budget::unlimited());
+        assert_eq!(host.core.turn(), Turn::SectionsRunning(2));
+        live
+    } else {
+        let live = host.open(&[&s], Budget::unlimited());
+        host.core.end(first);
+        assert_eq!(host.core.turn(), Turn::SectionsRunning(1));
+        keeper.entered();
+        live
+    };
+    host.core.take_events();
+    (host, keeper, live)
+}
+
+/// A section in flight whose body was dropped (`InFlight`). Here the
+/// first history's request waits on the second section of two in flight,
+/// and the second's on the only one. A wait hands over the earliest
+/// section, and a product only to a task that waits on its serial: the
+/// first history is told nothing and still has a section running, while
+/// the second is told s. No walk reliably reaches two sessions of one
+/// account that differ in it alone: the one family whose sessions have an
+/// account while sections may run, a trial that makes a box, accounts for
+/// the boxes the ungated kernel has made, so whether two such sessions
+/// share an account depends on how far the kernel's thread has got (the
+/// snapshot-function skill, "Shown to fail").
+#[test]
+fn a_section_in_flight_whose_body_was_dropped_is_in_the_fingerprint() {
+    let s = toy::below("top", &["s"]);
+    let (mut dropped, dropped_keeper, on_dropped) = one_request_waiting_on_s(true);
+    let (mut one, one_keeper, on_one) = one_request_waiting_on_s(false);
+    assert_eq!(given(&dropped, &[&s]), given(&one, &[&s]));
+    assert_ne!(described(&dropped), described(&one));
+
+    let waited = [
+        (&mut dropped, &dropped_keeper, &on_dropped),
+        (&mut one, &one_keeper, &on_one),
+    ]
+    .map(|(host, keeper, request)| {
+        keeper.open();
+        let turned = host.core.wait();
+        let told = toy::answers(&host.core.take_events(), request.id());
+        let told: Vec<_> = told.into_iter().map(|(path, _)| path).collect();
+        (turned, told)
+    });
+    assert_eq!(
+        waited,
+        [
+            (Turn::SectionsRunning(1), vec![]),
+            (Turn::Idle, vec![s.clone()]),
+        ],
+        "only the section of a body still live hands its product to a request"
+    );
+    drop(dropped_keeper);
+    drop(one_keeper);
+    for (host, request) in [(&mut dropped, on_dropped), (&mut one, on_one)] {
+        host.run();
+        host.core.end(request);
+        host.run();
+    }
 }

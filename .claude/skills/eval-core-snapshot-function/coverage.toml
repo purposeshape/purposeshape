@@ -114,8 +114,9 @@ what = '''
 `dropped`, `recheck`, `step`; `impl Fingerprinted for Confirming`: what it
 describes of itself and what it leaves out by name, judged by the soundness
 test and `tests/eval_core/fingerprint.rs`, and by the walks, which
-merge ("The fingerprint"), though since #11516's step-21 no test fails with
-the confirmations left out of the fingerprint ("Shown by no test to matter")'''
+merge ("The fingerprint"); with the confirmations left out of the
+fingerprint, `fingerprint::a_confirmation_under_way_from_another_source_is_in_the_fingerprint`
+fails ("Shown to fail")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
@@ -487,8 +488,9 @@ what = '''
 `impl Fingerprinted for InFlight`: what it describes of itself and what it
 leaves out by name, judged by the soundness test and
 `tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
-fingerprint"), though since #11516's step-21 no test fails with its whole
-description left out ("Shown by no test to matter")'''
+fingerprint"); with its whole description left out,
+`fingerprint::a_section_in_flight_whose_body_was_dropped_is_in_the_fingerprint`
+fails ("Shown to fail")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
@@ -525,7 +527,7 @@ merging may skip'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/snapshot_function/merging.rs'
-blob = '474998cf9daac325c2232ecd1a247e1c4174f072'
+blob = 'ad5e967b2287034fae6959869876543b9e1ab0c5'
 what = '''
 the test bed: the soundness check, which its dev tests and their release twins
 in `snapshot_function_wider.rs` share; the walks it holds, those of every gate
