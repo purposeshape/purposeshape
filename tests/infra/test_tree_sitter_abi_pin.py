@@ -301,6 +301,47 @@ class TreeSitterAbiPinTest(unittest.TestCase):
             f"parser.c a pre-pin build left behind its consistent stamps.\n{healed.stdout}",
         )
 
+    def test_build_rs_builds_under_an_inherited_compiler_wrapper_it_cannot_use(self):
+        # A CANON verify under host cache policy `incremental` inherits
+        # RUSTC_WRAPPER=sccache, whose host-global server cannot cd into
+        # /opt/reify-canon/ws/crates/reify-exec-lookup. The stub stands in for
+        # that server: it is named `sccache` so cc-rs's rustc_wrapper_fallback
+        # routes the fixture's C compiles through it too, as the real one does.
+        stub_dir = self._scratch_dir()
+        stub = stub_dir / "sccache"
+        calls_log = stub_dir / "calls.log"
+        stub.write_text(
+            "#!/usr/bin/env bash\n"
+            f'echo "$*" >> {shlex.quote(str(calls_log))}\n'
+            "echo 'stub sccache: stands in for an sccache server that cannot see "
+            "this checkout' >&2\n"
+            "exit 1\n"
+        )
+        stub.chmod(0o755)
+
+        scratch = self._scratch_dir()
+        crate = scratch / "crate"
+        write_fixture_crate(crate)
+        target_dir = scratch / "target"
+
+        self._cargo_build(
+            crate,
+            target_dir,
+            env_without_abi_override(RUSTC_WRAPPER=str(stub), CARGO_BUILD_RUSTC_WRAPPER=str(stub)),
+        )
+        self.assertEqual(
+            language_version(out_src_dir(target_dir) / "parser.c"),
+            PINNED_ABI,
+            f"{self.cli_version}: the fixture build under an inherited compiler wrapper "
+            f"did not emit the pinned ABI",
+        )
+        calls = calls_log.read_text() if calls_log.exists() else ""
+        self.assertFalse(
+            calls_log.exists(),
+            f"the inherited compiler wrapper ran a compile; the fixture builds build.rs, "
+            f"not caching, so it must compile without one.\n{calls}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
