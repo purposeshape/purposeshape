@@ -208,6 +208,52 @@ mod tests {
     }
 
     #[test]
+    fn import_resolver_resolves_only_imports_the_snapshot_cfg_keeps() {
+        use crate::multi_file_fixtures::{
+            CFG_GATED_PAIR_ENTRY, PARTS_A_PULLEY, PARTS_B_PULLEY, feature_b_cfg,
+        };
+        let guard = reify_test_support::prefixed_tempdir("reify-lsp-ws-cfg-");
+        let dir = guard.path().to_path_buf();
+        std::fs::write(dir.join("parts_a.ri"), PARTS_A_PULLEY).unwrap();
+        std::fs::write(dir.join("parts_b.ri"), PARTS_B_PULLEY).unwrap();
+
+        let snapshot = WorkspaceSnapshot::new(
+            WorkspaceRoots::resolve(dir.clone(), None),
+            HashMap::new(),
+            feature_b_cfg(),
+        );
+        let resolve = snapshot.import_resolver();
+        let parsed =
+            reify_syntax::parse(CFG_GATED_PAIR_ENTRY, reify_core::ModulePath::single("main"));
+        let resolved: Vec<(String, Option<(Url, String)>)> = parsed
+            .declarations
+            .iter()
+            .filter_map(|decl| {
+                let reify_ast::Declaration::Import(import) = decl else {
+                    return None;
+                };
+                Some((import.path.clone(), resolve(import)))
+            })
+            .collect();
+
+        assert_eq!(
+            resolved,
+            vec![
+                ("parts_a".to_string(), None),
+                (
+                    "parts_b".to_string(),
+                    Some((
+                        Url::from_file_path(dir.join("parts_b.ri")).unwrap(),
+                        PARTS_B_PULLEY.to_string()
+                    ))
+                ),
+            ],
+            "under feature=b the feature-a import resolves to nothing and the feature-b \
+             import to parts_b.ri"
+        );
+    }
+
+    #[test]
     fn locate_finds_std_under_the_stdlib_root_and_never_in_the_workspace() {
         let guard = reify_test_support::prefixed_tempdir("reify-lsp-ws-locate-");
         let root = guard.path().join("root");

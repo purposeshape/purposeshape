@@ -1394,6 +1394,77 @@ fn cross_file_cursor_on_destructured_import_path_navigates_to_file_start() {
     );
 }
 
+// --- cfg-gated imports: only the import the session cfg keeps is followed ---
+
+fn parts_a_uri() -> Url {
+    Url::parse("file:///project/parts_a.ri").unwrap()
+}
+
+fn parts_b_uri() -> Url {
+    Url::parse("file:///project/parts_b.ri").unwrap()
+}
+
+#[test]
+fn cross_file_goto_def_follows_only_the_cfg_active_import() {
+    use crate::multi_file_fixtures::{
+        CFG_GATED_PAIR_ENTRY, PARTS_A_PULLEY, PARTS_B_PULLEY, feature_b_cfg,
+    };
+    let source = CFG_GATED_PAIR_ENTRY;
+    let cfg = feature_b_cfg();
+    let resolver = crate::workspace::cfg_gated_import_resolver(
+        &cfg,
+        mock_resolver(std::collections::HashMap::from([
+            (
+                "parts_a".to_string(),
+                (parts_a_uri(), PARTS_A_PULLEY.to_string()),
+            ),
+            (
+                "parts_b".to_string(),
+                (parts_b_uri(), PARTS_B_PULLEY.to_string()),
+            ),
+        ])),
+    );
+    let parsed = parse_document(source, &test_uri());
+    let pulleys = occurrences(source, "Pulley");
+    let use_site = *pulleys.last().expect("the entry uses `Pulley`");
+
+    let loc = compute_goto_definition_cross_file_with_parsed(
+        &parsed,
+        source,
+        &test_uri(),
+        crate::convert::offset_to_position(source, use_site as u32),
+        &resolver,
+    )
+    .expect("goto-def on `Pulley` must follow the feature-b import");
+    let b_decl = occurrences(PARTS_B_PULLEY, "Pulley")[0];
+    assert_eq!(
+        loc,
+        Location {
+            uri: parts_b_uri(),
+            range: span_to_range(
+                PARTS_B_PULLEY,
+                crate::test_fixtures::span_of(b_decl, "Pulley")
+            ),
+        },
+        "under feature=b the use site must land on parts_b's `Pulley` name token"
+    );
+
+    // Phase 0: the cursor on the gated-off `import parts_a.{Pulley}` line.
+    let on_gated_import = crate::convert::offset_to_position(source, pulleys[0] as u32);
+    let phase_0 = compute_goto_definition_cross_file_with_parsed(
+        &parsed,
+        source,
+        &test_uri(),
+        on_gated_import,
+        &resolver,
+    );
+    assert_ne!(
+        phase_0.map(|loc| loc.uri),
+        Some(parts_a_uri()),
+        "an import the session cfg gates off must not navigate to its target"
+    );
+}
+
 // --- verification / regression tests ---
 
 #[test]

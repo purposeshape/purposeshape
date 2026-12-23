@@ -32,3 +32,22 @@ pub(crate) fn write_feature_gated_entry(dir: &Path) -> Url {
     std::fs::write(&entry, FEATURE_GATED_ENTRY).expect("write main.ri");
     Url::from_file_path(&entry).expect("file uri")
 }
+
+/// A `main.ri` with two `#cfg`-gated imports binding the same `Pulley`, the
+/// platform-module pattern of `examples/conditional_compilation`: feature `a`
+/// keeps `parts_a`'s import, feature `b` keeps `parts_b`'s. The last
+/// `Pulley` in the text is its use in type position, `param marker : Pulley`.
+pub(crate) const CFG_GATED_PAIR_ENTRY: &str = "module main\n#cfg(feature = \"a\")\nimport parts_a.{Pulley}\n#cfg(feature = \"b\")\nimport parts_b.{Pulley}\nstructure def Rig {\n    param marker : Pulley\n}\n";
+
+/// `parts_a.ri`, the feature-`a` home of [`CFG_GATED_PAIR_ENTRY`]'s `Pulley`.
+pub(crate) const PARTS_A_PULLEY: &str =
+    "module parts_a\npub structure def Pulley {\n    param d : Length = 10mm\n}\n";
+
+/// `parts_b.ri`, the feature-`b` home of [`CFG_GATED_PAIR_ENTRY`]'s `Pulley`.
+pub(crate) const PARTS_B_PULLEY: &str =
+    "module parts_b\npub structure def Pulley {\n    param d : Length = 20mm\n}\n";
+
+/// The cfg under which [`CFG_GATED_PAIR_ENTRY`] keeps only `parts_b`'s import.
+pub(crate) fn feature_b_cfg() -> reify_compiler::cfg::CfgSet {
+    reify_compiler::cfg::CfgSet::from_args(["feature=b"]).expect("`feature=b` is a valid cfg")
+}

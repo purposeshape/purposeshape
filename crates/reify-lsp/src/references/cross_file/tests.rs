@@ -1397,3 +1397,119 @@ fn cross_file_rename_starts_on_a_member_continuation_row() {
         "the cross-file path admits it too, at the same token"
     );
 }
+
+// --- cfg-gated imports: only the import the session cfg keeps is followed ---
+
+fn parts_a_uri() -> Url {
+    Url::parse("file:///proj/parts_a.ri").unwrap()
+}
+
+fn parts_b_uri() -> Url {
+    Url::parse("file:///proj/parts_b.ri").unwrap()
+}
+
+/// The entry, `parts_a.ri` and `parts_b.ri` as a workspace, with the
+/// production cfg gate under `feature=b` composed over a mock locator.
+fn cfg_gated_pair_workspace() -> (Vec<(Url, String)>, HashMap<String, (Url, String)>) {
+    use crate::multi_file_fixtures::{CFG_GATED_PAIR_ENTRY, PARTS_A_PULLEY, PARTS_B_PULLEY};
+    let docs = workspace_docs(&[
+        (main_uri(), CFG_GATED_PAIR_ENTRY),
+        (parts_a_uri(), PARTS_A_PULLEY),
+        (parts_b_uri(), PARTS_B_PULLEY),
+    ]);
+    let map = HashMap::from([
+        (
+            "parts_a".to_string(),
+            (parts_a_uri(), PARTS_A_PULLEY.to_string()),
+        ),
+        (
+            "parts_b".to_string(),
+            (parts_b_uri(), PARTS_B_PULLEY.to_string()),
+        ),
+    ]);
+    (docs, map)
+}
+
+#[test]
+fn cross_file_references_follow_only_the_cfg_active_import() {
+    use crate::multi_file_fixtures::{CFG_GATED_PAIR_ENTRY, PARTS_B_PULLEY, feature_b_cfg};
+    let source = CFG_GATED_PAIR_ENTRY;
+    let (docs, map) = cfg_gated_pair_workspace();
+    let cfg = feature_b_cfg();
+    let resolver = crate::workspace::cfg_gated_import_resolver(&cfg, mock_resolver(map));
+    let parsed = reify_syntax::parse(source, ModulePath::single("main"));
+    let use_site = *occurrences(source, "Pulley")
+        .last()
+        .expect("the entry uses `Pulley`");
+
+    let locations = compute_references_cross_file(
+        source,
+        &parsed,
+        &main_uri(),
+        offset_to_position(source, use_site as u32),
+        true,
+        &docs,
+        &resolver,
+    )
+    .expect("references on `Pulley` must resolve through the feature-b import");
+
+    let b_decl = loc_at(
+        parts_b_uri(),
+        PARTS_B_PULLEY,
+        occurrences(PARTS_B_PULLEY, "Pulley")[0],
+        "Pulley",
+    );
+    assert!(
+        locations.contains(&b_decl),
+        "under feature=b the set must hold parts_b's `Pulley` declaration, got {locations:?}"
+    );
+    assert!(
+        locations.iter().all(|loc| loc.uri != parts_a_uri()),
+        "the feature-a import is gated off, so no parts_a location may appear, got \
+         {locations:?}"
+    );
+}
+
+#[test]
+fn cross_file_rename_follows_only_the_cfg_active_import() {
+    use crate::multi_file_fixtures::{CFG_GATED_PAIR_ENTRY, PARTS_B_PULLEY, feature_b_cfg};
+    let source = CFG_GATED_PAIR_ENTRY;
+    let (docs, map) = cfg_gated_pair_workspace();
+    let cfg = feature_b_cfg();
+    let resolver = crate::workspace::cfg_gated_import_resolver(&cfg, mock_resolver(map));
+    let parsed = reify_syntax::parse(source, ModulePath::single("main"));
+    let use_site = *occurrences(source, "Pulley")
+        .last()
+        .expect("the entry uses `Pulley`");
+    let pos = offset_to_position(source, use_site as u32);
+
+    assert!(
+        prepare_rename_cross_file(source, &parsed, &main_uri(), pos, &resolver).is_some(),
+        "prepare-rename must accept the `Pulley` use site under feature=b"
+    );
+    let edit = compute_rename_cross_file(
+        source,
+        &parsed,
+        &main_uri(),
+        pos,
+        "Sheave",
+        &docs,
+        &resolver,
+    )
+    .expect("renaming `Pulley` under feature=b yields a WorkspaceEdit");
+    let changes = edit.changes.expect("changes present");
+
+    let b_edits = changes
+        .get(&parts_b_uri())
+        .expect("the rename must edit parts_b.ri, the feature-b home");
+    assert_eq!(
+        apply_edits(PARTS_B_PULLEY, b_edits),
+        PARTS_B_PULLEY.replace("Pulley", "Sheave"),
+        "parts_b's `Pulley` declaration is renamed"
+    );
+    assert!(
+        !changes.contains_key(&parts_a_uri()),
+        "the feature-a import is gated off, so parts_a.ri must be left untouched, got \
+         {changes:?}"
+    );
+}
