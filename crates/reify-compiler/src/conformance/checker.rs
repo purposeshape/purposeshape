@@ -9,7 +9,7 @@ use reify_ir::{CompiledExpr, CompiledFunction};
 use super::shadowed_obligation::{ObligationProvenance, shadowed_structure_name};
 use crate::entity_def_ref::EntityDefRef;
 use crate::expr::compile_expr;
-use crate::functions::{AssocFnConformer, compile_assoc_function};
+use crate::functions::{AssocFnConformer, compile_assoc_function, resolve_written_assoc_fn_sig};
 use crate::member_cell_decls::retype_none_to_declared_option;
 use crate::scope::CompilationScope;
 use crate::trait_requirements::{MergeContext, collect_all_requirements};
@@ -798,8 +798,9 @@ pub(super) fn collect_structure_assoc_type_bindings(
 ///
 /// Resolution is deliberately side-effect-free: a failure resolves to
 /// `Type::Error` and emits NO diagnostic (a throwaway sink absorbs anything the
-/// resolver pushes). The genuine root cause is reported once when the body is
-/// compiled by `compile_assoc_function`; `assoc_fn_sig_has_error` then lets the
+/// resolver pushes). The genuine root cause is reported once, by
+/// `resolve_written_assoc_fn_sig` when the conformer's fn is compiled;
+/// `assoc_fn_sig_has_error` then lets the
 /// signature-comparison sites (phase 5, and the default-override gate in
 /// `check_phase_resolve_assoc_fns`) skip a spurious mismatch. (task 3939 δ)
 fn derive_assoc_fn_sig_silent(
@@ -889,6 +890,11 @@ fn find_structure_assoc_fn<'a>(
 /// `(trait_name, fn_name)` with `is_override` set accordingly. This is the
 /// lookup target for task ζ's `TraitMethodCall` lowering (PRD §4.3).
 ///
+/// An injected default compiles against the signature its trait's compile
+/// stored (`DefaultKind::Fn`'s `sig`, PRD cross-module-lexical-scoping C-E8);
+/// only an override's written signature is resolved here, in the conformer's
+/// module, by [`resolve_written_assoc_fn_sig`].
+///
 /// Defaults are processed first (they carry a body to inject); a `handled` set
 /// then suppresses a duplicate entry for a bodyless `RequirementKind::Fn` of the
 /// same name that the same default satisfies. A bodyless requirement with
@@ -935,7 +941,7 @@ pub(super) fn check_phase_resolve_assoc_fns(
     for (idx, default) in ctx.defaults.iter().enumerate() {
         let DefaultKind::Fn {
             fn_def: default_fn_def,
-            ..
+            sig: default_sig,
         } = &default.kind
         else {
             continue;
@@ -943,14 +949,11 @@ pub(super) fn check_phase_resolve_assoc_fns(
         let Some(fn_name) = default.name.as_deref() else {
             continue;
         };
-        // Derive the default's sig to (a) record in covered_by_default so the
-        // requirements loop can skip this (fn_name, params) combination, and
-        // (b) reuse for the override sig-lock below.
-        let default_sig = {
-            let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
-            let fallback = origin.as_ref().map(EnumFallback::of);
-            derive_assoc_fn_sig_silent(default_fn_def, &origin_rctx(rctx, fallback.as_ref()))
-        };
+        // The default's signature, which the trait's compile resolved and
+        // stored (PRD cross-module-lexical-scoping C-E8), is (a) recorded in
+        // covered_by_default so the requirements loop can skip this
+        // (fn_name, params) combination, (b) the signature an injected default
+        // compiles against, and (c) what the override sig-lock below compares.
         covered_by_default.insert((fn_name.to_string(), default_sig.params.clone()));
         let trait_name = ctx
             .default_trait_by_idx
@@ -973,15 +976,28 @@ pub(super) fn check_phase_resolve_assoc_fns(
         // Compile unconditionally so a genuine body/type error in the chosen
         // body (default or override) is surfaced even when a signature mismatch
         // keeps the override out of the table below. An override is the
-        // conformer's own code, so only the default body is trait-origin.
+        // conformer's own code, so only the default body is trait-origin, and
+        // only an override's written signature is resolved here, in the
+        // conformer's module; an injected default compiles against the stored
+        // `default_sig`.
         let compiled = {
             let origin = (!is_override)
                 .then(|| trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs))
                 .flatten();
             let enum_defs = origin.as_ref().unwrap_or(enum_defs);
             let fallback = origin.as_ref().map(EnumFallback::of);
+            let body_rctx = origin_rctx(rctx, fallback.as_ref());
+            let written_sig;
+            let sig = if is_override {
+                written_sig =
+                    resolve_written_assoc_fn_sig(fn_def_to_compile, &body_rctx, diagnostics);
+                &written_sig
+            } else {
+                default_sig
+            };
             compile_assoc_function(
                 fn_def_to_compile,
+                sig,
                 AssocFnConformer {
                     name: conformer,
                     members: conformer_members,
@@ -989,7 +1005,7 @@ pub(super) fn check_phase_resolve_assoc_fns(
                 },
                 enum_defs,
                 calls,
-                &origin_rctx(rctx, fallback.as_ref()),
+                &body_rctx,
                 diagnostics,
             )
         };
@@ -1002,17 +1018,16 @@ pub(super) fn check_phase_resolve_assoc_fns(
         // the dispatch table (symmetric with the required-fn gate below) so task
         // ζ's dispatch never keys on an entry inconsistent with the diagnostic.
         // The `assoc_fn_sig_has_error` guard suppresses a spurious mismatch when
-        // the override's annotation failed to resolve — `compile_assoc_function`
+        // the override's annotation failed to resolve — `resolve_written_assoc_fn_sig`
         // already reported that as `UnresolvedType` (Type::Error anti-cascade) —
         // and, on the trait side, when the default's own annotation failed to
         // resolve, which compile_trait reported as `unresolved type in trait`
         // (#12211).
-        // Reuse `default_sig` derived above — no second call to derive_assoc_fn_sig_silent.
         if is_override
             && let Some(actual_sig) = structure_fn_sigs.get(fn_name)
-            && *actual_sig != default_sig
+            && actual_sig != default_sig
             && !assoc_fn_sig_has_error(actual_sig)
-            && !assoc_fn_sig_has_error(&default_sig)
+            && !assoc_fn_sig_has_error(default_sig)
         {
             diagnostics.push(
                 Diagnostic::error(format!(
@@ -1022,7 +1037,7 @@ pub(super) fn check_phase_resolve_assoc_fns(
                     structure.name,
                     render_assoc_fn_sig(actual_sig),
                     trait_name,
-                    render_assoc_fn_sig(&default_sig),
+                    render_assoc_fn_sig(default_sig),
                 ))
                 .with_code(DiagnosticCode::TraitFnSignatureMismatch)
                 .with_label(DiagnosticLabel::new(
@@ -1065,10 +1080,13 @@ pub(super) fn check_phase_resolve_assoc_fns(
             .map(|(_, t)| t.clone())
             .unwrap_or_else(|| "<trait>".to_string());
         // Compile the override unconditionally so a genuine body/type error in
-        // it (e.g. an unresolved param/return annotation) is still surfaced by
-        // `compile_assoc_function`, even when it will not enter the table below.
+        // it (e.g. an unresolved param/return annotation, which
+        // `resolve_written_assoc_fn_sig` reports) is still surfaced, even when
+        // it will not enter the table below.
+        let sig = resolve_written_assoc_fn_sig(override_def, rctx, diagnostics);
         if let Some(function) = compile_assoc_function(
             override_def,
+            &sig,
             AssocFnConformer {
                 name: conformer,
                 members: conformer_members,

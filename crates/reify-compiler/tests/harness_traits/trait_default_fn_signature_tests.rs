@@ -196,5 +196,7 @@ fn a_default_fn_signature_naming_an_enum_two_imports_away_is_the_traits() {
     let f = assoc_fn(program.entry(), "Pad", "Graded", "f");
     let params = non_self_param_types(f);
     assert_eq!(params.len(), 1, "f's non-self params: {params:?}");
-    assert_eq!(params[0].to_string(), "Grade");
+    // Compared by its Display spelling, which names the enum without
+    // depending on how a `Type::Enum` identifies it.
+    assert_eq!(params[0].to_string(), "Enum(Grade)");
 }
