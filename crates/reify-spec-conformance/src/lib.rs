@@ -56,9 +56,10 @@
 //! # Obligation 1: the OCCT crate set is a hand-synced pair
 //!
 //! The crate's dependencies are `reify-core`, `reify-git-env`, `serde`,
-//! `serde_json` and `workspace-feature-union` (dev: `tempfile`, and
-//! `reify-test-support` with its `check-faithful` feature only — the fast-tier
-//! runner's compile rung), so
+//! `serde_json` and `workspace-feature-union` (dev: `tempfile`, `reify-ir`,
+//! and `reify-test-support` with its `check-faithful` and `expr-value`
+//! features only — the fast-tier runners' compile rung and reify-expr's
+//! evaluator), so
 //! `cargo tree -p reify-spec-conformance -e normal,dev` still reaches no
 //! `reify-kernel-occt` and the crate is NOT occt-touching. The moment it takes a
 //! dependency on `reify-cli`, `reify-eval`, `reify-config`, or
