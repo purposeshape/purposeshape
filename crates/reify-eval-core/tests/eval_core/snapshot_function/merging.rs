@@ -499,12 +499,9 @@ fn at_most(walk: GateWalk, longest: usize) -> Walk {
 ///   the third by a := 1. One index, two confirmations: the one walks
 ///   from u, the other from a too, which the close shows.
 ///
-/// The test found each pair on 2026-12-13. With each part left out again
-/// by task 11516's step-21 (2026-12-22, and the budget's and the
-/// confirmation's again on 2026-12-23), it still fails without what is
-/// left of a budget, and passes without the section in flight or without
-/// the confirmation: the snapshot-function skill lists those two parts
-/// under "Shown by no test to matter".
+/// The test found each pair on 2026-12-13. It no longer fails without the
+/// section in flight or the confirmation: the snapshot-function skill's
+/// "Shown by no test to matter" has both, and #12725 owns their tests.
 fn narrowed() -> Vec<Walk> {
     let budgets = gate::two_cells_apart_with_budgets().walk;
     let family = budgets.family;

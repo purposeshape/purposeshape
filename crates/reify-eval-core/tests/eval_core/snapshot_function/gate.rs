@@ -28,8 +28,9 @@ use super::sessions::Walk;
 /// With no `Forget` the host holds every snapshot it made, so no index is
 /// dropped; the family has no section and the alphabet no budget. With at
 /// most three requests live, a fourth snapshot is asked on only after an
-/// end, so three unfinished generations in a row come only past an end,
-/// in six moves and not in five; the next walk reaches them without one.
+/// end, so three unfinished generations in a row come only past an end: a
+/// request run to rest, one on each of three edits in a row, and the
+/// oldest ended before the last. The next walk reaches them without one.
 pub(crate) fn two_cells_one_reading_the_other_as_a_chain() -> GateWalk {
     let family = two_cells_one_reading_the_other();
     let alphabet = Alphabet {
@@ -155,8 +156,10 @@ fn the_four_snapshot_walk_reaches_three_unfinished_generations() {
 /// Requests on one snapshot and its one edit. One edit makes two snapshots,
 /// so no source is unfinished and inherited and no edit lands on an index;
 /// with no `Forget` no index is dropped; no section, no budget. The edit
-/// changes a, which every path demanded reads: nothing is told from what
-/// was inherited alone in four moves, and something is in five.
+/// changes a, which every path demanded reads, so a request on it is told
+/// from what it inherited alone only after an earlier step worked that
+/// answer out again: [y] run to rest on the edit works x out, and its
+/// demand then replaced by [x] is told x with no work.
 pub(crate) fn two_cells_one_reading_the_other_as_requests() -> GateWalk {
     let family = two_cells_one_reading_the_other();
     let alphabet = Alphabet::requests(&family);
@@ -1389,9 +1392,10 @@ fn the_depth_chain_edits_the_setting_and_inherits_its_unfinished_confirmation() 
 
 /// Edits in a row from the latest snapshot, each request for [y] or [x]:
 /// a set to 2, which leaves x as it was, to 20, which changes it, and u,
-/// which nothing reads. No section, no budget, no `Forget`; a := 2 is
-/// never undone, yet an edit lands on an index in five moves, though in
-/// none of four.
+/// which nothing reads. No section, no budget, no `Forget`. a := 2 is
+/// never undone, yet an edit lands on an index: a := 2 after a := 20
+/// makes again the snapshot a := 2 made, whose request is still live, once
+/// the oldest request is ended so that a fourth can be opened.
 pub(crate) fn a_cell_an_edit_leaves_as_it_was_as_a_chain() -> GateWalk {
     let family = a_cell_an_edit_leaves_as_it_was();
     let walk = Walk {
