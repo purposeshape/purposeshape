@@ -357,12 +357,20 @@ fn reads_into(
         .arguments
         .iter()
         .filter(|argument| match (&argument.read, input) {
-            (ArgumentRead::Argument { steps: at, parameter }, Input::Parameter(name)) => {
-                at == steps && parameter == name
-            }
-            (ArgumentRead::Writer { steps: at, name: read }, Input::Writer(name)) => {
-                at == steps && read == name
-            }
+            (
+                ArgumentRead::Argument {
+                    steps: at,
+                    parameter,
+                },
+                Input::Parameter(name),
+            ) => at == steps && parameter == name,
+            (
+                ArgumentRead::Writer {
+                    steps: at,
+                    name: read,
+                },
+                Input::Writer(name),
+            ) => at == steps && read == name,
             _ => false,
         })
         .peekable();

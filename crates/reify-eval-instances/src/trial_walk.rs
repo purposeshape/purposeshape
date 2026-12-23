@@ -759,12 +759,23 @@ impl Part {
     }
 
     /// What each unknown of the part reaches directly of the instance at
-    /// `at`, found from the entered instance at `from`.
+    /// `at`, found from the entered instance at `from`; each reaching it
+    /// whole where the walk kept nothing below `from`, for where it cannot
+    /// tell, it counts.
     fn direct_of(&self, from: &[Step], at: &[Step]) -> DirectReach {
         match (self.direct_below.get(from), at.get(from.len()..)) {
             (Some(below), Some(steps)) => below.at(&typed(steps)),
-            _ => DirectReach::default(),
+            _ => self.direct_whole(),
         }
+    }
+
+    /// Each unknown of the part reaching an instance whole.
+    fn direct_whole(&self) -> DirectReach {
+        self.direct
+            .get(&Vec::new())
+            .cloned()
+            .unwrap_or_default()
+            .whole()
     }
 
     /// What the part reaches of the instance at `at`, found from the
@@ -856,7 +867,11 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             part.below.insert(at.clone(), reach.below(relation));
             let direct = match part.direct.get(&at) {
                 Some(direct) => direct.clone(),
-                None => part.direct.get(&Vec::new()).cloned().unwrap_or_default().whole(),
+                None => {
+                    let whole = part.direct_whole();
+                    part.direct.insert(at.clone(), whole.clone());
+                    whole
+                }
             };
             part.direct_below.insert(at.clone(), direct.below(relation));
             reach
