@@ -167,3 +167,90 @@ impl TryFrom<toml::Table> for SolveSettings {
         SolveSettings::read_beside(table, &[])
     }
 }
+
+impl SolveSettings {
+    /// The table's inputs these settings give a load.
+    pub fn inputs(&self) -> Result<reify_eval_solve::SettingInputs, String> {
+        todo!("{self:?}: step-8 of #11845")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use reify_eval_solve::{RealRange, Setting, SettingValue};
+
+    use super::SolveSettings;
+
+    fn written(text: &str) -> SolveSettings {
+        let table: toml::Table = toml::from_str(text).expect("a TOML table");
+        SolveSettings::read_beside(table, &[]).expect("the settings load")
+    }
+
+    /// A count of steps is that many steps whatever the part's size; a
+    /// range overlays the kinds it writes on the default, in SI.
+    #[test]
+    fn written_settings_become_the_table_s_inputs() {
+        let inputs = written(
+            r#"
+discrete_combinations = 5
+real_search_steps = 10
+real_range = { length = { low = "1 mm", high = "2 m" } }
+"#,
+        )
+        .inputs()
+        .expect("the settings convert");
+        assert_eq!(
+            inputs.value(Setting::DiscreteCombinations),
+            Some(SettingValue::Count(5))
+        );
+        assert_eq!(
+            inputs.value(Setting::RealSearchSteps),
+            Some(SettingValue::Steps {
+                per_unknown: 10,
+                at_most: 10
+            })
+        );
+        let SettingValue::Range(default) = Setting::RealRange.default_value() else {
+            panic!("the range's default is a range");
+        };
+        let Some(SettingValue::Range(RealRange {
+            length: (low, high),
+            angle,
+            other,
+        })) = inputs.value(Setting::RealRange)
+        else {
+            panic!("a range is set: {inputs:?}");
+        };
+        assert!((low - 0.001).abs() < 1e-12, "1 mm in SI, got {low}");
+        assert!((high - 2.0).abs() < 1e-12, "2 m in SI, got {high}");
+        assert_eq!(angle, default.angle);
+        assert_eq!(other, default.other);
+        assert_eq!(inputs.value(Setting::IntegerDomainValues), None);
+    }
+
+    #[test]
+    fn a_range_bound_of_the_wrong_dimension_is_refused_naming_the_setting_and_kind() {
+        for (case, text) in [
+            (
+                "an angle under `length`",
+                r#"real_range = { length = { low = "1 deg", high = "2 m" } }"#,
+            ),
+            (
+                "a low above the high",
+                r#"real_range = { length = { low = "2 m", high = "1 mm" } }"#,
+            ),
+            (
+                "a low equal to the high",
+                r#"real_range = { length = { low = "1 m", high = "1 m" } }"#,
+            ),
+        ] {
+            let refused = written(text)
+                .inputs()
+                .expect_err(&format!("{case} is refused"));
+            assert!(
+                refused.contains("real_range") && refused.contains("length"),
+                "{case}: the refusal names the setting and the kind, got: {refused}"
+            );
+        }
+    }
+}
