@@ -26,11 +26,6 @@
 //! - `crates/reify-eval/src/trajectory_ops.rs`
 //!   (robustness metric seam; deferred consumers #3869 θ/ι and #3870 κ, both done; 1 fn)
 //!
-//! - `crates/reify-solver-elastic/src/prestress_stability.rs`
-//!   (Tensegrity T2, task #3796, DONE; Type-A: crate-root re-exported but
-//!   consumed ONLY by tests/tensegrity_t2_stability.rs — no production/DSL
-//!   consumer yet; 5 fns)
-//!
 //! # Excluded functions (do NOT pin)
 //!
 //! - `run_inverse_dynamics` (`dynamics_ops.rs`) — documented false positive
@@ -53,14 +48,11 @@
 //! per-file `#[test]` fn (or its rows) as part of the consumer-wiring commit:
 //!   - `trajectory_ops_producer`  — owned by consumer tasks #3869 (θ/ι, done; wiring deferred)
 //!     and #3870 (κ, done; wiring deferred).
-//!   - `prestress_producers`      — owned by consumer task #3796 (done; wiring deferred)
-//!     production wiring.
 //!
 //! The failure message lists every failing (file_suffix, fn_name) pair — search
 //! for them in this file when `G-allow pin(s) failed` appears unexpectedly.
 //!
-//! Audit invocation: the wide-scope audit is run ONCE per test binary and
-//! shared across both per-file `#[test]` fns via
+//! Audit invocation: the wide-scope audit is run ONCE per test binary via
 //! `reify_test_support::wide_orphan_audit` (a process-wide cache) — the
 //! whole-corpus `python3` sweep fires a single time, not once per pin.  The
 //! skip policy (and its failure under `REIFY_REQUIRE_ORPHAN_AUDIT`, which
@@ -170,38 +162,5 @@ fn trajectory_ops_producer_is_g_allow_marked() {
         "crates/reify-eval/src/trajectory_ops.rs",
         "worst_case_residual_fraction",
     )];
-    assert_pins_are_g_allow_marked(result, PINS);
-}
-
-/// Bucket 2 — Tensegrity T2 prestress stability producers
-/// (`crates/reify-solver-elastic/src/prestress_stability.rs`).
-///
-/// These 5 `pub fn` / `pub(crate) fn` are the stability-analysis API landed
-/// under task #3796 (Tensegrity T2, DONE).  Type-A: crate-root re-exported but
-/// consumed ONLY by `tests/tensegrity_t2_stability.rs` — no production/DSL
-/// consumer yet.  Owned by the production wiring task for #3796 (done).
-#[test]
-fn prestress_producers_are_g_allow_marked() {
-    let Some(result) = wide_orphan_audit() else {
-        return;
-    };
-    const PINS: &[(&str, &str)] = &[
-        (
-            "crates/reify-solver-elastic/src/prestress_stability.rs",
-            "count_self_stress_states",
-        ),
-        (
-            "crates/reify-solver-elastic/src/prestress_stability.rs",
-            "assemble_equilibrium_matrix",
-        ),
-        (
-            "crates/reify-solver-elastic/src/prestress_stability.rs",
-            "extract_internal_mechanisms",
-        ),
-        (
-            "crates/reify-solver-elastic/src/prestress_stability.rs",
-            "assemble_geometric_stiffness",
-        ),
-    ];
     assert_pins_are_g_allow_marked(result, PINS);
 }
