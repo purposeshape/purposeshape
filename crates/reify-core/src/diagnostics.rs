@@ -6397,6 +6397,13 @@ pub enum DiagnosticCode {
     ///
     /// Severity: Error.
     MeshBudgetExceeded,
+    /// Origin: a user-function call whose callee (module, name and parameter
+    /// types) is not in the evaluated function table, pushed as
+    /// `UndefCause::OpContractFailed` by `reify_expr::making::function_not_called`
+    /// under the old engine's reader (PRD cross-module-lexical-scoping C-I8);
+    /// also the compile Error of a trait-instance call whose callee module the
+    /// compiler cannot name (`reify-compiler/src/expr.rs`, instance-call arm).
+    UnboundCallee,
 }
 
 impl DiagnosticCode {

@@ -35,12 +35,12 @@ use reify_core::ty::Type as TypeMod;
 
 // ── identity ─────────────────────────────────────────────────────────────────
 use reify_core::{
-    ComputeNodeId, ConstraintNodeId, EntityPath, FIELD_ENTITY_PREFIX, LOCATED_PORT_TRAIT,
+    ComputeNodeId, ConstraintNodeId, DefRef, FIELD_ENTITY_PREFIX, LOCATED_PORT_TRAIT,
     MemberName, ModulePath, ModulePathParseError, RealizationNodeId, ResolutionNodeId,
     ScopeId, SnapshotId, SourceNodeId, ValueCellId, VersionId,
 };
 use reify_core::identity::{
-    ComputeNodeId as ComputeNodeMod, ConstraintNodeId as CNodeMod, EntityPath as EntityPathMod,
+    ComputeNodeId as ComputeNodeMod, ConstraintNodeId as CNodeMod, DefRef as DefRefMod,
     FIELD_ENTITY_PREFIX as FIELD_PREFIX_MOD, LOCATED_PORT_TRAIT as LOCATED_PORT_MOD,
     MemberName as MemberNameMod, ModulePath as ModPathMod, ModulePathParseError as MPEMod,
     RealizationNodeId as RNodeMod, ResolutionNodeId as ResNodeMod, ScopeId as ScopeIdMod,
@@ -230,8 +230,8 @@ fn identity_flat_and_module_path() {
 
     let _: fn() -> Option<ModulePathParseError> = || None;
     let _: fn() -> Option<MPEMod> = || None;
-    let _: fn() -> Option<EntityPath> = || None;
-    let _: fn() -> Option<EntityPathMod> = || None;
+    let _: fn() -> Option<DefRef> = || None;
+    let _: fn() -> Option<DefRefMod> = || None;
     let _: fn() -> Option<MemberName> = || None;
     let _: fn() -> Option<MemberNameMod> = || None;
     let _: fn() -> Option<SourceNodeId> = || None;

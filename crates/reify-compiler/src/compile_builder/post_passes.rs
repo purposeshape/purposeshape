@@ -68,7 +68,7 @@ pub(crate) fn phase_recursion_detection(ctx: &mut CompilationCtx) {
 /// δ stores each conformer's resolved (override-or-default) instance assoc fn as
 /// a `CompiledFunction` on `TopologyTemplate.assoc_fns`, but the evaluator only
 /// resolves calls against the module function table via
-/// `find_matching_compiled_function` (name + exact param-type match). The ζ
+/// `find_matching_compiled_function` (module, name and param types, C-I8). The ζ
 /// dispatch site (`expr.rs` `TraitMethodCall` arm) lowers
 /// `obj.(Trait::method)(args)` to a `UserFunctionCall` of this same mangled
 /// symbol with the receiver prepended as the bound `self` arg; without this pass
@@ -80,8 +80,7 @@ pub(crate) fn phase_recursion_detection(ctx: &mut CompilationCtx) {
 /// `CompiledFunction` (explicit override or trait default) into `assoc_fns`, so
 /// the registered clone routes to whichever body won. The clone keeps δ's
 /// compiled shape, including its leading `self: StructureRef(conformer)` receiver
-/// param that `find_matching_compiled_function` matches the dispatch receiver
-/// against.
+/// param, which the call node's callee lists first (C-I7).
 ///
 /// **Body re-keying:** δ compiles the body in
 /// `CompilationScope::new(&fn_def.name)`, so its `self` / let references are baked

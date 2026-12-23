@@ -86,10 +86,10 @@ structure S { let v = f(5) }
 
     match &v_expr.kind {
         reify_ir::CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
-            assert_eq!(function_name, "f");
+            assert_eq!(function_name.name(), "f");
             assert_eq!(args.len(), 1, "should select the 1-arity overload");
         }
         other => panic!("expected UserFunctionCall, got {:?}", other),
@@ -136,10 +136,10 @@ structure S { let v = f(1, 2) }
 
     match &v_expr.kind {
         reify_ir::CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
-            assert_eq!(function_name, "f");
+            assert_eq!(function_name.name(), "f");
             assert_eq!(args.len(), 2, "should select the 2-arity overload");
         }
         other => panic!("expected UserFunctionCall, got {:?}", other),
@@ -380,10 +380,10 @@ structure S { let v = f(3) }
     // Should be UserFunctionCall with return type Int (not Real, not error)
     match &v_expr.kind {
         reify_ir::CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
-            assert_eq!(function_name, "f");
+            assert_eq!(function_name.name(), "f");
             assert_eq!(args.len(), 1);
         }
         other => panic!("expected UserFunctionCall, got {:?}", other),
@@ -392,5 +392,157 @@ structure S { let v = f(3) }
         v_expr.result_type,
         reify_core::Type::Int,
         "f(3) should select the Int overload, returning Int"
+    );
+}
+
+// ── The call node carries its callee (PRD cross-module-lexical-scoping C-I4,
+// C-I7; task #11484) ─────────────────────────────────────────────────────────
+
+fn callee_of(expr: &reify_ir::CompiledExpr) -> &reify_ir::FnRef {
+    match &expr.kind {
+        reify_ir::CompiledExprKind::UserFunctionCall { callee, .. } => callee,
+        other => panic!("expected UserFunctionCall, got {other:?}"),
+    }
+}
+
+fn let_expr<'m>(
+    module: &'m reify_compiler::CompiledModule,
+    template: &str,
+    member: &str,
+) -> &'m reify_ir::CompiledExpr {
+    module
+        .templates
+        .iter()
+        .find(|t| t.name == template)
+        .unwrap_or_else(|| panic!("no template {template}"))
+        .value_cells
+        .iter()
+        .find(|vc| vc.id.member == member)
+        .unwrap_or_else(|| panic!("no cell {template}.{member}"))
+        .default_expr
+        .as_ref()
+        .expect("let has an expr")
+}
+
+fn compile_clean(source: &str, module: &str) -> reify_compiler::CompiledModule {
+    let parsed = reify_syntax::parse(source, reify_core::ModulePath::single(module));
+    assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+    let compiled = reify_compiler::compile(&parsed);
+    let errors: Vec<_> = compiled
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == reify_core::Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "expected no errors, got: {errors:?}");
+    compiled
+}
+
+/// A call to a resolved overload carries exactly the matched function's
+/// `fn_ref()`, not the other overload's.
+#[test]
+fn a_resolved_overload_call_carries_the_matched_functions_fn_ref() {
+    let compiled = compile_clean(
+        "fn f(x: Int) -> Int { x }\n\
+         fn f(x: Real) -> Real { x }\n\
+         structure S { let v = f(2) }\n",
+        "callee_overload",
+    );
+    let by_param = |ty: reify_core::Type| {
+        compiled
+            .functions
+            .iter()
+            .find(|f| f.name == "f" && f.params[0].1 == ty)
+            .expect("overload present")
+            .fn_ref()
+    };
+    let callee = callee_of(let_expr(&compiled, "S", "v"));
+    assert_eq!(callee, &by_param(reify_core::Type::Int));
+    assert_ne!(callee, &by_param(reify_core::Type::dimensionless_scalar()));
+}
+
+/// A default-padded call carries the padded function's full param list.
+#[test]
+fn a_default_padded_call_carries_the_full_param_list() {
+    let compiled = compile_clean(
+        "fn g(x: Real, y: Real = 2.0) -> Real { x + y }\n\
+         structure S { let v = g(1.0) }\n",
+        "callee_padded",
+    );
+    let g = compiled
+        .functions
+        .iter()
+        .find(|f| f.name == "g")
+        .expect("g present");
+    let callee = callee_of(let_expr(&compiled, "S", "v"));
+    assert_eq!(callee.params.len(), 2);
+    assert_eq!(callee, &g.fn_ref());
+}
+
+/// Every function a module compiles, free, trait-static and instance method
+/// alike, records that module (C-I4).
+#[test]
+fn every_function_of_a_compiled_module_records_the_module() {
+    let compiled = compile_clean(
+        "fn f(x: Real) -> Real { x }\n\
+         trait Tr {\n    fn make() -> Real { 1.0 }\n    fn get(self) -> Real { 0.0 }\n}\n\
+         structure def Pad : Tr {\n    fn get(self) -> Real { 7.0 }\n}\n\
+         structure S { sub p : Pad\n    let v = p.(Tr::get)() + Tr::make() + f(1.0) }\n",
+        "callee_stamped",
+    );
+    assert!(compiled.functions.len() >= 3, "{:?}", compiled.functions);
+    for f in &compiled.functions {
+        assert_eq!(f.module, compiled.path, "function {} records its module", f.name);
+    }
+}
+
+/// Across modules: the entry's call to an imported `api` names `lib`, and
+/// `lib`'s `api` body calls `lib`'s private `helper` by `DefRef(lib, helper)`.
+#[test]
+fn a_cross_module_call_names_the_defining_module() {
+    use reify_compiler::cfg::CfgSet;
+    use reify_compiler::module_dag::ModuleResolver;
+    use reify_compiler::program::compile_program;
+    use reify_core::{DefRef, ModulePath};
+    use reify_ir::Satisfaction;
+    use reify_test_support::mocks::MockConstraintChecker;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("lib.ri"),
+        "module lib\n\
+         fn helper(x: Real) -> Real { x * 10.0 }\n\
+         pub fn api(x: Real) -> Real { helper(x) }\n",
+    )
+    .expect("write lib.ri");
+    let main_src = "module main\nimport lib\nstructure def Entry {\n    let a = api(1.0)\n}\n";
+    let main_path = dir.path().join("main.ri");
+    std::fs::write(&main_path, main_src).expect("write main.ri");
+    let program = compile_program(
+        &main_path,
+        main_src,
+        &ModuleResolver::new(dir.path()),
+        &CfgSet::default(),
+        &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
+    );
+    let lib = ModulePath::single("lib");
+
+    let entry_call = callee_of(let_expr(program.entry(), "Entry", "a"));
+    assert_eq!(entry_call.def, DefRef::new(lib.clone(), "api"));
+
+    let lib_unit = program
+        .imports
+        .iter()
+        .find(|u| u.import_path == "lib")
+        .expect("lib import unit");
+    let api = lib_unit
+        .module
+        .functions
+        .iter()
+        .find(|f| f.name == "api")
+        .expect("lib.api");
+    assert_eq!(api.module, lib);
+    assert_eq!(
+        callee_of(&api.body.result_expr).def,
+        DefRef::new(lib, "helper")
     );
 }

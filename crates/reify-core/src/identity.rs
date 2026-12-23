@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::hash::ContentHash;
+
 /// Error returned by [`ModulePath::from_dotted`] when the input is invalid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModulePathParseError {
@@ -29,7 +31,10 @@ impl fmt::Display for ModulePathParseError {
 impl std::error::Error for ModulePathParseError {}
 
 /// Path to a module in the project (e.g., "bracket" or "lib/fasteners/bolt").
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+///
+/// Ordered segment by segment, so a map keyed by module path (such as
+/// `CompiledProgram::modules`) iterates in one deterministic order.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ModulePath(pub Vec<String>);
 
 impl ModulePath {
@@ -82,16 +87,44 @@ impl fmt::Display for ModulePath {
     }
 }
 
-/// Path to a named entity within a module (e.g., "Bracket").
+/// A definition named by the module that declares it and its name (PRD
+/// cross-module-lexical-scoping C-I1, C-I2): the module is absolute, there is
+/// no local or relative form, and the kind is given by where the reference sits.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct EntityPath {
+pub struct DefRef {
     pub module: ModulePath,
-    pub entity: String,
+    pub name: String,
 }
 
-impl fmt::Display for EntityPath {
+impl DefRef {
+    pub fn new(module: ModulePath, name: impl Into<String>) -> Self {
+        Self {
+            module,
+            name: name.into(),
+        }
+    }
+
+    /// `<dotted module>::<name>` (`a.b::Name`), for messages that must say
+    /// which module's definition is meant.
+    pub fn qualified(&self) -> String {
+        format!("{}::{}", self.module.to_dotted(), self.name)
+    }
+
+    /// Folds the module segment by segment (with the segment count) and then
+    /// the name, never through `Display`, which prints the bare name (C-I6).
+    pub fn content_hash(&self) -> ContentHash {
+        let module = self.module.0.iter().fold(
+            ContentHash::of_u64(self.module.0.len() as u64),
+            |acc, seg| acc.combine(ContentHash::of_str(seg)),
+        );
+        module.combine(ContentHash::of_str(&self.name))
+    }
+}
+
+/// The bare name, so diagnostics and goldens that print a definition do not move.
+impl fmt::Display for DefRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}::{}", self.module, self.entity)
+        f.write_str(&self.name)
     }
 }
 
@@ -544,6 +577,44 @@ impl fmt::Display for SnapshotId {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    // ── DefRef (PRD cross-module-lexical-scoping C-I1, C-I2, C-I6) ─────────
+
+    fn def(module: &str, name: &str) -> DefRef {
+        DefRef::new(ModulePath::from_dotted(module).unwrap(), name)
+    }
+
+    #[test]
+    fn def_ref_equality_and_hash_are_by_module_and_name() {
+        let a = def("a.b", "Name");
+        let b = def("a.b", "Name");
+        assert_eq!(a, b);
+        let set: std::collections::HashSet<DefRef> = [a.clone(), b].into_iter().collect();
+        assert_eq!(set.len(), 1);
+        assert_ne!(a, def("a.c", "Name"));
+    }
+
+    #[test]
+    fn def_ref_display_is_the_bare_name() {
+        assert_eq!(format!("{}", def("a.b", "Name")), "Name");
+    }
+
+    #[test]
+    fn def_ref_qualified_is_dotted_module_then_name() {
+        assert_eq!(def("a.b", "Name").qualified(), "a.b::Name");
+        assert_eq!(
+            DefRef::new(ModulePath::single("main"), "Name").qualified(),
+            "main::Name"
+        );
+    }
+
+    #[test]
+    fn def_ref_content_hash_folds_module_and_name() {
+        let ab = def("a.b", "Name");
+        assert_ne!(ab.content_hash(), def("a.c", "Name").content_hash());
+        assert_ne!(ab.content_hash(), def("a.b", "Other").content_hash());
+        assert_eq!(ab.content_hash(), def("a.b", "Name").content_hash());
+    }
 
     #[test]
     fn version_id_construction_and_equality() {

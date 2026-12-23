@@ -196,9 +196,11 @@ pub enum Unbuilt {
     /// function only that cell's unit reaches (#11399).
     UnreachedFunction,
     /// A call of a function written in source whose name the unit's
-    /// function table holds, but no function of which takes the call's
-    /// compiled argument types: a call relying on a parameter default of
-    /// `undef`, whose filled-in literal the compile types `Error` (#11358).
+    /// function table holds, but none of whose functions of that name is the
+    /// call's callee (module, name and parameter types; PRD
+    /// cross-module-lexical-scoping C-I8). Introduced by #11358 for a call
+    /// relying on a parameter default of `undef`, which evaluation no longer
+    /// misses since it stopped re-resolving calls by argument types.
     NoMatchingOverload,
     /// A call the existing compile left a built-in's call although it names
     /// a function written in source, not a built-in: in a function's body, a
@@ -207,9 +209,10 @@ pub enum Unbuilt {
     UnresolvedCall,
     /// Two functions written in source that the unit reaches, with one name
     /// and the same parameter types, declared by different modules (two
-    /// library modules' private `helper`s, say). The evaluator looks a call
-    /// up by name and argument types, so it would call one of them for both.
-    /// The second output finds them
+    /// library modules' private `helper`s, say). The evaluator now looks a
+    /// call up by its callee's module too (C-I8), so this refusal
+    /// over-approximates; its removal is owned by #11206. The second output
+    /// finds them
     /// ([`reify_eval_source::Unit::indistinguishable_functions`]), and no
     /// leaf of the PRD builds it.
     IndistinguishableFunctions,

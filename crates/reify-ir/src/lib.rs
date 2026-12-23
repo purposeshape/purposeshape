@@ -34,6 +34,7 @@ pub mod direction;
 pub mod direction_decode;
 pub mod expr;
 pub mod field_disposition;
+pub mod fn_ref;
 pub mod geometry;
 mod geometry_id;
 pub mod honored_set;
@@ -127,6 +128,7 @@ pub use geometry::{
     ShapeRelease, TopologyExtraction, TopologyTessellation, VolumeMeshing, VoxelSurfacing,
     Voxelization, has_capability, unsupported_attributed_volume_meshing,
 };
+pub use fn_ref::FnRef;
 pub use field_disposition::{
     AllowlistedField, DegradedField, FieldDispositionDeclaration, FieldDispositionPartitionError,
     StaleUndeclaredWrite, UndeclaredWrite,

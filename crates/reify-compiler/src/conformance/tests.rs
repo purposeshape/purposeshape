@@ -64,6 +64,7 @@ fn conform(
         &mut constraint_index,
         enum_defs,
         crate::call_table::CallTable::complete(functions),
+        &reify_core::ModulePath::single("test"),
         // task 4497: empty table — these conformance unit tests exercise
         // trait-default behavior, not ambient injection.
         &AmbientDefaults::default(),

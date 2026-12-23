@@ -294,18 +294,62 @@ fn a_lambda_calling_a_function_its_applying_unit_does_not_reach_ends_unsupplied(
     assert_eq!(unsupplied(end), Unbuilt::UnreachedFunction);
 }
 
-/// A call relying on a parameter default of `undef` names a function
-/// the unit reaches, but its filled-in literal is typed `Error`, which no
-/// overload takes: the rounds end unsupplied naming that, not an
-/// unreached function.
+/// A call relying on a parameter default of `undef`, whose filled-in
+/// literal the compile types `Error`, is a call of the function the
+/// compiler chose: evaluation looks its callee up by module, name and
+/// declared parameter types (PRD cross-module-lexical-scoping C-I8), so the
+/// rounds enter `mk` and ask to make its `Plate`. (While evaluation
+/// re-resolved calls by argument types, no overload took the `Error` literal
+/// and the rounds ended unsupplied, `NoMatchingOverload`.)
 #[test]
-fn a_call_no_overload_of_a_reached_function_takes_ends_unsupplied() {
+fn a_call_relying_on_an_undef_default_enters_the_function_the_compiler_chose() {
     let definitions = compiled(
         "structure def Plate { param t : Length }\n\
          fn mk(t : Length = undef) -> Plate { Plate(t: t) }\n\
          structure def A { let e = mk() }\n",
     );
-    let (end, _) = driven(member_unit(&definitions, "A", "e"), |_| Answered::Absent);
+    let mut rounds = Rounds::new(member_unit(&definitions, "A", "e"), None);
+    match rounds.next() {
+        Next::Need(need) => assert_eq!(need.makes.len(), 1, "`mk` makes its `Plate`"),
+        other => panic!("the rounds enter `mk`, not {other:?}"),
+    }
+}
+
+/// A call whose callee's bare name the unit's functions hold, but of another
+/// module, ends the rounds unsupplied `NoMatchingOverload`: evaluation looks
+/// the callee up by module, name and declared parameter types (PRD
+/// cross-module-lexical-scoping C-I8) and never falls back to the bare name.
+/// The unit's `dbl` is re-homed to module `elsewhere`, so the call, which
+/// names the declaring module's `dbl`, finds a `dbl` but not its callee.
+#[test]
+fn a_call_whose_callee_is_of_another_module_ends_unsupplied_no_matching_overload() {
+    let definitions = compiled(
+        "fn dbl(t : Length) -> Length { t * 2 }\n\
+         structure def A { let e = dbl(1mm) }\n",
+    );
+    let mut unit = member_unit(&definitions, "A", "e").clone();
+    let elsewhere = reify_core::ModulePath::single("elsewhere");
+    let functions: Vec<reify_ir::CompiledFunction> = unit
+        .functions
+        .iter()
+        .map(|function| {
+            assert_ne!(
+                function.module, elsewhere,
+                "premise: `dbl` is declared elsewhere"
+            );
+            reify_ir::CompiledFunction {
+                module: elsewhere.clone(),
+                ..function.clone()
+            }
+        })
+        .collect();
+    assert!(
+        functions.iter().any(|function| function.name == "dbl"),
+        "premise: the unit reaches `dbl`"
+    );
+    unit.functions = functions.into();
+    let (end, needs) = driven(&unit, |_| Answered::NotACell);
+    assert!(needs.is_empty(), "the call reads nothing: {needs:?}");
     assert_eq!(unsupplied(end), Unbuilt::NoMatchingOverload);
 }
 

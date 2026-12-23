@@ -238,7 +238,7 @@ fn corpus() -> Vec<Case> {
         ),
         case(
             "user_function_call",
-            CompiledExpr::user_function_call("f".to_string(), vec![r("c0"), r("c1")], scalar()),
+            CompiledExpr::user_function_call(reify_ir::FnRef::new(reify_core::DefRef::new(reify_core::ModulePath::single("test"), "f"), vec![scalar(), scalar()]), vec![r("c0"), r("c1")], scalar()),
             &["c0", "c1"],
         ),
         case(

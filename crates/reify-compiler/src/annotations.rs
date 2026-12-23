@@ -546,6 +546,7 @@ mod tests {
         let scope = CompilationScope::new("Test");
         let params: Vec<(String, Type)> = vec![];
         let stub_fn = reify_ir::CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "fn_collection".to_string(),
             doc: None,
             is_pub: false,

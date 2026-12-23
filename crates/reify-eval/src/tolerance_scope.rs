@@ -217,8 +217,8 @@ mod tests {
             },
             Type::Scalar { dimension },
         );
-        CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![subject_arg, tol_arg],
             Type::Bool,
         )
@@ -247,8 +247,8 @@ mod tests {
     #[test]
     fn extract_tolerance_bindings_skips_non_tolerance_constraints() {
         // (a) UserFunctionCall("AllParamsDetermined", [...]) — wrong function name.
-        let all_params_determined = CompiledExpr::user_function_call(
-            "AllParamsDetermined".to_string(),
+        let all_params_determined = reify_test_support::builders::user_fn_call(
+            "AllParamsDetermined",
             vec![CompiledExpr::value_ref(
                 ValueCellId::new("subject", "self"),
                 Type::StructureRef("Bracket".to_string()),
@@ -625,8 +625,8 @@ mod tests {
             ("resolved FunctionCall", f_resolved_fc, Some(1e-6)),
             (
                 "wrong name UFC",
-                CompiledExpr::user_function_call(
-                    "ToleranceWithin".to_string(),
+                reify_test_support::builders::user_fn_call(
+                    "ToleranceWithin",
                     vec![subject_vref(), len_tol(1e-6)],
                     Type::Bool,
                 ),
@@ -636,8 +636,8 @@ mod tests {
             // Arity gate.
             (
                 "arity-1 UFC",
-                CompiledExpr::user_function_call(
-                    "RepresentationWithin".to_string(),
+                reify_test_support::builders::user_fn_call(
+                    "RepresentationWithin",
                     vec![subject_vref()],
                     Type::Bool,
                 ),
@@ -646,8 +646,8 @@ mod tests {
             // Gate-3: arg0 shape.
             (
                 "non-ValueRef arg0",
-                CompiledExpr::user_function_call(
-                    "RepresentationWithin".to_string(),
+                reify_test_support::builders::user_fn_call(
+                    "RepresentationWithin",
                     vec![
                         CompiledExpr::literal(Value::Real(0.0), Type::dimensionless_scalar()),
                         len_tol(1e-6),
@@ -658,8 +658,8 @@ mod tests {
             ),
             (
                 "non-StructureRef arg0",
-                CompiledExpr::user_function_call(
-                    "RepresentationWithin".to_string(),
+                reify_test_support::builders::user_fn_call(
+                    "RepresentationWithin",
                     vec![
                         CompiledExpr::value_ref(
                             ValueCellId::new("subject", "self"),

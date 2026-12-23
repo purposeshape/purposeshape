@@ -119,8 +119,8 @@ fn eval_simple(expr: &CompiledExpr) -> Value {
 /// `.ri` body would instead always return `dflt` = `0mm`).
 #[test]
 fn fallback_ok_subject_returns_inner() {
-    let call = CompiledExpr::user_function_call(
-        "fallback".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "fallback",
         vec![expr_ok_5mm(), expr_0mm()],
         Type::length(),
     );
@@ -136,8 +136,8 @@ fn fallback_ok_subject_returns_inner() {
 /// `Err` tag (PRD D6).
 #[test]
 fn fallback_err_subject_returns_default() {
-    let call = CompiledExpr::user_function_call(
-        "fallback".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "fallback",
         vec![expr_err_x(), expr_0mm()],
         Type::length(),
     );
@@ -152,8 +152,8 @@ fn fallback_err_subject_returns_default() {
 /// (INV-2 / Kleene three-valued propagation).
 #[test]
 fn fallback_undef_subject_returns_undef() {
-    let call = CompiledExpr::user_function_call(
-        "fallback".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "fallback",
         vec![expr_undef_result(), expr_0mm()],
         Type::length(),
     );
@@ -171,8 +171,8 @@ fn fallback_undef_subject_returns_undef() {
 /// dispatches `Value::Enum{"Result",..}` subjects.
 #[test]
 fn fallback_option_subject_regression_guard() {
-    let call = CompiledExpr::user_function_call(
-        "fallback".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "fallback",
         vec![expr_some_5mm(), expr_0mm()],
         Type::length(),
     );

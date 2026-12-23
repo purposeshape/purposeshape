@@ -212,38 +212,60 @@ fn fn_body_ctor_of_same_module_structure_resolves_its_stdlib_default() {
     assert_wrapped_equals_direct(&result, "FnBodyCtorRoute", "direct_first", "via_fn_first");
 }
 
-/// KNOWN LIMITATION, owned by #9363 (eval runs the overload the compiler
-/// chose), which flips this test and the next: the earlier wrapper's call
-/// binds the stdlib fn at compile time, but eval re-resolves it user-first, so
-/// a stdlib name shadowed by a LATER-declared user fn dispatches to the user fn
-/// at runtime, from inside the earlier wrapper too.
+/// `structure.cell` evaluates to the stdlib's `standard_sheet_thicknesses()`
+/// list (`[0.5mm, …, 10.0mm]`, 13 entries), the callee the compiler bound.
+#[track_caller]
+fn assert_is_the_stdlib_sheet_list(result: &EvalResult, structure: &str, cell: &str) {
+    let value = cell_value(result, structure, cell);
+    assert!(
+        matches!(&value, Value::List(items) if items.len() == 13),
+        "{structure}.{cell} must be the stdlib's 13-entry sheet list; got {value:?}"
+    );
+}
+
+/// A stdlib name shadowed by a LATER-declared user fn. The earlier wrapper's
+/// call binds the stdlib fn at compile time, the shadow not being declared
+/// yet when the wrapper's body compiles, and evaluation looks that callee up
+/// exactly (PRD cross-module-lexical-scoping C-I8) instead of re-resolving it
+/// user-first as it once did, when the wrapper evaluated to the shadow's
+/// `[7mm]`. The evaluated table binds one function per signature, so the
+/// shadow wins the stdlib fn's slot, and C-I9's extension of the table lists
+/// the shadowed prelude function after the winners, so the wrapper runs the
+/// stdlib fn: the compiler's answer. The direct call still runs the shadow.
 #[test]
-fn later_declared_user_shadow_wins_at_runtime() {
+fn a_later_declared_user_shadow_leaves_the_wrapper_on_its_stdlib_callee() {
     let compiled = bootstrap_parse_and_compile_with_stdlib(LATER_SHADOW_SRC);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
-    assert_wrapped_equals_direct(&result, "LaterShadow", "top", "via_wrapper");
+    let top = cell_value(&result, "LaterShadow", "top");
+    assert!(
+        matches!(&top, Value::List(items) if items.len() == 1),
+        "premise: the direct call runs the user shadow `[7mm]`; got {top:?}"
+    );
+    assert_is_the_stdlib_sheet_list(&result, "LaterShadow", "via_wrapper");
 }
 
-/// The same #9363 limitation when the shadow's return type differs: the
-/// `List<Length>`-typed wrapper evaluates to the shadow's bare Length, and
-/// indexing it is Undef.
+/// The same shadow when its return type differs from the stdlib fn's: the
+/// `List<Length>`-typed wrapper still runs its stdlib callee (it once
+/// evaluated to the shadow's bare Length), and indexing it reads the list's
+/// first entry.
 #[test]
-fn later_declared_retyped_shadow_wins_at_runtime_despite_the_wrapper_type() {
+fn a_later_declared_retyped_shadow_leaves_the_wrapper_on_its_stdlib_callee() {
     let compiled = bootstrap_parse_and_compile_with_stdlib(LATER_RETYPED_SHADOW_SRC);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
     let top = cell_value(&result, "LaterRetypedShadow", "top");
     assert!(
-        !matches!(top, Value::List(_)),
+        !top.is_undef() && !matches!(top, Value::List(_)),
         "premise: the user shadow returns a bare Length; got {top:?}"
     );
-    assert_wrapped_equals_direct(&result, "LaterRetypedShadow", "top", "via_wrapper");
+    assert_is_the_stdlib_sheet_list(&result, "LaterRetypedShadow", "via_wrapper");
+    let indexed = cell_value(&result, "LaterRetypedShadow", "indexed");
     assert!(
-        cell_value(&result, "LaterRetypedShadow", "indexed").is_undef(),
-        "indexing the wrapper's bare-Length value must be Undef"
+        !indexed.is_undef() && !matches!(indexed, Value::List(_)),
+        "indexing the wrapper's list reads its first entry; got {indexed:?}"
     );
 }
 

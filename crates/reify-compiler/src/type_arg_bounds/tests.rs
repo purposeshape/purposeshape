@@ -196,6 +196,7 @@ fn a_nominal_arg_fails_each_bound_it_does_not_declare_under_either_binding() {
 fn function(name: &str, type_params: Vec<TypeParam>, return_type: Type) -> CompiledFunction {
     let params = vec![("x".to_string(), Type::Bool)];
     CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: name.to_string(),
         doc: None,
         is_pub: false,
@@ -238,7 +239,7 @@ fn holder_functions() -> (Type, Vec<CompiledFunction>) {
 
 fn call(name: &str, result_type: &Type) -> CompiledExpr {
     let arg = CompiledExpr::literal(Value::Bool(true), Type::Bool);
-    CompiledExpr::user_function_call(name.to_string(), vec![arg], result_type.clone())
+    reify_test_support::builders::user_fn_call(name, vec![arg], result_type.clone())
 }
 
 #[test]

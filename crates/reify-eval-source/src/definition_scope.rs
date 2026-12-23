@@ -26,6 +26,11 @@ pub(crate) struct DefinitionNames<'t, 'm> {
     /// call names a trait there. For a member inherited from a trait, the
     /// conformer's module's instead (see [`Self::own`]).
     calls: &'t TraitContracts,
+    /// The path of the module whose contracts `calls` are, which keys a trait
+    /// instance call whose conformer the registry does not hold
+    /// (`CompilationScope::compiling_module`, PRD cross-module-lexical-scoping
+    /// C-I7).
+    calls_module: &'m reify_core::ModulePath,
     /// The contracts of the module that declares `own`, where its type
     /// parameters' bounds are written.
     bounds: &'t TraitContracts,
@@ -185,6 +190,7 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
             own,
             units: text.unit_registry(),
             calls: text.trait_contracts(),
+            calls_module: text.path(),
             bounds: declaring.trait_contracts(),
             fields: text.fields(),
             meta: None,
@@ -226,6 +232,7 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
             } => purpose_scope_over(name, cells, traits, &self.registry, self.units),
         };
         self.calls.apply_calls(&mut scope);
+        scope.set_compiling_module(self.calls_module);
         scope
     }
 

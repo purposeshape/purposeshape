@@ -175,9 +175,9 @@ fn input_shape_dispatch_ir_contract() {
         .expect("InputShapeE2E.shaped should have a default_expr (let binding)");
 
     match &init_expr.kind {
-        CompiledExprKind::UserFunctionCall { function_name, .. } => {
+        CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
             assert_eq!(
-                function_name, "input_shape",
+                function_name.name(), "input_shape",
                 "InputShapeE2E.shaped should call 'input_shape' as a UserFunctionCall \
                  — if this fails the .ri declaration may have been removed or the \
                  resolver changed to prefer builtins"

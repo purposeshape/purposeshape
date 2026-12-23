@@ -12,7 +12,6 @@ mod let_annotation_type_mismatch_tests;
 mod let_scope_tests;
 mod let_type_disambiguation_tests;
 mod member_continuation_hard_error_tests;
-mod overload_resolution_compile_eval_parity;
 mod parametric_alias_def_site_validation_tests;
 mod parametric_field_resolution_tests;
 mod parametric_tensor_resolution_tests;

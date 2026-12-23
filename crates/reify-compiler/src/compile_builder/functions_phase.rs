@@ -107,6 +107,7 @@ pub(crate) fn phase_fn_param_defaults(
                 unavailable_local_template_names: Some(&local_ctor_names),
                 declared_callable_names: &declared_callables,
                 unit_registry: &ctx.unit_registry,
+                module: &ctx.module,
             };
             let mut scratch = Vec::new();
             let defaults = compile_fn_param_defaults(fn_def, sig, &env, &mut scratch);
@@ -135,7 +136,7 @@ pub(crate) fn phase_fn_param_defaults(
                 .collect();
             pending.insert(&sig.name, &sig.params, defaulted);
         }
-        table.push_user(signature_stub(sig, Some(&outcome)));
+        table.push_user(signature_stub(sig, Some(&outcome), &ctx.module));
         ctx.fn_param_defaults.push(outcome);
     }
     ctx.fns_with_pending_defaults = pending;
@@ -157,6 +158,8 @@ pub(crate) struct SourceOrderFnEnv<'a> {
     /// The module's unit registry, the one [`phase_fn_param_defaults`]'s early
     /// probe also reads, so a default it compiled is the one this pass would.
     unit_registry: &'a UnitRegistry,
+    /// The module being compiled, which each fn compiled here records.
+    module: &'a reify_core::ModulePath,
 }
 
 impl<'a> SourceOrderFnEnv<'a> {
@@ -166,6 +169,7 @@ impl<'a> SourceOrderFnEnv<'a> {
         declared_callable_names: HashSet<String>,
         local_structure_def_names: HashSet<String>,
         unit_registry: &'a UnitRegistry,
+        module: &'a reify_core::ModulePath,
     ) -> Self {
         Self {
             enum_defs,
@@ -173,6 +177,7 @@ impl<'a> SourceOrderFnEnv<'a> {
             declared_callable_names,
             local_structure_def_names,
             unit_registry,
+            module,
         }
     }
 
@@ -224,6 +229,7 @@ impl<'a> SourceOrderFnEnv<'a> {
             unavailable_local_template_names: Some(&declared_below),
             declared_callable_names: &self.declared_callable_names,
             unit_registry: self.unit_registry,
+            module: self.module,
         };
         let param_defaults = match defaults {
             FnParamDefaults::Compiled(defaults) => {
@@ -597,6 +603,7 @@ mod tests {
                 HashSet::new(),
                 HashSet::new(),
                 &unit_registry,
+                &parsed.path,
             )
             .compile_function_decl(
                 fn_def,

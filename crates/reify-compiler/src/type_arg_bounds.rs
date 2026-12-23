@@ -48,10 +48,10 @@ pub(crate) fn value_cell_builtin_binding(
 fn calls_generic_fn(expr: &CompiledExpr, functions: &[CompiledFunction]) -> bool {
     let mut found = false;
     expr.walk(&mut |node| {
-        if let CompiledExprKind::UserFunctionCall { function_name, .. } = &node.kind {
+        if let CompiledExprKind::UserFunctionCall { callee, .. } = &node.kind {
             found |= functions
                 .iter()
-                .any(|f| f.name == *function_name && !f.type_params.is_empty());
+                .any(|f| f.is(callee) && !f.type_params.is_empty());
         }
     });
     found

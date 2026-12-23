@@ -419,6 +419,7 @@ fn dependent_cells_holds_coupled_lets_excludes_auto_and_is_topologically_ordered
 /// inlines/falls back, it does not abort eval).
 fn optimized_length_fn(name: &str, target: &str) -> CompiledFunction {
     CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: name.to_string(),
         doc: None,
         is_pub: false,
@@ -436,14 +437,14 @@ fn optimized_length_fn(name: &str, target: &str) -> CompiledFunction {
     }
 }
 
-/// A `UserFunctionCall(function_name, [arg])` `CompiledExpr` with a `length`
+/// A `UserFunctionCall` of `function_name(x: Length)` with one `arg` and a `length`
 /// result type — the default_expr shape of an `@optimized` coupled cell. The
 /// single `arg` (a `ValueRef` to the auto) is what makes the cell transitively
 /// read the auto: `extract_value_deps` walks `UserFunctionCall` args.
 fn user_call(function_name: &str, arg: CompiledExpr) -> CompiledExpr {
     CompiledExpr {
         kind: CompiledExprKind::UserFunctionCall {
-            function_name: function_name.to_string(),
+            callee: reify_test_support::builders::test_fn_ref(function_name, vec![Type::length()]),
             args: vec![arg],
         },
         result_type: Type::length(),

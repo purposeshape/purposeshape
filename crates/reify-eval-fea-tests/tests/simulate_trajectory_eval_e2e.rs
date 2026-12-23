@@ -192,10 +192,10 @@ fn assert_user_call(compiled: &CompiledModule, member: &str, function_name: &str
         .unwrap_or_else(|| panic!("TrajPiSurface.{member} should have a default_expr"));
     match &init_expr.kind {
         CompiledExprKind::UserFunctionCall {
-            function_name: fname,
+            callee: fname,
             ..
         } => assert_eq!(
-            fname, function_name,
+            fname.name(), function_name,
             "TrajPiSurface.{member} should call {function_name:?} as a UserFunctionCall"
         ),
         other => panic!(

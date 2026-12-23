@@ -143,9 +143,9 @@ pub structure def Spacer {
         .as_ref()
         .expect("gap cell has no expression");
     match &expr.kind {
-        CompiledExprKind::UserFunctionCall { function_name, .. } => {
+        CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
             assert_eq!(
-                function_name, "Defaultable::make_default",
+                function_name.name(), "Defaultable::make_default",
                 "expected 'Defaultable::make_default', got '{function_name}'"
             );
         }
@@ -491,8 +491,8 @@ structure def Assembly {
 
 fn assert_calls_user_fn(expr: &CompiledExpr, expected: &str) {
     match &expr.kind {
-        CompiledExprKind::UserFunctionCall { function_name, .. } => {
-            assert_eq!(function_name, expected)
+        CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
+            assert_eq!(function_name.name(), expected)
         }
         other => panic!("expected a UserFunctionCall to `{expected}`, got: {other:?}"),
     }
@@ -576,5 +576,74 @@ fn a_trait_static_fn_body_binds_a_prelude_fn() {
     assert_calls_user_fn(
         &get_function_in(&module, "T::make").body.result_expr,
         "twice",
+    );
+}
+
+// ── The call node carries the registered static fn's key (PRD
+// cross-module-lexical-scoping C-I4, C-I7; task #11484) ──────────────────────
+
+fn callee_of(expr: &CompiledExpr) -> &reify_ir::FnRef {
+    match &expr.kind {
+        CompiledExprKind::UserFunctionCall { callee, .. } => callee,
+        other => panic!("expected a UserFunctionCall, got: {other:?}"),
+    }
+}
+
+/// `Trait::m(…)` carries the registered `Trait::m` function's `fn_ref()`, and
+/// that function records the trait's module.
+#[test]
+fn a_trait_static_call_carries_the_registered_fns_fn_ref() {
+    let module = bootstrap_compile_source(
+        "trait Maker { fn make(x : Real) -> Real { x } }\n\
+         structure S { let v = Maker::make(3.0) }\n",
+    );
+    let errors = errors_only(&module);
+    assert!(errors.is_empty(), "expected no errors; got: {errors:?}");
+    let make = get_function_in(&module, "Maker::make");
+    assert_eq!(make.module, module.path);
+    assert_eq!(callee_of(get_let_expr_in(&module, "S", "v")), &make.fn_ref());
+}
+
+/// Cross-module: a static fn of a trait declared in an imported module is
+/// compiled, and recorded, in the trait's module, and the importer's call
+/// names it there.
+#[test]
+fn a_cross_module_trait_static_call_names_the_traits_module() {
+    use reify_compiler::cfg::CfgSet;
+    use reify_compiler::module_dag::ModuleResolver;
+    use reify_compiler::program::compile_program;
+    use reify_core::ModulePath;
+    use reify_ir::Satisfaction;
+    use reify_test_support::mocks::MockConstraintChecker;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("traitmod.ri"),
+        "module traitmod\npub trait Maker {\n    fn make(x : Real) -> Real { x }\n}\n",
+    )
+    .expect("write traitmod.ri");
+    let main_src =
+        "module main\nimport traitmod\nstructure def Entry {\n    let a = Maker::make(3.0)\n}\n";
+    let main_path = dir.path().join("main.ri");
+    std::fs::write(&main_path, main_src).expect("write main.ri");
+    let program = compile_program(
+        &main_path,
+        main_src,
+        &ModuleResolver::new(dir.path()),
+        &CfgSet::default(),
+        &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
+    );
+    let errors = errors_only(program.entry());
+    assert!(errors.is_empty(), "expected no errors; got: {errors:?}");
+    let traitmod = program
+        .imports
+        .iter()
+        .find(|u| u.import_path == "traitmod")
+        .expect("traitmod import unit");
+    let make = get_function_in(&traitmod.module, "Maker::make");
+    assert_eq!(make.module, ModulePath::single("traitmod"));
+    assert_eq!(
+        callee_of(get_let_expr_in(program.entry(), "Entry", "a")),
+        &make.fn_ref()
     );
 }

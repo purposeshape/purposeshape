@@ -77,9 +77,9 @@ fn pushdown_list_arg_resolves_empty_literal_to_param_element_type() {
 
     // Expression kind is UserFunctionCall.
     match &n_expr.kind {
-        reify_ir::CompiledExprKind::UserFunctionCall { function_name, .. } => {
+        reify_ir::CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
             assert_eq!(
-                function_name, "firstlen",
+                function_name.name(), "firstlen",
                 "§7#5 List: expected UserFunctionCall for firstlen, got name={function_name:?}"
             );
         }
@@ -132,9 +132,9 @@ fn pushdown_set_arg_resolves_empty_literal_to_param_element_type() {
     );
 
     match &n_expr.kind {
-        reify_ir::CompiledExprKind::UserFunctionCall { function_name, .. } => {
+        reify_ir::CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
             assert_eq!(
-                function_name, "f",
+                function_name.name(), "f",
                 "§7#5 Set: expected UserFunctionCall for f"
             );
         }
@@ -188,9 +188,9 @@ fn pushdown_map_arg_resolves_empty_literal_to_param_key_value_types() {
     );
 
     match &n_expr.kind {
-        reify_ir::CompiledExprKind::UserFunctionCall { function_name, .. } => {
+        reify_ir::CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
             assert_eq!(
-                function_name, "g",
+                function_name.name(), "g",
                 "§7#5 Map: expected UserFunctionCall for g"
             );
         }
@@ -230,9 +230,9 @@ fn pushdown_non_regression_nonempty_list_arg_unchanged() {
     );
 
     match &n_expr.kind {
-        reify_ir::CompiledExprKind::UserFunctionCall { function_name, .. } => {
+        reify_ir::CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
             assert_eq!(
-                function_name, "firstlen",
+                function_name.name(), "firstlen",
                 "expected UserFunctionCall for firstlen"
             );
         }

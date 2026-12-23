@@ -24,6 +24,7 @@
 //! environment (I1).
 
 use std::borrow::Borrow;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use reify_compiler::name_env::Tier;
@@ -34,7 +35,7 @@ use reify_compiler::{
     CompiledModule, CompiledTrait, CompiledTypeAlias, CompiledUnit, TopologyTemplate,
 };
 use reify_core::{ModulePath, Type};
-use reify_ir::{CompiledFunction, EnumDef};
+use reify_ir::{CompiledFunction, EnumDef, FnRef};
 
 /// Every definition a [`CompiledProgram`] (or a lone module) can name,
 /// resolved on demand over it and a prelude.
@@ -43,7 +44,13 @@ pub struct DefEnv<'p> {
     root: ProgramRoot<'p>,
     module: &'p CompiledModule,
     prelude: &'p [CompiledModule],
+    /// Every module the program compiled ([`CompiledProgram::modules`]); none
+    /// for a lone module.
+    modules: &'p BTreeMap<ModulePath, CompiledModule>,
 }
+
+/// A lone module's [`DefEnv::modules`]: it compiled no other module.
+static NO_MODULES: BTreeMap<ModulePath, CompiledModule> = BTreeMap::new();
 
 impl<'p> DefEnv<'p> {
     /// The environment of `program` over the stdlib.
@@ -57,6 +64,7 @@ impl<'p> DefEnv<'p> {
             root: program.into(),
             module: program.entry(),
             prelude,
+            modules: &program.modules,
         }
     }
 
@@ -67,6 +75,7 @@ impl<'p> DefEnv<'p> {
             root: module.into(),
             module,
             prelude,
+            modules: &NO_MODULES,
         }
     }
 
@@ -132,13 +141,41 @@ impl<'p> DefEnv<'p> {
         self.resolve(name)
     }
 
-    /// The bound functions in precedence order, one per signature (name and
-    /// parameter types): the program's dispatch table (§10 Q4).
+    /// The program's dispatch table (§10 Q4): the bound functions in
+    /// precedence order, one per signature (name and parameter types), then,
+    /// for each module of [`CompiledProgram::modules`] in path order and then
+    /// each module of the prelude in order, each of its functions in
+    /// declaration order whose callee ([`CompiledFunction::fn_ref`]) the table
+    /// does not already hold (PRD cross-module-lexical-scoping C-I9).
+    /// Evaluation looks a call's callee up exactly over the whole slice (C-I8),
+    /// so a library's private function, a function of a module only another
+    /// module imports, or a prelude function a same-signature user function
+    /// shadows, is found where code the compiler bound to it calls it. A lone
+    /// module compiled no other module, so its extension is the prelude's
+    /// alone. Every prelude function is already an ambient candidate of the
+    /// binding, so the prelude adds only functions a same-signature winner
+    /// shadows, each after that winner. The held engine code installs this
+    /// table unchanged; its one consumer that resolves by bare name, the
+    /// `@test_eval` compile, reduces it to the first function per signature
+    /// first (`reify_compiler::compile_materialization_annotation_args`).
     pub fn function_table(&self) -> Arc<[CompiledFunction]> {
-        program_scope::bind_program::<CompiledFunction>(self.root, self.prelude)
-            .winners()
-            .cloned()
-            .collect()
+        let mut table: Vec<CompiledFunction> =
+            program_scope::bind_program::<CompiledFunction>(self.root, self.prelude)
+                .winners()
+                .cloned()
+                .collect();
+        let mut listed: HashSet<FnRef> = table.iter().map(CompiledFunction::fn_ref).collect();
+        for function in self
+            .modules
+            .values()
+            .chain(self.prelude)
+            .flat_map(|module| &module.functions)
+        {
+            if listed.insert(function.fn_ref()) {
+                table.push(function.clone());
+            }
+        }
+        table.into()
     }
 
     /// The function `name(param_types)` binds to: functions are keyed by name
@@ -247,6 +284,7 @@ impl LoadedProgram {
             root: (&*self.program).into(),
             module: &self.evaluated,
             prelude,
+            modules: &self.program.modules,
         }
     }
 

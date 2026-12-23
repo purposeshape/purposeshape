@@ -125,8 +125,8 @@ fn eval_simple(expr: &CompiledExpr) -> Value {
 /// Value::Undef` degrade arm.
 #[test]
 fn unwrap_or_ok_subject_returns_inner() {
-    let call = CompiledExpr::user_function_call(
-        "unwrap_or".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "unwrap_or",
         vec![expr_ok_5mm(), expr_0mm()],
         Type::length(),
     );
@@ -142,8 +142,8 @@ fn unwrap_or_ok_subject_returns_inner() {
 /// RED today: same as above — the Err subject falls through to Undef.
 #[test]
 fn unwrap_or_err_subject_returns_default() {
-    let call = CompiledExpr::user_function_call(
-        "unwrap_or".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "unwrap_or",
         vec![expr_err_x(), expr_0mm()],
         Type::length(),
     );
@@ -161,8 +161,8 @@ fn unwrap_or_err_subject_returns_default() {
 /// preserves it.
 #[test]
 fn unwrap_or_undef_subject_returns_undef() {
-    let call = CompiledExpr::user_function_call(
-        "unwrap_or".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "unwrap_or",
         vec![expr_undef_result(), expr_0mm()],
         Type::length(),
     );
@@ -183,7 +183,7 @@ fn unwrap_or_undef_subject_returns_undef() {
 #[test]
 fn is_ok_ok_subject_returns_true() {
     let call =
-        CompiledExpr::user_function_call("is_ok".to_string(), vec![expr_ok_5mm()], Type::Bool);
+        reify_test_support::builders::user_fn_call("is_ok", vec![expr_ok_5mm()], Type::Bool);
     assert_eq!(
         eval_simple(&call),
         Value::Bool(true),
@@ -197,7 +197,7 @@ fn is_ok_ok_subject_returns_true() {
 #[test]
 fn is_ok_err_subject_returns_false() {
     let call =
-        CompiledExpr::user_function_call("is_ok".to_string(), vec![expr_err_x()], Type::Bool);
+        reify_test_support::builders::user_fn_call("is_ok", vec![expr_err_x()], Type::Bool);
     assert_eq!(
         eval_simple(&call),
         Value::Bool(false),
@@ -210,8 +210,8 @@ fn is_ok_err_subject_returns_false() {
 /// GREEN today (coincidentally): any-arg-undef shortcircuit fires.
 #[test]
 fn is_ok_undef_subject_returns_undef() {
-    let call = CompiledExpr::user_function_call(
-        "is_ok".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "is_ok",
         vec![expr_undef_result()],
         Type::Bool,
     );
@@ -228,7 +228,7 @@ fn is_ok_undef_subject_returns_undef() {
 #[test]
 fn is_err_ok_subject_returns_false() {
     let call =
-        CompiledExpr::user_function_call("is_err".to_string(), vec![expr_ok_5mm()], Type::Bool);
+        reify_test_support::builders::user_fn_call("is_err", vec![expr_ok_5mm()], Type::Bool);
     assert_eq!(
         eval_simple(&call),
         Value::Bool(false),
@@ -242,7 +242,7 @@ fn is_err_ok_subject_returns_false() {
 #[test]
 fn is_err_err_subject_returns_true() {
     let call =
-        CompiledExpr::user_function_call("is_err".to_string(), vec![expr_err_x()], Type::Bool);
+        reify_test_support::builders::user_fn_call("is_err", vec![expr_err_x()], Type::Bool);
     assert_eq!(
         eval_simple(&call),
         Value::Bool(true),
@@ -255,8 +255,8 @@ fn is_err_err_subject_returns_true() {
 /// GREEN today (coincidentally): any-arg-undef shortcircuit fires.
 #[test]
 fn is_err_undef_subject_returns_undef() {
-    let call = CompiledExpr::user_function_call(
-        "is_err".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "is_err",
         vec![expr_undef_result()],
         Type::Bool,
     );
@@ -275,8 +275,8 @@ fn is_err_undef_subject_returns_undef() {
 /// so the Err subject falls through the `_ => Value::Undef` degrade arm.
 #[test]
 fn or_else_err_subject_returns_alt() {
-    let call = CompiledExpr::user_function_call(
-        "or_else".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "or_else",
         vec![expr_err_x(), expr_ok_5mm()],
         result_len_str_type(),
     );
@@ -292,8 +292,8 @@ fn or_else_err_subject_returns_alt() {
 /// RED today: same as above.
 #[test]
 fn or_else_ok_subject_returns_subject_unchanged() {
-    let call = CompiledExpr::user_function_call(
-        "or_else".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "or_else",
         vec![expr_ok_5mm(), expr_err_x()],
         result_len_str_type(),
     );
@@ -309,8 +309,8 @@ fn or_else_ok_subject_returns_subject_unchanged() {
 /// GREEN today (coincidentally): any-arg-undef shortcircuit fires.
 #[test]
 fn or_else_undef_subject_returns_undef() {
-    let call = CompiledExpr::user_function_call(
-        "or_else".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "or_else",
         vec![expr_undef_result(), expr_err_x()],
         result_len_str_type(),
     );
@@ -328,8 +328,8 @@ fn or_else_undef_subject_returns_undef() {
 /// RED today: `ok_or` is absent from `is_combinator` entirely.
 #[test]
 fn ok_or_some_subject_returns_ok() {
-    let call = CompiledExpr::user_function_call(
-        "ok_or".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "ok_or",
         vec![expr_some_5mm(), expr_string("e")],
         result_len_str_type(),
     );
@@ -345,8 +345,8 @@ fn ok_or_some_subject_returns_ok() {
 /// RED today: same as above.
 #[test]
 fn ok_or_none_subject_returns_err() {
-    let call = CompiledExpr::user_function_call(
-        "ok_or".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "ok_or",
         vec![expr_none_length(), expr_string("e")],
         result_len_str_type(),
     );
@@ -362,8 +362,8 @@ fn ok_or_none_subject_returns_err() {
 /// GREEN today (coincidentally): any-arg-undef shortcircuit fires.
 #[test]
 fn ok_or_undef_subject_returns_undef() {
-    let call = CompiledExpr::user_function_call(
-        "ok_or".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "ok_or",
         vec![expr_undef_option_length(), expr_string("e")],
         result_len_str_type(),
     );
@@ -381,8 +381,8 @@ fn ok_or_undef_subject_returns_undef() {
 /// `Value::Enum{"Result",..}` subjects.
 #[test]
 fn unwrap_or_option_subject_regression_guard() {
-    let call = CompiledExpr::user_function_call(
-        "unwrap_or".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "unwrap_or",
         vec![expr_some_5mm(), expr_0mm()],
         Type::length(),
     );
@@ -407,8 +407,8 @@ fn unwrap_or_option_subject_regression_guard() {
 fn sync_drift_check_result_combinators_recognized() {
     // unwrap_or(Ok{value:5mm}, 0mm) -> 5mm (inner, not dflt)
     {
-        let call = CompiledExpr::user_function_call(
-            "unwrap_or".to_string(),
+        let call = reify_test_support::builders::user_fn_call(
+            "unwrap_or",
             vec![expr_ok_5mm(), expr_0mm()],
             Type::length(),
         );
@@ -422,7 +422,7 @@ fn sync_drift_check_result_combinators_recognized() {
     // is_ok(Ok{value:5mm}) -> true
     {
         let call =
-            CompiledExpr::user_function_call("is_ok".to_string(), vec![expr_ok_5mm()], Type::Bool);
+            reify_test_support::builders::user_fn_call("is_ok", vec![expr_ok_5mm()], Type::Bool);
         assert_eq!(
             eval_simple(&call),
             Value::Bool(true),
@@ -433,7 +433,7 @@ fn sync_drift_check_result_combinators_recognized() {
     // is_err(Err{error:"x"}) -> true
     {
         let call =
-            CompiledExpr::user_function_call("is_err".to_string(), vec![expr_err_x()], Type::Bool);
+            reify_test_support::builders::user_fn_call("is_err", vec![expr_err_x()], Type::Bool);
         assert_eq!(
             eval_simple(&call),
             Value::Bool(true),
@@ -443,8 +443,8 @@ fn sync_drift_check_result_combinators_recognized() {
 
     // or_else(Err{error:"x"}, Ok{value:5mm}) -> Ok{value:5mm} (alt)
     {
-        let call = CompiledExpr::user_function_call(
-            "or_else".to_string(),
+        let call = reify_test_support::builders::user_fn_call(
+            "or_else",
             vec![expr_err_x(), expr_ok_5mm()],
             result_len_str_type(),
         );
@@ -457,8 +457,8 @@ fn sync_drift_check_result_combinators_recognized() {
 
     // ok_or(some(5mm), "e") -> Ok{value:5mm}
     {
-        let call = CompiledExpr::user_function_call(
-            "ok_or".to_string(),
+        let call = reify_test_support::builders::user_fn_call(
+            "ok_or",
             vec![expr_some_5mm(), expr_string("e")],
             result_len_str_type(),
         );
@@ -535,8 +535,8 @@ fn val_err_bool(b: bool) -> Value {
 /// (simple ctx) -> Undef, not Err{error:true}.
 #[test]
 fn map_err_err_subject_applies_lambda_to_error_payload() {
-    let call = CompiledExpr::user_function_call(
-        "map_err".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "map_err",
         vec![expr_err_x(), expr_lambda_const_true_from_string()],
         result_len_bool_type(),
     );
@@ -553,8 +553,8 @@ fn map_err_err_subject_applies_lambda_to_error_payload() {
 /// (simple ctx) -> Undef, not the Ok subject unchanged.
 #[test]
 fn map_err_ok_subject_returns_subject_unchanged() {
-    let call = CompiledExpr::user_function_call(
-        "map_err".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "map_err",
         vec![expr_ok_5mm(), expr_lambda_const_true_from_string()],
         result_len_bool_type(),
     );
@@ -572,8 +572,8 @@ fn map_err_ok_subject_returns_subject_unchanged() {
 /// cases above — but here it happens to match the correct contract.
 #[test]
 fn map_err_undef_subject_returns_undef() {
-    let call = CompiledExpr::user_function_call(
-        "map_err".to_string(),
+    let call = reify_test_support::builders::user_fn_call(
+        "map_err",
         vec![expr_undef_result(), expr_lambda_const_true_from_string()],
         result_len_bool_type(),
     );

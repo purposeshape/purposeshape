@@ -55,7 +55,7 @@ pub use display_units::{AutoScale, AutoScaleChoice, DimensionLadder, UnitOption,
 pub use field_calculus::{DifferentialOp, differential_codomain};
 pub use hash::ContentHash;
 pub use identity::{
-    ComputeNodeId, ConstraintNodeId, EntityPath, FIELD_ENTITY_PREFIX, LOCATED_PORT_TRAIT,
+    ComputeNodeId, ConstraintNodeId, DefRef, FIELD_ENTITY_PREFIX, LOCATED_PORT_TRAIT,
     MemberName, ModulePath, ModulePathParseError, RealizationNodeId, ResolutionNodeId,
     ScopeId, SnapshotId, SourceNodeId, ValueCellId, VersionId,
 };

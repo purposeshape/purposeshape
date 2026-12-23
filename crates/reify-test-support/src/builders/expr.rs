@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use reify_core::{ContentHash, DimensionVector, Type, ValueCellId};
-use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, FieldSourceKind, ResolvedFunction, TAG_CONDITIONAL, TAG_FUNCTION_CALL, TAG_USER_FUNCTION_CALL, UnOp, Value};
+use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, FieldSourceKind, ResolvedFunction, TAG_CONDITIONAL, TAG_FUNCTION_CALL, UnOp, Value};
 
 // --- Expression builders ---
 
@@ -201,25 +201,37 @@ pub fn std_call(name: &str, args: Vec<CompiledExpr>, result_type: Type) -> Compi
     fn_call(name, &format!("std::{name}"), args, result_type)
 }
 
-/// Create a user-defined function call expression.
-pub fn user_fn_call(
-    function_name: &str,
+/// Create a call of the function `name` of [`crate::builders::test_module`]
+/// whose declared parameter types are the arguments' result types.
+pub fn user_fn_call(name: &str, args: Vec<CompiledExpr>, result_type: Type) -> CompiledExpr {
+    let params = args.iter().map(|arg| arg.result_type.clone()).collect();
+    let callee = crate::builders::test_fn_ref(name, params);
+    CompiledExpr::user_function_call(callee, args, result_type)
+}
+
+/// Create a call of the one function named `name` in `functions`, carrying
+/// that function's [`reify_ir::CompiledFunction::fn_ref`] as the compiler's
+/// call node would (module, name and declared parameter types).
+///
+/// # Panics
+///
+/// When `functions` holds no function, or more than one, named `name`: an
+/// overloaded name needs an explicit callee.
+pub fn user_fn_call_in(
+    functions: &[reify_ir::CompiledFunction],
+    name: &str,
     args: Vec<CompiledExpr>,
     result_type: Type,
 ) -> CompiledExpr {
-    let mut content_hash =
-        ContentHash::of(&[TAG_USER_FUNCTION_CALL]).combine(ContentHash::of_str(function_name));
-    for arg in &args {
-        content_hash = content_hash.combine(arg.content_hash);
-    }
-    CompiledExpr {
-        kind: CompiledExprKind::UserFunctionCall {
-            function_name: function_name.to_string(),
-            args,
-        },
-        result_type,
-        content_hash,
-    }
+    let mut named = functions.iter().filter(|f| f.name == name);
+    let function = named
+        .next()
+        .unwrap_or_else(|| panic!("no function named `{name}` in the table"));
+    assert!(
+        named.next().is_none(),
+        "more than one function named `{name}`: build the call with an explicit callee"
+    );
+    CompiledExpr::user_function_call(function.fn_ref(), args, result_type)
 }
 
 /// Create a method call expression.
@@ -496,12 +508,9 @@ mod tests {
         let arg = literal(Value::Int(1));
         let expr = user_fn_call("my_func", vec![arg], Type::Int);
         assert_eq!(expr.result_type, Type::Int);
-        if let CompiledExprKind::UserFunctionCall {
-            function_name,
-            args,
-        } = &expr.kind
+        if let CompiledExprKind::UserFunctionCall { callee, args } = &expr.kind
         {
-            assert_eq!(function_name, "my_func");
+            assert_eq!(callee.name(), "my_func");
             assert_eq!(args.len(), 1);
         } else {
             panic!("expected UserFunctionCall kind");

@@ -233,8 +233,8 @@ impl<'p, 'm> Callees<'_, 'p, 'm> {
         {
             self.unresolved_call = Some(function.name.clone());
         }
-        if let CompiledExprKind::UserFunctionCall { function_name, .. } = &expr.kind {
-            for (function, declaring) in self.modules.functions_called(module, function_name) {
+        if let CompiledExprKind::UserFunctionCall { callee, .. } = &expr.kind {
+            for (function, declaring) in self.modules.functions_called(module, callee.name()) {
                 if !self.folded.insert(ByAddress(function)) {
                     continue;
                 }
@@ -515,18 +515,20 @@ impl<'m> InstanceReads<'m> {
             CompiledExprKind::ValueRef(id) if self.template(id).is_some() => {
                 expr.result_type = self_type();
             }
-            CompiledExprKind::UserFunctionCall {
-                function_name,
-                args,
-            } => {
+            CompiledExprKind::UserFunctionCall { callee, args } => {
                 let receiver = args.first().and_then(|receiver| match &receiver.kind {
                     CompiledExprKind::ValueRef(id) => self.template(id),
                     _ => None,
                 });
                 if let Some(name) =
-                    receiver.and_then(|template| dispatched_by_meaning(template, function_name))
+                    receiver.and_then(|template| dispatched_by_meaning(template, callee.name()))
                 {
-                    *function_name = name;
+                    // By meaning: the trait call with no conformer, its
+                    // receiver typed as the instance itself; the module stays.
+                    callee.def.name = name;
+                    if let Some(receiver) = callee.params.first_mut() {
+                        *receiver = self_type();
+                    }
                 }
             }
             _ => {}

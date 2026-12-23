@@ -670,8 +670,9 @@ mod tests {
         );
         problem.dependent_cells = vec![(
             stress_id.clone(),
-            CompiledExpr::user_function_call(
-                "stress".to_string(),
+            reify_test_support::builders::user_fn_call_in(
+                &problem.functions,
+                "stress",
                 vec![CompiledExpr::value_ref(t_id, Type::length())],
                 Type::dimensionless_scalar(),
             ),
