@@ -704,17 +704,31 @@ fn desugar_self_members(
 /// default differ by body content hash), and `None` for a bodyless fn (a
 /// required, body = None member never reaches this path: the resolver compiles
 /// the structure override or the default body, both of which carry a body).
+/// The conformer an instance associated function is compiled for
+/// ([`compile_assoc_function`]): its name, the member names the bare-member
+/// sugar rewrites against, and the module whose compile builds the function,
+/// which is the conformer's (PRD cross-module-lexical-scoping C-I4).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AssocFnConformer<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) members: &'a HashSet<String>,
+    pub(crate) module: &'a reify_core::ModulePath,
+}
+
 /// Added by task 3939 δ; bare-member desugar added by task 3941 ζ.
 pub(crate) fn compile_assoc_function(
     fn_def: &reify_ast::FnDef,
-    conformer_name: &str,
-    conformer_members: &HashSet<String>,
+    conformer: AssocFnConformer<'_>,
     enum_defs: &crate::type_resolution::EnumTable,
     calls: CallTable<'_>,
     rctx: &ResolutionCtx,
-    module: &reify_core::ModulePath,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<CompiledFunction> {
+    let AssocFnConformer {
+        name: conformer_name,
+        members: conformer_members,
+        module,
+    } = conformer;
     let functions = calls.functions;
     // Mirror of compile_function: build the type-param name set for signature resolution.
     // No-op for today's non-generic assoc fns (empty fn_def.type_params → empty set).
@@ -1925,12 +1939,14 @@ mod tests {
         let mut diags: Vec<Diagnostic> = Vec::new();
         let compiled = compile_assoc_function(
             &fn_def,
-            "Conformer",
-            &HashSet::new(),
+            AssocFnConformer {
+                name: "Conformer",
+                members: &HashSet::new(),
+                module: &reify_core::ModulePath::single("test"),
+            },
             &crate::type_resolution::EnumTable::default(),
             CallTable::complete(&[]),
             &ResolutionCtx::empty(),
-            &reify_core::ModulePath::single("test"),
             &mut diags,
         )
         .expect("compile_assoc_function should return Some for a fn with a body");

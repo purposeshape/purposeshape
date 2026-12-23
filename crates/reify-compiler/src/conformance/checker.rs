@@ -9,7 +9,7 @@ use reify_ir::{CompiledExpr, CompiledFunction};
 use super::shadowed_obligation::{ObligationProvenance, shadowed_structure_name};
 use crate::entity_def_ref::EntityDefRef;
 use crate::expr::compile_expr;
-use crate::functions::compile_assoc_function;
+use crate::functions::{AssocFnConformer, compile_assoc_function};
 use crate::member_cell_decls::retype_none_to_declared_option;
 use crate::scope::CompilationScope;
 use crate::trait_requirements::{MergeContext, collect_all_requirements};
@@ -978,12 +978,14 @@ pub(super) fn check_phase_resolve_assoc_fns(
             let fallback = origin.as_ref().map(EnumFallback::of);
             compile_assoc_function(
                 fn_def_to_compile,
-                conformer,
-                conformer_members,
+                AssocFnConformer {
+                    name: conformer,
+                    members: conformer_members,
+                    module,
+                },
                 enum_defs,
                 calls,
                 &origin_rctx(rctx, fallback.as_ref()),
-                module,
                 diagnostics,
             )
         };
@@ -1063,12 +1065,14 @@ pub(super) fn check_phase_resolve_assoc_fns(
         // `compile_assoc_function`, even when it will not enter the table below.
         if let Some(function) = compile_assoc_function(
             override_def,
-            conformer,
-            conformer_members,
+            AssocFnConformer {
+                name: conformer,
+                members: conformer_members,
+                module,
+            },
             enum_defs,
             calls,
             rctx,
-            module,
             diagnostics,
         ) {
             // Robustness (reviewer amendment): only populate the dispatch table

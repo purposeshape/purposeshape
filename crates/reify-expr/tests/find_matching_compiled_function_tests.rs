@@ -116,7 +116,7 @@ fn the_callee_params_select_and_the_arguments_are_ignored() {
 #[test]
 fn a_generic_function_is_found_by_its_declared_params() {
     let t = Type::TypeParam("T".to_string());
-    let fns = [function("m", "g", &[t.clone()], &["T"], "g<T>")];
+    let fns = [function("m", "g", std::slice::from_ref(&t), &["T"], "g<T>")];
     assert_eq!(
         selected(&fns, &callee("m", "g", &[t]), &[arg(Type::Int)]),
         Some(ContentHash::of_str("g<T>"))
