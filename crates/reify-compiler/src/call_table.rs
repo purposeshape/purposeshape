@@ -110,6 +110,7 @@ mod tests {
             .map(|(n, t)| (n.to_string(), t.clone()))
             .collect();
         CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: name.to_string(),
             doc: None,
             is_pub: false,

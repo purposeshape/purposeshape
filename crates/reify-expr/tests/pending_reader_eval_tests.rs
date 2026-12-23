@@ -613,7 +613,7 @@ fn unary_fn(name: &str, body: CompiledExpr) -> CompiledFunction {
 }
 
 fn call(function: &CompiledFunction, args: Vec<CompiledExpr>) -> CompiledExpr {
-    CompiledExpr::user_function_call(function.name.clone(), args, function.return_type.clone())
+    CompiledExpr::user_function_call(function.fn_ref(), args, function.return_type.clone())
 }
 
 #[test]
@@ -771,11 +771,11 @@ fn identity(captures: &[&ValueCellId]) -> CompiledExpr {
 }
 
 fn map_or(subject: CompiledExpr, default: CompiledExpr, f: CompiledExpr) -> CompiledExpr {
-    CompiledExpr::user_function_call("map_or".to_string(), vec![subject, default, f], Type::Int)
+    reify_test_support::builders::user_fn_call("map_or", vec![subject, default, f], Type::Int)
 }
 
 fn map_err(subject: CompiledExpr, f: CompiledExpr) -> CompiledExpr {
-    CompiledExpr::user_function_call("map_err".to_string(), vec![subject, f], result_type())
+    reify_test_support::builders::user_fn_call("map_err", vec![subject, f], result_type())
 }
 
 fn result_value(variant: &str, field: &str, n: i64) -> Value {
@@ -882,8 +882,8 @@ fn map_err_on_err_with_a_pending_capture_does_not_apply_its_function() {
 /// `MultiLoadEmptyCases` to the runtime sink.
 fn solve_with_no_cases(m: &ValueCellId) -> CompiledExpr {
     let no_cases = CompiledExpr::list_literal(vec![], Type::List(Box::new(Type::Int)));
-    CompiledExpr::user_function_call(
-        "solve_load_cases".to_string(),
+    reify_test_support::builders::user_fn_call(
+        "solve_load_cases",
         vec![
             list_expr(vec![read_int(m)]),
             int(1),

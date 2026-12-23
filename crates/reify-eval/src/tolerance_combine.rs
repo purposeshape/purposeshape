@@ -960,8 +960,8 @@ mod tests {
             },
             Type::Scalar { dimension },
         );
-        let expr = CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        let expr = reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![subject_arg, tol_arg],
             Type::Bool,
         );
@@ -1080,8 +1080,8 @@ mod tests {
         let (id_i, data_i) = constraint_node_with(
             "STEPOutput",
             7,
-            CompiledExpr::user_function_call(
-                "RepresentationWithin".to_string(),
+            reify_test_support::builders::user_fn_call(
+                "RepresentationWithin",
                 vec![CompiledExpr::value_ref(
                     ValueCellId::new("subject", "self"),
                     Type::StructureRef("Structure".to_string()),
@@ -1098,8 +1098,8 @@ mod tests {
         let (id_j, data_j) = constraint_node_with(
             "STEPOutput",
             8,
-            CompiledExpr::user_function_call(
-                "RepresentationWithin".to_string(),
+            reify_test_support::builders::user_fn_call(
+                "RepresentationWithin",
                 vec![
                     CompiledExpr::value_ref(
                         ValueCellId::new("subject", "self"),
@@ -1264,8 +1264,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![subject_arg, tol_arg],
             Type::Bool,
         )
@@ -1317,8 +1317,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        let expr = CompiledExpr::user_function_call(
-            "RepresentationBetween".to_string(), // wrong name
+        let expr = reify_test_support::builders::user_fn_call(
+            "RepresentationBetween", // wrong name
             vec![subject_arg, tol_arg],
             Type::Bool,
         );
@@ -1336,8 +1336,8 @@ mod tests {
             ValueCellId::new("subject", "self"),
             Type::StructureRef("Curved".to_string()),
         );
-        let expr = CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        let expr = reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![subject_arg], // arity 1 — wrong
             Type::Bool,
         );
@@ -1362,8 +1362,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        let expr = CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        let expr = reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![literal_arg, tol_arg],
             Type::Bool,
         );
@@ -1391,8 +1391,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        let expr = CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        let expr = reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![subject_arg, tol_arg],
             Type::Bool,
         );
@@ -1419,8 +1419,8 @@ mod tests {
                 dimension: DimensionVector::DIMENSIONLESS,
             },
         );
-        let expr = CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        let expr = reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![subject_arg, tol_arg],
             Type::Bool,
         );
@@ -1447,8 +1447,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        let expr = CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        let expr = reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![subject_arg, tol_arg],
             Type::Bool,
         );
@@ -1475,8 +1475,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        let expr = CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        let expr = reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![subject_arg, tol_arg],
             Type::Bool,
         );
@@ -1503,8 +1503,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        let expr = CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        let expr = reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![subject_arg, tol_arg],
             Type::Bool,
         );
@@ -1549,8 +1549,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        let expr = CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        let expr = reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![subject_arg, tol_arg],
             Type::Bool,
         );
@@ -1592,8 +1592,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![subject_arg, tol_arg],
             Type::Bool,
         )
@@ -1916,8 +1916,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![arg0, tol_arg],
             Type::Bool,
         )
@@ -1955,8 +1955,8 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             },
         );
-        CompiledExpr::user_function_call(
-            "RepresentationWithin".to_string(),
+        reify_test_support::builders::user_fn_call(
+            "RepresentationWithin",
             vec![arg0, tol_arg],
             Type::Bool,
         )

@@ -1287,6 +1287,7 @@ mod tests {
     fn optimized_stress_fn_with_body(body: Value) -> reify_ir::CompiledFunction {
         let params = vec![("load".to_string(), Type::dimensionless_scalar())];
         reify_ir::CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "stress".to_string(),
             doc: None,
             is_pub: false,
@@ -1312,7 +1313,7 @@ mod tests {
             content_hash: reify_core::ContentHash::of(format!("stress_call_{tag}").as_bytes()),
             result_type: Type::dimensionless_scalar(),
             kind: reify_ir::CompiledExprKind::UserFunctionCall {
-                function_name: "stress".to_string(),
+                callee: optimized_stress_fn().fn_ref(),
                 args: vec![CompiledExpr::literal(
                     Value::Real(5.0),
                     Type::dimensionless_scalar(),
@@ -1681,7 +1682,7 @@ mod tests {
             content_hash: reify_core::ContentHash::of(format!("strain_call_gt_{bound}").as_bytes()),
             result_type: Type::dimensionless_scalar(),
             kind: reify_ir::CompiledExprKind::UserFunctionCall {
-                function_name: "strain".to_string(),
+                callee: optimized_strain_fn().fn_ref(),
                 args: vec![CompiledExpr::literal(
                     Value::Real(5.0),
                     Type::dimensionless_scalar(),

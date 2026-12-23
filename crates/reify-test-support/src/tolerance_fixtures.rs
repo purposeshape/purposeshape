@@ -258,17 +258,14 @@ mod tests {
         );
 
         // Inspect the RepresentationWithin expression.
-        let CompiledExprKind::UserFunctionCall {
-            function_name,
-            args,
-        } = &constraint.expr.kind
+        let CompiledExprKind::UserFunctionCall { callee, args } = &constraint.expr.kind
         else {
             panic!(
                 "constraint expr must be a UserFunctionCall, got {:?}",
                 constraint.expr.kind
             );
         };
-        assert_eq!(function_name, "RepresentationWithin");
+        assert_eq!(callee.name(), "RepresentationWithin");
         assert_eq!(args.len(), 2, "RepresentationWithin must have 2 args");
         assert_eq!(
             constraint.expr.result_type,
@@ -464,17 +461,14 @@ mod tests {
             "constraint id must be (subject, 0)"
         );
 
-        let CompiledExprKind::UserFunctionCall {
-            function_name,
-            args,
-        } = &constraint.expr.kind
+        let CompiledExprKind::UserFunctionCall { callee, args } = &constraint.expr.kind
         else {
             panic!(
                 "constraint expr must be a UserFunctionCall, got {:?}",
                 constraint.expr.kind
             );
         };
-        assert_eq!(function_name, "RepresentationWithin");
+        assert_eq!(callee.name(), "RepresentationWithin");
         assert_eq!(args.len(), 2);
         assert_eq!(constraint.expr.result_type, Type::Bool);
 
@@ -533,17 +527,14 @@ mod tests {
             "constraint id must be (subject, 0)"
         );
 
-        let CompiledExprKind::UserFunctionCall {
-            function_name,
-            args,
-        } = &constraint.expr.kind
+        let CompiledExprKind::UserFunctionCall { callee, args } = &constraint.expr.kind
         else {
             panic!(
                 "constraint expr must be a UserFunctionCall, got {:?}",
                 constraint.expr.kind
             );
         };
-        assert_eq!(function_name, "RepresentationWithin");
+        assert_eq!(callee.name(), "RepresentationWithin");
         assert_eq!(args.len(), 2);
         assert_eq!(constraint.expr.result_type, Type::Bool);
 

@@ -1348,7 +1348,7 @@ fn present_resolves_to_a_presence_read() {
     let (unit, diagnostics) = compile_unit("present(needs_fan)", &shadowing_scope, &shadowing);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert!(
-        matches!(&unit.expr.kind, CompiledExprKind::UserFunctionCall { function_name, .. } if function_name == "present"),
+        matches!(&unit.expr.kind, CompiledExprKind::UserFunctionCall { callee: function_name, .. } if function_name.name() == "present"),
         "{:?}",
         unit.expr
     );

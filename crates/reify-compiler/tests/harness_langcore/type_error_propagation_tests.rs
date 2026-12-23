@@ -305,7 +305,7 @@ fn find_node_compound_variant_coverage() {
         // UserFunctionCall — error in an argument.
         (
             "UserFunctionCall arg",
-            CompiledExpr::user_function_call("f".to_string(), vec![error_leaf()], Type::Bool),
+            reify_test_support::builders::user_fn_call("f", vec![error_leaf()], Type::Bool),
         ),
         // Lambda — error in the body expression.
         (

@@ -14,6 +14,13 @@ pub fn test_module() -> ModulePath {
     ModulePath::single("test")
 }
 
+/// The callee of the function `name` of [`test_module`] whose declared
+/// parameter types are `params`: what a call of a hand-built function of that
+/// name and those params carries.
+pub fn test_fn_ref(name: &str, params: Vec<Type>) -> reify_ir::FnRef {
+    reify_ir::FnRef::new(reify_core::DefRef::new(test_module(), name), params)
+}
+
 /// Create a `CompiledFunction` whose params carry no defaults and whose return
 /// type is the body's result type.
 pub fn compiled_function(

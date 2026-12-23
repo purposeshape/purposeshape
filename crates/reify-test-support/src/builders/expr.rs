@@ -205,11 +205,33 @@ pub fn std_call(name: &str, args: Vec<CompiledExpr>, result_type: Type) -> Compi
 /// whose declared parameter types are the arguments' result types.
 pub fn user_fn_call(name: &str, args: Vec<CompiledExpr>, result_type: Type) -> CompiledExpr {
     let params = args.iter().map(|arg| arg.result_type.clone()).collect();
-    let callee = reify_ir::FnRef::new(
-        reify_core::DefRef::new(crate::builders::test_module(), name),
-        params,
-    );
+    let callee = crate::builders::test_fn_ref(name, params);
     CompiledExpr::user_function_call(callee, args, result_type)
+}
+
+/// Create a call of the one function named `name` in `functions`, carrying
+/// that function's [`reify_ir::CompiledFunction::fn_ref`] as the compiler's
+/// call node would (module, name and declared parameter types).
+///
+/// # Panics
+///
+/// When `functions` holds no function, or more than one, named `name`: an
+/// overloaded name needs an explicit callee.
+pub fn user_fn_call_in(
+    functions: &[reify_ir::CompiledFunction],
+    name: &str,
+    args: Vec<CompiledExpr>,
+    result_type: Type,
+) -> CompiledExpr {
+    let mut named = functions.iter().filter(|f| f.name == name);
+    let function = named
+        .next()
+        .unwrap_or_else(|| panic!("no function named `{name}` in the table"));
+    assert!(
+        named.next().is_none(),
+        "more than one function named `{name}`: build the call with an explicit callee"
+    );
+    CompiledExpr::user_function_call(function.fn_ref(), args, result_type)
 }
 
 /// Create a method call expression.
@@ -486,12 +508,9 @@ mod tests {
         let arg = literal(Value::Int(1));
         let expr = user_fn_call("my_func", vec![arg], Type::Int);
         assert_eq!(expr.result_type, Type::Int);
-        if let CompiledExprKind::UserFunctionCall {
-            function_name,
-            args,
-        } = &expr.kind
+        if let CompiledExprKind::UserFunctionCall { callee, args } = &expr.kind
         {
-            assert_eq!(function_name, "my_func");
+            assert_eq!(callee.name(), "my_func");
             assert_eq!(args.len(), 1);
         } else {
             panic!("expected UserFunctionCall kind");

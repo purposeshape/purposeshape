@@ -209,11 +209,11 @@ fn deprecated_function_called_via_default_padding_emits_warning() {
         .expect("let 'y' should have a compiled expression");
     match &y_expr.kind {
         CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
             assert_eq!(
-                function_name, "old_calc",
+                function_name.name(), "old_calc",
                 "compiled call should target old_calc"
             );
             assert_eq!(

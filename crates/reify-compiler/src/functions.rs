@@ -1930,6 +1930,7 @@ mod tests {
             &crate::type_resolution::EnumTable::default(),
             CallTable::complete(&[]),
             &ResolutionCtx::empty(),
+            &reify_core::ModulePath::single("test"),
             &mut diags,
         )
         .expect("compile_assoc_function should return Some for a fn with a body");

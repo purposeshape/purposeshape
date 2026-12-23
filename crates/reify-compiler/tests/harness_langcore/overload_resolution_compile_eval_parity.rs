@@ -66,6 +66,7 @@ fn make_fn(name: &str, params: Vec<(&str, Type)>, type_params: Vec<&str>) -> Com
         .collect();
     let param_defaults = CompiledFunction::no_defaults_for(&params);
     CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: name.to_string(),
         doc: None,
         is_pub: false,
@@ -124,7 +125,7 @@ fn smoke_exact_concrete_overload_agrees() {
         "compile side must resolve `f(Int)` called with `Int` to the sole candidate"
     );
 
-    let selected = find_matching_compiled_function(&fns, "f", &[arg(Type::Int)])
+    let selected = find_matching_compiled_function(&fns, &reify_test_support::builders::test_fn_ref("f", vec![]), &[arg(Type::Int)])
         .expect("eval side must resolve `f(Int)` called with `Int`");
     assert_eq!(
         index_of(&fns, selected),
@@ -241,7 +242,7 @@ fn check_accept_reject_row(row: &Row) -> Result<(), String> {
         &fns,
     );
     let args: Vec<CompiledExpr> = row.arg_types.iter().cloned().map(arg).collect();
-    let eval_accepts = find_matching_compiled_function(&fns, row.call_name, &args).is_some();
+    let eval_accepts = find_matching_compiled_function(&fns, &reify_test_support::builders::test_fn_ref(row.call_name, vec![]), &args).is_some();
 
     // `Resolved` and `Ambiguous` both mean the call selected at least one
     // candidate; `NoMatch` and `NoUserFunctions` are rejects.
@@ -364,7 +365,7 @@ fn check_selection_row(row: &SelectionRow) -> Result<(), String> {
         &row.fns,
     );
     let args: Vec<CompiledExpr> = row.arg_types.iter().cloned().map(arg).collect();
-    let eval_index = find_matching_compiled_function(&row.fns, row.call_name, &args)
+    let eval_index = find_matching_compiled_function(&row.fns, &reify_test_support::builders::test_fn_ref(row.call_name, vec![]), &args)
         .map(|f| index_of(&row.fns, f));
 
     let compile_index = match verdict {

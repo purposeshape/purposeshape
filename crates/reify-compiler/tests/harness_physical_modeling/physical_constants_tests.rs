@@ -14,7 +14,7 @@ use crate::common;
 
 use reify_compiler::stdlib_loader;
 use reify_core::{DimensionVector, Severity, Type};
-use reify_ir::{CompiledExpr, Value, ValueMap};
+use reify_ir::{Value, ValueMap};
 
 // ─── Shared helper: signature + eval in one call ──────────────────────────────
 
@@ -66,8 +66,9 @@ fn check_constant(
     );
 
     // ── 2. Eval ───────────────────────────────────────────────────────────────
-    let call_expr = CompiledExpr::user_function_call(
-        fn_name.to_string(),
+    let call_expr = reify_test_support::builders::user_fn_call_in(
+        &module.functions,
+        fn_name,
         vec![],
         Type::Scalar {
             dimension: expected_dim,
@@ -150,8 +151,9 @@ fn speed_of_light_evaluates_to_299792458_si_with_length_over_time_dimension() {
     let module = common::units_module();
 
     let expected_dim = DimensionVector::LENGTH.div(&DimensionVector::TIME);
-    let call_expr = CompiledExpr::user_function_call(
-        "SPEED_OF_LIGHT".to_string(),
+    let call_expr = reify_test_support::builders::user_fn_call_in(
+        &module.functions,
+        "SPEED_OF_LIGHT",
         vec![],
         Type::Scalar {
             dimension: expected_dim,
@@ -243,8 +245,9 @@ fn boltzmann_constant_evaluates_to_1p380649e_minus_23_si_with_energy_over_temper
     let module = common::units_module();
 
     let expected_dim = DimensionVector::ENERGY.div(&DimensionVector::TEMPERATURE);
-    let call_expr = CompiledExpr::user_function_call(
-        "BOLTZMANN_CONSTANT".to_string(),
+    let call_expr = reify_test_support::builders::user_fn_call_in(
+        &module.functions,
+        "BOLTZMANN_CONSTANT",
         vec![],
         Type::Scalar {
             dimension: expected_dim,
@@ -439,8 +442,9 @@ fn elementary_charge_equals_ev_unit_factor() {
 
     // ELEMENTARY_CHARGE() si_value from the .ri stdlib fn body.
     let std_units = common::units_module(); // needed for the EvalContext function list
-    let call_expr = CompiledExpr::user_function_call(
-        "ELEMENTARY_CHARGE".to_string(),
+    let call_expr = reify_test_support::builders::user_fn_call_in(
+        &std_units.functions,
+        "ELEMENTARY_CHARGE",
         vec![],
         Type::Scalar {
             dimension: DimensionVector::CHARGE,
@@ -491,8 +495,9 @@ fn avogadro_times_boltzmann_equals_molar_gas_constant() {
         .div(&DimensionVector::AMOUNT_OF_SUBSTANCE)
         .div(&DimensionVector::TEMPERATURE);
 
-    let na_expr = CompiledExpr::user_function_call(
-        "AVOGADRO_CONSTANT".to_string(),
+    let na_expr = reify_test_support::builders::user_fn_call_in(
+        &module.functions,
+        "AVOGADRO_CONSTANT",
         vec![],
         Type::Scalar { dimension: na_dim },
     );
@@ -501,8 +506,9 @@ fn avogadro_times_boltzmann_equals_molar_gas_constant() {
         other => panic!("AVOGADRO_CONSTANT() returned {:?}", other),
     };
 
-    let kb_expr = CompiledExpr::user_function_call(
-        "BOLTZMANN_CONSTANT".to_string(),
+    let kb_expr = reify_test_support::builders::user_fn_call_in(
+        &module.functions,
+        "BOLTZMANN_CONSTANT",
         vec![],
         Type::Scalar { dimension: kb_dim },
     );
@@ -511,8 +517,9 @@ fn avogadro_times_boltzmann_equals_molar_gas_constant() {
         other => panic!("BOLTZMANN_CONSTANT() returned {:?}", other),
     };
 
-    let r_expr = CompiledExpr::user_function_call(
-        "MOLAR_GAS_CONSTANT".to_string(),
+    let r_expr = reify_test_support::builders::user_fn_call_in(
+        &module.functions,
+        "MOLAR_GAS_CONSTANT",
         vec![],
         Type::Scalar { dimension: r_dim },
     );

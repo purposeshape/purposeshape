@@ -13,7 +13,7 @@
 use crate::common;
 
 use reify_core::{DimensionVector, Type};
-use reify_ir::{CompiledExpr, Value, ValueMap};
+use reify_ir::{Value, ValueMap};
 
 // ─── Test 1: STANDARD_GRAVITY present and has correct signature ───────────────
 
@@ -62,8 +62,9 @@ fn standard_gravity_function_present_in_std_units() {
 fn standard_gravity_evaluates_to_9p80665_si_with_acceleration_dimension() {
     let module = common::units_module();
 
-    let call_expr = CompiledExpr::user_function_call(
-        "STANDARD_GRAVITY".to_string(),
+    let call_expr = reify_test_support::builders::user_fn_call_in(
+        &module.functions,
+        "STANDARD_GRAVITY",
         vec![],
         Type::Scalar {
             dimension: DimensionVector::ACCELERATION,

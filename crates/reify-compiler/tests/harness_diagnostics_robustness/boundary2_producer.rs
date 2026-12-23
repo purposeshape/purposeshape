@@ -2046,10 +2046,10 @@ fn compile_user_function_call() {
     // Should be UserFunctionCall, not stdlib FunctionCall
     match &v_expr.kind {
         reify_ir::CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
-            assert_eq!(function_name, "double");
+            assert_eq!(function_name.name(), "double");
             assert_eq!(args.len(), 1);
         }
         other => panic!("expected UserFunctionCall, got {:?}", other),
@@ -2087,8 +2087,8 @@ fn compile_overload_resolution_picks_correct() {
     let a_expr = a_cell.default_expr.as_ref().expect("let should have expr");
 
     match &a_expr.kind {
-        reify_ir::CompiledExprKind::UserFunctionCall { function_name, .. } => {
-            assert_eq!(function_name, "process");
+        reify_ir::CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
+            assert_eq!(function_name.name(), "process");
         }
         other => panic!("expected UserFunctionCall, got {:?}", other),
     }
@@ -2123,8 +2123,8 @@ fn compile_function_forward_reference() {
     let v_expr = v_cell.default_expr.as_ref().expect("let should have expr");
 
     match &v_expr.kind {
-        reify_ir::CompiledExprKind::UserFunctionCall { function_name, .. } => {
-            assert_eq!(function_name, "double");
+        reify_ir::CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
+            assert_eq!(function_name.name(), "double");
         }
         other => panic!("expected UserFunctionCall, got {:?}", other),
     }
@@ -2154,10 +2154,10 @@ fn compile_fn_body_calls_other_user_fn() {
     // Outer call: double(double(x))
     match &q_body.result_expr.kind {
         reify_ir::CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
-            assert_eq!(function_name, "double", "outer call should be double");
+            assert_eq!(function_name.name(), "double", "outer call should be double");
             assert_eq!(args.len(), 1);
             assert_eq!(
                 q_body.result_expr.result_type,
@@ -2167,10 +2167,10 @@ fn compile_fn_body_calls_other_user_fn() {
             // Inner call: double(x)
             match &args[0].kind {
                 reify_ir::CompiledExprKind::UserFunctionCall {
-                    function_name: inner_name,
+                    callee: inner_name,
                     args: inner_args,
                 } => {
-                    assert_eq!(inner_name, "double", "inner call should be double");
+                    assert_eq!(inner_name.name(), "double", "inner call should be double");
                     assert_eq!(inner_args.len(), 1);
                     assert_eq!(
                         args[0].result_type,
@@ -2205,10 +2205,10 @@ fn compile_fn_body_calls_user_fn_in_let_binding() {
     // let y = double(x); — should be UserFunctionCall
     match &calc_body.let_bindings[0].1.kind {
         reify_ir::CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
-            assert_eq!(function_name, "double");
+            assert_eq!(function_name.name(), "double");
             assert_eq!(args.len(), 1);
             assert_eq!(
                 calc_body.let_bindings[0].1.result_type,

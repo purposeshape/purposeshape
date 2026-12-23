@@ -22,6 +22,7 @@ fn make_fn(name: &str, params: Vec<(&str, Type)>) -> CompiledFunction {
         .collect();
     let param_defaults = CompiledFunction::no_defaults_for(&params);
     CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: name.to_string(),
         doc: None,
         is_pub: false,
@@ -134,6 +135,7 @@ fn stub_body_real() -> CompiledFnBody {
 fn try_default_padding_new_signature_returns_padded_fn() {
     let default_expr = CompiledExpr::literal(Value::Real(2.0), Type::dimensionless_scalar());
     let cand = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "f".to_string(),
         doc: None,
         is_pub: false,
@@ -184,6 +186,7 @@ fn try_default_padding_new_signature_returns_padded_fn() {
 fn try_default_padding_debug_assert_fires_on_misaligned_param_defaults() {
     // Deliberately bad shape: params has 1 entry, param_defaults is empty.
     let bad_cand = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "bad".to_string(),
         doc: None,
         is_pub: false,
@@ -310,6 +313,7 @@ fn overload_selects_generic_with_field_param() {
 fn try_default_padding_resolves_when_leading_param_is_trait_carrying() {
     let default_expr = CompiledExpr::literal(Value::Real(1.0), Type::dimensionless_scalar());
     let cand = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "f".to_string(),
         doc: None,
         is_pub: false,
@@ -363,6 +367,7 @@ fn try_default_padding_exact_match_wins_over_wildcard() {
     let default_a = CompiledExpr::literal(Value::Real(1.0), Type::dimensionless_scalar());
     let default_b = CompiledExpr::literal(Value::Real(2.0), Type::dimensionless_scalar());
     let cand_a = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "f".to_string(),
         doc: None,
         is_pub: false,
@@ -379,6 +384,7 @@ fn try_default_padding_exact_match_wins_over_wildcard() {
         type_params: vec![],
     };
     let cand_b = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "f".to_string(),
         doc: None,
         is_pub: false,
@@ -421,6 +427,7 @@ fn try_default_padding_exact_match_wins_over_wildcard() {
 fn try_default_padding_concrete_mismatch_still_returns_none() {
     let default_expr = CompiledExpr::literal(Value::Real(1.0), Type::dimensionless_scalar());
     let cand = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "g".to_string(),
         doc: None,
         is_pub: false,
@@ -464,6 +471,7 @@ fn try_default_padding_all_wildcard_ambiguity_returns_none() {
     let default_a = CompiledExpr::literal(Value::Real(1.0), Type::dimensionless_scalar());
     let default_b = CompiledExpr::literal(Value::Real(2.0), Type::dimensionless_scalar());
     let cand_a = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "f".to_string(),
         doc: None,
         is_pub: false,
@@ -480,6 +488,7 @@ fn try_default_padding_all_wildcard_ambiguity_returns_none() {
         type_params: vec![],
     };
     let cand_b = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "f".to_string(),
         doc: None,
         is_pub: false,
@@ -549,6 +558,7 @@ fn try_default_padding_specificity_prefers_more_exact_matching_prefix() {
 
     // Candidate A: first param is a trait object (ConstitutiveLaw).
     let cand_a = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "solve_elastic_static".to_string(),
         doc: None,
         is_pub: false,
@@ -581,6 +591,7 @@ fn try_default_padding_specificity_prefers_more_exact_matching_prefix() {
 
     // Candidate B: first param is the concrete Field type.
     let cand_b = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "solve_elastic_static".to_string(),
         doc: None,
         is_pub: false,
@@ -690,6 +701,7 @@ fn try_default_padding_equal_exact_count_returns_none() {
     let default_q = CompiledExpr::literal(Value::Real(2.0), Type::dimensionless_scalar());
 
     let cand_p = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "h".to_string(),
         doc: None,
         is_pub: false,
@@ -707,6 +719,7 @@ fn try_default_padding_equal_exact_count_returns_none() {
         type_params: vec![],
     };
     let cand_q = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "h".to_string(),
         doc: None,
         is_pub: false,
@@ -747,6 +760,7 @@ fn try_default_padding_equal_exact_count_returns_none() {
     // Some(cand_r).
     let default_r = CompiledExpr::literal(Value::Real(3.0), Type::dimensionless_scalar());
     let cand_r = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "h".to_string(),
         doc: None,
         is_pub: false,

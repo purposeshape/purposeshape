@@ -436,6 +436,7 @@ fn apply_lambda_with_user_function_registry() {
     // Define user function: double(x) = x * 2
     let params = vec![("x".to_string(), Type::Int)];
     let double_fn = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "double".to_string(),
         doc: None,
         is_pub: false,
@@ -461,7 +462,7 @@ fn apply_lambda_with_user_function_registry() {
     let x_id = ValueCellId::new("$lambda_uf.S", "x");
     let lambda_body = CompiledExpr {
         kind: CompiledExprKind::UserFunctionCall {
-            function_name: "double".to_string(),
+            callee: reify_test_support::builders::test_fn_ref("double", vec![Type::Int]),
             args: vec![CompiledExpr::value_ref(x_id.clone(), Type::Int)],
         },
         result_type: Type::Int,
@@ -495,7 +496,7 @@ fn apply_lambda_user_fn_not_in_registry_returns_undef() {
     let x_id = ValueCellId::new("$lambda_uf.S", "x");
     let lambda_body = CompiledExpr {
         kind: CompiledExprKind::UserFunctionCall {
-            function_name: "unknown_fn".to_string(),
+            callee: reify_test_support::builders::test_fn_ref("unknown_fn", vec![Type::Int]),
             args: vec![CompiledExpr::value_ref(x_id.clone(), Type::Int)],
         },
         result_type: Type::Int,
@@ -526,6 +527,7 @@ fn nested_lambda_calls_user_function() {
     // Define user function: double(x) = x * 2
     let params = vec![("x".to_string(), Type::Int)];
     let double_fn = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "double".to_string(),
         doc: None,
         is_pub: false,
@@ -553,7 +555,7 @@ fn nested_lambda_calls_user_function() {
     // Inner lambda body: double(x) + y
     let double_x = CompiledExpr {
         kind: CompiledExprKind::UserFunctionCall {
-            function_name: "double".to_string(),
+            callee: reify_test_support::builders::test_fn_ref("double", vec![Type::Int]),
             args: vec![CompiledExpr::value_ref(x_id.clone(), Type::Int)],
         },
         result_type: Type::Int,
@@ -718,8 +720,8 @@ fn nested_lambda_chain(levels: u32) -> Value {
             CompiledExpr::value_ref(id.clone(), Type::Int),
             Type::Option(Box::new(Type::Int)),
         );
-        let body = CompiledExpr::user_function_call(
-            "map_or".to_string(),
+        let body = reify_test_support::builders::user_fn_call(
+            "map_or",
             vec![
                 some_x,
                 CompiledExpr::literal(Value::Int(0), Type::Int),

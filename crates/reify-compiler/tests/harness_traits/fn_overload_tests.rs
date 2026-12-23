@@ -86,10 +86,10 @@ structure S { let v = f(5) }
 
     match &v_expr.kind {
         reify_ir::CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
-            assert_eq!(function_name, "f");
+            assert_eq!(function_name.name(), "f");
             assert_eq!(args.len(), 1, "should select the 1-arity overload");
         }
         other => panic!("expected UserFunctionCall, got {:?}", other),
@@ -136,10 +136,10 @@ structure S { let v = f(1, 2) }
 
     match &v_expr.kind {
         reify_ir::CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
-            assert_eq!(function_name, "f");
+            assert_eq!(function_name.name(), "f");
             assert_eq!(args.len(), 2, "should select the 2-arity overload");
         }
         other => panic!("expected UserFunctionCall, got {:?}", other),
@@ -380,10 +380,10 @@ structure S { let v = f(3) }
     // Should be UserFunctionCall with return type Int (not Real, not error)
     match &v_expr.kind {
         reify_ir::CompiledExprKind::UserFunctionCall {
-            function_name,
+            callee: function_name,
             args,
         } => {
-            assert_eq!(function_name, "f");
+            assert_eq!(function_name.name(), "f");
             assert_eq!(args.len(), 1);
         }
         other => panic!("expected UserFunctionCall, got {:?}", other),

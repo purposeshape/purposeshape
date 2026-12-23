@@ -143,9 +143,9 @@ pub structure def Spacer {
         .as_ref()
         .expect("gap cell has no expression");
     match &expr.kind {
-        CompiledExprKind::UserFunctionCall { function_name, .. } => {
+        CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
             assert_eq!(
-                function_name, "Defaultable::make_default",
+                function_name.name(), "Defaultable::make_default",
                 "expected 'Defaultable::make_default', got '{function_name}'"
             );
         }
@@ -491,8 +491,8 @@ structure def Assembly {
 
 fn assert_calls_user_fn(expr: &CompiledExpr, expected: &str) {
     match &expr.kind {
-        CompiledExprKind::UserFunctionCall { function_name, .. } => {
-            assert_eq!(function_name, expected)
+        CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
+            assert_eq!(function_name.name(), expected)
         }
         other => panic!("expected a UserFunctionCall to `{expected}`, got: {other:?}"),
     }

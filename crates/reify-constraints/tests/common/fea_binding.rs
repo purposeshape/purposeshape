@@ -64,6 +64,7 @@ impl ComputeDispatch for CountingDispatch {
 pub fn fea_binding_problem() -> (ValueCellId, ResolutionProblem) {
     let params = vec![("t".to_string(), Type::length())];
     let stress_fn = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "stress".to_string(),
         doc: None,
         is_pub: false,
@@ -83,7 +84,7 @@ pub fn fea_binding_problem() -> (ValueCellId, ResolutionProblem) {
     let t_id = ValueCellId::new("Bracket", "t");
     let t_ref = CompiledExpr::value_ref(t_id.clone(), Type::length());
     let stress_call = CompiledExpr::user_function_call(
-        "stress".to_string(),
+        stress_fn.fn_ref(),
         vec![t_ref.clone()],
         Type::dimensionless_scalar(),
     );

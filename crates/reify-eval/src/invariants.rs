@@ -597,10 +597,11 @@ mod tests {
 
     /// A zero-arg `CompiledFunction` whose `optimized_target` is `Some(target)`
     /// — matched by `find_matching_compiled_function` against a zero-arg
-    /// `UserFunctionCall { function_name: name, args: vec![] }` (arity 0 == 0,
+    /// `UserFunctionCall { callee: name, args: vec![] }` (arity 0 == 0,
     /// vacuously "all params match").
     fn zero_arg_optimized_function(name: &str, target: &str) -> CompiledFunction {
         CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: name.to_string(),
             doc: None,
             is_pub: false,
@@ -669,7 +670,7 @@ mod tests {
             "optimized",
             CompiledExpr {
                 kind: CompiledExprKind::UserFunctionCall {
-                    function_name: "opt_fn".to_string(),
+                    callee: reify_test_support::builders::test_fn_ref("opt_fn", vec![]),
                     args: vec![],
                 },
                 result_type: Type::length(),

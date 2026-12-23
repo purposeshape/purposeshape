@@ -1857,8 +1857,8 @@ fn c2_extract_output_tolerance_bound_still_returns_declared_bound() {
             dimension: DimensionVector::LENGTH,
         },
     );
-    let expr = CompiledExpr::user_function_call(
-        "RepresentationWithin".to_string(),
+    let expr = reify_test_support::builders::user_fn_call(
+        "RepresentationWithin",
         vec![subject_arg, tol_arg],
         Type::Bool,
     );

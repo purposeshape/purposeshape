@@ -7415,6 +7415,7 @@ mod tests {
         // fn double(x: Real) -> Real { x + x }
         let params = vec![("x".to_string(), Type::dimensionless_scalar())];
         CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "double".to_string(),
             doc: None,
             is_pub: false,
@@ -7441,6 +7442,7 @@ mod tests {
         // fn f(x: Real) -> Real { let y = x + 1; y * 2 }
         let params = vec![("x".to_string(), Type::dimensionless_scalar())];
         CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "f".to_string(),
             doc: None,
             is_pub: false,
@@ -7478,7 +7480,7 @@ mod tests {
             content_hash: ContentHash::of(b"call_double"),
             result_type: Type::dimensionless_scalar(),
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "double".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("double", vec![Type::dimensionless_scalar()]),
                 args: vec![lit(Value::Real(5.0), Type::dimensionless_scalar())],
             },
         };
@@ -7512,6 +7514,7 @@ mod tests {
             },
         )];
         let generic_fn = CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "f".to_string(),
             doc: None,
             is_pub: false,
@@ -7540,7 +7543,7 @@ mod tests {
         let args = vec![lit(Value::Undef, concrete_field)];
         let fns = [generic_fn];
         assert!(
-            find_matching_compiled_function(&fns, "f", &args).is_some(),
+            find_matching_compiled_function(&fns, &fns[0].fn_ref(), &args).is_some(),
             "generic fn with a Field<T, Real> param should resolve for a Field<Real, Real> arg"
         );
     }
@@ -7563,6 +7566,7 @@ mod tests {
             Type::List(Box::new(Type::TraitObject("Load".to_string()))),
         )];
         let non_generic_fn = CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "solve".to_string(),
             doc: None,
             is_pub: false,
@@ -7585,7 +7589,7 @@ mod tests {
         let args = vec![lit(Value::Undef, concrete_loads)];
         let fns = [non_generic_fn];
         assert!(
-            find_matching_compiled_function(&fns, "solve", &args).is_some(),
+            find_matching_compiled_function(&fns, &fns[0].fn_ref(), &args).is_some(),
             "non-generic fn with a List<Load> trait-object param should resolve \
              for a List<StructureRef(\"PointLoad\")> arg"
         );
@@ -7597,6 +7601,7 @@ mod tests {
         // }
         let params = vec![("n".to_string(), Type::Int)];
         CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "factorial".to_string(),
             doc: None,
             is_pub: false,
@@ -7623,7 +7628,7 @@ mod tests {
                                 content_hash: ContentHash::of(b"recursive_call"),
                                 result_type: Type::Int,
                                 kind: CompiledExprKind::UserFunctionCall {
-                                    function_name: "factorial".to_string(),
+                                    callee: reify_test_support::builders::test_fn_ref("factorial", vec![Type::Int]),
                                     args: vec![CompiledExpr::binop(
                                         BinOp::Sub,
                                         vref("factorial", "n", Type::Int),
@@ -7648,6 +7653,7 @@ mod tests {
         // fn infinite(x: Int) -> Int { infinite(x) }
         let params = vec![("x".to_string(), Type::Int)];
         CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "infinite".to_string(),
             doc: None,
             is_pub: false,
@@ -7660,7 +7666,7 @@ mod tests {
                     content_hash: ContentHash::of(b"infinite_body"),
                     result_type: Type::Int,
                     kind: CompiledExprKind::UserFunctionCall {
-                        function_name: "infinite".to_string(),
+                        callee: reify_test_support::builders::test_fn_ref("infinite", vec![Type::Int]),
                         args: vec![vref("infinite", "x", Type::Int)],
                     },
                 },
@@ -7681,7 +7687,7 @@ mod tests {
             content_hash: ContentHash::of(b"call_f"),
             result_type: Type::dimensionless_scalar(),
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "f".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("f", vec![Type::dimensionless_scalar()]),
                 args: vec![lit(Value::Real(4.0), Type::dimensionless_scalar())],
             },
         };
@@ -7703,7 +7709,7 @@ mod tests {
             content_hash: ContentHash::of(b"call_factorial"),
             result_type: Type::Int,
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "factorial".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("factorial", vec![Type::Int]),
                 args: vec![lit(Value::Int(5), Type::Int)],
             },
         };
@@ -7761,7 +7767,7 @@ mod tests {
                     content_hash: ContentHash::of(b"call_infinite"),
                     result_type: Type::Int,
                     kind: CompiledExprKind::UserFunctionCall {
-                        function_name: "infinite".to_string(),
+                        callee: reify_test_support::builders::test_fn_ref("infinite", vec![Type::Int]),
                         args: vec![lit(Value::Int(1), Type::Int)],
                     },
                 };
@@ -7789,7 +7795,7 @@ mod tests {
             content_hash: ContentHash::of(b"call_double_undef"),
             result_type: Type::dimensionless_scalar(),
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "double".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("double", vec![Type::dimensionless_scalar()]),
                 args: vec![lit(Value::Undef, Type::dimensionless_scalar())],
             },
         };
@@ -7812,6 +7818,7 @@ mod tests {
             ("h".to_string(), Type::length()),
         ];
         let area_fn = CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "area".to_string(),
             doc: None,
             is_pub: false,
@@ -7842,7 +7849,7 @@ mod tests {
                 dimension: DimensionVector::AREA,
             },
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "area".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("area", vec![Type::length(), Type::length()]),
                 args: vec![
                     lit(
                         Value::Scalar {
@@ -7886,6 +7893,7 @@ mod tests {
         // fn process(x: Real) -> Real { x * 2 }
         let params1 = vec![("x".to_string(), Type::dimensionless_scalar())];
         let process1 = CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "process".to_string(),
             doc: None,
             is_pub: false,
@@ -7909,6 +7917,7 @@ mod tests {
         // fn process(x: Real, y: Real) -> Real { x + y }
         let params2 = vec![("x".to_string(), Type::dimensionless_scalar()), ("y".to_string(), Type::dimensionless_scalar())];
         let process2 = CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "process".to_string(),
             doc: None,
             is_pub: false,
@@ -7938,7 +7947,7 @@ mod tests {
             content_hash: ContentHash::of(b"call_process1"),
             result_type: Type::dimensionless_scalar(),
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "process".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("process", vec![Type::dimensionless_scalar()]),
                 args: vec![lit(Value::Real(3.0), Type::dimensionless_scalar())],
             },
         };
@@ -7953,7 +7962,7 @@ mod tests {
             content_hash: ContentHash::of(b"call_process2"),
             result_type: Type::dimensionless_scalar(),
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "process".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("process", vec![Type::dimensionless_scalar(), Type::dimensionless_scalar()]),
                 args: vec![
                     lit(Value::Real(3.0), Type::dimensionless_scalar()),
                     lit(Value::Real(4.0), Type::dimensionless_scalar()),
@@ -10366,6 +10375,7 @@ mod tests {
     fn make_optimized_stub_fn() -> CompiledFunction {
         let params = vec![("load".to_string(), Type::dimensionless_scalar())];
         CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "stress".to_string(),
             doc: None,
             is_pub: false,
@@ -10388,7 +10398,7 @@ mod tests {
             content_hash: ContentHash::of(tag),
             result_type: Type::dimensionless_scalar(),
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "stress".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("stress", vec![Type::dimensionless_scalar()]),
                 args: vec![lit(Value::Real(5.0), Type::dimensionless_scalar())],
             },
         }
@@ -10573,6 +10583,7 @@ mod tests {
     fn symbolic_selector_ctor_hook_reaches_user_fn_body_scope() {
         let params = vec![("x".to_string(), Type::Int)];
         let f = CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "f".to_string(),
             doc: None,
             is_pub: false,
@@ -10592,7 +10603,7 @@ mod tests {
             content_hash: ContentHash::of(b"call_f_stub_sel"),
             result_type: Type::Int,
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "f".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("f", vec![Type::Int]),
                 args: vec![lit(Value::Int(5), Type::Int)],
             },
         };
@@ -10725,7 +10736,7 @@ mod tests {
             content_hash: ContentHash::of(b"map_err_degrading_f"),
             result_type: Type::Enum("Result".to_string()),
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "map_err".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("map_err", vec![]),
                 args: vec![subject, f],
             },
         };
@@ -10764,7 +10775,7 @@ mod tests {
             content_hash: ContentHash::of(b"map_err_non_result_subject"),
             result_type: Type::Enum("Result".to_string()),
             kind: CompiledExprKind::UserFunctionCall {
-                function_name: "map_err".to_string(),
+                callee: reify_test_support::builders::test_fn_ref("map_err", vec![]),
                 args: vec![subject, f],
             },
         };

@@ -725,8 +725,9 @@ fn flexure_compliance_accessor_fn_signature_and_eval() {
         Value::length(0.0),
         Type::StructureRef("FlexureJoint".to_string()),
     );
-    let call_expr = CompiledExpr::user_function_call(
-        "flexure_compliance".to_string(),
+    let call_expr = reify_test_support::builders::user_fn_call_in(
+        &module.functions,
+        "flexure_compliance",
         vec![joint_arg],
         Type::StructureRef("FlexureCompliance".to_string()),
     );

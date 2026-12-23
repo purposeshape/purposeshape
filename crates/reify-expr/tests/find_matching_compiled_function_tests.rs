@@ -13,12 +13,19 @@ use reify_expr::{EvalContext, eval_expr, find_matching_compiled_function};
 use reify_core::{ContentHash, DimensionVector, Type};
 use reify_ir::{CompiledExpr, CompiledFnBody, CompiledFunction, TypeParam, Value, ValueMap};
 
+/// A callee naming only `name`: the lookup still selects by the bare name
+/// (and the argument list) while evaluation re-resolves overloads.
+fn by_name(name: &str) -> reify_ir::FnRef {
+    reify_test_support::builders::test_fn_ref(name, vec![])
+}
+
 /// Build a minimal `CompiledFunction` with the given name and a single
 /// parameter of the given type. The body is a constant `Int(0)` literal —
 /// irrelevant for matching purposes.
 fn make_fn(name: &str, param_type: Type) -> CompiledFunction {
     let params = vec![("x".to_string(), param_type)];
     CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: name.to_string(),
         doc: None,
         is_pub: false,
@@ -40,6 +47,7 @@ fn make_fn(name: &str, param_type: Type) -> CompiledFunction {
 fn make_fn_nullary(name: &str) -> CompiledFunction {
     let params: Vec<(String, Type)> = vec![];
     CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: name.to_string(),
         doc: None,
         is_pub: false,
@@ -81,6 +89,7 @@ fn make_generic_fn(
     tag: &[u8],
 ) -> CompiledFunction {
     CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: name.to_string(),
         doc: None,
         is_pub: false,
@@ -200,7 +209,7 @@ fn name_mismatch_returns_none() {
     let fns = vec![make_fn("foo", Type::Int)];
     // arg has the right type and arity, but name "bar" doesn't exist
     let args = [CompiledExpr::literal(Value::Int(0), Type::Int)];
-    let result = find_matching_compiled_function(&fns, "bar", &args);
+    let result = find_matching_compiled_function(&fns, &by_name("bar"), &args);
     assert!(result.is_none(), "expected None for name mismatch");
 }
 
@@ -215,13 +224,13 @@ fn arity_mismatch_returns_none() {
     // function takes 1 param; we pass 0 args
     let fns = vec![make_fn("foo", Type::Int)];
     let args: [CompiledExpr; 0] = [];
-    let result = find_matching_compiled_function(&fns, "foo", &args);
+    let result = find_matching_compiled_function(&fns, &by_name("foo"), &args);
     assert!(result.is_none(), "expected None for arity mismatch (0 args vs 1 param)");
 
     // function takes 0 params; we pass 1 arg
     let fns_nullary = vec![make_fn_nullary("bar")];
     let args_one = [CompiledExpr::literal(Value::Int(0), Type::Int)];
-    let result2 = find_matching_compiled_function(&fns_nullary, "bar", &args_one);
+    let result2 = find_matching_compiled_function(&fns_nullary, &by_name("bar"), &args_one);
     assert!(result2.is_none(), "expected None for arity mismatch (1 arg vs 0 params)");
 }
 
@@ -239,7 +248,7 @@ fn param_type_mismatch_returns_none() {
     let fns = vec![make_fn("foo", Type::Int)];
     // arg result_type is Type::dimensionless_scalar()  → should not match
     let args = [CompiledExpr::literal(Value::Real(1.0), Type::dimensionless_scalar())];
-    let result = find_matching_compiled_function(&fns, "foo", &args);
+    let result = find_matching_compiled_function(&fns, &by_name("foo"), &args);
     assert!(result.is_none(), "expected None for per-param type mismatch (Int param vs Real arg)");
 }
 
@@ -254,7 +263,7 @@ fn exact_match_returns_some() {
     let f = make_fn("foo", Type::Int);
     let fns = vec![f.clone()];
     let args = [CompiledExpr::literal(Value::Int(42), Type::Int)];
-    let result = find_matching_compiled_function(&fns, "foo", &args);
+    let result = find_matching_compiled_function(&fns, &by_name("foo"), &args);
     assert!(result.is_some(), "expected Some for exact match");
     assert_eq!(result.unwrap().name, "foo");
 }
@@ -281,7 +290,7 @@ fn first_match_wins() {
     let fns = vec![first.clone(), second];
 
     let args = [CompiledExpr::literal(Value::Int(0), Type::Int)];
-    let result = find_matching_compiled_function(&fns, "foo", &args);
+    let result = find_matching_compiled_function(&fns, &by_name("foo"), &args);
 
     assert!(result.is_some(), "expected Some");
     assert_eq!(
@@ -324,7 +333,7 @@ fn later_exact_candidate_beats_an_earlier_head_matching_generic() {
         Type::Option(Box::new(Type::length())),
     )];
 
-    let selected = find_matching_compiled_function(&fns, "f", &args)
+    let selected = find_matching_compiled_function(&fns, &by_name("f"), &args)
         .expect("both candidates match; this must resolve");
     assert_eq!(
         selected.content_hash, exact_second.content_hash,
@@ -366,7 +375,7 @@ fn wildcard_pass_generic_type_param_param_matches_concrete_arg() {
         Type::Option(Box::new(Type::length())),
     )];
 
-    let result = find_matching_compiled_function(&fns, "f", &args);
+    let result = find_matching_compiled_function(&fns, &by_name("f"), &args);
     assert_eq!(
         result.map(|f| f.content_hash),
         Some(f.content_hash),
@@ -388,7 +397,7 @@ fn wildcard_pass_generic_dim_param_param_matches_concrete_arg() {
     let fns = vec![f.clone()];
     let args = [CompiledExpr::literal(Value::Undef, Type::length())];
 
-    let result = find_matching_compiled_function(&fns, "f", &args);
+    let result = find_matching_compiled_function(&fns, &by_name("f"), &args);
     assert_eq!(
         result.map(|f| f.content_hash),
         Some(f.content_hash),
@@ -421,7 +430,7 @@ fn wildcard_pass_type_param_wildcard_is_gated_on_genericity() {
     )];
 
     assert!(
-        find_matching_compiled_function(&fns, "f", &args).is_none(),
+        find_matching_compiled_function(&fns, &by_name("f"), &args).is_none(),
         "an Option<T> param on a NON-generic candidate must not wildcard-match \
          a concrete Option<Length> arg"
     );
@@ -454,7 +463,7 @@ fn wildcard_pass_trait_object_wildcard_is_ungated_on_genericity() {
         Type::List(Box::new(Type::StructureRef("PointLoad".to_string()))),
     )];
 
-    let result = find_matching_compiled_function(&fns, "f", &args);
+    let result = find_matching_compiled_function(&fns, &by_name("f"), &args);
     assert_eq!(
         result.map(|f| f.content_hash),
         Some(f.content_hash),
@@ -492,7 +501,7 @@ fn erased_result_subject_selects_result_overload() {
     let fns = vec![option_overload("unwrap_or"), result_overload("unwrap_or")];
     let args = recovery_args("unwrap_or", Type::Enum("Result".to_string()));
 
-    let selected = find_matching_compiled_function(&fns, "unwrap_or", &args)
+    let selected = find_matching_compiled_function(&fns, &by_name("unwrap_or"), &args)
         .expect("an erased Result subject should resolve to some overload");
     assert!(
         matches!(&selected.params[0].1, Type::Applied { name, .. } if name == "Result"),
@@ -517,7 +526,7 @@ fn applied_result_subject_selects_result_overload() {
     };
     let args = recovery_args("unwrap_or", subject);
 
-    let selected = find_matching_compiled_function(&fns, "unwrap_or", &args)
+    let selected = find_matching_compiled_function(&fns, &by_name("unwrap_or"), &args)
         .expect("an applied Result subject should resolve to some overload");
     assert!(
         matches!(&selected.params[0].1, Type::Applied { name, .. } if name == "Result"),
@@ -538,7 +547,7 @@ fn option_subject_selects_option_overload_despite_reversed_table_order() {
     let fns = vec![result_overload("unwrap_or"), option_overload("unwrap_or")];
     let args = recovery_args("unwrap_or", Type::Option(Box::new(Type::length())));
 
-    let selected = find_matching_compiled_function(&fns, "unwrap_or", &args)
+    let selected = find_matching_compiled_function(&fns, &by_name("unwrap_or"), &args)
         .expect("an Option subject should resolve to some overload");
     assert!(
         matches!(&selected.params[0].1, Type::Option(_)),
@@ -564,7 +573,7 @@ fn subject_matching_no_head_falls_through_to_first_wildcard_candidate() {
     // enum ref) nor Applied{"Result", ..} (different name).
     let args = recovery_args("unwrap_or", Type::Enum("Option".to_string()));
 
-    let selected = find_matching_compiled_function(&fns, "unwrap_or", &args)
+    let selected = find_matching_compiled_function(&fns, &by_name("unwrap_or"), &args)
         .expect("a head-unclassifiable subject must still fall through to the wildcard pass");
     assert_eq!(
         selected.content_hash, option_fn.content_hash,
@@ -615,7 +624,7 @@ fn head_match_alone_never_selects_a_wildcard_ineligible_candidate() {
         Type::Enum("Result".to_string()),
     )];
 
-    let selected = find_matching_compiled_function(&fns, "recover", &args);
+    let selected = find_matching_compiled_function(&fns, &by_name("recover"), &args);
     assert!(
         selected.is_none(),
         "a candidate that head-matches but is NOT wildcard-eligible must never \
@@ -636,7 +645,7 @@ fn prelude_erased_result_subject_selects_result_overload() {
     let table = stdlib_overload_table();
     for name in ["unwrap_or", "or_else", "fallback"] {
         let args = recovery_args(name, Type::Enum("Result".to_string()));
-        let selected = find_matching_compiled_function(&table, name, &args)
+        let selected = find_matching_compiled_function(&table, &by_name(name), &args)
             .unwrap_or_else(|| panic!("{name}: no overload resolved for an erased Result subject"));
         assert!(
             matches!(&selected.params[0].1, Type::Applied { name: n, .. } if n == "Result"),
@@ -657,7 +666,7 @@ fn prelude_option_subject_selects_option_overload() {
     let table = stdlib_overload_table();
     for name in ["unwrap_or", "or_else", "fallback"] {
         let args = recovery_args(name, Type::Option(Box::new(Type::length())));
-        let selected = find_matching_compiled_function(&table, name, &args)
+        let selected = find_matching_compiled_function(&table, &by_name(name), &args)
             .unwrap_or_else(|| panic!("{name}: no overload resolved for an Option subject"));
         assert!(
             matches!(&selected.params[0].1, Type::Option(_)),
@@ -726,7 +735,7 @@ fn mixed_set_head_mismatched_generic_yields_to_non_generic_trait_object() {
         Type::List(Box::new(Type::StructureRef("PointLoad".to_string()))),
     )];
 
-    let selected = find_matching_compiled_function(&fns, "f", &args)
+    let selected = find_matching_compiled_function(&fns, &by_name("f"), &args)
         .expect("both candidates are wildcard-eligible, so this must resolve");
     assert_eq!(
         selected.content_hash, non_generic_second.content_hash,
@@ -782,8 +791,8 @@ fn end_to_end_eval_runs_the_head_matched_overload_body() {
 
     let eval_with = |subject: CompiledExpr| {
         eval_expr(
-            &CompiledExpr::user_function_call(
-                "pick_recovered".to_string(),
+            &reify_test_support::builders::user_fn_call(
+                "pick_recovered",
                 vec![
                     subject,
                     CompiledExpr::literal(len_0mm.clone(), Type::length()),
@@ -853,7 +862,7 @@ fn bare_type_param_arg_resolves_a_non_generic_concrete_candidate() {
         Type::TypeParam("U".to_string()),
     )];
 
-    let selected = find_matching_compiled_function(&fns, "g", &args);
+    let selected = find_matching_compiled_function(&fns, &by_name("g"), &args);
     let selected = selected.expect(
         "eval-side tier 3 must carry compile-side `matches`'s \
          `type_carries_type_param(arg_ty)` disjunct (D4 / task-4232 γ), so a \
@@ -907,7 +916,7 @@ fn headed_type_param_arg_does_not_resolve_a_head_mismatched_non_generic_candidat
     )];
 
     assert!(
-        find_matching_compiled_function(&fns, "g", &args).is_none(),
+        find_matching_compiled_function(&fns, &by_name("g"), &args).is_none(),
         "an `Option<T>` arg must not wildcard-match a concrete `Scalar` param: \
          a headed arg needs heads_unifiable(param, arg) at tier 3 (PRD C-4). \
          Some(_) here means S-4 re-opened — a leaky headed value silently \
@@ -932,14 +941,14 @@ fn placeholder_slot_arg_resolves_a_same_head_non_generic_candidate() {
         res(Type::length(), ph("E")),
     )];
     assert!(
-        find_matching_compiled_function(&fns, "g", &same_head).is_some(),
+        find_matching_compiled_function(&fns, &by_name("g"), &same_head).is_some(),
         "Result<Length, ?E> head-unifies with Result<Length, String>: the \
          placeholder slot is an unknown, not a disagreement"
     );
 
     let leaf_mismatch = vec![CompiledExpr::literal(Value::Undef, res(force, ph("E")))];
     assert!(
-        find_matching_compiled_function(&fns, "g", &leaf_mismatch).is_none(),
+        find_matching_compiled_function(&fns, &by_name("g"), &leaf_mismatch).is_none(),
         "Result<Force, ?E> must not match Result<Length, String>: a placeholder \
          slot never excuses a concrete mismatch elsewhere"
     );
@@ -966,7 +975,7 @@ fn exact_tier_placeholder_arg_prefers_the_concrete_candidate_over_a_generic_one(
         res(Type::length(), ph("E")),
     )];
 
-    let selected = find_matching_compiled_function(&fns, "f", &args)
+    let selected = find_matching_compiled_function(&fns, &by_name("f"), &args)
         .expect("Result<Length, ?E> resolves one of the two candidates");
     assert!(
         selected.type_params.is_empty(),
@@ -992,7 +1001,7 @@ fn bare_placeholder_arg_selects_only_a_generic_candidate() {
     let args = vec![CompiledExpr::literal(Value::Undef, ph("E"))];
 
     let fns = vec![make_fn("h", Type::Bool), generic_h];
-    let selected = find_matching_compiled_function(&fns, "h", &args)
+    let selected = find_matching_compiled_function(&fns, &by_name("h"), &args)
         .expect("the generic h<T>(x: T) admits a placeholder arg on the param side");
     assert_eq!(
         selected.content_hash,
@@ -1003,7 +1012,7 @@ fn bare_placeholder_arg_selects_only_a_generic_candidate() {
 
     let concrete_only = vec![make_fn("h", Type::Bool)];
     assert!(
-        find_matching_compiled_function(&concrete_only, "h", &args).is_none(),
+        find_matching_compiled_function(&concrete_only, &by_name("h"), &args).is_none(),
         "a bare placeholder arg is not a wildcard against a concrete Bool param"
     );
 }
@@ -1059,7 +1068,7 @@ fn leaky_headed_arg_excludes_the_non_generic_candidate_from_the_head_tier() {
     ];
     let args = recovery_args("fallback", leaky_result);
 
-    let selected = find_matching_compiled_function(&fns, "fallback", &args)
+    let selected = find_matching_compiled_function(&fns, &by_name("fallback"), &args)
         .expect("the Result<T,E> overload passes tiers 3 and 2, so this must resolve");
     assert_eq!(
         selected.content_hash, result_ov.content_hash,

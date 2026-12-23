@@ -746,6 +746,7 @@ fn flat_map_lambda_body_reaches_the_user_function_registry() {
 
     let params = vec![("x".to_string(), Type::Int)];
     let double_fn = CompiledFunction {
+        module: reify_test_support::builders::test_module(),
         name: "double".to_string(),
         doc: None,
         is_pub: false,
@@ -770,7 +771,7 @@ fn flat_map_lambda_body_reaches_the_user_function_registry() {
     let x_id = ValueCellId::new("$lambda_flat_map_uf.S", "x");
     let double_call = CompiledExpr {
         kind: CompiledExprKind::UserFunctionCall {
-            function_name: "double".to_string(),
+            callee: reify_test_support::builders::test_fn_ref("double", vec![Type::Int]),
             args: vec![CompiledExpr::value_ref(x_id.clone(), Type::Int)],
         },
         result_type: Type::Int,

@@ -5865,6 +5865,7 @@ mod tests {
             ("d".to_string(), reify_core::Type::dimensionless_scalar()),
         ];
         let box_shadow_fn = CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "box".to_string(),
             doc: None,
             is_pub: false,
@@ -5919,6 +5920,7 @@ mod tests {
             ("d".to_string(), reify_core::Type::dimensionless_scalar()),
         ];
         let box_shadow_fn = CompiledFunction {
+            module: reify_test_support::builders::test_module(),
             name: "box".to_string(),
             doc: None,
             is_pub: false,

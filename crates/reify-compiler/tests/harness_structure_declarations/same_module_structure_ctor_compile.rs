@@ -114,8 +114,9 @@ fn make_widget_body_is_structure_instance_ctor() {
 fn eval_make_widget_returns_struct_with_defaults() {
     let module = load_widget_module();
 
-    let call_expr = CompiledExpr::user_function_call(
-        "make_widget".to_string(),
+    let call_expr = reify_test_support::builders::user_fn_call_in(
+        &module.functions,
+        "make_widget",
         vec![],
         Type::StructureRef("Widget".to_string()),
     );
@@ -187,8 +188,9 @@ fn eval_make_widget_returns_struct_with_defaults() {
 fn eval_make_widget_partial_covers_first_param() {
     let module = load_widget_module();
 
-    let call_expr = CompiledExpr::user_function_call(
-        "make_widget_partial".to_string(),
+    let call_expr = reify_test_support::builders::user_fn_call_in(
+        &module.functions,
+        "make_widget_partial",
         vec![],
         Type::StructureRef("Widget".to_string()),
     );

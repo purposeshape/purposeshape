@@ -91,8 +91,8 @@ fn all_declaration_types_order_independent() {
         .expect("should have 'v' value cell");
     let v_expr = v_cell.default_expr.as_ref().expect("let should have expr");
     match &v_expr.kind {
-        reify_ir::CompiledExprKind::UserFunctionCall { function_name, .. } => {
-            assert_eq!(function_name, "classify");
+        reify_ir::CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
+            assert_eq!(function_name.name(), "classify");
         }
         other => panic!("expected UserFunctionCall for classify, got {:?}", other),
     }
@@ -211,8 +211,8 @@ fn field_before_function_compiles() {
             // The lambda body should contain a UserFunctionCall
             match &expr.kind {
                 reify_ir::CompiledExprKind::Lambda { body, .. } => match &body.kind {
-                    reify_ir::CompiledExprKind::UserFunctionCall { function_name, .. } => {
-                        assert_eq!(function_name, "scale");
+                    reify_ir::CompiledExprKind::UserFunctionCall { callee: function_name, .. } => {
+                        assert_eq!(function_name.name(), "scale");
                     }
                     other => panic!("expected UserFunctionCall in lambda body, got {:?}", other),
                 },
