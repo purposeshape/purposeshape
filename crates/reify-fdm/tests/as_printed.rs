@@ -173,3 +173,47 @@ fn rung_ordering_r_fast_lt_r0() {
         "RFast must be less than R0 (lower fidelity ⇒ lower ordinal)"
     );
 }
+
+// ── Rung ↔ `.ri` target_fidelity Int (the fidelity ladder) ─────────────────
+//
+// `Rung::ALL` is the single home of the implemented rungs; `fidelity` and
+// `from_fidelity` are the bridge to the `.ri` `target_fidelity : Int` field
+// that the eval-side decoders and the `fdm::as_printed_material` ladder read.
+
+/// Each implemented rung's `.ri` Int: 0 = R-fast, 1 = R0.
+#[test]
+fn rung_from_fidelity_maps_the_implemented_ints() {
+    assert_eq!(Rung::from_fidelity(0), Some(Rung::RFast));
+    assert_eq!(Rung::from_fidelity(1), Some(Rung::R0));
+}
+
+/// An Int with no implemented rung has none — it is never capped to R0.
+#[test]
+fn rung_from_fidelity_is_none_off_the_ladder() {
+    for n in [-1_i64, 2, 3, i64::MIN, i64::MAX] {
+        assert_eq!(
+            Rung::from_fidelity(n),
+            None,
+            "target_fidelity {n} names no implemented rung"
+        );
+    }
+}
+
+/// `Rung::ALL` is in strictly increasing fidelity order, and each rung
+/// round-trips through its fidelity Int.
+#[test]
+fn rung_all_is_fidelity_ordered_and_round_trips() {
+    assert!(
+        Rung::ALL.windows(2).all(|w| w[0] < w[1] && w[0].fidelity() < w[1].fidelity()),
+        "Rung::ALL must list rungs in strictly increasing fidelity order: {:?}",
+        Rung::ALL
+    );
+    for r in Rung::ALL {
+        assert_eq!(
+            Rung::from_fidelity(r.fidelity()),
+            Some(r),
+            "{r:?} must round-trip through its fidelity {}",
+            r.fidelity()
+        );
+    }
+}
