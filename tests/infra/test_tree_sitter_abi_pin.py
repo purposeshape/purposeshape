@@ -76,6 +76,18 @@ exec @REAL_CLI@ "${args[@]}"
 
 CARGO_BUILD_TIMEOUT_SECS = 600
 
+# Each is set to the empty string for a fixture build, never removed: cargo reads
+# an empty RUSTC_WRAPPER / RUSTC_WORKSPACE_WRAPPER as "no wrapper" and lets it
+# override a `build.rustc-wrapper` from any cargo config it reads, which an
+# unset variable would leave in force. The CARGO_BUILD_ spellings are the
+# config-level env twins of the same two keys.
+INHERITED_WRAPPER_VARS = (
+    "RUSTC_WRAPPER",
+    "CARGO_BUILD_RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+)
+
 OFFLINE_UNRESOLVED = re.compile(
     r"no matching package|failed to select a version|registry index was not found"
     r"|not found in registry|failed to download|attempting to make an HTTP request"
@@ -247,6 +259,10 @@ class TreeSitterAbiPinTest(unittest.TestCase):
         if shutil.which("cargo") is None:
             self.skipTest("cargo not on PATH")
         env = dict(env, CARGO_TARGET_DIR=str(target_dir), RUSTUP_TOOLCHAIN=PINNED_RUST_CHANNEL)
+        # The fixture tests build.rs, not caching, and an inherited sccache wrapper
+        # may name a server outside this checkout's mount namespace (a CANON verify
+        # under host cache policy `incremental`) that cannot compile the path dependency.
+        env.update({name: "" for name in INHERITED_WRAPPER_VARS})
         try:
             result = run(
                 ["cargo", "build", "--offline", "--manifest-path", str(crate / "Cargo.toml")],
@@ -299,6 +315,47 @@ class TreeSitterAbiPinTest(unittest.TestCase):
             PINNED_ABI,
             f"{self.cli_version}: tree-sitter-reify/build.rs kept the ABI-{pre_pin_abi} "
             f"parser.c a pre-pin build left behind its consistent stamps.\n{healed.stdout}",
+        )
+
+    def test_build_rs_builds_under_an_inherited_compiler_wrapper_it_cannot_use(self):
+        # A CANON verify under host cache policy `incremental` inherits
+        # RUSTC_WRAPPER=sccache, whose host-global server cannot cd into
+        # /opt/reify-canon/ws/crates/reify-exec-lookup. The stub stands in for
+        # that server: it is named `sccache` so cc-rs's rustc_wrapper_fallback
+        # routes the fixture's C compiles through it too, as the real one does.
+        stub_dir = self._scratch_dir()
+        stub = stub_dir / "sccache"
+        calls_log = stub_dir / "calls.log"
+        stub.write_text(
+            "#!/usr/bin/env bash\n"
+            f'echo "$*" >> {shlex.quote(str(calls_log))}\n'
+            "echo 'stub sccache: stands in for an sccache server that cannot see "
+            "this checkout' >&2\n"
+            "exit 1\n"
+        )
+        stub.chmod(0o755)
+
+        scratch = self._scratch_dir()
+        crate = scratch / "crate"
+        write_fixture_crate(crate)
+        target_dir = scratch / "target"
+
+        self._cargo_build(
+            crate,
+            target_dir,
+            env_without_abi_override(RUSTC_WRAPPER=str(stub), CARGO_BUILD_RUSTC_WRAPPER=str(stub)),
+        )
+        self.assertEqual(
+            language_version(out_src_dir(target_dir) / "parser.c"),
+            PINNED_ABI,
+            f"{self.cli_version}: the fixture build under an inherited compiler wrapper "
+            f"did not emit the pinned ABI",
+        )
+        calls = calls_log.read_text() if calls_log.exists() else ""
+        self.assertFalse(
+            calls_log.exists(),
+            f"the inherited compiler wrapper ran a compile; the fixture builds build.rs, "
+            f"not caching, so it must compile without one.\n{calls}",
         )
 
 
