@@ -94,11 +94,8 @@ fn corrupt_tessellate_kernel() -> MockGeometryKernel {
 /// the semantic `MeshInvariant::Closed` obligation fails — the violation
 /// Warn waives.
 fn open_tessellate_kernel() -> MockGeometryKernel {
-    MockGeometryKernel::new().with_tessellation_output(reify_ir::Mesh {
-        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-        indices: vec![0, 1, 2],
-        normals: None,
-    })
+    MockGeometryKernel::new()
+        .with_tessellation_output(reify_test_support::mesh_fixtures::open_triangle_mesh())
 }
 
 /// occt-like tessellate kernel whose `tessellate` always returns a valid,

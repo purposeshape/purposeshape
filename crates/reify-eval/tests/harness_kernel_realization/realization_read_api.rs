@@ -1256,11 +1256,8 @@ fn build_without_a_volume_mesh_producer_degrades_honestly_at_the_probe() {
 /// triangle — it breaks only the semantic Closed obligation.
 fn open_triangle_source() -> Box<dyn GeometryKernel> {
     Box::new(
-        MockGeometryKernel::new().with_tessellation_output(reify_ir::Mesh {
-            vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-            indices: vec![0, 1, 2],
-            normals: None,
-        }),
+        MockGeometryKernel::new()
+            .with_tessellation_output(reify_test_support::mesh_fixtures::open_triangle_mesh()),
     )
 }
 

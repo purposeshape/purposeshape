@@ -317,6 +317,18 @@ pub fn mesh_aabb(mesh: &reify_ir::Mesh) -> ([f32; 3], [f32; 3]) {
     (min, max)
 }
 
+/// Three distinct points, one triangle (`(0,0,0)`, `(1,0,0)`, `(0,1,0)`):
+/// finite and index-valid, but every edge is a boundary edge, so it breaks
+/// only the semantic Closed obligation. [`validated`] refuses it, and a
+/// [`MeshContractMode::Warn`] mint admits it with a Closed waiver.
+pub fn open_triangle_mesh() -> Mesh {
+    Mesh {
+        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        indices: vec![0, 1, 2],
+        normals: None,
+    }
+}
+
 /// The test fixtures' single mesh-contract mint: [`Mesh::into_validated`] at
 /// tol 0.0 under [`MeshContractMode::Enforce`], as
 /// `docs/prds/v0_6/kernel-interface-typed-seam.md` C3 requires.
