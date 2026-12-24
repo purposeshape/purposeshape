@@ -13,7 +13,11 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 import { createLspClient } from '../editor/lspClient';
-import { createLspDocumentSession, type LspDocumentSession } from '../editor/lspDocumentSession';
+import {
+  createLspDocumentSession,
+  runWhenCurrent,
+  type LspDocumentSession,
+} from '../editor/lspDocumentSession';
 import {
   captureLspVersionCalls,
   closedWithoutOpen,
@@ -402,6 +406,36 @@ describe('LSP document session: whenCurrent', () => {
 
     await session.dispose();
     expectEveryCloseOpenedAndNothingLeft(calls);
+  });
+});
+
+describe('runWhenCurrent: a request made outside the editor', () => {
+  it('goes through the mounted editor\'s gate, so the pending change is answered first', async () => {
+    const calls = captureLspVersionCalls();
+    const answerDidChange = holdAnswersTo('textDocument/didChange');
+    const { session } = startSession();
+    await openAndAnswer(session, calls, A, 'a');
+    session.change(A, () => 'typed');
+
+    const request = vi.fn(async () => 'answer');
+    const result = runWhenCurrent(session.whenCurrent, request);
+    await settle();
+    expect(changeCalls(calls)).toEqual([didChange(A, 2, 'typed')]);
+    expect(request).not.toHaveBeenCalled();
+
+    answerDidChange();
+    await expect(result).resolves.toBe('answer');
+    expect(request).toHaveBeenCalledTimes(1);
+
+    await session.dispose();
+    expectEveryCloseOpenedAndNothingLeft(calls);
+  });
+
+  it('runs the request at once when no editor is mounted', async () => {
+    const request = vi.fn(async () => 7);
+    const result = runWhenCurrent(undefined, request);
+    expect(request).toHaveBeenCalledTimes(1);
+    await expect(result).resolves.toBe(7);
   });
 });
 

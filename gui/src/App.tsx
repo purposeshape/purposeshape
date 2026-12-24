@@ -38,7 +38,7 @@ import { KeyboardHelp } from './components/KeyboardHelp';
 import { CommandPalette } from './components/CommandPalette';
 import { useKeyboardShortcuts, paletteCommands, runCommand } from './hooks/useKeyboardShortcuts';
 import { createLspClient } from './editor/lspClient';
-import type { WhenServerIsCurrent } from './editor/lspDocumentSession';
+import { runWhenCurrent, type WhenServerIsCurrent } from './editor/lspDocumentSession';
 import { createEngineStore, createSelectiveDemandSync } from './stores/engineStore';
 import { createEditorStore } from './stores/editorStore';
 import { createSelectionStore } from './stores/selectionStore';
@@ -1389,8 +1389,7 @@ const App: Component = () => {
   async function fetchPaletteSymbols() {
     const f = editorStore.state.activeFile;
     if (!f) return [];
-    const request = () => createLspClient().documentSymbol(pathToUri(f));
-    return whenLspCurrent ? whenLspCurrent(request) : request();
+    return runWhenCurrent(whenLspCurrent, () => createLspClient().documentSymbol(pathToUri(f)));
   }
 
   let alive = true;

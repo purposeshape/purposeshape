@@ -13,6 +13,7 @@ import { testMode, setTestMode } from './testMode';
 import { getConsoleErrors, clearConsoleErrors } from './consoleErrors';
 import { toPng } from 'html-to-image';
 import { createLspClient, extractHoverMarkdown } from '../editor/lspClient';
+import { runWhenCurrent } from '../editor/lspDocumentSession';
 import { pathToUri } from '../utils/pathUtils';
 import { LAYOUT_DIMENSIONS } from '../stores/layoutStore';
 import { isDocumentLoaded } from '../stores/launcherStore';
@@ -717,7 +718,7 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
   // One lspClient instance shared across all three F2 probe handlers; created
   // once per buildHandlers() call and closed over by hover_at/completion_at/
   // definition_at.  createLspClient() returns a plain object, so hoisting is
-  // cost-free.  Each probe's request runs through runWhenLspCurrent, so it is
+  // cost-free.  Each probe's request runs through runWhenCurrent, so it is
   // answered against the text on screen.
   const lsp = createLspClient();
 
@@ -1825,7 +1826,7 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
       const target = resolveActiveProbeTarget(ctx, params);
       if ('error' in target) return target;
       const { uri, line, col } = target;
-      const hover = await runWhenLspCurrent(ctx, () => lsp.hover(uri, line, col));
+      const hover = await runWhenCurrent(ctx.whenLspCurrent, () => lsp.hover(uri, line, col));
       if (!hover) {
         return { markdown: '', markdownLength: 0, contents: null, range: null };
       }
@@ -1842,7 +1843,7 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
       const target = resolveActiveProbeTarget(ctx, params);
       if ('error' in target) return target;
       const { uri, line, col } = target;
-      const items = await runWhenLspCurrent(ctx, () => lsp.completion(uri, line, col));
+      const items = await runWhenCurrent(ctx.whenLspCurrent, () => lsp.completion(uri, line, col));
       return { items, itemCount: items.length };
     },
 
@@ -1850,7 +1851,7 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
       const target = resolveActiveProbeTarget(ctx, params);
       if ('error' in target) return target;
       const { uri, line, col } = target;
-      const loc = await runWhenLspCurrent(ctx, () => lsp.gotoDefinition(uri, line, col));
+      const loc = await runWhenCurrent(ctx.whenLspCurrent, () => lsp.gotoDefinition(uri, line, col));
       return { uri: loc?.uri ?? null, range: loc?.range ?? null, found: loc !== null };
     },
 
@@ -2157,15 +2158,6 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
       return { data: cropped, ...paneDiagnostics(r) };
     },
   };
-}
-
-/**
- * Run an LSP position request through the mounted editor's gate, so the server
- * has the text on screen first. With no editor mounted there is no unsent
- * typing, and the request runs at once.
- */
-function runWhenLspCurrent<T>(ctx: ReifyDebugContext, request: () => Promise<T>): Promise<T> {
-  return ctx.whenLspCurrent ? ctx.whenLspCurrent(request) : request();
 }
 
 /**

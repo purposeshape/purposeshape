@@ -24,6 +24,19 @@ export type DocumentSyncClient = Pick<
 /** Runs `request` once the server holds the text on screen, settling to its result. */
 export type WhenServerIsCurrent = <T>(request: () => Promise<T>) => Promise<T>;
 
+/**
+ * Run `request` through `gate`, the mounted editor's, so the server has the
+ * text on screen first. With no editor mounted there is no unsent typing, and
+ * the request runs at once. Every request made outside the editor goes
+ * through here, so the rule for "no editor yet" lives in one place.
+ */
+export function runWhenCurrent<T>(
+  gate: WhenServerIsCurrent | undefined,
+  request: () => Promise<T>,
+): Promise<T> {
+  return gate ? gate(request) : request();
+}
+
 export interface LspDocumentSessionOptions {
   /** The workspace folder handed to `initialize`; omit it for a lone file. */
   rootUri?: string;
