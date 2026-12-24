@@ -365,6 +365,21 @@ fi
 source "$_RA_OUTPUT_LIB"
 
 # ---------------------------------------------------------------------------
+# The durable FLAKY ledger (task #5142; a lib since task 8689): the append, the
+# chronic-offender check and its N/M window, every input passed as an
+# argument. Where the ledger lives is run-all-ledger-paths-lib.sh's, resolved
+# below into _RA_FLAKY_LEDGER. Hard-required for the scrub's reason above: the
+# Summary tail calls it on every branch.
+# ---------------------------------------------------------------------------
+_RA_FLAKY_LEDGER_LIB="$SCRIPT_DIR/run_all_flaky_ledger_lib.sh"
+if [ ! -f "$_RA_FLAKY_LEDGER_LIB" ]; then
+    echo "run_all.sh: ERROR — tests/infra/run_all_flaky_ledger_lib.sh not found at $_RA_FLAKY_LEDGER_LIB" >&2
+    exit 1
+fi
+# shellcheck source=tests/infra/run_all_flaky_ledger_lib.sh
+source "$_RA_FLAKY_LEDGER_LIB"
+
+# ---------------------------------------------------------------------------
 # Per-member budget (task 9441): member_budget_run spawns each member under
 # its REIFY_RUN_ALL_MEMBER_TIMEOUT, and member_budget_exceeded attributes a
 # timeout. Hard-required for the scrub's reason above: every branch spawns
@@ -833,106 +848,6 @@ _ra_discovery_diag() {
     echo "ERROR: run_all.sh pool: host state at failure: loadavg=${_la} psi_cpu_avg10=${_avg10} (task #5123 discovery/partition guard)" >&2
 
     exit "$_rc"
-}
-
-# ---------------------------------------------------------------------------
-# _ra_flaky_ledger_append <ledger> <infra-dir> <role> <run-id> <name>
-# (task #5142)
-#
-# Persists one JSONL line to the durable FLAKY ledger <ledger> recording that
-# <name> passed on the Phase-2.5 serial retry in run <run-id>, with the
-# inbound verify <role> and the branch checked out at <infra-dir> --
-# otherwise the only trace of a "flaky" reclassification is the transient
-# `=== FLAKY ...` stdout line, which nothing archives or counts across runs.
-#
-# Pure observability, strictly additive (INV-4): fails OPEN (silent no-op)
-# when REIFY_RUN_ALL_FLAKY_LEDGER_DISABLE=1, jq or flock is missing, or the
-# ledger path/parent is unwritable -- a pure-observability subsystem must
-# never break the suite. Crash-safe append via the repo's subshell-flock
-# idiom (mirrors scripts/lib_slot_acquire.sh / lib_lane_x_flock.sh) into a
-# dedicated `.lock` sibling file, so lock acquisition never contends with a
-# reader opening the ledger itself.
-# ---------------------------------------------------------------------------
-_ra_flaky_ledger_append() {
-    local _ledger="$1" _infra_dir="$2" _role="$3" _run_id="$4" _name="$5"
-    [ "${REIFY_RUN_ALL_FLAKY_LEDGER_DISABLE:-}" = "1" ] && return 0
-    command -v jq >/dev/null 2>&1 || return 0
-    command -v flock >/dev/null 2>&1 || return 0
-
-    local _branch _task _line
-    _branch="$(reify_git_env_scrub git -C "$_infra_dir" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
-    [ -n "$_branch" ] || _branch="unknown"
-    case "$_branch" in
-        task/*) _task="${_branch#task/}" ;;
-        *) _task="unknown" ;;
-    esac
-
-    _line="$(jq -cn \
-        --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-        --arg test "$_name" \
-        --arg role "$_role" \
-        --arg task "$_task" \
-        --arg branch "$_branch" \
-        --arg run_id "$_run_id" \
-        '{ts:$ts,test:$test,role:$role,task:$task,branch:$branch,run_id:$run_id}' 2>/dev/null || true)"
-    [ -n "$_line" ] || return 0
-
-    mkdir -p "$(dirname "$_ledger")" 2>/dev/null || true
-    ( flock 9 || exit 0; printf '%s\n' "$_line" >> "$_ledger" ) 9>>"${_ledger}.lock" 2>/dev/null || true
-    return 0
-}
-
-# ---------------------------------------------------------------------------
-# _ra_flaky_chronic_check <ledger> <n> <m> <name>  (task #5142)
-#
-# Scans the durable FLAKY ledger <ledger> and, when <name> appears in >=<n>
-# of the last <m> DISTINCT recorded run_ids, emits a loud `WARNING: chronic flaky member ...` line to STDERR. "Last M
-# runs" = the last M distinct run_ids present in the ledger file, which is
-# append-only in chronological order -- a run with zero flaky members writes
-# no ledger line by design, so M is necessarily measured over recorded/
-# flaky runs only (see design_decisions in the task plan).
-#
-# Pure observability, strictly additive (INV-4): this NEVER touches the
-# exit code or any stdout line -- hard-failing on repeat offenders is a
-# policy explicitly deferred to Leo (2026-07-08 flakiness survey; task
-# #5142). Fails OPEN (silent no-op) when REIFY_RUN_ALL_FLAKY_LEDGER_DISABLE=1,
-# jq is missing, or the ledger file is absent/empty -- a pure-observability
-# subsystem must never break the suite.
-# ---------------------------------------------------------------------------
-_ra_flaky_chronic_check() {
-    local _ledger="$1" _n="$2" _m="$3" _name="$4"
-    [ "${REIFY_RUN_ALL_FLAKY_LEDGER_DISABLE:-}" = "1" ] && return 0
-    command -v jq >/dev/null 2>&1 || return 0
-    [ -s "$_ledger" ] || return 0
-
-    local _count
-    _count="$(jq -r '[.run_id,.test]|@tsv' "$_ledger" 2>/dev/null | awk -F'\t' -v name="$_name" -v m="$_m" '
-        {
-            if (!($1 in seen)) {
-                order[++n] = $1
-                seen[$1] = 1
-            }
-            if ($2 == name) {
-                hit[$1] = 1
-            }
-        }
-        END {
-            start = n - m + 1
-            if (start < 1) start = 1
-            count = 0
-            for (i = start; i <= n; i++) {
-                if (hit[order[i]] == 1) count++
-            }
-            print count
-        }
-    ' 2>/dev/null || true)"
-    case "$_count" in
-        ''|*[!0-9]*) return 0 ;;
-    esac
-    [ "$_count" -ge "$_n" ] || return 0
-
-    echo "WARNING: chronic flaky member $_name (flaky in $_count of last $_m recorded runs; N=$_n) -- run_all.sh serial retry-once is masking it; observability only, not hard-failing (policy deferred, task #5142)" >&2
-    return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -1517,21 +1432,10 @@ _RA_SKIP_STATE="$(run_all_skip_state_path "$INFRA_DIR")"
 
 # Chronic-offender scan thresholds (task #5142): resolved unconditionally
 # (common to both the pool and legacy-serial paths, mirroring _RA_FLAKY_LEDGER
-# above) since the Summary block that consumes them runs on every path. Pure
-# observability / strictly additive (INV-4), mirroring the
-# REIFY_RUN_ALL_PROGRESS_SECS idiom below: a malformed value fails OPEN to
-# the default rather than exiting -- see _ra_flaky_chronic_check.
-_ra_chronic_n="${REIFY_RUN_ALL_FLAKY_CHRONIC_N:-3}"
-case "$_ra_chronic_n" in
-    ''|*[!0-9]*) _ra_chronic_n=3 ;;
-esac
-[ "$_ra_chronic_n" -ge 1 ] || _ra_chronic_n=3
-
-_ra_chronic_m="${REIFY_RUN_ALL_FLAKY_CHRONIC_M:-20}"
-case "$_ra_chronic_m" in
-    ''|*[!0-9]*) _ra_chronic_m=20 ;;
-esac
-[ "$_ra_chronic_m" -ge 1 ] || _ra_chronic_m=20
+# above) since the Summary block that consumes them runs on every path. The
+# fail-open resolution is run_all_flaky_ledger_lib.sh's
+# _ra_flaky_chronic_window (task 8689).
+_ra_flaky_chronic_window _ra_chronic_n _ra_chronic_m
 
 _H2_POOL_ACTIVE=1
 if [ "${REIFY_RUN_ALL_POOL_DISABLE:-}" = "1" ]; then

@@ -857,6 +857,9 @@ runs every adopting member with an empty `CARGO_HOME` and
 | `run_all_lib_probe.py` | Shared helper of the run_all lib suites: `run_lib` sources one lib alone in a fresh `bash --noprofile --norc` under `set -euo pipefail`, with no run_all knob or shell-variable name in its environment (the "no lib reads a run_all.sh global" check) |
 | `test_run_all_output_lib.sh` | Tests `run_all_output_lib.sh` alone: the sanitizer's application sites, fail detail and its bound, the sidecar writers and readers, the recorder's verdicts, tallies and member_finish records, and the block framing |
 | `test_run_all_output_lib.py` | Its stdlib-unittest body |
+| `run_all_flaky_ledger_lib.sh` | Shared library `run_all.sh` sources: the durable FLAKY ledger's append (`_ra_flaky_ledger_append`), the chronic-offender check (`_ra_flaky_chronic_check`) and its N/M window (`_ra_flaky_chronic_window`), every input passed as an argument |
+| `test_run_all_flaky_ledger_lib.sh` | Tests `run_all_flaky_ledger_lib.sh` alone: the ledger line's fields on a task branch and outside a repo, the disable knob, fail-open writes, the chronic threshold and window, and the N/M resolution |
+| `test_run_all_flaky_ledger_lib.py` | Its stdlib-unittest body |
 | `adoption_ratchet.py` | Adoption-ratchet engine and report CLI |
 | `adoption-ratchet.manifest` | Adoption-ratchet rows (grammar in its header) |
 | `test_infra_adoption_ratchet.sh` | Regression guard: no adoption-ratchet row exceeds its ceiling |
