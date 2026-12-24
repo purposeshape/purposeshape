@@ -6,197 +6,52 @@
 #   β  scripts/agent-bin/cargo       — agent cargo shim (heavy-subcmd gate)
 #   γ  scripts/cpu-governed-exec.sh  — cgroup-v2 cpu.weight placement wrapper
 #
-# §8 boundary-table rows covered:
-#   Row 1  lone governed source, confined+pinned → cpu.stat usage_usec
-#           saturates confine-cores*measured window, cpu.max == max
-#           (no quota throttle on the child scope)                    host-gated
-#   Row 2  heavy mix → after warm-up avg10 < AGENT_THRESHOLD (in-band  host-gated
-#          avg10 SKIPs as inconclusive or hard FAILs — three-band note below)
-#   Row 3  governed probe under mix → slowdown within fair-share band host-gated
-#   Row 4  merge-favored share ≥ W_merge/(W_merge+W_task)−tol        host-gated
+# §8 boundary-table rows, each host-gated and SKIPped when its precondition is
+# unmet (never a false-RED on a hot shared host):
+#   Row 1  lone governed source, confined+pinned, saturates confine-cores x
+#          the measured window; cpu.max == max on the child scope   (ROW1)
+#   Row 2  heavy mix: task-slice avg10 < AGENT_THRESHOLD after warm-up, and
+#          >= 90% of the sources complete                            (ROW2_3)
+#   Row 3  governed probe under the mix: slowdown within the fair-share band
+#                                                                    (ROW2_3)
+#   Row 4  merge-favored share >= W_merge/(W_merge+W_task) - tol      (ROW4)
+# Each live verdict is ONE cpu_gov_instrument.py row-verdict call (row1_verdict,
+# row2_1_verdict, row2_2_verdict, row3_verdict, row4_verdict); bash decides
+# only whether a measurement window exists, then reports the verdict line
+# through _cpu_gov_report_verdict.
 #
-# ALWAYS-ON (even on substrate-absent CI):
-#   Cycle FIXTURE — fixture-generator contract (PSI/proc-stat gated)
-# The instrument's analyzers and CLI verbs are unit-tested by
-# tests/infra/test_cpu_gov_instrument.py (its own run_all member).
-#
-# Auto-discovered by tests/infra/run_all.sh (glob test_*.sh).
-# Helper files (cpu_load_fixture.sh, cpu_gov_instrument.py) are NOT test_*.sh
-# so are not auto-run.
-#
-# §8 rows map to Cycles ROW1/ROW2_3/ROW4, each individually skipped when
-# the host precondition is unmet — never false-fails on a hot shared host.
-#
-# ROW2-1 three-band decision (task 4970, esc-4959-53), decided by
-# cpu_gov_instrument.py's row2_1_verdict on the TASK SLICE's own avg10:
-#   avg10 <  AGENT_THRESHOLD (50)   → PASS (governance holds).
-#   AGENT_THRESHOLD <= avg10 < 90   → SKIP iff the slice is STARVED (usage
-#                                     fraction below the ROW1 saturation
-#                                     floor) AND the windowed stall is
-#                                     contended (band_inconclusive);
-#                                     a slice saturating its own budget FAILs.
-#   avg10 >= 90                     → SKIP contention-inflated.
-#   non-numeric sample              → SKIP.
-#
-# ROW3-1 (task 5999): the slowdown = T_mix/T_base verdict, its probe-usability
-# SKIP and its foreign-load hedge are decided by cpu_gov_instrument.py's
-# row3_verdict. Both hedges are SKIP-direction only: neither turns a would-be
-# PASS into a SKIP, and a bound breach on an uncontended slice still FAILs
-# (#4415 cannot recur).
+# Cycles: CLEANUP-CLONE, FIXTURE, SLICE-HYGIENE, NAMING/CONFINE, the ROW4
+# pin/launch guards, ROW1, ROW2_3, ROW4, ROW4-BYPASS.  Elsewhere:
+#   tests/infra/test_cpu_gov_instrument.py       the instrument's unit tests
+#   tests/infra/cpu_gov_cycle_lib.sh             run lifecycle + confined quota
+#   tests/infra/test_cpu_load_governance_classify.sh  this file's manifest bucket
+# History behind the rules: docs/notes/cpu-load-governance-test-history.md.
 #
 # Design decisions honored here:
 #   G6 CRUX: all bounds PSI-relative/ratio/self-relative with a STATED
 #             fair-share floor; NEVER absolute load==32.
-#   Q5: warm-up default 8 s (knob REIFY_CPU_GOV_TEST_WARMUP_S).
 #   Q2: W_task=100 / W_merge=300 (γ defaults, not retuned).
 #   Row 4: private hermetic slices via REIFY_CPU_GOVERN_SLICE_TASK/MERGE overrides.
 #
-# KNOBS:
-#   REIFY_CPU_GOV_TEST_WARMUP_S         ROW2_3 warm-up seconds, counted from EVERY mix
-#                                       source reporting ready (default 8).  Nominal:
-#                                       ROW2-1 divides by the read-to-read window
-#                                       actually measured
-#   REIFY_CPU_GOV_TEST_MIXFACTOR        UNUSED as of H5/task 4926 — ROW2_3's mix
-#                                       width is confine-cores-scaled (CONFINE_CORES
-#                                       below), never nproc-derived (anti-#4901);
-#                                       kept only for other callers of the pure
-#                                       fair_share_floor primitive, not read here
-#   REIFY_CPU_GOV_TEST_SLOWDOWN_K       slowdown upper-band multiplier (default 4)
-#   REIFY_CPU_GOV_TEST_QUIET_CEILING    host-wide PSI avg10 ceiling above which the
-#                                       box counts as HOT (default 20). READ AGAIN by
-#                                       ROW4-1 as of task 5998 (this entry previously
-#                                       declared it UNUSED on the H5/#4926 premise
-#                                       that confined-quota + pinning made ROW4-1
-#                                       host-load-independent by construction —
-#                                       measurement falsified that: the quota bounds
-#                                       the AGGREGATE, not the SPLIT between the two
-#                                       weighted children, so foreign load on the
-#                                       pinned CPUs still dilutes proportionality.
-#                                       See cpu_gov_instrument.py's row4_verdict).
-#                                       Raising it cannot make ROW4-1 unfailable:
-#                                       it gates ONLY the corridor between the
-#                                       weights-ignored fair share (widened by
-#                                       _ROW4_TOL) and the proportional floor —
-#                                       (0.60, 0.65) at the defaults — so a share
-#                                       at or below fair share + tol still goes RED
-#                                       at any ceiling (dilution_corridor, unit-
-#                                       tested to one microsecond at that edge).
-#                                       ROW1/ROW2_3 do not read it
-#   REIFY_CPU_GOV_TEST_ROW1_WARMUP_S    ROW1-1 steady-state ramp before sampling,
-#                                       counted from the burn reporting ready
-#                                       (default 1)
-#   REIFY_CPU_GOV_TEST_ROW1_MEASURE_S   ROW1-1 steady-state delta window (default 3).
-#                                       Nominal: the saturation divides by the
-#                                       read-to-read window actually measured
-#   REIFY_CPU_GOV_TEST_ROW1_SATURATION_FLOOR  ROW1-1 saturation floor as a fraction
-#                                       of confine-cores * the measured window
-#                                       (default 0.85; empirically calibrated, H5).
-#                                       Reused (read inverted) as the ROW2-1
-#                                       band's starvation floor (task 4970):
-#                                       usage_fraction < floor => starved.
-#   REIFY_CPU_GOV_TEST_ROW1_STALL_SKIP_FRACTION  ROW1-1 measurement-integrity SKIP
-#                                       threshold (default 0.5): a windowed delta of
-#                                       the task slice's OWN cpu.pressure `some.total`
-#                                       (cumulative stall usec), bracketed over the
-#                                       SAME measure window as the usage_usec delta,
-#                                       as a fraction of that window. Supersedes a
-#                                       single post-hoc avg10>=10 read — avg10 is a
-#                                       10s-decayed moving average that systematically
-#                                       under-reports contention accrued in the ~3s
-#                                       measure window (esc-4031-154 / task 4967); the
-#                                       windowed some.total delta is exact and
-#                                       non-decaying instead. Reused as-is (the
-#                                       one resolved _ROW1_STALL_SKIP_FRACTION) by
-#                                       ROW2-1's band decision (task 4970).
-#   REIFY_CPU_GOV_TEST_ROW1_INACTIVE_FRACTION  ROW1-1 measurement-integrity SKIP
-#                                       threshold (default 0.02): fires when BOTH the
-#                                       usage fraction and the windowed stall fraction
-#                                       fall below this floor -- the confined scope
-#                                       shows neither meaningful usage NOR meaningful
-#                                       stall, meaning the burn never joined its
-#                                       governed scope within warmup+measure at all
-#                                       (systemd-run/DBus scope-creation and fork/exec
-#                                       latency can exceed the window under extreme
-#                                       load). Distinct from the contention SKIP above:
-#                                       a source that is running-and-contended shows
-#                                       HIGH stall; a source that never joined the
-#                                       cgroup shows near-zero stall too, since a task
-#                                       that does not exist yet is neither running nor
-#                                       runnable-but-stalled (task 4967 follow-up,
-#                                       esc-4031-154 residual: Δusage=2081usec on a
-#                                       ~200+ load-avg host, stall_fraction=0.001).
-#   REIFY_CPU_GOV_TEST_PROC_PATH        synthetic-PSI injection seam (testability seam —
-#                                       mirrors REIFY_CPU_ADMIT_PROC_PATH used in ROW4-BYPASS)
-#   REIFY_CPU_GOV_TEST_BURN_S           per-fixture burn duration seconds (default 4).
-#                                       ROW1 and ROW4 clamp it UP to the deadline-
-#                                       derived cap (ready-deadline + warmup +
-#                                       measure + 2, and + 4 for ROW4), which is
-#                                       also their default when unset; both stop
-#                                       their burns explicitly after the AFTER
-#                                       sample, so the cap never lengthens a run
-#   REIFY_CPU_GOV_TEST_ROW4_WARMUP_S    ROW4 steady-state ramp, counted from both
-#                                       burns reporting ready, before sampling
-#                                       (default 3)
-#   REIFY_CPU_GOV_TEST_ROW4_MEASURE_S   ROW4 steady-state delta window (default 8)
-#   REIFY_CPU_GOV_TEST_ROW4_READY_DEADLINE_S  ROW4 anti-hang bound on waiting for BOTH
-#                                       burns to report ready through the fixture's
-#                                       --ready-file (default 30; task 9698).  ROW1-1
-#                                       waits on its one burn under the same bound.
-#                                       ROW2_3 waits on every mix source under the
-#                                       smaller of this and ROW2-2's fixed 15 s launch
-#                                       slack (_ROW23_LAUNCH_SLACK_S), so raising the
-#                                       knob never loosens ROW2-2.
-#                                       Technique T (docs/prds/infra-test-wallclock-
-#                                       deflake.md): it only keeps a burn that never
-#                                       reports from hanging the suite and NEVER
-#                                       discriminates pass from fail — when it
-#                                       expires ROW1-1 / ROW2-1 / ROW3-1 / ROW4-1
-#                                       SKIP, there being no window to measure.
-#                                       Generous by an order of magnitude over a
-#                                       governed launch, and the base of the ROW1
-#                                       and ROW4 burn caps and, as the smaller value
-#                                       above, of the ROW2_3 burn cap
-#   REIFY_CPU_GOV_TEST_ROW4_BYPASS_SLOW_S  ROW4-BYPASS-VACUITY-2 slow-but-
-#                                       correct stub sleep seconds (default 6;
-#                                       strictly ABOVE the retired 5 s bound,
-#                                       proving a bypass merely slow to START
-#                                       does not flip the verdict; task 6000).
-#                                       Must stay strictly below
-#                                       REIFY_CPU_GOV_TEST_ROW4_BYPASS_TIMEOUT_S
-#                                       (below) or ROW4-BYPASS-VACUITY-2a fails
-#                                       by construction. This default is
-#                                       coupled to the inline rationale at its
-#                                       resolution site (search
-#                                       _ROW4_BYPASS_SLOW_S below) -- move
-#                                       both together if it ever changes.
-#   REIFY_CPU_GOV_TEST_ROW4_BYPASS_TIMEOUT_S  ROW4-2/ROW4-3 anti-hang guard,
-#                                       never a discriminator (default 120;
-#                                       task 6000 T-treatment). The
-#                                       ROW4-BYPASS-VACUITY-2d >=60s floor
-#                                       check applies ONLY to this built-in
-#                                       default: override it (e.g. a tighter
-#                                       CI budget) and 2d SKIPs rather than
-#                                       FAILs, since the floor regression-pins
-#                                       the default, not your override. Gated
-#                                       by _row4_bypass_floor_applies (grep
-#                                       doc -> code).
-#   REIFY_CPU_GOV_TEST_SHARE_TOL        ROW4 merge-share variance budget (default 0.10)
-#   REIFY_CPU_GOV_TEST_CONFINE_CORES    confined-cgroup-quota footprint size in cores
-#                                       (default 2 -> parent CPUQuota=200%; H5/task 4926;
-#                                       fixed scale-invariant knob, NEVER nproc-derived —
-#                                       anti-#4901); bounds the ROW4 parent-slice quota,
-#                                       the confined per-role worker count, and the
-#                                       confined pin-list size (CONFINE_CPUS below)
-#   REIFY_CPU_GOV_TEST_CONFINE_CPUS     explicit pin list override for the ROW4
-#                                       confined burns: CPU ids and ascending N-M
-#                                       ranges, comma-separated ("30,31" or "30-31").
-#                                       Expanded to single ids, since each worker is
-#                                       pinned to ONE CPU (cpu_load_fixture.sh
-#                                       --pin-cpus); anything else (a stride, a
-#                                       typo) exits 64 at startup.  (default: derived
-#                                       at runtime as the LAST confine-cores CPUs of
-#                                       this process's own Cpus_allowed_list;
-#                                       esc-4926-3 ruling)
+# KNOBS (each default is stated once, where the knob is resolved):
+#   REIFY_CPU_GOV_TEST_WARMUP_S         ROW2_3 warm-up, counted from every mix source reporting ready
+#   REIFY_CPU_GOV_TEST_SLOWDOWN_K       ROW3-1 slowdown upper-band multiplier (K x fair-share floor)
+#   REIFY_CPU_GOV_TEST_QUIET_CEILING    host avg10 at or above which ROW4-1 counts the box HOT
+#   REIFY_CPU_GOV_TEST_ROW1_WARMUP_S    ROW1-1 ramp before sampling, counted from the burn reporting ready
+#   REIFY_CPU_GOV_TEST_ROW1_MEASURE_S   ROW1-1 nominal measure window (saturation uses the measured one)
+#   REIFY_CPU_GOV_TEST_ROW1_SATURATION_FLOOR  ROW1-1 saturation floor; ROW2-1/ROW3-1 starvation floor
+#   REIFY_CPU_GOV_TEST_ROW1_STALL_SKIP_FRACTION  windowed-stall contention threshold (ROW1-1, ROW2-1)
+#   REIFY_CPU_GOV_TEST_ROW1_INACTIVE_FRACTION  ROW1-1 never-joined-scope SKIP floor (usage and stall)
+#   REIFY_CPU_GOV_TEST_PROC_PATH        synthetic host-PSI path for ROW4-1's sampler (testability seam)
+#   REIFY_CPU_GOV_TEST_BURN_S           per-fixture burn seconds; ROW1/ROW4 clamp it up to their cap
+#   REIFY_CPU_GOV_TEST_ROW4_WARMUP_S    ROW4 ramp before sampling, counted from both burns reporting ready
+#   REIFY_CPU_GOV_TEST_ROW4_MEASURE_S   ROW4 steady-state delta window
+#   REIFY_CPU_GOV_TEST_ROW4_READY_DEADLINE_S  anti-hang bound on burn readiness (never a discriminator)
+#   REIFY_CPU_GOV_TEST_ROW4_BYPASS_SLOW_S  ROW4-BYPASS-VACUITY-2 slow-stub sleep; must stay below the timeout
+#   REIFY_CPU_GOV_TEST_ROW4_BYPASS_TIMEOUT_S  ROW4-2/ROW4-3 anti-hang guard; 2d floor-checks the default only
+#   REIFY_CPU_GOV_TEST_SHARE_TOL        ROW4-1 merge-share tolerance
+#   REIFY_CPU_GOV_TEST_CONFINE_CORES    confined footprint in cores (parent quota, workers, pin-list size)
+#   REIFY_CPU_GOV_TEST_CONFINE_CPUS     explicit pin list (ids and ascending N-M ranges); else derived
 #   REIFY_GOVTEST_TEST_MODE             ARMING KEY for the three seams below (task
 #                                       5930). All are refused unless this is 1.
 #                                       Only infra test drivers set it; no
@@ -209,10 +64,7 @@
 #                                       teardown still fires (task 5930). Exists
 #                                       so test_govtest_slice_reaper.sh can prove
 #                                       the slice lifecycle is WIRED by driving
-#                                       this script for real, sub-second: a full
-#                                       REIFY_CPU_GOVERN_DISABLE=1 drive measures
-#                                       ~22s wall / ~46s CPU, far too heavy for a
-#                                       member of run_all.sh's concurrent pool.
+#                                       this script for real, sub-second.
 #                                       NEVER set in a normal run — it would make
 #                                       this suite vacuously green, and run_all.sh
 #                                       judges a member by exit code alone. Set
@@ -236,10 +88,9 @@
 #                                       oracle used by the startup sweep (task
 #                                       5930; consumed in
 #                                       govtest_slice_reaper_lib.sh). Test seam
-#                                       only — same shape as the
-#                                       REIFY_CPU_GOV_TEST_* seams above, but
-#                                       arming-gated because it selects what gets
-#                                       STOPPED rather than what gets read.
+#                                       only — arming-gated because it selects
+#                                       what gets STOPPED rather than what gets
+#                                       read.
 
 set -euo pipefail
 
@@ -2120,7 +1971,7 @@ _ROW1_BURN_S="${REIFY_CPU_GOV_TEST_BURN_S:-$_ROW1_CONFINE_BURN_MIN}"
 _ROW1_SATURATION_FLOOR="${REIFY_CPU_GOV_TEST_ROW1_SATURATION_FLOOR:-0.85}"
 # Measurement-inactive floor (task 4967 follow-up / esc-4031-154 residual):
 # derived from the observed never-joined-scope residual (~0.001-0.003) plus
-# margin — see cpu_gov_instrument.py's measurement_inactive and the header knob doc.
+# margin — see cpu_gov_instrument.py's measurement_inactive.
 _ROW1_INACTIVE_FRACTION="${REIFY_CPU_GOV_TEST_ROW1_INACTIVE_FRACTION:-0.02}"
 # Windowed-stall contention threshold (task 4967 / esc-4031-154), shared by
 # ROW1-1 and ROW2-1's band decision.
@@ -2708,8 +2559,7 @@ else
     # No cleanup marking needed (task 5930): teardown is unconditional.
 
     # Mix width (H5, task 4926): confine-cores task-role sources + 1
-    # merge-role source — footprint-bound, NOT nproc-scaled (anti-#4901;
-    # REIFY_CPU_GOV_TEST_MIXFACTOR no longer applies here, see file header).
+    # merge-role source — footprint-bound, NOT nproc-scaled (anti-#4901).
     _MIX_N="$_ROW4_CONFINE_W"
     # active_sources for fair_share_floor: _MIX_N task + 1 merge.
     _ACTIVE_SOURCES=$(( _MIX_N + 1 ))
@@ -3680,11 +3530,9 @@ assert "ROW4-BYPASS-VACUITY-1c: mutant stub => captured stderr does NOT match 'b
 _ROW4_BYPASS_SLOW_S="${REIFY_CPU_GOV_TEST_ROW4_BYPASS_SLOW_S:-6}"
 # Strictly greater than the RETIRED 5 s bound, so a bypass that is merely
 # slow to start (process-spawn latency on an oversubscribed host) is proven
-# not to flip the verdict. This default (6) is coupled to the knob-header
-# doc above (REIFY_CPU_GOV_TEST_ROW4_BYPASS_SLOW_S) -- if it ever changes,
-# move the header line and this rationale together, or the two silently
-# drift apart again (task 6000 review-cycle-1 caught exactly that drift:
-# the header briefly said "default 1" while this line stayed "6").
+# not to flip the verdict. This line is the default's one statement (the
+# header knob list names no defaults), and it must stay strictly below
+# _ROW4_BYPASS_TIMEOUT_S or ROW4-BYPASS-VACUITY-2a fails by construction.
 _row4_bypass_slow_stub="$(mktemp -p "$WORK" row4-bypass-stub-slow.XXXXXX)"
 printf '#!/usr/bin/env bash\nsleep "%s"\necho "cpu-admit: bypass (role=merge)" >&2\nexit 0\n' \
     "$_ROW4_BYPASS_SLOW_S" > "$_row4_bypass_slow_stub"
