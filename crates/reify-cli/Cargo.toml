@@ -50,6 +50,12 @@ libc = "0.2"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+# test-support registers the test-only @test_eval annotation in the cargo-built
+# `reify` these tests run, whatever the package selection
+# (harness_cli/cli_test_eval_annotation.rs, and the @test_eval cells of
+# harness_cli/cli_lexical_scoping_cells.rs). `cargo build`, including the merge
+# gate's release pre-build, never enables it.
+reify-compiler = { workspace = true, features = ["test-support"] }
 reify-test-support.workspace = true
 serde = { workspace = true, features = ["derive"] }
 toml.workspace = true
