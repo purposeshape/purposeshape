@@ -216,6 +216,9 @@ impl Executor {
         }
     }
 
+    /// The work of [`Core::add_resource`](crate::Core::add_resource) and
+    /// [`Core::add_resource_in`](crate::Core::add_resource_in): `reach` is
+    /// the one `add_resource_in` names, or a new one of its own.
     pub fn add_resource<R: 'static>(
         &mut self,
         reach: &ResourceReach,
@@ -224,15 +227,16 @@ impl Executor {
         self.resources.add(reach, make);
     }
 
+    /// The work of [`Core::snapshot`](crate::Core::snapshot): the snapshot
+    /// shares this core's table of the snapshots the host holds.
     pub fn snapshot(&mut self, inputs: impl IntoIterator<Item = (InputKey, Input)>) -> Snapshot {
         Snapshot::new(self.core, &self.snapshots, inputs)
     }
 
-    /// Opens a request on `snapshot` for `demand`. At the first request on
-    /// a snapshot an edit made, its index inherits what is kept then on the
-    /// snapshot it was edited from, where `kept::inherits` allows, and the
-    /// inherited entries are confirmed outward from what changed (contract
-    /// 4.4); otherwise its index starts empty.
+    /// The work of [`Core::evaluate`](crate::Core::evaluate). The snapshot's
+    /// index inherits only where `kept::inherits` allows, and otherwise
+    /// starts empty. The store is brought within the live store budgets
+    /// before any demanded node is wanted.
     pub fn evaluate(&mut self, snapshot: &Snapshot, demand: Demand, budget: Budget) -> Request {
         self.core.refuse_foreign(snapshot.id().core, "a snapshot");
         self.prune();
@@ -293,10 +297,9 @@ impl Executor {
         kept::inherits(&source).then(|| edited.clone())
     }
 
-    /// Ends `request`, letting go of what only its demand kept, then drops
-    /// every node in progress that no live request still waits on, directly or through what it reads (contract
-    /// 10). A running section such a body started is told through
-    /// `cancelled`; what it makes is released when it is delivered.
+    /// The work of [`Core::end`](crate::Core::end): it lets go of what only
+    /// the request's demand kept before it drops the work no live request
+    /// waits on, then prunes the snapshots no longer live.
     pub fn end(&mut self, request: Request) {
         self.core.refuse_foreign(request.id().core, "a request");
         let (demanded, loosened) = self.requests.end(request, &mut self.waits);
@@ -306,15 +309,12 @@ impl Executor {
         self.prune();
     }
 
-    /// Replaces what `request` demands with `demand` (contract 2.4). Each
-    /// node newly demanded gains a keeper before each node no longer
+    /// The work of [`Core::replace_demand`](crate::Core::replace_demand).
+    /// Each node newly demanded gains a keeper before each node no longer
     /// demanded loses the keeper the request's demand was, so what both
-    /// demands keep stays kept throughout, and what only the dropped nodes
-    /// kept is no longer inherited by a later snapshot (contract 4.4, sixth
-    /// bullet). Each node newly demanded is then told or wanted as
-    /// `evaluate` does; one still demanded is not told again. Last, the
-    /// work no live request still waits on is dropped, as `end` drops it
-    /// (contract 4.1). A request the core has ended is left as it is.
+    /// demands keep stays kept throughout. Only then is each node newly
+    /// demanded told or wanted, and the work no live request waits on is
+    /// dropped last.
     pub fn replace_demand(&mut self, request: &Request, demand: Demand) {
         self.core.refuse_foreign(request.id().core, "a request");
         let id = request.id();
@@ -347,16 +347,15 @@ impl Executor {
         }
     }
 
+    /// The work of [`Core::take_events`](crate::Core::take_events).
     pub fn take_events(&mut self) -> Vec<Event> {
         mem::take(&mut self.events)
     }
 
-    /// Takes in what resource threads have reported, without blocking, then
-    /// runs every ready body until none is ready. If then no section is
-    /// running, breaks the rings of waits and runs what that makes ready,
-    /// until no ring is left. A finished section is delivered only by
-    /// `wait` or `drain`, so what a turn does to bodies depends on the order
-    /// of the host's calls alone.
+    /// The work of [`Core::turn`](crate::Core::turn). It first takes in
+    /// what resource threads have reported, without blocking. A finished
+    /// section is delivered only by `wait` or `drain`, so what a turn does
+    /// to bodies depends on the order of the host's calls alone.
     pub fn turn(&mut self) -> Turn {
         self.prune();
         while let Some(report) = self.resources.try_receive() {
@@ -381,12 +380,13 @@ impl Executor {
         Turn::Idle
     }
 
-    /// Blocks until one running section is delivered, then takes a turn.
+    /// The work of [`Core::wait`](crate::Core::wait).
     pub fn wait(&mut self) -> Turn {
         self.deliver_one();
         self.turn()
     }
 
+    /// The work of [`Core::run`](crate::Core::run).
     pub fn run(&mut self) {
         let mut turn = self.turn();
         while turn != Turn::Idle {
@@ -394,8 +394,9 @@ impl Executor {
         }
     }
 
-    /// Runs until no section is running, nothing a section produced is
-    /// waiting to be delivered, and no release is waiting to run.
+    /// The work of [`Core::drain`](crate::Core::drain): a turn, then each
+    /// delivery followed by a turn; with no delivery left, a pending
+    /// release report is taken in, until neither is left.
     pub fn drain(&mut self) {
         self.turn();
         loop {
@@ -410,18 +411,18 @@ impl Executor {
         }
     }
 
+    /// The work of [`Core::counters`](crate::Core::counters).
     pub fn counters(&self) -> &Counters {
         &self.counters
     }
 
-    /// The fingerprint of the state, in the debug mode; none while events
-    /// are untaken. The core's id, kinds and settings are fixed when it is
-    /// built, a fresh nonce equals nothing held and the marks one caused are
-    /// described with each stored result, and the counters only measure.
-    /// `loose` is described: what the next drop withdraws follows from the
-    /// waits and the work in progress, but how many bookkeeping steps it
-    /// counts turns on `loose`, since it counts one for each node it takes
-    /// out, a leftover too (contract 2.4).
+    /// The work of [`Core::state_fingerprint`](crate::Core::state_fingerprint),
+    /// which says what it need not describe: here, the fields `core`,
+    /// `nonces` and `counters`, with `kinds` read only to describe partials
+    /// and intermediates. `loose` is described: what the next drop
+    /// withdraws follows from the waits and the work in progress, but how
+    /// many bookkeeping steps it counts turns on `loose`, since it counts
+    /// one for each node it takes out, a leftover too (contract 2.4).
     pub fn state_fingerprint(&self) -> Option<Fingerprint> {
         let Executor {
             core: _,
@@ -481,22 +482,25 @@ impl Executor {
         })
     }
 
-    /// The store, taken out before the rest of the executor is dropped.
+    /// The work of [`Core::into_store`](crate::Core::into_store): the store
+    /// is taken out before the rest of the executor is dropped.
     pub fn into_store(mut self) -> Store {
         mem::take(&mut self.store)
     }
 
+    /// The work of [`Core::selected_store`](crate::Core::selected_store).
     pub fn selected_store(&self, keep: impl FnMut(&StoredResult) -> bool) -> Store {
         self.store.selected(keep)
     }
 
-    /// What the stored results cost, in bytes.
+    /// The work of [`Core::store_size`](crate::Core::store_size).
     pub fn store_size(&self) -> u64 {
         self.store.size()
     }
 
-    /// Drops the indexes no longer live, then every stored result nothing
-    /// live holds (contract 5.5).
+    /// The work of [`Core::trim`](crate::Core::trim): it prunes the
+    /// snapshots no longer live, with their indexes, first, so that what
+    /// only they held is trimmed too, and counts the results it trims.
     pub fn trim(&mut self) {
         self.prune();
         let keepers = Keepers::of(self.indexes.failure_and_absent_keys());
@@ -504,8 +508,8 @@ impl Executor {
         self.counters.count_results_trimmed(trimmed);
     }
 
-    /// What the answer at `path` in `snapshot` read; nothing for a path
-    /// the core never met.
+    /// The work of [`Core::reads`](crate::Core::reads). A path the core
+    /// never met is not interned, and reads nothing.
     pub fn reads(&self, snapshot: &Snapshot, path: &Path) -> Vec<read::Read> {
         self.core.refuse_foreign(snapshot.id().core, "a snapshot");
         let Some(path) = self.paths.find(path) else {
@@ -515,16 +519,16 @@ impl Executor {
         self.indexes.reads(state, path, &self.paths)
     }
 
-    /// The last final result the path at `path` had outside any view, if
-    /// the core still holds it (`Indexes::last_final`); none for a path the
-    /// core never met, which it does not intern.
+    /// The work of [`Core::last_final`](crate::Core::last_final), read from
+    /// `Indexes::last_final`. A path the core never met is not interned,
+    /// and has none.
     pub fn last_final(&self, path: &Path) -> Option<Outcome<Erased>> {
         let path = self.paths.find(path)?;
         self.indexes.last_final(path)
     }
 
-    /// The answers in `snapshot` that read the place at `path`; none for a
-    /// path the core never met.
+    /// The work of [`Core::readers`](crate::Core::readers). A path the core
+    /// never met is not interned, and has no readers.
     pub fn readers(&self, snapshot: &Snapshot, path: &Path) -> Vec<Path> {
         self.core.refuse_foreign(snapshot.id().core, "a snapshot");
         let Some(path) = self.paths.find(path) else {
@@ -1226,14 +1230,16 @@ impl Executor {
     }
 
     /// Meets the store budgets of the live requests, tightest first, then
-    /// in the order they were opened (contract 5.5, 7.6, as ruled,
-    /// esc-10573-3, R4): where trimming what nothing live holds, in trim
+    /// in the order they were opened (contract 5.5, third of the five
+    /// ruled sentences; 7.6): where trimming what nothing live holds, in trim
     /// order, would bring the store within one, it trims until it fits;
     /// where it would not, that request ends and nothing is dropped for
     /// it. An index that ending leaves no longer live is pruned, and what
     /// keeps a failure or an absent outcome is worked out again, before
     /// the next budget is checked, so that the ended request's results may
-    /// be trimmed for another (note N2 of that ruling).
+    /// be trimmed for another (pinned by
+    /// `store_budget::ending_the_tighter_of_two_store_budgets_in_a_turn_spares_the_looser`
+    /// and its `_where_its_results_failed` twin).
     fn keep_store_within_budgets(&mut self) {
         let mut keepers = None;
         for (budget, request, snapshot) in self.requests.store_budgets() {

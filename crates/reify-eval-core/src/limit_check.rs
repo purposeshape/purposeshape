@@ -103,7 +103,7 @@ pub(crate) fn changed_by_settings(
 /// setting, as a limit failure is, so a node that answered it, or one
 /// passed down from a parent, is answered afresh; a count that meets the
 /// panic under the new setting may come out otherwise, and is answered
-/// afresh too (esc-12076-3).
+/// afresh too (contract 9).
 fn comes_out_otherwise(
     depth_of: usize,
     entry: &Entry,

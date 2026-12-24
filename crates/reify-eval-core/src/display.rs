@@ -7,7 +7,7 @@
 //! a run that read the final input, as if answered again from the start.
 //!
 //! A display run reads a child it declares as its real run would find it,
-//! but starts nothing there (as ruled, esc-10574-4): "A child it declares
+//! but starts nothing there (contract 9): "A child it declares
 //! is answered where that child, declared the same under it, is answered
 //! or shows an intermediate outcome; otherwise it gives up." So contract
 //! Example 7 happens in its real shape, a reader shown intermediate from a

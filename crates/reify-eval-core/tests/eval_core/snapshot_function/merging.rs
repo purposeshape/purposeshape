@@ -623,9 +623,11 @@ const LONGEST: [(&str, usize); 38] = [
 ];
 
 /// Every gate walk, each with the most moves after its setup the test
-/// holds it to: the walk of every gate test, from the lists each gate file
-/// makes its tests from (`gate_walk::gate_tests`), so that a walk a gate
-/// test walks is held here. A walk whose alphabet offers a trim is listed,
+/// holds it to: the walk of every gate test, from the one list each gate
+/// file makes its `WALKS` and its tests from (`gate::gate_walks`,
+/// `gate_runs::gate_runs_walks`, expanded by `gate_walk::gate_walk_list`
+/// and `gate_walk::gate_walk_tests`), so that a walk a gate test walks is
+/// held here. A walk whose alphabet offers a trim is listed,
 /// but is left out of the soundness claim and never merges
 /// (`Walk::refuse_merging_a_trim`): the fingerprint promises nothing of
 /// a trim.

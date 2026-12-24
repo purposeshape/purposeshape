@@ -85,9 +85,10 @@ pub enum CountFailure {
     Negative,
 }
 
-/// What a cell's unit may ask that no kind of this crate evaluates yet,
-/// each with the leaf that builds it; and what a sub's declarer wrote that
-/// the second output built no unit for.
+/// What a cell's unit may ask that no kind of this crate evaluates yet, and
+/// what a sub's declarer wrote that the second output built no unit for.
+/// Each variant names the task that builds it, or says why it stays
+/// refused.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Unbuilt {
     /// Any state test, `determined` included, in the body of a function
@@ -95,7 +96,8 @@ pub enum Unbuilt {
     /// `constrained` or `partially_determined` of what is no value read of a
     /// member of an instance, which declares no `constrained` node: an
     /// instance read as a value, a structural query or presence test of one,
-    /// or a `let` of a sub's braces.
+    /// or a `let` of a sub's braces. Whether each is built or refused for
+    /// good is #12572's.
     StateTest,
     /// What only geometry leaf θ (#12302) routes: an ad-hoc selector, a
     /// selector resolved to its sub-shapes, `single` of a selector, a
@@ -134,7 +136,8 @@ pub enum Unbuilt {
     /// arguments verdict
     /// judges whose member is an instance; or a member read of a value met
     /// in mid-expression whose member, in the instance opened from that
-    /// value, is an instance or a collection.
+    /// value, is an instance or a collection. Whether each is built or
+    /// refused for good is #12571's.
     InstanceAsValue,
     /// A structure value that carries the values decided at or below its
     /// instance, opened as an instance: the opened instance takes those
@@ -153,7 +156,12 @@ pub enum Unbuilt {
     /// no anchor is one (reify-eval-source's `auto_anchors`), as is an
     /// applied constraint's or a purpose application's `auto` argument. A
     /// sub's `at auto` and a connector's `auto` argument are not: each is
-    /// listed, an unknown of the declarer.
+    /// listed, an unknown of the declarer. Rule F anchors only a member's own
+    /// unit and a sub's call-form argument (PRD instances-on-the-core 5.4,
+    /// "The anchored forms"), so a constructor's `auto` anywhere else stays
+    /// refused, and a per-element unknown in a quantifier's predicate would
+    /// be new language. A purpose application's `auto` value argument waits
+    /// on a ruling (#11509).
     Unknown,
     /// The solve's node at `/solves`, whose row of the table of member
     /// kinds is empty: the solve crate supplies its kind (its solve
@@ -162,17 +170,23 @@ pub enum Unbuilt {
     /// Something a sub's declarer wrote for it that the second output built
     /// no unit for: an argument, or a member or guard written in its
     /// braces, where no one scope binds the names written there, a bare name
-    /// of the braces binding two definitions.
+    /// of the braces binding two definitions. Giving such a unit a
+    /// constructor view of its own, apart from the one registry its hops
+    /// read, is #10811's. A braces constraint whose expression is not `Bool`
+    /// is already a compile error (PRD instances-on-the-core, "As built
+    /// (#10891)"), so there this answers the runtime side of a reported
+    /// error.
     WrittenWithNoUnit,
     /// A name declared more than once whose declarations rule E's
     /// evaluation does not build: several collections, unknowns, ports or
     /// geometry members, a sub written with `at`, or declarations writing
     /// an `auto`. Answered under the choice of its declarations, by the
     /// name and by a sub's placement, and by the problem of the instance
-    /// that lists the name.
+    /// that lists the name. Building their evaluation, or ruling them
+    /// compile errors, is #11758's.
     SeveralDeclarations,
     /// A parameter given several braces assignments, any of them guarded:
-    /// no rule yet says which is given.
+    /// no rule yet says which is given (#10885).
     SeveralGuardedArguments,
     /// A constructor call the walk reaches through an evaluation that no
     /// call site numbers, so its instance would have no name (contract
@@ -213,8 +227,7 @@ pub enum Unbuilt {
     /// call up by its callee's module too (C-I8), so this refusal
     /// over-approximates; its removal is owned by #11206. The second output
     /// finds them
-    /// ([`reify_eval_source::Unit::indistinguishable_functions`]), and no
-    /// leaf of the PRD builds it.
+    /// ([`reify_eval_source::Unit::indistinguishable_functions`]).
     IndistinguishableFunctions,
     /// A call of a function with an optimized target, a compute call
     /// (docs/prds/fea-on-the-core.md 5.3), naming that target. Evaluated, it
@@ -228,7 +241,7 @@ pub enum Unbuilt {
     ComputeCall { target: String },
     /// A built-in call given a shape, which a child kind answers
     /// (geometry-on-the-core 5.5), reached as an unnumbered make is, so its
-    /// call child would have no name.
+    /// call child would have no name (#11382).
     UnnumberedCall,
     /// A member `/bodies` lists whose value is defined and no shape
     /// description. `bodies.rs` admits only a member whose table type is a

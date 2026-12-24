@@ -14,6 +14,8 @@ mod family;
 mod fresh;
 pub(crate) mod gate;
 pub(crate) mod gate_runs;
+mod gate_runs_tests;
+mod gate_tests;
 mod gate_walk;
 mod judge;
 mod meaning;

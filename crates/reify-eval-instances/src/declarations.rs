@@ -1,133 +1,11 @@
 //! What each kind of this crate is declared with: the names of its
 //! bindings, the snapshot inputs and places they name, and the marker a
-//! root's declaration alone binds. One function builds each input key, and
-//! nothing parses one back.
+//! root's declaration alone binds (PRD instances-on-the-core 5.1, layer 2,
+//! "The seam to the core", for the kinds of its 5.4). One function builds
+//! each input key, and nothing parses one back.
 //!
-//! An instance, a root or a sub, holds its definition as a constant; a sub
-//! also holds the arguments its declarer wrote, and the members it wrote in
-//! the sub's braces where it wrote braces, and binds that declarer as its
-//! writer. A cell binds its unit and the instance its unit's names are
-//! read through, or, with no unit, the root marker passed from its
-//! instance; one whose unit writes `auto`s as constructor calls' arguments
-//! that rule F anchors also binds, as a constant, where they are named
-//! ([`AUTOS_AT`]), below the instance its unit's names are read through. A
-//! cell given an `auto` argument binds the site of the unknown of its
-//! writer it reads, and its writer. A cell given a braces argument
-//! under a guard binds that guard's `k` and what is on either side of it,
-//! a unit, its writer's unknown, its own decision or nothing, in place of
-//! a unit. A constraint binds its unit and its own instance, as a cell of
-//! its own unit does; one written in a sub's braces also binds the writer
-//! passed on, as a braces cell does. The verdict on an instance's arguments binds
-//! that instance and the parameters given an argument; the summary binds it
-//! and the steps it reads, which the instance hands it, so neither reads
-//! the instance's own result. An instance's value binds it and, handed as a
-//! constant, its definition and its parameters; a list of member values
-//! binds its declarer and, as a constant, what it lists. Every member an instance declares, a guard
-//! cell included, is declared under the guard tests of its name's
-//! declarations ([`under_choice`]): it binds its declarer and, for each
-//! declaration in table order, the tests it is under, outermost first,
-//! which it reads before anything else to choose its declaration (rule E;
-//! [`Position`]). What differs between a name's declarations is bound once
-//! per declaration, at its position ([`at_position`]): a sub's table,
-//! definition, arguments and braces, and a cell's own default; a node of
-//! one declaration binds exactly the names it always has. An instance hands
-//! its problem and its `constrained` nodes the chosen position's.
-//!
-//! A collection is declared as a sub is, its definition its elements', and
-//! binds where its count is, a count cell of its declarer, for a list, or
-//! its entries, for a keyed one. Each element is an instance its collection
-//! declares, given the definition table, member table, table of member
-//! kinds and writer its collection was, and, for a keyed one, what its
-//! entry wrote, bound as a sub's arguments and braces are. A forall block
-//! binds its body and its own instance as a constraint does, the writer
-//! passed on included where it is written in braces, and the collection it
-//! ranges over, below its instance or passed through its writer; each
-//! constraint it declares is the constraint kind's, binding its block's
-//! body, instance and writer, and the element it is about. A forall block
-//! over a range or a list of values binds its body, instance and writer
-//! likewise, and the unit of what it ranges over; each constraint it
-//! declares binds its block's body, instance and writer, and its value as a
-//! constant element. An instance's problem is passed its table, definition,
-//! arguments and braces, or the arguments it was made with, and reads
-//! nothing evaluated. A `constrained` node is passed its instance's table
-//! and definition, binds that instance as its declarer, and holds the
-//! member it answers for as a constant ([`constrained`]).
-//!
-//! Every node that runs a unit (a cell, a constraint, a forall block over
-//! values and each constraint a forall block declares) and a forall block
-//! over a collection, whose constraints pass them on, also binds the
-//! definition table and the table of member kinds, as a sub binds them
-//! ([`member`]), its own place, below which it declares each instance
-//! its unit makes, and, inside a purpose instance, each subject's binding
-//! passed on ([`running_a_unit`]). A made instance is the instance
-//! kind, passed its maker's definition table and table of member kinds,
-//! its table read through that definition table, holding its definition
-//! and the arguments it was made with as constants: no writer, no root
-//! marker, no guards ([`made_instance`]). An instance a cell opens from the
-//! structure value it holds is declared as a made instance is, made with
-//! the value's fields ([`opened_instance`]). A cell given a made argument
-//! holds it as a constant, and binds the definition table and the table of
-//! member kinds as a node that runs a unit does, which an instance it opens
-//! from that argument is passed ([`holding_a_value`]). The list of what a
-//! node's unit made holds the made instances' steps as a constant
-//! ([`made_list`]).
-//!
-//! Every instance declares its solve, `solves`, of the kind of the `solves`
-//! row, bound the instance itself and, where its declarer gave it one, the
-//! declarer's own solve passed on; with that row empty, it is unsupplied,
-//! naming the solve ([`solves`]). A sub and a collection bind their
-//! declarer's solve, and a collection passes it on to each element, beside
-//! a constant marking it given, which the instance reads in place of the
-//! solve itself, so it never demands its declarer's solve; a root, a made
-//! instance, an opened one and a purpose instance bind neither.
-//!
-//! A purpose instance is the instance kind, declared by the instance that
-//! applies it: passed the definition table and the table of member kinds,
-//! its table read through that definition table, holding its purpose as
-//! its definition and the value arguments its applier wrote, its applier
-//! its writer, and each subject bound to its place below the applier,
-//! beside the names of its subjects ([`purpose_instance`]). An unknown is a cell of the
-//! unknown kind that reads its decision below its instance's solve, at its
-//! own step, and binds what an instance opened from its value is passed, as
-//! a cell holding a value does ([`unknown`]).
-//!
-//! A port holds what its body writes as a constant, binds its declarer as
-//! its instance, and is passed the definition table, the table of member
-//! kinds and each subject, as a node that runs a unit is ([`port`]). Each
-//! cell it declares runs a unit of the declarer's, bound as a cell of its
-//! own unit is, but its instance passed on from the port, so the unit's
-//! names are read at the declarer, where it was compiled
-//! ([`CellSource::InPort`]).
-//!
-//! A constraint, own, written in braces or a forall block's, that the
-//! second output gave a measure also binds the measure's unit and, as a
-//! constant, its shape ([`MeasureSource`]); a forall block passes both on
-//! to its constraints. The measure each constraint declares is bound
-//! everything the constraint reads through, passed on, and its own place
-//! ([`measure`]), so own, braces and element constraints share one rule.
-//!
-//! A geometry member is bound exactly what a cell from the same source is
-//! bound, and, as a constant, the kinds of its kernel children the kernel
-//! slot names ([`geometry_member`]); each kernel child its description
-//! declares is of the kind the slot names, bound the description as a
-//! constant ([`kernel_child`]). A call a unit asks a child kind to answer
-//! is declared below the asking node, of the kind the slot names for it,
-//! bound the call's name and its arguments as constants ([`call_child`]).
-//! A member of a kind supplied from outside
-//! this crate, a geometry member whose row names one, that has a unit is
-//! bound exactly what a cell of that unit is bound, its own unit, instance
-//! and writer, as the place it is written in says ([`supplied`]).
-//!
-//! Every instance is bound the tolerance class it takes where its
-//! definition writes none ([`TOLERANCE`]): a root its module's, a constant;
-//! a sub, a collection, a connector and a purpose instance its declarer's
-//! `/tolerance`; an element its collection's, a made or opened instance its
-//! maker's, passed on. Its `/tolerance` binds that and its definition's own
-//! class, a snapshot input ([`tolerance_class`]). Every node that runs a
-//! unit or holds a value, and a geometry member, binds the class of the
-//! instance it belongs to as a place, never a value ([`UnitPlace`]), and a
-//! member's `mesh` is passed it ([`mesh_child`]), so only the kinds that
-//! read the class are keyed by it.
+//! Each builder below states in its own doc what the declaration it builds
+//! binds, and each binding name's const what that binding holds.
 
 use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::{Binding, Declaration, Hash128, Input, InputKey, KindId, Ref, Step};
@@ -293,7 +171,13 @@ pub(crate) struct AtRoot;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct GivenSolves;
 
-/// `declaration`, of an instance its declarer gives its solve, at `solve`.
+/// `declaration`, of an instance its declarer gives its solve, at `solve`,
+/// beside a constant marking it given ([`GivenSolves`]), which the
+/// instance reads in place of that solve, so it never demands its
+/// declarer's solve. A sub and a collection are given their declarer's
+/// solve ([`member`]), and a collection passes it on to each element
+/// ([`element`]); a root, a made instance, an opened one and a purpose
+/// instance are given none.
 fn given_solves(declaration: Declaration, solve: Binding) -> Declaration {
     declaration.bind(DECLARER_SOLVES, solve).bind(
         GIVEN_SOLVES,
@@ -322,10 +206,12 @@ pub(crate) fn solves(kind: Option<KindId>, given: bool, in_braces: bool) -> Decl
     declaration
 }
 
-/// An unknown, declared at `place` by its instance: the decision at its
-/// own step below its instance's solve, and what an instance opened from
-/// its value is passed; one written as an argument under a braces guard is
-/// bound that guard cell, at `written_under` below its instance.
+/// An unknown, declared at `place` by its instance: a cell of the unknown
+/// kind, bound the decision at its own step below its instance's solve,
+/// and what an instance opened from its value is passed, as a cell holding
+/// a value is ([`holding_a_value`]); one written as an argument under a
+/// braces guard is bound that guard cell, at `written_under` below its
+/// instance.
 pub(crate) fn unknown(place: &UnitPlace<'_>, written_under: Option<&[Step]>) -> Declaration {
     let declaration = holding_a_value(Declaration::new(kind_ids::UNKNOWN), place).bind(
         DECISION,
@@ -342,8 +228,9 @@ pub(crate) fn unknown(place: &UnitPlace<'_>, written_under: Option<&[Step]>) -> 
 }
 
 /// The instance at the root of `definition`: its table, the table of
-/// member kinds and the root marker, each a snapshot input, and `class`,
-/// its module's tolerance class or the default, as a constant.
+/// member kinds and the root marker, each a snapshot input; its definition,
+/// as a constant; and `class`, its module's tolerance class or the default,
+/// as a constant. No other declaration binds the root marker.
 pub(crate) fn root_instance(definition: &DefinitionName, class: ToleranceClass) -> Declaration {
     Declaration::new(kind_ids::INSTANCE)
         .bind(TABLE, Binding::Input(member_table_key(definition)))
@@ -396,14 +283,17 @@ pub(crate) enum CellSource {
     /// instance: `argument` where the guard holds, else the default of the
     /// declaration rule E chooses among `defaults`, one per declaration of
     /// its name in table order. It binds no `unit`, since the guard decides
-    /// which it evaluates.
+    /// which it evaluates: it binds the guard's `k` ([`ARGUMENT_GUARD`]) and
+    /// what is on either side of it, a unit, its writer's unknown, its own
+    /// decision or nothing, in its place.
     GuardedBraces {
         argument: GuardedArgument,
         guard: u64,
         defaults: Vec<GuardedDefault>,
     },
     /// An `auto` argument: the unknown of the writer at `site`, below the
-    /// writer, which the cell reads and passes on.
+    /// writer, which the cell reads and passes on. The cell binds the site
+    /// and its writer.
     WritersUnknown { site: AutoSite },
     /// A sub's placement written `at auto`: the cell's own instance's
     /// unknown at `site`, read and passed on as `WritersUnknown` reads its
@@ -413,7 +303,7 @@ pub(crate) enum CellSource {
     /// instance the port is passed, its declarer, where it was compiled.
     InPort { unit: InputKey },
     /// A parameter of an instance made by an expression: the argument it
-    /// was made with.
+    /// was made with, held as a constant ([`MADE_ARGUMENT`]).
     Made(MadeArgument),
 }
 
@@ -466,7 +356,9 @@ pub(crate) enum GuardedDefault {
 /// is a root, its step below its declarer, the subjects its unit may read,
 /// those of the purpose instance it is declared in, if any, and whether its
 /// declarer is an instance, whose `/tolerance` is the node's class, or a
-/// node that passes its own class on.
+/// node that passes its own class on. Every node that runs a unit or holds
+/// a value, and a geometry member, binds that class as a place, never a
+/// value, so only the kinds that read the class are keyed by it.
 pub(crate) struct UnitPlace<'s> {
     pub(crate) at_root: bool,
     pub(crate) step: &'s Step,
@@ -498,9 +390,13 @@ impl<'s> UnitPlace<'s> {
 }
 
 /// `declaration`, of a node that runs a unit at `place`: bound the
-/// definition table and the table of member kinds, which an instance its
-/// unit makes is passed, its own place, below which it declares that
-/// instance, and each subject its unit may read passed on.
+/// definition table and the table of member kinds, as a sub binds them
+/// ([`member`]), which an instance its unit makes is passed, its own place,
+/// below which it declares that instance, and, inside a purpose instance,
+/// each subject its unit may read passed on. The nodes that run a unit are
+/// a cell, a constraint, a forall block over values and each constraint a
+/// forall block declares; a forall block over a collection is bound so
+/// too, and its constraints pass it all on.
 pub(crate) fn running_a_unit(declaration: Declaration, place: &UnitPlace<'_>) -> Declaration {
     let declaration = holding_a_value(declaration, place)
         .bind(PLACE, Binding::Declarer(vec![place.step.clone()]));
@@ -527,8 +423,12 @@ fn definition_table_binding(at_root: bool) -> Binding {
     }
 }
 
-/// The instance a unit made at `step` below its maker: of `definition`,
-/// made with `arguments`, and given its maker's tolerance class, passed on.
+/// The instance a unit made below its maker: the instance kind, passed its
+/// maker's definition table and table of member kinds, its table read
+/// through that definition table, holding `definition` and the
+/// `arguments` it was made with as constants, and given its maker's
+/// tolerance class, passed on. It binds no writer, no root marker, no
+/// guards and no solve of its maker's.
 pub(crate) fn made_instance(definition: &DefinitionName, arguments: &MadeArguments) -> Declaration {
     let passed = |name: &str| Binding::Passed(Ref::binding(name));
     Declaration::new(kind_ids::INSTANCE)
@@ -569,7 +469,8 @@ impl MadeList {
     }
 }
 
-/// The list of what its declarer's unit made, `made`.
+/// The list of what its declarer's unit made, holding the made instances'
+/// steps, `made`, as a constant.
 pub(crate) fn made_list(made: &MadeList) -> Declaration {
     Declaration::new(kind_ids::MADE_LIST).bind(
         MADE,
@@ -583,7 +484,8 @@ pub(crate) fn cell(source: &CellSource, place: &UnitPlace<'_>) -> Declaration {
 }
 
 /// A geometry member, declared at `place` by its instance, bound as a cell
-/// from `source` is, and the kinds of its kernel children, `kernel`. One
+/// from `source` is, and, as a constant, the kinds of its kernel children
+/// the kernel slot names, `kernel`. One
 /// evaluated from the argument its writer gave it, under a braces guard or
 /// not, is also passed its instance's [`PLACED_SUB`], and its writer, so it
 /// reads the sub's placement in the writer; a parameter of a made or an
@@ -644,7 +546,8 @@ pub(crate) fn mesh_child(kind: KindId, description: &GeometryDescription) -> Dec
 }
 
 /// A call child of the kind `kind` the kernel slot names for the built-in
-/// `name`, bound the name and each of `arguments`, in order, as constants
+/// `name`, declared below the node whose unit asks it to answer the call,
+/// bound the name and each of `arguments`, in order, as constants
 /// ([`crate::kernel_slot::call_argument`]): what the call is given alone,
 /// so equal calls at two places are declared alike.
 pub(crate) fn call_child(kind: KindId, name: &str, arguments: &[reify_ir::Value]) -> Declaration {
@@ -666,9 +569,11 @@ pub(crate) fn call_child(kind: KindId, name: &str, arguments: &[reify_ir::Value]
         })
 }
 
-/// A member of `kind`, a kind supplied from outside this crate, declared at
-/// `place` by its instance with exactly the bindings a cell from `source`
-/// has, so it reads what a cell reads.
+/// A member of `kind`, a kind supplied from outside this crate, such as a
+/// geometry member whose row names one, declared at `place` by its
+/// instance with exactly the bindings a cell from `source` has, its own
+/// unit, instance and writer as the place it is written in says, so it
+/// reads what a cell reads.
 pub(crate) fn supplied(kind: KindId, source: &CellSource, place: &UnitPlace<'_>) -> Declaration {
     bound_like_a_cell(Declaration::new(kind), source, place)
 }
@@ -828,14 +733,20 @@ pub(crate) enum ConstraintSource {
 
 /// A constraint's measure as the second output built it: the unit at
 /// `unit`, of the same definition's units as the constraint's own, and
-/// the shape that pairs its list of sides with the comparisons.
+/// the shape that pairs its list of sides with the comparisons. A
+/// constraint that has one, its own, written in braces or a forall
+/// block's, binds its unit and, as a constant, its shape ([`measured`]); a
+/// forall block passes both on to its constraints.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct MeasureSource {
     pub(crate) unit: InputKey,
     pub(crate) shape: MeasureShape,
 }
 
-/// A constraint, declared at `place` by its instance, as `source` says.
+/// A constraint, declared at `place` by its instance, as `source` says:
+/// bound its unit and its own instance, as a cell of its own unit is, and,
+/// written in a sub's braces, the writer passed on, as a braces cell is;
+/// and what a node that runs a unit is bound ([`running_a_unit`]).
 pub(crate) fn constraint(source: &ConstraintSource, place: &UnitPlace<'_>) -> Declaration {
     running_a_unit(
         of_source(Declaration::new(kind_ids::CONSTRAINT), source),
@@ -876,7 +787,8 @@ fn measured(declaration: Declaration, measure: Option<&MeasureSource>) -> Declar
 /// unit and shape, the instance, writer and element its names are read
 /// through, the definition table, the table of member kinds and each of
 /// `subjects`, so it reads every name where its constraint does; and its
-/// own place, below which it declares each instance its unit makes.
+/// own place, below which it declares each instance its unit makes. So
+/// own, braces and element constraints share one rule.
 pub(crate) fn measure(subjects: &SubjectNames) -> Declaration {
     let passed = |name: &str| Binding::Passed(Ref::binding(name));
     let declaration = Declaration::new(kind_ids::MEASURE)
@@ -909,8 +821,10 @@ pub(crate) struct Given {
     pub(crate) declared: bool,
 }
 
-/// The built-in verdict on its declarer's arguments, `given` the
-/// parameters written an argument for, none at a root.
+/// The built-in verdict on its declarer's arguments: bound that instance,
+/// and handed, as a constant, `given`, the parameters written an argument
+/// for, none at a root, so it never reads the instance's own result to
+/// learn them.
 pub(crate) fn arguments_verdict(given: &[Given]) -> Declaration {
     let given = given.to_vec();
     let content = content_of(&given);
@@ -942,7 +856,9 @@ pub(crate) struct SummaryReads {
     pub(crate) solves: bool,
 }
 
-/// The summary of its declarer, reading what `reads` says.
+/// The summary of its declarer: bound that instance, and handed, as a
+/// constant, the steps it reads, `reads`, which the instance gives it, so
+/// it never reads the instance's own result to learn them.
 pub(crate) fn summary(reads: &SummaryReads) -> Declaration {
     Declaration::new(kind_ids::SUMMARY)
         .bind(INSTANCE, Binding::Declarer(Vec::new()))
@@ -960,7 +876,8 @@ pub(crate) struct AsValueReads {
     pub(crate) parameters: Vec<PathName>,
 }
 
-/// The value of its declarer, reading what `reads` says.
+/// The value of its declarer: bound that instance, and handed, as a
+/// constant, what `reads` says, its definition and its parameters.
 pub(crate) fn as_value(reads: &AsValueReads) -> Declaration {
     Declaration::new(kind_ids::AS_VALUE)
         .bind(INSTANCE, Binding::Declarer(Vec::new()))
@@ -987,7 +904,8 @@ pub(crate) fn port(port: &WrittenPort, place: &UnitPlace<'_>) -> Declaration {
 /// What its declarer tells a solve: passed the declarer's table,
 /// definition, and the arguments and braces it was given, which a root,
 /// and a list's element, was not, each as the declarer's declaration at
-/// `position` binds it; or the arguments it was made with.
+/// `position` binds it; or the arguments it was made with. It reads
+/// nothing evaluated.
 pub(crate) fn problem(position: Position) -> Declaration {
     let chosen = |name: &str| Binding::Passed(Ref::binding(at_position(name, position)));
     Declaration::new(kind_ids::PROBLEM)
@@ -1003,7 +921,8 @@ pub(crate) fn problem(position: Position) -> Declaration {
 
 /// Whether the member `subject` of the declaring instance is constrained:
 /// passed the instance's table and definition, as its problem is at
-/// `position`, and bound to the instance, whose guard cells it reads.
+/// `position`, bound to the instance, whose guard cells it reads, and
+/// holding `subject` as a constant.
 pub(crate) fn constrained(subject: &PathName, position: Position) -> Declaration {
     let chosen = |name: &str| Binding::Passed(Ref::binding(at_position(name, position)));
     Declaration::new(kind_ids::CONSTRAINED)
@@ -1016,7 +935,8 @@ pub(crate) fn constrained(subject: &PathName, position: Position) -> Declaration
         )
 }
 
-/// A list of the values `values` names, below its declarer.
+/// A list of the values `values` names, below its declarer: bound its
+/// declarer, and holding what it lists as a constant.
 pub(crate) fn member_values(values: &MemberValues) -> Declaration {
     Declaration::new(kind_ids::MEMBER_VALUES)
         .bind(INSTANCE, Binding::Declarer(Vec::new()))
@@ -1063,7 +983,8 @@ pub(crate) struct WrittenEntry {
 }
 
 /// A collection, declared by an instance that is a root or not: as a sub of
-/// its elements' definition is, binding its count cell or its entries.
+/// its elements' definition is ([`member`]), binding where its count is, a
+/// count cell of its declarer, for a list, or its entries, for a keyed one.
 pub(crate) fn collection(collection: &Collection, at_root: bool) -> Declaration {
     let declaration = member(
         kind_ids::COLLECTION,
@@ -1084,8 +1005,8 @@ pub(crate) fn collection(collection: &Collection, at_root: bool) -> Declaration 
 /// An element of a collection: an instance of `definition`, given what its
 /// `entry` wrote, as a sub is given what its declarer wrote; a list's
 /// elements have no entry. Its definition table, member table, table of
-/// member kinds, writer and declarer's solve are its collection's; it is no
-/// root and is under no guard.
+/// member kinds, writer, tolerance class and declarer's solve are its
+/// collection's, passed on; it is no root and is under no guard.
 pub(crate) fn element(definition: &DefinitionName, entry: Option<&WrittenEntry>) -> Declaration {
     let passed = |name: &str| Binding::Passed(Ref::binding(name));
     let declaration = Declaration::new(kind_ids::INSTANCE)
@@ -1152,7 +1073,10 @@ impl CollectionAt {
 }
 
 /// A forall block, declared at `place` by its instance, whose body is the
-/// unit `body` names, ranging over the collection at `over`.
+/// unit `body` names, bound as a constraint is, its own instance and,
+/// written in braces, the writer passed on, and as a node that runs a unit
+/// is, which its constraints pass on; and the collection it ranges over,
+/// at `over`, below its instance or passed through its writer.
 pub(crate) fn forall_block(
     body: &ConstraintSource,
     over: &CollectionAt,
@@ -1173,8 +1097,10 @@ pub(crate) fn element_constraint(element: &Step, subjects: &SubjectNames) -> Dec
     )
 }
 
-/// A forall block over the values of the unit at `values`, declared at
-/// `place` by its instance, whose body is the unit `body` names.
+/// A forall block over the values of the unit at `values`, a range of
+/// `Int` or a list, declared at `place` by its instance, whose body is the
+/// unit `body` names: bound its body, instance and writer as
+/// [`forall_block`] is, and that unit.
 pub(crate) fn forall_values(
     body: &ConstraintSource,
     values: &InputKey,
@@ -1242,7 +1168,10 @@ impl Position {
 
 /// The name of the binding `name` that holds what the declaration at
 /// `position` of its node's name gives: `name` itself for its only one,
-/// so a node of one declaration binds the names it always has. Built here
+/// so a node of one declaration binds exactly the names it always has.
+/// What differs between a name's declarations is bound once per
+/// declaration so: a sub's table, definition, arguments and braces
+/// ([`member`]), and a cell's own default ([`defaulting`]). Built here
 /// alone, and never parsed back.
 pub(crate) fn at_position(name: &str, position: Position) -> String {
     match position {
@@ -1254,9 +1183,9 @@ pub(crate) fn at_position(name: &str, position: Position) -> String {
 /// `declaration` under `declarations`, the guard tests of each declaration
 /// of its name, in table order, each outermost first, of guard cells of its
 /// declarer, which its node reads before anything else to choose its
-/// declaration ([`crate::declaration_choice::choose`]); unchanged for one
-/// declaration under no guard. Every member an instance declares goes
-/// through here.
+/// declaration ([`crate::declaration_choice::choose`]; rule E,
+/// [`Position`]); unchanged for one declaration under no guard. Every
+/// member an instance declares, a guard cell included, goes through here.
 pub(crate) fn under_choice(
     declaration: Declaration,
     declarations: &[Vec<GuardTest>],
@@ -1299,9 +1228,10 @@ pub(crate) fn unsupplied(failure: &InstanceFailure) -> Declaration {
 /// a root, `defs` and the table are places below the root; below one, they
 /// are passed on from the declarer, as is the table of member kinds. A
 /// sub's writer is its declarer, and so is the solve it is given, whichever
-/// declaration is chosen. Each declaration's table, definition, arguments
-/// and braces are bound at its position ([`at_position`]); its braces only
-/// where it was written with them.
+/// declaration is chosen ([`given_solves`]). Each declaration's table, and
+/// as constants its definition, arguments and braces, are bound at its
+/// position ([`at_position`]); its braces only where it was written with
+/// them.
 pub(crate) fn member(kind: KindId, subs: &[Instantiation], at_root: bool) -> Declaration {
     let declaration = Declaration::new(kind)
         .bind(DEFS, definition_table_binding(at_root))
@@ -1356,7 +1286,10 @@ pub(crate) struct PurposeInstantiation {
 }
 
 /// A purpose instance, declared by its applier, an instance that is a root
-/// or not: as a sub is, its applier its writer, but given no braces and no
+/// or not: the instance kind, passed the definition table and the table of
+/// member kinds, its table read through that definition table, holding its
+/// purpose as its definition and the value arguments its applier wrote as
+/// constants; as a sub is, its applier its writer, but given no braces and no
 /// solve of its applier's, since nothing below it is in any owner's
 /// problem; and each subject bound to its place below the applier, beside
 /// the names of the subjects.

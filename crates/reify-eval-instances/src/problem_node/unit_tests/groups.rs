@@ -202,8 +202,7 @@ fn the_groups_agree_with_the_tie_classes_the_pass_records() {
             .unwrap_or_else(|| panic!("the source defines `{model}Owner`"))
             .members;
         let mut classes: Vec<Vec<String>> = owner
-            .reads()
-            .affects
+            .affects()
             .below_ties
             .iter()
             .filter(|below| below.steps == [PathStep::Member(name("d"))])

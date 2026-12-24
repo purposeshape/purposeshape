@@ -30,8 +30,8 @@ impl Counters {
     /// The display runs of `kind` (contract 2.4, "display runs per kind";
     /// contract 9): how many bodies of it were run for display, to show a
     /// reader of a partial intermediate, and how many of those ran to their
-    /// end. A display run is never a body run (as Leo ruled choice 6,
-    /// esc-10574-4): it is work a fresh evaluation that saw no partial
+    /// end. A display run is never a body run (contract 2.4, the counter
+    /// of display runs; 9): it is work a fresh evaluation that saw no partial
     /// would not do, so `body_runs` never counts it.
     pub fn display_runs(&self, kind: KindId) -> DisplayRuns {
         self.display_runs.get(&kind).copied().unwrap_or_default()

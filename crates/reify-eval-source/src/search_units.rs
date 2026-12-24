@@ -9,8 +9,9 @@
 //! units the table's units are, the definition's own for its table and the
 //! writer's for braces, which is the definition walked; so no earlier pass
 //! sees a unit no member names, and the units a member names keep their
-//! ids. Each table records them in [`SearchReads`], keyed by the unit of
-//! the constraint or objective each is built from.
+//! ids. Each table records them in its own [`SearchReads`]
+//! ([`MemberTable::search`]), keyed by the unit of the constraint or
+//! objective each is built from.
 
 use std::collections::HashMap;
 
@@ -22,7 +23,7 @@ use crate::let_frame::LetFrame;
 use crate::measure_split;
 use crate::member_table::{DeclaredType, MemberTable};
 use crate::search_reads::{MeasureUnit, SearchReads};
-use crate::table_walk::{braces_tables, each_braces_mut, walk};
+use crate::table_walk::{braces_tables, definitions_by_name, each_braces_mut, walk};
 use crate::unit::Unit;
 use crate::unit_id::UnitId;
 
@@ -30,11 +31,7 @@ use crate::unit_id::UnitId;
 /// braces tables included; the definitions they write may be `stdlib`'s.
 pub(crate) fn record(definitions: &mut [Definition], stdlib: &[Definition]) {
     let built: Vec<Built> = {
-        let targets: HashMap<&DefinitionName, &Definition> = definitions
-            .iter()
-            .chain(stdlib)
-            .map(|definition| (&definition.name, definition))
-            .collect();
+        let targets = definitions_by_name(definitions, stdlib);
         definitions
             .iter()
             .map(|definition| built(definition, &targets))
@@ -49,21 +46,15 @@ pub(crate) fn record(definitions: &mut [Definition], stdlib: &[Definition]) {
                 definition.name.name().as_str()
             );
         }
-        set_search(&mut definition.members, built.own);
+        definition.members.set_search(built.own);
         let mut braces = built.braces.into_iter();
         each_braces_mut(&mut definition.members, &mut |held| {
             let search = braces
                 .next()
                 .expect("one recorded search per braces table, in walk order");
-            set_search(held, search);
+            held.set_search(search);
         });
     }
-}
-
-fn set_search(table: &mut MemberTable, search: SearchReads) {
-    let mut reads = table.reads().clone();
-    reads.search = Box::new(search);
-    table.set_reads(reads);
 }
 
 /// What one definition's tables give a search: the units built, each with
@@ -123,7 +114,7 @@ fn table_search(
         id
     };
     let mut search = SearchReads::default();
-    let mut objectives = table.reads().affects.objectives.iter();
+    let mut objectives = table.affects().objectives.iter();
     walk(table, &mut Vec::new(), &mut |member, _| {
         if member.kind.gives_verdict()
             && let Some(unit) = member.unit

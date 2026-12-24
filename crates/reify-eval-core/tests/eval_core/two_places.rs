@@ -12,23 +12,18 @@ use reify_eval_kind_checks::{
     Entry, Mismatch, Unrelated, check, every_kind_has_one_entry, same_as,
 };
 
-use crate::toy::{
-    self, Call, Cell, Collection, Guard, HeldBox, Measure, NondetShape, Part, Scope, Shape, Solve,
-    Solved, ToyKernel, Watch,
-};
+use crate::toy::{self, Cell, HeldBox, Part, ToyKernel, Watch};
 
 /// The table: one entry per toy kind in `toy::TOY_KINDS`.
 fn table() -> Vec<Entry> {
     vec![
         Entry {
-            kind: Cell::ID,
             subject: toy::cell_over([toy::sibling(&["x"]), toy::input("v")]),
             siblings: vec![("x", toy::cell(&["v"]))],
             inputs: vec![toy::named("v", 3_i64)],
             same: same_as::<i64>,
         },
         Entry {
-            kind: Scope::ID,
             subject: toy::scope("inner"),
             siblings: Vec::new(),
             inputs: vec![toy::named(
@@ -38,7 +33,6 @@ fn table() -> Vec<Entry> {
             same: same_as::<toy::Members>,
         },
         Entry {
-            kind: Guard::ID,
             subject: toy::guard(toy::input("holds"), "inner"),
             siblings: Vec::new(),
             inputs: vec![
@@ -48,7 +42,6 @@ fn table() -> Vec<Entry> {
             same: same_as::<toy::Members>,
         },
         Entry {
-            kind: Collection::ID,
             subject: toy::collection(toy::input("n"), toy::input("element")),
             siblings: Vec::new(),
             inputs: vec![
@@ -59,19 +52,16 @@ fn table() -> Vec<Entry> {
         },
         shape_entry(),
         Entry {
-            kind: NondetShape::ID,
             subject: toy::nondet_shape("side"),
             ..shape_entry()
         },
         Entry {
-            kind: Measure::ID,
             subject: toy::measure(toy::sibling(&["s"])),
             siblings: vec![("s", toy::shape("side"))],
             inputs: vec![toy::named("side", 2_i64)],
             same: same_as::<i64>,
         },
         Entry {
-            kind: Call::ID,
             subject: toy::call([toy::input("v")], toy::input("calls")),
             siblings: Vec::new(),
             inputs: vec![
@@ -91,7 +81,6 @@ fn table() -> Vec<Entry> {
 
 fn shape_entry() -> Entry {
     Entry {
-        kind: Shape::ID,
         subject: toy::shape("side"),
         siblings: Vec::new(),
         inputs: vec![toy::named("side", 2_i64)],
@@ -132,21 +121,18 @@ fn solve_entries() -> [Entry; 3] {
     let flags = [vec![Part::Flag(true)]];
     [
         Entry {
-            kind: Solve::ID,
             subject: sibling_solve(),
             siblings: solve_siblings(&["subject"]),
             inputs: vec![ints_problem()],
             same: same_as::<toy::Solution>,
         },
         Entry {
-            kind: Solved::<i64>::ID,
             subject: toy::solved_int(toy::sibling(&["s"]), 0),
             siblings: with_solve.clone(),
             inputs: vec![ints_problem()],
             same: same_as::<i64>,
         },
         Entry {
-            kind: Solved::<bool>::ID,
             subject: toy::solved_flag(toy::sibling(&["s"]), 0),
             siblings: vec![
                 ("u", toy::cell(&["v"])),
@@ -183,19 +169,16 @@ fn ungated(builder: Builder) -> Core {
 fn every_toy_kind_has_a_two_places_entry() {
     let entries = table();
     let registered = toy::TOY_KINDS.iter().map(|(kind, _)| *kind);
-    let covered = entries.iter().map(|entry| entry.kind);
+    let covered = entries.iter().map(Entry::kind);
     assert_eq!(every_kind_has_one_entry(registered, covered), Ok(()));
 }
 
 #[test]
 fn the_two_places_test_holds_for_every_toy_kind() {
     for entry in table() {
-        assert_eq!(
-            check(&entry, toy::with_every_kind, ungated, &unrelated()),
-            Ok(()),
-            "{:?}",
-            entry.kind
-        );
+        if let Err(mismatch) = check(&entry, toy::with_every_kind, ungated, &unrelated()) {
+            panic!("{mismatch:?}");
+        }
     }
 }
 
@@ -255,20 +238,17 @@ fn with_leaky_shape() -> Builder {
 #[test]
 fn two_places_check_catches_resource_minted_id_in_result() {
     let leaky = Entry {
-        kind: LeakyShape::ID,
         subject: Declaration::new(LeakyShape::ID).bind("side", toy::input("side")),
         siblings: Vec::new(),
         inputs: vec![toy::named("side", 2_i64)],
         same: same_as::<LeakyBox>,
     };
-    assert_eq!(
-        check(&leaky, with_leaky_shape, ungated, &unrelated()),
-        Err(Mismatch::Differs {
-            kind: LeakyShape::ID
-        })
+    let found = check(&leaky, with_leaky_shape, ungated, &unrelated());
+    assert!(
+        matches!(found, Err(Mismatch::Differs { kind, .. }) if kind == LeakyShape::ID),
+        "{found:?}"
     );
-    assert_eq!(
-        check(&shape_entry(), with_leaky_shape, ungated, &unrelated()),
-        Ok(())
-    );
+    if let Err(mismatch) = check(&shape_entry(), with_leaky_shape, ungated, &unrelated()) {
+        panic!("{mismatch:?}");
+    }
 }

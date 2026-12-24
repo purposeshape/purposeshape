@@ -20,7 +20,7 @@ use crate::store_validity::families::{
     limits_on_a_call_and_its_child_under_a_trial, roots_of_one_source_binding_k,
     sibling_instances_of_one_source, slots_reading_their_arguments,
 };
-use crate::store_validity::gate::{Extent, walked, walked_across_a_version_bump};
+use crate::store_validity::gate_walk::{Extent, walked, walked_across_a_version_bump};
 
 #[test]
 #[ignore = "wider store-validity walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]

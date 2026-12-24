@@ -39,8 +39,9 @@ use crate::member_table::{CollectionMember, DeclaredType, Member, MemberTable};
 use crate::reference_table::{ReferenceRead, ReferenceRoot};
 use crate::table_reads::{ArgumentRead, Readable, TableReads, UnlistedUnknown, WrittenReads};
 use crate::table_walk::{
-    Frame, Holder, argument_units, braces_tables, each_braces_mut, named, own_units, parameters,
-    placement_unit, reachable, walk, written_instances,
+    Absorb, Frame, Holder, Settling, argument_units, braces_tables, definitions_by_name,
+    each_braces_mut, named, own_units, parameters, placement_unit, reachable, settle, walk,
+    written_instances,
 };
 use crate::unit::{Argument, ArgumentScope};
 use crate::unit_id::UnitId;
@@ -152,8 +153,7 @@ struct Closures {
     inside: Readable,
 }
 
-impl Closures {
-    /// Adds `fresh`; whether anything grew.
+impl Absorb for Closures {
     fn absorb(&mut self, fresh: Closures) -> bool {
         let mut grew = self.everything.absorb(&fresh.everything);
         grew |= self.inside.absorb(&fresh.inside);
@@ -181,11 +181,7 @@ impl<'d> Pass<'d> {
     /// The pass over `program` and the definitions of `stdlib` it reaches,
     /// iterated until no closure grows.
     fn settled(program: &'d [Definition], stdlib: &'d [Definition]) -> Self {
-        let definitions: HashMap<&DefinitionName, &Definition> = program
-            .iter()
-            .chain(stdlib)
-            .map(|definition| (&definition.name, definition))
-            .collect();
+        let definitions = definitions_by_name(program, stdlib);
         let order = reachable(program, &definitions, |_| Vec::new());
         for definition in &order {
             definition.units.debug_assert_reads_current();
@@ -195,20 +191,8 @@ impl<'d> Pass<'d> {
             closures: HashMap::new(),
             none: Closures::default(),
         };
-        loop {
-            let mut grew = false;
-            for definition in &order {
-                let fresh = pass.closures_of_new(definition);
-                grew |= pass
-                    .closures
-                    .entry(&definition.name)
-                    .or_default()
-                    .absorb(fresh);
-            }
-            if !grew {
-                return pass;
-            }
-        }
+        settle(&mut pass, &order);
+        pass
     }
 
     fn closures(&self, definition: &DefinitionName) -> &Closures {
@@ -222,6 +206,11 @@ impl<'d> Pass<'d> {
             _ => None,
         }
     }
+}
+
+impl<'d> Settling for Pass<'d> {
+    type Item = &'d Definition;
+    type Closures = Closures;
 
     /// `definition`'s closures, rebuilt from the closures of all.
     fn closures_of_new(&self, definition: &'d Definition) -> Closures {
@@ -288,6 +277,12 @@ impl<'d> Pass<'d> {
         fresh
     }
 
+    fn closure_mut(&mut self, definition: &'d Definition) -> &mut Closures {
+        self.closures.entry(&definition.name).or_default()
+    }
+}
+
+impl<'d> Pass<'d> {
     /// What a constraint of `table`, in `frame`, reads, each in the
     /// instance's numbering; and what anything inside an instance of it
     /// reads.
@@ -670,8 +665,6 @@ impl<'d> Pass<'d> {
             making: Box::new(self.making(definition)),
             inside,
             unlisted: unlisted_in_units(frame, &definition.members, anchored, true),
-            affects: Box::default(),
-            search: Box::default(),
         };
         let braces = braces_tables(&definition.members)
             .into_iter()

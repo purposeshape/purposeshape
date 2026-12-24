@@ -51,7 +51,7 @@ mod member_table;
 mod module_context;
 mod names;
 mod objective;
-pub mod objective_terms;
+mod objective_terms;
 mod padded_defaults;
 mod port_body;
 mod precision;
