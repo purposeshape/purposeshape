@@ -14,11 +14,12 @@
 //!   `FdmSlicerUnavailable`.
 //! - A "stub engine" registers only `fdm::as_printed_material`, bound to the
 //!   public dispatch seam with an injected `#!/bin/sh` stub slicer that copies
-//!   `common::as_printed::r0_toolpath_gcode()` to its `-o` path. Everything
-//!   but slicer resolution is production: compile, load, lowering, dispatch
-//!   and redispatch, realization projection, a real subprocess and the R0
-//!   mapping. No `$PATH` mutation (it would race the test threads), and no
-//!   override of a registered target (`register_compute_fn` panics on one).
+//!   [`bed_centred_gcode`] to its `-o` path: G-code in the slicer's bed frame,
+//!   not the body's, as a PrusaSlicer that arranges the model would emit.
+//!   Everything but slicer resolution is production: compile, load, lowering,
+//!   dispatch and redispatch, realization projection, a real subprocess and
+//!   the R0 mapping. No `$PATH` mutation (it would race the test threads), and
+//!   no override of a registered target (`register_compute_fn` panics on one).
 //! - The FEA consumer solves the R0 and R-fast fields the `.ri` produced.
 //!
 //! Every test gates on `reify_kernel_occt::OCCT_AVAILABLE`: the body realizes
@@ -43,9 +44,10 @@ use reify_test_support::check_faithful;
 /// The ladder's registered target.
 const LADDER_TARGET: &str = "fdm::as_printed_material";
 
-/// The `.ri` source: one structure with a corner-anchored 40 × 40 × 10 mm box
-/// body and its as-printed material, at `target_fidelity` N (the declared
-/// default when `None`).
+/// The `.ri` source: one structure with a 40 × 40 × 10 mm box body spanning
+/// [0, 40] × [0, 40] × [10, 20] mm (lifted off z = 0, so a slicer's
+/// drop-to-bed shows) and its as-printed material, at `target_fidelity` N
+/// (the declared default when `None`).
 fn ladder_source(target_fidelity: Option<i64>) -> String {
     let options = match target_fidelity {
         Some(n) => format!(", AsPrintedOptions(target_fidelity: {n})"),
@@ -57,7 +59,7 @@ import std.fdm.as_printed
 import std.si_units
 
 structure FidelityLadder {{
-    let body = translate(box(40mm, 40mm, 10mm), 20mm, 20mm, 5mm)
+    let body = translate(box(40mm, 40mm, 10mm), 20mm, 20mm, 15mm)
     let material = as_printed_material(body, FDMProcess(){options})
 }}
 "
@@ -134,26 +136,61 @@ const DEFAULT_SCENARIO: usize = 1;
 const OFF_LADDER_SCENARIO: usize = 2;
 const FEA_SCENARIO: usize = 3;
 
+/// The toolpath a slicer that centres the body on a 200 × 200 mm bed emits:
+/// `r0_toolpath_gcode()` moved +80 mm in X and Y, from the body's
+/// [0, 40] × [0, 40] mm footprint to [80, 120] × [80, 120] mm. Z is
+/// unchanged: the slicer slices from the body's lowest point, so the first
+/// layer sits at 0.2 mm although the body starts at z = 10 mm.
+#[cfg(unix)]
+fn bed_centred_gcode() -> String {
+    const BED_OFFSET_MM: f64 = 80.0;
+    r0_toolpath_gcode()
+        .lines()
+        .map(|line| {
+            if !line.starts_with("G1 ") {
+                return line.to_string();
+            }
+            line.split(' ')
+                .map(|word| match word.split_at_checked(1) {
+                    Some((axis @ ("X" | "Y"), mm)) => {
+                        let mm: f64 = mm.parse().expect("a numeric G-code coordinate");
+                        format!("{axis}{}", mm + BED_OFFSET_MM)
+                    }
+                    _ => word.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .map(|line| line + "\n")
+        .collect()
+}
+
 /// A `#!/bin/sh` stub slicer and the file it appends one line to per run.
 struct StubSlicer {
+    /// Holds the stub's directory. A static is never dropped, so the
+    /// directory outlives the run; its unique name keeps concurrent runs of
+    /// this harness apart.
+    _dir: tempfile::TempDir,
     path: PathBuf,
     counter: PathBuf,
 }
 
 impl StubSlicer {
-    /// Write scenario `scenario`'s stub under this test binary's target tmp
-    /// dir: it appends a line to its counter, then copies a file holding
-    /// `r0_toolpath_gcode()` to the path after `-o`.
+    /// Write scenario `scenario`'s stub into a fresh directory under this
+    /// test binary's target tmp dir: it appends a line to its counter, then
+    /// copies a file holding [`bed_centred_gcode`] to the path after `-o`.
     #[cfg(unix)]
     fn write(scenario: usize) -> StubSlicer {
         use std::os::unix::fs::PermissionsExt;
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join("as_printed_fidelity_ladder")
-            .join(format!("scenario-{scenario}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create the stub dir");
+        let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        std::fs::create_dir_all(tmp).expect("create the target tmp dir");
+        let owned = tempfile::Builder::new()
+            .prefix(&format!("as_printed_fidelity_ladder-scenario-{scenario}-"))
+            .tempdir_in(tmp)
+            .expect("create the stub dir");
+        let dir = owned.path();
         let gcode = dir.join("r0.gcode");
-        std::fs::write(&gcode, r0_toolpath_gcode()).expect("write the stub's G-code");
+        std::fs::write(&gcode, bed_centred_gcode()).expect("write the stub's G-code");
         let counter = dir.join("run-count");
         let path = dir.join("stub-slicer.sh");
         let body = format!(
@@ -165,7 +202,11 @@ impl StubSlicer {
         std::fs::write(&path, body).expect("write the stub slicer");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
             .expect("chmod +x the stub slicer");
-        StubSlicer { path, counter }
+        StubSlicer {
+            _dir: owned,
+            path,
+            counter,
+        }
     }
 
     /// How many times the stub ran.
@@ -271,11 +312,8 @@ fn assert_aabb_near(got: [[f64; 3]; 2], want: [[f64; 3]; 2], tol: f64, what: &st
     }
 }
 
-/// The corner-anchored body's AABB.
-const BODY_AABB: [[f64; 3]; 2] = [[0.0, 0.0, 0.0], [0.040, 0.040, 0.010]];
-
-/// `r0_toolpath_gcode()`'s bead-centerline AABB.
-const R0_TOOLPATH_AABB: [[f64; 3]; 2] = [[0.0, 0.0, 0.0002], [0.040, 0.020, 0.0004]];
+/// The body's AABB.
+const BODY_AABB: [[f64; 3]; 2] = [[0.0, 0.0, 0.010], [0.040, 0.040, 0.020]];
 
 fn coded(diagnostics: &[Diagnostic], code: DiagnosticCode) -> Vec<&Diagnostic> {
     diagnostics
@@ -339,8 +377,10 @@ fn production_ladder_at_r0_follows_slicer_discovery() {
     }
 }
 
-/// (2) target_fidelity = 1 with a slicer: the R0 field over the sliced
-/// toolpath's domain, from one real subprocess run.
+/// (2) target_fidelity = 1 with a slicer: the R0 field over the body's AABB,
+/// from one real subprocess run. The stub's toolpath sits in the slicer's bed
+/// frame ([`bed_centred_gcode`]), so a domain taken from the toolpath would
+/// miss the body the FEA consumer meshes.
 #[cfg(unix)]
 #[test]
 fn target_fidelity_one_slices_and_maps_r0() {
@@ -349,9 +389,9 @@ fn target_fidelity_one_slices_and_maps_r0() {
     assert_eq!(zone_laws(&built.material), ["OrthotropicMaterial"; 3]);
     assert_aabb_near(
         packed_aabb(&built.material),
-        R0_TOOLPATH_AABB,
-        1e-12,
-        "the R0 domain is the toolpath's bead AABB, not the body's",
+        BODY_AABB,
+        1e-6,
+        "the R0 domain is the body's AABB, not the bed-frame toolpath's",
     );
     for code in [
         DiagnosticCode::FdmSlicerUnavailable,
