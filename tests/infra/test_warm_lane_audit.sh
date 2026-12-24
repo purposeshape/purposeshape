@@ -24,6 +24,9 @@
 #       wins over it and --mount over both, the four retired alias names exit
 #       2, a mount-shaped --mount warns "looks like the XFS mount", and
 #       nothing resolving still exits 0 but warns "no worktrees dir resolved".
+#   W — scripts/lib_lane_entry.sh at its own seam (task 8641): each helper's
+#       answers called directly, and the lib's purity contract (sourcing and
+#       calling change no shell option, variable or function).
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 
@@ -3494,5 +3497,194 @@ done
 REIFY_WARM_LANE_MOUNT="$V_XFS" ORACLE_MAP="$V_MAP" run_helper --status-cmd "$V_ORACLE"
 assert "V5: REIFY_WARM_LANE_MOUNT alone carries no unresolved-dir warning" \
     bash -c '! printf "%s\n" "$1" | grep -qF "no worktrees dir resolved"' _ "$ERR_OUT"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Block W — scripts/lib_lane_entry.sh at its own seam (task 8641)
+#
+# The audit is the lib's one consumer, and Blocks E, U, S and the resident walk
+# reach its two helpers only through the CLI. If the audit stopped calling one,
+# that helper would lose all coverage, and none of them checks the lib header's
+# purity claims. W calls each helper directly in a fresh bash under
+# set -euo pipefail, the shell options the audit sources it under. PRD
+# docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md D12 puts all
+# coverage beyond its one new member into existing members, so it lives here.
+# ──────────────────────────────────────────────────────────────────────────────
+echo ""
+echo "--- Block W: lib_lane_entry.sh at its own seam ---"
+
+LANE_ENTRY_LIB="$REPO_ROOT/scripts/lib_lane_entry.sh"
+
+# run_lane_entry FN ARGS... — runs FN ARGS with the lib sourced under
+# set -euo pipefail, capturing W_OUT (stdout), W_ERR (stderr) and W_RC.
+run_lane_entry() {
+    local rc=0
+    > "$ERR_FILE"
+    W_OUT="$(bash -c 'set -euo pipefail; source "$1"; shift; "$@"' \
+        lane-entry "$LANE_ENTRY_LIB" "$@" 2>"$ERR_FILE")" || rc=$?
+    W_ERR="$(cat "$ERR_FILE")"
+    W_RC=$rc
+}
+
+# _w_answer RC — the last run_lane_entry returned RC and printed nothing at all.
+_w_answer() {
+    [ "$W_RC" -eq "$1" ] && [ -z "$W_OUT" ] && [ -z "$W_ERR" ] && return 0
+    printf 'rc=%s stdout=[%s] stderr=[%s]\n' "$W_RC" "$W_OUT" "$W_ERR"
+    return 1
+}
+
+# -- W(a): lane_entry_matches_glob <value> <comma-separated-globs> -------------
+run_lane_entry lane_entry_matches_glob data/queue/write_queue.db 'data/queue/*.db*'
+assert "W1: a value matching the one glob returns 0, printing nothing" _w_answer 0
+run_lane_entry lane_entry_matches_glob data/other/x 'data/queue/*.db*,data/other/*'
+assert "W2: a value matching a later element of a comma list returns 0" _w_answer 0
+run_lane_entry lane_entry_matches_glob README.md 'data/queue/*.db*,data/other/*'
+assert "W3: a value matching no element of a comma list returns 1, printing nothing" \
+    _w_answer 1
+run_lane_entry lane_entry_matches_glob README.md ''
+assert "W4: an empty glob list matches nothing (returns 1)" _w_answer 1
+
+# W5: CWD-independence at the seam (Block U is the CLI-level case). From W_CWD
+# the glob pathname-expands to the -shm/-wal files, so a split that expanded it
+# would compare write_queue.db against those two literals and miss.
+W_CWD="$(mktemp -d /tmp/test-warm-lane-audit-w-cwd-XXXXXX)"
+_TMPDIRS+=("$W_CWD")
+mkdir -p "$W_CWD/data/queue"
+touch "$W_CWD/data/queue/write_queue.db-shm" "$W_CWD/data/queue/write_queue.db-wal"
+assert "W5: fixture precondition — the glob really expands in W_CWD" \
+    bash -c 'cd "$1" && set -- data/queue/*.db* && [ "$1" != "data/queue/*.db*" ]' _ "$W_CWD"
+pushd "$W_CWD" >/dev/null
+run_lane_entry lane_entry_matches_glob data/queue/write_queue.db 'data/queue/*.db*'
+popd >/dev/null
+assert "W5: ...and from there the glob is still matched as a pattern (returns 0)" \
+    _w_answer 0
+
+assert "W6: lane_entry_matches_glob runs no external command (it matches with PATH=/nonexistent)" \
+    bash -c 'set -euo pipefail; source "$1"; PATH=/nonexistent; lane_entry_matches_glob a "x,a"' \
+    _ "$LANE_ENTRY_LIB"
+
+# -- W(b): lane_entry_is_git_worktree <dir> ------------------------------------
+W_REPO="$(mktemp -d /tmp/test-warm-lane-audit-w-repo-XXXXXX)"
+_TMPDIRS+=("$W_REPO")
+make_lane "$W_REPO/lane"
+mkdir "$W_REPO/plain"
+: > "$W_REPO/file"
+
+run_lane_entry lane_entry_is_git_worktree "$W_REPO/lane"
+assert "W7: a git work tree returns 0, printing nothing" _w_answer 0
+run_lane_entry lane_entry_is_git_worktree "$W_REPO/lane/.git"
+assert "W8: a git dir returns 0, printing nothing" _w_answer 0
+# The ceiling stops git's upward search at W_REPO, so the answer cannot depend
+# on whatever repository the temp dir happens to sit under.
+GIT_CEILING_DIRECTORIES="$W_REPO" run_lane_entry lane_entry_is_git_worktree "$W_REPO/plain"
+assert "W9: a directory git does not resolve returns 1, not git's own 128, and prints nothing" \
+    _w_answer 1
+run_lane_entry lane_entry_is_git_worktree "$W_REPO/file"
+assert "W10: a regular file returns 1, printing nothing" _w_answer 1
+run_lane_entry lane_entry_is_git_worktree "$W_REPO/missing"
+assert "W10: a missing path returns 1, printing nothing" _w_answer 1
+run_lane_entry lane_entry_is_git_worktree ""
+assert "W10: an empty argument returns 1, printing nothing" _w_answer 1
+
+# -- W(c): sourcing and calling the lib leave the sourcing shell unchanged -----
+# The three-stage probe of tests/infra/test_lib_task_status.py: the shell's
+# options, variables and functions are recorded before `source LIB`, after it
+# (sourced) and after `eval CALLS` (called). The snapshot function and every
+# name the probe itself creates exist before the first snapshot, so a name the
+# lib's source or one of its calls adds is the only diff. compgen exits 1 when
+# nothing matches, which pipefail would turn into the probe's own failure.
+W_PROBE='
+set -euo pipefail
+lib="$1" out="$2" calls="$3"
+snapshot() {
+    printf "%s\n" "$-" > "$out/flags.$1"
+    shopt -po > "$out/set-o.$1"
+    shopt -p > "$out/shopt.$1"
+    compgen -v | sort > "$out/vars.$1"
+    { compgen -A function || true; } | sort > "$out/fns.$1"
+}
+snapshot before
+source "$lib" > "$out/source.stdout" 2> "$out/source.stderr"
+snapshot sourced
+eval "$calls" > "$out/calls.stdout" 2> "$out/calls.stderr"
+snapshot called
+'
+W_PROBE_DIR="$(mktemp -d /tmp/test-warm-lane-audit-w-probe-XXXXXX)"
+_TMPDIRS+=("$W_PROBE_DIR")
+
+# _w_probe NAME LIB CALLS — runs the probe into $W_PROBE_DIR/NAME.
+_w_probe() {
+    mkdir -p "$W_PROBE_DIR/$1"
+    bash -c "$W_PROBE" purity-probe "$2" "$W_PROBE_DIR/$1" "$3"
+}
+
+# _w_unchanged NAME FROM TO STEM... — each snapshot STEM is identical at FROM and TO.
+_w_unchanged() {
+    local dir="$W_PROBE_DIR/$1" from="$2" to="$3" stem
+    shift 3
+    for stem in "$@"; do
+        cmp -s "$dir/$stem.$from" "$dir/$stem.$to" && continue
+        echo "$stem changed from $from to $to:"
+        diff "$dir/$stem.$from" "$dir/$stem.$to" || true
+        return 1
+    done
+}
+
+# _w_added NAME FROM TO STEM — the lines snapshot STEM gained from FROM to TO.
+_w_added() {
+    comm -13 "$W_PROBE_DIR/$1/$4.$2" "$W_PROBE_DIR/$1/$4.$3"
+}
+
+# _w_empty FILE... — every FILE is empty.
+_w_empty() {
+    local f
+    for f in "$@"; do
+        [ -s "$f" ] && { echo "$f is not empty:"; cat "$f"; return 1; }
+    done
+    return 0
+}
+
+: > "$W_PROBE_DIR/empty.sh"
+printf 'leaky_fn() { leaked=1; }\n' > "$W_PROBE_DIR/leaky.sh"
+# Every branch of both helpers once; a 1 answer is not a probe failure.
+W_CALLS="lane_entry_matches_glob data/queue/write_queue.db 'data/queue/*.db*'
+lane_entry_matches_glob README.md 'data/queue/*.db*,data/other/*' || true
+lane_entry_matches_glob README.md '' || true
+lane_entry_is_git_worktree '$W_REPO/lane'
+lane_entry_is_git_worktree '$W_REPO/file' || true
+lane_entry_is_git_worktree '$W_REPO/missing' || true"
+
+# _w_unchanged_throughout NAME STEM... — unchanged by the source and by the calls.
+_w_unchanged_throughout() {
+    local name="$1"
+    shift
+    _w_unchanged "$name" before sourced "$@" && _w_unchanged "$name" sourced called "$@"
+}
+
+assert "W11: control — the probe of an empty lib runs" \
+    _w_probe empty "$W_PROBE_DIR/empty.sh" ':'
+assert "W11: control — ...and sees no change at any stage, so a diff below is the lib's" \
+    _w_unchanged_throughout empty flags set-o shopt vars fns
+assert "W11: control — the probe of a lib whose function sets a global runs" \
+    _w_probe leaky "$W_PROBE_DIR/leaky.sh" 'leaky_fn'
+assert "W11: control — ...and the called snapshot sees exactly that global" \
+    bash -c '[ "$1" = "leaked" ]' _ "$(_w_added leaky sourced called vars)"
+
+assert "W12: the probe sources the lib and calls every helper under set -euo pipefail" \
+    _w_probe lib "$LANE_ENTRY_LIB" "$W_CALLS"
+assert "W12: sourcing the lib and calling its helpers print nothing" \
+    _w_empty "$W_PROBE_DIR/lib/source.stdout" "$W_PROBE_DIR/lib/source.stderr" \
+        "$W_PROBE_DIR/lib/calls.stdout" "$W_PROBE_DIR/lib/calls.stderr"
+assert "W13: no set flag, set -o option or shopt changes, by the source or by the calls" \
+    _w_unchanged_throughout lib flags set-o shopt
+assert "W14: sourcing adds no shell variable" \
+    bash -c '[ -z "$1" ]' _ "$(_w_added lib before sourced vars)"
+assert "W14: calling every helper leaves no variable behind (every working name is local)" \
+    bash -c '[ -z "$1" ]' _ "$(_w_added lib sourced called vars)"
+assert "W15: sourcing adds exactly the two helpers" \
+    bash -c '[ "$1" = "$2" ]' _ "$(_w_added lib before sourced fns)" \
+    "$(printf '%s\n' lane_entry_is_git_worktree lane_entry_matches_glob)"
+assert "W15: ...removes no function, and the calls define none" \
+    bash -c '[ -z "$1$2" ]' _ "$(_w_added lib sourced before fns)" \
+    "$(_w_added lib sourced called fns)"
 
 test_summary
