@@ -145,12 +145,18 @@ _lacks_text() { ! grep -qF -- "$2" "$1"; }   # <file> <literal> -> 0 if ABSENT
 # CAUSALLY guarantees the holder owns `flock -x` before the contended acquire
 # starts -- without it the exactly-one-sentinel assertions can go green-on-a-lie
 # under host load. Modelled on tests/infra/test_verify_semaphore_e2e.sh:1119-1123.
-# The 45s hold deliberately outlives every outer `timeout` below.
+# The hold is tied to an EVENT, not to the clock: the holder `exec`s into a sleep
+# that only _reap_slot / the EXIT trap ends, so it outlives every outer `timeout`
+# below (Section C's nested run_all.sh runs under `timeout 300`) however slow the
+# host is. A fixed `sleep 45` could release before a throttled worker tried to
+# acquire, and C1/C5 would then see no contention (task 12844). The 1800s is only
+# an anti-hang cap for a holder orphaned by a SIGKILLed suite, above run_all's
+# 1200s member budget; no run reaches it.
 _HOLDER_PID=""
 _hold_slot() {  # <lock-base> <slot-n>
     local _lock="$1" _slot="$2" _ready="$1.ready-$2" _i=0
     rm -f "$_ready"
-    ( flock -x 9; : > "$_ready"; sleep 45 ) 9>>"${_lock}.slot-${_slot}" &
+    ( flock -x 9; : > "$_ready"; exec sleep 1800 ) 9>>"${_lock}.slot-${_slot}" &
     _HOLDER_PID=$!
     _HOLDERS+=("$_HOLDER_PID")
     while [ ! -e "$_ready" ]; do
@@ -391,7 +397,7 @@ echo "--- A6: what run_all.sh's re-emission sanitizer does to this family (drift
 _a6_rules_of() {
     local _a6_fn="$1" _a6_src
     _a6_src="$(sed -n "/^${_a6_fn}() {\$/,/^}\$/p" "$RUN_ALL_OUTPUT_LIB")"
-    if printf '%s\n' "$_a6_src" | grep -q -- '_RA_SANITIZE_SED\[@\]'; then
+    if [[ $_a6_src == *'_RA_SANITIZE_SED[@]'* ]]; then
         _a6_src="${_a6_src}
 $(sed -n 's/^_RA_SANITIZE_SED=(\(.*\))$/\1/p' "$RUN_ALL_OUTPUT_LIB" | head -1)"
     fi
@@ -399,6 +405,32 @@ $(sed -n 's/^_RA_SANITIZE_SED=(\(.*\))$/\1/p' "$RUN_ALL_OUTPUT_LIB" | head -1)"
         | grep -oE -- '-e "\$[A-Za-z_][A-Za-z0-9_]*"' \
         | sed 's/^-e "\$//; s/"$//' || true
 }
+
+# A6i: the A6 derivation must be a pure predicate on the captured source. A
+# reader that quits early (grep -q) behind a printf, under this suite's
+# pipefail, reports a PRESENT array reference as absent via SIGPIPE 141. Real
+# sanitizing bodies are ~240 bytes, so they lose that race only under load; the
+# ~1.1 MB tail here overflows the 64 KiB pipe buffer, which makes it certain
+# (task 12844). Counts only in the description (SELF-POLLUTION DISCIPLINE).
+A6I_FIXTURE="$TMPA/a6i-run_all_output_lib.sh"
+{
+    printf '%s\n' \
+        "_A6I_A='s/x/X/'" \
+        "_A6I_B='s/y/Y/'" \
+        "_A6I_C='s/z/Z/'" \
+        '_RA_SANITIZE_SED=(-e "$_A6I_A" -e "$_A6I_B" -e "$_A6I_C")' \
+        '_a6i_sanitized() {' \
+        '    sed "${_RA_SANITIZE_SED[@]}" "$1"'
+    awk 'BEGIN{for(i=0;i<110000;i++) print "    : pad"}'
+    printf '%s\n' '}'
+} > "$A6I_FIXTURE"
+A6I_NAMES="$(RUN_ALL_OUTPUT_LIB="$A6I_FIXTURE" _a6_rules_of _a6i_sanitized)"
+A6I_N="$(grep -c . <<<"$A6I_NAMES" || true)"
+_a6i_names_ok() {  # <derived-list>
+    [ "$1" = "$(printf '%s\n%s\n%s' _A6I_A _A6I_B _A6I_C)" ]
+}
+assert "A6i: the derivation finds the hoisted chain behind a function body larger than a pipe buffer (derived $A6I_N)" \
+    _a6i_names_ok "$A6I_NAMES"
 
 A6_EMIT_NAMES="$(_a6_rules_of _ra_emit_sanitized)"
 A6_DETAIL_NAMES="$(_a6_rules_of _ra_collect_fail_detail)"
