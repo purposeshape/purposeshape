@@ -329,6 +329,16 @@ pub fn open_triangle_mesh() -> Mesh {
     }
 }
 
+/// [`open_triangle_mesh`] with vertex 0's x set to NaN. It breaks Finite, the
+/// obligation no [`MeshContractMode`] waives, so a mint refuses it under
+/// Enforce and Warn alike. It is open too, but Finite is checked first, so the
+/// refusal names Finite.
+pub fn non_finite_triangle_mesh() -> Mesh {
+    let mut mesh = open_triangle_mesh();
+    mesh.vertices[0] = f32::NAN;
+    mesh
+}
+
 /// The test fixtures' single mesh-contract mint: [`Mesh::into_validated`] at
 /// tol 0.0 under [`MeshContractMode::Enforce`], as
 /// `docs/prds/v0_6/kernel-interface-typed-seam.md` C3 requires.
@@ -349,6 +359,25 @@ pub fn validated(mesh: Mesh) -> ValidatedMesh {
 #[cfg(test)]
 mod tests {
     use reify_ir::EdgeKind;
+    use reify_ir::geometry::{MeshContractMode, MeshInvariant};
+
+    /// The non-finite triangle breaks Finite, which no posture waives, so a
+    /// mint refuses it under Enforce and Warn alike, naming Finite (checked
+    /// before the Closed obligation the open triangle also breaks).
+    #[test]
+    fn the_non_finite_triangle_is_refused_naming_finite_under_every_posture() {
+        for posture in [MeshContractMode::Enforce, MeshContractMode::Warn] {
+            let Err(boxed) = super::non_finite_triangle_mesh().into_validated(0.0, posture) else {
+                panic!("{posture:?}: a mint must refuse the non-finite triangle");
+            };
+            let (_, violation) = *boxed;
+            assert_eq!(
+                violation.invariant,
+                MeshInvariant::Finite,
+                "{posture:?}: the refusal must name Finite"
+            );
+        }
+    }
 
     /// The tessellated box is `prismatic_box_mesh` with a topology that
     /// validates against it: 6 faces of 2 consecutive triangles each, 12
