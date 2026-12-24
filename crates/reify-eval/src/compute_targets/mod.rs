@@ -57,7 +57,7 @@ pub(crate) mod point_support;
 pub mod shell_solve;
 /// Task 8252 (coordinate-target-fea ζ): the one rule for the synthetic box
 /// grid the static and modal solves mesh (C8), and its DOF ceiling.
-// Unconsumed until the static (step-4) and modal (step-6) callers are wired.
+// `SyntheticSolve::Modal` is unconsumed until the modal caller (step-6) is wired.
 #[allow(dead_code)]
 pub(crate) mod synthetic_grid;
 /// Task 7260 (shift-invert γ): the two diagnostics a shift-honouring eigensolve

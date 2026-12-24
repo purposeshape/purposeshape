@@ -238,6 +238,7 @@ use super::stdlib_inputs::{
     material_density, partition_supports, read_component, read_point3, read_positional,
     required_field, structure_fields, support_structure_name, declared_cg_solver_options,
 };
+use super::synthetic_grid::{SyntheticSolve, synthetic_grid};
 use crate::arg_acceptance::{dimensionless_spec, length_spec, pressure_spec};
 use reify_solver_elastic::{
     FeaFailure, SupportKind, cg_cap_failure, find_degenerate_tet, thin_body_advisory,
@@ -1213,10 +1214,29 @@ fn tet_boundary_conditions(
     provided_mesh: Option<&SolverMesh>,
     route_diagnostics: &mut Vec<Diagnostic>,
 ) -> BcNodeSetOverride {
+    let validation_mesh = match provided_mesh {
+        Some(mesh) => ValidationMesh::Provided(mesh),
+        None => {
+            // The grid the single-shot solve meshes: `solve_cantilever_fea`
+            // applies the same rule to the same inputs (its `bcs` carry
+            // `inputs.points`). A capped grid warns once, here.
+            let dims = [inputs.length, inputs.width, inputs.height];
+            let grid = synthetic_grid(
+                dims,
+                !inputs.points.is_empty(),
+                ElementOrder::P1,
+                SyntheticSolve::ElasticStatic,
+            );
+            route_diagnostics.extend(grid.capped_warning());
+            ValidationMesh::Synthetic {
+                dims,
+                counts: grid.counts,
+            }
+        }
+    };
     route_diagnostics.extend(point_support_violations(
         &inputs.points,
-        provided_mesh,
-        [inputs.length, inputs.width, inputs.height],
+        validation_mesh,
         inputs.apply_face_clamp,
     ));
     let handle = inputs.realized_handle?;
@@ -1497,9 +1517,9 @@ fn solve_tet_route(
 /// seed `fea` solve.
 ///
 /// Performance. Both lanes pay the coarse solve twice: the uniform lane's
-/// `CantileverAdaptiveProblem` seeds its grid at the exact
-/// `synthetic_grid_counts(length, height)` resolution the single-shot `fea`
-/// solve already ran at, and the localized lane's FIRST
+/// `CantileverAdaptiveProblem` seeds its grid at the exact legacy
+/// `synthetic_grid` resolution the single-shot `fea` solve already ran at
+/// (the lane never sees a coordinate kind), and the localized lane's FIRST
 /// `solve_and_estimate` re-solves the very realized mesh `fea` was computed
 /// on. Eliminating this would need either `run_adaptive_refinement` /
 /// `AdaptiveProblem` (in `reify_solver_elastic::adaptive`) to accept a
@@ -2073,6 +2093,16 @@ impl Default for CantileverBcs {
             apply_face_clamp: true,
             point_supports: Vec::new(),
         }
+    }
+}
+
+impl CantileverBcs {
+    /// Whether any boundary condition is addressed by coordinate (a point
+    /// support today), which selects the C8 synthetic grid
+    /// ([`synthetic_grid`]). The one predicate the later coordinate kinds
+    /// (point forces, point masses) extend.
+    pub(crate) fn has_coordinate_kind(&self) -> bool {
+        !self.point_supports.is_empty()
     }
 }
 
@@ -2926,40 +2956,10 @@ fn warm_start_beneficial(
     warm_res_sq < f_norm_sq
 }
 
-// ── synthetic_grid_counts / solve_cantilever_fea ─────────────────────────────
-
-/// Maximum nx for the synthetic cantilever mesh (task #4877).
-///
-/// Derived from the synthetic DOF formula and `PARALLEL_DOF_THRESHOLD`:
-/// - n_dofs = 3·(nx+1)·(ny+1)·(nz+1) = 3·(nx+1)·2·7 = 42·(nx+1)  (ny=1, nz=6)
-/// - For n_dofs < PARALLEL_DOF_THRESHOLD (10,000): nx ≤ 237
-/// - NX_MAX = 120 satisfies that bound (42·121 = 5,082 < 10,000) with headroom,
-///   and is ≥ 60 so every body with L/h ≤ 20 (including the standard cantilever
-///   nx=60) is untouched by the clamp.
-///
-/// The thin-body advisory already tells users that P1 tets are unreliable for
-/// thin bodies (aspect ratio > 20) regardless of refinement; the solve only needs
-/// to TERMINATE on the serial path.  Capping nx ensures exactly that.
-const NX_MAX: usize = 120;
-
-/// Return synthetic box-mesh grid counts `(nx, ny, nz)` for a cantilever body.
-///
-/// P1 constant-strain tets shear-lock in bending ∝ (δ_x/δ_z)²; scaling
-/// `nx ∝ nz·(L/h)` keeps elements near-cubic in the XZ bending plane
-/// (e.g. L=1 m, h=0.1 m, nz=6 ⇒ nx=60).  `ny=1`: bending is about Y so a
-/// single element layer suffices.
-///
-/// `nx` is clamped to `[1, NX_MAX]` (task #4877) so the synthetic mesh stays
-/// below `PARALLEL_DOF_THRESHOLD`, forcing the load-independent serial
-/// (Deterministic) path for thin bodies (L/h > 20).  Bodies with L/h ≤ 20 are
-/// unaffected (their nx ≤ 120 = NX_MAX).
-///
-fn synthetic_grid_counts(length: f64, height: f64) -> (usize, usize, usize) {
-    let nz: usize = 6;
-    let nx: usize = ((length / height * nz as f64).round() as usize).clamp(1, NX_MAX);
-    let ny: usize = 1;
-    (nx, ny, nz)
-}
+// ── synthetic mesh / solve_cantilever_fea ───────────────────────────────────
+//
+// The grid counts come from `synthetic_grid::synthetic_grid` (C8, ζ #8252),
+// the one rule both this solve and the modal solve mesh.
 
 /// The synthetic `nx×ny×nz` cantilever box over `[0,L]×[0,W]×[0,H]`: node
 /// coordinates, Freudenthal tets, and the x_max (tip) / x_min (root) face
@@ -3050,6 +3050,16 @@ pub(crate) fn synthetic_cantilever_mesh(
     }
 }
 
+/// The mesh point-support validation runs on: the realized mesh, or the
+/// synthetic box over `dims` at the `counts` the single-shot solve meshes.
+enum ValidationMesh<'a> {
+    Provided(&'a SolverMesh),
+    Synthetic {
+        dims: [f64; 3],
+        counts: (usize, usize, usize),
+    },
+}
+
 /// Point-support validation (task 7189) on the mesh the single-shot solve
 /// uses: the realized mesh, or the synthetic box from the same builder and
 /// grid. An off-body point is a `FeaPointOffBody` Error; a point-only model
@@ -3058,19 +3068,20 @@ pub(crate) fn synthetic_cantilever_mesh(
 /// instead of snapping silently or reaching CG singular.
 fn point_support_violations(
     points: &[PointTarget],
-    provided_mesh: Option<&SolverMesh>,
-    [length, width, height]: [f64; 3],
+    mesh: ValidationMesh<'_>,
     apply_face_clamp: bool,
 ) -> Vec<Diagnostic> {
     if points.is_empty() {
         return Vec::new();
     }
     let synthetic;
-    let (coords, tets) = match provided_mesh {
-        Some((coords, tets)) => (coords, tets),
-        None => {
-            let grid = synthetic_grid_counts(length, height);
-            synthetic = synthetic_cantilever_mesh(length, width, height, grid);
+    let (coords, tets) = match mesh {
+        ValidationMesh::Provided((coords, tets)) => (coords, tets),
+        ValidationMesh::Synthetic {
+            dims: [length, width, height],
+            counts,
+        } => {
+            synthetic = synthetic_cantilever_mesh(length, width, height, counts);
             (&synthetic.coords, &synthetic.tet_connectivity)
         }
     };
@@ -3152,7 +3163,7 @@ fn fea_failure_outcome(failure: FeaFailure, mut preceding: Vec<Diagnostic>) -> C
 /// Core FEA solve for the cantilever fixture used by `solve_elastic_static_trampoline`
 /// and the unit tests.
 ///
-/// Builds a `nx×1×nz` Freudenthal hex-split mesh (6 P1-tets per hex), assembles K,
+/// Builds a `nx×ny×nz` Freudenthal hex-split mesh (6 P1-tets per hex), assembles K,
 /// applies Dirichlet BCs, solves CG, recovers max von Mises.
 ///
 /// # Material dispatch
@@ -3191,8 +3202,8 @@ pub(crate) fn solve_cantilever_fea(
     height: f64,
     // task 4091: when `Some((coords, tet_connectivity))`, the solve runs on this
     // realized tet mesh (node sets selected by coordinate — see below); when
-    // `None`, the synthetic structured `nx×1×nz` box is built from
-    // `(length, width, height)`, byte-identical to the pre-4091 solver.
+    // `None`, the synthetic structured `nx×ny×nz` box is built from
+    // `(length, width, height)` at the `synthetic_grid` counts (ζ #8252).
     provided_mesh: Option<SolverMesh>,
     tip_force: [f64; 3],
     prior_cg: Option<CgWarmState>,
@@ -3215,7 +3226,8 @@ pub(crate) fn solve_cantilever_fea(
     bcs: &CantileverBcs,
     // task 4902: mesh-free UNIFORM grid-resolution override for the synthetic
     // (`provided_mesh = None`) arm ONLY. `None` (every pre-4902 call site) keeps
-    // today's `synthetic_grid_counts(length, height)` heuristic — byte-identical.
+    // the `synthetic_grid` rule (C8, ζ #8252; the legacy grid when `bcs` has no
+    // coordinate kind).
     // `Some((nx, ny, nz))` replaces it outright, letting
     // `CantileverAdaptiveProblem::refine` (step-14) grow the mesh each adaptive
     // iteration without touching the realized-mesh path.
@@ -3243,8 +3255,9 @@ pub(crate) fn solve_cantilever_fea(
     // in the bending plane). For L=1m, h=0.1m, nz=6: nx = 6×10 = 60.
     // Near-cubic Freudenthal tets have minimal shear locking.
     //
-    // ny=1: bending is about Y, so a single element in the Y direction is
-    // sufficient.
+    // The counts, ny included, are `synthetic_grid::synthetic_grid`'s (C8,
+    // ζ #8252): ny = 1 without a coordinate kind, y resolved at the x
+    // spacing with one; see that module.
     //
     // Freudenthal 6-tet decomposition shares the main body diagonal
     // c[0]→c[6] of each hex. All six tets have |det J| = dx·dy·dz.
@@ -3282,13 +3295,20 @@ pub(crate) fn solve_cantilever_fea(
             let (root_nodes, tip_nodes) = realized_cantilever_bc_node_sets(&coords);
             (coords, tet_connectivity, nx, ny, nz, tip_nodes, root_nodes)
         }
-        // ── Synthetic path (byte-identical to the pre-4091 solver) ─────────────
+        // ── Synthetic path (pre-4091 solver; C8 grid with a coordinate kind) ───
         None => {
-            // Grid counts from the shared heuristic, unless the caller supplied
-            // an explicit override (task 4902 adaptive-refinement seam). See
-            // `synthetic_grid_counts` for the near-cubic XZ rationale (P1
-            // shear-locking) and the ny=1 bending-about-Y reasoning.
-            let grid = grid_override.unwrap_or_else(|| synthetic_grid_counts(length, height));
+            // Grid counts from the shared C8 rule, unless the caller supplied
+            // an explicit override (task 4902 adaptive-refinement seam). P1:
+            // the static solve reads no element order until #7075.
+            let grid = grid_override.unwrap_or_else(|| {
+                synthetic_grid(
+                    [length, width, height],
+                    bcs.has_coordinate_kind(),
+                    ElementOrder::P1,
+                    SyntheticSolve::ElasticStatic,
+                )
+                .counts
+            });
             let (nx, ny, nz) = grid;
             let SyntheticCantileverMesh {
                 coords,
@@ -3916,8 +3936,8 @@ pub(crate) struct CantileverAdaptiveProblem {
     /// The CG limits every solve of the loop runs under (task 8244).
     cg: CgSolverOptions,
     /// Current synthetic grid resolution, threaded into `solve_cantilever_fea`
-    /// via the step-10 `grid_override` seam. Seeded from
-    /// `synthetic_grid_counts(length, height)` — the SAME resolution the
+    /// via the step-10 `grid_override` seam. Seeded from the legacy
+    /// `synthetic_grid` counts (no coordinate kind) — the SAME resolution the
     /// single-shot (non-adaptive) tet-path solve uses — and doubled per axis
     /// on each `refine` call (step-14).
     grid: (usize, usize, usize),
@@ -3943,7 +3963,15 @@ impl CantileverAdaptiveProblem {
         bc_override: BcNodeSetOverride,
         cg: CgSolverOptions,
     ) -> Self {
-        let grid = synthetic_grid_counts(length, height);
+        // No coordinate kind: the lane is never entered with one
+        // (`adaptive_refinement` declines first) until θ #8257 threads it.
+        let grid = synthetic_grid(
+            [length, width, height],
+            false,
+            ElementOrder::P1,
+            SyntheticSolve::ElasticStatic,
+        )
+        .counts;
         Self {
             material,
             length,
@@ -5757,7 +5785,13 @@ mod tests {
 
     fn point_beam_mesh() -> SyntheticCantileverMesh {
         let [l, w, h] = POINT_BEAM;
-        synthetic_cantilever_mesh(l, w, h, synthetic_grid_counts(l, h))
+        synthetic_cantilever_mesh(l, w, h, legacy_static_grid(POINT_BEAM))
+    }
+
+    /// The static solve's legacy synthetic grid (no coordinate kind), which
+    /// `solve_cantilever_fea` meshes for a `bcs` without point supports.
+    fn legacy_static_grid(dims: [f64; 3]) -> (usize, usize, usize) {
+        synthetic_grid(dims, false, ElementOrder::P1, SyntheticSolve::ElasticStatic).counts
     }
 
     fn point_target(at: [f64; 3], radius: f64) -> PointTarget {
@@ -6354,8 +6388,8 @@ mod tests {
 
     /// Task 4902: a new `grid_override: Option<(usize, usize,
     /// usize)>` parameter to `solve_cantilever_fea` lets the synthetic
-    /// (`provided_mesh = None`) arm replace `synthetic_grid_counts(length,
-    /// height)` with an explicit resolution — the seam
+    /// (`provided_mesh = None`) arm replace the `synthetic_grid` counts with
+    /// an explicit resolution — the seam
     /// `CantileverAdaptiveProblem::refine` (step-14) uses to grow the mesh
     /// each adaptive iteration (v1 mesh-free UNIFORM refinement, task 4902).
     ///
@@ -6372,8 +6406,12 @@ mod tests {
         let model = MaterialModel::Isotropic(iso);
         let (length, width, height) = (1.0, 0.1, 0.1);
 
-        // Default: override = None must keep today's synthetic_grid_counts.
-        let (nz_default, nx_default) = (6usize, 60usize); // synthetic_grid_counts(1.0, 0.1)
+        // Default: override = None must keep the legacy synthetic grid.
+        let (nz_default, nx_default) = (6usize, 60usize);
+        assert_eq!(
+            legacy_static_grid([length, width, height]),
+            (nx_default, 1, nz_default)
+        );
         let default_nodes = (nx_default + 1) * 2 * (nz_default + 1);
         let default_tets = nx_default * nz_default * 6;
 
@@ -6485,7 +6523,7 @@ mod tests {
             est.relative_error
         );
 
-        // Default synthetic_grid_counts(1.0, 0.1) = (nx=60, ny=1, nz=6).
+        // The legacy synthetic grid of 1.0 × 0.1 × 0.1 is (nx=60, ny=1, nz=6).
         let (nx, ny, nz) = (60usize, 1usize, 6usize);
         let expected_tets = nx * ny * nz * 6;
         let expected_nodes = (nx + 1) * (ny + 1) * (nz + 1);
@@ -6535,7 +6573,7 @@ mod tests {
             declared_cg_solver_options(),
         );
 
-        // Default synthetic_grid_counts(1.0, 0.1) = (nx=60, ny=1, nz=6) — the
+        // The legacy synthetic grid of 1.0 × 0.1 × 0.1 is (nx=60, ny=1, nz=6) — the
         // SAME initial resolution step-11 pins, giving the initial-dofs basis
         // to compare the post-loop resolution against below.
         let (nx0, ny0, nz0) = (60usize, 1usize, 6usize);
@@ -10628,141 +10666,12 @@ mod tests {
         );
     }
 
-    // ── task 4877: synthetic_grid_counts DOF cap (steps pre-1 / step-1 / step-2) ─
-
-    /// Task #4877: the thin-body fixture geometry must produce a
-    /// synthetic mesh small enough to take the load-independent serial
-    /// (Deterministic) path — i.e. n_dofs STRICTLY below `PARALLEL_DOF_THRESHOLD`.
-    ///
-    /// Assertions:
-    /// (a) Thin-plate invariant: for the thin-body fixture geometry in SI metres
-    ///     `synthetic_grid_counts(1.0, 0.01)`, the resulting synthetic mesh
-    ///     DOF count `n_dofs = 3*(nx+1)*(ny+1)*(nz+1)` must be strictly less than
-    ///     `PARALLEL_DOF_THRESHOLD` (an unbounded heuristic would give
-    ///     nx=600 → n_dofs=25,242 ≥ 10,000).
-    ///
-    /// (b) Regression guard: the standard cantilever geometry (L/h=10, which is
-    ///     within the cap) must be UNCHANGED.  `synthetic_grid_counts(1.0, 0.1)`
-    ///     must still return `(60, 1, 6)` — the cap (NX_MAX=120) must not affect
-    ///     bodies with L/h ≤ 20.
-    ///
-    /// No wall-clock assertion — the DOF-vs-threshold bound is the deterministic
-    /// proxy for bounded solve time (task #4877 design_dec[1]).
-    #[test]
-    fn synthetic_grid_counts_bounds_thin_body_dofs_below_parallel_threshold() {
-        use reify_solver_elastic::PARALLEL_DOF_THRESHOLD;
-
-        // (a) Thin-body fixture: 1000mm × 1000mm × 10mm → SI: 1.0 × 1.0 × 0.01 m.
-        // Aspect ratio L/h = 100 → an unbounded nx = round(1.0/0.01*6) would be 600.
-        let (nx, ny, nz) = synthetic_grid_counts(1.0, 0.01);
-        let n_dofs = 3 * (nx + 1) * (ny + 1) * (nz + 1);
-        assert!(
-            n_dofs < PARALLEL_DOF_THRESHOLD,
-            "thin-body fixture: synthetic mesh n_dofs={n_dofs} must be < \
-             PARALLEL_DOF_THRESHOLD={PARALLEL_DOF_THRESHOLD} so the solve takes \
-             the load-independent serial path (task #4877); \
-             got nx={nx}, ny={ny}, nz={nz}"
-        );
-
-        // (b) Standard cantilever (1000mm × 100mm × 100mm, L/h=10) must be
-        // unchanged by the cap — NX_MAX=120 ≥ 60, so clamp is a no-op here.
-        let counts_std = synthetic_grid_counts(1.0, 0.1);
-        assert_eq!(
-            counts_std,
-            (60, 1, 6),
-            "standard cantilever (L/h=10) grid counts must be unchanged by the \
-             NX_MAX cap: expected (60, 1, 6), got {counts_std:?}"
-        );
-    }
-
-    /// Amendment (task #4877 review, suggestion 1): pins the coupling between
-    /// the capped synthetic-mesh DOF count and the `resolve_execution_modes`
-    /// policy boundary at `PARALLEL_DOF_THRESHOLD`.
-    ///
-    /// The existing `synthetic_grid_counts_bounds_thin_body_dofs_below_parallel_threshold`
-    /// test uses `n_dofs < PARALLEL_DOF_THRESHOLD` as a proxy for "takes the
-    /// serial path", but the proxy could silently break if the mode-selection
-    /// input ever changes (e.g. switching to free-DOF count after BC reduction).
-    ///
-    /// This test drives `resolve_execution_modes` directly with the thin-body
-    /// DOF count and a large thread count (simulating a multi-core host with
-    /// `deterministic=false`) — the same call path as the production trampoline
-    /// (elastic_static.rs, `resolve_execution_modes` call in `solve_cantilever_fea`).
-    ///
-    /// Post-cap: thin-body n_dofs = 5,082 < PARALLEL_DOF_THRESHOLD(10,000) →
-    /// `resolve_execution_modes` must return `(Deterministic, Deterministic)`
-    /// regardless of the requested thread count.
-    #[test]
-    fn synthetic_thin_body_mesh_selects_deterministic_execution_mode() {
-        use reify_solver_elastic::{
-            AssemblyMode, PARALLEL_DOF_THRESHOLD, SolverMode, resolve_execution_modes,
-        };
-
-        let (nx, ny, nz) = synthetic_grid_counts(1.0, 0.01);
-        let n_dofs = 3 * (nx + 1) * (ny + 1) * (nz + 1);
-
-        // Pre-condition: the cap keeps n_dofs strictly below the parallel threshold.
-        assert!(
-            n_dofs < PARALLEL_DOF_THRESHOLD,
-            "pre-condition: thin-body n_dofs={n_dofs} must be < \
-             PARALLEL_DOF_THRESHOLD={PARALLEL_DOF_THRESHOLD}"
-        );
-
-        // Drive resolve_execution_modes directly with a large thread count and
-        // non-deterministic mode — simulates a production host with many cores.
-        // Policy: n_dofs < PARALLEL_DOF_THRESHOLD → Deterministic regardless of threads.
-        let host_threads = 32; // intentionally large to expose any threshold bug
-        let (asm_mode, slv_mode) =
-            resolve_execution_modes(/*deterministic=*/ false, host_threads, n_dofs);
-
-        assert_eq!(
-            asm_mode,
-            AssemblyMode::Deterministic,
-            "thin-body synthetic mesh (n_dofs={n_dofs}) must select Deterministic \
-             assembly even with threads={host_threads}; got {asm_mode:?}"
-        );
-        assert_eq!(
-            slv_mode,
-            SolverMode::Deterministic,
-            "thin-body synthetic mesh (n_dofs={n_dofs}) must select Deterministic \
-             solver even with threads={host_threads}; got {slv_mode:?}"
-        );
-    }
-
-    /// Amendment (task #4877 review, suggestion 2): confirms that any geometry
-    /// in the NX_MAX-clamped regime (L/h > 20) is guaranteed to also emit the
-    /// thin-body accuracy advisory (threshold 10.0) used by the trampoline.
-    ///
-    /// Invariant: NX_MAX=120 clamps nx when `round(L/h·nz) > 120`, i.e. L/h > 20.
-    /// `thin_body_advisory` fires when L/h > 10.0.  Since the clamp regime
-    /// (L/h > 20) is a strict subset of the advisory regime (L/h > 10), any
-    /// geometry whose mesh is clamped is GUARANTEED to receive the accuracy
-    /// warning — the "the solve only needs to TERMINATE" docstring claim is backed
-    /// by this guaranteed advisory.
-    ///
-    /// Test geometry: L=1 m, h=0.04 m → L/h = 25 (inside the clamp regime).
-    /// Uncapped nx would be round(25·6) = 150 → clamped to NX_MAX = 120.
-    #[test]
-    fn clamp_regime_bodies_always_emit_thin_body_advisory() {
-        use reify_solver_elastic::thin_body_advisory;
-
-        // L=1 m, h=0.04 m → L/h = 25 > 20 → in the clamp regime.
-        // Uncapped nx = round(25 * 6) = 150 → must be clamped to NX_MAX = 120.
-        let (nx, _ny, _nz) = synthetic_grid_counts(1.0, 0.04);
-        assert_eq!(
-            nx, NX_MAX,
-            "L/h=25 body must have nx clamped to NX_MAX={NX_MAX}; got nx={nx}"
-        );
-
-        // The trampoline uses threshold=10.0 (elastic_static.rs thin_body_advisory call).
-        // L/h=25 > 10 → advisory must fire, coupling the accuracy caveat to the clamped result.
-        let advisory = thin_body_advisory(1.0, 1.0, 0.04, 10.0);
-        assert!(
-            advisory.is_some(),
-            "L/h=25 geometry must emit the thin-body advisory (threshold=10.0) so the \
-             accuracy caveat is guaranteed for any clamped-mesh result; got None"
-        );
-    }
+    // ── task 4877: the static legacy grid's DOF cap ─────────────────────────
+    //
+    // The #4877 facts (thin-body DOFs below PARALLEL_DOF_THRESHOLD, the
+    // Deterministic modes they select, the NX_MAX clamp regime inside the
+    // thin-body advisory's) moved with the rule to
+    // compute_targets/synthetic_grid.rs's tests (ζ #8252).
 
     // ── task 4089: first_instance_source_span helper ─────────────
     //
@@ -14119,7 +14028,7 @@ mod tests {
         };
         run_adaptive_refinement(&mut problem, &budget, DORFLER_THETA)
             .expect("the stubby synthetic box solves at every grid");
-        let seed_counts = synthetic_grid_counts(DIMS[0], DIMS[2]);
+        let seed_counts = legacy_static_grid(DIMS);
         assert_eq!(
             seed_counts,
             (12, 1, 6),

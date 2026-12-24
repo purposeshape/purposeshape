@@ -133,6 +133,16 @@ fn both_edges(x: f64) -> [[f64; 3]; 2] {
     [[x, 0.0, MID_Z], [x, W, MID_Z]]
 }
 
+/// The three solves of point_support_beam_static.ri. ζ #8252 (C8) meshes
+/// them on 120 × 12 × 6 (33,033 DOFs, `deterministic: true`) instead of the
+/// pre-ζ 120 × 1 × 6; every support is still a node and the relational
+/// bounds below are unchanged. Release `reify eval`, pre-ζ → ζ:
+/// - inboard: 714 → 932 CG iterations, max von Mises 153.2 → 169.3 kPa;
+/// - outboard: 723 → 961, 126.8 → 184.8 kPa;
+/// - propped: 1310 → 1632, 187.4 → 302.3 kPa.
+///
+/// The peak stress sits at the point supports, a singularity that grows as
+/// the finer y spacing resolves it, so it is never asserted.
 fn beam_static() -> EvalResult {
     eval_source(include_str!("fixtures/point_support_beam_static.ri"))
 }
@@ -272,6 +282,9 @@ fn assert_failed_with(eval: &EvalResult, structure: &str, code: DiagnosticCode, 
     );
 }
 
+/// The nearest-node distance is read on the C8 grid (ζ #8252): 120 × 12 × 6
+/// has a node at (100, 10, 10) mm, 0.490000 m below the point. On the pre-ζ
+/// 120 × 1 × 6 grid the nearest node sat on a y edge, 0.490102 m away.
 #[test]
 fn static_off_body_point_support_is_an_error() {
     let eval = eval_source(include_str!("fixtures/point_support_off_body.ri"));
@@ -279,7 +292,7 @@ fn static_off_body_point_support_is_an_error() {
         &eval,
         "PointSupportOffBody",
         DiagnosticCode::FeaPointOffBody,
-        &["PointSupport", "[0.1, 0.01, 0.5]", "0.490102"],
+        &["PointSupport", "[0.1, 0.01, 0.5]", "0.490000"],
     );
 }
 
@@ -361,21 +374,32 @@ structure PointSupportNonFiniteAt {
 
 // ── static: the shell route never silently drops point supports ──────────────
 
-/// A thin steel plate (H / min(L, W) = 0.02 < shell_threshold 0.2, so `Auto`
-/// routes it to the MITC3 shell path, which realizes only a root-edge clamp)
-/// resting on four mid-thickness points that sit on synthetic grid nodes.
+/// A shell-classified steel plate (H / min(L, W) = 30 / 180 = 0.167 <
+/// shell_threshold 0.2, so `Auto` routes it to the MITC3 shell path, which
+/// realizes only a root-edge clamp) resting on four mid-thickness points that
+/// sit on synthetic grid nodes.
+///
+/// Re-baselined by ζ #8252. Before it the plate was 200 × 200 × 4 mm, meshed
+/// on the one-element-wide 120 × 1 × 6 box (5,082 DOFs; converged in 1481 CG
+/// iterations, max von Mises 258.9 kPa). C8 resolves y at the x spacing, so
+/// that plate would request 120 × 120 × 6 (307,461 DOFs) and cap to 42 × 42 ×
+/// 6, whose nodes miss the supports and whose ill-conditioned linear-tet
+/// solve needs 7304 CG iterations. At 180 × 180 × 30 mm the C8 grid is
+/// 36 × 36 × 6 (dx = dy = dz = 5 mm, 28,749 DOFs, uncapped), so the subject
+/// (points on a shell-classified plate fall back to tets) keeps its supports
+/// on nodes.
 fn plate_on_points_source(options: &str) -> String {
     format!(
         r#"
 structure PlateOnPoints {{
-    param length : Length = 200mm
-    let width  = 200mm
-    let height = 4mm
+    param length : Length = 180mm
+    let width  = 180mm
+    let height = 30mm
     let supports = [
-        PointSupport(at: point3(20mm, 0mm, 2mm)),
-        PointSupport(at: point3(20mm, 200mm, 2mm)),
-        PointSupport(at: point3(180mm, 0mm, 2mm)),
-        PointSupport(at: point3(180mm, 200mm, 2mm))
+        PointSupport(at: point3(20mm, 0mm, 15mm)),
+        PointSupport(at: point3(20mm, 180mm, 15mm)),
+        PointSupport(at: point3(160mm, 0mm, 15mm)),
+        PointSupport(at: point3(160mm, 180mm, 15mm))
     ]
     let result = solve_elastic_static(
         Steel_AISI_1045(), length, width, height, [Gravity()], supports, {options}
@@ -387,7 +411,9 @@ structure PlateOnPoints {{
 
 #[test]
 fn static_point_supports_fall_back_from_the_auto_shell_route_to_tets() {
-    let eval = eval_source(&plate_on_points_source("ElasticOptions()"));
+    let eval = eval_source(&plate_on_points_source(
+        "ElasticOptions(deterministic: true)",
+    ));
     assert_no_errors(&eval);
     let fallbacks: Vec<_> = eval
         .diagnostics
@@ -402,14 +428,16 @@ fn static_point_supports_fall_back_from_the_auto_shell_route_to_tets() {
     );
     assert_eq!(fallbacks[0].severity, Severity::Warning);
     let result = cell(&eval, "PlateOnPoints", "result");
+    // Release, pre-ζ 200 × 200 × 4 mm on 120 × 1 × 6: 1481 CG iterations;
+    // ζ's 180 × 180 × 30 mm on 36 × 36 × 6: 618 (max von Mises 450.5 kPa).
     assert_converged("plate", result);
-    Displacement::of(result).assert_pinned("plate", &[[0.02, 0.0, 0.002], [0.18, 0.2, 0.002]]);
+    Displacement::of(result).assert_pinned("plate", &[[0.02, 0.0, 0.015], [0.16, 0.18, 0.015]]);
 }
 
 #[test]
 fn static_point_supports_on_a_forced_shell_route_are_an_error() {
     let eval = eval_source(&plate_on_points_source(
-        "ElasticOptions(shell_force: ShellForce.On)",
+        "ElasticOptions(shell_force: ShellForce.On, deterministic: true)",
     ));
     assert!(
         errors(&eval)
@@ -489,11 +517,13 @@ structure AdaptiveOutboard {
     ]
     let result = solve_elastic_static(
         Steel_AISI_1045(), length, width, height, [Gravity()], supports,
-        ElasticOptions(adaptive: true, max_refinement_iterations: 0)
+        ElasticOptions(adaptive: true, max_refinement_iterations: 0, deterministic: true)
     )
 }
 "#;
 
+/// The single-shot solve it returns meshes ζ's 120 × 12 × 6 grid: 723 → 961
+/// CG iterations (release, pre-ζ → ζ), the outboard solve of the beam fixture.
 #[test]
 fn static_point_supports_decline_adaptive_refinement_with_a_warning() {
     let eval = eval_source(ADAPTIVE_OUTBOARD_SOURCE);
