@@ -376,11 +376,9 @@ struct SearchContext<'a> {
 /// forgetting to increment, or by counting only the models it kept — silently
 /// disable the cap and with it the `complete` flag every honesty claim in this
 /// module is conjoined with. The consumer reports only a [`LeafDecision`]; the
-/// search turns that into the count, so a rejected leaf — one the consumer
-/// does not count toward the cap, either the mixed loop's infeasible residual
-/// or a model the strict-auto witness walk learns nothing new from — keeps the
-/// walk going without the consumer ever touching the number the cap and
-/// `complete` are read from.
+/// search turns that into the count, so a rejected leaf (see [`LeafDecision`]
+/// for who rejects) keeps the walk going without the consumer ever touching
+/// the number the cap and `complete` are read from.
 struct SolutionSink<'a> {
     emit: &'a mut dyn FnMut(HashMap<ValueCellId, Value>) -> LeafDecision,
     count: usize,
@@ -402,10 +400,10 @@ impl SolutionSink<'_> {
 /// past it. Two consumers reject: the mixed outer loop (PRD2 §4.3) rejects a
 /// leaf whose residual sub-problem has no solution, which is pruning evidence
 /// rather than a model; and the feasibility arm
-/// ([`CpSatSolver::solve_with_budget`]) rejects a model that agrees with the
-/// first on every strict auto, so its walk looks past free-only variation for
-/// a strict disagreement (see `strict_auto::StrictWitnesses`). Every other
-/// whole-problem consumer accepts every leaf, because each leaf IS a model.
+/// ([`CpSatSolver::solve_with_budget`]) rejects the models
+/// `strict_auto::StrictWitnesses::observe` does not count (see that method for
+/// why). Every other whole-problem consumer accepts every leaf, because each
+/// leaf IS a model.
 pub(crate) enum LeafDecision {
     Accepted,
     Rejected,
@@ -1020,18 +1018,8 @@ impl CpSatSolver {
         // minimum that can derive `unique` from something the solver actually
         // observed.
         //
-        // The cap counts INFORMATIVE leaves (see `StrictWitnesses::observe`).
-        // With no strict auto, or under an objective, every model counts and
-        // this is the plain cap-2 walk; with only strict autos any two distinct
-        // models disagree, so it is again the plain walk. Only a no-objective
-        // problem mixing strict and free autos can walk further: a model that
-        // agrees with the first on every strict auto is not counted, so the
-        // walk looks past free-only variation for a strict disagreement (P3
-        // §3.4, introduced by #6554). Its worst case is a walk bounded by
-        // `node_budget`, the same bound every ranked solve walks. A
-        // budget-truncated look that found no disagreement stays SILENT, the
-        // sound direction: the Error always rests on two models actually found.
-        // P3's strict + Partial Warning is #6901's, not this arm's.
+        // The cap counts only the leaves `StrictWitnesses::observe` counts; see
+        // that method for which ones and why (P3 §3.4, introduced by #6554).
         //
         // WHAT IT COSTS — stated the way `ENUMERATION_NODE_BUDGET` states it,
         // because an earlier draft of this comment said "one more solution's
@@ -1047,6 +1035,23 @@ impl CpSatSolver {
         // 2×`Int(0..=999)` model with a genuinely unique solution whose
         // constraint refs BOTH autos (so nothing prunes at depth 0), against
         // ~7 ms and ~2000 nodes pre-β: the same answer for ~50x the wall clock.
+        //
+        // The strict-auto rule adds a costlier shape: a strict auto that the
+        // constraints determine, beside free autos over a large product. Take
+        // strict `mode` fixed by `constraint mode`, beside free
+        // `x, y : Int(0..=999)`. Every model agrees with the first on `mode`,
+        // so every leaf after the first is rejected and the walk runs to
+        // `node_budget`, where the plain walk stopped at its second leaf. It
+        // returns the same `Solved { unique: false }`. Measured 2026-12-24 on
+        // one host, calling `solve()` at the production budget: ~1.5 s debug
+        // and ~220 ms release, against under 3 ms and under 0.5 ms for the
+        // same model with `mode` free. The 2×`Int` model above took ~420 ms
+        // debug and ~60 ms release in the same run. This shape costs more per
+        // node because each leaf is a model handed to the consumer. Every
+        // feasibility solve of this shape pays it, warm edits included. No
+        // cheaper strict-disagreement probe exists yet. Pinned to answer as
+        // the plain walk does by
+        // `a_determined_strict_auto_beside_a_free_product_answers_as_the_plain_walk_does`.
         //
         // KNOWN GAP, left to the leaf that owns the real fix rather than
         // papered over here. The same arithmetic makes
@@ -1542,10 +1547,9 @@ pub(crate) fn lift_feasibility(solved: SolveResult) -> RankedSolveResult {
 /// yet both get the same verdict for the same problem. With zero solutions the
 /// cap never trips, so the two searches are the SAME walk. With one, the cap
 /// still never trips. With two or more, the `cap = 2` walk reports
-/// `model_count ≥ 2` — exactly 2 when every model counts, possibly more when
-/// the strict-auto witness walk looked past uncounted models — and the
-/// unbounded cap reports `model_count == n ≥ 2`; `complete && model_count == 1`
-/// is false either way. `first` is the first model in a fixed depth-first
+/// `model_count ≥ 2` (every model it saw, rejected leaves included; see
+/// `strict_auto::StrictWitnesses::observe`) and the unbounded cap reports
+/// `model_count == n ≥ 2`; `complete && model_count == 1` is false either way. `first` is the first model in a fixed depth-first
 /// order, so it is the same model at every cap (D4).
 ///
 /// # The pure feasibility verdict
@@ -3661,6 +3665,56 @@ mod unique_honesty_tests {
             }
             other => panic!("expected Infeasible {{ ConstraintNonUnique }}; got {other:?}"),
         }
+    }
+
+    /// `mode` (strict unless `free`) fixed by `constraint mode == true`, beside
+    /// free `x, y : Int(0..=9)`: 100 models, all with `mode = true`.
+    fn determined_mode_beside_a_free_product(mode_free: bool) -> ResolutionProblem {
+        let mode = if mode_free {
+            bool_auto("mode")
+        } else {
+            strict_bool_auto("mode")
+        };
+        let (mut autos, constraints) = int_ranges(
+            &[("x", 0, 9), ("y", 0, 9)],
+            vec![(ConstraintNodeId::new("S", 0), eq_true(bref("mode")))],
+        );
+        autos.insert(0, mode);
+        problem(autos, constraints, Vec::new())
+    }
+
+    /// (h) A DETERMINED STRICT AUTO BESIDE A FREE PRODUCT ANSWERS AS THE PLAIN
+    /// WALK DOES.
+    ///
+    /// Every model agrees on strict `mode`, so the strict walk rejects every
+    /// leaf after the first and runs on until the 20-node budget cuts the
+    /// product short; the plain walk (`mode` free) stops at its second leaf.
+    /// The strict walk costs more (measured at `solve_with_budget`'s cap) but
+    /// must return the same answer: the same first model, `unique: false`,
+    /// and no Error.
+    #[test]
+    fn a_determined_strict_auto_beside_a_free_product_answers_as_the_plain_walk_does() {
+        let budget = 20;
+        let (strict_values, strict_unique) = solved(
+            CpSatSolver.solve_with_budget(&determined_mode_beside_a_free_product(false), budget),
+        );
+        let (plain_values, plain_unique) = solved(
+            CpSatSolver.solve_with_budget(&determined_mode_beside_a_free_product(true), budget),
+        );
+
+        assert_eq!(
+            strict_values.get(&ValueCellId::new("S", "mode")),
+            Some(&Value::Bool(true)),
+            "`constraint mode` determines it; got {strict_values:?}",
+        );
+        assert_eq!(
+            strict_values, plain_values,
+            "the strict walk must return the plain walk's first model",
+        );
+        assert!(
+            !strict_unique && !plain_unique,
+            "the free autos vary, so neither walk is unique"
+        );
     }
 }
 
