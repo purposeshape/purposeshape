@@ -1156,6 +1156,17 @@ impl Executor {
         }
     }
 
+    /// Notes that the run at `key` made the request `next` at `at`, a read
+    /// or a section (`InProgress::asks`), and releases the lookups joined
+    /// to it there, each to follow that request itself; whether the run,
+    /// having lost its last waiter so, was dropped (contract 10).
+    fn note_request(&mut self, key: NodeKey, at: Key, next: Next) -> bool {
+        let joiners = self.in_progress.asks(key, at, next);
+        let released = !joiners.is_empty();
+        self.release_joined(joiners);
+        released && self.drop_work_if_unwanted(key)
+    }
+
     /// Drops the work no live request still waits on if the node at `key`,
     /// which has just lost a waiter, is now among it (contract 10: a body
     /// whose last waiter goes while it runs is dropped too); whether it
@@ -1765,11 +1776,8 @@ impl Executor {
             }
             Posted::Ask(Ask::Read(wanted)) => {
                 let wanted: Arc<[Wanted]> = wanted.into();
-                let (at, asked) = (task.filed_at(), Arc::clone(&wanted));
-                let joiners = self.in_progress.asks(key, at, asked);
-                let released = !joiners.is_empty();
-                self.release_joined(joiners);
-                if released && self.drop_work_if_unwanted(key) {
+                let at = task.filed_at();
+                if self.note_request(key, at, Next::Read(Arc::clone(&wanted))) {
                     return;
                 }
                 let task = self
@@ -1809,9 +1817,25 @@ impl Executor {
                 wanted,
             }) => self.read_through_view(key, ordinal, &substitution, wanted),
             Posted::Ask(Ask::Exclusive(ask)) => {
-                if let Some(engine) = self.resources.engines().get(ask.resource) {
-                    task.ran_section(ask.resource, engine);
+                let at = match self.resources.engines().get(ask.resource) {
+                    Some(engine) => task.ran_section(ask.resource, engine),
+                    None => None,
+                };
+                if let Some(at) = at {
+                    if self.note_request(key, at, Next::Section(ask.resource)) {
+                        return;
+                    }
+                    // From its section request on, the run stands at the
+                    // key past the step, where it makes its next request
+                    // (`InProgress`), unless it stands at a key it has yet
+                    // to reach.
+                    let task = &self.tasks[&key];
+                    self.in_progress.stands(key, task.filed_at());
                 }
+                let task = self
+                    .tasks
+                    .get_mut(&key)
+                    .expect("noting a section request that drops nothing leaves the body");
                 let cancel = task.cancel_flag();
                 match self.in_flight.start(&key, ask, cancel, &mut self.resources) {
                     Ok(serial) => {
@@ -2022,7 +2046,7 @@ impl Executor {
                     return self.found(key, result, at);
                 }
                 None => match self.in_progress.asked(lookup.key()) {
-                    Some(wanted) => Next::Read(wanted),
+                    Some(next) => next,
                     None => return self.join_or_miss(key),
                 },
             };

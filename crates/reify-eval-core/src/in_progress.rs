@@ -1,7 +1,8 @@
 //! The runs in flight, seen as the part of the store's tree of keys that
-//! is not filed yet (contract 10, fifth bullet): at each key, the read
-//! request each run that passed it made there, and the runs that stand at
-//! it with no request outstanding; and the lookups joined to each run.
+//! is not filed yet (contract 10, fifth bullet): at each key, the request,
+//! a read or a section, each run that passed it made there, and the runs
+//! that stand at it with no request outstanding; and the lookups joined to
+//! each run.
 //!
 //! A lookup that reaches a key where nothing applies follows a request a
 //! run in flight made there, as it would one the store holds, or joins a
@@ -15,6 +16,14 @@
 //! released at a run's request no longer waits on it, so a run left with
 //! no other waiter is dropped there (contract 10).
 //!
+//! A section request is a step of the key (proposed contract 5.1), so a
+//! lookup follows a section request a run made, with the outside engine
+//! its own core's resource states, as it follows one the store holds, and
+//! a joiner is released at a run's section request as at a read request.
+//! From that request on, the run stands at the key past the step, where it
+//! makes its next request: a section step carries no contents, so a lookup
+//! that followed it reads what the run read so far and may join it there.
+//!
 //! A run started where its lookup missed stands from its start at the key
 //! the lookup missed at, though it begins at its recipe's: it is the same
 //! node in the same state, so it reads what the lookup read and, its body
@@ -27,19 +36,17 @@
 //! waiting on is not dropped (contract 10).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::index::NodeKey;
-use crate::key::Key;
+use crate::key::{Key, Next};
 use crate::waits::Waits;
-use crate::wanted::Wanted;
 
 #[derive(Default)]
 pub(crate) struct InProgress {
-    /// At each key, the request each run in flight that passed it made
-    /// there.
-    asked: BTreeMap<Key, BTreeMap<NodeKey, Arc<[Wanted]>>>,
+    /// At each key, the request, a read or a section, each run in flight
+    /// that passed it made there.
+    asked: BTreeMap<Key, BTreeMap<NodeKey, Next>>,
     /// At each key, the runs in flight that stand there with no request
     /// outstanding.
     standing: BTreeMap<Key, BTreeSet<NodeKey>>,
@@ -68,13 +75,13 @@ impl InProgress {
         }
     }
 
-    /// Records that `run`, filed at `at`, made the read request `wanted`
-    /// there. Where it stood there, it stands nowhere now, and the lookups
-    /// joined to it are returned, no longer joined.
-    pub fn asks(&mut self, run: NodeKey, at: Key, wanted: Arc<[Wanted]>) -> Vec<NodeKey> {
+    /// Records that `run`, filed at `at`, made the request `next` there, a
+    /// read or a section. Where it stood there, it stands nowhere now, and
+    /// the lookups joined to it are returned, no longer joined.
+    pub fn asks(&mut self, run: NodeKey, at: Key, next: Next) -> Vec<NodeKey> {
         let entry = self.runs.entry(run).or_default();
         entry.asked_at.push(at);
-        self.asked.entry(at).or_default().insert(run, wanted);
+        self.asked.entry(at).or_default().insert(run, next);
         if entry.stands_at != Some(at) {
             return Vec::new();
         }
@@ -111,10 +118,10 @@ impl InProgress {
     }
 
     /// The request a run in flight made at `at`, the least such run's,
-    /// for a lookup there to make as if the store held it.
-    pub fn asked(&self, at: Key) -> Option<Arc<[Wanted]>> {
-        let (_, wanted) = self.asked.get(&at)?.first_key_value()?;
-        Some(Arc::clone(wanted))
+    /// for a lookup there to follow as if the store held it.
+    pub fn asked(&self, at: Key) -> Option<Next> {
+        let (_, next) = self.asked.get(&at)?.first_key_value()?;
+        Some(next.clone())
     }
 
     /// A run the lookup at `lookup`, standing at `at`, may join: the least
