@@ -4656,7 +4656,12 @@ pub(crate) fn eval_div(lv: &Value, rv: &Value) -> Value {
         return Value::Undef;
     }
 
-    match (lv, rv) {
+    if let (Value::Complex { .. }, Value::Complex { .. }) = (lv, rv) {
+        return complex_div_complex(lv, rv);
+    }
+
+    // Every other quotient that is not finite is Undef (see `eval_pow`).
+    let result = match (lv, rv) {
         (Value::Int(a), Value::Int(b)) => match a.checked_rem(*b) {
             Some(0) => int_or_undef(a.checked_div(*b)),
             Some(_) => Value::Real(*a as f64 / *b as f64),
@@ -4716,34 +4721,6 @@ pub(crate) fn eval_div(lv: &Value, rv: &Value) -> Value {
                 Value::from_real_scalar(*a as f64 / si_value, d)
             })
         }
-        // Complex / Complex: (a+bi)/(c+di) = ((ac+bd)+(bc-ad)i)/(c²+d²)
-        // NOTE: No sanitize_value here — by design, matching eval_mul Complex*Complex (lib.rs:2185).
-        // Overflow (e.g. MAX/0.5 → Inf) propagates as an Inf-bearing Complex in the operator path;
-        // the `complex_div` builtin (reify-stdlib/src/complex.rs) adds sanitize_value for Inf→Undef.
-        // The divergence is intentional and pinned by `complex_div_complex_overflow_propagates_infinity`.
-        (
-            Value::Complex {
-                re: ar,
-                im: ai,
-                dimension: ad,
-            },
-            Value::Complex {
-                re: br,
-                im: bi,
-                dimension: bd,
-            },
-        ) => {
-            let denom = br * br + bi * bi;
-            if denom == 0.0 {
-                Value::Undef
-            } else {
-                dimensioned_or_undef(ad.checked_div(bd), |dimension| Value::Complex {
-                    re: (ar * br + ai * bi) / denom,
-                    im: (ai * br - ar * bi) / denom,
-                    dimension,
-                })
-            }
-        }
         // Complex / Scalar: divide re/im, combine dimensions
         (
             Value::Complex {
@@ -4796,11 +4773,49 @@ pub(crate) fn eval_div(lv: &Value, rv: &Value) -> Value {
             scale_components(components, scalar, eval_div, Value::Point)
         }
         _ => Value::Undef,
+    };
+    sanitize::sanitize_value(result)
+}
+
+/// Complex / Complex: (a+bi)/(c+di) = ((ac+bd)+(bc-ad)i)/(c²+d²).
+///
+/// The one arithmetic arm whose non-finite result is kept: an overflow (e.g.
+/// MAX/0.5) propagates as an Inf-bearing Complex, where every other arm of
+/// every arithmetic operator gives Undef. The `complex_div` builtin
+/// (reify-stdlib/src/complex.rs) sanitizes the same quotient to Undef. The
+/// behaviour is pinned by `complex_div_complex_overflow_propagates_infinity`;
+/// it was not part of ruling esc-11415-1, which made `+`, `-` and `*` give
+/// Undef for a non-finite result, and is left as it was.
+fn complex_div_complex(lv: &Value, rv: &Value) -> Value {
+    let (
+        Value::Complex {
+            re: ar,
+            im: ai,
+            dimension: ad,
+        },
+        Value::Complex {
+            re: br,
+            im: bi,
+            dimension: bd,
+        },
+    ) = (lv, rv)
+    else {
+        return Value::Undef;
+    };
+    let denom = br * br + bi * bi;
+    if denom == 0.0 {
+        return Value::Undef;
     }
+    dimensioned_or_undef(ad.checked_div(bd), |dimension| Value::Complex {
+        re: (ar * br + ai * bi) / denom,
+        im: (ai * br - ar * bi) / denom,
+        dimension,
+    })
 }
 
 pub(crate) fn eval_mod(lv: &Value, rv: &Value) -> Value {
-    match (lv, rv) {
+    // A non-finite remainder (e.g. Inf % 1) is Undef (see `eval_pow`).
+    let result = match (lv, rv) {
         (Value::Int(a), Value::Int(b)) => {
             if *b == 0 {
                 Value::Undef
@@ -4818,24 +4833,24 @@ pub(crate) fn eval_mod(lv: &Value, rv: &Value) -> Value {
             }
         }
         _ => Value::Undef,
-    }
+    };
+    sanitize::sanitize_value(result)
 }
 
 pub(crate) fn eval_pow(lv: &Value, rv: &Value) -> Value {
     // Compute the raw result, then sanitize NaN/Inf → Undef.
     //
-    // Rationale: the value-level `^` operator satisfies the
-    // "arithmetic produces Undef, not NaN/Inf" contract, as do the stdlib
-    // pow()/sqrt() helpers (which apply sanitize_value at the function-call
-    // boundary) and `+`, `-`, `*` and unary minus (`eval_add`, `eval_sub`,
-    // `eval_mul` and `neg_scalar` sanitize their results the same way).
-    // Non-finite results are a footgun: Real(NaN) and Real(+Inf) can propagate
-    // silently through downstream cells.
+    // Rationale: every arithmetic operator satisfies the "arithmetic produces
+    // Undef, not NaN/Inf" contract, as the stdlib pow()/sqrt() helpers do at
+    // the function-call boundary: `eval_add`, `eval_sub`, `eval_mul`,
+    // `eval_div`, `eval_mod`, `neg_scalar` and this function each pass their
+    // result through sanitize_value. Non-finite results are a footgun:
+    // Real(NaN) and Real(+Inf) can propagate silently through downstream cells.
     //
-    // The one existing no-sanitize exception is the Complex/Complex arm of
-    // `eval_div`, which is separately pinned by the test
-    // `complex_div_complex_overflow_propagates_infinity`.  That exception does
-    // NOT generalise to scalar/real `^`.
+    // The one exception is Complex / Complex (`complex_div_complex`), which
+    // keeps an overflow as an Inf-bearing Complex and is separately pinned by
+    // the test `complex_div_complex_overflow_propagates_infinity`.  That
+    // exception does NOT generalise to scalar/real `^`.
     //
     // Int and other finite-only arms pass through sanitize_value bit-identically,
     // so the wrapping is zero-cost for the common case.
