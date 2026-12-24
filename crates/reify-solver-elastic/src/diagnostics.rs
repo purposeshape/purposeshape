@@ -264,10 +264,11 @@ pub fn thin_body_advisory(
 /// relative residual reaching the tolerance: the iterate is not a solution.
 ///
 /// [`cg_cap_failure`] is the only producer. Every route that runs
-/// [`crate::solve_cg`] reports a capped run as this value, wrapped in its own
-/// failure type ([`FeaFailure::CgCapExhausted`], the buckling kernel's
-/// pre-stress arm, the membrane and tensegrity load errors, the dual solve's
-/// error, the elasticity morph's failure).
+/// [`crate::solve_cg`] reports a capped run as this value. The dual solve
+/// hands it back beside its iterate in [`crate::qoi::DualSolution::cap`] (a
+/// warning, not an error). The other routes wrap it in their own failure type
+/// ([`FeaFailure::CgCapExhausted`], the buckling kernel's pre-stress arm, the
+/// membrane and tensegrity load errors, the elasticity morph's failure).
 ///
 /// `Display` states the verdict with its numbers and names no remedy: each
 /// route reads its cap from a different place, so the remedy is the route's

@@ -571,22 +571,21 @@ pub fn solve_buckling_trampoline(
 /// column's hard-wired pin-pin BCs (lateral clamp at both end faces plus the
 /// axial anchor) make K SPD, so reaching that arm is a broken invariant.
 fn kernel_failure_outcome(failure: BucklingKernelFailure) -> ComputeOutcome {
-    match failure {
-        BucklingKernelFailure::PreStressCgCapExhausted(cap) => ComputeOutcome::failed(vec![
-            Diagnostic::error(format!(
-                "E_FEA_CG_CAP_EXHAUSTED: the buckling pre-stress solve failed: {cap}, \
-                 so no modes are returned"
-            ))
-            .with_code(DiagnosticCode::FeaCgCapExhausted),
-        ]),
+    let error = match failure {
+        BucklingKernelFailure::PreStressCgCapExhausted(cap) => Diagnostic::error(format!(
+            "E_FEA_CG_CAP_EXHAUSTED: the buckling pre-stress solve failed: {cap}, \
+             so no modes are returned"
+        ))
+        .with_code(DiagnosticCode::FeaCgCapExhausted),
         BucklingKernelFailure::Eigensolve(ShiftInvertFailure::ShiftAtEigenvalue { sigma }) => {
-            ComputeOutcome::failed(vec![shift_at_eigenvalue_error(sigma)])
+            shift_at_eigenvalue_error(sigma)
         }
         BucklingKernelFailure::Eigensolve(ShiftInvertFailure::KNotSpd) => panic!(
             "solve_buckling_trampoline: K is not SPD, but the column's hard-wired pin-pin \
              BCs (lateral clamp at both end faces plus the axial anchor) make it SPD"
         ),
-    }
+    };
+    ComputeOutcome::failed(vec![error])
 }
 
 /// Emit a `W_BucklingOptionUnsupported` Warning for each declared-but-unhonored
