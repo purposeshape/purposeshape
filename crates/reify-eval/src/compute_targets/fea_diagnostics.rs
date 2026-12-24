@@ -381,4 +381,95 @@ mod tests {
             None
         );
     }
+
+    // ── fea_detail_of: PointTargetResolved (coordinate-target-fea ζ #8252) ──
+
+    use super::fea_detail_of;
+    use reify_compute_contract::PointTargetKind;
+    use reify_solver_elastic::{FeaDiagnosticDetail, PointTargetKind as SolverPointTargetKind};
+
+    fn point_target_resolved(
+        kind: SolverPointTargetKind,
+        index: usize,
+        node_count: usize,
+    ) -> FeaDiagnosticDetail {
+        FeaDiagnosticDetail::PointTargetResolved {
+            kind,
+            index,
+            node_count,
+            centroid: [0.1, 0.148, 0.006],
+        }
+    }
+
+    #[test]
+    fn fea_detail_of_maps_point_target_resolved_to_the_contract_payload() {
+        let centroid = [0.1, 0.148, 0.006];
+        match fea_detail_of(point_target_resolved(SolverPointTargetKind::Support, 2, 1)) {
+            Some(FeaDetail::PointTargetResolved {
+                kind,
+                index,
+                node_count,
+                centroid: got,
+            }) => {
+                assert_eq!(kind, PointTargetKind::Support);
+                assert_eq!(index, 2u32);
+                assert_eq!(node_count, 1u32);
+                assert_eq!(
+                    got.map(f64::to_bits),
+                    centroid.map(f64::to_bits),
+                    "the centroid must cross the boundary bit-identical"
+                );
+            }
+            other => panic!("expected a PointTargetResolved payload, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fea_detail_of_maps_every_point_target_kind() {
+        for (solver, contract) in [
+            (SolverPointTargetKind::Support, PointTargetKind::Support),
+            (SolverPointTargetKind::Force, PointTargetKind::Force),
+            (SolverPointTargetKind::Mass, PointTargetKind::Mass),
+        ] {
+            match fea_detail_of(point_target_resolved(solver, 0, 1)) {
+                Some(FeaDetail::PointTargetResolved { kind, .. }) => {
+                    assert_eq!(kind, contract, "for solver kind {solver:?}")
+                }
+                other => panic!("expected a PointTargetResolved payload, got {other:?}"),
+            }
+        }
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn fea_detail_of_drops_a_point_target_count_beyond_u32() {
+        let largest = u32::MAX as usize;
+        assert!(
+            fea_detail_of(point_target_resolved(
+                SolverPointTargetKind::Support,
+                largest,
+                largest
+            ))
+            .is_some(),
+            "non-vacuity: the largest u32 index and node count must map"
+        );
+        assert_eq!(
+            fea_detail_of(point_target_resolved(
+                SolverPointTargetKind::Support,
+                largest + 1,
+                1
+            )),
+            None,
+            "an index beyond u32 must drop the overlay, never wrap"
+        );
+        assert_eq!(
+            fea_detail_of(point_target_resolved(
+                SolverPointTargetKind::Support,
+                0,
+                largest + 1
+            )),
+            None,
+            "a node count beyond u32 must drop the overlay, never wrap"
+        );
+    }
 }
