@@ -349,6 +349,25 @@ pub fn validated(mesh: Mesh) -> ValidatedMesh {
 #[cfg(test)]
 mod tests {
     use reify_ir::EdgeKind;
+    use reify_ir::geometry::{MeshContractMode, MeshInvariant};
+
+    /// The non-finite triangle breaks Finite, which no posture waives, so a
+    /// mint refuses it under Enforce and Warn alike, naming Finite (checked
+    /// before the Closed obligation the open triangle also breaks).
+    #[test]
+    fn the_non_finite_triangle_is_refused_naming_finite_under_every_posture() {
+        for posture in [MeshContractMode::Enforce, MeshContractMode::Warn] {
+            let Err(boxed) = super::non_finite_triangle_mesh().into_validated(0.0, posture) else {
+                panic!("{posture:?}: a mint must refuse the non-finite triangle");
+            };
+            let (_, violation) = *boxed;
+            assert_eq!(
+                violation.invariant,
+                MeshInvariant::Finite,
+                "{posture:?}: the refusal must name Finite"
+            );
+        }
+    }
 
     /// The tessellated box is `prismatic_box_mesh` with a topology that
     /// validates against it: 6 faces of 2 consecutive triangles each, 12
