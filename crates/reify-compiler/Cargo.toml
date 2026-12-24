@@ -10,7 +10,9 @@ autotests = false
 # Carries the test-only surface: src/lib.rs's `#[doc(hidden)]` shims and the
 # @test_eval SCHEMAS entry (src/annotations/schema.rs). Enabled only through
 # dev-dependencies (this crate's self-pull below, and dependents'
-# [dev-dependencies]), so it never reaches a non-test build.
+# [dev-dependencies]), so it never reaches a non-test build;
+# tests/infra/test_release_build_omits_test_eval.sh reds on any normal or
+# build dependency in the workspace that enables it.
 test-support = []
 
 [dependencies]

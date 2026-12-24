@@ -11,12 +11,21 @@ The opposite direction (the test build accepts it) is pinned by
 crates/reify-cli/tests/harness_cli/cli_test_eval_annotation.rs on the same
 fixture.
 
-Binary: a non-empty REIFY_BIN is the operator's handoff of a non-test build
-and is used verbatim. Otherwise scripts/reify-bin-freshness.sh decides, and
-only target/release/reify is used: the merge gate pre-builds it with
-`cargo build --release -p reify-cli`, which activates no dev-dependencies. A
-debug binary may come from a `cargo test` build that links test-support, so
-it is skipped rather than verdicted on.
+Two arms hold the rule that test-support reaches only test builds:
+
+- Static, always run: with dev-dependencies left out, the workspace-wide
+  feature resolution enables no `test-support` on reify-compiler. Every
+  shipped binary is built that way (`reify`, reify-gui, ...), so a normal or
+  build dependency that turns the feature on anywhere in the workspace, by
+  itself or through a feature that forwards to it, reds here. The wrapper
+  fetches the locked inputs first, so the resolve runs `--frozen`.
+- Behavioural, on a binary: the release `reify` reports @test_eval unknown.
+  A non-empty REIFY_BIN is the operator's handoff of a non-test build and is
+  used verbatim. Otherwise scripts/reify-bin-freshness.sh decides, and only
+  target/release/reify is used: the merge gate pre-builds it with
+  `cargo build --release -p reify-cli`, which activates no dev-dependencies.
+  A debug binary may come from a `cargo test` build that links test-support,
+  so it is skipped rather than verdicted on.
 """
 
 import os
@@ -28,6 +37,14 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = REPO_ROOT / "crates/reify-compiler/tests/fixtures/eval_annotation_smoke.ri"
 TRUST_HOME = REPO_ROOT / "scripts/reify-bin-freshness.sh"
 RELEASE_BIN = REPO_ROOT / "target/release/reify"
+
+# The platform the wrapper's `cargo_inputs_fetch` fetched for: `--frozen` can
+# resolve only what is already in the shared registry cache.
+TARGET_TRIPLE = "x86_64-unknown-linux-gnu"
+NON_TEST_RESOLUTION = [
+    "cargo", "tree", "--workspace", "-e", "normal,build",
+    "--target", TARGET_TRIPLE, "--frozen", "--prefix", "none", "-f", "{p}|{f}",
+]
 
 # reify-bin-freshness.sh `resolve` verdicts.
 TRUSTED = 0
@@ -65,6 +82,40 @@ def _resolve_non_test_reify(test: unittest.TestCase) -> str:
 
 
 class ReleaseBuildOmitsTestEval(unittest.TestCase):
+    def test_no_non_test_resolution_enables_test_support(self) -> None:
+        proc = subprocess.run(
+            NON_TEST_RESOLUTION,
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        command = " ".join(NON_TEST_RESOLUTION)
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"`{command}` exited {proc.returncode}\n--- stderr ---\n{proc.stderr}",
+        )
+        feature_sets = [
+            line.split("|", 1)[1].removesuffix(" (*)").split(",")
+            for line in proc.stdout.splitlines()
+            if line.startswith("reify-compiler v") and "|" in line
+        ]
+        self.assertTrue(
+            feature_sets,
+            f"`{command}` printed no reify-compiler node\n--- stdout ---\n{proc.stdout}",
+        )
+        for features in feature_sets:
+            self.assertNotIn(
+                "test-support",
+                features,
+                "a normal or build dependency enables reify-compiler's test-support "
+                "feature, so a shipped build would register @test_eval and the "
+                "#[doc(hidden)] test shims; enable it only through "
+                "[dev-dependencies]. Find the enabler with `cargo tree --workspace "
+                f"-e features,normal,build -i reify-compiler --target {TARGET_TRIPLE}`",
+            )
+
     def test_release_reify_reports_test_eval_unknown(self) -> None:
         reify = _resolve_non_test_reify(self)
         proc = subprocess.run(
@@ -83,8 +134,11 @@ class ReleaseBuildOmitsTestEval(unittest.TestCase):
         self.assertIn(
             "unknown annotation @test_eval",
             proc.stdout + proc.stderr,
-            f"`{reify}` is a non-test build, so the test-only @test_eval must be "
-            f"reported as an unknown annotation\n{streams}",
+            f"`{reify}` is taken as a non-test build, so the test-only @test_eval "
+            "must be reported as an unknown annotation. If target/release/reify came "
+            "from a `cargo test --release` or `cargo nextest run --release` build, it "
+            "links test-support and this red is not a defect: rebuild it with "
+            f"`cargo build --release -p reify-cli`\n{streams}",
         )
 
 
