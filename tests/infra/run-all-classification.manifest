@@ -305,6 +305,7 @@ test_rust_construct_ratchet.sh pool
 test_rust_production_view_lib.sh pool
 test_sandbox_cache_writability_seam.sh pool
 test_scope_boundary.sh pool
+test_seed_clone_failure_cause.sh pool
 test_seed_depinfo_relocation.sh pool
 test_seed_timing_record.sh pool
 test_seed_warm_base_initial.sh pool

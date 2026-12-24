@@ -273,6 +273,15 @@ scripts/drop-canon-invocation-files.py    tests/infra/test_seed_timing_record.sh
 scripts/verify-ledger.py    tests/infra/test_seed_timing_record.sh
 scripts/relocate-depinfo-paths.py    tests/infra/test_seed_timing_record.sh
 scripts/cargo_depinfo.py    tests/infra/test_seed_timing_record.sh
+# Task 11078: a failed reflink clone in seed-warm-lane.sh names the cause cp
+# reported (cause=<token>), pinned by a .py suite behind a thin .sh wrapper. It
+# runs the REAL seed through the shared seed harness, seed_warm_lane_harness.py,
+# which imports refresh_warm_base_harness.py, so an edit to either can break this
+# suite's import and selects it.
+scripts/seed-warm-lane.sh    tests/infra/test_seed_clone_failure_cause.sh
+tests/infra/test_seed_clone_failure_cause.py    tests/infra/test_seed_clone_failure_cause.sh
+tests/infra/seed_warm_lane_harness.py    tests/infra/test_seed_clone_failure_cause.sh
+tests/infra/refresh_warm_base_harness.py    tests/infra/test_seed_clone_failure_cause.sh
 # Task 11573: canon_cache_fixture.py's shared helpers (process_gone's reap
 # race), pinned by a .py suite behind a thin .sh wrapper. An edit to the fixture
 # also selects every suite that imports it.
