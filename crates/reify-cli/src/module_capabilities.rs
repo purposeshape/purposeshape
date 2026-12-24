@@ -227,11 +227,37 @@ pub(crate) fn module_has_geometric_conforms(module: &reify_compiler::CompiledMod
     })
 }
 
-/// Returns `true` when `reify build -o <x>.stl|<x>.3mf` may acquire Manifold for
-/// `module` (task 5317): its batch difference (the `difference` peephole's
-/// `CompiledGeometryOp::BatchDifference`) is then realized by
-/// `manifold::batch_difference`, and the batch body is the only thing Manifold
-/// is handed: by no other op, no placement and no compound.
+/// Returns `true` when `reify build -o <path>` writing `format` acquires
+/// Manifold for `module` (task 5317): `format` is one `ManifoldKernel::export`
+/// writes (see [`manifold_exports`]) and `module` passes
+/// [`module_routes_batch_difference_to_manifold`]. Every other build keeps the
+/// single-pick OCCT engine. OBJ is refused even for a routed module, because
+/// Manifold has no OBJ exporter; an OBJ build keeps main's behaviour.
+pub(crate) fn build_acquires_manifold_for(
+    format: reify_ir::ExportFormat,
+    module: &reify_compiler::CompiledModule,
+) -> bool {
+    manifold_exports(format) && module_routes_batch_difference_to_manifold(module)
+}
+
+/// The format half of [`build_acquires_manifold_for`]: whether
+/// `ManifoldKernel::export` writes `format`. The match is exhaustive, so a new
+/// format must be decided here. The unit test
+/// `manifold_exports_names_exactly_the_formats_the_manifold_kernel_writes`
+/// checks this list against the kernel's own `export`.
+fn manifold_exports(format: reify_ir::ExportFormat) -> bool {
+    use reify_ir::ExportFormat;
+    match format {
+        ExportFormat::Stl | ExportFormat::ThreeMF => true,
+        ExportFormat::Step | ExportFormat::Obj => false,
+    }
+}
+
+/// The module half of [`build_acquires_manifold_for`]: `true` when `module`'s
+/// batch difference (the `difference` peephole's
+/// `CompiledGeometryOp::BatchDifference`) may be realized by
+/// `manifold::batch_difference` with the batch body the only thing Manifold is
+/// handed: by no other op, no placement and no compound.
 ///
 /// Today's engine cannot confine Manifold to one op: once it is in the kernel
 /// map, every Mesh-demanded boolean routes to it and `prefer_kernel` cannot
@@ -247,10 +273,11 @@ pub(crate) fn module_has_geometric_conforms(module: &reify_compiler::CompiledMod
 ///   cannot consume;
 /// * **G4** every geometry operand of every op is a `GeomRef::Step`. Hazard:
 ///   a cross-realization operand could carry a Manifold handle into another
-///   realization's ops;
-/// * **G5** no expression outside the batch realizations (value-cell
-///   defaults, constraints, relations, guarded groups, sub arguments and
-///   poses, ports, op arguments) reads a realization holding a
+///   realization's ops. G6 and G7 subsume it within the module: a `Sub` or
+///   `InstanceMember` operand reads a second template that holds
+///   realizations, which G7 refuses. It is kept as defence in depth;
+/// * **G5** no expression root of any template (every one
+///   `template_expression_roots` lists) reads a realization holding a
 ///   `BatchDifference`. Hazard: a post-process geometry query would resolve
 ///   that realization's Manifold handle through the default (OCCT) kernel;
 /// * **G6** no sub (collection, guarded or keyed included) instances a
@@ -360,46 +387,131 @@ fn batch_body_is_the_only_export(
     !batch_is_instanced && geometry_bearing_templates == 1
 }
 
-/// Every expression root of `template` that a post-process may evaluate: its
-/// value-cell defaults, constraints, relations, guarded groups, sub-component
-/// arguments and poses, ports, and realization op arguments.
+/// Every expression root of `template`: the roots G5 checks for a read of a
+/// batch realization. A root is the top of one expression tree; G5's
+/// `contains_value_ref_matching` walks into it.
+///
+/// The destructure names every `TopologyTemplate` field with no `..`, so a new
+/// field does not compile until it is walked here or listed as carrying no
+/// expression. That keeps the gate from widening on its own when the template
+/// grows. Walked (the field list `reify-eval`'s `module_binds_selector` uses):
+///
+/// - `value_cells[*].default_expr`;
+/// - `constraints[*]`: `.expr` and `.arg_bindings` (a geometric
+///   `Conforms(actual: plate)` binds the geometry there);
+/// - `realizations[*].operations[*]` arguments;
+/// - `sub_components[*]`: `.args`, the compiled `.guard_state`, `.pose`,
+///   `.auto_pose.params`, `.keyed_member_overrides`;
+/// - `relations[*]`;
+/// - `ports[*]`: `.members`, `.constraints`, `.frame_expr`;
+/// - `guarded_groups[*]`: `.guard_expr`, then and else members and
+///   constraints;
+/// - `objective.terms[*].expr`;
+/// - `match_arm_groups[*].arms[*].guard_expr`;
+/// - `forall_templates[*].body`: a constraint body or connect params;
+/// - `assoc_fns[*].function`: `.param_defaults`, `.body.let_bindings`,
+///   `.body.result_expr`.
+///
+/// Skipped: `annotations` and `pragmas` hold uncompiled AST, not a
+/// `CompiledExpr`. Every other skipped field holds no expression.
 fn template_expression_roots(
     template: &reify_compiler::TopologyTemplate,
 ) -> Vec<&reify_ir::CompiledExpr> {
-    fn cells(cells: &[reify_compiler::ValueCellDecl]) -> Vec<&reify_ir::CompiledExpr> {
-        cells
-            .iter()
-            .filter_map(|c| c.default_expr.as_ref())
-            .collect()
+    use reify_compiler::{CompiledConstraint, CompiledForallBody, ValueCellDecl};
+    use reify_ir::CompiledExpr;
+
+    fn cells(cells: &[ValueCellDecl]) -> impl Iterator<Item = &CompiledExpr> {
+        cells.iter().filter_map(|c| c.default_expr.as_ref())
     }
-    let mut roots = cells(&template.value_cells);
-    roots.extend(template.constraints.iter().map(|c| &c.expr));
-    roots.extend(template.relations.iter());
-    for group in &template.guarded_groups {
-        roots.push(&group.guard_expr);
-        roots.extend(cells(&group.members));
-        roots.extend(cells(&group.else_members));
+    fn constraints(constraints: &[CompiledConstraint]) -> impl Iterator<Item = &CompiledExpr> {
+        constraints
+            .iter()
+            .flat_map(|c| std::iter::once(&c.expr).chain(c.arg_bindings.iter().map(|(_, e)| e)))
+    }
+    fn bound<'a>(args: &'a [(String, CompiledExpr)]) -> impl Iterator<Item = &'a CompiledExpr> {
+        args.iter().map(|(_, e)| e)
+    }
+
+    let reify_compiler::TopologyTemplate {
+        value_cells,
+        constraints: template_constraints,
+        realizations,
+        sub_components,
+        relations,
+        ports,
+        guarded_groups,
+        objective,
+        match_arm_groups,
+        forall_templates,
+        assoc_fns,
+        // Uncompiled AST, not a `CompiledExpr`.
+        annotations: _,
+        pragmas: _,
+        // No expression in these types.
+        name: _,
+        doc: _,
+        entity_kind: _,
+        visibility: _,
+        type_params: _,
+        trait_bounds: _,
+        connections: _,
+        structure_controlling: _,
+        meta: _,
+        content_hash: _,
+        is_recursive: _,
+        assoc_types: _,
+    } = template;
+
+    let mut roots: Vec<&CompiledExpr> = cells(value_cells).collect();
+    roots.extend(constraints(template_constraints));
+    for realization in realizations {
+        for op in &realization.operations {
+            roots.extend(bound(op.args()));
+        }
+    }
+    for sub in sub_components {
+        roots.extend(bound(&sub.args));
+        roots.extend(sub.guard_state.compiled());
+        roots.extend(sub.pose.as_ref());
+        roots.extend(sub.auto_pose.iter().flat_map(|ap| bound(&ap.params)));
         roots.extend(
-            group
-                .constraints
+            sub.keyed_member_overrides
                 .iter()
-                .chain(&group.else_constraints)
-                .map(|c| &c.expr),
+                .flat_map(|(_, args)| bound(args)),
         );
     }
-    for sub in &template.sub_components {
-        roots.extend(sub.args.iter().map(|(_, e)| e));
-        roots.extend(sub.pose.as_ref());
-    }
-    for port in &template.ports {
+    roots.extend(relations.iter());
+    for port in ports {
         roots.extend(cells(&port.members));
-        roots.extend(port.constraints.iter().map(|c| &c.expr));
+        roots.extend(constraints(&port.constraints));
         roots.extend(port.frame_expr.as_ref());
     }
-    for realization in &template.realizations {
-        for op in &realization.operations {
-            roots.extend(op.args().iter().map(|(_, e)| e));
+    for group in guarded_groups {
+        roots.push(&group.guard_expr);
+        roots.extend(cells(&group.members));
+        roots.extend(constraints(&group.constraints));
+        roots.extend(cells(&group.else_members));
+        roots.extend(constraints(&group.else_constraints));
+    }
+    roots.extend(
+        objective
+            .iter()
+            .flat_map(|o| o.terms.iter().map(|t| &t.expr)),
+    );
+    for group in match_arm_groups {
+        roots.extend(group.arms.iter().map(|arm| &arm.guard_expr));
+    }
+    for forall in forall_templates {
+        match &forall.body {
+            CompiledForallBody::Constraint { body_expr } => roots.push(body_expr),
+            CompiledForallBody::Connect { params, .. } => roots.extend(bound(params)),
         }
+    }
+    for assoc in assoc_fns {
+        let function = &assoc.function;
+        roots.extend(function.param_defaults.iter().flatten());
+        roots.extend(bound(&function.body.let_bindings));
+        roots.push(&function.body.result_expr);
     }
     roots
 }
@@ -922,10 +1034,13 @@ structure def Plain {
 
 #[cfg(test)]
 mod batch_difference_gate_tests {
+    use std::collections::HashSet;
+
     use reify_compiler::cfg::CfgSet;
     use reify_compiler::{CompiledGeometryOp, CompiledModule, GeomRef};
+    use reify_ir::ExportFormat;
 
-    use super::module_routes_batch_difference_to_manifold;
+    use super::{build_acquires_manifold_for, module_routes_batch_difference_to_manifold};
 
     /// A through-hole cylinder at a fixed offset, written inline so every
     /// pattern over it reads a `GeomRef::Step` target.
@@ -1060,18 +1175,49 @@ mod batch_difference_gate_tests {
 
     /// G4: an operand read from another realization could hand a Manifold
     /// handle across realizations.
+    ///
+    /// This test cannot isolate G4. A `Sub` or `InstanceMember` operand reads
+    /// a second template that holds realizations (here `Blank`), so each
+    /// fixture also fails G7: G6 and G7 subsume G4 within the module. The test
+    /// pins the operand shape G4 refuses and that G7 refuses the same module.
     #[test]
     fn a_cross_realization_operand_does_not_route() {
-        let module = compile(&format!(
-            "structure def Blank {{\n    let body = box(40mm, 40mm, 4mm)\n}}\n\
-             structure def S {{\n    sub blank = Blank()\n    let plate = difference(blank.body, \
-             linear_pattern({HOLE}, dir(1, 0, 0), 3, 10mm))\n}}\n"
-        ));
-        let base_is_sub = all_ops(&module).any(|op| {
-            matches!(op, CompiledGeometryOp::BatchDifference { base: GeomRef::Sub(_), .. })
-        });
-        assert!(base_is_sub, "the fixture's batch base must be the sub member's GeomRef::Sub");
-        assert!(!module_routes_batch_difference_to_manifold(&module));
+        let blank = "structure def Blank {\n    let body = box(40mm, 40mm, 4mm)\n}\n";
+        let plate = format!(
+            "let plate = difference(blank.body, linear_pattern({HOLE}, dir(1, 0, 0), 3, 10mm))"
+        );
+        let cases: [(&str, String, fn(&GeomRef) -> bool); 2] = [
+            (
+                "a sub member as the batch base",
+                format!("{blank}structure def S {{\n    sub blank = Blank()\n    {plate}\n}}\n"),
+                |r| matches!(r, GeomRef::Sub(_)),
+            ),
+            (
+                "a let-constructed instance member as the batch base",
+                format!("{blank}structure def S {{\n    let blank = Blank()\n    {plate}\n}}\n"),
+                |r| matches!(r, GeomRef::InstanceMember(_)),
+            ),
+        ];
+        for (case, source, is_cross_realization) in cases {
+            let module = compile(&source);
+            let base_is_cross_realization = all_ops(&module).any(|op| {
+                matches!(op, CompiledGeometryOp::BatchDifference { base, .. }
+                    if is_cross_realization(base))
+            });
+            assert!(
+                base_is_cross_realization,
+                "{case}: the batch base must be that GeomRef"
+            );
+            assert!(
+                !module_routes_batch_difference_to_manifold(&module),
+                "{case}"
+            );
+            assert!(
+                !super::batch_body_is_the_only_export(&module, &HashSet::from(["S"])),
+                "{case}: G7 refuses it too (Blank holds a realization), which is why \
+                 this test cannot isolate G4"
+            );
+        }
     }
 
     /// G5: a value cell or constraint that queries the batch realization would
@@ -1096,6 +1242,49 @@ mod batch_difference_gate_tests {
         assert!(
             !module_routes_batch_difference_to_manifold(&constraint),
             "a constraint over volume(plate)"
+        );
+    }
+
+    /// G5 over two roots beyond value cells and constraint bodies: an
+    /// objective term, and a constraint's argument bindings, where a geometric
+    /// `Conforms(actual: plate)` binds the geometry. Each
+    /// refused module differs from a routed control only by that read.
+    #[test]
+    fn a_read_in_an_objective_or_a_constraint_binding_does_not_route() {
+        let plate = plate_expr();
+        let objective = |line: &str| {
+            compile(&format!(
+                "structure def S {{\n    let plate = {plate}\n{line}}}\n"
+            ))
+        };
+        assert!(
+            module_routes_batch_difference_to_manifold(&objective("")),
+            "control: the bare plate routes"
+        );
+        let minimized = objective("    minimize volume(plate)\n");
+        assert_has_batch_difference(&minimized);
+        assert!(
+            !module_routes_batch_difference_to_manifold(&minimized),
+            "an objective term over volume(plate)"
+        );
+
+        let conforms = |actual: &str| {
+            compile(&format!(
+                "structure def S {{\n    let plate = {plate}\n    param tol : Flatness = \
+                 Flatness(tolerance_value: 0.1mm, feature: box(1mm, 1mm, 1mm))\n    \
+                 constraint Conforms(tolerance: tol, measured_deviation: 0mm, \
+                 feature_departure: 0mm{actual})\n}}\n"
+            ))
+        };
+        assert!(
+            module_routes_batch_difference_to_manifold(&conforms("")),
+            "control: a scalar Conforms with no `actual` binding routes"
+        );
+        let geometric = conforms(", actual: plate");
+        assert_has_batch_difference(&geometric);
+        assert!(
+            !module_routes_batch_difference_to_manifold(&geometric),
+            "a Conforms binding `actual: plate`"
         );
     }
 
@@ -1194,5 +1383,78 @@ mod batch_difference_gate_tests {
             module_routes_batch_difference_to_manifold(&module),
             "a geometry-free parameter sub read as the pattern spacing"
         );
+    }
+
+    /// Every `ExportFormat`, once each: `all_spellings` reaches every format
+    /// (reify-ir's `every_export_format_is_reachable_by_some_spelling`).
+    fn every_export_format() -> Vec<ExportFormat> {
+        let mut formats = Vec::new();
+        for format in ExportFormat::all_spellings().filter_map(ExportFormat::from_spelling) {
+            if !formats.contains(&format) {
+                formats.push(format);
+            }
+        }
+        formats
+    }
+
+    /// The format half of the acquire is checked against the kernel it names:
+    /// `manifold_exports(f)` holds exactly when `ManifoldKernel::export` writes
+    /// `f` for a valid body. Manifold gaining or losing a format reds here.
+    #[test]
+    fn manifold_exports_names_exactly_the_formats_the_manifold_kernel_writes() {
+        use reify_ir::{GeometryKernel, MeshIngest};
+        let mut kernel = reify_kernel_manifold::kernel::ManifoldKernel::new();
+        let cube = kernel
+            .ingest_mesh(&reify_test_support::validated(
+                reify_test_support::mesh_fixtures::unit_cube_mesh(),
+            ))
+            .expect("the unit cube is a valid manifold")
+            .id;
+        let formats = every_export_format();
+        assert!(
+            formats.contains(&ExportFormat::Obj),
+            "the walk must reach OBJ"
+        );
+        for format in formats {
+            let written = kernel.export(cube, format, &mut Vec::new()).is_ok();
+            assert_eq!(
+                super::manifold_exports(format),
+                written,
+                "{format:?}: manifold_exports must match whether ManifoldKernel::export \
+                 writes it"
+            );
+        }
+    }
+
+    /// A routed module acquires Manifold for STL and 3MF only: OBJ and STEP
+    /// keep main's route. A module the gate refuses acquires for no format.
+    #[test]
+    fn a_routed_module_acquires_manifold_only_for_a_format_manifold_exports() {
+        let routed = compile(&plate_template());
+        assert!(
+            module_routes_batch_difference_to_manifold(&routed),
+            "precondition"
+        );
+        for (format, expected) in [
+            (ExportFormat::Stl, true),
+            (ExportFormat::ThreeMF, true),
+            (ExportFormat::Obj, false),
+            (ExportFormat::Step, false),
+        ] {
+            assert_eq!(
+                build_acquires_manifold_for(format, &routed),
+                expected,
+                "{format:?}"
+            );
+        }
+
+        let refused = compile(&format!("{}{PEG}", plate_template()));
+        assert!(
+            !module_routes_batch_difference_to_manifold(&refused),
+            "precondition"
+        );
+        for format in every_export_format() {
+            assert!(!build_acquires_manifold_for(format, &refused), "{format:?}");
+        }
     }
 }
