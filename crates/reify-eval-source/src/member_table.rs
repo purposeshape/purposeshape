@@ -791,13 +791,33 @@ enum OwnUnit {
     Withheld,
 }
 
+/// What a member's form declared: its kind and its declared type. Only
+/// [`Lowering::declare`], which records the name for rule E, and
+/// [`Declared::unrecorded`], a rejected member's, give one, and a
+/// [`LoweredForm`] is built from one, so a form cannot lower without having
+/// declared, or having been rejected.
+struct Declared {
+    kind: MemberKind,
+    declared_type: DeclaredType,
+}
+
+impl Declared {
+    /// What a rejected member declares: its `kind`, and no type. A rejected
+    /// member is recorded for no rule, so this is for no other form.
+    fn unrecorded(kind: MemberKind) -> Self {
+        Self {
+            kind,
+            declared_type: DeclaredType::None,
+        }
+    }
+}
+
 /// What one member's form lowered to: the part of its table entry the form
 /// decides. The marks its declaration alone gives (name, origin, guard,
 /// visibility, `parameter`, objective, `rejected` and `aux`) are
 /// [`LoweredForm::into_member`]'s.
 struct LoweredForm {
-    kind: MemberKind,
-    declared_type: DeclaredType,
+    declared: Declared,
     unit: Option<UnitId>,
     unknown: bool,
     arguments: Vec<Argument>,
@@ -812,14 +832,12 @@ struct LoweredForm {
 }
 
 impl LoweredForm {
-    /// A form of kind `kind` and type `declared_type` that has nothing else:
-    /// no unit, arguments, collection, connection, placement, port, branches
-    /// or braces, and no unknown. A form takes its `kind` from
-    /// [`Lowering::declare`], so it cannot be built before it is declared.
-    fn new(kind: MemberKind, declared_type: DeclaredType) -> Self {
+    /// A form that declared `declared` and has nothing else: no unit,
+    /// arguments, collection, connection, placement, port, branches or
+    /// braces, and no unknown.
+    fn new(declared: Declared) -> Self {
         Self {
-            kind,
-            declared_type,
+            declared,
             unit: None,
             unknown: false,
             arguments: Vec::new(),
@@ -848,8 +866,8 @@ impl LoweredForm {
     ) -> Member {
         Member {
             name: member_name(decl).map(identifier),
-            kind: self.kind,
-            declared_type: self.declared_type,
+            kind: self.declared.kind,
+            declared_type: self.declared.declared_type,
             origin: written.origin.clone(),
             guard,
             visibility: visibility(decl),
@@ -883,6 +901,11 @@ struct MemberSite<'a, 'w, 'm> {
     own: Option<&'a UnitScope<'a, 'm>>,
     /// The guard it writes, or for a group its block's.
     guard: Option<Guard>,
+    /// The collection it gives the count of, and its count, when it is a
+    /// count constraint.
+    counted: Option<(&'a str, &'a Expr)>,
+    /// The constraint definition it applies, when it applies one.
+    applied: Option<AppliedConstraint<'a>>,
 }
 
 impl MemberSite<'_, '_, '_> {
@@ -1040,6 +1063,8 @@ impl<'l> Lowering<'l> {
             written,
             own,
             guard,
+            counted: self.counted(decl, written),
+            applied: applied_constraint::applied(decl, written.names, self.purpose().is_some()),
         };
         let form = match decl {
             _ if rejected => self.rejected_member(decl, &site, numbering),
@@ -1094,53 +1119,56 @@ impl<'l> Lowering<'l> {
         rejected
     }
 
-    /// The kind of the member `decl`, written `written`, whose form declares
+    /// The kind of the member `decl`, written at `site`, whose form declares
     /// `declared_type`: a count constraint, else an applied constraint
-    /// definition, else the form's, read with the types of its cell.
+    /// definition, as the site classifies it, else the form's, read with the
+    /// types of its cell.
     fn kind(
         &self,
         decl: &MemberDecl,
         declared_type: &DeclaredType,
-        written: &WrittenIn<'_, '_>,
+        site: &MemberSite<'_, '_, '_>,
     ) -> MemberKind {
         let table_type = match declared_type {
             DeclaredType::Value(ty) => Some(ty),
             _ => None,
         };
         let existing_type = member_name(decl)
-            .filter(|_| written.braces.is_none())
-            .and_then(|name| self.names.cell_type(&written.cell_name(name)));
-        if self.counted(decl, written).is_some() {
+            .filter(|_| site.written.braces.is_none())
+            .and_then(|name| self.names.cell_type(&site.written.cell_name(name)));
+        if site.counted.is_some() {
             MemberKind::CountConstraint
-        } else if applied_constraint::applied(decl, written.names, self.purpose().is_some())
-            .is_some()
-        {
+        } else if site.applied.is_some() {
             MemberKind::AppliedConstraintDefinition
         } else {
             member_kind::kind(decl, table_type.into_iter().chain(existing_type))
         }
     }
 
-    /// The kind of the member `decl`, whose form declares `declared_type`;
-    /// the name `decl` declares, in a definition's own body, is recorded for
-    /// rule E. Every per-form method calls it once its declared type is
-    /// known and before it lowers anything the member holds, because
+    /// What the member `decl`'s form declares: `declared_type`, and the kind
+    /// that gives; the name `decl` declares, in a definition's own body, is
+    /// recorded for rule E. Every per-form method calls it once its declared
+    /// type is known and before it lowers anything the member holds, because
     /// [`RepeatedNames`] reports names in the order first declared: a sub's
     /// name is declared before the names its braces declare, and a port's
-    /// before the names its body does.
+    /// before the names its body does. A form is built from what this
+    /// returns, so none is built without it.
     fn declare(
         &mut self,
         decl: &MemberDecl,
-        declared_type: &DeclaredType,
+        declared_type: DeclaredType,
         site: &MemberSite<'_, '_, '_>,
-    ) -> MemberKind {
-        let kind = self.kind(decl, declared_type, site.written);
+    ) -> Declared {
+        let kind = self.kind(decl, &declared_type, site);
         if let Some(name) = member_name(decl).filter(|_| site.written.origin == MemberOrigin::Own) {
             let context = site.written.context(site.guard);
             self.repeated_names
                 .record(site.written.namespace, name, decl, kind, context);
         }
-        kind
+        Declared {
+            kind,
+            declared_type,
+        }
     }
 
     /// What a member the body rejects lowers to: the branches it holds, each
@@ -1160,10 +1188,11 @@ impl<'l> Lowering<'l> {
         LoweredForm {
             branches,
             branch_conditions,
-            ..LoweredForm::new(
-                self.kind(decl, &DeclaredType::None, site.written),
-                DeclaredType::None,
-            )
+            ..LoweredForm::new(Declared::unrecorded(self.kind(
+                decl,
+                &DeclaredType::None,
+                site,
+            )))
         }
     }
 
@@ -1175,11 +1204,11 @@ impl<'l> Lowering<'l> {
         site: &MemberSite<'_, '_, '_>,
     ) -> LoweredForm {
         let declared_type = self.cell_type(&param.name, param.span, site.written);
-        let kind = self.declare(decl, &declared_type, site);
+        let declared = self.declare(decl, declared_type, site);
         let unit = site.own.and_then(|own| {
             unit::own_unit(
                 decl,
-                value_type(&declared_type).as_ref(),
+                value_type(&declared.declared_type).as_ref(),
                 None,
                 own,
                 site.braces_of(),
@@ -1190,7 +1219,7 @@ impl<'l> Lowering<'l> {
         LoweredForm {
             unit,
             unknown: param.default.as_ref().is_some_and(is_auto),
-            ..LoweredForm::new(kind, declared_type)
+            ..LoweredForm::new(declared)
         }
     }
 
@@ -1218,11 +1247,11 @@ impl<'l> Lowering<'l> {
             ),
             (None, None) => self.untyped_let(binding, written),
         };
-        let kind = self.declare(decl, &declared_type, site);
+        let declared = self.declare(decl, declared_type, site);
         let expected_type = binding
             .type_expr
             .as_ref()
-            .and_then(|_| value_type(&declared_type));
+            .and_then(|_| value_type(&declared.declared_type));
         let unit = site.own.and_then(|own| {
             let compiled = match typing {
                 OwnUnit::OfItsForm => None,
@@ -1242,7 +1271,7 @@ impl<'l> Lowering<'l> {
         LoweredForm {
             unit,
             unknown: binding.type_expr.is_some() && is_auto(&binding.value),
-            ..LoweredForm::new(kind, declared_type)
+            ..LoweredForm::new(declared)
         }
     }
 
@@ -1255,15 +1284,12 @@ impl<'l> Lowering<'l> {
         decl: &MemberDecl,
         site: &MemberSite<'_, '_, '_>,
     ) -> LoweredForm {
-        let written = site.written;
-        let applied = applied_constraint::applied(decl, written.names, self.purpose().is_some());
-        let counted = self.counted(decl, written);
-        let declared_type = match &applied {
+        let declared_type = match &site.applied {
             Some(applied) => DeclaredType::Written(identifier(applied.name)),
             None => DeclaredType::None,
         };
-        let kind = self.declare(decl, &declared_type, site);
-        let (collection, unit) = match (counted, &applied) {
+        let declared = self.declare(decl, declared_type, site);
+        let (collection, unit) = match (site.counted, &site.applied) {
             (Some((collection, count)), _) => self.count(collection, count, site.own),
             (None, Some(applied)) => {
                 let unit = site.own.and_then(|own| {
@@ -1286,12 +1312,12 @@ impl<'l> Lowering<'l> {
                 (None, unit)
             }
         };
-        let arguments = self.arguments(applied.as_ref(), site.own);
+        let arguments = self.arguments(site.applied.as_ref(), site.own);
         LoweredForm {
             unit,
             arguments,
             collection,
-            ..LoweredForm::new(kind, declared_type)
+            ..LoweredForm::new(declared)
         }
     }
 
@@ -1303,13 +1329,16 @@ impl<'l> Lowering<'l> {
         application: &PurposeApplicationDecl,
         site: &MemberSite<'_, '_, '_>,
     ) -> LoweredForm {
-        let declared_type = DeclaredType::Written(identifier(&application.name));
-        let kind = self.declare(decl, &declared_type, site);
+        let declared = self.declare(
+            decl,
+            DeclaredType::Written(identifier(&application.name)),
+            site,
+        );
         let lowered = self.application(application, site.written, site.own);
         LoweredForm {
             arguments: lowered.arguments,
             applied: lowered.applied,
-            ..LoweredForm::new(kind, declared_type)
+            ..LoweredForm::new(declared)
         }
     }
 
@@ -1327,7 +1356,7 @@ impl<'l> Lowering<'l> {
             definitions_named(argument, written.names, &mut self.type_arguments);
         }
         let declared_type = self.sub_definition(sub, written.names);
-        let kind = self.declare(decl, &declared_type, site);
+        let declared = self.declare(decl, declared_type, site);
         let collection = self.collection(sub, written, site.own);
         let at = sub_placement::lower(
             sub,
@@ -1345,7 +1374,7 @@ impl<'l> Lowering<'l> {
         if single
             && written.braces.is_none()
             && written.port.is_none()
-            && let Some(target) = recursion_target(&declared_type)
+            && let Some(target) = recursion_target(&declared.declared_type)
         {
             self.sub_edges.push(SubEdge {
                 declarer: self.definition.clone(),
@@ -1360,7 +1389,7 @@ impl<'l> Lowering<'l> {
             collection,
             at,
             braces,
-            ..LoweredForm::new(kind, declared_type)
+            ..LoweredForm::new(declared)
         }
     }
 
@@ -1372,7 +1401,7 @@ impl<'l> Lowering<'l> {
         site: &MemberSite<'_, '_, '_>,
         numbering: &mut Numbering,
     ) -> LoweredForm {
-        let kind = self.declare(decl, &DeclaredType::None, site);
+        let declared = self.declare(decl, DeclaredType::None, site);
         let guard = site
             .guard
             .expect("a group writes its own guard: guard::condition gives every group one");
@@ -1380,7 +1409,7 @@ impl<'l> Lowering<'l> {
         LoweredForm {
             branches,
             branch_conditions,
-            ..LoweredForm::new(kind, DeclaredType::None)
+            ..LoweredForm::new(declared)
         }
     }
 
@@ -1411,8 +1440,11 @@ impl<'l> Lowering<'l> {
         port: &PortDecl,
         site: &MemberSite<'_, '_, '_>,
     ) -> LoweredForm {
-        let declared_type = DeclaredType::Written(identifier(&port.type_name));
-        let kind = self.declare(decl, &declared_type, site);
+        let declared = self.declare(
+            decl,
+            DeclaredType::Written(identifier(&port.type_name)),
+            site,
+        );
         let namespace = self.repeated_names.open();
         let cells = self.table(
             &port.members,
@@ -1424,7 +1456,7 @@ impl<'l> Lowering<'l> {
                 direction: port.direction,
                 cells,
             }),
-            ..LoweredForm::new(kind, declared_type)
+            ..LoweredForm::new(declared)
         }
     }
 
@@ -1437,7 +1469,7 @@ impl<'l> Lowering<'l> {
         site: &MemberSite<'_, '_, '_>,
         numbering: &mut Numbering,
     ) -> LoweredForm {
-        let kind = self.declare(decl, &DeclaredType::None, site);
+        let declared = self.declare(decl, DeclaredType::None, site);
         let written = site.written;
         let own_place = self.names.template().map(|template| Place {
             template,
@@ -1461,7 +1493,7 @@ impl<'l> Lowering<'l> {
         LoweredForm {
             unit: lowered.unit,
             connection: Some(lowered.connection),
-            ..LoweredForm::new(kind, DeclaredType::None)
+            ..LoweredForm::new(declared)
         }
     }
 
@@ -1480,11 +1512,11 @@ impl<'l> Lowering<'l> {
         block: &ForallConstraintDecl,
         site: &MemberSite<'_, '_, '_>,
     ) -> LoweredForm {
-        let kind = self.declare(decl, &DeclaredType::None, site);
+        let declared = self.declare(decl, DeclaredType::None, site);
         let Some(own) = site.own else {
             return LoweredForm {
                 collection: Some(CollectionMember::Forall { over: None }),
-                ..LoweredForm::new(kind, DeclaredType::None)
+                ..LoweredForm::new(declared)
             };
         };
         let ranged =
@@ -1525,7 +1557,7 @@ impl<'l> Lowering<'l> {
         LoweredForm {
             unit,
             collection: Some(CollectionMember::Forall { over }),
-            ..LoweredForm::new(kind, DeclaredType::None)
+            ..LoweredForm::new(declared)
         }
     }
 
@@ -1535,7 +1567,7 @@ impl<'l> Lowering<'l> {
         decl: &MemberDecl,
         site: &MemberSite<'_, '_, '_>,
     ) -> LoweredForm {
-        let kind = self.declare(decl, &DeclaredType::None, site);
+        let declared = self.declare(decl, DeclaredType::None, site);
         let unit = site.own.and_then(|own| {
             unit::own_unit(
                 decl,
@@ -1549,7 +1581,7 @@ impl<'l> Lowering<'l> {
         });
         LoweredForm {
             unit,
-            ..LoweredForm::new(kind, DeclaredType::None)
+            ..LoweredForm::new(declared)
         }
     }
 
@@ -1559,8 +1591,7 @@ impl<'l> Lowering<'l> {
         decl: &MemberDecl,
         site: &MemberSite<'_, '_, '_>,
     ) -> LoweredForm {
-        let kind = self.declare(decl, &DeclaredType::None, site);
-        LoweredForm::new(kind, DeclaredType::None)
+        LoweredForm::new(self.declare(decl, DeclaredType::None, site))
     }
 
     /// The collection `decl` gives the count of, and its count, when it is a

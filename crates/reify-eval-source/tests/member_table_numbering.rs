@@ -185,9 +185,10 @@ structure def Plate : Gated { param t : Length = 2mm where on }
     assert_eq!(numbered(member(plate, "t").guard), Some((1, true)));
 }
 
-/// The name each rule-E report of `output` is about, in report order. The
-/// message of both reports starts with the backquoted name.
-fn rule_e_names(output: &SourceOutput) -> Vec<&str> {
+/// The declaration each rule-E report of `output`, which is of `source`,
+/// points at as the one that declares its name again, in report order: the
+/// text its first label's span covers.
+fn rule_e_sites<'s>(output: &SourceOutput, source: &'s str) -> Vec<&'s str> {
     output
         .diagnostics
         .iter()
@@ -201,30 +202,36 @@ fn rule_e_names(output: &SourceOutput) -> Vec<&str> {
             )
         })
         .map(|d| {
-            d.message
-                .strip_prefix('`')
-                .and_then(|rest| rest.split('`').next())
-                .unwrap_or_else(|| panic!("a rule-E report names its name first: {d:#?}"))
+            let label = d
+                .labels
+                .first()
+                .unwrap_or_else(|| panic!("a rule-E report labels its later declaration: {d:#?}"));
+            &source[label.span.start as usize..label.span.end as usize]
         })
         .collect()
 }
 
 /// Rule E reports names in the order they were first declared, and a sub's
-/// name is declared before the names its braces declare.
+/// name is declared before the names its braces declare: the two reports of
+/// `s`, which `param s` declares again, come before the report of `k`, which
+/// the braces' second `let k` declares again, though that is written first.
 #[test]
 fn rule_e_reports_a_subs_name_before_the_names_its_braces_declare() {
-    let output = accepted(
-        r#"
+    let source = r#"
 structure def Part { param t : Length = 1mm }
 structure def Asm {
     sub s : Part { let k : Length = 1mm   let k : Length = 2mm }
     param s : Length = 1mm
 }
-"#,
-    );
+"#;
+    let output = accepted(source);
     assert_eq!(
-        rule_e_names(&output),
-        vec!["s", "s", "k"],
+        rule_e_sites(&output, source),
+        vec![
+            "param s : Length = 1mm",
+            "param s : Length = 1mm",
+            "let k : Length = 2mm"
+        ],
         "the sub's name was declared first: {:#?}",
         output.diagnostics
     );
@@ -234,18 +241,21 @@ structure def Asm {
 /// names its body declares.
 #[test]
 fn rule_e_reports_a_ports_name_before_the_names_its_body_declares() {
-    let output = accepted(
-        r#"
+    let source = r#"
 trait Flow {}
 structure def Box {
     port p : in Flow { param c : Length = 1mm   param c : Length = 2mm }
     param p : Length = 1mm
 }
-"#,
-    );
+"#;
+    let output = accepted(source);
     assert_eq!(
-        rule_e_names(&output),
-        vec!["p", "p", "c"],
+        rule_e_sites(&output, source),
+        vec![
+            "param p : Length = 1mm",
+            "param p : Length = 1mm",
+            "param c : Length = 2mm"
+        ],
         "the port's name was declared first: {:#?}",
         output.diagnostics
     );
