@@ -4,8 +4,9 @@
 //! process actually holds the listener (task 7816's "live == bound").
 
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::Ordering;
 
-use super::debug_server_slot_fixtures::recording_slot;
+use super::debug_server_slot_fixtures::{failing_slot, recording_slot};
 use crate::debug_protocol::debug_endpoint_url;
 
 #[test]
@@ -72,4 +73,42 @@ fn an_occupied_port_is_not_live_and_does_not_wedge_the_slot() {
         .ensure_live(0)
         .expect("a later attempt still starts the server");
     assert_eq!(served.ports(), vec![port]);
+}
+
+#[test]
+fn a_server_that_fails_leaves_the_slot_not_live_and_restartable() {
+    let (slot, serves) = failing_slot();
+
+    let port = slot.ensure_live(0).expect("the bind itself succeeds");
+
+    assert_ne!(port, 0);
+    assert_eq!(serves.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        slot.live_port(),
+        None,
+        "a server that reported its end is not live"
+    );
+    assert_eq!(slot.endpoint_url(), None);
+
+    slot.ensure_live(0)
+        .expect("a later attempt starts the server again");
+    assert_eq!(
+        serves.load(Ordering::SeqCst),
+        2,
+        "a stopped server does not wedge the slot"
+    );
+}
+
+#[test]
+fn a_recorded_server_stays_live_until_it_reports() {
+    let (slot, served) = recording_slot();
+    let port = slot.ensure_live(0).expect("first start");
+
+    assert_eq!(slot.live_port(), Some(port));
+    assert_eq!(slot.ensure_live(0), Ok(port));
+    assert_eq!(served.ports(), vec![port], "serve runs at most once");
+
+    served.report_all_ended();
+    assert_eq!(slot.live_port(), None);
+    assert_eq!(slot.endpoint_url(), None);
 }
