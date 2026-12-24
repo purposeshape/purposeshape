@@ -1682,15 +1682,11 @@ mod cpsat_test_fixtures {
 
     /// [`bool_auto`] with `free: false` — a STRICT auto.
     ///
-    /// Exists to pin that the distinction makes NO difference to what cpsat
-    /// reports. `free` is what the engine gates its non-unique WARNING on
-    /// (engine_eval.rs: `push_merged_cluster_nonunique_warnings` and the
-    /// per-template arms of `Engine::eval` and `Engine::eval_cached`), and
-    /// `DimensionalSolver`'s `finalise_uniqueness` (solver.rs) goes further
-    /// still and DEMOTES a non-unique strict solve to
-    /// `Infeasible { ConstraintNonUnique }`. cpsat does neither: it reports
-    /// the honest flag and stops there. That is a deliberate scope line, not an
-    /// oversight, so it gets a fixture and a unit rather than silence.
+    /// The distinction matters on cpsat's feasibility arm: with no objective
+    /// declared, two models that disagree on a strict auto make `solve` report
+    /// `Infeasible { ConstraintNonUnique }` naming both, where free autos get
+    /// `Solved { unique: false }` (P3 §3.4, introduced by #6554; see the
+    /// `strict_auto` module).
     pub(super) fn strict_bool_auto(member: &str) -> AutoParam {
         AutoParam {
             id: ValueCellId::new("S", member),
@@ -3514,34 +3510,104 @@ mod unique_honesty_tests {
         );
     }
 
-    /// (f) STRICT AND FREE AUTOS GET THE SAME FLAG. Deliberate scope line, so it
-    /// is pinned rather than left to be inferred from an absence.
+    /// (f) A STRICT AUTO WITH SEVERAL MODELS IS REPORTED NON-UNIQUE.
     ///
-    /// β's job is to make `unique` TRUE-OR-FALSE-AS-MEASURED. It stops there.
-    /// It does NOT copy `DimensionalSolver`'s `finalise_uniqueness`
-    /// (solver.rs), which demotes a non-unique STRICT-auto solve all the
-    /// way to `Infeasible { ConstraintNonUnique }`. Two reasons, both outside
-    /// this task: the engine's non-unique warning is gated on `ap.free`
-    /// (engine_eval.rs: `push_merged_cluster_nonunique_warnings` and the
-    /// per-template arms of `Engine::eval` and `Engine::eval_cached`), so
-    /// nothing user-visible turns on the strict case yet; and the demotion
-    /// POLICY belongs with the step that first makes it observable
-    /// (task #6554).
-    ///
-    /// If a later step adds that demotion, this unit fails — which is the
-    /// correct outcome. It asserts today's contract, not a wish.
+    /// P3 §3.4's row "strict auto + Exhaustive, n > 1 ⇒ Error naming the
+    /// solutions", on cpsat's feasibility arm (introduced by #6554). This unit
+    /// replaced β's scope-line pin (#5468 step-5(f)), which asserted that a
+    /// strict auto got the same `Solved { unique: false }` as a free one. Only
+    /// the variant and code are pinned here; the message is pinned in
+    /// `tests/cpsat_tests.rs`.
     #[test]
-    fn a_strict_auto_gets_the_same_honest_flag_and_no_demotion() {
-        let (_, unique) = solved(CpSatSolver.solve(&a_or_b_with(vec![
+    fn a_strict_auto_with_several_models_is_reported_non_unique() {
+        let result = CpSatSolver.solve(&a_or_b_with(vec![
             strict_bool_auto("a"),
             strict_bool_auto("b"),
-        ])));
+        ]));
 
+        match result {
+            SolveResult::Infeasible { diagnostics } => assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.code == Some(DiagnosticCode::ConstraintNonUnique)),
+                "`a || b` has three models and both autos are strict; got {diagnostics:?}",
+            ),
+            other => panic!("expected Infeasible {{ ConstraintNonUnique }}; got {other:?}"),
+        }
+    }
+
+    /// Free `b1..b4` declared first, strict `a` last, constraint `a == b1`.
+    /// Every model in the `b1 = true` half has `a = true`; the first model
+    /// disagreeing on `a` lies past that whole half (31 nodes in).
+    fn strict_disagreement_after_a_free_prefix() -> ResolutionProblem {
+        let mut autos: Vec<AutoParam> = ["b1", "b2", "b3", "b4"]
+            .into_iter()
+            .map(bool_auto)
+            .collect();
+        autos.push(strict_bool_auto("a"));
+        problem(
+            autos,
+            vec![(
+                ConstraintNodeId::new("S", 0),
+                CompiledExpr::binop(reify_ir::BinOp::Eq, bref("a"), bref("b1"), Type::Bool),
+            )],
+            Vec::new(),
+        )
+    }
+
+    /// (g) A TRUNCATED LOOK THAT FOUND NO DISAGREEMENT RAISES NO ERROR.
+    ///
+    /// At a node budget of 20 the walk never leaves the `b1 = true` half, so it
+    /// has seen only models agreeing on `a`. The Error must rest on two models
+    /// actually found; this stays the sound `Solved { unique: false }` and
+    /// returns the first model unchanged. A strict + Partial Warning is
+    /// #6901's, not this arm's.
+    #[test]
+    fn a_strict_disagreement_beyond_the_node_budget_raises_no_error() {
+        let p = strict_disagreement_after_a_free_prefix();
+
+        let (values, unique) = solved(CpSatSolver.solve_with_budget(&p, 20));
+
+        for member in ["b1", "b2", "b3", "b4", "a"] {
+            assert_eq!(
+                values.get(&ValueCellId::new("S", member)),
+                Some(&Value::Bool(true)),
+                "the first model is all-true; got {values:?}",
+            );
+        }
         assert!(
             !unique,
-            "`free` is not consulted anywhere in cpsat, and the model count is \
-             the same 3 either way — the flag must be the same honest false",
+            "the search was truncated, so it proved nothing unique"
         );
+    }
+
+    /// (g′) The same problem at the production budget: the walk looks past the
+    /// free-only variation and names the strict disagreement.
+    #[test]
+    fn a_strict_disagreement_deep_in_the_search_is_named_at_full_budget() {
+        let p = strict_disagreement_after_a_free_prefix();
+
+        match CpSatSolver.solve_with_budget(&p, ENUMERATION_NODE_BUDGET) {
+            SolveResult::Infeasible { diagnostics } => {
+                let [d] = &diagnostics[..] else {
+                    panic!("expected exactly one diagnostic; got {diagnostics:?}");
+                };
+                assert_eq!(d.code, Some(DiagnosticCode::ConstraintNonUnique), "{d:?}");
+                for pair in ["S.a = true", "S.a = false"] {
+                    assert!(
+                        d.message.contains(pair),
+                        "`{pair}` missing from {:?}",
+                        d.message
+                    );
+                }
+                assert!(
+                    !d.message.contains("S.b1"),
+                    "free autos are never named: {:?}",
+                    d.message
+                );
+            }
+            other => panic!("expected Infeasible {{ ConstraintNonUnique }}; got {other:?}"),
+        }
     }
 }
 
