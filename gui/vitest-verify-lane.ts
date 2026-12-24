@@ -17,7 +17,7 @@ export interface VerifyLanePool {
   readonly teardownTimeout: number
 }
 
-export function isVerifyLane(verifyRole: string | undefined): boolean {
+function isVerifyLane(verifyRole: string | undefined): boolean {
   return Boolean(verifyRole)
 }
 
