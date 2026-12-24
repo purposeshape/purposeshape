@@ -32,6 +32,8 @@ vi.mock('@tauri-apps/api/event', () => ({
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { Editor, EDITOR_DEBOUNCE_MS } from '../editor/Editor';
+import { createLspClient } from '../editor/lspClient';
+import type { WhenServerIsCurrent } from '../editor/lspDocumentSession';
 
 const mockListen = vi.mocked(listen);
 const mockInvoke = vi.mocked(invoke);
@@ -373,6 +375,97 @@ describe('Editor liveContentRef prop', () => {
     expect(captured!()).toBe('XINITIAL');
     const storeFile = store.state.openFiles.find((f) => f.path === fileA.path);
     expect(storeFile!.content).toBe('INITIAL'); // confirm store unchanged
+  });
+});
+
+describe('Editor lspGateRef prop', () => {
+  const FILE_A: FileData = { path: '/project/src/a.ri', content: 'structure A {}' };
+  const URI_A = 'file:///project/src/a.ri';
+
+  // captureLspVersionCalls installs an invoke implementation, which
+  // vi.clearAllMocks keeps; later blocks in this file expect the bare mock.
+  afterEach(() => {
+    mockInvoke.mockReset();
+  });
+
+  it('hands the parent a gate that sends the pending didChange before the request', async () => {
+    const store = setupStore([FILE_A]);
+    vi.spyOn(bridge, 'updateSource').mockResolvedValue(undefined as any);
+    const calls = captureLspVersionCalls({ 'textDocument/documentSymbol': [] });
+
+    let gate: WhenServerIsCurrent | undefined;
+    render(() => (
+      <Editor
+        store={store}
+        lspGateRef={(g) => {
+          gate = g;
+        }}
+      />
+    ));
+    expect(gate).toBeDefined();
+    const view = getEditorView(screen.getByTestId('editor-container'));
+    await vi.waitFor(() => expect(lastCallFor(calls, 'textDocument/didOpen', URI_A)).toBeDefined());
+
+    // A keystroke-equivalent edit; its debounced didChange has not gone out.
+    view.dispatch({ changes: { from: 0, insert: 'X' } });
+    await expect(gate!(() => createLspClient().documentSymbol(URI_A))).resolves.toEqual([]);
+
+    const change = calls.findIndex(
+      (c) => c.method === 'textDocument/didChange' && c.text === 'Xstructure A {}',
+    );
+    const request = calls.findIndex((c) => c.method === 'textDocument/documentSymbol');
+    expect(change).toBeGreaterThanOrEqual(0);
+    expect(change).toBeLessThan(request);
+  });
+
+  it('registers the same gate on window.__REIFY_DEBUG__ for its lifetime', () => {
+    window.__REIFY_DEBUG__ = {} as NonNullable<typeof window.__REIFY_DEBUG__>;
+    onTestFinished(() => {
+      delete window.__REIFY_DEBUG__;
+    });
+    const store = setupStore([FILE_A]);
+    captureLspVersionCalls();
+
+    let gate: WhenServerIsCurrent | undefined;
+    const { unmount } = render(() => (
+      <Editor
+        store={store}
+        lspGateRef={(g) => {
+          gate = g;
+        }}
+      />
+    ));
+    expect(gate).toBeDefined();
+    expect(window.__REIFY_DEBUG__!.whenLspCurrent).toBe(gate);
+
+    unmount();
+    expect('whenLspCurrent' in window.__REIFY_DEBUG__!).toBe(false);
+  });
+
+  it("an unmounting editor leaves a later editor's gate registered", () => {
+    window.__REIFY_DEBUG__ = {} as NonNullable<typeof window.__REIFY_DEBUG__>;
+    onTestFinished(() => {
+      delete window.__REIFY_DEBUG__;
+    });
+    captureLspVersionCalls();
+    const firstStore = setupStore([FILE_A]);
+    const secondStore = setupStore([FILE_A]);
+
+    const first = render(() => <Editor store={firstStore} />);
+    let secondGate: WhenServerIsCurrent | undefined;
+    render(() => (
+      <Editor
+        store={secondStore}
+        lspGateRef={(g) => {
+          secondGate = g;
+        }}
+      />
+    ));
+    expect(secondGate).toBeDefined();
+    expect(window.__REIFY_DEBUG__!.whenLspCurrent).toBe(secondGate);
+
+    first.unmount();
+    expect(window.__REIFY_DEBUG__!.whenLspCurrent).toBe(secondGate);
   });
 });
 

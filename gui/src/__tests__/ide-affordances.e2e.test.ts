@@ -251,6 +251,46 @@ describe('folding', () => {
   });
 });
 
+// ── LSP probes after type_in_editor ──────────────────────────────────────────
+//
+// A probe dispatched straight after type_in_editor, inside the editor's
+// didChange debounce window, must be answered against the typed text: the
+// didChange carrying it reaches the server before the probe's own request.
+
+describe('LSP probes see the text type_in_editor just wrote', () => {
+  const TYPED = FIXTURE.replace('param width = 10.0', 'param width = 12.5');
+  const typedChangeIndex = (calls: LspCall[]) =>
+    calls.findIndex(
+      (c) =>
+        c.method === 'textDocument/didChange' &&
+        (c.params as { contentChanges?: { text?: string }[] }).contentChanges?.[0]?.text === TYPED,
+    );
+
+  it.each([
+    ['hover_at', 'textDocument/hover'],
+    ['completion_at', 'textDocument/completion'],
+    ['definition_at', 'textDocument/definition'],
+  ] as const)('%s sends the typed text before its %s request', async (probe, method) => {
+    harness = await setupBridgeHarness();
+    dispatch = makeDispatch(harness.handler);
+    renderEditorInHarness(harness);
+
+    await dispatch('open_file', { path: FIXTURE_PATH, content: FIXTURE });
+    await flushMacrotasks(0);
+    expect(harness.lspCalls.some((c) => c.method === 'textDocument/didOpen')).toBe(true);
+
+    expect(await dispatch('type_in_editor', { content: TYPED })).toMatchObject({ ok: true });
+    // At once: no timer has run, so the debounced didChange has not gone out by itself.
+    const result = await dispatch(probe, { line: 1, col: 8 });
+    expect(result).not.toHaveProperty('error');
+
+    const request = harness.lspCalls.findIndex((c) => c.method === method);
+    expect(request).toBeGreaterThanOrEqual(0);
+    expect(typedChangeIndex(harness.lspCalls)).toBeGreaterThanOrEqual(0);
+    expect(typedChangeIndex(harness.lspCalls)).toBeLessThan(request);
+  });
+});
+
 // ── find-references ───────────────────────────────────────────────────────────
 //
 // Asserts:
