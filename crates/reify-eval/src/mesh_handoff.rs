@@ -55,7 +55,7 @@ pub(crate) fn admit_at_edge(
             if let Some(waived) = waiver_error(&vm, source_kernel) {
                 diagnostics.push(
                     Diagnostic::warning(format!(
-                        // pdiag:allow — code-less like its edge's degradation warnings; debt: task 12823
+                        // pdiag:allow — code-less like its edge's degradation warnings; deferred to #12823
                         "{edge} realization {realization_id}: {waived}"
                     ))
                     .with_label(label()),
@@ -66,7 +66,7 @@ pub(crate) fn admit_at_edge(
         Err(e) => {
             diagnostics.push(
                 Diagnostic::warning(format!(
-                    // pdiag:allow — code-less like its edge's degradation warnings; debt: task 12823
+                    // pdiag:allow — code-less like its edge's degradation warnings; deferred to #12823
                     "{edge} realization {realization_id}: {e}; leaving the BRep/Mesh fallback"
                 ))
                 .with_label(label()),
