@@ -550,11 +550,7 @@ function checkDeclaredLiterals(container, expected) {
   }
   for (const [cell, want] of Object.entries(expected ?? {})) {
     const payload = Object.prototype.hasOwnProperty.call(declarations, cell) ? declarations[cell] : undefined;
-    if (!isInBandError(payload) && asObject(payload) === null) {
-      failures.push(shapeFailure("cell_declaration", `declarations[${cell}]`, payload, OBJECT));
-      continue;
-    }
-    const decl = usablePayload(payload, "cell_declaration", failures);
+    const decl = usablePayload(payload, "cell_declaration", failures, `declarations[${cell}]`);
     if (decl === null) continue;
     // One slot, three readings: the literal, else the kind that has none, else absent.
     const reading =
@@ -1240,9 +1236,11 @@ export function checkRailLengtheningGate(inputs) {
  * @param {unknown} payload
  * @param {string} toolName  Debug-MCP tool name, used verbatim in failures.
  * @param {RailGateFailure[]} failures  Accumulator, mutated in place.
+ * @param {string} [field]  Names which payload of `toolName` a non-object
+ *   `shape` record is about, when one tool is read more than once.
  * @returns {Record<string, unknown> | null} The payload, or null if unusable.
  */
-function usablePayload(payload, toolName, failures) {
+function usablePayload(payload, toolName, failures, field) {
   if (isInBandError(payload)) {
     // `outage`, NOT `shape`: the tool FAILED. A caller must be able to tell that
     // apart from a wrong-shaped answer, because it means the invariant was never
@@ -1252,7 +1250,7 @@ function usablePayload(payload, toolName, failures) {
   }
   const obj = asObject(payload);
   if (obj === null) {
-    failures.push(shapeFailure(toolName, undefined, payload, OBJECT));
+    failures.push(shapeFailure(toolName, field, payload, OBJECT));
     return null;
   }
   return obj;
