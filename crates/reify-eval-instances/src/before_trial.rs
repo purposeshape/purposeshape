@@ -309,7 +309,7 @@ pub async fn problem(cx: &Cx) -> Result<OwnProblem, ReadFailed> {
 /// them failed. So under a trial of its writer's solve, a solve takes in
 /// what that trial supposes of those names before it opens a view of its
 /// own, and nests inside that view (instance plan 5.6).
-// G-allow: the public walk of leaf β (#11835), whose seam tests read it through the test-only walk probe (solve_probe); reify-eval-solve reads `given_to`
+// G-allow: the solve seam's read of what a trial is given; its tests read it through the test-only walk probe (solve_probe), and reify-eval-solve reads `given_to`
 pub async fn given(cx: &Cx, problem: &OwnProblem) -> Result<(), ReadFailed> {
     let outside = &problem.0.outside;
     read_given(cx, problem, outside.arguments.iter(), outside.writer.iter()).await
