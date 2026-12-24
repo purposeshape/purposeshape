@@ -193,8 +193,9 @@ fn intersection_build_populates_attributes() {
 /// alone, and the two counts agree iff both differences carry the box's
 /// history.
 ///
-/// Compiled WITH the stdlib (for `linear_pattern_2d`, `dir`, `face` and
-/// `single`), which `build_boolean_source` does not; and the parity reads the
+/// Compiled through `reify check`'s front end, stdlib included (for
+/// `linear_pattern_2d`, `dir`, `face` and `single`), which
+/// `build_boolean_source` does not do; and the parity reads the
 /// compiled realization ids, the build's values and its diagnostics, none of
 /// which that helper returns.
 #[test]
@@ -221,9 +222,11 @@ structure def S {
     let s_pair = single(face(pairwise, "side"))
 }
 "#;
-    let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(source);
-    let errors = reify_test_support::errors_only(&compiled);
+    let check =
+        reify_test_support::check_faithful::check_source_as("batch_difference_parity", source);
+    let errors = check.errors();
     assert!(errors.is_empty(), "compile errors: {errors:?}");
+    let compiled = check.entry();
 
     // No OCCT skip guard: a missing OCCT fails the build (introduced by #8935).
     let mut engine = reify_eval::Engine::new(
@@ -231,7 +234,7 @@ structure def S {
         Box::new(reify_constraints::SimpleConstraintChecker),
         Some(Box::new(reify_kernel_occt::OcctKernelHandle::spawn())),
     );
-    let result = engine.build(&compiled, ExportFormat::Step);
+    let result = engine.build(compiled, ExportFormat::Step);
     let build_errors: Vec<_> = result
         .diagnostics
         .iter()

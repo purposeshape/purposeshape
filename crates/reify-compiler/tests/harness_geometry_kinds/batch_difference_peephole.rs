@@ -15,7 +15,7 @@ use reify_compiler::{
     RealizationDecl,
 };
 use reify_core::DiagnosticCode;
-use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
+use reify_test_support::check_faithful::{FaithfulCheck, check_source_as};
 
 /// Three translated through-hole cylinders, shared by several sources.
 const HOLE_LETS: &str = r#"
@@ -29,12 +29,17 @@ fn structure_with(body: &str) -> String {
     format!("structure def S {{\n{HOLE_LETS}\n{body}\n}}\n")
 }
 
+/// Compile `source` as `reify check`'s front end does.
+fn faithful_check(source: &str) -> FaithfulCheck {
+    check_source_as("batch_difference_peephole", source)
+}
+
 /// Compile `source`, asserting it carries no Error diagnostic.
 fn compile_clean(source: &str) -> CompiledModule {
-    let module = bootstrap_compile_source_with_stdlib(source);
-    let errors = errors_only(&module);
+    let check = faithful_check(source);
+    let errors = check.errors();
     assert!(errors.is_empty(), "expected a clean compile, got errors: {errors:?}");
-    module
+    check.entry().clone()
 }
 
 /// The realization named `name` in structure `S`.
@@ -216,10 +221,11 @@ fn difference_of_a_pattern_is_a_single_tool_batch_difference() {
 #[test]
 fn flange_example_difference_of_a_circular_pattern_let_is_a_batch_difference() {
     let source = include_str!("../../../../examples/m5_geometry_flange.ri");
-    let module = bootstrap_compile_source_with_stdlib(source);
-    let errors = errors_only(&module);
+    let check = check_source_as("m5_geometry_flange", source);
+    let errors = check.errors();
     assert!(errors.is_empty(), "the flange example must compile cleanly: {errors:?}");
-    let template = module
+    let template = check
+        .entry()
         .templates
         .iter()
         .find(|t| t.name == "BoltFlange")
@@ -387,7 +393,7 @@ fn a_union_inside_the_fold_stays_one_union_tool() {
 
 #[test]
 fn an_empty_list_fold_still_reports_the_empty_fold_once() {
-    let module = bootstrap_compile_source_with_stdlib(
+    let check = faithful_check(
         r#"
 structure def S {
     let holes = generate(0, |i| cylinder(5mm, 20mm))
@@ -395,14 +401,19 @@ structure def S {
 }
 "#,
     );
-    let errors = errors_only(&module);
+    let errors = check.errors();
     assert_eq!(errors.len(), 1, "exactly one Error; got {errors:?}");
     assert_eq!(
         errors[0].code,
         Some(DiagnosticCode::GeometryListFoldEmpty),
         "the one Error is the empty fold; got {errors:?}"
     );
-    let template = module.templates.iter().find(|t| t.name == "S").expect("S");
+    let template = check
+        .entry()
+        .templates
+        .iter()
+        .find(|t| t.name == "S")
+        .expect("S");
     for r in template
         .realizations
         .iter()
@@ -414,14 +425,14 @@ structure def S {
 
 #[test]
 fn a_non_geometry_fold_operand_reports_the_fold_slot() {
-    let module = bootstrap_compile_source_with_stdlib(
+    let check = faithful_check(
         r#"
 structure def S {
     let plate = difference(box(40mm, 40mm, 4mm), union_all(cylinder(2mm, 12mm), 5mm))
 }
 "#,
     );
-    let errors = errors_only(&module);
+    let errors = check.errors();
     assert_eq!(errors.len(), 1, "exactly one Error; got {errors:?}");
     assert_eq!(
         errors[0].code,
