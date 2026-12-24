@@ -109,6 +109,17 @@ mod tests {
     }
 
     #[test]
+    fn a_hash_run_that_is_not_a_cite_is_not_a_second_cite() {
+        for source in [
+            "// TODO(#5404): see #123456", // ptodo:allow — fixture, not a marker
+            "// TODO(#5404): see #0",      // ptodo:allow — fixture, not a marker
+            "// TODO(#5404): see #00000",  // ptodo:allow — fixture, not a marker
+        ] {
+            assert!(has_liveness_marker(source, "#5404"), "{source}");
+        }
+    }
+
+    #[test]
     fn a_non_canonical_cite_never_has_a_marker() {
         let source = "// TODO(task 5404): x"; // ptodo:allow — fixture, not a marker
         assert!(!has_liveness_marker(source, "task 5404"));
