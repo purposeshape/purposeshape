@@ -77,6 +77,11 @@ LANE_LOCK_SCRIPTS = (
     "scripts/warm-lane-lock-guard.sh",
     "scripts/warm-lane-audit.sh",
 )
+# κ #8707: the cpu-load-governance ROW verdict predicates moved into
+# tests/infra/cpu_gov_instrument.py; bash keeps only the orchestration probes.
+BASH_ROW_PREDICATE_ROW = "bash-row-predicate"
+BASH_ROW_PREDICATE_MOVED_ROW = "bash-row-predicate-moved"
+GOVERNANCE_FILES_GLOB = "tests/infra/test_cpu_load_governance*.sh"
 # The crate each bespoke-kernel-double row scans.
 KERNEL_DOUBLE_ROW_CRATES = {
     KERNEL_DOUBLE_EVAL_ROW: "reify-eval",
@@ -743,31 +748,19 @@ class RealManifest(TempRoot):
                 self.assertEqual(result.count, before[result.row.pattern_id] + 1)
                 self.assertIsNotNone(result.violation)
 
-
-# κ #8707: the cpu-load-governance ROW verdict predicates moved into
-# tests/infra/cpu_gov_instrument.py; bash keeps only the orchestration probes.
-BASH_ROW_PREDICATE_ROW = "bash-row-predicate"
-BASH_ROW_PREDICATE_MOVED_ROW = "bash-row-predicate-moved"
-GOVERNANCE_FILES_GLOB = "tests/infra/test_cpu_load_governance*.sh"
-
-
-class GovernanceRowPredicates(TempRoot):
-
-    real_row = RealManifest.real_row
-
-    def test_residual_row_sits_at_the_live_count(self):
+    def test_bash_row_predicate_row_sits_at_the_live_count(self):
         row = self.real_row(BASH_ROW_PREDICATE_ROW)
         self.assertEqual(row.path_glob, GOVERNANCE_FILES_GLOB)
         (result,) = ar.evaluate((row,), REPO_ROOT)
         self.assertEqual(row.ceiling, result.count, result.hits)
         self.assertIsNone(result.violation, result.violation)
 
-    def test_moved_row_holds_every_infra_script_at_zero(self):
+    def test_bash_row_predicate_moved_row_holds_every_infra_script_at_zero(self):
         row = self.real_row(BASH_ROW_PREDICATE_MOVED_ROW)
         self.assertEqual(row.path_glob, "tests/infra/*.sh")
         self.assertEqual(row.ceiling, 0)
 
-    def test_moved_row_catches_a_deleted_predicate_re_added_in_a_sibling_lib(self):
+    def test_bash_row_predicate_moved_row_catches_a_deleted_predicate_re_added_in_a_sibling_lib(self):
         row = self.real_row(BASH_ROW_PREDICATE_MOVED_ROW)
         self.write("tests/infra/some_lib.sh", "_row3_within_bound() {\n    :\n}\n")
         self.write("tests/infra/other_lib.sh", "_row4_share_inconclusive() {\n    :\n}\n")
