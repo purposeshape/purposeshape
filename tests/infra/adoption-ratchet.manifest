@@ -322,6 +322,14 @@ lane-lock-exec-open | exec +([0-9]+|[{][A-Za-z_][A-Za-z0-9_]*[}]) *<?>[^&] | scr
 # arm in either order.
 status-oracle-invocation | "[$][{]?[A-Za-z_][A-Za-z0-9_]*[}]?" +"[$][{]?[A-Za-z_][A-Za-z0-9_]*[}]?" +2> */dev/null *[|] *tr -d | scripts/warm-lane-*.sh | 0 | S20 L3 #8641
 done-cancelled-arm | (done[|]cancelled|cancelled[|]done) *[)] | scripts/warm-lane-*.sh | 0 | S20 L3 #8641
+# entry-helper-def (S20 L3 #8641): scripts/lib_lane_entry.sh is the one home of
+# lane_entry_matches_glob / lane_entry_is_git_worktree, so no warm-lane script
+# defines its own _matches_glob or _is_git_worktree. The ceiling of 2 is
+# scripts/warm-lane-gc.sh's own two definitions, which the 2026-12-17 ruling
+# (esc-review-20261216T184542-5) leaves in reify's gc rollback copy while
+# dark-factory's copy runs in production. The ceiling drops to 0 only if
+# reify's gc adopts the lib.
+entry-helper-def | ^ *(function +)?(_matches_glob|_is_git_worktree) *[({] | scripts/warm-lane-*.sh | 2 | S20 L3 #8641
 # wallclock-engine-in-test: the Rust wall-clock guard's engine has one home,
 # tests/infra/wallclock_rust_guard_lib.sh, which the live gate sources; so the
 # gate file defines no detector of its own.

@@ -91,6 +91,10 @@ STATUS_ORACLE_CONSUMERS = (
 )
 S20_L3_OWNER = "S20 L3 #8641"
 WARM_LANE_SCRIPTS_GLOB = "scripts/warm-lane-*.sh"
+# scripts/lib_lane_entry.sh is the one home of the lane-entry helpers; the
+# row's ceiling is warm-lane-gc.sh's ruled residual (two definitions) alone.
+ENTRY_HELPER_ROW = "entry-helper-def"
+ENTRY_HELPER_RESIDUAL_FILE = "scripts/warm-lane-gc.sh"
 # κ #8707: the cpu-load-governance ROW verdict predicates moved into
 # tests/infra/cpu_gov_instrument.py; bash keeps only the orchestration probes.
 BASH_ROW_PREDICATE_ROW = "bash-row-predicate"
@@ -819,6 +823,35 @@ class RealManifest(TempRoot):
             with self.subTest(result.row.pattern_id):
                 self.assertEqual(result.count, before[result.row.pattern_id] + 1)
                 self.assertIsNotNone(result.violation)
+
+    def test_entry_helper_row_holds_only_gc_residual(self):
+        row = self.real_row(ENTRY_HELPER_ROW)
+        self.assertEqual(row.owner, S20_L3_OWNER)
+        self.assertEqual(row.path_glob, WARM_LANE_SCRIPTS_GLOB)
+        (result,) = ar.evaluate((row,), REPO_ROOT)
+        self.assertEqual(result.count, row.ceiling, result.hits)
+        for hit in result.hits:
+            with self.subTest(hit):
+                self.assertTrue(hit.startswith(ENTRY_HELPER_RESIDUAL_FILE + ":"), hit)
+
+    def test_entry_helper_row_matches_every_definition_spelling(self):
+        pattern = self.real_row(ENTRY_HELPER_ROW).pattern
+        for shape in ("_matches_glob() {",
+                      "_is_git_worktree() {",
+                      "function _is_git_worktree {",
+                      "  _matches_glob () {"):
+            with self.subTest(shape):
+                self.assertEqual(ar.code_line_hits(shape, pattern), (1,))
+
+    def test_entry_helper_row_ignores_call_sites_and_the_lib_definitions(self):
+        pattern = self.real_row(ENTRY_HELPER_ROW).pattern
+        for shape in ('        _is_git_worktree "$entry" || continue',
+                      '        if ! _matches_glob "$path" "$RESIDUE_GLOB"; then',
+                      'elif ! _is_git_worktree "$_stash_repo"; then',
+                      "lane_entry_matches_glob() {",
+                      "lane_entry_is_git_worktree() {"):
+            with self.subTest(shape):
+                self.assertEqual(ar.code_line_hits(shape, pattern), ())
 
     def test_bash_row_predicate_row_sits_at_the_live_count(self):
         row = self.real_row(BASH_ROW_PREDICATE_ROW)
