@@ -315,8 +315,9 @@ mod tests {
 
     /// Forces `elasticity_morph`'s `Err` path deterministically via a
     /// P2-tagged fixture: `elasticity_morph_with_cg_opts` rejects any
-    /// `old_mesh.element_order() != Some(P1)` (elasticity.rs:237-247)
-    /// *before* it ever inspects `prescribed_positions` — the same
+    /// `old_mesh.element_order() != Some(P1)` (its element-order guard, the
+    /// first check in its body) *before* it ever inspects
+    /// `prescribed_positions` — the same
     /// precedence
     /// `elasticity_morph_rejects_p2_element_order_with_unsupported_element_order_failure`
     /// (elasticity.rs) exercises directly. Tagging the fixture's `Tet`

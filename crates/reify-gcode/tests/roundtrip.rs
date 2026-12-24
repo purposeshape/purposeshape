@@ -67,7 +67,15 @@ fn linear_move_with_inexact_floats_roundtrips_bit_exact() {
 // `M109 S215 T0`, which parses back to the same target and other words).
 #[test]
 fn temperature_and_mode_commands_roundtrip() {
-    for src in ["M104 S210", "M109 T0 S215", "M104", "G90", "G91", "M82", "M83"] {
+    for src in [
+        "M104 S210",
+        "M109 T0 S215",
+        "M104",
+        "G90",
+        "G91",
+        "M82",
+        "M83",
+    ] {
         let ast1 = parse_marlin(src).expect("source must parse");
         let rendered: String = ast1
             .iter()

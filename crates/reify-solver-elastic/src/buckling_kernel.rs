@@ -31,13 +31,13 @@ use crate::assembly::{
 };
 use crate::boundary::DirichletBc;
 use crate::constitutive::IsotropicElastic;
+use crate::diagnostics::{CgCapExhausted, cg_cap_failure};
 use crate::eigensolve::{EigenSolverOptions, ShiftInvertFailure, try_solve_eigen_shift_invert};
 use crate::geometric_stiffness::{
     InitialStress3, geometric_element_stiffness_tet_p1, geometric_element_stiffness_tet_p2,
 };
 use crate::mpc::MpcRow;
 use crate::result::{element_stress_p1, element_stress_p2};
-use crate::diagnostics::{CgCapExhausted, cg_cap_failure};
 use crate::solver::{CgSolverOptions, SolverMode, solve_cg};
 
 // ---------------------------------------------------------------------------
@@ -1509,9 +1509,18 @@ mod tests {
     ) {
         match outcome {
             Err(BucklingKernelFailure::PreStressCgCapExhausted(cap)) => {
-                assert_eq!(cap.max_iter, 1, "{label}: the cap is the caller's cg_max_iter");
-                assert_eq!(cap.iterations, 1, "{label}: a capped run used the whole cap");
-                assert_eq!(cap.tolerance, 1e-30, "{label}: the tolerance is the caller's");
+                assert_eq!(
+                    cap.max_iter, 1,
+                    "{label}: the cap is the caller's cg_max_iter"
+                );
+                assert_eq!(
+                    cap.iterations, 1,
+                    "{label}: a capped run used the whole cap"
+                );
+                assert_eq!(
+                    cap.tolerance, 1e-30,
+                    "{label}: the tolerance is the caller's"
+                );
                 assert!(
                     cap.relative_residual > cap.tolerance,
                     "{label}: a capped run's residual is above its tolerance, got {cap:?}",
@@ -1526,7 +1535,10 @@ mod tests {
     fn a_capped_p1_pre_stress_solve_is_a_typed_failure() {
         let nodes = unit_brick_nodes();
         let tets = unit_brick_tets();
-        let material = IsotropicElastic { youngs_modulus: 1.0, poisson_ratio: 0.0 };
+        let material = IsotropicElastic {
+            youngs_modulus: 1.0,
+            poisson_ratio: 0.0,
+        };
         let bcs = shape_test_bcs();
         let mut f = vec![0.0_f64; 3 * nodes.len()];
         for top_node in 4..8_usize {
@@ -1550,7 +1562,10 @@ mod tests {
     #[test]
     fn a_capped_p2_pre_stress_solve_is_a_typed_failure() {
         let (nodes_p2, tets_p2) = unit_brick_p2();
-        let material = IsotropicElastic { youngs_modulus: 1.0, poisson_ratio: 0.0 };
+        let material = IsotropicElastic {
+            youngs_modulus: 1.0,
+            poisson_ratio: 0.0,
+        };
         let bcs = shape_test_bcs_p2(&nodes_p2);
         let mut f = vec![0.0_f64; 3 * nodes_p2.len()];
         for top_node in 4..8_usize {
@@ -1578,9 +1593,7 @@ mod tests {
         let shift = ShiftInvertFailure::ShiftAtEigenvalue { sigma: 2.5 };
         assert_eq!(
             BucklingKernelFailure::from(shift),
-            BucklingKernelFailure::Eigensolve(ShiftInvertFailure::ShiftAtEigenvalue {
-                sigma: 2.5
-            }),
+            BucklingKernelFailure::Eigensolve(ShiftInvertFailure::ShiftAtEigenvalue { sigma: 2.5 }),
         );
     }
 }

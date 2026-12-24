@@ -1168,9 +1168,15 @@ mod tests {
         );
         match result {
             Err(ElasticityFailure::SolverNotConverged(cap)) => {
-                assert_eq!(cap.iterations, 1, "a capped run used the whole cap: {cap:?}");
+                assert_eq!(
+                    cap.iterations, 1,
+                    "a capped run used the whole cap: {cap:?}"
+                );
                 assert_eq!(cap.max_iter, 1, "the cap is the caller's max_iter: {cap:?}");
-                assert_eq!(cap.tolerance, 1e-20, "the tolerance is the caller's: {cap:?}");
+                assert_eq!(
+                    cap.tolerance, 1e-20,
+                    "the tolerance is the caller's: {cap:?}"
+                );
                 assert!(
                     cap.relative_residual > cap.tolerance,
                     "a capped run's residual is above its tolerance: {cap:?}",

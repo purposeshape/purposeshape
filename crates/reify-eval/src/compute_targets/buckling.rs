@@ -572,15 +572,13 @@ pub fn solve_buckling_trampoline(
 /// axial anchor) make K SPD, so reaching that arm is a broken invariant.
 fn kernel_failure_outcome(failure: BucklingKernelFailure) -> ComputeOutcome {
     match failure {
-        BucklingKernelFailure::PreStressCgCapExhausted(cap) => {
-            ComputeOutcome::failed(vec![
-                Diagnostic::error(format!(
-                    "E_FEA_CG_CAP_EXHAUSTED: the buckling pre-stress solve failed: {cap}, \
-                     so no modes are returned"
-                ))
-                .with_code(DiagnosticCode::FeaCgCapExhausted),
-            ])
-        }
+        BucklingKernelFailure::PreStressCgCapExhausted(cap) => ComputeOutcome::failed(vec![
+            Diagnostic::error(format!(
+                "E_FEA_CG_CAP_EXHAUSTED: the buckling pre-stress solve failed: {cap}, \
+                 so no modes are returned"
+            ))
+            .with_code(DiagnosticCode::FeaCgCapExhausted),
+        ]),
         BucklingKernelFailure::Eigensolve(ShiftInvertFailure::ShiftAtEigenvalue { sigma }) => {
             ComputeOutcome::failed(vec![shift_at_eigenvalue_error(sigma)])
         }
@@ -1731,7 +1729,8 @@ mod tests {
         };
         let outcome =
             super::kernel_failure_outcome(BucklingKernelFailure::PreStressCgCapExhausted(cap));
-        let error = assert_one_coded_error(&outcome, DiagnosticCode::FeaCgCapExhausted, "10000/10000");
+        let error =
+            assert_one_coded_error(&outcome, DiagnosticCode::FeaCgCapExhausted, "10000/10000");
         assert!(
             error.message.contains(&format!("{:.3e}", 4.5e-7)),
             "the message must name the residual: {}",

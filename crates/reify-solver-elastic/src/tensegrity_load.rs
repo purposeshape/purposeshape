@@ -46,9 +46,9 @@ use crate::assembly::{
     AssemblyElement, AssemblyMode, BarSection, ElementStiffness, assemble_global_stiffness,
 };
 use crate::boundary::{DirichletBc, apply_dirichlet_row_elimination, apply_point_load};
+use crate::diagnostics::{CgCapExhausted, cg_cap_failure};
 use crate::form_find::MemberKind;
 use crate::geometric_stiffness::bar_tangent_stiffness;
-use crate::diagnostics::{CgCapExhausted, cg_cap_failure};
 use crate::solver::{CgSolverOptions, SolverMode, solve_cg};
 
 /// Diagonal magnitude seeded at an orphan fixed node's DOFs so the Dirichlet
@@ -802,7 +802,11 @@ mod tests {
             [2.0, -0.1, 0.4],
             [3.0, 0.0, 0.0],
         ];
-        let members = vec![cable(0, 1, e, a, n0), cable(1, 2, e, a, n0), cable(2, 3, e, a, n0)];
+        let members = vec![
+            cable(0, 1, e, a, n0),
+            cable(1, 2, e, a, n0),
+            cable(2, 3, e, a, n0),
+        ];
         let mut loads = vec![[0.0, 0.0, 0.0]; nodes.len()];
         loads[1] = [10.0, 20.0, -5.0];
         (nodes, members, loads, vec![0, 3])
@@ -812,7 +816,10 @@ mod tests {
     fn a_capped_inner_cg_pass_is_cg_cap_exhausted_not_singular() {
         let (nodes, members, loads, fixed) = coupled_chain_problem();
         let options = TensegrityLoadOptions {
-            cg: CgSolverOptions { max_iter: 1, tolerance: 1e-30 },
+            cg: CgSolverOptions {
+                max_iter: 1,
+                tolerance: 1e-30,
+            },
             ..guard_options(64)
         };
         match tensegrity_load_analysis(&nodes, &members, &loads, &fixed, &options) {

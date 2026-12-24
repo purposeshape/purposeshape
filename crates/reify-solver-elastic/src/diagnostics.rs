@@ -662,8 +662,15 @@ mod tests {
     #[test]
     fn a_cap_verdict_renders_its_numbers_and_no_route_knob() {
         let text = cap().to_string();
-        for needle in ["50/50", &format!("{:.3e}", 3.25e-4), &format!("{:.3e}", 1e-6)] {
-            assert!(text.contains(needle), "must contain {needle:?}, got: {text}");
+        for needle in [
+            "50/50",
+            &format!("{:.3e}", 3.25e-4),
+            &format!("{:.3e}", 1e-6),
+        ] {
+            assert!(
+                text.contains(needle),
+                "must contain {needle:?}, got: {text}"
+            );
         }
         assert!(!text.contains("ElasticOptions"), "{text}");
     }

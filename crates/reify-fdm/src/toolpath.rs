@@ -1353,8 +1353,16 @@ G1 X40 Y30 E1.2
         let tp = parse_prusaslicer_gcode(&two_beads_with_temp_lines("200", "M109 S215"))
             .expect("snippet must parse");
         assert_eq!(tp.beads.len(), 2, "the travel splits two beads");
-        assert_eq!(tp.beads[0].nominal_temp, Some(200.0), "bead 0 follows M104 S200");
-        assert_eq!(tp.beads[1].nominal_temp, Some(215.0), "bead 1 follows M109 S215");
+        assert_eq!(
+            tp.beads[0].nominal_temp,
+            Some(200.0),
+            "bead 0 follows M104 S200"
+        );
+        assert_eq!(
+            tp.beads[1].nominal_temp,
+            Some(215.0),
+            "bead 1 follows M109 S215"
+        );
     }
 
     /// A bare `M104` (no `S` target) leaves the nominal temperature where the
@@ -1364,7 +1372,11 @@ G1 X40 Y30 E1.2
         let tp = parse_prusaslicer_gcode(&two_beads_with_temp_lines("200", "M104"))
             .expect("snippet must parse");
         assert_eq!(tp.beads.len(), 2, "the travel splits two beads");
-        assert_eq!(tp.beads[0].nominal_temp, Some(200.0), "bead 0 follows M104 S200");
+        assert_eq!(
+            tp.beads[0].nominal_temp,
+            Some(200.0),
+            "bead 0 follows M104 S200"
+        );
         assert_eq!(
             tp.beads[1].nominal_temp,
             Some(200.0),

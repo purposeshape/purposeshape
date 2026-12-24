@@ -461,12 +461,18 @@ mod tests {
             tolerance: 1e-8,
         };
         let msg = describe(MembraneLoadError::CgCapExhausted(cap));
-        assert!(msg.contains("1000/1000"), "must name the iteration cap: {msg:?}");
+        assert!(
+            msg.contains("1000/1000"),
+            "must name the iteration cap: {msg:?}"
+        );
         assert!(
             msg.contains(&format!("{:.3e}", 2.5e-3)),
             "must name the residual: {msg:?}",
         );
-        assert!(!msg.contains("singular"), "a cap is not a singular system: {msg:?}");
+        assert!(
+            !msg.contains("singular"),
+            "a cap is not a singular system: {msg:?}"
+        );
     }
 
     /// INV-PD-2 C1′: the declaration partitions its structure and names a

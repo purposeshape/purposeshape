@@ -418,7 +418,13 @@ fn run_slicer_precancelled_returns_cancelled_without_spawning() {
     };
 
     let never_read = dir.path().join("never-read.gcode");
-    let outcome = run_slicer(&absent, &[], &never_read, &cancel, Duration::from_millis(200));
+    let outcome = run_slicer(
+        &absent,
+        &[],
+        &never_read,
+        &cancel,
+        Duration::from_millis(200),
+    );
 
     assert!(
         matches!(outcome, SliceRunOutcome::Cancelled),
