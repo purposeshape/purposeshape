@@ -878,3 +878,107 @@ fn an_identical_joiner_left_at_the_request_of_a_run_nothing_else_awaits_runs_its
         "p's box, o1's and q's own: {dropped_there}"
     );
 }
+
+/// Runs a section on the toy kernel first, held at its gate where the
+/// kernel is gated; then reads the i64 bound at "b"; then runs a second
+/// section, held likewise, so that a test can look while the run stands
+/// past its read; and answers 1 + b.
+struct SectionFirst;
+
+impl Kind for SectionFirst {
+    type Out = i64;
+    const ID: KindId = KindId("joining.section_first");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let one = cx
+            .exclusive(|kernel: &mut ToyKernel, _| {
+                kernel.pass_gate();
+                1_i64
+            })
+            .await;
+        let b = match cx.read::<i64>(&Ref::binding("b")).await {
+            Outcome::Value(b) => *b,
+            other => return Produced::Deterministic(other),
+        };
+        cx.exclusive(|kernel: &mut ToyKernel, _| kernel.pass_gate())
+            .await;
+        Produced::Deterministic(Outcome::of(one + b))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+fn with_section_first() -> Builder {
+    Builder::new()
+        .kind::<SectionFirst>()
+        .expect("a kind of its own")
+}
+
+/// Roots A and B, each a `SectionFirst`: A of the input b1 = 1, B of
+/// b2 = 2. They differ only in what they read after their first section.
+fn two_sections_first() -> Vec<(InputKey, Input)> {
+    let over = |input: &str| Declaration::new(SectionFirst::ID).bind("b", toy::input(input));
+    vec![
+        toy::named("b1", 1_i64),
+        toy::named("b2", 2_i64),
+        toy::root("A", over("b1")),
+        toy::root("B", over("b2")),
+    ]
+}
+
+/// A and B are demanded together; A's first section is held, and B's
+/// lookup has joined A's run. The runs in flight mirror the store's tree
+/// with its section steps (contract 10): B's lookup is released at A's
+/// section request, as at a read request, and follows the section step
+/// itself, with the engine its own core's toy kernel states, to the key
+/// past it, where A stands. Once A's section ends, A reads b there, which
+/// releases B again; B's read of its own b misses, so B's body runs while
+/// A's second section is held. Were a section request not a request of
+/// the runs in flight, B would stay joined to A until A ended.
+#[test]
+fn a_lookup_joined_to_a_run_is_released_at_the_run_s_section_request_and_follows_it() {
+    let watch = Watch::default();
+    let (mut core, keeper) = toy::gated(with_section_first(), &watch);
+    let snapshot = core.snapshot(two_sections_first());
+    let (a, b) = (toy::at("A"), toy::at("B"));
+    let request = core.evaluate(&snapshot, toy::demand([&a, &b]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1), "A's first section");
+    keeper.entered();
+    assert_eq!(
+        core.counters().body_runs(SectionFirst::ID),
+        1,
+        "B's lookup joins A's run"
+    );
+
+    keeper.open();
+    core.wait();
+    keeper.entered();
+    assert_eq!(
+        core.counters().body_runs(SectionFirst::ID),
+        2,
+        "B's lookup followed A's section request past the section step and was released \
+         at A's read there, so B's body runs while A's second section is held"
+    );
+
+    drop(keeper);
+    core.run();
+    let events = core.take_events();
+    let both = [a, b];
+    let (fresh, _) = toy::fresh_on_kernel(with_section_first(), two_sections_first(), &both);
+    assert_eq!(fresh, [2, 3]);
+    assert_eq!(toy::told_i64(&events, &request, &both), fresh);
+    assert_eq!(
+        core.counters().sections(),
+        4,
+        "two sections for each run, none run twice"
+    );
+    core.end(request);
+    core.drain();
+}
