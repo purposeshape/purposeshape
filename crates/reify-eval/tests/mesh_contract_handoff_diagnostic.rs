@@ -82,11 +82,8 @@ use reify_test_support::{MockConstraintChecker, manufacturing_purpose, mm, step_
 /// deliberately contract-violating single-triangle mesh: vertex 0's
 /// x-coordinate is NaN.
 fn corrupt_tessellate_kernel() -> MockGeometryKernel {
-    MockGeometryKernel::new().with_tessellation_output(reify_ir::Mesh {
-        vertices: vec![f32::NAN, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-        indices: vec![0, 1, 2],
-        normals: None,
-    })
+    MockGeometryKernel::new()
+        .with_tessellation_output(reify_test_support::mesh_fixtures::non_finite_triangle_mesh())
 }
 
 /// occt-like tessellate kernel whose `tessellate` always returns a finite,

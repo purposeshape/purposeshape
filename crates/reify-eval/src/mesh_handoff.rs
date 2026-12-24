@@ -81,18 +81,10 @@ mod tests {
     use reify_core::KernelId;
     use reify_ir::geometry::{MeshContractMode, MeshInvariant, ValidatedMesh};
     use reify_ir::{GeometryError, Mesh};
-    use reify_test_support::mesh_fixtures::open_triangle_mesh;
+    use reify_test_support::mesh_fixtures::{non_finite_triangle_mesh, open_triangle_mesh};
     use reify_test_support::minimal_valid_mesh;
 
     use super::{admit_mesh, waiver_error};
-
-    fn nan_triangle() -> Mesh {
-        Mesh {
-            vertices: vec![f32::NAN, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-            indices: vec![0, 1, 2],
-            normals: None,
-        }
-    }
 
     fn out_of_range_index_triangle() -> Mesh {
         Mesh {
@@ -163,7 +155,12 @@ mod tests {
 
     #[test]
     fn warn_still_refuses_a_non_finite_mesh() {
-        let result = admit_mesh(nan_triangle(), 0.0, MeshContractMode::Warn, KernelId::Occt);
+        let result = admit_mesh(
+            non_finite_triangle_mesh(),
+            0.0,
+            MeshContractMode::Warn,
+            KernelId::Occt,
+        );
         assert_eq!(refused_invariant(result), ("occt", MeshInvariant::Finite));
     }
 

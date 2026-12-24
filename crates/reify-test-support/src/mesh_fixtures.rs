@@ -329,6 +329,16 @@ pub fn open_triangle_mesh() -> Mesh {
     }
 }
 
+/// [`open_triangle_mesh`] with vertex 0's x set to NaN. It breaks Finite, the
+/// obligation no [`MeshContractMode`] waives, so a mint refuses it under
+/// Enforce and Warn alike. It is open too, but Finite is checked first, so the
+/// refusal names Finite.
+pub fn non_finite_triangle_mesh() -> Mesh {
+    let mut mesh = open_triangle_mesh();
+    mesh.vertices[0] = f32::NAN;
+    mesh
+}
+
 /// The test fixtures' single mesh-contract mint: [`Mesh::into_validated`] at
 /// tol 0.0 under [`MeshContractMode::Enforce`], as
 /// `docs/prds/v0_6/kernel-interface-typed-seam.md` C3 requires.
