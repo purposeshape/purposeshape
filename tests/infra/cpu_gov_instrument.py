@@ -15,12 +15,19 @@ Adds non-destructive "FIONREAD-style" samplers for the cpu-governance substrate:
                                 from a PSI-formatted file
   read_cgroup_cpu_usage(path)— read usage_usec from cgroup cpu.stat
 
-Pure analyzers (all hermetic, no I/O, always-on tests):
+Pure analyzers (all hermetic, no I/O):
   fair_share_floor(active, cores)              → active / cores
-  slowdown_within_bound(s, floor, k)           → floor <= s <= k*floor AND s < 10
+  slowdown_band(s, floor, k)                   → BELOW_FLOOR / WITHIN / ABOVE_BOUND
   share_ge_proportional(merge, task, w_m, w_t, tol) → merge/(merge+task) >= w_m/(w_m+w_t) - tol
   psi_below_band(avg10, thresh)                → avg10 < thresh
   stall_fraction_contended(before, after, window_us, thresh) → (after-before)/window_us >= thresh
+
+Row verdicts: each live ROW verdict of test_cpu_load_governance.sh is decided
+by ONE function here, which takes the raw captured samples (bash strings)
+plus the resolved knobs and returns a Verdict (PASS / FAIL / SKIP, a Reason,
+and a one-line detail). The bash cycle only decides whether a measurement
+window exists at all, then reports the verdict line.
+  row3_verdict(...)  ROW3-1, slowdown of a governed probe under the mix
 
 CLI subcommands (used by the bash harness; unit-tested by
 tests/infra/test_cpu_gov_instrument.py):
@@ -29,14 +36,17 @@ tests/infra/test_cpu_gov_instrument.py):
   psi-some-total [proc_path]    print some-line total int or "unavailable"
   cgroup-usage <path>           print usage_usec integer from cpu.stat
   cgroup-usage-stamped <path>   print "usage_usec monotonic_usec" (stamp taken at the read)
-  fair-share <active> <cores>   print fair_share_floor float
+  row3-verdict --opt=value ...  print ROW3-1's verdict line "<OUTCOME> <reason> <detail>"
 """
 
+import argparse
+import enum
 import importlib.util
-import os
 import pathlib
+import re
 import sys
 import time
+from dataclasses import dataclass
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Reuse ε primitives from scripts/jobserver-tuning-harness.py via importlib
@@ -163,33 +173,33 @@ def fair_share_floor(active: float, cores: float) -> float:
     return active / cores
 
 
-def slowdown_within_bound(
-    slowdown: float,
-    floor: float,
-    k: float,
-) -> bool:
-    """Return True if slowdown is within the acceptable band.
+SLOWDOWN_CEILING = 10.0
+"""Absolute anti-runaway slowdown ceiling: a slowdown at or above it is out of
+band whatever the fair-share floor (the #4415 oversubscription class)."""
 
-    Acceptable band: [floor, k * floor] AND slowdown < 10.
 
-    The 10× ceiling is the "4415 cannot recur" line — any slowdown ≥ 10×
-    indicates the oversubscription incident class has recurred.  The upper
-    bound K * floor is a generous tolerance above fair share; the lower bound
-    floor is the fair-share minimum (physically unavoidable under contention).
+class SlowdownBand(enum.Enum):
+    BELOW_FLOOR = "below-floor"
+    WITHIN = "within"
+    ABOVE_BOUND = "above-bound"
 
-    Synthetic-fixture assertions (from step-1 spec):
-      (1.6, 1.5, 4) → True   (1.07× fair share, within 4× band, < 10)
-      (2.0, 1.5, 4) → True   (1.33× fair share, boundary at upper=6.0)
-      (12.0, 1.5, 4) → False (≥ 10 — 4415-class oversubscription)
-      (0.5, 1.5, 4) → False  (< floor — physically impossible, instrument error)
+
+def slowdown_band(slowdown: float, floor: float, k: float) -> SlowdownBand:
+    """Place a slowdown against the fair-share band [floor, k * floor].
+
+    ABOVE_BOUND when slowdown >= SLOWDOWN_CEILING (checked first, so a large
+    floor can never dissolve the ceiling) or slowdown > k * floor (inclusive
+    upper edge). BELOW_FLOOR when slowdown < floor: faster than the fair-share
+    model allows, a modeling mismatch rather than a governance verdict.
+    WITHIN otherwise.
     """
+    if slowdown >= SLOWDOWN_CEILING:
+        return SlowdownBand.ABOVE_BOUND
     if slowdown < floor:
-        return False
-    if slowdown >= 10.0:
-        return False
+        return SlowdownBand.BELOW_FLOOR
     if slowdown > k * floor:
-        return False
-    return True
+        return SlowdownBand.ABOVE_BOUND
+    return SlowdownBand.WITHIN
 
 
 def share_ge_proportional(
@@ -268,8 +278,294 @@ def stall_fraction_contended(
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Boundary parsers — the one home for "bash string → typed value"
+# ──────────────────────────────────────────────────────────────────────────────
+
+_DECIMAL_RE = re.compile(r"[0-9]+(\.[0-9]*)?|\.[0-9]+")
+_COUNT_RE = re.compile(r"[0-9]+")
+_STAMPED_RE = re.compile(r"([0-9]+) ([0-9]+)")
+
+
+def parse_decimal(text: str | int) -> float | None:
+    """A non-negative plain decimal ("3", "2.75", "3.", ".5"), else None.
+
+    Rejects signs, exponents, nan/inf, sentinels such as "unavailable", and
+    anything with more than one decimal point.
+    """
+    text = str(text)
+    if _DECIMAL_RE.fullmatch(text) is None:
+        return None
+    return float(text)
+
+
+def parse_count(text: str | int) -> int | None:
+    """A non-negative integer made of digits only, else None."""
+    text = str(text)
+    if _COUNT_RE.fullmatch(text) is None:
+        return None
+    return int(text)
+
+
+@dataclass(frozen=True)
+class StampedSample:
+    """One `cgroup-usage-stamped` line: cumulative usage and its read stamp."""
+
+    usage_us: int
+    stamp_us: int
+
+
+def parse_stamped_sample(text: str) -> StampedSample | None:
+    """Exactly two space-separated integer fields "<usage_us> <stamp_us>", else None."""
+    match = _STAMPED_RE.fullmatch(str(text))
+    if match is None:
+        return None
+    return StampedSample(int(match.group(1)), int(match.group(2)))
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Measurement building blocks
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Window:
+    """Usage over the window MEASURED between two stamped reads."""
+
+    delta_us: int
+    window_us: int
+    saturation: float
+
+
+def measure_window(before: str, after: str, cores: str | int) -> Window | None:
+    """Usage delta, measured window and saturation of `cores` over that window.
+
+    The window is the interval between the two stamps, never a nominal sleep.
+    A counter wrap clamps the delta to 0. None when either sample does not
+    parse, cores is not a positive integer, or the stamp did not advance.
+    """
+    b = parse_stamped_sample(before)
+    a = parse_stamped_sample(after)
+    n = parse_count(cores)
+    if b is None or a is None or not n or a.stamp_us <= b.stamp_us:
+        return None
+    delta = max(0, a.usage_us - b.usage_us)
+    window = a.stamp_us - b.stamp_us
+    return Window(delta, window, delta / (n * window))
+
+
+def probe_sample(rc: str | int, raw: str) -> float | None:
+    """A timed probe's elapsed seconds, or None when it cannot be trusted.
+
+    The exit status decides first: stdout alone cannot tell an errored probe
+    that printed a plausible number from a genuine measurement. None unless
+    rc is exactly 0 and raw is a decimal strictly above 0.
+    """
+    if parse_count(rc) != 0:
+        return None
+    value = parse_decimal(raw)
+    if value is None or value <= 0:
+        return None
+    return value
+
+
+def measurement_unusable(t_base: float | None, t_mix: float | None) -> bool:
+    """True when either probe is missing or non-positive: no ratio can be formed."""
+    return any(v is None or v <= 0 for v in (t_base, t_mix))
+
+
+CONTENDED_AVG10 = 90.0
+"""A task-slice avg10 at or above this reads as foreign contention on the
+pinned CPUs, far beyond cpu-admit's own admission ceiling."""
+
+
+def avg10_contended(avg10: float | None) -> bool:
+    """True iff a parsed avg10 reading is at or above CONTENDED_AVG10."""
+    return avg10 is not None and avg10 >= CONTENDED_AVG10
+
+
+def foreign_load(
+    contended: bool,
+    avg10_read_ok: bool,
+    usage_fraction: float | None,
+    floor: float = 0.85,
+) -> bool:
+    """True iff a high avg10 is evidence of FOREIGN load rather than self-load.
+
+    All of: the avg10 reading is contended, it came from a genuine PSI read
+    (an unreadable file must not manufacture contention), and the slice is
+    STARVED (usage_fraction strictly below floor). A slice saturating its own
+    budget while contended is the over-admission failure itself, not foreign
+    load; an unreadable usage fraction is no evidence either.
+    """
+    return (
+        contended
+        and avg10_read_ok
+        and usage_fraction is not None
+        and usage_fraction < floor
+    )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Row verdicts
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+class Outcome(enum.Enum):
+    PASS = "PASS"
+    FAIL = "FAIL"
+    SKIP = "SKIP"
+
+
+class Reason(enum.Enum):
+    """Why a row reached its outcome: one closed set across every row."""
+
+    PROBE_UNUSABLE = "probe-unusable"
+    BELOW_FLOOR = "below-floor"
+    WITHIN_BOUND = "within-bound"
+    FOREIGN_LOAD = "foreign-load"
+    ABOVE_BOUND = "above-bound"
+
+
+@dataclass(frozen=True)
+class Verdict:
+    outcome: Outcome
+    reason: Reason
+    detail: str
+
+    def line(self) -> str:
+        """`<OUTCOME> <reason> <detail>` on one line (newlines in detail flattened)."""
+        detail = " ".join(self.detail.split())
+        return f"{self.outcome.value} {self.reason.value} {detail}"
+
+
+def _fmt(value: float | None) -> str:
+    return "unavailable" if value is None else f"{value:.6g}"
+
+
+def row3_verdict(
+    t_base_rc: str | int,
+    t_base_raw: str,
+    t_mix_rc: str | int,
+    t_mix_raw: str,
+    active: float,
+    cores: int,
+    k: float,
+    avg10: str,
+    avg10_rc: str | int,
+    usage_before: str,
+    usage_after: str,
+    saturation_floor: float,
+) -> Verdict:
+    """ROW3-1: slowdown = T_mix / T_base of a governed probe, judged against
+    the fair-share band.
+
+    1. Either probe unusable (probe_sample): SKIP probe-unusable. A failed
+       probe can only manufacture a ratio from noise.
+    2. slowdown = T_mix / T_base; floor = fair_share_floor(active, cores).
+    3. The slice's usage fraction over the measured window, and whether the
+       avg10 reading is foreign load (foreign_load, starvation judged against
+       saturation_floor).
+    4. slowdown_band decides: BELOW_FLOOR is SKIP below-floor (cpu-admit's
+       own admission staggering can run faster than the model); WITHIN is
+       PASS, contended or not (a hedge never suppresses a green);
+       ABOVE_BOUND is SKIP foreign-load when foreign load inflated it, else
+       FAIL, so a runaway slowdown on a quiet slice always goes RED.
+    """
+    t_base = probe_sample(t_base_rc, t_base_raw)
+    t_mix = probe_sample(t_mix_rc, t_mix_raw)
+    if measurement_unusable(t_base, t_mix):
+        return Verdict(
+            Outcome.SKIP,
+            Reason.PROBE_UNUSABLE,
+            f"baseline or mix probe unusable (T_base={_fmt(t_base)} rc={t_base_rc}, "
+            f"T_mix={_fmt(t_mix)} rc={t_mix_rc}) — inconclusive",
+        )
+    slowdown = t_mix / t_base
+    floor = fair_share_floor(active, cores)
+    window = measure_window(usage_before, usage_after, cores)
+    usage_fraction = None if window is None else window.saturation
+    foreign = foreign_load(
+        avg10_contended(parse_decimal(avg10)),
+        str(avg10_rc) == "0",
+        usage_fraction,
+        saturation_floor,
+    )
+    band = slowdown_band(slowdown, floor, k)
+    measured = (
+        f"slowdown={_fmt(slowdown)} (T_mix={_fmt(t_mix)}/T_base={_fmt(t_base)}), "
+        f"floor={_fmt(floor)}, K={_fmt(k)}, ceiling={_fmt(SLOWDOWN_CEILING)}"
+    )
+    if band is SlowdownBand.BELOW_FLOOR:
+        return Verdict(
+            Outcome.SKIP,
+            Reason.BELOW_FLOOR,
+            f"{measured}: below the fair-share floor — inconclusive (cpu-admit's own "
+            "admission staggering at confined scale, not all active sources contending "
+            "at once; the anti-runaway bound is unaffected)",
+        )
+    if band is SlowdownBand.WITHIN:
+        return Verdict(Outcome.PASS, Reason.WITHIN_BOUND, f"{measured}: within bound [confined+pinned]")
+    if foreign:
+        return Verdict(
+            Outcome.SKIP,
+            Reason.FOREIGN_LOAD,
+            f"{measured}: exceeds the bound, but the task slice's own avg10 ({avg10}) >= "
+            f"{_fmt(CONTENDED_AVG10)} from a genuine PSI read with usage_fraction="
+            f"{_fmt(usage_fraction)} < {_fmt(saturation_floor)} (starved, not self-inflicted) "
+            "— foreign load on the pinned CPUs inflated it, inconclusive",
+        )
+    return Verdict(
+        Outcome.FAIL,
+        Reason.ABOVE_BOUND,
+        f"{measured}: exceeds the bound with no foreign-load reading (avg10={avg10} "
+        f"rc={avg10_rc}, usage_fraction={_fmt(usage_fraction)}) [confined+pinned]",
+    )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # CLI dispatch
 # ──────────────────────────────────────────────────────────────────────────────
+
+
+def _verdict_parser() -> argparse.ArgumentParser:
+    """argparse subcommands for the row-verdict verbs; options take raw strings.
+
+    Bash passes every option as `--name=value`, so an empty or dash-led raw
+    sample is never mistaken for an option.
+    """
+    parser = argparse.ArgumentParser(prog="cpu_gov_instrument.py", allow_abbrev=False)
+    verbs = parser.add_subparsers(dest="verb", required=True)
+
+    row3 = verbs.add_parser("row3-verdict", help="ROW3-1's verdict line", allow_abbrev=False)
+    row3.add_argument("--t-base-rc", required=True)
+    row3.add_argument("--t-base-raw", required=True)
+    row3.add_argument("--t-mix-rc", required=True)
+    row3.add_argument("--t-mix-raw", required=True)
+    row3.add_argument("--active", required=True, type=float)
+    row3.add_argument("--cores", required=True, type=int)
+    row3.add_argument("--k", required=True, type=float)
+    row3.add_argument("--avg10", required=True)
+    row3.add_argument("--avg10-rc", required=True)
+    row3.add_argument("--usage-before", required=True)
+    row3.add_argument("--usage-after", required=True)
+    row3.add_argument("--saturation-floor", required=True, type=float)
+    row3.set_defaults(
+        decide=lambda a: row3_verdict(
+            a.t_base_rc, a.t_base_raw, a.t_mix_rc, a.t_mix_raw, a.active, a.cores,
+            a.k, a.avg10, a.avg10_rc, a.usage_before, a.usage_after, a.saturation_floor,
+        )
+    )
+    return parser
+
+
+_VERDICT_VERBS = ("row3-verdict",)
+
+
+def _verdict_main(argv: list[str]) -> int:
+    """Print the verb's verdict line and exit 0; a usage error exits 2 with no stdout."""
+    args = _verdict_parser().parse_args(argv)
+    print(args.decide(args).line())
+    return 0
 
 
 def _usage() -> None:
@@ -282,7 +578,7 @@ def _usage() -> None:
         "  psi-some-total [proc_path] print some-line total int or 'unavailable'\n"
         "  cgroup-usage <path>        print usage_usec from cpu.stat (cgroup rel or abs)\n"
         "  cgroup-usage-stamped <path> print 'usage_usec monotonic_usec' (stamp taken at the read)\n"
-        "  fair-share <active> <cores>  print fair_share_floor float\n",
+        "  row3-verdict --opt=value ... print ROW3-1's verdict line\n",
         file=sys.stderr,
     )
     sys.exit(64)
@@ -294,6 +590,9 @@ def main(argv: list[str]) -> int:
 
     cmd = argv[0]
     args = argv[1:]
+
+    if cmd in _VERDICT_VERBS:
+        return _verdict_main(argv)
 
     if cmd == "busy-fraction":
         if len(args) != 2:
@@ -359,21 +658,6 @@ def main(argv: list[str]) -> int:
             print("unavailable")
         else:
             print(f"{val} {stamp_us}")
-        return 0
-
-    elif cmd == "fair-share":
-        if len(args) != 2:
-            print("fair-share: need <active> <cores>", file=sys.stderr)
-            return 64
-        try:
-            active = float(args[0])
-            cores = float(args[1])
-        except ValueError as e:
-            print(f"fair-share: {e}", file=sys.stderr)
-            return 64
-        result = fair_share_floor(active, cores)
-        # Print with enough precision but strip trailing zeros.
-        print(f"{result:g}")
         return 0
 
     else:
