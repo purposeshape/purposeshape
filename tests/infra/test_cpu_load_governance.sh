@@ -297,6 +297,17 @@ GOVTEST_SLICE_REAPER_LIB="$SCRIPT_DIR/govtest_slice_reaper_lib.sh"
 # shellcheck source=tests/infra/govtest_slice_reaper_lib.sh
 source "$GOVTEST_SLICE_REAPER_LIB"
 
+# The per-run substrate the ROW cycles share (task 8707): the run lifecycle
+# (cpu_gov_cycle_begin, _cleanup_all) and the confined-quota derivation
+# (_row4_confine_*).  MANDATORY, same idiom as the sources above.
+CPU_GOV_CYCLE_LIB="$SCRIPT_DIR/cpu_gov_cycle_lib.sh"
+[ -f "$CPU_GOV_CYCLE_LIB" ] || {
+    echo "ERROR: cpu_gov_cycle_lib.sh not found at $CPU_GOV_CYCLE_LIB" >&2
+    exit 1
+}
+# shellcheck source=tests/infra/cpu_gov_cycle_lib.sh
+source "$CPU_GOV_CYCLE_LIB"
+
 echo "=== cpu-load-governance integration tests (task 4634) ==="
 
 # ---------------------------------------------------------------------------
@@ -351,20 +362,12 @@ live_cycle_gate() {
 }
 
 # ---------------------------------------------------------------------------
-# Hermetic workdir — cleaned up on EXIT.
+# Hermetic workdir, pid registries and the EXIT teardown (cpu_gov_cycle_lib.sh).
+# Slice teardown is unconditional (task 5930): this run's unit names derive
+# from $$ alone, so there is nothing to track.  Installed before the startup
+# sweep below, so the sweep itself is covered.
 # ---------------------------------------------------------------------------
-WORK="$(mktemp -d)"
-# Tracking variables for EXIT cleanup (crash-path protection).
-#
-# NOTE (task 5930): there are deliberately no `_ROW4_*_CREATED` slice-tracking
-# variables here any more.  Slice teardown is UNCONDITIONAL — this run's three
-# unit names are fully determined by `$$` before any cycle runs, so there is
-# nothing to record.  See govtest_slice_teardown in govtest_slice_reaper_lib.sh
-# for why the flags were removed rather than repaired.
-_ALL_MIX_PIDS=""
-# Wrapper pids of ROW4 burns not yet stopped (task 9698); see
-# _row4_launch_role_burn / _row4_stop_burns.
-_ROW4_BURN_PIDS=""
+cpu_gov_cycle_begin
 
 # ---------------------------------------------------------------------------
 # Hermeticity: neutralize default-ON memory gating (task 4911) for the live-PSI
@@ -384,44 +387,7 @@ printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.
     > "$_MEM_PSI_QUIET"
 export REIFY_CPU_ADMIT_MEM_PROC_PATH="$_MEM_PSI_QUIET"
 
-_cleanup_all() {
-    # Acts only in the shell that installed the EXIT trap: a launch clone TERMed before exec runs it too (task 10124).
-    # Keep this a [[ ]] or-list: [ ] and if-forms run the body anyway in some clones; see Cycle CLEANUP-CLONE.
-    [[ "${BASHPID:-$$}" == "$$" ]] || return 0
-    # Kill any lingering ROW2_3 mix background processes (crash-path reap).
-    if [ -n "${_ALL_MIX_PIDS:-}" ]; then
-        for _cpid in ${_ALL_MIX_PIDS}; do
-            kill "$_cpid" 2>/dev/null || true
-        done
-    fi
-    # Likewise any ROW4 burn this run was cut short before it could stop
-    # (task 9698).  The hermetic-guard burns run in this script's own cgroup,
-    # outside the govtest slices, so govtest_slice_teardown below cannot reach
-    # them.
-    if [ -n "${_ROW4_BURN_PIDS:-}" ]; then
-        for _cpid in ${_ROW4_BURN_PIDS}; do
-            kill "$_cpid" 2>/dev/null || true
-        done
-    fi
-    # Stop this run's private test slices — children first, then the
-    # confined-quota parent (H5, task 4926) — so no lingering systemd session
-    # units are left behind.
-    #
-    # UNCONDITIONAL since task 5930.  This previously consulted three
-    # `_ROW4_*_CREATED` flags, but the parent slice is vivified from FOUR
-    # call sites of _row4_confine_apply_quota while only TWO set the parent
-    # flag, and those two sit behind branches additionally requiring
-    # `taskset` and a readable Cpus_allowed_list — so on a host with cgroup
-    # governance but no `taskset`, the parent was created and never stopped
-    # on a fully GREEN exit.  The names are derivable from `$$` alone and
-    # `systemctl --user stop` on a never-started slice is a harmless no-op,
-    # so there is nothing to track and no call site left that can forget to.
-    govtest_slice_teardown "$$"
-    rm -rf "$WORK"
-}
-trap '_cleanup_all' EXIT
-
-# Startup sweep (task 5930) — install the trap FIRST (above) so the sweep
+# Startup sweep (task 5930) — the trap is installed FIRST (above) so the sweep
 # itself is covered, then reap any predecessor run's slices left behind by an
 # UNCATCHABLE exit.  Measured: this script's EXIT trap does run on SIGTERM,
 # SIGINT and SIGHUP, so only SIGKILL — a verify timeout, a harness reap, an
@@ -665,12 +631,8 @@ fi
 # ============================================================================
 # Confined-quota derivation (H5, task 4926) — shared parent-slice CPUQuota +
 # pin-list machinery, REUSED by Cycle ROW1, Cycle ROW2_3, and Cycle ROW4
-# below.  Hoisted here (ahead of every consumer) because bash requires a
-# function to be defined before its first call, and Cycle ROW1 is now the
-# first confined+pinned consumer in execution order.  Content is UNCHANGED
-# from the landed ROW4-1 implementation (task 4926 H5 phase 1) — only the
-# POSITION moved so cycles other than ROW4 can reuse it without re-deriving
-# delegation/pin logic.
+# below.  The _row4_confine_* functions live in cpu_gov_cycle_lib.sh; the
+# _ROW4_CONFINE_* values derived from them are assigned further down.
 #
 # cpu-governed-exec.sh deliberately NEVER sets CPUQuota on the governed scope
 # (keeps cpu.max=max, C-G1 work-conserving).  Capping the SHARED PARENT slice
@@ -696,98 +658,7 @@ fi
 # load on those CPUs shrinks the parent's time there, but it can no longer
 # re-place a spinner onto a CPU the other role does not share.
 #
-# _row4_confine_cores/_row4_confine_quota/_row4_confine_workers are pure (no
-# I/O beyond the fixed knob read, never nproc) so CONFINE-2's
-# nproc-independence check can invoke them directly under a faked nproc.
-# _row4_confine_cpus additionally reads ONLY this process's own
-# Cpus_allowed_list (never nproc), so the same faked-nproc idiom applies.
 # ============================================================================
-_row4_confine_cores() {
-    # Fixed scale-invariant knob — NEVER derived from nproc (anti-#4901: a
-    # measurement-footprint bound, not an admission count).
-    echo "${REIFY_CPU_GOV_TEST_CONFINE_CORES:-2}"
-}
-_row4_confine_quota() {
-    local cores
-    cores="$(_row4_confine_cores)"
-    echo "$(( cores * 100 ))%"
-}
-_row4_confine_workers() {
-    # Bounded per-role confined worker count derives from confine-cores, NOT
-    # nproc — so 2×workers ≈ 2×confine-cores oversubscribes the confined cap
-    # regardless of host size (mirrors ROW4-1's full-box "_ROW4_W=nproc"
-    # oversubscription idiom, scaled down to the confined budget).
-    _row4_confine_cores
-}
-# _row4_expand_cpu_list <list>
-#   Expands a CPU list of ids and N-M ranges ("0-3,7,9-10") into one decimal id
-#   per line.  Returns 1 for anything else — an empty or non-numeric entry, a
-#   descending range, a stride — with whatever it had expanded so far on stdout,
-#   so a caller must discard the output when it fails.
-_row4_expand_cpu_list() {
-    awk -v list="$1" 'BEGIN {
-        n = split(list, entry, ",")
-        for (i = 1; i <= n; i++) {
-            if (entry[i] ~ /^[0-9]+$/) { print entry[i] + 0; continue }
-            if (split(entry[i], bound, "-") == 2 &&
-                    bound[1] ~ /^[0-9]+$/ && bound[2] ~ /^[0-9]+$/ &&
-                    bound[1] + 0 <= bound[2] + 0) {
-                for (cpu = bound[1] + 0; cpu <= bound[2] + 0; cpu++) print cpu
-                continue
-            }
-            malformed = 1
-        }
-        exit malformed
-    }'
-}
-_row4_confine_cpus() {
-    # Confined burn pin list (esc-4926-3 ruling): the LAST confine-cores CPUs
-    # of this process's OWN allowed set, comma-joined as SINGLE ids — every
-    # worker is pinned to one of them (cpu_load_fixture.sh --pin-cpus takes ids
-    # and commas only), and the same list serves `taskset -c` for the launcher.
-    # SHARED, not per-run: concurrent pool runs deliberately derive the SAME
-    # list — cross-run contention on the pair deepens per-CPU co-residency
-    # and empirically improves ratio convergence (0.74 shared vs 0.69
-    # disjoint), while bounding the whole pool's aggregate ROW4 footprint to
-    # ~confine-cores CPUs.  Derived at runtime from the affinity mask — never
-    # a frozen CPU-id list, never nproc (anti-#4901).  Empty output = mask
-    # unreadable (caller must SKIP, not fall back to unpinned: unpinned is a
-    # guaranteed ~50/50 false-RED).  The LAST CPUs (not the first) avoid
-    # cpu0-adjacent housekeeping/IRQ bias.
-    if [ -n "${REIFY_CPU_GOV_TEST_CONFINE_CPUS:-}" ]; then
-        # The override is an operator's value, so it is expanded to single ids
-        # here and refused if it is not a CPU list at all: handed on as it
-        # stands, a range or a typo only surfaces as a fixture that never
-        # reports ready.  Exit 64 aborts the suite (set -e) at the hoisted
-        # _ROW4_CONFINE_CPUS assignment, before any guard that uses the list.
-        local override_ids
-        if ! override_ids="$(_row4_expand_cpu_list "$REIFY_CPU_GOV_TEST_CONFINE_CPUS")"; then
-            echo "ERROR: REIFY_CPU_GOV_TEST_CONFINE_CPUS must list CPU ids and ascending N-M ranges, e.g. 30,31 or 30-31 (got '${REIFY_CPU_GOV_TEST_CONFINE_CPUS}')" >&2
-            return 64
-        fi
-        echo "${override_ids//$'\n'/,}"
-        return 0
-    fi
-    local want mask
-    want="$(_row4_confine_cores)"
-    mask="$(awk '/^Cpus_allowed_list/{print $2}' /proc/self/status 2>/dev/null)"
-    [ -z "$mask" ] && return 0
-    # Keep the last $want ids of the expanded mask; comma-join.
-    _row4_expand_cpu_list "$mask" | tail -n "$want" | paste -sd, -
-}
-# _row4_confine_apply_quota <parent_slice> <quota>
-#   Best-effort: vivify the parent slice, then set its CPUQuota as a runtime
-#   property, through lib_cgroup.sh's shared setter
-#   cgroup_set_slice_runtime_property.  NEVER applied to the child
-#   scope/slice (that stays cpu.max=max, C-G1) — only ever to the shared
-#   parent, confining the whole subtree's footprint.
-_row4_confine_apply_quota() {
-    (
-        # shellcheck source=scripts/lib_cgroup.sh
-        source "$LIB_CGROUP" 2>/dev/null
-        cgroup_set_slice_runtime_property "$1" "CPUQuota=$2"
-    ) || true
-}
 
 # ============================================================================
 # Cycle SLICE-HYGIENE (task 8826) — the suite's systemd writes leave no
@@ -3133,11 +3004,11 @@ _row4_share_verdict() {
         --hot="$hot" || true
 }
 
-# _ROW4_SLICE_TASK/_MERGE, the naming derivation, the _row4_confine_* helper
-# functions, and _ROW4_CONFINE_CORES/QUOTA/W/CPUS/PARENT are now computed in
-# the hoisted "Confined-quota derivation" section ABOVE Cycle ROW1 (H5, task
-# 4926), so Cycle ROW1 and Cycle ROW2_3 can reuse the same shared parent +
-# pin list before Cycle ROW4 runs.  Nothing here re-derives them.
+# _ROW4_SLICE_TASK/_MERGE, the naming derivation and _ROW4_CONFINE_CORES/
+# QUOTA/W/CPUS/PARENT are computed ABOVE Cycle ROW1 (H5, task 4926) from
+# cpu_gov_cycle_lib.sh's _row4_confine_*, so Cycle ROW1 and Cycle ROW2_3 reuse
+# the same shared parent + pin list before Cycle ROW4 runs.  Nothing here
+# re-derives them.
 
 # ----------------------------------------------------------------------------
 # ROW4-NAMING: hermetic slice-parent invariants (always-on, no cgroup required)

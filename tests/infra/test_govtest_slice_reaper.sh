@@ -109,7 +109,7 @@ assert "A11: empty string => EMPTY" \
 # Block B — govtest_slice_units: this run's three unit names, in TEARDOWN
 # order (children first, parent last).  The order is the contract, not an
 # accident: it mirrors the children-then-parent rationale already documented
-# in test_cpu_load_governance.sh's _cleanup_all.
+# in cpu_gov_cycle_lib.sh's _cleanup_all.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Block B: govtest_slice_units emission + ordering ---"
@@ -643,7 +643,7 @@ assert "D9: live pid, own pid and legacy production slice are never reverted; on
 # Block E — govtest_slice_teardown: the function that closes the CLEAN-EXIT
 # leak.
 #
-# The leak it replaces: test_cpu_load_governance.sh's _cleanup_all consulted
+# The leak it replaces: _cleanup_all (now in cpu_gov_cycle_lib.sh) consulted
 # three `_ROW4_*_CREATED` flags before stopping anything, but the parent
 # slice is vivified from FOUR call sites and only TWO of them set the flag.
 # The two that do sit behind branches additionally requiring `taskset` and a
