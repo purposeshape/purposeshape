@@ -20759,7 +20759,8 @@
       "the 4 execution branches (H9, member-subset, pool phases 1-3, legacy)",
       "Summary/FAILED/FLAKY tail"
      ],
-     "symptom": "none (stays as the entry script)"
+     "symptom": "none (stays as the entry script)",
+     "home": "tests/infra/run_all.sh"
     },
     {
      "symbols": [
@@ -20772,7 +20773,8 @@
       "_ra_collect_fail_detail",
       "_ra_emit_fail_detail"
      ],
-     "symptom": "_ra_collect_fail_detail writes the associative array _ra_fail_detail, which run_all.sh declares (`declare -A _ra_fail_detail=()`), and reads _RA_FAIL_DETAIL_MAX, which run_all.sh resolves. A run_all_output_lib.sh would reach back into run_all.sh's state unless the array and cap move into the lib."
+     "symptom": "_ra_collect_fail_detail writes the associative array _ra_fail_detail, which run_all.sh declares (`declare -A _ra_fail_detail=()`), and reads _RA_FAIL_DETAIL_MAX, which run_all.sh resolves. A run_all_output_lib.sh would reach back into run_all.sh's state unless the array and cap move into the lib.",
+     "home": "tests/infra/run_all_output_lib.sh"
     },
     {
      "symbols": [
@@ -20781,7 +20783,8 @@
       "_RA_FLAKY_LEDGER",
       "_ra_chronic_n/_ra_chronic_m resolution"
      ],
-     "symptom": "_ra_flaky_ledger_append reads run_all.sh's _RA_INBOUND_ROLE, _RA_RUN_ID and INFRA_DIR, and _ra_flaky_chronic_check reads _ra_chronic_n/_ra_chronic_m. A ledger lib would reach back into run_all.sh for all of these unless they are passed as arguments."
+     "symptom": "_ra_flaky_ledger_append reads run_all.sh's _RA_INBOUND_ROLE, _RA_RUN_ID and INFRA_DIR, and _ra_flaky_chronic_check reads _ra_chronic_n/_ra_chronic_m. A ledger lib would reach back into run_all.sh for all of these unless they are passed as arguments.",
+     "home": "tests/infra/run_all_flaky_ledger_lib.sh"
     },
     {
      "symbols": [
@@ -20792,7 +20795,8 @@
       "_ra_skip_engine",
       "_ra_skip_state_write"
      ],
-     "symptom": "_ra_skip_engine reads and rewrites run_all.sh's pool-branch array _h2_discovered_list, and _ra_skip_state_write reads run_all.sh's `failures`. A content_skip_lib.sh would mutate its parent's state (stitching) unless the list goes in and the kept list and verdict come back."
+     "symptom": "_ra_skip_engine reads and rewrites run_all.sh's pool-branch array _h2_discovered_list, and _ra_skip_state_write reads run_all.sh's `failures`. A content_skip_lib.sh would mutate its parent's state (stitching) unless the list goes in and the kept list and verdict come back.",
+     "home": "tests/infra/run_all_content_skip_lib.sh"
     },
     {
      "symbols": [
@@ -20802,11 +20806,69 @@
       "_ra_interrupt_if_worktree_gone",
       "_ra_discovery_diag"
      ],
-     "symptom": "_ra_partial_failed_names reads run_all.sh's _H2_WORKDIR and _h2_discovered_list, and _ra_on_term reads failed_names. This group is inherently a signal handler over the parent's live state, so it should stay in run_all.sh."
+     "symptom": "_ra_partial_failed_names reads run_all.sh's _H2_WORKDIR and _h2_discovered_list, and _ra_on_term reads failed_names. This group is inherently a signal handler over the parent's live state, so it should stay in run_all.sh.",
+     "home": "tests/infra/run_all.sh"
     }
    ],
    "stays_whole": false,
-   "seat": "factory-infra/tests-infra-1-cargo"
+   "seat": "factory-infra/tests-infra-1-cargo",
+   "post_record_groups": {
+    "named_by": "\u03b4 #8689, retro-critic R1 M1",
+    "groups": [
+     {
+      "symbols": [
+       "_ra_mark",
+       "_ra_timing_member",
+       "_ra_timing_pool_lines"
+      ],
+      "home": "deleted by \u03c6 #9309 before \u03b4. Successors split two ways: _ra_phase_tag/_ra_phase_log/_ra_phase_begin/_ra_phase_elapsed_s/_ra_phase_end_text/_ra_phase_finish stay in tests/infra/run_all.sh, because _ra_on_term reads the open phase; _ra_times_file/_ra_read_times/_ra_duration_ms go to tests/infra/run_all_output_lib.sh, where the recorder reads them."
+     },
+     {
+      "symbols": [
+       "_ra_spawn_member",
+       "_ra_run_member",
+       "_ra_write_rc",
+       "_ra_read_rc",
+       "_ra_started_file",
+       "_ra_timeout_file",
+       "_ra_note_timeout",
+       "_ra_serial_workdir_create",
+       "_ra_run_serial_member"
+      ],
+      "home": "tests/infra/run_all.sh. They read run-lifetime state (INFRA_DIR, the member budget knobs, the saved run fds), and D1 keeps the runner in the entry script. The one exception: _ra_sanitize_stream, the sanitizer's third application site, goes to tests/infra/run_all_output_lib.sh."
+     },
+     {
+      "symbols": [
+       "_ra_record_result",
+       "_ra_record_subset_skip",
+       "_ra_emit_member_header",
+       "_ra_replay_member",
+       "_ra_fail_detail_file",
+       "failures",
+       "failed_names",
+       "flaky_names",
+       "member_subset_skipped"
+      ],
+      "home": "tests/infra/run_all_output_lib.sh, which owns that result state together with _ra_fail_detail and _RA_FAIL_DETAIL_MAX (8689 details, \u03b2 review note). run_all.sh reads it and never writes it."
+     },
+     {
+      "symbols": [
+       "_ra_emit_run_finish",
+       "_ra_on_exit"
+      ],
+      "home": "tests/infra/run_all.sh. Both read the run's live state (discovered, workdirs, the Lane-X hold), as the term group does."
+     },
+     {
+      "symbols": [
+       "_ra_inflight_names",
+       "_ra_select_bucket",
+       "_ra_in_member_subset",
+       "_ra_resolve_seconds_knob"
+      ],
+      "home": "tests/infra/run_all.sh. _ra_inflight_names (task 9414) joins the term group; the other three postdate the record and stay with the entry group."
+     }
+    ]
+   }
   },
   {
    "path": "tests/infra/test_harness_kloc_cap.sh",
