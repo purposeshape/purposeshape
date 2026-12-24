@@ -83,19 +83,283 @@ class FairShareFloor(unittest.TestCase):
         self.assertEqual(cgi.fair_share_floor(16, 0), 0.0)
 
 
-class SlowdownWithinBound(unittest.TestCase):
-    def test_band(self):
+class Parsers(unittest.TestCase):
+    def test_parse_decimal_accepts_non_negative_decimals(self):
+        cases = [("0", 0.0), ("2.75", 2.75), ("3.", 3.0), (".5", 0.5), ("57", 57.0)]
+        for text, want in cases:
+            with self.subTest(text=text):
+                self.assertEqual(cgi.parse_decimal(text), want)
+
+    def test_parse_decimal_rejects_everything_else(self):
+        for text in ("", "unavailable", "abc", "-1", "nan", "1e3", "1.2.3", "."):
+            with self.subTest(text=text):
+                self.assertIsNone(cgi.parse_decimal(text))
+
+    def test_parse_count(self):
+        self.assertEqual(cgi.parse_count("0"), 0)
+        self.assertEqual(cgi.parse_count("124"), 124)
+        for text in ("", "1.0", "-1", "abc", "0\n0", "2x"):
+            with self.subTest(text=text):
+                self.assertIsNone(cgi.parse_count(text))
+
+    def test_parse_stamped_sample(self):
+        self.assertEqual(
+            cgi.parse_stamped_sample("1000000 5000000"),
+            cgi.StampedSample(usage_us=1000000, stamp_us=5000000),
+        )
+        for text in ("", "unavailable", "123", "abc 5000000", "1000000 5000000 9", "1.5 2"):
+            with self.subTest(text=text):
+                self.assertIsNone(cgi.parse_stamped_sample(text))
+
+
+class MeasureWindow(unittest.TestCase):
+    """Ports ROW1-1-WINDOW-VACUITY-1..8c and ROW2-1-BAND-WINDOW-VACUITY-1..5."""
+
+    def assertWindow(self, got, delta_us, window_us, saturation):
+        self.assertIsNotNone(got)
+        self.assertEqual(got.delta_us, delta_us)
+        self.assertEqual(got.window_us, window_us)
+        self.assertAlmostEqual(got.saturation, saturation, places=6)
+
+    def test_divides_by_the_measured_window(self):
+        # 6.0 CPU-s over a MEASURED 3.6 s window on 2 cores; a nominal 3 s
+        # budget would have read 1.0 and hidden the deficit.
+        self.assertWindow(
+            cgi.measure_window("1000000 5000000", "7000000 8600000", 2),
+            6000000, 3600000, 0.833333,
+        )
+        self.assertWindow(cgi.measure_window("0 0", "6000000 3000000", 2), 6000000, 3000000, 1.0)
+
+    def test_band_window_fraction(self):
+        # 14.0 CPU-s over a measured 10 s window on 2 cores reads 0.7 (starved).
+        self.assertWindow(cgi.measure_window("0 0", "14000000 10000000", 2), 14000000, 10000000, 0.7)
+
+    def test_counter_wrap_clamps_delta_to_zero(self):
+        self.assertWindow(cgi.measure_window("9000000 1000000", "100 4000000", 2), 0, 3000000, 0.0)
+
+    def test_unusable_inputs_give_none(self):
+        good_before, good_after = "1000000 5000000", "7000000 8600000"
         cases = [
-            ((1.6, 1.5, 4), True),
-            ((2.0, 1.5, 4), True),
-            ((12.0, 1.5, 4), False),
-            ((0.5, 1.5, 4), False),
-            ((7.0, 1.5, 4), False),
-            ((6.0, 1.5, 4), True),
+            ("unavailable", "6000000 3000000", 2),
+            ("0 0", "unavailable", 2),
+            ("100 5000000", "200 5000000", 2),  # non-advancing stamp
+            ("123", "6000000 3000000", 2),  # one field
+            ("abc 5000000", "6000000 8000000", 2),
+            (good_before, "abc 8600000", 2),
+            ("1000000 5000000 9", good_after, 2),  # three fields
+            (good_before, good_after, "x"),
+            (good_before, good_after, "2x"),
+            (good_before, good_after, 0),
+        ]
+        for before, after, cores in cases:
+            with self.subTest(before=before, after=after, cores=cores):
+                self.assertIsNone(cgi.measure_window(before, after, cores))
+
+
+class ProbeSample(unittest.TestCase):
+    """Ports ROW3-1-BASE-SAMPLE-VACUITY-1..8."""
+
+    def test_unusable_probes_give_none(self):
+        cases = [(124, ""), (1, "1.000000"), (0, ""), (0, "0.000000"), (0, "abc"), ("", "2.0"), ("abc", "2.0")]
+        for rc, raw in cases:
+            with self.subTest(rc=rc, raw=raw):
+                self.assertIsNone(cgi.probe_sample(rc, raw))
+
+    def test_a_genuine_baseline_passes_through(self):
+        self.assertEqual(cgi.probe_sample(0, "2.750000"), 2.75)
+        self.assertEqual(cgi.probe_sample("0", "2.750000"), 2.75)
+
+
+class SlowdownBand(unittest.TestCase):
+    def test_band(self):
+        band = cgi.SlowdownBand
+        cases = [
+            ((3.0, 1.5, 4), band.WITHIN),
+            ((6.0, 1.5, 4), band.WITHIN),  # `<=` k*floor is inclusive
+            ((7.0, 1.5, 4), band.ABOVE_BOUND),
+            ((10.5, 40, 4), band.ABOVE_BOUND),  # the ceiling alone binds
+            ((10.0, 40, 4), band.ABOVE_BOUND),  # strict `<` ceiling
+            ((0.5, 1.5, 4), band.BELOW_FLOOR),
+            ((1.6, 1.5, 4), band.WITHIN),
+            ((12.0, 1.5, 4), band.ABOVE_BOUND),
         ]
         for args, want in cases:
             with self.subTest(args=args):
-                self.assertIs(cgi.slowdown_within_bound(*args), want)
+                self.assertIs(cgi.slowdown_band(*args), want)
+
+    def test_ceiling_constant(self):
+        self.assertEqual(cgi.SLOWDOWN_CEILING, 10.0)
+
+
+class Avg10Contended(unittest.TestCase):
+    def test_cases(self):
+        cases = [(90.0, True), (99, True), (89.99, False), (None, False)]
+        for avg10, want in cases:
+            with self.subTest(avg10=avg10):
+                self.assertIs(cgi.avg10_contended(avg10), want)
+
+
+class ForeignLoad(unittest.TestCase):
+    """Ports ROW3-1-FOREIGN-LOAD-VACUITY-1..6."""
+
+    def test_cases(self):
+        cases = [
+            ((True, True, 0.5), True),
+            ((True, True, 0.95), False),
+            ((True, False, 0.5), False),
+            ((False, True, 0.5), False),
+            ((True, True, None), False),
+            ((True, True, 0.85), False),  # strict `<` at the floor
+        ]
+        for args, want in cases:
+            with self.subTest(args=args):
+                self.assertIs(cgi.foreign_load(*args), want)
+
+    def test_floor_is_a_parameter(self):
+        self.assertIs(cgi.foreign_load(True, True, 0.5, 0.4), False)
+
+
+# Defaults case: 3 active sources on 2 confine cores, K 4 => floor 1.5, bound 6.0.
+# A starved slice window (0.5 of 2 cores over 10 s) and a quiet avg10 unless a
+# case overrides them.
+ROW3_DEFAULTS = dict(
+    t_base_rc="0",
+    t_base_raw="3.000000",
+    t_mix_rc="0",
+    t_mix_raw="9.000000",
+    active=3,
+    cores=2,
+    k=4,
+    avg10="30",
+    avg10_rc="0",
+    usage_before="0 0",
+    usage_after="10000000 10000000",
+    saturation_floor=0.85,
+)
+
+
+def row3(**overrides):
+    return cgi.row3_verdict(**{**ROW3_DEFAULTS, **overrides})
+
+
+class Row3Verdict(unittest.TestCase):
+    """Ports ROW3-1-UNUSABLE-VACUITY-1..8 and ROW3-1-CONTENDED-VACUITY-1..5."""
+
+    def assertVerdict(self, verdict, outcome, reason=None):
+        self.assertIs(verdict.outcome, outcome, verdict.line())
+        if reason is not None:
+            self.assertIs(verdict.reason, reason, verdict.line())
+
+    def test_unusable_probes_skip(self):
+        cases = [
+            dict(t_base_raw="unavailable", t_mix_raw="3.0"),
+            dict(t_base_raw="abc", t_mix_raw="3.0"),
+            dict(t_base_raw="0", t_mix_raw="3.0"),
+            dict(t_base_raw="2.0", t_mix_raw="0"),
+            dict(t_base_raw="2.0", t_mix_raw="unavailable"),
+            dict(t_mix_rc="124", t_mix_raw="9.0"),
+            # The #5999 replay: a timed-out baseline probe once collapsed to a
+            # literal 1 and manufactured slowdown 9.0 > bound 6.0.
+            dict(t_base_rc="124", t_base_raw="", t_mix_raw="9.000000"),
+        ]
+        for overrides in cases:
+            with self.subTest(**overrides):
+                self.assertVerdict(row3(**overrides), cgi.Outcome.SKIP, cgi.Reason.PROBE_UNUSABLE)
+
+    def test_a_genuine_baseline_is_evaluated(self):
+        # Slowdown 9.0 / 3.0 = 3.0 is inside the bound: evaluated, not skipped.
+        self.assertVerdict(row3(t_base_raw="3.000000", t_mix_raw="9.000000"), cgi.Outcome.PASS)
+
+    def test_below_floor_skips(self):
+        self.assertVerdict(
+            row3(t_base_raw="2.0", t_mix_raw="1.0"), cgi.Outcome.SKIP, cgi.Reason.BELOW_FLOOR
+        )
+
+    def test_above_bound_with_foreign_load_skips(self):
+        self.assertVerdict(
+            row3(t_base_raw="1.0", t_mix_raw="9.0", avg10="99", avg10_rc="0"),
+            cgi.Outcome.SKIP,
+            cgi.Reason.FOREIGN_LOAD,
+        )
+
+    def test_above_bound_without_foreign_load_fails(self):
+        self.assertVerdict(row3(t_base_raw="1.0", t_mix_raw="9.0", avg10="30"), cgi.Outcome.FAIL)
+
+    def test_unreadable_psi_is_not_foreign_load(self):
+        # avg10 defaults to 99 when the read failed (rc != 0): not evidence.
+        self.assertVerdict(row3(t_base_raw="1.0", t_mix_raw="9.0", avg10="99", avg10_rc="1"), cgi.Outcome.FAIL)
+
+    def test_saturating_slice_is_not_foreign_load(self):
+        # The slice consumed 0.95 of its cores: self-inflicted, still FAIL.
+        self.assertVerdict(
+            row3(t_base_raw="1.0", t_mix_raw="9.0", avg10="99", usage_after="19000000 10000000"),
+            cgi.Outcome.FAIL,
+        )
+
+    def test_within_bound_passes_even_when_contended(self):
+        self.assertVerdict(
+            row3(t_base_raw="3.0", t_mix_raw="9.0", avg10="99"), cgi.Outcome.PASS, cgi.Reason.WITHIN_BOUND
+        )
+
+    def test_ceiling_breach(self):
+        # 40 active sources on 1 core: floor 40, so only the ceiling binds 10.5.
+        ceiling = dict(t_base_raw="1.0", t_mix_raw="10.5", active=40, cores=1)
+        self.assertVerdict(row3(**ceiling, avg10="99", usage_after="5000000 10000000"), cgi.Outcome.SKIP, cgi.Reason.FOREIGN_LOAD)
+        self.assertVerdict(row3(**ceiling, avg10="30"), cgi.Outcome.FAIL)
+
+    def test_line_renders_outcome_reason_detail_on_one_line(self):
+        line = row3().line()
+        self.assertNotIn("\n", line)
+        outcome, reason, _detail = line.split(" ", 2)
+        self.assertEqual(outcome, "PASS")
+        self.assertEqual(reason, cgi.Reason.WITHIN_BOUND.value)
+
+    def test_verdict_is_frozen(self):
+        verdict = row3()
+        with self.assertRaises(Exception):
+            verdict.outcome = cgi.Outcome.FAIL
+
+
+class Row3VerdictCli(unittest.TestCase):
+    """The verb the live ROW3-1 cycle calls, on the defaults case (no recorded
+    ROW3-1 label from a captured run log was found to replay): active 3,
+    cores 2, K 4, so floor 1.5 and bound 6.0."""
+
+    def verb(self, t_mix_raw, t_base_raw="1.000000"):
+        return run_verb(
+            "row3-verdict",
+            "--t-base-rc=0",
+            f"--t-base-raw={t_base_raw}",
+            "--t-mix-rc=0",
+            f"--t-mix-raw={t_mix_raw}",
+            "--active=3",
+            "--cores=2",
+            "--k=4",
+            "--avg10=30",
+            "--avg10-rc=0",
+            "--usage-before=0 0",
+            "--usage-after=10000000 10000000",
+            "--saturation-floor=0.85",
+        )
+
+    def test_recorded_sample_passes(self):
+        proc = self.verb("3.000000", t_base_raw="1.500000")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(proc.stdout.startswith("PASS "), proc.stdout)
+
+    def test_boundary_at_k_times_floor_passes(self):
+        proc = self.verb("6.000000")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(proc.stdout.startswith("PASS "), proc.stdout)
+
+    def test_just_above_k_times_floor_fails(self):
+        proc = self.verb("6.000001")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(proc.stdout.startswith("FAIL "), proc.stdout)
+
+    def test_prints_exactly_one_line(self):
+        proc = self.verb("6.000000")
+        self.assertEqual(proc.stdout.count("\n"), 1, proc.stdout)
 
 
 class ShareGeProportional(unittest.TestCase):
