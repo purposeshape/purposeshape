@@ -10,14 +10,19 @@
 //!
 //! The key captures EXACTLY the `(K, M)`-determining inputs: the beam geometry
 //! (`length`, `width`, `height`), the isotropic material (`youngs_modulus`,
-//! `poisson_ratio`, `density`), and the `element_order` discriminant (P1 vs P2 —
+//! `poisson_ratio`, `density`), the `element_order` discriminant (P1 vs P2 —
 //! task 4066 made the assembled `K`/`M` and even the node count order-dependent,
-//! so a P1 assembly must never be reused for a P2 request). It deliberately
-//! EXCLUDES everything that affects only the cheap downstream free-DOF
-//! projection + eigensolve — `n_modes`, `tol`, `shift_frequency`, `max_iters`,
+//! so a P1 assembly must never be reused for a P2 request), and the synthetic
+//! `grid` the mesh was built at (coordinate-target-fea C8, ζ #8252: a
+//! coordinate-addressed support selects a finer grid, so the mesh, and with it
+//! `K`/`M`, depends on whether one is present). It deliberately EXCLUDES
+//! everything that affects only the cheap downstream free-DOF projection +
+//! eigensolve — `n_modes`, `tol`, `shift_frequency`, `max_iters`,
 //! `boundary_conditions`, `damping`, `reference_direction` — so two calls that
 //! differ only in those still HIT the cached assembly (the PRD amortization
-//! goal, e.g. sweeping `n_modes`).
+//! goal, e.g. sweeping `n_modes`). The key stays boundary-condition-independent:
+//! the boundary conditions themselves are excluded, and only the grid they
+//! select is keyed, so two support sets that select one grid still HIT.
 //!
 //! `element_order` is a plain `u8` (e.g. P1 = 0, P2 = 1) because this crate
 //! cannot name `reify-solver-elastic::ElementOrder`; `reify-eval` maps the enum
@@ -110,7 +115,8 @@ impl TransientCacheKey {
 /// part of the key).
 ///
 /// Compared via [`matches`](ModalCacheKey::matches) — per-field `f64::to_bits`
-/// equality plus a `u8` `element_order` discriminant — NOT via `PartialEq`
+/// equality plus a `u8` `element_order` discriminant and `==` on the `grid`
+/// counts — NOT via `PartialEq`
 /// (the `f64` fields are not `Eq`, and bit equality gives deterministic,
 /// `-0.0`/`NaN`-correct matching).
 #[derive(Clone, Copy, Debug)]
@@ -131,13 +137,19 @@ pub struct ModalCacheKey {
     /// `reify-solver-elastic::ElementOrder` by the `reify-eval` caller, which
     /// owns the enum; this dependency-free crate only stores the `u8`.
     pub element_order: u8,
+    /// `(nx, ny, nz)` of the synthetic base P1 grid the mesh was built at,
+    /// before any P2 promotion (ζ #8252). The caller passes the counts of the
+    /// SAME grid that built the mesh, so the key and the assembly cannot
+    /// disagree.
+    pub grid: [usize; 3],
 }
 
 impl ModalCacheKey {
     /// Build a key from the `(K, M)`-determining inputs.
     ///
     /// `element_order` is the caller-mapped `u8` discriminant of
-    /// `reify-solver-elastic::ElementOrder` (P1 = 0, P2 = 1); see the module docs.
+    /// `reify-solver-elastic::ElementOrder` (P1 = 0, P2 = 1); `grid` the base
+    /// grid counts; see the module docs.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         length: f64,
@@ -147,6 +159,7 @@ impl ModalCacheKey {
         poisson_ratio: f64,
         density: f64,
         element_order: u8,
+        grid: [usize; 3],
     ) -> Self {
         Self {
             length,
@@ -156,6 +169,7 @@ impl ModalCacheKey {
             poisson_ratio,
             density,
             element_order,
+            grid,
         }
     }
 
@@ -163,7 +177,7 @@ impl ModalCacheKey {
     ///
     /// Each `f64` field is compared by [`f64::to_bits`] (so `-0.0` ≠ `+0.0` and
     /// two identical `NaN` bit patterns DO match — collision-free and
-    /// deterministic, unlike IEEE `==`); `element_order` by `u8` equality. A
+    /// deterministic, unlike IEEE `==`); `element_order` and `grid` by `==`. A
     /// `true` result means a cached assembly built for `other` may be reused for
     /// `self` (a cache HIT).
     pub fn matches(&self, other: &ModalCacheKey) -> bool {
@@ -174,6 +188,7 @@ impl ModalCacheKey {
             && self.poisson_ratio.to_bits() == other.poisson_ratio.to_bits()
             && self.density.to_bits() == other.density.to_bits()
             && self.element_order == other.element_order
+            && self.grid == other.grid
     }
 }
 

@@ -1556,9 +1556,11 @@ pub(crate) fn run_modal_analysis(
 
     // ── (5) cache lookup: reuse the assembled (K, M) on a key HIT ────────────
     // The key captures EXACTLY the (K, M)-determining inputs (geometry + material
-    // + element_order); n_modes / tol / shift_frequency / max_iters /
-    // boundary_conditions / damping / reference_direction are excluded, so a
-    // call differing only in those HITs. On a miss (or no prior) assemble fresh.
+    // + element_order + the synthetic grid, ζ #8252); n_modes / tol /
+    // shift_frequency / max_iters / boundary_conditions / damping /
+    // reference_direction are excluded, so a call differing only in those HITs
+    // — unless its supports select another grid (a point support does, C8),
+    // which the key's grid catches. On a miss (or no prior) assemble fresh.
     // The cheap mesh + BCs above are rebuilt either way — a HIT still needs them
     // to realize the Dirichlet BCs by coordinate; only the expensive (K, M)
     // assembly is reused.
@@ -1570,6 +1572,9 @@ pub(crate) fn run_modal_analysis(
         material.poisson_ratio,
         density,
         element_order_disc,
+        // The SAME grid that built `mesh`, so the key and the assembly cannot
+        // disagree.
+        [grid.counts.0, grid.counts.1, grid.counts.2],
     );
     // Borrow the prior cache first, then clone the assembled (K, M) ONLY on a
     // confirmed key HIT. A deep clone copies both faer matrices (Vec-backed full
@@ -4800,7 +4805,9 @@ mod tests {
             .downcast_ref::<ModalAnalysisCache>()
             .expect("donated warm state must be a ModalAnalysisCache");
         // Inputs' (K,M) key: steel (E = 205e9, ν = 0.29), P1 → discriminant 0.
-        let expected_key = ModalCacheKey::new(0.02, 0.05, 0.1, 205e9, 0.29, STEEL_DENSITY, 0);
+        // The legacy grid of 20 × 50 × 100 mm with no point support.
+        let expected_key =
+            ModalCacheKey::new(0.02, 0.05, 0.1, 205e9, 0.29, STEEL_DENSITY, 0, [1, 1, 6]);
         assert!(
             cache.key.matches(&expected_key),
             "donated cache key must match the inputs' (K,M) key",
