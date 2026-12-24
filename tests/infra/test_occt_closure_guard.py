@@ -61,10 +61,12 @@ PIN_MAJMIN = major_minor(PIN)
 # A patch release at the pin's major.minor that is not the pin.
 PIN_SIBLING = PIN_MAJMIN + ".99"
 # The system OCCT reify linked before #8269 (now the negative case), and a
-# version that is neither.
+# version that is neither: the release after the pin's major, so it stays off
+# the pin's major.minor whatever the pin moves to.
 LINKED_FULL = "7.8.1"
 LINKED = major_minor(LINKED_FULL)
-FOREIGN = "8.0.1"
+_PIN_MAJOR = PIN.split(".")[0]
+FOREIGN = f"{int(_PIN_MAJOR) + 1}.0.1" if _PIN_MAJOR.isdigit() else "0.0.1"
 
 
 class FixtureDirTestCase(unittest.TestCase):
