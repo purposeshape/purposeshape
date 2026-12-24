@@ -7,6 +7,7 @@ use super::family::{Family, Holds, Kernel, Varied};
 use crate::probe;
 use crate::slow;
 use crate::toy;
+use crate::versioned;
 
 /// The input of `toy::ints`: one int unknown tried at each of `values` in
 /// order, with `constraints` constraints.
@@ -1078,6 +1079,79 @@ pub fn a_solve_over_its_unknown_through_a_cell_or_directly() -> Family {
         places: Vec::new(),
         holds: Holds::ASolve,
         kernel: Kernel::Absent,
+    }
+}
+
+/// The members of a solve over u tried at 1, 2 and 3, beside three engine
+/// cells (`versioned::EngineCell`): c = u - 2, d = u + 1 and z = u - 1.
+/// Its one constraint is c, as `through_c` says, or u itself.
+fn members_of_a_solve_over_u_beside_engine_cells(through_c: bool) -> Option<Input> {
+    let constraint = match through_c {
+        true => toy::sibling(&["c"]),
+        false => toy::sibling(&["u"]),
+    };
+    let engine_cell_of_u_plus =
+        |shift| versioned::engine_cell_over([toy::sibling(&["u"]), toy::constant(shift)]);
+    Some(toy::input_of(toy::members([
+        (
+            "solve",
+            toy::solve(toy::input("problem"), [toy::sibling(&["u"])], [constraint]),
+        ),
+        ("u", toy::solved_int(toy::sibling(&["solve"]), 0)),
+        ("c", engine_cell_of_u_plus(-2)),
+        ("d", engine_cell_of_u_plus(1)),
+        ("z", engine_cell_of_u_plus(-1)),
+    ])))
+}
+
+/// A solve whose constraint is the engine cell c = u - 2 or its unknown u
+/// itself, beside the engine cells d = u + 1 and z = u - 1, which nothing
+/// reads. An engine cell whose value is not 0 runs a section on the
+/// versioned engine, which answers the value at version "1" and its
+/// negation at any other; one whose value is 0 answers it with no
+/// section. Through c, a section runs under the trials at 1 and 3: the
+/// solve holds at 2 at version "1" and at 1 at version "2". Directly, no
+/// kind runs under a trial, and it holds at 1 at either. Outside the
+/// trials d always runs its section, and z runs its section where u is 2
+/// and takes its branch with none where u is 1. Its fault class: a key,
+/// or a record of what a solve's trials rested on, that holds no outside
+/// engine of a section run (proposed contract 5.1, 5.3, 6), so that a
+/// store handed to a core whose resource states another engine version
+/// serves a result that version would not give. The members and the
+/// unrelated input vary.
+pub fn a_solve_over_its_unknown_through_an_engine_cell_or_directly() -> Family {
+    Family {
+        name: "a solve over its unknown through an engine cell or directly",
+        fixed: vec![
+            toy::root("root", toy::scope("root.members")),
+            (InputKey::named("problem"), ints(1..=3, 1)),
+        ],
+        varied: vec![
+            varied(
+                "root.members",
+                vec![
+                    (
+                        "the constraint is the engine cell c = u - 2",
+                        members_of_a_solve_over_u_beside_engine_cells(true),
+                    ),
+                    (
+                        "the constraint is u",
+                        members_of_a_solve_over_u_beside_engine_cells(false),
+                    ),
+                ],
+            ),
+            unrelated(),
+        ],
+        asked: vec![toy::member("solve")],
+        never_asked: vec![
+            toy::member("u"),
+            toy::member("c"),
+            toy::member("d"),
+            toy::member("z"),
+        ],
+        places: Vec::new(),
+        holds: Holds::ASolve,
+        kernel: Kernel::Versioned,
     }
 }
 

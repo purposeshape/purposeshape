@@ -3,7 +3,12 @@
 //! a session asks for and a check compares. A state is one snapshot of
 //! the family: one value chosen for each varied input.
 
+use std::any::type_name;
+
 use reify_eval_core::{Input, InputKey, Path, StepKey};
+
+use crate::toy::ToyKernel;
+use crate::versioned::Versioned;
 
 /// An input that varies, with each value it takes under a label; a value
 /// of none is the input removed.
@@ -26,12 +31,40 @@ pub struct Family {
     pub kernel: Kernel,
 }
 
-/// Whether a family's cores carry the toy kernel; only a family with a
-/// node that runs a section on it (slow's last step) needs it.
+/// Which resource a family's cores carry, if any. Only a family with a
+/// node that runs a section on the toy kernel (slow's last step) needs
+/// it, and only a family with an engine cell that runs its section needs
+/// the versioned engine.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kernel {
     Absent,
     Toy,
+    /// The versioned outside engine of tests/eval_core/versioned.rs
+    /// (`Versioned`): a session's cores state it at version "1", and a
+    /// walk across an engine bump hands the store to cores that state
+    /// "2".
+    Versioned,
+}
+
+impl Kernel {
+    /// The resource in words.
+    pub fn named(self) -> &'static str {
+        match self {
+            Kernel::Absent => "no resource",
+            Kernel::Toy => "toy kernel",
+            Kernel::Versioned => "versioned engine",
+        }
+    }
+
+    /// The variant whose cores carry the resource of the type named
+    /// `resource`, if one does.
+    pub fn giving(resource: &str) -> Option<Kernel> {
+        match resource {
+            _ if resource == type_name::<ToyKernel>() => Some(Kernel::Toy),
+            _ if resource == type_name::<Versioned>() => Some(Kernel::Versioned),
+            _ => None,
+        }
+    }
 }
 
 /// What a family holds that a stored result can be of.

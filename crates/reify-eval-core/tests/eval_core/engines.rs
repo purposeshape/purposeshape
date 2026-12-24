@@ -14,7 +14,7 @@ use reify_eval_core::{
     Store,
 };
 
-use crate::toy::{self, Cell};
+use crate::toy::{self, Cell, Part, Scope, Solution, Solve, Solved};
 use crate::versioned::{self, EngineCell, Versioned};
 
 /// `root { e = engine_cell[x], c = cell[x] }`, at x = `x`.
@@ -194,4 +194,128 @@ fn core_reads_lists_no_section_step() {
     let mut found = at_version(ran.into_store(), "1");
     assert_eq!(snapshot_reads(&mut found), x);
     assert_eq!(engine_cell_runs(&found), 0, "the second core found it");
+}
+
+/// A core with the engine cell, scopes, the toy solve and its int
+/// unknowns, on `store`, its `Versioned` stating `versioned::ENGINE` at
+/// `version`.
+fn solving_at(store: Store, version: &str) -> Core {
+    let mut core = Builder::new()
+        .kind::<EngineCell>()
+        .and_then(|builder| builder.kind::<Scope>())
+        .and_then(|builder| builder.kind::<Solve>())
+        .and_then(|builder| builder.kind::<Solved<i64>>())
+        .expect("distinct kinds")
+        .on_store(store)
+        .build();
+    versioned::add_versioned(&mut core, version);
+    core
+}
+
+/// The solution at root/solve, a solve over u tried at 1, 2 and 3, on a
+/// fresh snapshot. Its one constraint is the engine cell c = u - 2, as
+/// `through_c` says, or u itself. c runs its section under the trials at
+/// 1 and 3, where its value is not 0: at version "1" the solve holds at 2,
+/// and at version "2", which negates c there, at 1. Directly, no kind
+/// runs under a trial, and the solve holds at 1 at either version.
+fn solved(core: &mut Core, through_c: bool) -> Solution {
+    let constraint = match through_c {
+        true => toy::sibling(&["c"]),
+        false => toy::sibling(&["u"]),
+    };
+    let mut inputs = vec![toy::named(
+        "problem",
+        toy::problem([1, 2, 3].map(|u| vec![Part::Int(u)]), 1),
+    )];
+    inputs.extend(toy::root_scope(
+        "root",
+        toy::members([
+            (
+                "solve",
+                toy::solve(toy::input("problem"), [toy::sibling(&["u"])], [constraint]),
+            ),
+            ("u", toy::solved_int(toy::sibling(&["solve"]), 0)),
+            (
+                "c",
+                versioned::engine_cell_over([toy::sibling(&["u"]), toy::constant(-2)]),
+            ),
+        ]),
+    ));
+    let snapshot = core.snapshot(inputs);
+    toy::value_of(answer_alone(core, &snapshot, &toy::member("solve")))
+}
+
+/// The solution of one int, `u`.
+fn solved_at(u: i64) -> Solution {
+    Solution(vec![Part::Int(u)])
+}
+
+fn solve_runs(core: &Core) -> u64 {
+    core.counters().body_runs(Solve::ID)
+}
+
+#[test]
+fn a_solve_whose_trials_ran_a_section_is_not_found_on_a_core_whose_resource_states_another_engine_version()
+ {
+    let mut first = solving_at(Store::default(), "1");
+    assert_eq!(solved(&mut first, true), solved_at(2), "u - 2 >= 0 at 2");
+
+    let mut fresh = solving_at(Store::default(), "2");
+    assert_eq!(
+        solved(&mut fresh, true),
+        solved_at(1),
+        "version 2 negates c at 1: 2 - u >= 0 at 1"
+    );
+
+    let mut second = solving_at(first.into_store(), "2");
+    assert_eq!(
+        solved(&mut second, true),
+        solved_at(1),
+        "the trials ran sections on version 1, so the stored solve is not found"
+    );
+    assert_eq!(solve_runs(&second), 1);
+}
+
+#[test]
+fn a_solve_whose_trials_ran_no_section_is_found_on_a_core_whose_resource_states_another_engine_version()
+ {
+    let mut first = solving_at(Store::default(), "1");
+    assert_eq!(solved(&mut first, false), solved_at(1));
+
+    let mut second = solving_at(first.into_store(), "2");
+    assert_eq!(solved(&mut second, false), solved_at(1));
+    assert_eq!(
+        solve_runs(&second),
+        0,
+        "no section ran under the trials, so no engine is in the record"
+    );
+}
+
+/// B runs the solve again on A's store under version "2"; C, also at
+/// "2", finds what B stored. Were the record of B's trials filed where
+/// A's is, its engines left out of what names it, C would find A's.
+#[test]
+fn a_solve_rerun_under_another_engine_version_is_found_again_under_that_version() {
+    let mut a = solving_at(Store::default(), "1");
+    assert_eq!(solved(&mut a, true), solved_at(2));
+
+    let mut b = solving_at(a.into_store(), "2");
+    assert_eq!(solved(&mut b, true), solved_at(1));
+    assert_eq!(
+        solve_runs(&b),
+        1,
+        "the solve stored under version 1 is not found"
+    );
+
+    let mut c = solving_at(b.into_store(), "2");
+    assert_eq!(
+        solved(&mut c, true),
+        solved_at(1),
+        "as a fresh core at 2 gives"
+    );
+    assert_eq!(
+        solve_runs(&c),
+        0,
+        "the solve stored under version 2 is found under it"
+    );
 }
